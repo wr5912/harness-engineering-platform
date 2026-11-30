@@ -11,7 +11,13 @@ const inside = (root: string, file: string) => { const path = relative(root, fil
 const SDK = '@harness-platform/workflow-runtime'
 const RESOLVER = 'runtime/adapters/dsh-web/src/resolve-runtime.ts'
 export const protectedBuildSource = (path: string) => path.split('/').some(part => part === '.env' || part.startsWith('.env.') || part.endsWith('.llm-api-key'))
-export class AssetCompileError extends Error { constructor(readonly code: string, message: string) { super(message) } }
+export class AssetCompileError extends Error {
+  readonly code: string
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
 export function assetCompiler() {
   const program = programRoot(), require = createRequire(join(program, 'platform/plugin/package.json'))
   const ts = require('typescript') as typeof import('typescript'), esbuild = require('esbuild') as typeof import('esbuild')

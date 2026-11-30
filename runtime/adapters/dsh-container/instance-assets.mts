@@ -11,7 +11,7 @@ function inspectAssets(input: any, operation: string) {
   }
   const { candidate_source_root: candidate, asset_root: dataRoot, managed } = input.contract
   if (operation !== 'applied' && candidate && dataRoot && managed && !input.manifest.mounts?.analysis_workspace) {
-    input.contract.managed_overlay = managedSourceOverlay(candidate, dataRoot, managed, input.contract.source_ref)
+    input.contract.managed_overlay = managedSourceOverlay(candidate, dataRoot, managed, input.contract.source_ref, input.contract.source_path)
   }
   const value = operation === 'evaluation' ? evaluationInstance(input.contract, input.manifest, input.generation, input.directory, input.model)
     : operation === 'applied' ? appliedFiles(input.contract, input.manifest, input.directory)

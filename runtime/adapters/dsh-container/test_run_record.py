@@ -130,6 +130,33 @@ run_record.main()
 """, encoding="utf-8")
         return path
 
+    def test_fixed_sibling_variants_freeze_distinct_assets_from_same_git_commit(self):
+        main = self.business / "agents/alpha"
+        original = run_record.candidate_digest(main, ("variants",))
+        for variant in ("VAR-one", "VAR-two"):
+            target = main / "variants" / variant
+            shutil.copytree(main, target, ignore=shutil.ignore_patterns("variants"))
+            (target / "dsh/workspace/AGENTS.md").write_text(variant + "\n")
+        self.business_git("add", ".")
+        self.business_git("-c", "user.name=测试", "-c", "user.email=test@example.invalid", "commit", "-qm", "固定两个变体")
+        commit = subprocess.check_output(["git", "-C", str(self.business), "rev-parse", "HEAD"], text=True).strip()
+        assert run_record.candidate_digest(main, ("variants",)) == original
+        digests = set()
+        for variant in ("VAR-one", "VAR-two"):
+            args = self.args()
+            args.source = f"business:alpha/variants/{variant}@{commit}"
+            args.source_ref = "git:" + commit
+            with redirect_stdout(io.StringIO()) as output:
+                run_record.command_init(self.root, args)
+            directory = self.root / "evolution/runs" / output.getvalue().strip()
+            inputs = run_record.read_frozen_inputs(directory)
+            assert inputs["variant_id"] == variant
+            assert inputs["source_ref"] == args.source_ref
+            assert inputs["source_path"] == f"agents/alpha/variants/{variant}"
+            assert Path(inputs["evaluation_path"]).read_bytes() == (main / "evaluation.md").read_bytes()
+            digests.add(inputs["candidate_sha256"])
+        assert len(digests) == 2 and original not in digests
+
     def test_default_and_explicit_identity_are_frozen_without_initialization_marker(self):
         first, directory = self.initialize()
         assert re.search(r"^run-[0-9a-f-]{36}$", first)
@@ -359,10 +386,10 @@ run_record.main()
         identity = "run-" + str(uuid.uuid4())
         directory = self.root / "evolution/runs" / identity
         original = run_record.candidate_digest
-        def fail(candidate):
+        def fail(candidate, exclude_root_names=()):
             marker_path = directory / ".initialization.json"
             if not marker_path.exists():
-                return original(candidate)
+                return original(candidate, exclude_root_names)
             marker = json.loads(marker_path.read_text())
             assert (marker["run_id"]) == (identity)
             assert (marker["workspace_id"]) == ("workspace-run-identity")
@@ -466,9 +493,9 @@ run_record.main()
 from pathlib import Path
 marker=Path(sys.argv[1])/'evolution'/'runs'/sys.argv[4]/'.initialization.json'
 original=run_record.candidate_digest
-def pause(candidate):
+def pause(candidate, exclude_root_names=()):
     if marker.exists(): time.sleep(60)
-    return original(candidate)
+    return original(candidate, exclude_root_names)
 run_record.candidate_digest=pause
 sys.argv=['run_record.py','--repo',sys.argv[1],'init','--source',sys.argv[2],'--executor','browser','--review-mode','none','--case',sys.argv[3],'--run-id',sys.argv[4]]
 run_record.main()

@@ -24,3 +24,13 @@ test('被测版本保留随机后缀和旧版身份，智能体名称优先使�
   assert.equal(evaluationAgentName([], 'alpha'), 'alpha')
   assert.equal(evaluationAgentName([], null), '智能体未知')
 })
+
+test('业务固定提交只有登记为变体后才归入变体', () => {
+  const id = `business:alpha@${'a'.repeat(40)}`
+  const parent = `business:alpha@${'b'.repeat(40)}`
+  const catalog = [{ id, is_variant: true }, { id: parent, is_variant: false }]
+  assert.equal(evaluationObjectType(id, catalog), '变体')
+  assert.equal(evaluationObjectType(parent, catalog), '智能体')
+  assert.equal(evaluationObjectType(id, []), '智能体')
+  assert.equal(evaluationObjectType('business:alpha@release%2Fv1', catalog), '智能体')
+})

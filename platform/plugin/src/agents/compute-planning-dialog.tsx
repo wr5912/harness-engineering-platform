@@ -590,7 +590,7 @@ export function ComputePlanningDialog({ rpc, open, agentName, agentId, experimen
       </div>
     </form>
     <footer className="hep-plan-footer">
-      <p>仅策划用于制定方案。生成并验证会把实施请求交给管理助手，训练和评测在前置条件核对通过后执行。草稿自动保留。</p>
+      <p>仅策划用于制定方案。生成并验证会在独立目录中保存变体，通过核验后提交到本地业务仓，并自动加入变体列表。草稿自动保留。</p>
       <div><button type="button" disabled={status === 'sending' || serverSaveStatus === 'saving'} onClick={onClose}>暂存并关闭</button><button type="submit" form="hep-planning-form" value="plan_only" disabled={frozen}>{status === 'unknown' ? '等待核对发送结果' : '仅发送策划请求'}</button><button type="submit" form="hep-planning-form" value="implement" className="hep-plan-primary" disabled={frozen}><Icon name="send" />{status === 'sending' ? '正在发送…' : '生成并验证变体'}</button></div>
     </footer>
   </dialog>

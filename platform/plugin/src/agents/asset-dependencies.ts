@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { candidateDigest, candidateFiles, dataPath } from '../tasks/files.ts'
 import { businessSourceSelector, runtimeSource } from './business-source.ts'
+import { businessAssetRootExclusions } from '../business-identity.ts'
 import { programRoot } from '../workspace.ts'
 import { assertRuntimeCandidateOrigin } from '../models/harness-runtime.ts'
 import { standardDependencies } from '../../../../runtime/adapters/dsh-container/standard-dependencies.mts'
@@ -20,7 +21,7 @@ function sourceInfo(root: string, id: string) {
   if (typeof id !== 'string' || !id) throw new Error('业务来源不能为空')
   const source = runtimeSource(root, id)
   return { id: source.source_id as string,
-    candidate: resolve(source.repository_root, source.candidate_root, '..') }
+    candidate: resolve(source.repository_root, source.candidate_root, '..'), rootExclusions: businessAssetRootExclusions(source.variant_id) }
 }
 class DependencyError extends Error {
   readonly code: string
@@ -41,8 +42,8 @@ function readNodeManifest(path: string) {
   try { return JSON.parse(readFileSync(path, 'utf8')) }
   catch (error) { throw new Error(`无法读取依赖声明 ${path}：${error instanceof Error ? error.message : String(error)}`) }
 }
-function declarations(candidate: string): Declaration[] {
-  const files = candidateFiles(candidate, omitted).filter(path => /^dsh\/(?:managed|workspace)\//.test(path))
+function declarations(candidate: string, rootExclusions: string[]): Declaration[] {
+  const files = candidateFiles(candidate, omitted, rootExclusions).filter(path => /^dsh\/(?:managed|workspace)\//.test(path))
   const folders = new Map<string, string[]>()
   for (const path of files) if (/\/(?:package\.json|requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(path)) {
     const directory = dirname(path), names = folders.get(directory) ?? []; names.push(path); folders.set(directory, names)
@@ -74,7 +75,7 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
     const candidate = candidatePath && assertRuntimeCandidateOrigin(assetRoot, candidatePath)
     const source = sourceInfo(assetRoot, sourceId)
     if (candidate && resolve(source.candidate) !== resolve(candidate)) throw new Error('依赖来源版本不一致')
-    const items = declarations(source.candidate)
+    const items = declarations(source.candidate, source.rootExclusions)
     if (!items.length) return { status: 'ready', reasons: [], mounts: [], environment: {} }
     const standard = standardDependencies(programRoot())
     const missing = items.flatMap(item => (item.kind === 'node'
@@ -117,7 +118,7 @@ export function createAssetDependenciesHandler(assetRoot: string, _options: { co
     try {
       signal?.throwIfAborted()
       const source = sourceInfo(assetRoot, body.experiment_id)
-      if (body.expected_candidate_sha256 && body.expected_candidate_sha256 !== candidateDigest(source.candidate)) {
+      if (body.expected_candidate_sha256 && body.expected_candidate_sha256 !== candidateDigest(source.candidate, source.rootExclusions)) {
         return { ok: false as const, error: { code: 'conflict', message: 'Harness 已变化，请重新读取依赖声明' } }
       }
       const dependencies = resolvePreparedAssetDependencies(assetRoot, source.id)

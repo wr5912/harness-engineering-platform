@@ -260,7 +260,10 @@ export function createAssistant(ctx: Pick<Context, 'sessions' | 'uiSession' | 'u
           await ctx.sessions.refresh()
         }
         if (!submission) {
-          submission = { root, sessionId: preparedSessionId, requestId: submissionRequestId(), ...(task !== undefined ? { task } : {}), context: structuredClone(taskContext) }
+          const plannedId = taskContext.workflow === 'compute-variants' && typeof taskContext.request_id === 'string'
+            && /^[A-Za-z0-9_-]{1,120}$/.test(taskContext.request_id) ? taskContext.request_id : undefined
+          submission = { root, sessionId: preparedSessionId, requestId: plannedId ?? submissionRequestId(),
+            ...(task !== undefined ? { task } : {}), context: structuredClone(taskContext) }
         }
         savePending(submission)
         const original = submission

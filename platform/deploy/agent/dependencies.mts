@@ -1,5 +1,7 @@
 import { createRequire, isBuiltin } from 'node:module'
 import { businessIdentity, businessSource } from '../../plugin/src/agents/business-source.ts'
+import { businessAssetRootExclusions } from '../../plugin/src/business-identity.ts'
+import { businessVariantDeclarations } from '../../plugin/src/agents/business-variants.ts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../../plugin/src/workspace.ts'
 import { dependencyPackages, pythonPackages } from './snapshot.mts'
@@ -72,17 +74,26 @@ function runtimeCandidates(programRoot: string, assetRoot: string, scope: Runtim
   if (selected?.tag && !agents.length) agents.push({ agent_id: selected.id, path: `agents/${selected.id}` })
   if (!agents.length) throw new Error(selected ? `业务仓未登记智能体 ${selected.id}` : `未发现 ${scope.kind === 'release' ? '已登记' : 'active'} 业务 Harness，不能跳过标准 Runtime 依赖校验`)
   if (new Set(agents.map(entry => entry.agent_id)).size !== agents.length) throw new Error('业务仓索引含重复智能体，无法确定依赖检查范围')
-  return agents.sort((a, b) => a.agent_id.localeCompare(b.agent_id)).map(entry => {
+  const sources = agents.sort((a, b) => a.agent_id.localeCompare(b.agent_id)).map(entry => {
     const id = businessIdentity(entry.agent_id).id
     if (entry.path !== `agents/${id}`) throw new Error(`业务仓索引路径与智能体 ID 不一致：${id}`)
-    const source = requested ?? `business:${id}`
-    const fixed = selected?.tag ? businessSource(assetRoot, source) : undefined
-    const root = fixed?.repository_root ?? repository
-    const candidate = join(root, entry.path)
+    return { id, source: requested ?? `business:${id}`, path: entry.path }
+  })
+  if (!selected) {
+    const registered = businessVariantDeclarations(repository)
+    if (Object.keys(registered.errors).length) throw new Error(`业务变体登记无效：${Object.keys(registered.errors).join('、')}`)
+    sources.push(...registered.variants.map(variant => ({ id: variant.agent_id, source: variant.source_id, path: variant.source_path })))
+  }
+  return sources.map(({ id, source, path }) => {
+    const identity = businessIdentity(source)
+    const resolved = identity.tag || identity.variantId ? businessSource(assetRoot, source) : undefined
+    const root = resolved?.repository_root ?? repository
+    const candidate = join(root, resolved?.asset_root ?? path)
     const harness = load(readFileSync(join(candidate, 'harness.yaml'), 'utf8')) as any
     if (harness?.agent?.id !== id) throw new Error(`业务 Harness 与智能体 ID 不一致：${id}`)
     const extra = harness?.project_workspace?.path
-    return { id, source, candidate, repository, fixedCommit: fixed?.source_commit, extra, profileManifest: harness.loadable_assets?.profile_manifest as string | undefined }
+    return { id, source, candidate, repository, fixedCommit: resolved?.source_commit, fixedSourcePath: resolved?.source_path,
+      rootExclusions: businessAssetRootExclusions(identity.variantId), extra, profileManifest: harness.loadable_assets?.profile_manifest as string | undefined }
   })
 }
 
@@ -147,20 +158,20 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
   const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
   const imports = new Set<string>()
   const python = new Set<string>()
-  for (const { id, source, candidate, repository, fixedCommit, extra, profileManifest } of candidates) {
+  for (const { id, source, candidate, repository, fixedCommit, fixedSourcePath, rootExclusions, extra, profileManifest } of candidates) {
     const input = { programRoot, assetRoot, arch: options.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64') } as AgentPackageInput
     const agentImports = new Set<string>()
     const agentPython = new Set<string>()
     const agentProblems: string[] = []
     const replaced = options.role === 'managed' ? replacedManagedMcpEntries(candidate, profileManifest, load) : new Set()
-    const dependencies = [...dependencyPackages(candidate, input, extra ? [extra] : []), ...pythonPackages(candidate, input, extra ? [extra] : [])]
+    const dependencies = [...dependencyPackages(candidate, input, extra ? [extra] : []), ...pythonPackages(candidate, input, extra ? [extra] : [], rootExclusions)]
     for (const dependency of dependencies) {
       if (dependency.kind === 'python') for (const line of dependency.requirements ?? []) agentPython.add(line.split(' --hash=')[0].trim())
       else for (const name of dependency.dependencies) agentImports.add(name)
     }
     // 无 package.json 的业务脚本也必须声明可装载的第三方模块；不能只检查清单。
-    const generated = runtimeBusinessOutputs(candidate, assetRoot, repository, fixedCommit)
-    for (const file of new Set([...candidateFiles(candidate, ['.venv', 'venv']), ...generated.files.keys()])) {
+    const generated = runtimeBusinessOutputs(candidate, assetRoot, repository, fixedCommit, fixedSourcePath)
+    for (const file of new Set([...candidateFiles(candidate, ['.venv', 'venv'], rootExclusions), ...generated.files.keys()])) {
       if (!/\.(?:[cm]?js|ts)$/.test(file) || /(?:^|\/)(?:test|tests|__tests__)(?:\/)|\.(?:test|spec)\./.test(file)) continue
       if (replaced.has(file) || generated.missing.has(file) || /(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
       if (!['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])].some(root => file.startsWith(root))) continue

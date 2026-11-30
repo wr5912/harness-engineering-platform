@@ -10,12 +10,12 @@ import type { HomeExample } from './protocol.ts'
 
 export const assetContractPath = 'contract/asset-contract.v1.schema.json'
 const definitions = ['harness', 'manifest', 'releaseManifest'] as const
-type Definition = typeof definitions[number]
+type Definition = typeof definitions[number] | 'variantRegistration'
 type Contract = {
   version: string
   range: string
   sha256: string
-  validators: Record<Definition, ValidateFunction>
+  validators: Record<typeof definitions[number], ValidateFunction> & { variantRegistration?: ValidateFunction }
 }
 type BusinessManifest = {
   agents?: Array<{ agent_id: string; status: string; path: string }>
@@ -66,6 +66,7 @@ export function readBusinessAssetContract(repository: string, commit?: string | 
     harness: ajv.compile({ $ref: `${id}#/$defs/harness` }),
     manifest: ajv.compile({ $ref: `${id}#/$defs/manifest` }),
     releaseManifest: ajv.compile({ $ref: `${id}#/$defs/releaseManifest` }),
+    ...(schema.$defs?.variantRegistration ? { variantRegistration: ajv.compile({ $ref: `${id}#/$defs/variantRegistration` }) } : {}),
   }
   const contract = { version, range, sha256: digest, validators }
   if (compiled.size >= 16) compiled.delete(compiled.keys().next().value!)
@@ -76,7 +77,7 @@ export function readBusinessAssetContract(repository: string, commit?: string | 
 export function validateBusinessAsset(contract: Contract | undefined, definition: Definition, value: unknown, path: string): void {
   if (!contract) return // 合同启用前的固定提交和离线工作区仍由原有装载规则校验。
   const validate = contract.validators[definition]
-  if (validate(value)) return
+  if (!validate || validate(value)) return
   const details = validate.errors?.slice(0, 5).map(error => {
     const property = error.params.additionalProperty ?? error.params.missingProperty
     return `${error.instancePath || '/'} ${error.message}${property ? ` (${property})` : ''}`

@@ -1,8 +1,9 @@
-import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
 import { userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 import { preparedBuildNpm } from '../build-env.mts'
-import { runtimeSource } from '../plugin/src/agents/business-source.ts'
+import { businessSource, runtimeSource } from '../plugin/src/agents/business-source.ts'
+import { businessVariantDeclarations } from '../plugin/src/agents/business-variants.ts'
 import { assertAssetPath, dataPath } from '../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 import { run } from './fsutil.mts'
@@ -14,6 +15,7 @@ import type { AgentPackageHooks } from './agent/types.mts'
 const localReceipt = { schemaVersion: 2, node: process.version, platform: process.platform, arch: process.arch }
 const installedReceipt = { schemaVersion: 1, source: 'deployment-media' }
 export const installedBusinessBuildDirectory = workspaceLocalRelativePath('artifacts', 'business-builds')
+const variantBuildMediaDirectory = `${bundlePaths.offline}/business-variant-builds`
 const npmNetworkEnv = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
   'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR']
 const npmInstallConfig = ['cache', 'offline', 'prefer_offline', 'prefer_online', 'registry', 'ca', 'cafile', 'strict_ssl', 'proxy',
@@ -212,25 +214,32 @@ export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: Age
       .map(path => path.split('/')[1]))
     for (const id of selected) await prepareSelectedBusinessBuilds(dataRoot, `business:${id}@${commit}`, hooks, options)
   }
+  for (const { build, commit: frozen } of variantBuilds(dataRoot, repository, repository, commit)) {
+    if (!options.verifyOnly) await prepareBuild(dataRoot, build, frozen, hooks, options.offline ?? process.env.HEP_OFFLINE === '1')
+    if (!cachedFiles(installedBuildPath(dataRoot, build, frozen), build, frozen, installedReceipt)
+      && !cachedFiles(cachePath(dataRoot, build, frozen), build, frozen, localReceipt)) {
+      throw new Error(`固定变体的业务插件构建产物尚未准备：${build.directory}`)
+    }
+  }
   if (businessGitHead(repository) !== commit) throw new Error('业务来源在制品准备期间变化，请按当前提交重新准备')
 }
 
-function trackedOutputs(build: BusinessBuild, candidate: string, commit: () => string, liveCheckout: boolean, fixedRepository?: string) {
+function trackedOutputs(build: BusinessBuild, candidate: string, commit: () => string, liveCheckout: boolean, fixedRepository?: string, fixedSourcePath?: string) {
   if (liveCheckout) return new Set(run('git', ['-C', build.root, 'ls-files', '-z', '--', ...build.outputs]).split('\0'))
   if (!fixedRepository) return
-  const prefix = `agents/${basename(candidate)}/${build.directory}/`
+  const prefix = `${fixedSourcePath ?? `agents/${basename(candidate)}`}/${build.directory}/`
   const names = run('git', ['-C', fixedRepository, 'ls-tree', '-r', '--name-only', '-z', commit(), '--', prefix]).split('\0')
   return new Set(names.filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length)))
 }
 
-function businessOutputProjection(candidate: string, dataRoot: string, resolveCommit: () => string, liveCheckout: boolean, fixedRepository?: string) {
+function businessOutputProjection(candidate: string, dataRoot: string, resolveCommit: () => string, liveCheckout: boolean, fixedRepository?: string, fixedSourcePath?: string) {
   const files = new Map<string, { sourcePath: string; sha256: string }>()
   const missing = new Set<string>()
   let resolved: string | undefined
   const commit = () => resolved ??= resolveCommit()
   for (const build of businessBuilds(candidate)) {
     const complete = build.outputs.every(path => lstatSync(dataPath(build.root, path), { throwIfNoEntry: false })?.isFile())
-    const tracked = complete ? trackedOutputs(build, candidate, commit, liveCheckout, fixedRepository) : undefined
+    const tracked = complete ? trackedOutputs(build, candidate, commit, liveCheckout, fixedRepository, fixedSourcePath) : undefined
     if (complete && (!tracked || build.outputs.every(path => tracked.has(path)))) continue
     const selected = commit(), delivered = installedBuildPath(dataRoot, build, selected), local = cachePath(dataRoot, build, selected)
     const installed = cachedFiles(delivered, build, selected, installedReceipt)
@@ -247,16 +256,16 @@ function businessOutputProjection(candidate: string, dataRoot: string, resolveCo
 }
 
 /** 构建输出仅在打包机读取。旧提交内的完整 lib 布局仍可以正常交付。 */
-export function preparedBusinessOutputs(candidate: string, dataRoot: string, commit: string, liveCheckout = false, fixedRepository?: string) {
-  const { files, missing } = businessOutputProjection(candidate, dataRoot, () => commit, liveCheckout, fixedRepository)
+export function preparedBusinessOutputs(candidate: string, dataRoot: string, commit: string, liveCheckout = false, fixedRepository?: string, fixedSourcePath?: string) {
+  const { files, missing } = businessOutputProjection(candidate, dataRoot, () => commit, liveCheckout, fixedRepository, fixedSourcePath)
   if (missing.size) throw new Error(`业务插件构建产物尚未准备：${[...missing].join('、')}；请先运行 release-prepare 或 agent-prepare`)
   return files
 }
 
-export function managedBusinessOutputs(candidate: string, dataRoot: string, sourceRef?: string) {
+export function managedBusinessOutputs(candidate: string, dataRoot: string, sourceRef?: string, fixedSourcePath?: string) {
   const { files, missing } = businessOutputProjection(candidate, dataRoot,
     () => sourceRef ? sourceRef.replace(/^git:/, '') : businessGitHead(candidate), !sourceRef,
-    sourceRef ? businessAgentsRoot(dataRoot) : undefined)
+    sourceRef ? businessAgentsRoot(dataRoot) : undefined, fixedSourcePath)
   if (missing.size) {
     const prepare = sourceRef ? '请为该固定版本运行 agent-prepare，或使用包含该版本制品的离线介质'
       : '请先运行 dsh-platform prepare --business-only，或使用包含当前构建输入制品的离线介质'
@@ -266,15 +275,42 @@ export function managedBusinessOutputs(candidate: string, dataRoot: string, sour
 }
 
 /** 镜像可先检查源码及依赖声明，包内实际生成文件就绪后使用同一份投影。 */
-export function runtimeBusinessOutputs(candidate: string, dataRoot: string, repository: string, fixedCommit?: string) {
-  return businessOutputProjection(candidate, dataRoot, () => fixedCommit ?? businessGitHead(repository), !fixedCommit, fixedCommit ? repository : undefined)
+export function runtimeBusinessOutputs(candidate: string, dataRoot: string, repository: string, fixedCommit?: string, fixedSourcePath?: string) {
+  return businessOutputProjection(candidate, dataRoot, () => fixedCommit ?? businessGitHead(repository), !fixedCommit, fixedCommit ? repository : undefined, fixedSourcePath)
 }
 
 function workspaceCandidates(business: string) {
   return globSync('agents/*/harness.yaml', { cwd: business }).sort().map(path => posix.dirname(path))
 }
 
-export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string, commit: string): void {
+function assertBundledSource(repository: string, head: string, commit: string): void {
+  const ancestors = run('git', ['-C', repository, 'for-each-ref', '--contains', commit, '--format=%(refname)', 'refs/tags']).trim()
+  if (!ancestors && run('git', ['-C', repository, 'merge-base', head, commit]).trim() !== commit) {
+    throw new Error(`变体的固定 Git 提交不可随当前业务仓发布：${commit}`)
+  }
+}
+
+function variantBuilds(data: string, declarations: string, repository: string, head: string) {
+  const { variants, errors } = businessVariantDeclarations(declarations)
+  if (Object.keys(errors).length) throw new Error(`业务变体登记无效：${Object.keys(errors).join('、')}`)
+  const prepared = new Map<string, { build: BusinessBuild; commit: string }>()
+  for (const variant of variants) {
+    const commit = variant.source_commit
+    assertBundledSource(repository, head, commit)
+    assertBundledSource(repository, head, variant.parent_commit)
+    const source = businessSource(data, variant.source_id, repository)
+    const candidate = dataPath(source.repository_root, source.asset_root)
+    for (const build of businessBuilds(candidate)) {
+      const tracked = trackedOutputs(build, candidate, () => commit, false, repository, variant.source_path)
+      if (build.outputs.every(path => tracked?.has(path) && lstatSync(dataPath(build.root, path), { throwIfNoEntry: false })?.isFile())) continue
+      prepared.set(buildKey(build, commit, installedReceipt), { build, commit })
+    }
+  }
+  return prepared.values()
+}
+
+/** 主线制品沿用原位交付。固定变体制品跟随其提交和构建输入，避免写入另一工作树版本。 */
+export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string, commit: string, repository?: string, mediaRoot?: string): void {
   for (const relative of workspaceCandidates(business)) {
     const candidate = dataPath(business, relative)
     for (const [path, source] of preparedBusinessOutputs(candidate, dataRoot, commit)) {
@@ -284,15 +320,34 @@ export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string,
       if (sha256File(target) !== source.sha256) throw new Error(`业务插件构建文件在复制期间变化：${path}`)
     }
   }
+  if (!repository || !mediaRoot) return
+  for (const { build, commit: frozen } of variantBuilds(dataRoot, business, repository, commit)) {
+    const installed = installedBuildPath(dataRoot, build, frozen), local = cachePath(dataRoot, build, frozen)
+    const cached = cachedFiles(installed, build, frozen, installedReceipt)
+    const files = cached ?? cachedFiles(local, build, frozen, localReceipt)
+    if (!files) throw new Error(`固定变体的业务插件构建产物尚未准备：${build.directory}`)
+    const target = dataPath(mediaRoot, `${variantBuildMediaDirectory}/${buildKey(build, frozen, installedReceipt)}`)
+    mkdirSync(dirname(target), { recursive: true })
+    const staging = mkdtempSync(join(dirname(target), 'pack-'))
+    try {
+      for (const entry of files) copyEntry(dataPath(cached ? installed : local, 'files'), join(staging, 'files'), entry)
+      publishBuild(target, staging, build, frozen, installedReceipt)
+    } finally { rmSync(staging, { recursive: true, force: true }) }
+  }
 }
 
 /** 检查全量介质中的生成文件，安装机不参与构建。 */
 export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Manifest) {
-  if (!manifest.workspace?.repositories.some(repository => repository.name === 'business')) return []
+  const variantMedia = dataPath(bundleRoot, variantBuildMediaDirectory)
+  const mediaEntries = manifest.files.filter(file => file.path.startsWith(`${variantBuildMediaDirectory}/`))
+  if (!manifest.workspace?.repositories.some(repository => repository.name === 'business')) {
+    if (mediaEntries.length) throw new Error('固定变体制品缺少随包业务仓')
+    return { main: [], variantMedia }
+  }
   const business = dataPath(bundleRoot, bundlePaths.business)
   const indexed = new Map(manifest.files.map(file => [file.path, file]))
   const builds = workspaceCandidates(business).flatMap(candidate => businessBuilds(dataPath(business, candidate)))
-  return builds.map(build => {
+  const main = builds.map(build => {
     for (const input of build.inputs) {
       const path = relative(bundleRoot, join(build.root, input.path)), entry = indexed.get(path)
       if (entry?.type !== 'file' || entry.sha256 !== input.sha256) throw new Error(`安装介质的业务插件构建输入摘要不符：${path}`)
@@ -306,22 +361,39 @@ export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Man
     })
     return { build, files }
   })
+  const listed = mediaEntries.map(file => ({ ...file, path: file.path.slice(variantBuildMediaDirectory.length + 1) }))
+  if (existsSync(variantMedia)) {
+    const problems = verifyEntries(variantMedia, listed)
+    if (problems.length) throw new Error(`固定变体制品介质校验失败：${problems.join('、')}`)
+  } else if (listed.length) throw new Error('固定变体制品介质缺失')
+  return { main, variantMedia }
 }
 
 /** 随包发行文件按业务来源固化，固定 Git 解包和现场升级共用；不依赖打包机 Node。 */
-export function restoreWorkspaceBusinessOutputs(dataRoot: string, commit: string, outputs: ReturnType<typeof verifyWorkspaceBusinessOutputs>) {
-  for (const { build, files } of outputs) {
-    const target = installedBuildPath(dataRoot, build, commit)
-    if (cachedFiles(target, build, commit, installedReceipt)) {
+export function restoreWorkspaceBusinessOutputs(dataRoot: string, commit: string, outputs: ReturnType<typeof verifyWorkspaceBusinessOutputs>, repository?: string) {
+  function install(build: BusinessBuild, files: FileEntry[], from: string, fixed: string) {
+    const target = installedBuildPath(dataRoot, build, fixed)
+    if (cachedFiles(target, build, fixed, installedReceipt)) {
       if (verifyEntries(dataPath(target, 'files'), files).length) throw new Error(`同一业务插件构建身份出现不同输出：${build.directory}`)
-      continue
+      return
     }
     mkdirSync(dirname(target), { recursive: true })
     const staging = mkdtempSync(join(dirname(target), 'install-'))
     try {
-      for (const entry of files) copyEntry(build.root, join(staging, 'files'), entry)
+      for (const entry of files) copyEntry(from, join(staging, 'files'), entry)
       chmodSync(staging, 0o755)
-      publishBuild(target, staging, build, commit, installedReceipt)
+      publishBuild(target, staging, build, fixed, installedReceipt)
     } finally { rmSync(staging, { recursive: true, force: true }) }
   }
+  const groups = new Set(existsSync(outputs.variantMedia) ? readdirSync(outputs.variantMedia) : [])
+  const frozen = repository ? [...variantBuilds(dataRoot, repository, repository, commit)].map(({ build, commit }) => {
+    const key = buildKey(build, commit, installedReceipt), group = dataPath(outputs.variantMedia, key)
+    const files = cachedFiles(group, build, commit, installedReceipt)
+    if (!files) throw new Error(`离线介质缺少固定变体制品：${build.directory}`)
+    groups.delete(key)
+    return { build, files, from: dataPath(group, 'files'), commit }
+  }) : []
+  if (groups.size) throw new Error('离线介质含未登记变体的构建产物')
+  for (const { build, files } of outputs.main) install(build, files, build.root, commit)
+  for (const item of frozen) install(item.build, item.files, item.from, item.commit)
 }

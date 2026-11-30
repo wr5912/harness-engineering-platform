@@ -6,9 +6,11 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
+import { businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, businessSourceSelector, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
 import { candidateDigest } from '../src/tasks/files.ts'
 import { resolveHarnessRuntime } from '../src/models/harness-runtime.ts'
+import { frozenBusinessRunIdentity } from '../src/evaluation/run-identity.ts'
+import { readEvaluationRun } from '../../store/evaluation-source.mts'
 import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
@@ -130,6 +132,85 @@ test('不同业务身份从各自 Git tag 恢复 Harness，不借用另一角色
     assert.equal(fixed.agent_id, f.id)
     assert.equal(fixed.source_commit, f.ref.slice(4))
   }
+})
+
+test('同提交中的两个变体分开装载，主线资产与变体登记不会串入运行摘要', async t => {
+  const f = businessFixture(t)
+  const parent = `business:${f.id}`, lower = `${parent}/variants/VAR-lower`, other = `${parent}/variants/VAR-other`
+  const firstPath = `agents/${f.id}/variants/VAR-lower`
+  const harness = readFileSync(join(f.candidate, 'harness.yaml'))
+  const role = 'dsh/workspace/AGENTS.md'
+  const realNestedAsset = 'dsh/workspace/variants/reference.md'
+  write(f.candidate, realNestedAsset, '业务自己的同名目录\n')
+  f.git(['add', '.']); f.git(['commit', '-m', '固定父版资产'])
+  const baseline = await businessDetailAsync(f.root, parent)
+  for (const [id, content] of [['VAR-lower', '第一份角色\n'], ['VAR-other', '另一份角色\n']]) {
+    const path = join(f.candidate, 'variants', id)
+    write(path, 'harness.yaml', harness)
+    write(path, role, content)
+    write(path, 'variant.json', JSON.stringify({ name: '登记标题' }))
+  }
+  const withDraft = await businessDetailAsync(f.root, parent)
+  assert.equal(withDraft.digest, baseline.digest)
+  assert.equal(withDraft.dirty, false)
+  assert.equal(withDraft.asset_commit, baseline.asset_commit)
+  assert.ok(withDraft.files.includes(realNestedAsset))
+  assert.ok(!withDraft.files.some(path => path.startsWith('variants/')))
+  f.git(['add', '.']); f.git(['commit', '-m', '固定两个算力变体'])
+  const commit = f.git(['rev-parse', 'HEAD']), fixedLower = `${lower}@${commit}`, fixedOther = `${other}@${commit}`
+  const snapshot = businessSource(f.root, fixedLower)
+  assert.equal(snapshot.candidate_root, `agents/${f.id}/dsh`)
+  assert.equal(snapshot.asset_root, `agents/${f.id}`)
+  assert.equal(snapshot.source_path, firstPath)
+  assert.equal(snapshot.variant_id, 'VAR-lower')
+  assert.equal(businessSourceSelector(f.root, lower, join(snapshot.repository_root, snapshot.asset_root)), fixedLower)
+  assert.equal(existsSync(join(snapshot.repository_root, snapshot.asset_root, 'variant.json')), false)
+  const fixedParent = businessSource(f.root, `${parent}@${commit}`)
+  assert.equal(existsSync(join(fixedParent.repository_root, fixedParent.asset_root, 'variants')), false)
+  assert.equal(businessRead(f.root, fixedLower, role).content, '第一份角色\n')
+  assert.equal(businessRead(f.root, fixedOther, role).content, '另一份角色\n')
+  assert.equal(businessRead(f.root, `${parent}@${commit}`, role).content, '原角色\n')
+  assert.equal((await businessListAsync(f.root)).agents[0].asset_commit, baseline.asset_commit)
+  const editable = businessAsset(f.root, lower, role)
+  assert.equal(editable.path, `${firstPath}/${role}`)
+  const draftLower = await businessDetailAsync(f.root, lower)
+  assert.equal((await businessDetailAsync(f.root, fixedLower)).digest, draftLower.digest)
+  const sibling = await businessDetailAsync(f.root, other)
+  write(f.business, `${firstPath}/variant.json`, JSON.stringify({ name: '改名' }))
+  assert.equal((await businessDetailAsync(f.root, lower)).digest, draftLower.digest)
+  assert.equal((await businessDetailAsync(f.root, lower)).dirty, false)
+  assert.equal(businessAsset(f.root, fixedLower, editable.path).editable, false)
+  assert.throws(() => businessAsset(f.root, parent, editable.path), /不属于/)
+  assert.throws(() => businessAsset(f.root, lower, 'variant.json'), /不属于/)
+  assert.throws(() => businessAsset(f.root, lower, `agents/${f.id}/${role}`), /不属于/)
+  assert.throws(() => runtimeSource(f.root, fixedLower, f.ref), /提交不一致/)
+  assert.throws(() => businessSource(f.root, `${lower}@evaluation%2Fv1`), /40 位 Git 提交/)
+  assert.throws(() => businessSource(f.root, `${parent}/variants/../VAR-lower`), /身份无效/)
+  await businessEdit(f.root, lower, [{ path: editable.path, expected_sha256: editable.sha256, content: '变体草稿更新\n' }])
+  assert.equal(businessRead(f.root, lower, role).content, '变体草稿更新\n')
+  assert.equal(businessRead(f.root, fixedLower, role).content, '第一份角色\n')
+  assert.notEqual((await businessDetailAsync(f.root, lower)).digest, draftLower.digest)
+  assert.equal((await businessDetailAsync(f.root, parent)).digest, baseline.digest)
+  assert.equal((await businessDetailAsync(f.root, other)).digest, sibling.digest)
+})
+
+test('封存 Run 的证据和导入保留变体身份，固定提交冲突时拒绝读取', t => {
+  const root = mkdtempSync(join(tmpdir(), 'business-variant-run-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const runId = 'run-11111111-1111-4111-8111-111111111111', commit = 'a'.repeat(40)
+  const source = `business:test-agent/variants/VAR-low@${commit}`
+  const manifest = { run_id: runId, status: 'completed', agent_id: 'test-agent', source_id: source, source_ref: `git:${commit}` }
+  const inputs = { run_id: runId, source_id: source, source_ref: `git:${commit}`, business_origin: { commit } }
+  const fail = message => { throw new Error(message) }
+  write(root, 'run.json', JSON.stringify(manifest))
+  write(root, 'inputs.lock.json', JSON.stringify(inputs))
+  write(root, 'summary.json', JSON.stringify({ run_id: runId, trial_count: 0 }))
+  assert.equal(frozenBusinessRunIdentity(runId, manifest, fail).experiment_id, source)
+  assert.equal(readEvaluationRun(root, runId).commit, commit)
+  const badSource = `git:${'b'.repeat(40)}`
+  assert.throws(() => frozenBusinessRunIdentity(runId, { ...manifest, source_ref: badSource }, fail), /不一致/)
+  write(root, 'inputs.lock.json', JSON.stringify({ ...inputs, source_ref: badSource }))
+  assert.throws(() => readEvaluationRun(root, runId), /不一致/)
 })
 
 test('固定来源从同一业务 Git tag 恢复角色与 Case，当前工作树和分支不改写', async t => {

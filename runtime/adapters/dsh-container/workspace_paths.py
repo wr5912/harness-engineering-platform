@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 from functools import cached_property, lru_cache
+from urllib.parse import unquote
 
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
@@ -88,15 +89,57 @@ def workspace_id(root: Path) -> str | None:
     return descriptor["id"] if descriptor else None
 
 
+_BUSINESS_SOURCE = re.compile(
+    r"business:(?P<agent>[a-z0-9]+(?:-[a-z0-9]+)*)(?:/variants/(?P<variant>VAR-[A-Za-z0-9][A-Za-z0-9_-]{0,90}))?"
+    r"(?:@(?P<revision>[^\s\\]+))?"
+)
+_BUSINESS_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def business_source_identity(source: str) -> tuple[str, str | None, str | None]:
+    """读取平台业务来源，固定变体只使用未编码的完整 Git 提交。"""
+    match = _BUSINESS_SOURCE.fullmatch(source) if isinstance(source, str) else None
+    if not match:
+        raise ValueError("业务来源身份无效")
+    agent, variant, revision = match.groups()
+    if revision is not None:
+        if variant:
+            if not _BUSINESS_COMMIT.fullmatch(revision):
+                raise ValueError("固定变体须使用完整 Git 提交")
+        else:
+            if re.search(r"%(?![0-9a-fA-F]{2})", revision):
+                raise ValueError("业务来源 Git 标签编码无效")
+            revision = unquote(revision, errors="strict")
+    return agent, variant, revision
+
+
+def fixed_business_source(source: str) -> bool:
+    try:
+        _agent, _variant, revision = business_source_identity(source)
+        return bool(revision and _BUSINESS_COMMIT.fullmatch(revision) and source.endswith("@" + revision))
+    except ValueError:
+        return False
+
+
 def instance_belongs_to_workspace(root: Path, manifest: dict) -> bool:
     """只接受当前 business source，拒绝旧 Experiment/Candidate 实例。"""
     if not isinstance(manifest, dict):
         return False
     source = manifest.get("source_id", "")
-    if not isinstance(source, str) or not re.fullmatch(r"business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s/\\]+)?", source):
+    try:
+        _agent, variant, revision = business_source_identity(source)
+    except ValueError:
         return False
     reference = manifest.get("source_ref")
     if reference is not None and (not isinstance(reference, str) or not re.fullmatch(r"git:[a-f0-9]{40}", reference)):
+        return False
+    if variant and (revision is None or reference != "git:" + revision):
+        return False
+    if variant and (manifest.get("agent_id") not in (None, _agent)
+                    or manifest.get("variant_id") not in (None, variant)
+                    or manifest.get("source_path") not in (None, f"agents/{_agent}/variants/{variant}")):
+        return False
+    if not variant and "/" in source:
         return False
     descriptor = workspace_descriptor(root)
     roots = [root.resolve(), *(Path(value).resolve() for value in (descriptor or {}).get("legacyRoots", []))]

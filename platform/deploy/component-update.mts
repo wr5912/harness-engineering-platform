@@ -167,9 +167,9 @@ export async function packComponent(options: PackOptions) {
         if (previous === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
         else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previous
       }
-      copyWorkspaceBusinessOutputs(candidate, peerRoot, commit)
+      copyWorkspaceBusinessOutputs(candidate, peerRoot, commit, candidate, staging)
       verifyBusinessImports(selectedData, candidate)
-      packWorkspaceBusinessArtifacts(staging, data)
+      packWorkspaceBusinessArtifacts(staging, data, candidate)
     } else {
       immediatelyAvailableData(candidate)
       verifyBusinessImports(candidate, peerRoot)
@@ -250,7 +250,7 @@ function assertPayloadMatchesGit(media: Media, checkout: string) {
   const prefix = componentPath(media.bundle.component) + '/'
   const carried = new Map(media.bundle.files.filter(entry => entry.path.startsWith(prefix))
     .map(entry => [entry.path.slice(prefix.length), entry]))
-  const outputs = media.artifact.businessOutputs?.flatMap(({ build, files }) =>
+  const outputs = media.artifact.businessOutputs?.main.flatMap(({ build, files }) =>
     files.map(file => join(build.root, file.path).slice(media.candidate.length + 1))) ?? []
   const external = new Map(media.artifact.frozen.map(({ asset }) => [
     `mcp/compositions/${asset.id}/versions/${asset.flowDigest}/bundle.json`, asset.sha256,
@@ -398,7 +398,7 @@ function restoreComponentArtifacts(media: Media, data: string, checkout: string)
     const artifacts = media.artifact.businessArtifacts!
     // 先核对洁净候选，然后发布只追加的对象及生成制品。
     restoreWorkspaceBusinessArtifacts(checkout, data, artifacts)
-    restoreWorkspaceBusinessOutputs(data, media.bundle.commit, media.artifact.businessOutputs!)
+    restoreWorkspaceBusinessOutputs(data, media.bundle.commit, media.artifact.businessOutputs!, checkout)
     return
   }
   for (const { id, output } of media.bundle.extensions ?? []) {
@@ -555,7 +555,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
     assertPayloadMatchesGit(media, checkout)
     if (media.bundle.component === businessComponent) {
       // 已认证业务生成制品也可被数据仓引用，在隔离候选中一起核对。
-      for (const { build, files } of media.artifact.businessOutputs!) {
+      for (const { build, files } of media.artifact.businessOutputs!.main) {
         const relative = build.root.slice(media.candidate.length + 1)
         for (const file of files) {
           const target = join(checkout, relative, file.path)

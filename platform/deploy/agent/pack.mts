@@ -58,6 +58,7 @@ export function previewAgentPackage(input: AgentPackageInput) {
   const knowledge = inspectKnowledge({ roots: knowledgeRoots(snapshot), mode: input.mode })
   return {
     agentId: snapshot.agentId, experimentId: snapshot.experimentId, profile: snapshot.source.profile ?? 'web', arch: input.arch, mode: input.mode,
+    ...(snapshot.source.variant_id ? { variantId: snapshot.source.variant_id, sourcePath: snapshot.source.source_path, sourceCommit: snapshot.git.commit } : {}),
     candidateSha256: snapshot.candidateSha256, dirty: snapshot.git.dirty,
     files: snapshot.files.map(file => ({ path: `harness/${file.sourcePath}`, sha256: file.sha256 })),
     omitted: snapshot.omitted,
@@ -159,6 +160,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       schemaVersion: 3, kind: 'standalone-agent', package: { name, arch: input.arch, mode: input.mode, createdAt: new Date().toISOString(), sensitive: true },
       source: { agentId: input.agentId, experimentId: input.experimentId, candidateSha256: snapshot.candidateSha256,
         commit: snapshot.git.commit, dirty: snapshot.git.dirty, profile: snapshot.source.profile ?? 'web',
+        ...(snapshot.source.variant_id ? { variantId: snapshot.source.variant_id, sourcePath: snapshot.source.source_path } : {}),
         paths: { workspace: 'harness/dsh/workspace', presets: 'harness/dsh/presets', managed: 'harness/dsh/managed',
           profilePatch: `harness/dsh/managed/${snapshot.source.patch}`, preset: `harness/dsh/presets/${snapshot.source.preset}` },
         harnessSha256: harnessDigest(join(staging, 'harness')), files: [], omitted: [] },

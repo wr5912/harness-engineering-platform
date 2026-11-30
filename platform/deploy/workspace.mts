@@ -64,7 +64,7 @@ export function packWorkspace(program: string, data: string, staging: string, wo
   ] as const) {
     const target = join(staging, path)
     const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree,
-      name === 'business' ? file => /^agents\/[^/]+\/dsh\/(?:managed|presets|workspace)\//.test(file) : undefined,
+      name === 'business' ? file => /^agents\/[^/]+\/(?:variants\/VAR-[A-Za-z0-9][A-Za-z0-9_-]{0,90}\/)?dsh\/(?:managed|presets|workspace)\//.test(file) : undefined,
       name === 'control' ? isControlWorkingFile : undefined)
     if (name === 'control') {
       assertManagerWorkspaceHistory(target)
@@ -76,10 +76,10 @@ export function packWorkspace(program: string, data: string, staging: string, wo
       copyManagerState(source, target, 'package')
       restrictManagerCredentialPermissions(target)
     }
-    if (name === 'business') copyWorkspaceBusinessOutputs(target, data, repository.commit)
+    if (name === 'business') copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging)
     repositories.push({ name, source, path, ...repository })
   }
-  packWorkspaceBusinessArtifacts(staging, data)
+  packWorkspaceBusinessArtifacts(staging, data, join(dirname(data), 'business-agents'))
   return { sourceRoot: root, repositories }
 }
 

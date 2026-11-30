@@ -18,6 +18,7 @@ const sharedInputs = [
   'runtime/adapters/dsh-web/src/resolve-runtime.ts',
   'platform/plugin/src/mcp/connections.ts',
   'platform/plugin/src/mcp/client-http.ts',
+  'platform/plugin/src/business-identity.ts',
   'platform/plugin/src/workspace.ts',
 ]
 const roleInputs = {

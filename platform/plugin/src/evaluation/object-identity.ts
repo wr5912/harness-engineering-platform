@@ -4,13 +4,14 @@ export type EvaluationExperiment = {
   id: string
   agent_id?: string
   is_variant?: boolean
+  variant_name?: string
   status?: string | null
   change?: Record<string, any>
 }
 
 export function evaluationObjectType(id: string, experiments: EvaluationExperiment[]): '智能体' | '变体' | '待核对' {
-  if (id.startsWith('business:')) return '智能体'
   const experiment = experiments.find(item => item.id === id)
+  if (id.startsWith('business:')) return experiment?.is_variant === true ? '变体' : '智能体'
   if (experiment?.is_variant === true || isVariantIdentity(id, experiment?.change)) return '变体'
   // 历史 EXP 也可能是变体，缺少可读声明时不按前缀猜测。
   if (!experiment || experiment.status === 'unavailable' || (!experiment.change && experiment.is_variant !== false)) return '待核对'

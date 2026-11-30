@@ -78,6 +78,7 @@ test('平台与 CLI 在共享实例状态中只接纳当前业务来源与明确
   const oldRoot = join(root, 'old program'), other = join(root, 'other workspace')
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-current', legacyRoots: [oldRoot] }))
   const source = 'business:example'
+  const variant = `${source}/variants/VAR-example`, commit = 'a'.repeat(40)
   const mount = base => ({ source_id: source, mounts: { workspace: join(base, 'evolution/experiments', source.slice(11), 'candidate/dsh/workspace') } })
   const cases = [
     [{ source_id: source, workspace_id: 'workspace-current', asset_root: root }, true],
@@ -96,6 +97,10 @@ test('平台与 CLI 在共享实例状态中只接纳当前业务来源与明确
     ...['', 'release v1', 'release/v1', 'release\\v1'].map(tag => [{ source_id: `${source}@${tag}`, asset_root: root }, false]),
     [{ source_id: source, asset_root: root, source_ref: 'git:main' }, false],
     [{ source_id: source, asset_root: root, source_ref: 'git:' + 'a'.repeat(40) }, true],
+    [{ source_id: `${variant}@${commit}`, agent_id: 'example', asset_root: root, source_ref: `git:${commit}` }, true],
+    [{ source_id: variant, asset_root: root }, false],
+    [{ source_id: `${variant}@${commit}`, agent_id: 'other-agent', asset_root: root }, false],
+    [{ source_id: `${variant}@${commit}`, asset_root: root, source_ref: `git:${'b'.repeat(40)}` }, false],
   ]
   const adapter = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/', import.meta.url))
   const python = 'import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from workspace_paths import instance_belongs_to_workspace; print(json.dumps([instance_belongs_to_workspace(Path(sys.argv[2]),v) for v in json.loads(sys.argv[3])]))'

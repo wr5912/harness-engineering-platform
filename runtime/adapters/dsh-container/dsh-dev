@@ -44,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from instance_startup import EVALUATION_STARTUP_QUEUE_SECONDS
 from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, effective_node, instance_desired_source, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
-from workspace_paths import InstancePortConflict, InstanceRegistry, instance_belongs_to_workspace, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
+from workspace_paths import InstancePortConflict, InstanceRegistry, business_source_identity, instance_belongs_to_workspace, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
 WEB_ADAPTER = ADAPTER.parent / "dsh-web"
@@ -1860,6 +1860,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "project": project,
         "source_id": contract["source_id"],
         "source_kind": contract["source_kind"],
+        **({key: contract[key] for key in ("variant_id", "source_path")} if contract.get("variant_id") else {}),
         **({"source_ref": contract["source_ref"]} if contract.get("source_ref") else {}),
         **({"mcp_fixture": contract["mcp_fixture"]} if contract.get("mcp_fixture") else {}),
         "mode": mode,
@@ -2242,6 +2243,13 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     validate_trusted_host(getattr(args, "trusted_host", None))
     source_ref = getattr(args, "source_ref", None)
     contract = resolve(args.source, repo=REPO, **({"source_ref": source_ref} if source_ref else {}))
+    if contract.get("variant_id") and not contract.get("source_ref"):
+        fail("变体实例须使用已冻结的 Git 提交")
+    switch_from = getattr(args, "expected_source_switch_from", None)
+    if switch_from:
+        if not getattr(args, "replace", False) or args.analysis_workspace:
+            fail("切换算力变体须使用已核对的同一业务实例和 --replace")
+        contract["source_switch_from"] = switch_from
     fixture_file = getattr(args, "mcp_fixture", None)
     if fixture_file:
         if business_file or args.analysis_workspace:
@@ -2255,6 +2263,8 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         fail("SDK 版本使用 sdk-run 提交真实输入，不启动空闲 Web 服务")
     args.name = args.name or f"{contract['agent_id']}-{PURPOSES[args.mode]}"
     current = existing_instance(args.name)
+    if switch_from and (current is None or current[1].get("source_id") != switch_from):
+        fail("实例来源在变体切换前已变化，请重新预览")
     if current is not None:
         if provider_bindings is not None:
             fail("已有实例继续使用原提供方绑定，不能通过启动参数覆盖")
@@ -2310,7 +2320,8 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         candidate = contract["candidate_source_root"]
         dry_run = bool(getattr(args, "dry_run", False))
         prepared = business_command(["--prepare-managed", str(REPO)], {"candidate": candidate, "dryRun": dry_run,
-                                                                     "sourceRef": contract.get("source_ref")})
+                                                                     "sourceRef": contract.get("source_ref"),
+                                                                     "sourcePath": contract.get("source_path")})
         if prepared["managed"] != contract["managed"]:
             contract["managed_source"] = contract["managed"]
         contract["managed"] = prepared["managed"]
@@ -2329,7 +2340,8 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
                                                **({"startupModes": recorded_modes} if recorded_modes else {}),
                                                **({"providerBindings": launch_bindings} if launch_bindings is not None else {}),
                                                **({"expectedProviderConfigSha256": provider_digest} if provider_digest else {}),
-                                               **({"sourceCandidate": managed_candidate, "sourceRef": contract.get("source_ref")} if managed_candidate else {}),
+                                               **({"sourceCandidate": managed_candidate, "sourceRef": contract.get("source_ref"),
+                                                   "sourcePath": contract.get("source_path")} if managed_candidate else {}),
                                                "sourcePaths": {key: contract[key] for key in ("workspace", "presets", "managed")}})
         if launch["assetRoot"] != str(REPO):
             fail("业务启动配置的数据根必须与当前 --repo 一致")
@@ -2433,6 +2445,8 @@ def build_plan(args: argparse.Namespace, contract: dict, project_origin: dict | 
         "source_id": contract["source_id"],
         "source_kind": contract["source_kind"],
         "image_tag": contract["image"]["local_image_tag"],
+        **({key: contract[key] for key in ("source_ref", "source_path", "variant_id") if key in contract}),
+        **({"source_switch_from": contract["source_switch_from"]} if contract.get("source_switch_from") else {}),
         "image_build_fingerprint": contract["image"].get("build_fingerprint"),
         **({"image_id": contract["image"]["image_id"]} if contract["image"].get("image_id") else {}),
         **({"launch_digest": contract["launch_digest"]} if contract.get("launch_digest") else {}),
@@ -2675,7 +2689,8 @@ def asset_contract(manifest: dict) -> dict:
     source = instance_desired_source(manifest, repo=REPO)
     source_ref = manifest.get("source_ref")
     if source_ref:
-        selector = source.split("@", 1)[0] + "@" + source_ref.removeprefix("git:")
+        _agent, variant, _revision = business_source_identity(source)
+        selector = source if variant else source.split("@", 1)[0] + "@" + source_ref.removeprefix("git:")
         contract = resolve(selector, repo=REPO, source_ref=source_ref)
         # 固定提交确定文件内容，原来源 ID 仍用于比较实际装载回执。
         contract["source_id"] = source
@@ -3895,6 +3910,8 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
     """复用来源、镜像、模型与运行投影校验，交由 TS SDK 应用管理进程。"""
     _sdk_cancel_checkpoint(args)
     contract = resolve(args.source, repo=REPO)
+    if contract.get("variant_id") and not contract.get("source_ref"):
+        fail("变体实例须使用已冻结的 Git 提交")
     if contract.get("profile") != "sdk":
         fail("sdk-run 仅接受声明 profile: sdk 的版本")
     args.name = args.instance
@@ -4173,6 +4190,7 @@ def instance_entry(target: Path, manifest: dict, observation: dict | None = None
         "observed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "source_id": manifest.get("source_id"),
         "source_kind": manifest.get("source_kind"),
+        **({key: manifest[key] for key in ("variant_id", "source_path") if key in manifest} if manifest.get("variant_id") else {}),
         **({"source_ref": source_ref} if isinstance(source_ref, str) and re.fullmatch(r"git:[a-f0-9]{40}", source_ref) else {}),
         "mode": manifest.get("mode"),
         "purpose": manifest.get("purpose", PURPOSES.get(manifest.get("mode"), manifest.get("mode"))),
@@ -4974,13 +4992,24 @@ def validate_existing_identity(name: str, manifest: dict, contract: dict, mode: 
     existing_source = manifest.get("source_id")
     existing_mode = manifest.get("mode")
     existing_analysis = (manifest.get("mounts") or {}).get("analysis_workspace")
-    existing_business = re.fullmatch(r"business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?", existing_source or "")
-    selected_business = re.fullmatch(r"business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?", contract["source_id"])
+    existing_business = selected_business = None
+    try:
+        existing_business = business_source_identity(existing_source)
+        selected_business = business_source_identity(contract["source_id"])
+    except ValueError:
+        pass
     same_source = isinstance(existing_source, str) and (
         existing_source == contract["source_id"]
-        or bool(existing_business and selected_business and existing_business[1] == selected_business[1]
-                and manifest.get("agent_id", existing_business[1]) == contract.get("agent_id", selected_business[1]))
+        or bool(existing_business and selected_business and existing_business[:2] == selected_business[:2]
+                and manifest.get("agent_id", existing_business[0]) == contract.get("agent_id", selected_business[0]))
     )
+    if contract.get("source_switch_from"):
+        fixed_existing = re.fullmatch(r"git:[a-f0-9]{40}", manifest.get("source_ref") or "") \
+            or (existing_business and re.fullmatch(r"[a-f0-9]{40}", existing_business[2] or ""))
+        same_source = bool(existing_business and selected_business and contract["source_switch_from"] == existing_source
+                           and existing_business[0] == selected_business[0] == manifest.get("agent_id") == contract.get("agent_id")
+                           and existing_business[1] != selected_business[1]
+                           and fixed_existing and re.fullmatch(r"[a-f0-9]{40}", selected_business[2] or ""))
     if not same_source or existing_mode != mode \
             or existing_analysis != analysis_workspace:
         fail(
@@ -5230,6 +5259,7 @@ def main() -> None:
     up.add_argument("--port", type=int, help="宿主 Web 端口；新实例从 HEP_INSTANCE_PORT_RANGE 自动选择")
     up.add_argument("--dry-run", action="store_true", help="只输出实例计划，不写状态；受管入口检查选定镜像")
     up.add_argument("--expected-launch-digest", help="管理入口已确认的启动计划摘要")
+    up.add_argument("--expected-source-switch-from", help="变体切换预览中的实例原固定业务来源")
     up.add_argument("--retain-runtime-env", action="append", metavar="NAME", help="把当前实例中已保存的变量明确保留为实例覆盖")
     up.add_argument("--replace", action="store_true",
                     help="先停止同名实例自身的容器（保留 HOME 数据卷）再启动；用于重载配置或迁移旧状态")

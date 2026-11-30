@@ -3,6 +3,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, wr
 import { dirname, join, relative, resolve } from 'node:path'
 import { DEFAULT_SCHEMA, Type, dump, load } from 'js-yaml'
 import { businessAgentsRoot } from '../workspace.ts'
+import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID } from '../business-identity.ts'
 
 export type HarnessModelSelection = { provider: string; model: string; reasoningEffort?: string }
 export interface HarnessRuntime {
@@ -89,12 +90,17 @@ export function assertCandidatePath(candidate: string, file: string, directory =
 export function assertRuntimeCandidateOrigin(assetRoot: string, candidatePath: string): string {
   const candidate = resolve(candidatePath), root = resolve(assetRoot)
   const business = businessAgentsRoot(assetRoot), businessPath = relative(business, candidate)
-  if (/^agents\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(businessPath)) {
+  if (businessAssetPath(businessPath)) {
     assertCandidatePath(business, businessPath, true)
     return candidate
   }
   const cached = relative(root, candidate)
   if (/^\.local\/business-sources\/[a-f0-9]{40}\/[a-z0-9-]+\/agents\/[a-z0-9-]+$/.test(cached)) {
+    assertCandidatePath(root, cached, true)
+    return candidate
+  }
+  const variant = /^\.local\/business-sources\/[a-f0-9]{40}\/_variants\/([^/]+)\/([^/]+)\/agents\/([^/]+)$/.exec(cached)
+  if (variant && variant[1] === variant[3] && BUSINESS_AGENT_ID.test(variant[1]) && BUSINESS_VARIANT_ID.test(variant[2])) {
     assertCandidatePath(root, cached, true)
     return candidate
   }
@@ -107,10 +113,17 @@ export function assertRuntimeCandidateOrigin(assetRoot: string, candidatePath: s
   return candidate
 }
 
+function businessAssetPath(path: string): boolean {
+  const [scope, agent, variants, variant, ...more] = path.split('/')
+  return scope === 'agents' && Boolean(agent) && BUSINESS_AGENT_ID.test(agent)
+    && (variants === undefined || variants === 'variants' && Boolean(variant) && BUSINESS_VARIANT_ID.test(variant) && !more.length)
+}
+
 export function resolveHarnessRuntime(assetRoot: string, agentId: string, candidatePath?: string): HarnessRuntime | undefined {
   if (!candidatePath) return undefined
   const candidate = assertRuntimeCandidateOrigin(assetRoot, candidatePath)
-  const business = candidate === join(businessAgentsRoot(assetRoot), 'agents', agentId) || /^\.local\/business-sources\/[a-f0-9]{40}\//.test(relative(resolve(assetRoot), candidate))
+  const business = businessAssetPath(relative(businessAgentsRoot(assetRoot), candidate))
+    || /^\.local\/business-sources\/[a-f0-9]{40}\//.test(relative(resolve(assetRoot), candidate))
   const identity = object(load(readFileSync(assertCandidatePath(business ? candidate : dirname(candidate), business ? 'harness.yaml' : 'change.yaml'), 'utf8')))
   if ((business ? object(identity.agent).id : identity.agent_id) !== agentId) throw new Error('运行绑定的来源 Agent 不一致')
   const runtime = parseHarnessRuntime(readFileSync(assertCandidatePath(candidate, 'harness.yaml'), 'utf8'))

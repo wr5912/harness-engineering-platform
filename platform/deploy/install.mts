@@ -354,7 +354,7 @@ export function install(options: InstallOptions): InstallReport {
       } } : manifest
       alignBusinessRepository(actual, prefix, dataRoot)
       if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
-      if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs)
+      if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
     } finally { process.env.PATH = previousPath }
     restrictManagerCredentialPermissions(workspace?.managerHome ?? workspaceLocalPath(dataRoot, 'platform-home'))
     if (options.skipPrepare) {

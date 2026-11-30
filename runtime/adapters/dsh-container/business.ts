@@ -451,8 +451,8 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (process.argv[2] === '--prepare-managed') {
-      const { candidate, dryRun, sourceRef } = JSON.parse(readFileSync(0, 'utf8'))
-      console.log(JSON.stringify(prepareManagedMount(candidate, resolve(process.argv[3]!), dryRun === true, sourceRef)))
+      const { candidate, dryRun, sourceRef, sourcePath } = JSON.parse(readFileSync(0, 'utf8'))
+      console.log(JSON.stringify(prepareManagedMount(candidate, resolve(process.argv[3]!), dryRun === true, sourceRef, sourcePath)))
       process.exit(0)
     }
     if (process.argv[2] === '--prepare-mounts') {
@@ -545,7 +545,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const access = readRuntimeBusinessAccess(config.assetRoot)
     const modes = businessLaunchModes(access, input)
     const overlay = input?.sourceCandidate && join(input.sourceCandidate, 'dsh/managed') === input.sourcePaths?.managed
-      ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef) : undefined
+      ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef, input.sourcePath) : undefined
     const digest = input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
     if (input?.compose && input?.sourcePaths && digest !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
     console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : {

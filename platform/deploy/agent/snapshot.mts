@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
+import { businessAssetRootExclusions, businessGitPathspec, businessIdentity } from '../../plugin/src/business-identity.ts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { assertStandaloneVersionSupported } from '../../plugin/src/agents/version-source.ts'
 import { collectEntries, sha256File } from '../manifest.mts'
@@ -15,8 +16,8 @@ const allowedRoots = new Map([['dsh/workspace', 'workspace'], ['dsh/presets', 'p
 const omittedPart = new Set(['.local', '.env', '.venv', 'venv', 'RuntimeHOME', 'sessions', 'cache', '.git', 'node_modules', '__pycache__'])
 const localArch = () => process.arch === 'arm64' ? 'arm64' : 'amd64'
 
-function candidateEntries(candidate: string, artifacts?: ReadonlyMap<string, BusinessArtifact>) {
-  const files = candidateFiles(candidate, ['.venv', 'venv'])
+function candidateEntries(candidate: string, artifacts?: ReadonlyMap<string, BusinessArtifact>, rootExclusions: string[] = []) {
+  const files = candidateFiles(candidate, ['.venv', 'venv'], rootExclusions)
   // candidateFiles 按目录分量排序，保留工作区原位文件与从制品库读取时的同一摘要。
   const paths = artifacts?.size
     ? [...new Set([...files, ...artifacts.keys()])].map(path => path.replaceAll('/', '\0')).sort().map(path => path.replaceAll('\0', '/'))
@@ -36,13 +37,13 @@ function entriesDigest(entries: ReturnType<typeof candidateEntries>) {
 }
 
 /** 与现有 Candidate 摘要相同口径，大权重文件通过流式系统校验避免读入 Host 内存。 */
-export function agentCandidateDigest(candidate: string, artifacts?: ReadonlyMap<string, BusinessArtifact>): string {
-  return entriesDigest(candidateEntries(candidate, artifacts))
+export function agentCandidateDigest(candidate: string, artifacts?: ReadonlyMap<string, BusinessArtifact>, rootExclusions: string[] = []): string {
+  return entriesDigest(candidateEntries(candidate, artifacts, rootExclusions))
 }
 
-function gitState(root: string) {
+function gitState(root: string, pathspec: string[]) {
   const invoke = (args: string[]) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024 })
-  const head = invoke(['rev-parse', 'HEAD']), status = invoke(['status', '--porcelain'])
+  const head = invoke(['rev-parse', 'HEAD']), status = invoke(['status', '--porcelain', '--', ...pathspec])
   return { commit: head.status === 0 ? head.stdout.trim() : 'unknown', dirty: status.status !== 0 || Boolean(status.stdout.trim()) }
 }
 
@@ -76,11 +77,11 @@ function portableDependencyPath(candidate: string, directory: string) {
   return path === '..' || path.startsWith('../') ? `candidate/${relative(candidate, directory).split(sep).join('/')}` : path
 }
 
-export function pythonPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = []): DependencyPackage[] {
+export function pythonPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = [], rootExclusions: string[] = []): DependencyPackage[] {
   const result: DependencyPackage[] = []
   let preparedPackages: Array<{ path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }> = []
   try { preparedPackages = JSON.parse(readFileSync(join(input.resourcesDir!, 'resources.json'), 'utf8')).dependencies ?? [] } catch { /* 未准备的资源保持明确缺口。 */ }
-  for (const declaration of candidateFiles(candidate, ['.venv', 'venv'])) {
+  for (const declaration of candidateFiles(candidate, ['.venv', 'venv'], rootExclusions)) {
     if ((!/^dsh\/(?:workspace|managed)\//.test(declaration) && !extraDirectories.some(root => declaration.startsWith(root + '/'))) || declaration.split('/').some(name => omittedPart.has(name))) continue
     const filename = declaration.split('/').at(-1)!
     if (!/^(?:requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(filename)) continue
@@ -195,6 +196,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const repository = source.repository_root
   assertStandaloneVersionSupported(source)
   if (source.agent_id !== input.agentId) throw new Error('所选版本不属于当前智能体')
+  if (source.variant_id && !source.source_commit) throw new Error('导出算力变体须选择固定 Git 提交')
   if (!source.preset_id) throw new Error('独立运行包需要 Harness 的 preset_id')
   const candidate = resolve(repository, source.candidate_root, '..')
   if (source.profile === 'sdk' && source.profile_manifest) {
@@ -203,14 +205,16 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (!Array.isArray(bundles) || JSON.stringify(bundles) !== JSON.stringify(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'])) throw new Error('当前 SDK 独立运行包只支持原生 dsh-base 与 dsh-sdk-app Profile；额外或不同的 bundle 尚未承接，请使用平台实例运行')
     if (Object.keys(profile.dependencies ?? {}).some(name => !['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'].includes(name))) throw new Error('当前 SDK 独立运行包尚未承接额外的 Profile 插件依赖，请使用平台实例运行')
   }
-  const git = source.source_commit ? { commit: source.source_commit, dirty: false } : gitState(source.business_repository)
+  const git = source.source_commit ? { commit: source.source_commit, dirty: false }
+    : gitState(source.business_repository, businessGitPathspec(businessIdentity(source.source_id)))
   const artifacts = new Map(businessArtifacts(candidate, input.assetRoot))
   for (const [path, file] of preparedBusinessOutputs(candidate, input.assetRoot, git.commit, !source.source_commit,
-    source.source_commit ? source.business_repository : undefined)) {
+    source.source_commit ? source.business_repository : undefined, source.source_path)) {
     if (artifacts.has(path)) throw new Error(`业务插件构建输出不能同时是锁定制品：${path}`)
     artifacts.set(path, file)
   }
-  const entries = candidateEntries(candidate, artifacts)
+  const rootExclusions = businessAssetRootExclusions(source.variant_id)
+  const entries = candidateEntries(candidate, artifacts, rootExclusions)
   const digest = entriesDigest(entries)
   if (input.expectedCandidateSha256 && digest !== input.expectedCandidateSha256) console.error('提醒：资产与预览摘要不同；继续导出当前已保存文件')
   const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
@@ -233,7 +237,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (!files.some(file => file.sourcePath === path)) throw new Error(`SDK 版本缺少接入资产：${path}`)
   }
   for (const path of extraRoots) if (!files.some(file => file.sourcePath === path || file.sourcePath.startsWith(path + '/'))) throw new Error(`Harness 运行资产未包含在快照中：${path}`)
-  const dependencies = [...dependencyPackages(candidate, input, projectDirectories), ...pythonPackages(candidate, input, projectDirectories)]
+  const dependencies = [...dependencyPackages(candidate, input, projectDirectories), ...pythonPackages(candidate, input, projectDirectories, rootExclusions)]
   let image: { tag?: string; id?: string } = targetImage ?? {}
   if (!targetImage && input.resourcesDir) try { image = JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).image ?? {} } catch { /* 运行资源缺失由调用方报告。 */ }
   const matchesTarget = (dependency: DependencyPackage) => !dependency.preparedTarget || !image.id || dependency.preparedTarget.imageId === image.id && dependency.preparedTarget.image === image.tag
@@ -257,7 +261,7 @@ export function copyAgentSnapshot(snapshot: AgentSourceSnapshot, staging: string
     if (copiedDigest !== file.sha256) console.error(`提醒：导出期间文件变化，已记录实际复制摘要：${file.sourcePath}`)
     file.sha256 = copiedDigest
   }
-  if (agentCandidateDigest(snapshot.candidate, snapshot.artifacts) !== snapshot.candidateSha256) {
+  if (agentCandidateDigest(snapshot.candidate, snapshot.artifacts, businessAssetRootExclusions(snapshot.source.variant_id)) !== snapshot.candidateSha256) {
     snapshot.git.dirty = true
     console.error('提醒：导出期间来源摘要变化；包内清单记录实际复制文件')
   }

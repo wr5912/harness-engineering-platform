@@ -22,6 +22,8 @@ import type { DocumentReader } from './documents.ts'
 import { collectDecisionReviewInput } from './decision-review-input.ts'
 import { assistantModelCatalog } from './model-catalog.ts'
 import type { BrowserInspector } from './browser.ts'
+import { finalizeVariantGeneration, prepareVariantGeneration, variantGenerationInput, variantGenerationStatus } from '../agents/variant-generation.ts'
+import { readBusinessIdentity } from '../business-identity.ts'
 
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
@@ -52,6 +54,7 @@ for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-
 for (const action of ['control/status', 'compositionDetails']) readActions.add(action)
 for (const action of ['documents/read', 'documents/inspect', 'documents/status']) readActions.add(action)
 for (const action of feedbackReadActions) readActions.add(action)
+for (const action of ['compute-variants/list', 'compute-variants/resolve', 'compute-variants/status']) readActions.add(action)
 readActions.add('cases/renumber-preview')
 readActions.add('cases/reorder-preview')
 readActions.add('versions/migration-plan')
@@ -723,7 +726,25 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
           const { state } = await inspect(id, signal)
           const previous = state.submissions?.[requestId]
           const repository = state.repository ?? resolveRepository(root)
-          const frozenContext = previous?.frozen_context ?? freezeTaskContext(object(body.context ?? taskContext), repository, taskContext)
+          const requested = object(body.context ?? taskContext)
+          let context = requested
+          if (!previous && body.task && requested.workflow === 'compute-variants' && requested.generation_intent === 'implement') {
+            const generation = variantGenerationInput(requested, requestId)
+            const parentRef = 'git:' + String(requested.source_commit)
+            for (const runId of generation.source_run_ids) {
+              const run = await dispatch('agents', 'runs/show', { run_id: runId }, signal)
+              const runSource = readBusinessIdentity(run.value?.source?.source_id ?? requested.source_id)
+              if (!run.ok || run.value?.manifest?.status !== 'completed' || run.value?.manifest?.agent_id !== generation.agent_id
+                || runSource?.id !== generation.agent_id || runSource.variantId
+                || run.value?.source?.source_ref !== parentRef || run.value?.source?.candidate_sha256 !== generation.parent_sha256) {
+                throw new Error('代表 Run 未完成或与固定父版及资产摘要不一致')
+              }
+            }
+            const prepared = prepareVariantGeneration(root, generation, id)
+            context = { ...requested, request_id: requestId, variant_request_id: prepared.request_id, variant_id: prepared.variant_id,
+              variant_source_id: prepared.working_source_id, variant_source_path: prepared.source_path, parent_source_id: prepared.parent_source_id }
+          }
+          const frozenContext = previous?.frozen_context ?? freezeTaskContext(context, repository, taskContext)
           const fingerprint = createHash('sha256').update(JSON.stringify({ task: body.task ?? null, context: frozenContext })).digest('hex')
           if (previous && previous.fingerprint !== fingerprint) throw new Error('同一任务提交标识的内容已改变，未重复投递')
           if (previous?.state === 'accepted') return result(true, { session_id: id, request_id: requestId, operation_id: previous.operation_id ?? requestId, context_id: previous.context_id ?? frozenContext.context_id, accepted: true }) as any
@@ -737,7 +758,8 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
               await inspect(id, signal)
               // 锁定版 DSH 按 requestId 核对收件箱和 user/message，重试沿用原生去重身份。
               const notice = sourceNotice(repository.id)
-              await services.controller.prompt({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text: String(body.task) }, ...(notice ? [{ type: 'text', text: notice }] : []), ...(body.context ? [{ type: 'text', text: `平台任务上下文：${JSON.stringify(redactAssistant(normalizeManagementContext(object(body.context))))}` }] : [])] }, signal)
+              const promptContext = frozenContext.variant_request_id ? frozenContext : normalizeManagementContext(object(body.context ?? {}))
+              await services.controller.prompt({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text: String(body.task) }, ...(notice ? [{ type: 'text', text: notice }] : []), ...(body.context ? [{ type: 'text', text: `平台任务上下文：${JSON.stringify(redactAssistant(promptContext))}` }] : [])] }, signal)
             }
             await record(id, { kind: 'submission', owner_session_id: id, request_id: requestId, operation_id: previous?.operation_id ?? requestId, context_id: frozenContext.context_id, frozen_context: redactAssistant(frozenContext), fingerprint, state: 'accepted' })
           } catch (error) {
@@ -867,6 +889,30 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
         }
         if (domain === 'agents' && args.action.startsWith('compute-variants/') && input.human_confirmed !== undefined) throw new Error('人员复核只能在算力变体界面由用户完成，助手不得提供 human_confirmed')
         if (domain === 'agents' && args.action === 'compute-variants/rename' && ['decision', 'variant_kind', 'end_confirmed', 'outcome', 'compute_variant_decision'].some(key => input[key] !== undefined)) throw new Error('变体改名只允许修改 variant_name，不能更改研究结论或 end 状态')
+        if (domain === 'agents' && args.action === 'compute-variants/status') {
+          const value = variantGenerationStatus(root, input.request_id, id)
+          return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'completed', result: { ok: true, value } })
+        }
+        const variantTask = state.task_context.workflow === 'compute-variants' ? state.task_context : undefined
+        if (variantTask?.generation_intent === 'plan_only' && !readActions.has(args.action)) {
+          throw new Error('当前任务仅策划。生成变体请从智能体详情发起。')
+        }
+        if (domain === 'agents' && args.action === 'compute-variants/finalize') {
+          if (!variantTask?.variant_request_id || input.request_id !== variantTask.variant_request_id) throw new Error('请使用当前已授权的生成请求')
+          const value = await finalizeVariantGeneration(root, input, id, exec.signal)
+          services.notify(['agents', 'catalog', 'assistant'], [id])
+          return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'completed', result: { ok: true, value } })
+        }
+        if (domain === 'agents' && variantTask?.variant_request_id && ['edit/apply', 'assets/build', 'assets/dependencies/prepare'].includes(args.action)) {
+          const target = variantGenerationStatus(root, variantTask.variant_request_id, id)
+          const source = args.action === 'edit/apply' ? input.source_id ?? input.experiment_id : input.experiment_id
+          if (target.status !== 'draft' || source !== target.working_source_id
+            || [input.source_id, input.experiment_id].some(value => value !== undefined && value !== target.working_source_id)) {
+            throw new Error('本任务只允许修改和构建已分配的变体草稿')
+          }
+          const receipt = await dispatch(domain, args.action, input, exec.signal)
+          return wireValue({ kind: 'platform-operation', domain, action: args.action, state: receiptFailed(receipt) ? 'failed' : 'completed', result: receipt })
+        }
         if (domain === 'agents' && ['datasets/preview', 'datasets/review'].includes(args.action)) {
           input.assistant_session_id = id
           input.assistant_model = state.model ?? null

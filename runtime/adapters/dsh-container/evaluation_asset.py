@@ -11,13 +11,10 @@ import re
 import stat
 
 from evaluation_contract import parse_evaluation
-from workspace_paths import workspace_descriptor, workspace_local_path
+from workspace_paths import fixed_business_source, workspace_descriptor, workspace_local_path
 
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
-FIXED_SOURCE = re.compile(r"business:[a-z0-9]+(?:-[a-z0-9]+)*@[0-9a-f]{40}")
-
-
 def _read_private_file(directory: int, name: str) -> bytes:
     with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory), "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -28,7 +25,7 @@ def _read_private_file(directory: int, name: str) -> bytes:
 
 def read_independent_evaluation(repo: Path, asset_id: str, source: str, *, shared_evaluation_store: bool = False):
     if (not isinstance(asset_id, str) or not SHA256.fullmatch(asset_id)
-            or not isinstance(source, str) or not FIXED_SOURCE.fullmatch(source)):
+            or not fixed_business_source(source)):
         raise ValueError("独立评测须指定资产清单 SHA-256 和固定业务提交")
     repo = repo.resolve(strict=True)
     mode = repo.stat()
@@ -91,7 +88,7 @@ def read_independent_evaluation(repo: Path, asset_id: str, source: str, *, share
                     or manifest["workspace_id"] != descriptor["id"]
                     or manifest["origin_workspace_id"] != origin or manifest["authorization_sha256"] != approval
                     or not isinstance(sources, list) or source not in sources
-                    or any(not isinstance(value, str) or not FIXED_SOURCE.fullmatch(value) for value in sources)):
+                    or any(not fixed_business_source(value) for value in sources)):
                 raise ValueError("独立评测资产未获当前工作区和固定来源的授权")
             content = _read_private_file(directory, "evaluation.md")
     except OSError as error:

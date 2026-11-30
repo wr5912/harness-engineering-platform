@@ -5,7 +5,7 @@ try {
   const [root, id, commit] = process.argv.slice(2)
   if (!root) throw new Error('缺少数据工作区')
   if (!id) throw new Error('请指定业务来源或旧版本 ID')
-  const source = id.startsWith('business:') ? businessSource(root, id.slice(9))
+  const source = id.startsWith('business:') ? businessSource(root, id)
     : versionSource(root, id, commit)
   process.stdout.write(JSON.stringify(source))
 } catch (error) {

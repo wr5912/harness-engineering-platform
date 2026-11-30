@@ -74,6 +74,8 @@ export interface AgentPackageManifest {
   package: { name: string; arch: Arch; mode: DeploymentMode; createdAt: string; sensitive: true }
   source: {
     agentId: string; experimentId: string; candidateSha256: string; commit: string; dirty: boolean; profile?: 'web' | 'sdk'
+    variantId?: string
+    sourcePath?: string
     paths: { workspace: string; presets: string; managed: string; profilePatch: string; preset: string }
     harnessSha256?: string
     files: AgentSourceSnapshot['files']; omitted: string[]

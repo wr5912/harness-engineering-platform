@@ -38,6 +38,7 @@ function page({ active = true, target, intercept, updates } = {}) {
       const override = intercept?.(endpoint, payload)
       if (override !== undefined) return await override
       if (endpoint === 'agents/business/list') return { ok: true, value: { agents: ['first-agent', 'second-agent'].map(id => catalog(id)), errors: {} } }
+      if (endpoint === 'agents/compute-variants/list') return { ok: true, value: { variants: [], errors: {} } }
       if (endpoint === 'agents/business/detail') return { ok: true, value: { ...catalog(payload.agent_id), source_id: payload.source, tag: 'v1' } }
       if (endpoint === 'agents/runs/index') return { ok: true, value: { experiments: ['001', '002'].map(version => ({ experiment_id: `EXP-${payload.agent_id}-${version}`, runs: [{ run_id: 'run-11111111-1111-4111-8111-111111111111', status: 'completed', effective_verdict: 'failed', created_at: '2026-10-20T08:00:00Z' }] })) } }
       if (endpoint === 'agents/runs/show') return { ok: true, value: { run_id: payload.run_id, manifest: { status: 'completed' }, cases: [{ case_id: 'CASE-008', frozen: { title: '完整读取分页台账' }, trials: [{ verdict: 'failed' }] }, { case_id: 'CASE-012', frozen: { title: '台账服务异常处理' }, trials: [{ verdict: 'inconclusive' }] }] } }
@@ -57,9 +58,11 @@ function page({ active = true, target, intercept, updates } = {}) {
   return { render, settle, nodes, rawNodes, text, button, calls, contexts, navigations, history, assistantTasks, props, listeners, reveals, dialogs, setConfirm: value => { confirm = value } }
 }
 
-test('保持详情页布局与四个页签，只读取业务仓，暂无 tag 不伪造版本', async () => {
+test('保留左侧智能体和变体页签，详情的四个页签读取业务仓版本', async () => {
   const ui = page(); await ui.settle()
-  assert.deepEqual(ui.nodes().filter(node => node.props?.role === 'tab').map(node => ui.text(node)), ['概览', '描述与技能', 'Harness 资产', '低算力变体'])
+  const tabs = ui.nodes().filter(node => node.props?.role === 'tab')
+  assert.deepEqual(tabs.filter(node => node.props.id.startsWith('agent-tab-')).map(node => ui.text(node)), ['概览', '描述与技能', 'Harness 资产', '低算力变体'])
+  assert.deepEqual(tabs.filter(node => node.props.id.startsWith('agent-list-tab-')).map(node => ui.text(node).trim().split(' ')[0]), ['智能体', '变体'])
   assert.ok(ui.calls.some(call => call.endpoint === 'agents/business/list'))
   assert.equal(ui.calls.some(call => call.endpoint === 'agents/list'), false)
   assert.match(ui.text(ui.render()), /当前工作树/)
@@ -200,4 +203,25 @@ test('SDK 资产保留 SDK 调试与文档入口', async () => {
   assert.ok(ui.button('SDK 调试')); assert.ok(ui.button('接入文档'))
   assert.equal(ui.button('进入对话'), undefined)
   assert.equal(ui.button('发起评测'), undefined)
+})
+
+test('变体资料仍在读取时点开资产，路由与后续读取都保留固定变体', async () => {
+  const id = 'VAR-fixture', commit = 'a'.repeat(40), parent = 'b'.repeat(40)
+  const item = { id, agent_id: 'first-agent', variant_name: '固定变体测试', compute_tier: 'low',
+    source_id: `business:first-agent/variants/${id}@${commit}`, source_commit: commit,
+    parent_source_id: `business:first-agent@${parent}`, parent_commit: parent, source_path: `agents/first-agent/variants/${id}`, revision: 'c'.repeat(64) }
+  let readDetail
+  const ui = page({ target: { page: 'agents', list_view: 'variants', agent_id: item.agent_id, version_id: id }, intercept(endpoint, body) {
+    if (endpoint === 'agents/compute-variants/list') return { ok: true, value: { variants: [item], errors: {} } }
+    if (endpoint === 'agents/business/detail' && body.source === item.source_id) return new Promise(resolve => { readDetail = resolve })
+  } })
+  await ui.settle()
+  assert.equal(typeof readDetail, 'function')
+  ui.button('查看变体资产').props.onClick()
+  await ui.settle()
+  assert.equal(ui.navigations.at(-1).source_id, item.source_id)
+  assert.equal(ui.calls.some(call => call.endpoint === 'agents/edit/read'), false)
+  readDetail({ ok: true, value: { ...catalog(item.agent_id), source_id: item.source_id, tag: commit } })
+  await ui.settle()
+  assert.equal(ui.calls.find(call => call.endpoint === 'agents/edit/read')?.payload.experiment_id, item.source_id)
 })

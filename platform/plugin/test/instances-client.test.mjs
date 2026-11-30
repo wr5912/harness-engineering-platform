@@ -770,6 +770,34 @@ test('单实例停止预览展示业务中断与数据保留影响，保持运�
   assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
+test('变体深链按固定版本筛选实例，并可按该版本进入创建界面', async () => {
+  const agent_id = 'basic-agent', parent = `business:${agent_id}`, commit = 'a'.repeat(40), source = `${parent}@${commit}`
+  const row = { agent_id, state: 'running', port: 3084, model_policy: { default: defaultModel } }
+  const ui = page({ instances: [{ ...row, name: 'low-compute-instance', source_id: source, source_ref: `git:${commit}` },
+    { ...row, name: 'parent-instance', source_id: parent }],
+    target: { page: 'instances', agent_id, experiment_id: source },
+    respond(endpoint) {
+      if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: true, sources: [
+        { source_id: parent, experiment_id: parent, agent_id, selectable: true, reason: '当前工作树' },
+        { source_id: source, experiment_id: source, agent_id, source_ref: `git:${commit}`, variant_name: '低算力版', selectable: true, reason: '低算力变体' },
+      ] } }
+    },
+  })
+  try {
+    const byLabel = label => ui.nodes().find(node => node.props['aria-label'] === label)
+    await ui.settle()
+    assert.equal(byLabel('实例登记来源筛选').props.value, source)
+    assert.match(ui.text(), /low-compute-instance/)
+    assert.doesNotMatch(ui.text(), /parent-instance/)
+    ui.button('详情').props.onClick(); await ui.settle()
+    assert.equal(ui.navigations.at(-1).experiment_id, source)
+    ui.setTarget({ page: 'instances', agent_id, source_id: source }); await ui.settle()
+    const picker = byLabel('选择来源版本')
+    assert.equal(picker.props.value, source)
+    assert.equal(picker.props.options.find(item => item.value === source).label, '低算力版')
+  } finally { ui.unmount() }
+})
+
 test('来源深链预选精确版本，刷新目录不改写用户后来选择的版本', async () => {
   const ui = page({ target: { page: 'instances', source_id: 'experiment:EXP-other-002', agent_id: 'other-agent' } })
   const select = label => ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === label)

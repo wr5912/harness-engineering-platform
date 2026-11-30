@@ -11,6 +11,7 @@ import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { validateBusinessGateway, validateBusinessProviderBindings } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 import { registeredGatewayRoute } from './instance.ts'
+import { readBusinessIdentity } from '../business-identity.ts'
 import type { GatewayProviderRegistration, InstanceProviderBindings } from './contracts.ts'
 
 export function businessAccessPath(assetRoot: string): string { return workspaceConfigPath(assetRoot, 'business-access.json') }
@@ -39,8 +40,7 @@ export async function businessAccess(assetRoot: string, validate = true, options
 function assertMatchingRegistration(instances: Record<string, unknown>[], input: GatewayRegistrationInput, previousSourceDigest?: string, remove = false): void {
   const existing = instances.find(row => row.instanceId === input.instanceId)
   const previousMatches = Boolean(previousSourceDigest && existing?.sourceDigest === previousSourceDigest)
-  const sameAgentVersion = [existing?.sourceId, input.sourceId].every(source => typeof source === 'string'
-    && /^business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?$/.exec(source)?.[1] === input.agentId)
+  const sameAgentVersion = [existing?.sourceId, input.sourceId].every(source => readBusinessIdentity(source)?.id === input.agentId)
   // 未固定版本的业务来源可以重载出新摘要，已落盘的网关登记可能仍是上一版。
   const sameUnpinnedSourceForDelete = remove && input.sourceId === `business:${input.agentId}` && existing?.sourceId === input.sourceId
     && (input.accessMode === 'anonymous' || input.accessMode === 'authenticated')

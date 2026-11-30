@@ -21,7 +21,13 @@ try {
 }
 const sourceSelector = /^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[A-Za-z0-9._%+-]+)?$/
 const sourceKinds = new Set(['business'])
-if (source?.schema_version !== '2.1' || !sourceSelector.test(source.source_id) || !sourceKinds.has(source.source_kind)
+const variantSelector = /^business:([a-z0-9]+(?:-[a-z0-9]+)*)\/variants\/(VAR-[A-Za-z0-9][A-Za-z0-9_-]{0,90})@([0-9a-f]{40})$/
+const variant = variantSelector.exec(source?.source_id)
+const selectedSource = variant
+  ? source.agent_id === variant[1] && source.variant_id === variant[2] && source.source_ref === `git:${variant[3]}`
+    && source.source_path === `agents/${variant[1]}/variants/${variant[2]}`
+  : sourceSelector.test(source?.source_id) && !source.variant_id
+if (source?.schema_version !== '2.1' || !selectedSource || !sourceKinds.has(source.source_kind)
   || source.profile !== 'web' || !source.patch?.startsWith('/opt/dsh-managed/')
   || source.evaluation_patch !== '/opt/dsh-adapter/evaluation-registry.patch.yml'
   || !source.preset?.startsWith('/opt/dsh-presets/')
@@ -346,6 +352,7 @@ console.log(JSON.stringify({
   status: 'mount-and-config-composition-only',
   source_id: source.source_id,
   agent_id: source.agent_id,
+  ...(variant ? { variant_id: source.variant_id, source_ref: source.source_ref, source_path: source.source_path } : {}),
   dsh_mode: mode,
   profile: source.profile,
   patch: source.patch,

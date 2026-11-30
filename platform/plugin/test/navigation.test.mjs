@@ -41,6 +41,14 @@ test('算力策划深链保留固定提交与带路径的 Git tag，拒绝错误
     const target = { ...base, source_id: `business:test01@${ref}` }
     assert.deepEqual(readNavigation(navigationHash(target)), target)
   }
+  const working = 'business:test01/variants/VAR-example'
+  const fixed = `${working}@${'a'.repeat(40)}`
+  for (const target of [{ ...base, source_id: working }, { ...base, source_id: fixed },
+    { page: 'instances', source_id: fixed }, { page: 'evaluation', experiment_id: fixed }]) {
+    assert.deepEqual(readNavigation(navigationHash(target)), target)
+  }
+  assert.deepEqual(readNavigation(navigationHash({ page: 'evaluation', experiment_id: working })), { page: 'evaluation' })
+  assert.deepEqual(readNavigation(navigationHash({ ...base, source_id: `${working}@stable` })), base)
   assert.deepEqual(readNavigation(navigationHash({ ...base, source_id: 'business:test01@%XX' })), base)
   assert.deepEqual(readNavigation(navigationHash({ ...base, source_id: 'business:test01@foo%00bar' })), base)
   assert.deepEqual(readNavigation(navigationHash({ ...base, run_id: 'business:test01@stable' })), base)

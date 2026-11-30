@@ -165,6 +165,7 @@ interface SourceOption {
   source_ref?: string
   experiment_id: string
   agent_id: string
+  variant_name?: string
   selectable: boolean
   reason: string
   model_binding?: ModelSelection
@@ -315,9 +316,12 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const [lastListAt, setLastListAt] = useState('')
   const [query, setQuery] = useState('')
   const [sourceFilter, setSourceFilter] = useState('')
+  const sourceFilterTarget = sourceFilter.replace(/^experiment:/, '') || undefined
   const [assetFilter, setAssetFilter] = useState('all')
   useEffect(() => {
-    if (target?.page === 'instances') setSourceFilter(target.experiment_id ? `experiment:${target.experiment_id}` : '')
+    if (target?.page !== 'instances') return
+    const id = target.experiment_id ?? ''
+    setSourceFilter(!id || id.startsWith('business:') ? id : `experiment:${id}`)
   }, [target?.page, target?.experiment_id])
   const [detailLoading, setDetailLoading] = useState(false)
   const [opening, setOpening] = useState<Set<string>>(new Set())
@@ -417,15 +421,16 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   useEffect(() => { if (detail && isSdk(detail.instance) && detailTab === 'embed') setDetailTab('overview') }, [detail, sourceById, detailTab])
   const agentName = (id?: string) => agents.find(item => item.id === id)?.name || id || '未记录智能体'
   const versionLabel = (sourceId?: string, sourceRef?: string) => {
-    if (sourceId?.startsWith('business:')) return businessVersionLabel(sourceId, sourceRef)
-    const id = sourceById.get(sourceId || '')?.experiment_id || sourceId
+    const source = sourceById.get(sourceId || '')
+    if (sourceId?.startsWith('business:')) return source?.variant_name || businessVersionLabel(sourceId, sourceRef)
+    const id = source?.experiment_id || sourceId
     const number = id?.match(/-(\d{3})(?:-[mf])?(?:-r[0-9a-f]{12})?$/)?.[1]
     return number ? `研究快照 v${number}` : id || '未记录来源'
   }
   const sourceLabel = (id?: string, sourceRef?: string) => {
     if (!id) return '未记录来源'
     const source = sourceById.get(id)
-    const version = id.startsWith('business:') ? businessVersionLabel(id, sourceRef) : source?.experiment_id || id
+    const version = id.startsWith('business:') ? versionLabel(id, sourceRef) : source?.experiment_id || id
     return source ? `${agentName(source.agent_id)} · ${version}` : version
   }
   const chosenSource = sourceById.get(form.source)
@@ -1143,7 +1148,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       setEmbedUrl('')
       setEmbedMessage('')
       setSourceCopyNotice('')
-      if (!fromRoute) onNavigate?.({ page: 'instances', instance_name: name, tab: 'overview', ...(sourceFilter ? { experiment_id: sourceFilter.slice('experiment:'.length) } : {}) })
+      if (!fromRoute) onNavigate?.({ page: 'instances', instance_name: name, tab: 'overview', experiment_id: sourceFilterTarget })
     }
     setDetailLoading(true)
     if (!background) setError('')
@@ -1181,12 +1186,12 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     setEmbedUrl('')
     setEmbedMessage('')
     setSourceCopyNotice('')
-    if (!fromRoute) onNavigate?.({ page: 'instances', ...(sourceFilter ? { experiment_id: sourceFilter.slice('experiment:'.length) } : {}) })
+    if (!fromRoute) onNavigate?.({ page: 'instances', experiment_id: sourceFilterTarget })
   }
 
   function selectDetailTab(tab: typeof detailTabs[number]['id']) {
     setDetailTab(tab)
-    if (detailName.current) onNavigate?.({ page: 'instances', instance_name: detailName.current, tab, ...(sourceFilter ? { experiment_id: sourceFilter.slice('experiment:'.length) } : {}) })
+    if (detailName.current) onNavigate?.({ page: 'instances', instance_name: detailName.current, tab, experiment_id: sourceFilterTarget })
   }
 
   async function webUrl(name: string) {
@@ -1406,7 +1411,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             <option value="completed">执行完成</option>
             <option value="absent">无容器（仅登记）</option><option value="failed">异常</option><option value="unknown">状态未知</option>
           </select></label>
-          <label className="instance-filter-field">登记来源<SearchSelect label="实例登记来源筛选" value={sourceFilter} onChange={value => { setSourceFilter(value); if (!value) onNavigate?.({ page: 'instances' }) }} options={[{ value: '', label: '全部来源' }, ...sources.map(source => ({ value: source.source_id, label: source.experiment_id, description: agentName(source.agent_id) }))]} /></label>
+          <label className="instance-filter-field">登记来源<SearchSelect label="实例登记来源筛选" value={sourceFilter} onChange={value => { setSourceFilter(value); if (!value) onNavigate?.({ page: 'instances' }) }} options={[{ value: '', label: '全部来源' }, ...sources.map(source => ({ value: source.source_id, label: source.variant_name || source.experiment_id, description: source.variant_name ? `${agentName(source.agent_id)} · ${source.experiment_id}` : agentName(source.agent_id) }))]} /></label>
           <label className="instance-filter-field">资产生效<select aria-label="资产生效筛选" value={assetFilter} onChange={event => setAssetFilter(event.target.value)} className="instance-field-input"><option value="all">全部资产状态</option>{Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <button type="button" className="instance-clear-filter" onClick={() => { setQuery(''); setFilter('existing'); setSourceFilter(''); setAssetFilter('all'); onNavigate?.({ page: 'instances' }) }}>清除筛选</button>
           <div className="instance-toolbar-actions"><button type="button" onClick={() => { background('instances/client/manual-refresh', refresh) }} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
@@ -1658,7 +1663,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                 <div className="instance-reference-card"><h3>{item.name}</h3>
                 <dl className="instance-preview-facts">
                   <div><dt>{item.operation === 'create' ? '来源智能体' : '智能体'}</dt><dd>{sourceById.get(String(source))?.agent_id ? agentName(sourceById.get(String(source))!.agent_id) : agentName(observed?.agent_id)}</dd></div>
-                  <div><dt>{item.operation === 'create' ? '来源版本' : '登记来源版本'}</dt><dd>{typeof source === 'string' ? sourceLabel(source, sourceRef) : '未确认'}{sourceRef && typeof source === 'string' && versionLabel(source, sourceRef).startsWith('Git 标签') && <small className="instance-muted">固定提交 <code>{sourceRef.slice(4)}</code></small>}</dd></div>
+                  <div><dt>{item.operation === 'create' ? '来源版本' : '登记来源版本'}</dt><dd>{typeof source === 'string' ? sourceLabel(source, sourceRef) : '未确认'}{sourceRef && typeof source === 'string' && (sourceById.get(source)?.variant_name || versionLabel(source, sourceRef).startsWith('Git 标签')) && <small className="instance-muted">固定提交 <code>{sourceRef.slice(4)}</code></small>}</dd></div>
                   <div><dt>{item.operation === 'create' ? '运行方式' : '本次预览状态'}</dt><dd>{item.operation === 'create' ? '新增一个独立的本地实例' : <>{stateLabels[value?.observed_state || ''] || '状态待核对'}{value?.observed_at && <small className="instance-muted">观察于 {new Date(value.observed_at).toLocaleString('zh-CN')}</small>}</>}</dd></div>
                   {item.operation === 'create' && <div><dt>验证范围</dt><dd>{!runForPreview ? '预览来源与已核对评测的来源不一致，请到评测中心核对' : runForPreview.error ? '评测读取失败，请到评测中心核对' : runForPreview.scope}{runForPreview && !runForPreview.error && <small className="instance-muted">{runForPreview.hasRun ? '最近 Run：' : '评测记录：'}{runForPreview.heading}{runForPreview.hasRun && ` · ${runForPreview.cases}`}{runForPreview.runAt && ` · 记录于 ${new Date(runForPreview.runAt).toLocaleString('zh-CN')}`}{runForPreview.checkedAt && ` · 核对于 ${new Date(runForPreview.checkedAt).toLocaleString('zh-CN')}`}</small>}</dd></div>}
                   {item.operation === 'create' && <div><dt>实例默认模型</dt><dd>{modelLabel(models?.catalog, value?.model_selection)}</dd></div>}

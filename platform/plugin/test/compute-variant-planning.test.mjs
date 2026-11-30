@@ -116,7 +116,9 @@ test('生成并验证向原生助手保留实施意图和已复核的训练输�
   const models = [{ kind: 'decision', source: 'local', baseModel: '/var/tmp/checkpoints/demo', revision: 'frozen', purpose: '台账分类' }]
   const medium = { serverMode: 'registered', serverId: server.id, host: server.host, port: server.port, user: server.user, workDir: server.workDir,
     auth: server.auth, credentialRef: server.credentialRef, models, combinationPreference: '先测分类模型' }
-  const request = { ...plan, type: 'medium', variantName: '台账中算力', intent: 'implement', tracePlanRequested: true, sourceRunIds: [], low: undefined, medium }
+  const request = { ...plan, type: 'medium', variantName: '台账中算力', intent: 'implement', low: undefined, medium }
+  await assert.rejects(ui.dialog().onSend({ ...request, tracePlanRequested: true, sourceRunIds: [] }),
+    { message: /请选择|请先固定父版/, definitelyNotSent: true })
   await ui.dialog().onSend(request)
   assert.match(ui.tasks[0].task, /生成并验证中算力变体/)
   assert.equal(ui.tasks[0].context.generation_intent, 'implement')

@@ -43,6 +43,9 @@ import { candidateFiles, dataPath } from '../tasks/files.ts'
 import { previewTaskAssembly, applyTaskAssembly, type TaskAssemblyInput } from '../tasks/assembly.ts'
 import { validateMcpFixture } from '../../../../runtime/adapters/dsh-container/mcp-fixture.mts'
 import { businessListAsync, businessSource, businessDetailAsync, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource, businessAgentIdentities } from './business-source.ts'
+import { businessVariantList, registerBusinessVariant, renameBusinessVariant, type BusinessVariant } from './business-variants.ts'
+import { businessVariantPath, verifyVariantAssets } from './variant-generation.ts'
+import { businessIdentityPath } from '../business-identity.ts'
 import { inspectLegacy, readResearchReference } from './research.ts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
@@ -243,22 +246,28 @@ function casesFromEvaluation(parsed: unknown) {
 
 async function loadEvaluation(root: string, agentId: string, signal?: AbortSignal, selector = `business:${agentId}`) {
   const source = businessSource(root, selector)
-  const path = dataPath(source.repository_root, `agents/${agentId}/evaluation.md`)
+  const path = dataPath(source.repository_root, `${source.asset_root ?? `agents/${agentId}`}/evaluation.md`)
   assertNoSymlinkPath(source.repository_root, path)
   const content = readText(path)
   // 原文、摘要及解析共享同一个快照，避免读取期间保存造成口径错配。
   const parsed = await parseJsonCommandAsync(root, ['-c', evaluationPreviewCode(root)], 'evaluation.md 合同解析失败', signal, content)
-  return { path: `agents/${agentId}/evaluation.md`, content, sha256: sha256(content), parsed, cases: casesFromEvaluation(parsed) }
+  return { path: `${source.source_path ?? `agents/${agentId}`}/evaluation.md`, content, sha256: sha256(content), parsed, cases: casesFromEvaluation(parsed) }
 }
 
 async function list(root: string, signal?: AbortSignal) {
   const source = await businessListAsync(root, signal)
+  const variants = businessVariantList(root, signal).variants
   const agents = source.agents.map(agent => ({ ...agent, source_id: agent.source_id, active_experiment: agent.source_id,
     version_count: agent.versions.length, manifest: { name: agent.name, description: agent.notes, active_experiment: agent.source_id } }))
-  const experiments = source.agents.flatMap(agent => [
-    { id: agent.source_id, agent_id: agent.id, source_id: agent.source_id, label: '当前工作树', is_current: true, change: {} },
-    ...agent.versions.map(version => ({ id: version.source_id, agent_id: agent.id, ...version, label: version.tag, is_current: true, change: {} })),
-  ])
+  const experiments = source.agents.flatMap(agent => {
+    const declared = variants.filter(variant => variant.agent_id === agent.id)
+    return [
+      { id: agent.source_id, agent_id: agent.id, source_id: agent.source_id, label: '当前工作树', is_current: true, change: {} },
+      ...agent.versions.filter(version => !declared.some(variant => variant.source_id === version.source_id))
+        .map(version => ({ id: version.source_id, agent_id: agent.id, ...version, label: version.tag, is_current: true, change: {} })),
+      ...declared.map(variantVersion),
+    ]
+  })
   return ok({
     schema_version: '1.0',
     root,
@@ -271,15 +280,23 @@ async function list(root: string, signal?: AbortSignal) {
   })
 }
 
+function variantVersion(variant: BusinessVariant) {
+  return { id: variant.source_id, agent_id: variant.agent_id, source_id: variant.source_id, commit: variant.source_commit,
+    label: variant.variant_name, variant_name: variant.variant_name, is_variant: true, is_current: true, change: {} }
+}
+
 async function businessManagementDetail(root: string, payload: JsonMap, signal?: AbortSignal) {
   const id = agentIdField(payload), selector = optionalString(payload, 'source_id') ?? optionalString(payload, 'experiment_id') ?? `business:${id}`
   if (!selector.startsWith('business:') || businessIdentity(selector).id !== id) throw new RpcError('invalid_request', '请选择该业务智能体的当前工作树或 Git tag')
   const value = await businessDetailAsync(root, selector, signal)
+  const variants = businessVariantList(root, signal).variants.filter(variant => variant.agent_id === id)
+  const variant = variants.find(item => value.source_id === item.source_id)
   const evaluation = await loadEvaluation(root, id, signal, selector).catch(error => ({ path: `agents/${id}/evaluation.md`, cases: [], error: redact((error as Error).message) }))
   return ok({ ...value, source_id: value.source_id, agent: { id, name: value.name, manifest: { description: value.notes } },
-    experiment: { id: value.source_id, agent_id: id, change: {} }, evaluation,
-    editable_files: value.files.map(path => `agents/${id}/${path}`), candidate_sha256: value.digest.slice(7),
-    versions: value.versions.map(version => ({ id: version.source_id, agent_id: id, ...version })),
+    experiment: variant ? variantVersion(variant) : { id: value.source_id, agent_id: id, change: {} }, evaluation,
+    editable_files: value.files.map(path => `${businessIdentityPath(businessIdentity(value.source_id))}/${path}`), candidate_sha256: value.digest.slice(7),
+    versions: [...value.versions.filter(version => !variants.some(item => item.source_id === version.source_id))
+      .map(version => ({ id: version.source_id, agent_id: id, ...version })), ...variants.map(variantVersion)],
     baseline: { ref: value.commit ? `git:${value.commit}` : null }, verification: { runs: [] } })
 }
 
@@ -323,7 +340,9 @@ function validateEvaluationEdit(root: string, before: string | null, after: stri
 
 async function cases(root: string, payload: JsonMap, signal?: AbortSignal) {
   const agentId = agentIdField(payload)
-  const evaluation = await loadEvaluation(root, agentId, signal)
+  const selector = optionalString(payload, 'experiment_id')
+  if (selector && businessIdentity(selector).id !== agentId) throw new RpcError('invalid_source', '用例来源不属于当前智能体')
+  const evaluation = await loadEvaluation(root, agentId, signal, selector)
   return ok({ path: evaluation.path, sha256: evaluation.sha256, cases: evaluation.cases })
 }
 
@@ -348,7 +367,7 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal, 
   const exp = { agent_id: source.agent_id as string }
   if (source.tag) throw new RpcError('read_only', 'Git tag 为只读快照')
   const caseId = stringField(payload, 'case_id')
-  const evaluation = await loadEvaluation(root, exp.agent_id, signal)
+  const evaluation = await loadEvaluation(root, exp.agent_id, signal, experimentId)
   const previous = caseFromEvaluation(evaluation, caseId)
   const expected = stringField(payload, 'expected_sha256')
   if (expected !== evaluation.sha256) throw new RpcError('conflict', '评测用例已被修改，请重新读取后保存', { expected_sha256: expected, actual_sha256: evaluation.sha256 })
@@ -387,7 +406,7 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal, 
   }
   if (feedback && feedback.expectedPreview !== after) throw new RpcError('conflict', '用例变更已变化，请重新预览')
   await businessEdit(root, experimentId, [{ path: evaluation.path, content, expected_sha256: expected }], false, signal)
-  const saved = await loadEvaluation(root, exp.agent_id, signal)
+  const saved = await loadEvaluation(root, exp.agent_id, signal, experimentId)
   if (saved.sha256 !== after) throw new RpcError('conflict', '保存后评测文件再次变化，请重新读取')
   return ok({ case: caseFromEvaluation(saved, caseId), sha256: saved.sha256, path: saved.path })
 }
@@ -488,7 +507,8 @@ async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, mode
     ...(executionRoot !== platformRoot ? { HARNESS_PLATFORM_SERVICE_ROOT: platformRoot } : {}) }
   const selector = stringField(payload, 'source')
   const selected = runtimeSource(root, selector, optionalString(payload, 'source_ref'))
-  const source = { agent_id: selected.agent_id as string, candidate: join(selected.repository_root, 'agents', selected.agent_id) }
+  if (selected.variant_id && !selected.source_commit) throw new RpcError('invalid_source', '评测前请固定变体版本')
+  const source = { agent_id: selected.agent_id as string, candidate: join(selected.repository_root, selected.asset_root) }
   if (selected.profile === 'sdk') throw new RpcError('sdk_evaluation_unavailable', 'SDK 型智能体请使用 SDK 调试入口；当前评测执行器使用 Web 会话协议')
   const fixture = payload.mcp_fixture === undefined ? undefined : validateMcpFixture(payload.mcp_fixture)
   if (!modelPolicy && payload.model_selection !== undefined) throw new RpcError('model_policy_unavailable', '当前执行入口没有原生模型投影，无法应用 model_selection')
@@ -636,7 +656,8 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         if (endpoint === 'edit/preview' || endpoint === 'edit/apply') {
           if (Array.isArray(body.edits)) for (const edit of body.edits as JsonMap[]) {
             if (typeof edit.path === 'string' && /(?:^|\/)evaluation\.md$/.test(edit.path) && typeof edit.content === 'string') {
-              validateEvaluationEdit(root, readText(businessAgentPath(root, businessIdentity(selector).id, 'evaluation.md')), edit.content)
+              const source = businessSource(root, selector)
+              validateEvaluationEdit(root, readText(dataPath(source.repository_root, `${source.asset_root}/evaluation.md`)), edit.content)
             }
           }
           const result = await businessEdit(root, selector, body.edits as JsonMap[], endpoint === 'edit/preview', signal)
@@ -661,6 +682,18 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'business/list': return ok(await businessListAsync(root, signal))
         case 'business/detail': return ok(await businessDetailAsync(root, optionalString(body, 'source') ?? agentIdField(body), signal))
         case 'business/read': return ok(businessRead(root, optionalString(body, 'source') ?? agentIdField(body), stringField(body, 'path')))
+        case 'compute-variants/list': return ok(businessVariantList(root, signal))
+        case 'compute-variants/resolve': return ok(businessVariantPath(root, body))
+        case 'compute-variants/register': {
+          const value = await registerBusinessVariant(root, body, source => verifyVariantAssets(root, source, signal))
+          onChange?.()
+          return ok(value)
+        }
+        case 'compute-variants/rename': {
+          const value = renameBusinessVariant(root, body)
+          onChange?.()
+          return ok(value)
+        }
         case 'research/read-reference': return ok(readResearchReference(root, body.topic))
         case 'legacy/inspect': return ok(await inspectLegacy(root, body.path, signal))
         case 'tasks/capabilities': return ok(await discoverTaskCapabilities(root, { ...capabilityOptions, signal, agent_id: optionalString(body, 'agent_id'), source: optionalString(body, 'source'), server_id: optionalString(body, 'server_id') }))

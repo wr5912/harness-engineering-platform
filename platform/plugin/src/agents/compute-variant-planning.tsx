@@ -8,7 +8,7 @@ type DialogRun = ComponentProps<typeof ComputePlanningDialog>['runs'][number]
 type IndexedRun = Omit<DialogRun, 'experiment_id'> & { source_id: string }
 type TrainingConnection = Pick<NonNullable<ComputePlanningRequest['medium']>, 'host' | 'port' | 'user' | 'workDir' | 'auth' | 'credentialRef'>
 type TrainingServer = TrainingConnection & { id: string; name: string }
-const terminal = new Set(['completed', 'failed', 'cancelled'])
+const terminal = new Set(['completed'])
 const connectionFields = ['host', 'port', 'user', 'workDir', 'auth', 'credentialRef'] as const
 const credentialReference = /^ref:[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/
 const notSent = (message: string) => Object.assign(new Error(message), { definitelyNotSent: true })
@@ -100,6 +100,7 @@ export function ComputeVariantPlanning({ rpc, source, active, onAssistant }: Pla
     if (requestGeneration !== generation.current) throw notSent('工作对象已变化，请重新打开策划窗口。')
 
     const implement = request.intent === 'implement'
+    if (implement && (!opened.commit || opened.dirty || !runIds.length)) throw notSent('生成前请先固定父版并选择已完成的代表 Run。需要补采轨迹时可先发送策划请求。')
     const tier = request.type === 'medium' ? '中算力' : '低算力'
     const parentRef = opened.commit && !opened.dirty ? `git:${opened.commit}` : ''
     const low = request.low ? { uncovered_policy: request.low.uncovered, requirements: request.low.requirements } : null
@@ -113,7 +114,7 @@ export function ComputeVariantPlanning({ rpc, source, active, onAssistant }: Pla
         ? '沿现有决策样本、训练与部署方法，核对训练权重来源、Revision、训练数据和训练环境。训练凭据按引用处理。'
         : `复用现有真实工具，按轨迹规则用 LangGraph 代码实现业务全链零 LLM。未覆盖时${low?.uncovered_policy === 'request_human' ? '暂停并请求人工处理' : '中止并报告'}。`,
       implement
-        ? '在本次授权范围内执行可办理步骤，保留真实回执和恢复位置。中算力训练须核对并冻结训练与独立测试数据、回收真实训练工件，使用相同条件执行两侧独立评测。缺少前置条件时暂停相关步骤并说明。'
+        ? '用 compute-variants/status 核对平台分配的变体草稿和目录。仅修改该目录，完成实际构建并核对摘要后调用 compute-variants/finalize，平台会固定提交并自动登记。评测、训练和交付核对对应授权和前置条件。缺少条件时保留当前进度。'
         : '本次只做策划，说明实施前置条件、验证步骤及验收口径。保持现有资产，不连接服务器、不下载权重、不运行训练或评测。',
     ].join('\n'), {
       page: 'agents', tab: 'compute-variants', skill: 'compute-variant-research', workflow: 'compute-variants',

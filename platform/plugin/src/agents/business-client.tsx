@@ -6,6 +6,9 @@ import { DetailDrawer } from '../components/detail-drawer.tsx'
 import { SdkDebugDialog } from './sdk-client.tsx'
 import { DeploymentDialog } from '../deployment/client.tsx'
 import { AgentDescriptionPanel } from './description-client.tsx'
+import { BusinessVariantDetail, type BusinessVariant } from './business-variant-detail.tsx'
+import { BusinessVariantList, RegisterBusinessVariant, type VariantRegistration } from './business-variant-list.tsx'
+import { businessIdentity, businessIdentityPath } from '../business-identity.ts'
 import { ComputeVariantPlanning } from './compute-variant-planning.tsx'
 import { AgentEvaluationOverview, type AgentRunOverview } from './overview.tsx'
 import { instanceWebUrl } from '../instances/url.ts'
@@ -21,6 +24,7 @@ type Asset = { path: string; kind: string; content?: string; sha256?: string; ed
 type Node = { name: string; path: string; children: Node[] }
 const tabs = [{ id: 'overview', label: '概览' }, { id: 'description', label: '描述与技能' }, { id: 'assets', label: 'Harness 资产' }, { id: 'compute-variants', label: '低算力变体' }] as const
 type Tab = typeof tabs[number]['id']
+type ListView = 'agents' | 'variants'
 function tree(files: string[]): Node[] {
   const roots: Node[] = []
   for (const file of files) {
@@ -48,18 +52,26 @@ export function BusinessAgentsPage({ rpc, target, onNavigate, onContext, onAssis
 }) {
   const [agents, setAgents] = useState<Agent[]>([]), [selected, setSelected] = useState(target?.agent_id ?? '')
   const [search, setSearch] = useState(''), [error, setError] = useState(''), [loading, setLoading] = useState(true)
+  const [listView, setListView] = useState<ListView>(target?.list_view ?? 'agents')
+  const [variantId, setVariantId] = useState(target?.list_view === 'variants' ? target.version_id ?? target.experiment_id ?? '' : '')
+  const [variants, setVariants] = useState<BusinessVariant[]>([]), [variantLoading, setVariantLoading] = useState(true)
+  const [variantError, setVariantError] = useState(''), [variantAgent, setVariantAgent] = useState(''), [variantSearch, setVariantSearch] = useState('')
+  const [registering, setRegistering] = useState(false)
   const [file, setFile] = useState('harness.yaml'), [asset, setAsset] = useState<Asset | null>(null)
   const [reading, setReading] = useState(false), [revision, setRevision] = useState(0)
   const [sdkTab, setSdkTab] = useState<'debug' | 'guide' | null>(null), [tab, setTab] = useState<Tab>(target?.tab === 'compute-variants' ? 'compute-variants' : 'overview')
-  const [mobileList, setMobileList] = useState(false), [more, setMore] = useState(false)
+  const [mobileList, setMobileList] = useState(target?.list_view === 'variants' && !target.version_id && !target.experiment_id), [more, setMore] = useState(false)
   const [version, setVersion] = useState(target?.source_id?.includes('@') ? target.source_id : ''), [versionDetail, setVersionDetail] = useState<Agent | null>(null)
   const [deployment, setDeployment] = useState<{ agent_id: string; experiment_id: string; label: string } | null>(null)
   const [overview, setOverview] = useState<AgentRunOverview | null>(null)
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false), [message, setMessage] = useState('')
-  const request = useRef(0), dirtyDescription = useRef(false), dialog = useRef<HTMLDialogElement>(null)
+  const request = useRef(0), variantRequest = useRef(0), registration = useRef(0)
+  const dirtyDescription = useRef(false), dirtyVariantName = useRef(false), dialog = useRef<HTMLDialogElement>(null)
   const current = agents.find(value => value.id === selected)
-  const fixedSource = versionDetail?.id === current?.id && versionDetail?.source_id === version ? versionDetail : null
-  const agent = version ? fixedSource : current
+  const variant = listView === 'variants' && variantId ? variants.find(value => value.agent_id === selected && value.id === variantId) : undefined
+  const selectedVersion = variant?.source_id ?? version
+  const fixedSource = versionDetail?.id === current?.id && versionDetail?.source_id === selectedVersion ? versionDetail : null
+  const agent = selectedVersion ? fixedSource : current
   const call = useCallback(async (method: string, payload: Record<string, unknown> = {}, mode: 'read' | 'write' = 'read') => {
     const pending = rpc.call(CHANNEL, method, payload)
     const result = await (mode === 'read' ? withUiRequestTimeout(pending, '智能体页面数据读取') : pending)
@@ -84,39 +96,72 @@ export function BusinessAgentsPage({ rpc, target, onNavigate, onContext, onAssis
       }
     }
   })
+  const refreshVariants = useQueuedRefresh(active, async () => {
+    const sequence = ++variantRequest.current
+    setVariantLoading(true); setVariantError('')
+    try {
+      const value = await call('agents/compute-variants/list') as { variants: BusinessVariant[]; errors: Record<string, string> }
+      if (sequence !== variantRequest.current) return
+      setVariants(value.variants)
+      setVariantError(Object.entries(value.errors).map(([id, reason]) => `${id}：${reason}`).join('；'))
+    } catch (reason) {
+      if (sequence === variantRequest.current) setVariantError((reason as Error).message)
+    } finally {
+      if (sequence === variantRequest.current) setVariantLoading(false)
+    }
+  })
   useEffect(() => {
     if (!active) return
     background('agents/business-client/refresh', refresh)
-    return () => { request.current++ }
+    background('agents/business-client/refreshVariants', refreshVariants)
+    return () => { request.current++; variantRequest.current++; registration.current++ }
   }, [active, call])
   useEffect(() => updates?.subscribe(() => {
-    if (updates.getSnapshot().domains.some(domain => ['agents', 'instances', 'catalog'].includes(domain))) background('agents/business-client/refresh', refresh)
-  }), [updates, refresh])
+    const domains = updates.getSnapshot().domains
+    if (domains.some(domain => ['agents', 'instances', 'catalog'].includes(domain))) background('agents/business-client/refresh', refresh)
+    if (domains.some(domain => ['agents', 'catalog'].includes(domain))) background('agents/business-client/refreshVariants', refreshVariants)
+  }), [updates, refresh, refreshVariants])
   const descriptionDirty = useCallback((value: boolean) => { dirtyDescription.current = value }, [])
-  const canLeave = () => !saving && (!(editing && draft !== asset?.content || dirtyDescription.current) || window.confirm('当前有未保存修改，确认放弃草稿？'))
-  const context = (value: Agent) => ({ page: 'agents', agent_id: value.id, source_id: value.source_id, source_root: value.path, tab })
+  const variantNameDirty = useCallback((value: boolean) => { dirtyVariantName.current = value }, [])
+  const canLeave = () => !saving && (!(editing && draft !== asset?.content || dirtyDescription.current || dirtyVariantName.current) || window.confirm('当前有未保存修改，确认放弃草稿？'))
+  const context = (value: Agent) => ({ page: 'agents', agent_id: value.id, source_id: value.source_id, source_root: value.path, tab,
+    ...(variant ? { list_view: 'variants', variant_id: variant.id, parent_source_id: variant.parent_source_id } : {}) })
   const navigate = (page: 'instances' | 'evaluation', targetTab?: string, runId?: string) => {
     if (agent) onNavigate?.({ page, agent_id: agent.id, source_id: agent.source_id, ...(page === 'evaluation' ? { experiment_id: agent.source_id } : {}), ...(targetTab ? { tab: targetTab } : {}), ...(runId ? { run_id: runId } : {}) })
   }
   useEffect(() => {
-    if (!active || !version || !current) return
+    if (!active || !selectedVersion || !current) return
     let disposed = false
-    void call('agents/business/detail', { agent_id: current.id, source: version }).then(value => {
+    void call('agents/business/detail', { agent_id: current.id, source: selectedVersion }).then(value => {
       if (disposed) return
-      if (value.id !== current.id || value.source_id !== version) throw new Error('读取的 Git 版本与当前选择不一致，请刷新后重试。')
+      if (value.id !== current.id || value.source_id !== selectedVersion) throw new Error('读取的 Git 版本与当前选择不一致，请刷新后重试。')
       setVersionDetail(value)
     })
       .catch(reason => { if (!disposed) setError(reason.message) })
     return () => { disposed = true }
-  }, [active, call, version, current?.id, revision])
+  }, [active, call, selectedVersion, current?.id, revision])
   useEffect(() => {
-    if (target?.tab === 'compute-variants') setTab('compute-variants')
+    if (target) {
+      const view = target.list_view ?? 'agents'
+      setListView(view)
+      setVariantId(view === 'variants' ? target.version_id ?? target.experiment_id ?? '' : '')
+      if (view === 'variants' && !target.version_id && !target.experiment_id) {
+        setVariantAgent(target.agent_id ?? '')
+        setMobileList(true)
+      }
+      if (tabs.some(value => value.id === target.tab)) setTab(target.tab as Tab)
+      else if (view === 'variants') setTab('compute-variants')
+    }
     if (!target?.agent_id) return
     setSelected(target.agent_id); setVersion(target.source_id?.includes('@') ? target.source_id : '')
-    setFile(target.asset_path?.replace(`agents/${target.agent_id}/`, '') ?? 'harness.yaml')
+    let sourcePath = `agents/${target.agent_id}`
+    if (target.source_id?.startsWith('business:')) {
+      try { sourcePath = businessIdentityPath(businessIdentity(target.source_id)) } catch { /* 历史链接保留默认资产入口。 */ }
+    }
+    setFile(target.asset_path?.replace(`${sourcePath}/`, '') ?? 'harness.yaml')
     if (tabs.some(value => value.id === target.tab)) setTab(target.tab as Tab)
-  }, [target?.agent_id, target?.source_id, target?.asset_path, target?.tab])
-  useEffect(() => { if (active && agent) onContext?.(context(agent)) }, [active, agent?.id, agent?.source_id, agent?.digest, tab, onContext])
+  }, [target?.agent_id, target?.source_id, target?.asset_path, target?.tab, target?.list_view, target?.version_id, target?.experiment_id])
+  useEffect(() => { if (active && agent && (listView === 'agents' || variant)) onContext?.(context(agent)) }, [active, agent?.id, agent?.source_id, agent?.digest, tab, variant?.id, listView, onContext])
   useEffect(() => {
     if (!active || !agent || tab !== 'assets') return
     let disposed = false
@@ -126,7 +171,7 @@ export function BusinessAgentsPage({ rpc, target, onNavigate, onContext, onAssis
     return () => { disposed = true }
   }, [active, agent?.source_id, agent?.digest, file, tab, call, revision])
   useEffect(() => {
-    if (!active || !agent || tab !== 'overview') return
+    if (!active || !agent || tab !== 'overview' && !(variant && tab === 'compute-variants')) return
     let disposed = false
     const identity = { agentId: agent.id, experimentId: agent.source_id }
     setOverview({ ...identity, phase: 'loading', runs: [] })
@@ -141,20 +186,51 @@ export function BusinessAgentsPage({ rpc, target, onNavigate, onContext, onAssis
       if (value.errors?.length && !disposed) setOverview(previous => previous && ({ ...previous, refreshError: '部分评测记录读取失败，请到评测中心核对' }))
     }).catch(reason => { if (!disposed) setOverview({ ...identity, phase: 'error', runs: [], error: reason.message }) })
     return () => { disposed = true }
-  }, [active, agent?.source_id, agent?.digest, tab, call, revision])
+  }, [active, agent?.source_id, agent?.digest, tab, variant?.id, call, revision])
   useEffect(() => {
     if (editing && active && !dialog.current?.open) dialog.current?.showModal()
     else if ((!editing || !active) && dialog.current?.open) dialog.current.close()
   }, [editing, active])
   function select(id: string, source = '') {
     if (!canLeave()) return
+    registration.current++
+    setListView('agents'); setVariantId(''); setRegistering(false)
     setSelected(id); setVersion(source); setFile('harness.yaml'); setError(''); setEditing(false); setMore(false); setMobileList(false); dirtyDescription.current = false
-    onNavigate?.({ page: 'agents', agent_id: id, source_id: source || `business:${id}`, tab })
+    onNavigate?.({ page: 'agents', list_view: 'agents', agent_id: id, source_id: source || `business:${id}`, tab })
+  }
+  function selectListView(view: ListView, scope = '') {
+    if ((!scope && view === listView) || !canLeave()) return
+    registration.current++
+    setListView(view); setVariantId(''); setVersion(''); setEditing(false); setMore(false); setRegistering(false); dirtyDescription.current = false
+    if (view === 'variants') {
+      setVariantAgent(scope); setVariantSearch(''); setMobileList(true); setTab('compute-variants')
+    } else { setMobileList(false); setTab('overview') }
+    onNavigate?.({ page: 'agents', list_view: view, ...(view === 'variants' ? { agent_id: scope || undefined, tab: 'compute-variants' }
+      : { agent_id: selected, tab: 'overview' }) })
+  }
+  function selectVariant(value: BusinessVariant) {
+    if (!canLeave()) return
+    registration.current++
+    setListView('variants'); setVariantId(value.id); setSelected(value.agent_id); setVersion(value.source_id); setTab('compute-variants')
+    setFile('harness.yaml'); setError(''); setEditing(false); setMore(false); setMobileList(false); setRegistering(false); dirtyDescription.current = false
+    onNavigate?.({ page: 'agents', list_view: 'variants', version_id: value.id, agent_id: value.agent_id, source_id: value.source_id, tab: 'compute-variants' })
+  }
+  function changeVariant(value: BusinessVariant) {
+    variantRequest.current++
+    setVariants(current => [value, ...current.filter(item => item.agent_id !== value.agent_id || item.id !== value.id)])
+    background('agents/business-client/refreshVariants', refreshVariants)
+  }
+  async function registerVariant(value: VariantRegistration) {
+    const sequence = registration.current
+    const registered = await call('agents/compute-variants/register', value, 'write') as BusinessVariant
+    changeVariant(registered)
+    if (registration.current === sequence) selectVariant(registered)
   }
   function selectTab(value: Tab) {
     if (!canLeave()) return
     setTab(value); setEditing(false)
-    onNavigate?.({ page: 'agents', agent_id: selected, source_id: agent?.source_id, tab: value })
+    onNavigate?.({ page: 'agents', list_view: listView, ...(variant ? { version_id: variant.id } : {}), agent_id: selected,
+      source_id: selectedVersion || agent?.source_id, tab: value })
   }
   async function save() {
     if (!agent || !asset || saving) return
@@ -179,27 +255,56 @@ export function BusinessAgentsPage({ rpc, target, onNavigate, onContext, onAssis
     } catch (reason) { popup?.close(); setError((reason as Error).message) }
   }
   useEffect(() => {
-    const before = (event: BeforeUnloadEvent) => { if (editing && draft !== asset?.content || dirtyDescription.current) { event.preventDefault(); event.returnValue = '' } }
+    const before = (event: BeforeUnloadEvent) => { if (editing && draft !== asset?.content || dirtyDescription.current || dirtyVariantName.current) { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', before)
     return () => window.removeEventListener('beforeunload', before)
   }, [editing, draft, asset?.content])
   const visible = agents.filter(value => `${value.name} ${value.id}`.toLowerCase().includes(search.toLowerCase()))
   return <main className="harness-agents" data-active-tab={tab} aria-label="智能体管理"><div className="agent-page-content">
     <header className="agent-page-heading"><h1>智能体管理</h1>
-      <div className="agent-actions"><button type="button" className="agent-primary" disabled={!onAssistant} onClick={() => { background('agents/business-client/onAssistant', () => onAssistant?.('在 business-agents 中创建业务智能体，按原生 DSH Harness 文件结构维护，并更新仓库索引。先了解业务目标。', { page: 'agents', skill: 'agent-maintenance' })) }}>新建智能体</button><button type="button" disabled={!onAssistant} onClick={() => { background('agents/business-client/onAssistant', () => onAssistant?.('将已有业务智能体导入 business-agents，保留 DSH 原生 Harness 结构，核对仓库索引和可装载性。', { page: 'agents', skill: 'agent-maintenance' })) }}>导入 / 迁移</button><button type="button" disabled={loading} onClick={refresh}>刷新</button></div></header>
+      <div className="agent-actions"><button type="button" className="agent-primary" disabled={!onAssistant} onClick={() => { background('agents/business-client/onAssistant', () => onAssistant?.('在 business-agents 中创建业务智能体，按原生 DSH Harness 文件结构维护，并更新仓库索引。先了解业务目标。', { page: 'agents', skill: 'agent-maintenance' })) }}>新建智能体</button><button type="button" disabled={!onAssistant} onClick={() => { background('agents/business-client/onAssistant', () => onAssistant?.('将已有业务智能体导入 business-agents，保留 DSH 原生 Harness 结构，核对仓库索引和可装载性。', { page: 'agents', skill: 'agent-maintenance' })) }}>导入 / 迁移</button><button type="button" disabled={loading || variantLoading} onClick={() => { background('agents/business-client/refresh', refresh); background('agents/business-client/refreshVariants', refreshVariants) }}>刷新</button></div></header>
     {error && <p role="alert" className="agent-error">{error}</p>}
     <section className="harness-agent-layout" data-active-tab={tab} data-mobile-list={mobileList || !selected}>
-      <aside className="harness-agent-list"><div className="agent-list-heading"><h2>智能体列表</h2><span>{agents.length}</span></div><label className="agent-search"><span>搜索智能体</span><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索名称或 ID"/></label>
-        {loading && <LoadingIndicator label="读取业务仓智能体" block/>}<div className="harness-agent-list-options">{visible.map(value => <div className="agent-list-entry" key={value.id}><button id={`agent-list-card-${value.id}`} type="button" className="agent-list-card" aria-pressed={selected === value.id} onClick={() => select(value.id)}><span className="agent-list-card-title"><strong>{value.name}</strong><span className="agent-badge">{value.profile === 'sdk' ? 'SDK' : 'DSH'}</span></span><span className="agent-id">{value.id}</span>{value.notes?.trim() && <span className="agent-list-description">{value.notes}</span>}<span className="agent-list-meta">{value.versions.length} 个 Git tag · {value.dirty ? '有本地修改' : '已提交'}</span></button></div>)}</div>{!loading && !visible.length && <p className="agent-empty">{agents.length ? '没有匹配的智能体。' : '业务仓中没有 active 智能体。'}</p>}</aside>
+      <aside className="harness-agent-list">
+        <div role="tablist" aria-label="浏览列表" className="agent-list-tabs" onKeyDown={event => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+          event.preventDefault()
+          const next = event.key === 'Home' ? 'agents' : event.key === 'End' ? 'variants' : listView === 'agents' ? 'variants' : 'agents'
+          selectListView(next)
+          document.getElementById(`agent-list-tab-${next}`)?.focus()
+        }}>
+          {([{ id: 'agents', label: '智能体', count: agents.length, pending: loading }, { id: 'variants', label: '变体', count: variants.length, pending: variantLoading }] as const).map(item =>
+            <button type="button" key={item.id} id={`agent-list-tab-${item.id}`} role="tab" aria-controls={`agent-list-panel-${item.id}`} aria-selected={listView === item.id} tabIndex={listView === item.id ? 0 : -1} onClick={() => selectListView(item.id)}>{item.label}<span aria-hidden="true"> {item.pending && !item.count ? '…' : item.count}</span></button>)}
+        </div>
+        <div role="tabpanel" id="agent-list-panel-agents" aria-labelledby="agent-list-tab-agents" tabIndex={-1} hidden={listView !== 'agents'}>
+          <div className="agent-list-heading"><h2>智能体列表</h2><span>{agents.length}</span></div><label className="agent-search"><span>搜索智能体</span><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索名称或 ID"/></label>
+          {loading && <LoadingIndicator label="读取业务仓智能体" block/>}<div className="harness-agent-list-options">{visible.map(value => <div className="agent-list-entry" key={value.id}><button id={`agent-list-card-${value.id}`} type="button" className="agent-list-card" aria-pressed={selected === value.id} onClick={() => select(value.id)}><span className="agent-list-card-title"><strong>{value.name}</strong><span className="agent-badge">{value.profile === 'sdk' ? 'SDK' : 'DSH'}</span></span><span className="agent-id">{value.id}</span>{value.notes?.trim() && <span className="agent-list-description">{value.notes}</span>}<span className="agent-list-meta">{value.versions.length} 个 Git tag · {value.dirty ? '有本地修改' : '已提交'}</span></button>
+            <button type="button" className="agent-variant-count" aria-label={`查看 ${value.name} 的变体`} onClick={() => selectListView('variants', value.id)}>变体 {variants.filter(item => item.agent_id === value.id).length}</button></div>)}</div>
+          {!loading && !visible.length && <p className="agent-empty">{agents.length ? '没有匹配的智能体。' : '业务仓中没有 active 智能体。'}</p>}
+        </div>
+        <div role="tabpanel" id="agent-list-panel-variants" aria-labelledby="agent-list-tab-variants" tabIndex={-1} hidden={listView !== 'variants'}>
+          <BusinessVariantList variants={variants} agents={agents} agentId={variantAgent} selected={variant} search={variantSearch} loading={variantLoading} error={variantError}
+            onSearch={setVariantSearch} onClearAgent={() => { setVariantAgent(''); setVariantSearch('') }} onSelect={selectVariant}/>
+          {!registering && <button type="button" disabled={!agents.length} onClick={() => { if (canLeave()) { registration.current++; setRegistering(true); setMobileList(false) } }}>登记已有变体</button>}
+        </div>
+      </aside>
       <section className="harness-agent-detail" data-active-tab={tab}>
-        {version && !agent && !error && <LoadingIndicator label="读取 Git tag 资产" block/>}
-        {agent && <><section className="agent-identity" id="agent-identity" tabIndex={-1}><button type="button" className="agent-back-to-list" onClick={() => setMobileList(true)}>← 返回智能体列表</button><div className="agent-identity-top"><div className="agent-identity-title"><span className="agent-identity-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9M8 5.25 16 9.8" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/></svg></span><h2>{agent.name}</h2><SearchSelect className="agent-version-choice" label="版本（Git tag）" value={version} options={(current?.versions ?? []).map(item => ({ value: item.source_id, label: item.tag, description: item.commit.slice(0, 12) }))} placeholder={current?.versions.length ? '选择 Git tag' : '暂无 Git tag'} disabled={!current?.versions.length} onChange={value => select(selected, value)}/>{!agent.tag && <span className="agent-badge">当前工作树</span>}</div>
-          <div className="agent-actions agent-main-actions">{agent.profile === 'sdk' ? <><button type="button" className="agent-primary" onClick={() => setSdkTab('debug')}>SDK 调试</button><button type="button" onClick={() => setSdkTab('guide')}>接入文档</button></> : <><button type="button" className="agent-primary" disabled={!onNavigate} onClick={() => navigate('evaluation', 'cases')}>发起评测</button><button type="button" onClick={() => { background('agents/business-client/enterConversation', enterConversation) }}>进入对话</button></>}<details className="agent-more-actions" open={more}><summary onClick={event => { event.preventDefault(); setMore(!more) }}>更多操作</summary><div><button type="button" disabled={!onNavigate} onClick={() => navigate('instances')}>创建 / 查看实例</button><button type="button" disabled={!onNavigate} onClick={() => navigate('evaluation', 'runs')}>查看评测</button><button type="button" onClick={() => { if (canLeave()) { setMore(false); setDeployment({ agent_id: agent.id, experiment_id: agent.source_id, label: agent.name }) } }}>导出独立运行包</button>{version && <button type="button" onClick={() => select(selected)}>查看当前工作树</button>}</div></details></div></div></section>
+        {registering && listView === 'variants' && <RegisterBusinessVariant agents={agents} defaultAgent={variantAgent || selected} onSave={registerVariant} onClose={() => { registration.current++; setRegistering(false); if (!variant) setMobileList(true) }}/>}
+        {listView === 'variants' && !registering && variant && <BusinessVariantDetail key={`${variant.agent_id}:${variant.id}`} rpc={rpc} variant={variant} agentName={current?.name || variant.agent_id} active={active}
+          onChanged={changeVariant} onDirtyChange={variantNameDirty} onOpenAssets={() => selectTab('assets')} onOpenParent={() => select(variant.agent_id, variant.parent_source_id)}
+          onBackToList={() => { if (canLeave()) setMobileList(true) }} onNavigate={onNavigate && (value => { if (canLeave()) onNavigate(value) })}
+          onExport={() => { if (canLeave()) setDeployment({ agent_id: variant.agent_id, experiment_id: variant.source_id, label: variant.variant_name }) }}/>}
+        {listView === 'variants' && !registering && !variant && !variantLoading && !variantError && variantId && <p role="status" className="agent-empty">未找到该变体，请从左侧选择。</p>}
+        {selectedVersion && (listView === 'agents' || variant) && !agent && !error && <LoadingIndicator label="读取固定版本资产" block/>}
+        {agent && !registering && (listView === 'agents' || variant) && <>{listView === 'agents' && <section className="agent-identity" id="agent-identity" tabIndex={-1}><button type="button" className="agent-back-to-list" onClick={() => setMobileList(true)}>← 返回智能体列表</button><div className="agent-identity-top"><div className="agent-identity-title"><span className="agent-identity-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9M8 5.25 16 9.8" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/></svg></span><h2>{agent.name}</h2><SearchSelect className="agent-version-choice" label="版本（Git tag）" value={version} options={(current?.versions ?? []).map(item => ({ value: item.source_id, label: item.tag, description: item.commit.slice(0, 12) }))} placeholder={current?.versions.length ? '选择 Git tag' : '暂无 Git tag'} disabled={!current?.versions.length} onChange={value => select(selected, value)}/>{!agent.tag && <span className="agent-badge">当前工作树</span>}</div>
+          <div className="agent-actions agent-main-actions">{agent.profile === 'sdk' ? <><button type="button" className="agent-primary" onClick={() => setSdkTab('debug')}>SDK 调试</button><button type="button" onClick={() => setSdkTab('guide')}>接入文档</button></> : <><button type="button" className="agent-primary" disabled={!onNavigate} onClick={() => navigate('evaluation', 'cases')}>发起评测</button><button type="button" onClick={() => { background('agents/business-client/enterConversation', enterConversation) }}>进入对话</button></>}<details className="agent-more-actions" open={more}><summary onClick={event => { event.preventDefault(); setMore(!more) }}>更多操作</summary><div><button type="button" disabled={!onNavigate} onClick={() => navigate('instances')}>创建 / 查看实例</button><button type="button" disabled={!onNavigate} onClick={() => navigate('evaluation', 'runs')}>查看评测</button><button type="button" onClick={() => { if (canLeave()) { setMore(false); setDeployment({ agent_id: agent.id, experiment_id: agent.source_id, label: agent.name }) } }}>导出独立运行包</button>{version && <button type="button" onClick={() => select(selected)}>查看当前工作树</button>}</div></details></div></div></section>}
           <div role="tablist" aria-label="智能体详情" className="harness-agent-tabs" onKeyDown={event => { const at = tabs.findIndex(item => item.id === tab); const next = event.key === 'ArrowRight' ? (at + 1) % tabs.length : event.key === 'ArrowLeft' ? (at + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : undefined; if (next === undefined) return; event.preventDefault(); selectTab(tabs[next].id); document.getElementById(`agent-tab-${tabs[next].id}`)?.focus() }}>{tabs.map(item => <button key={item.id} type="button" role="tab" id={`agent-tab-${item.id}`} aria-controls={`agent-panel-${item.id}`} aria-selected={tab === item.id} tabIndex={tab === item.id ? 0 : -1} onClick={() => selectTab(item.id)}>{item.label}</button>)}</div>
           <section role="tabpanel" id="agent-panel-overview" aria-labelledby="agent-tab-overview" hidden={tab !== 'overview'}><div className="agent-section-heading"><h2>用途与特性</h2><button type="button" disabled={!onAssistant} onClick={() => { background('agents/business-client/onAssistant', () => onAssistant?.('核对当前业务 Harness 的用途与技能；需要完善说明时直接维护业务仓的原生 Preset 和 Skill。', context(agent))) }}>请 AI 整理特性</button></div><p>{agent.notes || '请在描述与技能中完善业务用途。'}</p><AgentEvaluationOverview value={overview} versionLabel={agent.tag || '当前工作树'} onOpenRun={onNavigate ? id => navigate('evaluation', 'runs', id) : undefined} onOpenEvaluation={onNavigate ? () => navigate('evaluation', 'runs') : undefined}/><h3>资产来源</h3><Fields items={[["Agent ID", agent.id], ["资产目录", agent.path], ["仓库提交", agent.commit], ["资产提交", agent.asset_commit], ["资产摘要", agent.digest], ["工作树", agent.tag ? '只读 Git tag' : `${agent.branch || '分支未记录'} · ${agent.dirty ? '有本地修改' : '已提交'}`]]}/></section>
           <section role="tabpanel" id="agent-panel-description" aria-labelledby="agent-tab-description" hidden={tab !== 'description'}>{tab === 'description' && <AgentDescriptionPanel key={agent.source_id} active={active} rpc={rpc} detail={{ source_id: agent.source_id, candidate_sha256: agent.digest, editable_files: agent.files.map(path => `agents/${agent.id}/${path}`) }} agentId={agent.id} onSaved={refresh} onEditAsset={path => { setFile(path.replace(`agents/${agent.id}/`, '')); setTab('assets') }} onDirtyChange={descriptionDirty} onAssistant={onAssistant}/>}</section>
           <section role="tabpanel" id="agent-panel-compute-variants" aria-labelledby="agent-tab-compute-variants" hidden={tab !== 'compute-variants'}>
-            <ComputeVariantPlanning key={agent.source_id} active={active && tab === 'compute-variants'} rpc={rpc} source={agent} onAssistant={onAssistant}/>
+            {variant ? <AgentEvaluationOverview value={overview} versionLabel={variant.variant_name} onOpenRun={onNavigate ? id => navigate('evaluation', 'runs', id) : undefined}
+              onOpenEvaluation={onNavigate ? () => navigate('evaluation', 'runs') : undefined}/>
+              : <ComputeVariantPlanning key={agent.source_id} active={active && tab === 'compute-variants'} rpc={rpc} source={agent} onAssistant={onAssistant}/>}
           </section>
           <section role="tabpanel" id="agent-panel-assets" aria-labelledby="agent-tab-assets" hidden={tab !== 'assets'}><div className="agent-section-heading"><h2>智能体资产</h2><button type="button" disabled={!onAssistant} onClick={() => { background('agents/business-client/onAssistant', () => onAssistant?.('审视当前业务 Harness 的原生配置、技能和 MCP 连接，依据真实文件及执行证据给出改进建议。', context(agent))) }}>请 AI 助手评价</button></div><div className="harness-asset-layout"><nav aria-label="智能体资产目录"><AssetTree nodes={tree(agent.files)} selected={file} onSelect={path => { if (canLeave()) { setFile(path); setEditing(false) } }}/></nav><article><h3>资产详情</h3><p>{file}</p>{reading ? <LoadingIndicator label="读取资产" block/> : asset && <><Fields items={[["类型", asset.kind === 'text' ? '文本' : asset.kind === 'directory' ? '目录' : '二进制或大文件'], ["大小（字节）", asset.size], ["SHA-256", asset.sha256]]}/>{asset.kind === 'text' && <><button type="button" disabled={!asset.editable} onClick={() => { setDraft(asset.content ?? ''); setEditing(true) }}>编辑</button>{asset.reason && <p role="status">{asset.reason}</p>}<pre className="harness-asset-content">{asset.content || '空文件'}</pre></>}</>}{message && <p role="status">{message}</p>}</article></div><DetailDrawer title="来源与 Runtime 配置" active={active && tab === 'assets'} identity={agent.source_id}><Fields items={[["业务仓", agent.repository], ["来源", agent.source_id], ["Profile", agent.profile], ["Harness", agent.path]]}/></DetailDrawer></section>
         </>}

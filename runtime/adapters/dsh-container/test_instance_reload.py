@@ -83,6 +83,18 @@ class TestInstanceReload:
         assert manifest["port"] == 23001
         assert manifest["business_control"]["access_mode"] == "anonymous"
 
+    def test_switch_between_variant_and_fixed_parent_requires_exact_old_source(self):
+        previous = "business:fixture/variants/VAR-one@" + "a" * 40
+        selected = "business:fixture@" + "b" * 40
+        manifest = {**self.manifest, "agent_id": "fixture", "source_id": previous}
+        contract = {"agent_id": "fixture", "source_id": selected}
+        for stale in ({}, {"source_switch_from": "business:fixture/variants/VAR-two@" + "a" * 40}):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+                dev.validate_existing_identity("exact-one", manifest, {**contract, **stale}, "eval")
+        dev.validate_existing_identity("exact-one", manifest, {**contract, "source_switch_from": previous}, "eval")
+        assert manifest["home_directory"] == "/existing/home"
+        assert manifest["source_id"] == previous
+
     @pytest.mark.parametrize("selector", ["business:fixture", "business:fixture@v1"])
     def test_recorded_fixed_commit_does_not_depend_on_current_tag_target(self, selector):
         manifest = {**self.manifest, "source_id": selector}

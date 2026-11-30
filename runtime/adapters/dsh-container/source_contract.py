@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from workspace_paths import PROGRAM_ROOT, asset_root, workspace_id, workspace_local_path
+from workspace_paths import PROGRAM_ROOT, asset_root, business_source_identity, workspace_id, workspace_local_path
 
 
 ADAPTER = Path(__file__).resolve().parent
@@ -206,7 +206,14 @@ def _business_contract(
     require_assets: bool,
     business_root: Path,
 ) -> dict:
-    expected = Path("agents") / item["agent_id"] / "dsh"
+    agent, variant, revision = business_source_identity(item["source_id"])
+    main_root = Path("agents") / agent
+    source_path = main_root / "variants" / variant if variant else main_root
+    if item["agent_id"] != agent or item.get("variant_id") != variant or safe_relative(item.get("source_path", source_path.as_posix())) != source_path:
+        raise ValueError("来源工具返回的业务 Harness 身份与目录不一致")
+    if variant and item.get("source_commit") != revision:
+        raise ValueError("变体 Git 提交与业务来源身份不一致")
+    expected = (source_path if variant and not revision else main_root) / "dsh"
     if safe_relative(item["candidate_root"]) != expected:
         raise ValueError("candidate root does not belong to selected business agent")
     for key in ("patch", "preset"):
@@ -252,6 +259,8 @@ def _business_contract(
         "source_id": item["source_id"],
         "experiment_id": item["agent_id"],
         "agent_id": item["agent_id"],
+        "source_path": source_path.as_posix(),
+        **({"variant_id": variant} if variant else {}),
         "candidate_root": str(root),
         "experiment_root": str(root.parent),
         "workspace": str(root / "workspace"),
@@ -293,8 +302,8 @@ def _business_contract(
     contract.update(_agent_asset_roots(repo, item["agent_id"]))
     contract.update({"reference_root": str(root.parent), "candidate_source_root": str(root.parent),
                      "business_repository": item["business_repository"]})
-    if item.get("tag"):
-        contract.update({"source_ref": "git:" + item["source_commit"], "source_tag": item["tag"],
+    if item.get("source_commit"):
+        contract.update({"source_ref": "git:" + item["source_commit"], "source_tag": item.get("tag"),
                          "source_snapshot_root": str(business_root)})
     return contract
 
@@ -319,7 +328,7 @@ def _resolve_business(source_id: str, *, repo: Path, lock_path: Path, require_as
     if item.get("source_kind") != "business":
         raise ValueError("来源工具未返回业务 Harness 合同")
     business_root = Path(item["repository_root"])
-    agent_root = Path("agents") / item["agent_id"]
+    agent_root = safe_relative(item["candidate_root"]).parent
     profile_manifest = ADAPTER / "verification-home-controls" / f"{item['profile']}-profile.package.json"
     if "profile_manifest" in item:
         relative = safe_relative(item["profile_manifest"])
@@ -331,6 +340,7 @@ def _resolve_business(source_id: str, *, repo: Path, lock_path: Path, require_as
     contract = _business_contract(item, repo=repo, lock=lock, lock_path=lock_path, profile_manifest=profile_manifest,
                                   require_assets=require_assets, business_root=business_root)
     contract["evaluation_path"] = str(Path(contract["reference_root"]) / "evaluation.md")
+    contract["evaluation_source_path"] = str(Path(contract["source_path"]) / "evaluation.md")
     return contract
 
 
@@ -374,7 +384,9 @@ def resolve(source_id: str = DEFAULT_SOURCE, *, repo: Path = REPO, lock_path: Pa
         if source_ref and source_ref != contract.get("source_ref"):
             raise ValueError("固定提交与业务 Git tag 不一致；当前工作树不接受 source_ref")
         if evaluation_source == "current":
-            contract["evaluation_path"] = str(Path(contract["business_repository"]) / "agents" / contract["agent_id"] / "evaluation.md")
+            evaluation_path = Path("agents") / contract["agent_id"] / "evaluation.md"
+            contract["evaluation_path"] = str(Path(contract["business_repository"]) / evaluation_path)
+            contract["evaluation_source_path"] = evaluation_path.as_posix()
         return contract
     if source_ref:
         raise ValueError("source_ref 只能用于 business:<agent-id> 来源；旧 Experiment 评测来源已停用")

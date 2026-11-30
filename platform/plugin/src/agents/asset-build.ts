@@ -6,6 +6,7 @@ import { dump, load } from 'js-yaml'
 import { candidateDigest, dataPath } from '../tasks/files.ts'
 import { programRoot } from '../workspace.ts'
 import { businessSource } from './business-source.ts'
+import { businessAssetRootExclusions } from '../business-identity.ts'
 import { readBusinessAssetContract, validateBusinessAsset } from './business-asset-contract.ts'
 import { resolvePreparedAssetDependencies } from './asset-dependencies.ts'
 import { assetCompiler, AssetCompileError, compileManagedAsset, protectedBuildSource } from './asset-build-core.ts'
@@ -16,14 +17,19 @@ const hash = (value: string | Uint8Array) => createHash('sha256').update(value).
 const buildInputKeys = ['schema_version', 'entry_path', 'output_path', 'compiler', 'dependencies_sha256', 'source_files', 'source_sha256', 'platform_sources', 'platform_sources_sha256'] as const
 const trustedBuildSource = (path: unknown): path is string => typeof path === 'string' && (path.startsWith('platform/plugin/src/workflows/')
   || path === 'platform/plugin/src/evaluation/model-attempts.ts' || path === 'runtime/adapters/dsh-web/src/resolve-runtime.ts')
-class BuildError extends Error { constructor(readonly code: string, message: string) { super(message) } }
+class BuildError extends Error {
+  readonly code: string
+  constructor(code: string, message: string) { super(message); this.code = code }
+}
 function atomic(file: string, value: string | Uint8Array) { mkdirSync(dirname(file), { recursive: true }); const temp = `${file}.${randomUUID()}.tmp`; try { writeFileSync(temp, value); renameSync(temp, file) } finally { rmSync(temp, { force: true }) } }
 function sourceInfo(root: string, selector: string) {
   if (typeof selector !== 'string' || !selector.startsWith('business:')) throw new BuildError('invalid_request', '请选择 business-agents 中的 Harness 资产')
   const source = businessSource(root, selector), candidate = resolve(source.repository_root, source.candidate_root, '..')
   return { id: source.source_id as string, candidate, manifest: dataPath(candidate, 'harness.yaml'),
-    repository: source.business_repository as string, commit: source.source_commit as string | undefined, readonly: source.tag !== undefined }
+    repository: source.business_repository as string, commit: source.source_commit as string | undefined, readonly: source.tag !== undefined,
+    rootExclusions: businessAssetRootExclusions(source.variant_id) }
 }
+const sourceDigest = (source: ReturnType<typeof sourceInfo>) => candidateDigest(source.candidate, source.rootExclusions)
 /** 仅检查当前入口的构建证据；不执行业务源码或触发构建。 */
 export function inspectAssetBuild(assetRoot: string, experimentId: string, entryPath?: string) {
   try {
@@ -61,7 +67,7 @@ export function inspectAssetBuild(assetRoot: string, experimentId: string, entry
 export function assetBuildReviewEvidence(assetRoot: string, experimentId: string) {
   const empty = { schema_version: 1, generated: [] as Body[], sources: [] as Body[] }
   try {
-    const source = sourceInfo(assetRoot, experimentId), before = candidateDigest(source.candidate)
+    const source = sourceInfo(assetRoot, experimentId), before = sourceDigest(source)
     const changePath = source.manifest, changeText = readFileSync(changePath, 'utf8')
     const change = load(changeText) as Body, generated: Body[] = [], sources = new Map<string, Body>()
     for (const candidate of Object.values(change.asset_builds ?? {}) as Body[]) {
@@ -86,7 +92,7 @@ export function assetBuildReviewEvidence(assetRoot: string, experimentId: string
           prepared_dependencies_sha256: hash(JSON.stringify(receipt.dependencies_sha256 === null ? null : dependencies.receipt ?? null)) } })
       for (const item of material) sources.set(`${item.origin}:${item.path}`, item)
     }
-    if (candidateDigest(source.candidate) !== before || readFileSync(changePath, 'utf8') !== changeText) throw new Error('审读来源已变化')
+    if (sourceDigest(source) !== before || readFileSync(changePath, 'utf8') !== changeText) throw new Error('审读来源已变化')
     const evidence = { schema_version: 1, generated, sources: [...sources.values()] }
     return { ...evidence, candidate_sha256: before }
   } catch { return empty }
@@ -97,7 +103,7 @@ export function createAssetBuildHandler(assetRoot: string) {
   async function prepare(body: Body, signal?: AbortSignal) {
     signal?.throwIfAborted()
     const source = sourceInfo(root, body.experiment_id)
-    const before = candidateDigest(source.candidate)
+    const before = sourceDigest(source)
     if (body.expected_candidate_sha256 && before !== body.expected_candidate_sha256) throw new BuildError('conflict', 'Harness 已变化，请重新预览构建')
     const entryPath = body.entry_path
     if (typeof entryPath !== 'string' || !entryPath.startsWith('dsh/managed/') || !entryPath.endsWith('.ts') || entryPath.endsWith('.d.ts')) throw new BuildError('invalid_request', '入口必须是 Harness Managed 中的 TypeScript 文件')
@@ -115,7 +121,7 @@ export function createAssetBuildHandler(assetRoot: string) {
         return { __WORKFLOW_BUILD_DIGEST__: JSON.stringify(buildDigest), __WORKFLOW_SOURCE_DIGEST__: JSON.stringify(receipts.source_sha256) }
       } }, signal)
     const receipt: Body = { ...receipts, runtime_imports: built.runtime_imports, build_digest: buildDigest, esm_sha256: hash(built.artifact) }
-    if (candidateDigest(source.candidate) !== before || readFileSync(changeFile, 'utf8') !== changeText) throw new BuildError('conflict', '编译期间 Harness 已变化，请重新预览')
+    if (sourceDigest(source) !== before || readFileSync(changeFile, 'utf8') !== changeText) throw new BuildError('conflict', '编译期间 Harness 已变化，请重新预览')
     const updated = { ...change, asset_builds: { ...change.asset_builds, [entryPath]: receipt } }
     if (!source.readonly) {
       try { validateBusinessAsset(contract, 'harness', updated, 'harness.yaml') }
@@ -135,7 +141,7 @@ export function createAssetBuildHandler(assetRoot: string) {
       if (!lock) return { ok: true, value: prepared.value }
       if (prepared.source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
       if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== prepared.value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
-      if (candidateDigest(prepared.source.candidate) !== prepared.before || readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
+      if (sourceDigest(prepared.source) !== prepared.before || readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
       const contractSha256 = readBusinessAssetContract(prepared.source.repository)?.sha256 ?? null
       if (contractSha256 !== prepared.value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
       const previous = existsSync(prepared.output) ? readFileSync(prepared.output) : null
@@ -144,7 +150,7 @@ export function createAssetBuildHandler(assetRoot: string) {
         if (readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存构建回执前 Harness 已变化')
         const receipt = prepared.receipt
         atomic(prepared.changeFile, dump(prepared.updated, { lineWidth: -1, noRefs: true }))
-        return { ok: true, value: { experiment_id: prepared.source.id, ...receipt, candidate_sha256: candidateDigest(prepared.source.candidate) } }
+        return { ok: true, value: { experiment_id: prepared.source.id, ...receipt, candidate_sha256: sourceDigest(prepared.source) } }
       } catch (error) {
         if (existsSync(prepared.output) && hash(readFileSync(prepared.output)) === prepared.receipt.esm_sha256) { if (previous) atomic(prepared.output, previous); else rmSync(prepared.output) }
         throw error

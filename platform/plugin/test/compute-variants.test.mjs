@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
-import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 // 保留构建位置相对插件的关系，供存储模块通过 createRequire 解析插件依赖。
@@ -12,7 +13,7 @@ test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const output = join(buildRoot, 'agents.mjs')
 await build({
   stdin: {
-    contents: "export { createAgentsHandler } from './src/agents/index.ts'",
+    contents: "export { createAgentsHandler } from './src/agents/index.ts'; export { prepareVariantGeneration, finalizeVariantGeneration, variantGenerationInput, variantGenerationStatus } from './src/agents/variant-generation.ts'",
     resolveDir: new URL('../', import.meta.url).pathname,
     loader: 'ts',
   },
@@ -22,7 +23,7 @@ await build({
   format: 'esm',
   external: ['@deepseek-ai/dsh-client-connection'],
 })
-const { createAgentsHandler } = await import(`file://${output}`)
+const { createAgentsHandler, prepareVariantGeneration, finalizeVariantGeneration, variantGenerationInput, variantGenerationStatus } = await import(`file://${output}`)
 
 test('退休算力变体路线逐项拒绝且保留当前business资产与历史证据', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-retired-'))
@@ -31,8 +32,143 @@ test('退休算力变体路线逐项拒绝且保留当前business资产与历史
   mkdirSync(join(root, 'evolution/runs/run-11111111-1111-4111-8111-111111111111'), { recursive: true })
   const handler = createAgentsHandler(root)
   await assertRetiredActions(t, (action, body) => handler(action, body, new AbortController().signal), [root],
-    ['context', 'source', 'preview', 'create', 'rename', 'plan-preview', 'plan-apply',
+    ['context', 'source', 'preview', 'create', 'plan-preview', 'plan-apply',
       'prepare', 'build-preview', 'build', 'freeze-preview', 'freeze', 'compare', 'confirm', 'identity-preview', 'identity-apply']
       .map(method => `compute-variants/${method}`),
     { experiment_id: fx.source, parent_experiment_id: 'EXP-alpha-001-r111111111111', source_ref: `git:${fx.commit}`, variant_name: '固定变体', human_confirmed: true })
+})
+
+test('业务变体登记固定 Git 资产，可回读、进入评测版本目录并按摘要改名', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'compute-business-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fx = createBusinessRepository(root)
+  const variantId = 'VAR-alpha-001'
+  const directory = join(fx.agent, 'variants', variantId)
+  cpSync(fx.agent, join(root, 'copy'), { recursive: true })
+  cpSync(join(root, 'copy'), directory, { recursive: true })
+  const entry = join(directory, 'dsh/workspace/AGENTS.md')
+  const parent = fx.commit
+  fx.git(['tag', 'ordinary-iteration'])
+  writeFileSync(entry, '# 固定变体角色\n\n直接读取授权示例。\n')
+  fx.git(['add', 'agents/alpha/variants']); fx.git(['commit', '-m', '固定变体源码'])
+  const target = fx.git(['rev-parse', 'HEAD'])
+  const before = workspaceSnapshot(fx.agent).filter(([path]) => !path.startsWith('variants'))
+  const signal = new AbortController().signal
+  let changes = 0
+  const handler = createAgentsHandler(root, () => changes++, {}, undefined, undefined, 'business')
+  const call = (method, body = {}) => handler(method, body, signal)
+  const register = { agent_id: 'alpha', variant_id: 'VAR-alpha-001', variant_name: '固定变体', compute_tier: 'low',
+    source_id: `business:alpha/variants/${variantId}@${target}`, parent_source_id: `business:alpha@${parent}`, confirmed: true }
+  assert.deepEqual(await call('compute-variants/list'), { ok: true, value: { variants: [], errors: {} } })
+  assert.equal((await call('compute-variants/register', { ...register, confirmed: false })).error.code, 'confirmation_required')
+  assert.equal((await call('compute-variants/register', { ...register, source_id: 'business:other@' + target })).error.code, 'invalid_request')
+  assert.equal((await call('compute-variants/register', { ...register, variant_id: '../other-agent' })).error.code, 'invalid_request')
+  assert.equal((await call('compute-variants/register', { ...register, source_id: 'business:alpha@ordinary-iteration' })).error.code, 'invalid_request')
+  assert.equal((await call('compute-variants/register', { ...register, source_id: `business:alpha/variants/${variantId}@` + 'f'.repeat(40) })).error.code, 'invalid_source')
+  const created = await call('compute-variants/register', register)
+  assert.equal(created.ok, true, JSON.stringify(created))
+  assert.deepEqual(await call('compute-variants/register', register), created)
+  assert.equal((await call('compute-variants/register', { ...register, variant_id: 'VAR-alpha-002' })).error.code, 'invalid_request')
+  assert.equal((await call('compute-variants/register', { ...register, variant_name: '重复登记' })).error.code, 'conflict')
+  assert.deepEqual(await call('compute-variants/list'), { ok: true, value: { variants: [created.value], errors: {} } })
+  const index = await call('list')
+  const bySource = new Map(index.value.experiments.map(item => [item.source_id, item]))
+  assert.equal(bySource.get(register.source_id).is_variant, true)
+  assert.equal(bySource.get(register.source_id).variant_name, '固定变体')
+  assert.equal(bySource.get('business:alpha@ordinary-iteration').is_variant, undefined)
+  const detail = await call('detail', { agent_id: 'alpha', experiment_id: register.source_id })
+  assert.equal(detail.value.experiment.is_variant, true)
+  assert.ok(detail.value.versions.some(item => item.source_id === register.source_id && item.variant_name === '固定变体'))
+  const file = join(directory, 'variant.json')
+  const record = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(record.source_commit, target)
+  const rename = { agent_id: 'alpha', variant_id: 'VAR-alpha-001', variant_name: '改名后的变体', expected_revision: created.value.revision }
+  assert.equal((await call('compute-variants/rename', { ...rename, source_id: register.parent_source_id })).error.code, 'invalid_request')
+  const renamed = await call('compute-variants/rename', rename)
+  assert.equal(renamed.ok, true, JSON.stringify(renamed))
+  assert.equal(renamed.value.variant_name, rename.variant_name)
+  assert.equal(renamed.value.source_id, register.source_id)
+  assert.equal(renamed.value.parent_source_id, register.parent_source_id)
+  assert.notEqual(renamed.value.revision, rename.expected_revision)
+  assert.equal((await call('compute-variants/rename', rename)).error.code, 'conflict')
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...record, variant_name: rename.variant_name })
+  assert.equal(fx.git(['rev-parse', 'HEAD^']), target)
+  assert.deepEqual(workspaceSnapshot(fx.agent).filter(([path]) => !path.startsWith('variants')), before)
+  assert.equal(changes, 3)
+})
+
+test('符号链接变体声明和错误身份不进入目录，也不能被登记覆盖', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'compute-business-rejected-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fx = createBusinessRepository(root)
+  const directory = join(fx.agent, 'variants')
+  for (const id of ['VAR-linked', 'VAR-stale', 'VAR-cast']) mkdirSync(join(directory, id), { recursive: true })
+  const outside = join(root, 'outside.json')
+  writeFileSync(outside, '{"untouched":true}\n')
+  symlinkSync(outside, join(directory, 'VAR-linked', 'variant.json'))
+  writeFileSync(join(directory, 'VAR-stale', 'variant.json'), '{"schema_version":1,"id":"VAR-different","agent_id":"alpha"}\n')
+  writeFileSync(join(directory, 'VAR-cast', 'variant.json'), JSON.stringify({ schema_version: 1, id: 'VAR-cast', agent_id: 'alpha',
+    variant_name: '错误摘要类型', compute_tier: 'low', source_commit: [fx.commit], parent_commit: 'f'.repeat(40) }))
+  const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+  const signal = new AbortController().signal
+  const listed = await handler('compute-variants/list', {}, signal)
+  assert.equal(listed.ok, true)
+  assert.deepEqual(listed.value.variants, [])
+  assert.deepEqual(Object.keys(listed.value.errors), ['alpha/VAR-cast', 'alpha/VAR-linked', 'alpha/VAR-stale'])
+  const result = await handler('compute-variants/rename', { agent_id: 'alpha', variant_id: 'VAR-linked', variant_name: '已覆盖', expected_revision: 'a'.repeat(64) }, signal)
+  assert.equal(result.ok, false)
+  assert.deepEqual(JSON.parse(readFileSync(outside, 'utf8')), { untouched: true })
+})
+
+test('生成任务按原请求恢复，固定并自动登记变体，只工作于目标目录', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'compute-generation-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fx = createBusinessRepository(root)
+  const session = 'authorized-management-session'
+  const request = 'compute-accepted-request'
+  const input = variantGenerationInput({
+    agent_id: 'alpha', source_id: 'business:alpha', source_commit: fx.commit,
+    candidate_sha256: fx.sourceVersion.candidate_sha256, source_dirty: false,
+    compute_tier: 'low', variant_name: '独立低算力', source_run_ids: ['run-11111111-1111-4111-8111-111111111111'],
+  }, request)
+  const draft = prepareVariantGeneration(root, input, session)
+  assert.equal(draft.status, 'draft')
+  assert.equal(draft.source_path, `agents/alpha/variants/${input.variant_id}`)
+  assert.deepEqual(prepareVariantGeneration(root, input, session), draft)
+  assert.throws(() => variantGenerationStatus(root, request, 'other-session'), { code: 'not_found' })
+  assert.throws(() => prepareVariantGeneration(root, { ...input, variant_name: '切换指令' }, session), { code: 'conflict' })
+  const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+  const signal = new AbortController().signal
+  const call = (method, payload = {}) => handler(method, payload, signal)
+  const role = 'dsh/workspace/AGENTS.md'
+  const old = await call('edit/read', { experiment_id: draft.working_source_id, path: role })
+  assert.equal(old.ok, true, JSON.stringify(old))
+  const edit = await call('edit/apply', { experiment_id: draft.working_source_id, edits: [{ path: role, content: '# 隔离变体\n', expected_sha256: old.value.sha256 }] })
+  assert.equal(edit.ok, true, JSON.stringify(edit))
+  const resolved = await call('compute-variants/resolve', { source_id: draft.working_source_id })
+  assert.equal(resolved.ok, true, JSON.stringify(resolved))
+  const digest = resolved.value.asset_sha256
+  assert.notEqual(digest, input.parent_sha256)
+  assert.deepEqual((await call('compute-variants/list')).value.variants, [])
+  await assert.rejects(finalizeVariantGeneration(root, { request_id: request, expected_candidate_sha256: '0'.repeat(64) }, session), { code: 'conflict' })
+  writeFileSync(join(fx.business, 'concurrent.md'), '另一项工作已暂存。\n')
+  fx.git(['add', 'concurrent.md'])
+  const evidenceDirectory = join(fx.business, draft.source_path, 'runs')
+  mkdirSync(evidenceDirectory)
+  writeFileSync(join(evidenceDirectory, 'local.txt'), '运行数据保留在本机。\n')
+  const done = await finalizeVariantGeneration(root, { request_id: request, expected_candidate_sha256: digest }, session)
+  assert.equal(done.status, 'registered')
+  assert.equal(done.fixed_source_id, done.variant.source_id)
+  assert.equal(done.asset_commit, fx.git(['rev-parse', 'HEAD^']))
+  assert.equal(fx.git(['diff', '--cached', '--name-only']), 'concurrent.md')
+  assert.equal(fx.git(['diff', 'HEAD~2', 'HEAD', '--name-only']).split('\n').every(path => path.startsWith(draft.source_path + '/')), true)
+  assert.equal(fx.git(['ls-files', '--', draft.source_path + '/runs']), '')
+  assert.deepEqual(await finalizeVariantGeneration(root, { request_id: request, expected_candidate_sha256: digest }, session), done)
+  assert.deepEqual((await call('compute-variants/list')).value.variants, [done.variant])
+  const fixed = await call('edit/read', { experiment_id: done.fixed_source_id, path: role })
+  assert.equal(fixed.value.content, '# 隔离变体\n')
+  assert.equal(fixed.value.editable, false)
+  const parent = await call('business/detail', { source: 'business:alpha' })
+  assert.equal(parent.value.digest, 'sha256:' + input.parent_sha256)
+  assert.equal(parent.value.dirty, false)
 })

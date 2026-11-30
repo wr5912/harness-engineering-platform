@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -11,7 +11,9 @@ import { previewAgentPackage, packAgent } from '../agent/pack.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
 import { harnessDigest } from '../agent/layout.mts'
-import { prepareSelectedBusinessBuilds } from '../business-build.mts'
+import { copyWorkspaceBusinessOutputs, prepareSelectedBusinessBuilds, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
+import { inspectWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 import { agentSeed } from '../agent/seed.mts'
 import { readBusinessDefault, BusinessDefaultError } from '../../plugin/src/models/business-default.ts'
 import { validateStandaloneConfig } from '../../plugin/src/standalone/config.ts'
@@ -21,6 +23,78 @@ import { candidateDigest, candidateFiles } from '../../plugin/src/tasks/files.ts
 import { processBirth } from '../../plugin/src/platform-entry.ts'
 
 import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
+
+test('固定变体的独立快照和离线介质使用登记前的提交，隔离后续草稿与兄弟变体', async t => {
+  const f = fixture(t)
+  const parentCommit = command('git', ['rev-parse', 'HEAD'], f.business).trim()
+  const parentDigest = inspectAgentSnapshot(f.input).candidateSha256
+  const variants = ['VAR-one', 'VAR-two']
+  for (const variant of variants) {
+    const target = join(f.candidate, 'variants', variant)
+    write(join(target, 'harness.yaml'), readFileSync(join(f.candidate, 'harness.yaml')))
+    cpSync(join(f.candidate, 'dsh'), join(target, 'dsh'), { recursive: true })
+    write(join(target, 'dsh/workspace/AGENTS.md'), variant + '\n')
+  }
+  const first = join(f.candidate, 'variants', variants[0]), plugin = 'dsh/managed/demo'
+  const pkg = { name: 'fixture-variant', version: '1.0.0' }, generated = `${plugin}/lib/client.js`
+  write(join(first, plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' },
+    hep: { build: { inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'] } } }))
+  write(join(first, plugin, 'package-lock.json'), JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { '': pkg } }))
+  const build = `import {mkdirSync,writeFileSync} from 'node:fs'; mkdirSync('lib',{recursive:true}); writeFileSync('lib/client.js','export default "frozen"\\n')\n`
+  write(join(first, plugin, 'build.mjs'), build)
+  const model = `${plugin}/model.bin`
+  write(join(first, model), 'fixture model bytes')
+  const modelSha = sha256File(join(first, model))
+  write(join(first, plugin, 'SHA256SUMS'), `${modelSha}  model.bin\n`)
+  write(join(first, 'dsh/managed/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups: [
+    { checksums: `${plugin}/SHA256SUMS`, files: ['model.bin'] },
+  ] }))
+  syncBusinessArtifacts(f.data, 'business:alpha/variants/VAR-one', 'publish')
+  rmSync(join(first, model))
+  command('git', ['add', 'agents/alpha/variants'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '固定两个变体'], f.business)
+  const fixed = command('git', ['rev-parse', 'HEAD'], f.business).trim()
+  for (const id of variants) {
+    write(join(f.candidate, 'variants', id, 'variant.json'), JSON.stringify({
+      schema_version: 1, id, agent_id: 'alpha', variant_name: id, compute_tier: 'low',
+      source_commit: fixed, parent_commit: parentCommit,
+    }))
+  }
+  command('git', ['add', 'agents/alpha/variants'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '登记两个变体'], f.business)
+  const head = command('git', ['rev-parse', 'HEAD'], f.business).trim()
+  const selector = `business:alpha/variants/VAR-one@${fixed}`
+  await prepareSelectedBusinessBuilds(f.data, selector, {}, { offline: true })
+  write(join(first, plugin, 'build.mjs'), build.replace('frozen', 'local draft'))
+  assert.equal(inspectAgentSnapshot(f.input).candidateSha256, parentDigest)
+
+  const media = join(f.root, 'variant-media'), checkout = join(media, bundlePaths.business)
+  cpSync(f.business, checkout, { recursive: true, filter: path => basename(path) !== '.git' })
+  copyWorkspaceBusinessOutputs(checkout, f.data, head, f.business, media)
+  packWorkspaceBusinessArtifacts(media, f.data, f.business)
+  const manifest = { files: collectEntries(media), workspace: { repositories: [{ name: 'business' }] } }
+  const installed = join(f.root, 'installed-data')
+  write(join(installed, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: f.business }] }))
+  restoreWorkspaceBusinessOutputs(installed, head, verifyWorkspaceBusinessOutputs(media, manifest), f.business)
+  restoreWorkspaceBusinessArtifacts(f.business, installed, inspectWorkspaceBusinessArtifacts(media, manifest))
+  const input = { ...f.input, assetRoot: installed, experimentId: selector }
+  const one = inspectAgentSnapshot(input)
+  const two = inspectAgentSnapshot({ ...input, experimentId: `business:alpha/variants/VAR-two@${fixed}` })
+  assert.equal(one.git.commit, fixed)
+  assert.equal(one.source.source_path, 'agents/alpha/variants/VAR-one')
+  assert.notEqual(one.candidateSha256, two.candidateSha256)
+  assert.match(readFileSync(one.artifacts.get(generated).sourcePath, 'utf8'), /frozen/)
+  assert.equal(sha256File(one.artifacts.get(model).sourcePath), modelSha)
+  assert.equal(two.artifacts.size, 0)
+  const standalone = join(f.root, 'variant-standalone')
+  const packed = await packAgent(input)
+  zipExtract(packed.archive, standalone)
+  assert.equal(packed.manifest.source.variantId, 'VAR-one')
+  assert.equal(packed.manifest.source.sourcePath, one.source.source_path)
+  assert.equal(packed.manifest.source.commit, fixed)
+  assert.equal(readFileSync(join(standalone, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), 'VAR-one\n')
+  assert.equal(existsSync(join(standalone, 'harness/variant.json')), false)
+})
 
 test('所选版本的独立媒体从已准备的业务构建取客户端，缺件与损坏缓存拒绝出包', async t => {
   const f = fixture(t), directory = 'dsh/managed/voice'

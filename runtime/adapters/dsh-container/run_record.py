@@ -22,11 +22,10 @@ from contextvars import ContextVar
 from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import unquote
 
 ADAPTER = Path(__file__).resolve().parent
 sys.path.insert(0, str(ADAPTER))
-from workspace_paths import PROGRAM_ROOT, asset_root, platform_service_root, workspace_id, workspace_local_path
+from workspace_paths import PROGRAM_ROOT, asset_root, business_source_identity, platform_service_root, workspace_id, workspace_local_path
 REPO = asset_root()
 EVALUATION_SCRIPTS = PROGRAM_ROOT / "runtime/research"
 for import_root in (ADAPTER, EVALUATION_SCRIPTS):
@@ -302,13 +301,13 @@ def excluded_candidate_entry(name: str) -> bool:
     return name in CANDIDATE_STATE or name.endswith(".llm-api-key")
 
 
-def external_tree_digest(root: Path) -> dict:
+def external_tree_digest(root: Path, exclude_root_names: tuple[str, ...] = ()) -> dict:
     """冻结业务仓中的资产目录，沿用 Candidate 评测前已排除的运行状态。"""
     root = root.absolute()
-    return snapshot(root, allowed_roots={root}, exclude_entry=excluded_candidate_entry)
+    return snapshot(root, allowed_roots={root}, exclude_entry=excluded_candidate_entry, exclude_root_names=exclude_root_names)
 
 
-def candidate_digest(root: Path) -> str:
+def candidate_digest(root: Path, exclude_root_names: tuple[str, ...] = ()) -> str:
     """与平台版本验证相同：记录 Candidate 文件路径、权限与内容，排除运行状态和依赖。"""
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Candidate must be a real directory")
@@ -316,7 +315,7 @@ def candidate_digest(root: Path) -> str:
 
     def walk(folder: Path) -> None:
         for entry in sorted(folder.iterdir(), key=lambda path: path.name):
-            if excluded_candidate_entry(entry.name):
+            if excluded_candidate_entry(entry.name) or (folder == root and entry.name in exclude_root_names):
                 continue
             if entry.is_symlink():
                 raise ValueError("Candidate must not contain symlinks")
@@ -329,6 +328,10 @@ def candidate_digest(root: Path) -> str:
 
     walk(root)
     return digest.hexdigest()
+
+
+def business_root_exclusions(contract: dict) -> tuple[str, ...]:
+    return ("variant.json",) if contract.get("variant_id") else ("variants",)
 
 
 def validate_required_mcp_tools(value: list[str], executor: str | None) -> list[str]:
@@ -403,7 +406,7 @@ def verify_run_source(repo: Path, manifest: dict, inputs: dict) -> dict:
     def source_candidate_digest() -> str:
         if contract is None:
             raise ValueError("Run source can no longer be resolved")
-        return candidate_digest(Path(contract["candidate_root"]).parent)
+        return candidate_digest(Path(contract["candidate_root"]).parent, business_root_exclusions(contract))
     check("candidate", inputs.get("candidate_sha256"), source_candidate_digest)
     independent = inputs.get("independent_evaluation")
     if independent is not None:
@@ -719,23 +722,20 @@ def case_contracts_for(run_dir: Path) -> dict[str, dict]:
 def assert_frozen_run_identity(manifest: dict, inputs: dict | None = None) -> None:
     """仅核对 Run 已冻结的身份，当前业务工作树不能补齐或覆盖它。"""
     source = manifest.get("source_id")
-    if not isinstance(source, str) or not source.startswith("business:"):
-        raise ValueError("Run 清单缺少有效的业务来源身份")
-    agent, separator, encoded_tag = source[len("business:"):].partition("@")
-    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", agent):
-        raise ValueError("Run 清单的业务来源身份无效")
-    if separator:
-        if re.search(r"%(?![0-9a-fA-F]{2})", encoded_tag):
-            raise ValueError("Run 清单的业务来源身份无效")
-        try:
-            tag = unquote(encoded_tag, errors="strict")
-        except UnicodeError as error:
-            raise ValueError("Run 清单的业务来源身份无效") from error
-        if not tag:
-            raise ValueError("Run 清单的业务来源身份无效")
+    try:
+        agent, variant, revision = business_source_identity(source)
+    except ValueError as error:
+        raise ValueError("Run 清单的业务来源身份无效") from error
     if manifest.get("agent_id") != agent:
         raise ValueError("Run 清单的 Agent 与业务来源身份冲突")
     identity = {"agent_id": agent, "source_id": source, "experiment_id": source, "run_id": manifest.get("run_id")}
+    if variant:
+        if not revision:
+            raise ValueError("变体 Run 须绑定固定 Git 提交")
+        identity.update({"variant_id": variant, "source_ref": "git:" + revision,
+                         "source_path": f"agents/{agent}/variants/{variant}"})
+        if inputs is not None and any(inputs.get(key) != identity[key] for key in ("variant_id", "source_ref", "source_path")):
+            raise ValueError("变体 Run 缺少匹配的冻结来源记录")
     for value in (manifest, inputs):
         if value is not None and any(key in value and value[key] != expected for key, expected in identity.items()):
             raise ValueError("冻结来源 Agent、版本或 Run 身份与实际 Run 不一致")
@@ -973,7 +973,7 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
             "source_id", "baseline_ref", "git_version", "evaluation_sha256",
             "executor", "model", "created_at", "compare_to_run_id", "candidate_sha256",
             "review_mode", "configured_capabilities", "dependency_env",
-            "program_origin", "asset_origin", "business_origin", "evaluation_implementation", "declared_guard", "source_ref", "source_snapshot_root", "evaluation_source", "mcp_fixture",
+            "program_origin", "asset_origin", "business_origin", "evaluation_implementation", "declared_guard", "source_ref", "source_path", "variant_id", "source_snapshot_root", "evaluation_source", "mcp_fixture",
         )}, **({"review_contract": inputs["review_contract"]} if "review_contract" in inputs else {}),
             **({"independent_evaluation": inputs["independent_evaluation"]} if "independent_evaluation" in inputs else {}),
             **({"required_mcp_tools": inputs["required_mcp_tools"]} if "required_mcp_tools" in inputs else {}),
@@ -1243,10 +1243,12 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         raise ValueError("当前评测只接受固定 business:<agent-id>@<commit> 来源")
     if not isinstance(agent_id, str) or not agent_id:
         raise ValueError("business 来源缺少 Agent 身份")
+    if contract.get("variant_id") and not contract.get("source_ref"):
+        raise ValueError("变体评测须使用已冻结的 Git 提交")
     baseline_ref = args.baseline_ref or "none:first-business-run"
     if not valid_baseline_ref(baseline_ref):
         raise ValueError("baseline_ref must be git:<commit>, release:<id> or none:first-business-run")
-    evaluation_relative = Path("agents") / agent_id / "evaluation.md"
+    evaluation_relative = Path(contract.get("evaluation_source_path") or f"agents/{agent_id}/evaluation.md")
     if independent is not None:
         evaluation_relative = evaluation_path.relative_to(repo)
         contract["independent_evaluation"] = receipt
@@ -1267,7 +1269,8 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         with evaluation_view(repo, comparison_ref) as view:
             comparison_run_view(view, comparison_ref, agent_id)
     candidate = Path(contract["candidate_root"]).parent
-    source_digest = candidate_digest(candidate)
+    root_exclusions = business_root_exclusions(contract)
+    source_digest = candidate_digest(candidate, root_exclusions)
     expected_inputs = getattr(args, "expected_inputs_sha256", None)
     if expected_inputs and expected_inputs != run_input_fingerprint(
         contract, source_digest, cases, getattr(args, "model_policy", None), source_diagnosis=diagnosis_mode,
@@ -1306,6 +1309,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "run_id": run_id,
             "source_id": contract["source_id"],
             "source_kind": contract["source_kind"],
+            **({key: contract[key] for key in ("source_path", "variant_id")} if contract.get("variant_id") else {}),
             "baseline_ref": baseline_ref,
             "candidate_sha256": source_digest,
             "runtime_image": contract.get("image", {}),
@@ -1316,7 +1320,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
                 "presets": external_tree_digest(Path(contract["presets"])),
                 "managed": external_tree_digest(Path(contract["managed"])),
             },
-            "reference_tree": external_tree_digest(Path(contract["reference_root"])) if contract.get("reference_root") else None,
+            "reference_tree": external_tree_digest(Path(contract["reference_root"]), root_exclusions) if contract.get("reference_root") else None,
             "evaluation_sha256": cases_digest(cases),
             "evaluation_cases": cases,
             "case_catalog": catalog,
@@ -1371,7 +1375,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         inputs["business_origin"] = {"repository": contract["business_repository"], "tag": contract.get("source_tag"),
                                      "commit": contract.get("source_ref") or git_version(Path(contract["business_repository"]))["commit"],
                                      "dirty": False if contract.get("source_tag") else git_version(Path(contract["business_repository"]))["dirty"]}
-        if candidate_digest(candidate) != source_digest:
+        if candidate_digest(candidate, root_exclusions) != source_digest:
             raise ValueError("Candidate changed while locking review inputs")
         fixture_path = getattr(args, "mcp_fixture", None)
         if fixture_path:
@@ -1425,6 +1429,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "status": "planned",
             "created_at": utc_now(),
             "source_id": contract["source_id"],
+            **({key: contract[key] for key in ("source_path", "variant_id", "source_ref")} if contract.get("variant_id") else {}),
             "baseline_ref": baseline_ref,
             "evaluation_ref": evaluation_ref,
         }

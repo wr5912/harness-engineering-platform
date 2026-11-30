@@ -209,10 +209,18 @@ function fixture(t, cases, amend) {
   const handler = createFeedbackHandler(root, store, cases, amend), signal = new AbortController().signal
   const selection = projectFeedbackSelection([...turn(1), ...turn(2), ...turn(3)], item.messageId, 2)
   const request = feedbackSelectionRequest({ session_id: 'session-fixture', message_id: item.messageId, turn_count: 2, native_version: item.version, expected_selection_sha256: selection.selection_sha256 })
-  const capture = (packet = { ...selection, item }, captureRequest = request) => receiveNativeFeedback(root, binding, sourceId, captureRequest, packet, store)
+  const capture = (packet = { ...selection, item }, captureRequest = request, selectedSource = sourceId) => receiveNativeFeedback(root, binding, selectedSource, captureRequest, packet, store)
   const call = (endpoint, payload, principal = { kind: 'owner' }) => handler(endpoint, payload, signal, { principal })
   return { root, rows, capture, call, request, selection, signal, archives, drafts }
 }
+
+test('原生反馈登记实际固定变体，拒绝草稿或其他智能体来源', async t => {
+  const { capture } = fixture(t)
+  const draft = `${sourceId}/variants/VAR-sample`, fixed = `${draft}@${'a'.repeat(40)}`
+  await assert.rejects(capture(undefined, undefined, draft), { status: 422 })
+  await assert.rejects(capture(undefined, undefined, fixed.replace('agent-a', 'agent-b')), { status: 422 })
+  assert.equal((await capture(undefined, undefined, fixed)).feedback.source_id, fixed)
+})
 
 test('旧回复只选同分支向前的连续完整轮次，排除锚点之后的回复及下一个轮次', t => {
   const { selection } = fixture(t)

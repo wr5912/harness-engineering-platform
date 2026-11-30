@@ -1,18 +1,10 @@
 import type { PageId, PlatformNavigation } from './protocol.ts'
-import { businessIdentity } from './business-identity.ts'
+import { readBusinessIdentity } from './business-identity.ts'
 
 const pages: PageId[] = ['home', 'conversations', 'agents', 'evaluation', 'instances', 'gateway', 'mcp', 'modules', 'database']
 const fields = ['agent_id', 'experiment_id', 'run_id', 'case_id', 'feedback_id', 'job_id', 'instance_name', 'source_id', 'server_id', 'group_id', 'composition_id', 'version_id', 'tab'] as const
 const runTabs = ['report', 'results', 'trace', 'files', 'datasets'] as const
 const assetPath = (value: string | null | undefined): value is string => Boolean(value && value.length <= 2048 && !/[\\\0\r\n]/.test(value) && value.split('/').every(part => part !== '' && part !== '.' && part !== '..'))
-function taggedBusinessSource(value: string) {
-  if (!value.startsWith('business:') || !value.includes('@')) return false
-  try {
-    const { tag } = businessIdentity(value)
-    return Boolean(tag && !/[\u0000-\u0020\u007f\\]/.test(tag))
-  } catch { return false }
-}
-
 export function readNavigation(hash: string): PlatformNavigation {
   const [path, query] = hash.replace(/^#\/?/, '').split('?')
   const page = pages.includes(path as PageId) ? path as PageId : 'home'
@@ -21,8 +13,10 @@ export function readNavigation(hash: string): PlatformNavigation {
   const params = new URLSearchParams(query)
   for (const field of fields) {
     const value = params.get(field)
-    if (value && value.length <= 200 && (/^[A-Za-z0-9_.:-]+$/.test(value) ||
-      (field === 'source_id' || field === 'experiment_id') && taggedBusinessSource(value))) result[field] = value
+    if (!value) continue
+    const business = (field === 'source_id' || field === 'experiment_id') && value.startsWith('business:')
+    if (business ? value.length <= 512 && readBusinessIdentity(value, page === 'agents')
+      : value.length <= 200 && /^[A-Za-z0-9_.:-]+$/.test(value)) result[field] = value
   }
   if (page === 'evaluation' && result.run_id) { delete result.job_id; if (result.tab === 'jobs') result.tab = 'runs' }
   const asset = params.get('asset_path')

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -1324,6 +1324,16 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
   fx.git(['add', '.']); fx.git(['commit', '-qm', '固定来源验收'])
   const commit = fx.git(['rev-parse', 'HEAD']), model = { provider: 'fixture', model: 'unchanged' }
   fx.git(['tag', 'release/v2'])
+  const variantDir = join(fx.candidate, 'variants/VAR-fixture')
+  mkdirSync(variantDir, { recursive: true })
+  cpSync(join(fx.candidate, 'harness.yaml'), join(variantDir, 'harness.yaml'))
+  cpSync(join(fx.candidate, 'dsh'), join(variantDir, 'dsh'), { recursive: true })
+  writeFileSync(join(variantDir, 'binding.txt'), 'variant runtime')
+  fx.git(['add', '.']); fx.git(['commit', '-qm', '固定算力变体来源'])
+  const variantCommit = fx.git(['rev-parse', 'HEAD']), variantSource = `business:real-agent/variants/VAR-fixture@${variantCommit}`
+  writeFileSync(join(variantDir, 'variant.json'), JSON.stringify({ schema_version: 1, id: 'VAR-fixture', agent_id: 'real-agent',
+    variant_name: '低算力验收版', compute_tier: 'low', source_commit: variantCommit, parent_commit: commit }))
+  fx.git(['add', 'agents/real-agent/variants/VAR-fixture/variant.json']); fx.git(['commit', '-qm', '登记固定算力变体'])
   const manifest = { ...JSON.parse(readFileSync(manifestPath, 'utf8')), agent_id: 'real-agent', model_policy: { default: model },
     source_id: 'business:real-agent', source_ref: `git:${commit}`, home_directory: '/preserved/home',
     harness_runtime: { project_workspace: { path: 'old-workspace' } } }
@@ -1339,6 +1349,11 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
   assert.equal(sources.get('business:real-agent'), undefined)
   assert.equal(sources.get('business:real-agent@release%2Fv1'), `git:${previousCommit}`)
   assert.equal(sources.get('business:real-agent@release%2Fv2'), `git:${commit}`)
+  const variant = list.value.sources.find(item => item.source_id === variantSource)
+  assert.equal(variant.source_ref, `git:${variantCommit}`)
+  assert.equal(variant.variant_name, '低算力验收版')
+  assert.equal(variant.selectable, true)
+  assert.equal(sources.has(`business:real-agent@${previousCommit}`), false, '未登记为变体的提交不单独列出')
   for (const source of [undefined, 'business:real-agent', `business:real-agent@${commit}`, 'business:real-agent']) {
     const result = await handler('preview', { operation: 'restart', name: 'running-one', ...(source === undefined ? {} : { source }) }, signal)
     assert.equal(result.ok, true, JSON.stringify(result))
@@ -1352,6 +1367,25 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
   assert.equal(invalid.ok, false)
   const blank = await handler('preview', { operation: 'restart', name: 'running-one', source: '' }, signal)
   assert.equal(blank.ok, false, '空来源不能隐式切换当前工作树')
+  const registeredVariant = { ...manifest, source_id: variantSource, source_ref: `git:${variantCommit}` }
+  writeFileSync(manifestPath, JSON.stringify(registeredVariant))
+  writeFileSync(join(variantDir, 'binding.txt'), 'dirty variant working tree')
+  const reload = await handler('preview', { operation: 'reload', name: 'running-one' }, signal)
+  assert.equal(reload.ok, true, JSON.stringify(reload))
+  assert.equal(seen.at(-1).value, 'variant runtime')
+  const restart = await handler('preview', { operation: 'restart', name: 'running-one' }, signal)
+  assert.equal(restart.ok, true, JSON.stringify(restart))
+  assert.equal(restart.value.plan.args[restart.value.plan.args.indexOf('--source') + 1], variantSource)
+  assert.equal(seen.at(-1).value, 'variant runtime')
+  const parent = { operation: 'restart', name: 'running-one', source: `business:real-agent@${commit}` }
+  assert.equal((await handler('preview', parent, signal)).ok, false, '回退需要核对原变体身份')
+  assert.equal((await handler('preview', { ...parent, expected_source_id: parent.source }, signal)).ok, false, '过期原来源不能切换')
+  const rollback = await handler('preview', { ...parent, expected_source_id: variantSource }, signal)
+  assert.equal(rollback.ok, true, JSON.stringify(rollback))
+  assert.equal(seen.at(-1).value, 'fixed')
+  assert.equal(rollback.value.plan.args[rollback.value.plan.args.indexOf('--expected-source-switch-from') + 1], variantSource)
+  writeFileSync(manifestPath, JSON.stringify({ ...registeredVariant, source_ref: `git:${commit}` }))
+  assert.equal((await handler('preview', { operation: 'reload', name: 'running-one' }, signal)).ok, false)
 })
 
 test('已有tag移动或删除后未选择来源仍沿登记提交，显式同名tag按最新选择解析', async t => {

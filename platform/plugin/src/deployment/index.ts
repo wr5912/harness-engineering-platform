@@ -8,10 +8,18 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { programRoot, workspaceIdentity, workspaceLocalPath } from '../workspace.ts'
+import { BUSINESS_AGENT_ID, readBusinessIdentity } from '../business-identity.ts'
 
 type State = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 type Job = { id: string, agent_id: string, experiment_id: string, arch: string, mode: string, state: State, created_at: string, updated_at: string, progress?: unknown, error?: string, size?: number, sha256?: string, archive?: string, request_sha256?: string }
-const selection = z.object({ agent_id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), experiment_id: z.string().regex(/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s]+)?$/), arch: z.enum(['amd64', 'arm64']).default(process.arch === 'arm64' ? 'arm64' : 'amd64'), mode: z.enum(['online', 'offline']).default('online'), expected_candidate_sha256: z.string().optional(), request_id: z.string().uuid().optional(), knowledge_sources: z.array(z.object({ url: z.url(), path: z.string().min(1) }).strict()).max(100).optional() }).strict()
+const selection = z.object({
+  agent_id: z.string().regex(BUSINESS_AGENT_ID), experiment_id: z.string().max(512),
+  arch: z.enum(['amd64', 'arm64']).default(process.arch === 'arm64' ? 'arm64' : 'amd64'),
+  mode: z.enum(['online', 'offline']).default('online'), expected_candidate_sha256: z.string().optional(),
+  request_id: z.string().uuid().optional(),
+  knowledge_sources: z.array(z.object({ url: z.url(), path: z.string().min(1) }).strict()).max(100).optional(),
+}).strict().refine(value => readBusinessIdentity(value.experiment_id)?.id === value.agent_id,
+  { message: '导出来源必须是所选业务智能体或其固定算力变体', path: ['experiment_id'] })
 const identity = z.object({ job_id: z.string().uuid() }).strict()
 const listing = z.object({ limit: z.number().int().min(1).max(100).default(50) }).strict()
 export interface DeploymentServices {

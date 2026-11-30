@@ -11,7 +11,8 @@ import { AssetOperationError } from '../tasks/asset-error.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from './business-asset-contract.ts'
 
-import { businessIdentity, BUSINESS_AGENT_ID as AGENT_ID } from '../business-identity.ts'
+import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, businessIdentityPath, businessSelector,
+  BUSINESS_AGENT_ID as AGENT_ID, type BusinessIdentity } from '../business-identity.ts'
 export { businessIdentity } from '../business-identity.ts'
 function git(repository: string, args: string[]): string {
   const result = spawnSync('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
@@ -21,12 +22,13 @@ function git(repository: string, args: string[]): string {
 
 /** 固定版本缓存的目录名就是其提交；恢复完整来源身份后再核对依赖。 */
 export function businessSourceSelector(root: string, selector: string, candidatePath?: string) {
-  const { id, tag } = businessIdentity(selector)
+  const identity = businessIdentity(selector), { id, tag, variantId } = identity
   if (tag !== undefined || !candidatePath) return selector
   const cacheRoot = resolve(dataPath(root, workspaceLocalRelativePath('business-sources')))
-  const cached = relative(cacheRoot, resolve(candidatePath)).replaceAll('\\', '/').split('/')
-  if (/^[a-f0-9]{40}$/.test(cached[0] ?? '') && cached[2] === 'agents' && cached[3] === id && cached.length === 4) {
-    return `business:${id}@${cached[0]}`
+  const [commit, ...cached] = relative(cacheRoot, resolve(candidatePath)).replaceAll('\\', '/').split('/')
+  const expected = variantId ? ['_variants', id, variantId, 'agents', id] : [id, 'agents', id]
+  if (/^[a-f0-9]{40}$/.test(commit ?? '') && cached.join('/') === expected.join('/')) {
+    return businessSelector({ ...identity, tag: commit })
   }
   return selector
 }
@@ -41,49 +43,65 @@ export function businessVersions(root: string, id: string) {
 }
 
 /** Git tag 只物化为本机运行缓存，业务仓仍是唯一资产来源。 */
-export function businessSource(root: string, selector: string): Record<string, any> {
-  return resolveBusinessSource(root, selector).source
+export function businessSource(root: string, selector: string, originOverride?: string): Record<string, any> {
+  return resolveBusinessSource(root, selector, originOverride).source
 }
 
-function parseBusinessHarness(id: string, text: string, contract: ReturnType<typeof readBusinessAssetContract>) {
+function parseBusinessHarness(id: string, text: string, contract: ReturnType<typeof readBusinessAssetContract>, path = `agents/${id}/harness.yaml`) {
   const harness = load(text) as Record<string, any>
-  validateBusinessAsset(contract, 'harness', harness, `agents/${id}/harness.yaml`)
+  validateBusinessAsset(contract, 'harness', harness, path)
   if (harness?.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
   return harness
 }
 
-function resolveBusinessSource(root: string, selector: string) {
-  const { id, tag } = businessIdentity(selector)
-  if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
-  const origin = businessAgentsRoot(root), base = `agents/${id}`
-  let repository = origin, commit: string | undefined
+function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessIdentity, commit: string) {
+  const { id, variantId } = identity
+  const cacheRoot = dataPath(root, workspaceLocalRelativePath('business-sources'))
+  const location = variantId ? `${commit}/_variants/${id}/${variantId}` : `${commit}/${id}`
+  const repository = dataPath(cacheRoot, location)
+  const base = `agents/${id}`, manifest = `${base}/harness.yaml`
+  if (existsSync(dataPath(repository, manifest))) return repository
+  const container = dirname(repository)
+  mkdirSync(container, { recursive: true })
+  const temporary = mkdtempSync(join(container, `${variantId ?? id}-`))
+  try {
+    const archive = spawnSync('git', ['--no-replace-objects', 'archive', commit, '--', ...businessGitPathspec(identity)], {
+      cwd: origin, maxBuffer: 256 * 1024 * 1024,
+    })
+    if (archive.status !== 0) throw new Error('固定 Git 来源中没有所选 Harness')
+    // 变体在业务仓里独立维护，发布快照沿用 DSH 的标准资产布局。
+    const destination = variantId ? join(temporary, base) : temporary
+    if (variantId) mkdirSync(destination, { recursive: true })
+    const unpack = spawnSync('tar', ['-xf', '-', '-C', destination, ...(variantId ? ['--strip-components=4'] : [])], { input: archive.stdout })
+    if (unpack.status !== 0) throw new Error('业务 Harness 缓存展开失败')
+    if (!lstatSync(dataPath(temporary, manifest), { throwIfNoEntry: false })?.isFile()) throw new Error('固定 Git 来源中没有所选 Harness')
+    try { renameSync(temporary, repository) }
+    catch (error) { if (!existsSync(dataPath(repository, manifest))) throw error }
+  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  return repository
+}
+
+function resolveBusinessSource(root: string, selector: string, originOverride?: string) {
+  const identity = businessIdentity(selector), { id, tag, variantId } = identity
+  const origin = originOverride ?? businessAgentsRoot(root), sourcePath = businessIdentityPath(identity)
+  let repository = origin, base = sourcePath, commit: string | undefined
   if (tag !== undefined) {
     if (!tag) throw new Error('Git tag 不能为空')
     const pinnedCommit = /^[0-9a-f]{40}$/.test(tag)
-    commit = git(origin, ['rev-parse', '--verify', pinnedCommit ? `${tag}^{commit}` : `refs/tags/${tag}^{commit}`])
-    const parent = dataPath(root, workspaceLocalRelativePath('business-sources'))
-    repository = join(parent, commit, id)
-    if (!existsSync(join(repository, base, 'harness.yaml'))) {
-      mkdirSync(join(parent, commit), { recursive: true })
-      const temporary = mkdtempSync(join(parent, commit, `${id}-`))
-      try {
-        const archive = spawnSync('git', ['archive', commit, '--', base], { cwd: origin, maxBuffer: 256 * 1024 * 1024 })
-        if (archive.status !== 0) throw new Error(`${pinnedCommit ? 'Git commit' : 'Git tag'} 中没有该智能体的 Harness`)
-        const unpack = spawnSync('tar', ['-xf', '-', '-C', temporary], { input: archive.stdout })
-        if (unpack.status !== 0) throw new Error('业务 Harness 缓存展开失败')
-        try { renameSync(temporary, repository) } catch (error) { if (!existsSync(join(repository, base, 'harness.yaml'))) throw error }
-      } finally { rmSync(temporary, { recursive: true, force: true }) }
-    }
+    commit = git(origin, ['--no-replace-objects', 'rev-parse', '--verify', pinnedCommit ? `${tag}^{commit}` : `refs/tags/${tag}^{commit}`])
+    repository = fixedBusinessSnapshot(root, origin, identity, commit)
+    base = `agents/${id}`
   }
   const read = (path: string, optional = false) => {
     const file = dataPath(repository, path)
     return optional && !existsSync(file) ? undefined : readFileSync(file, 'utf8')
   }
   const path = `${base}/harness.yaml`, text = read(path)!
-  const harness = parseBusinessHarness(id, text, readBusinessAssetContract(origin, commit))
+  const harness = parseBusinessHarness(id, text, readBusinessAssetContract(origin, commit), `${sourcePath}/harness.yaml`)
   const source: Record<string, any> = { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
     ...(harness.loadable_assets ? { preset_id: harness.loadable_assets.preset_id } : {}),
-    source_id: `business:${id}${tag === undefined ? '' : `@${encodeURIComponent(tag)}`}`, repository_root: repository,
+    source_id: businessSelector(identity), source_path: sourcePath, asset_root: base, repository_root: repository,
+    ...(variantId ? { variant_id: variantId } : {}),
     business_repository: origin, ...(tag === undefined ? {} : { tag, source_commit: commit }) }
   return { source, harness }
 }
@@ -91,6 +109,7 @@ function resolveBusinessSource(root: string, selector: string) {
 export function runtimeSource(root: string, selector: string, commit?: string): Record<string, any> {
   if (selector.startsWith('business:')) {
     const source = businessSource(root, selector)
+    if (source.variant_id && commit && source.source_commit !== commit.replace(/^git:/, '')) throw new Error('算力变体的固定 Git 提交不一致')
     if (commit && source.source_commit !== commit.replace(/^git:/, '')) console.error(`业务来源 warning: 固定提交与业务 Git tag 不一致，继续使用实际 tag 来源：${source.source_commit} / ${commit.replace(/^git:/, '')}`)
     return source
   }
@@ -137,19 +156,21 @@ export function businessAgentIdentities(root: string, signal: AbortSignal) {
 export function businessDetail(root: string, selector: string, revision?: { branch: string | null; commit: string | null; asset_commit: string | null; dirty: boolean; versions: ReturnType<typeof businessVersions> }, snapshot?: { files: string[]; digest: string }) {
   const { source, harness } = resolveBusinessSource(root, selector)
   const repository = source.repository_root, id = source.agent_id as string
-  const path = `agents/${id}`, directory = dataPath(repository, path)
-  const files = snapshot?.files ?? candidateFiles(directory).sort()
+  const directory = dataPath(repository, source.asset_root), identity = businessIdentity(selector)
+  const rootExcluded = businessAssetRootExclusions(identity.variantId), paths = businessGitPathspec(identity)
+  const files = snapshot?.files ?? candidateFiles(directory, [], rootExcluded).sort()
   const origin = source.business_repository
   const info = (args: string[]) => {
     const result = spawnSync('git', args, { cwd: origin, encoding: 'utf8' })
     return result.status === 0 ? result.stdout.trim() : null
   }
   return { id, name: harness.agent.name ?? id, notes: harness.agent.notes ?? null, source_id: source.source_id,
-    repository: origin, path: directory, tag: source.tag ?? null,
+    repository: origin, path: directory, tag: source.tag ?? null, source_path: source.source_path,
+    ...(identity.variantId ? { variant_id: identity.variantId } : {}),
     ...(revision ?? { branch: source.tag ? null : info(['branch', '--show-current']), commit: source.source_commit ?? info(['rev-parse', 'HEAD']),
-    asset_commit: source.source_commit ?? info(['log', '-1', '--format=%H', '--', path]), dirty: !source.tag && Boolean(info(['status', '--porcelain', '--', path])),
+    asset_commit: source.source_commit ?? info(['log', '-1', '--format=%H', '--', ...paths]), dirty: !source.tag && Boolean(info(['status', '--porcelain', '--', ...paths])),
     versions: businessVersions(root, id) }),
-    digest: snapshot?.digest ?? `sha256:${candidateDigest(directory)}`, profile: source.profile, harness, files }
+    digest: snapshot?.digest ?? `sha256:${candidateDigest(directory, rootExcluded)}`, profile: source.profile, harness, files }
 }
 
 export function businessList(root: string) {
@@ -197,10 +218,10 @@ export async function businessListAsync(root: string, signal?: AbortSignal) {
     info(['branch', '--show-current']), info(['rev-parse', 'HEAD']), businessVersionCatalogAsync(root, ids, signal),
   ])
   const agents = await Promise.all(ids.map(async id => {
-    const path = `agents/${id}`
+    const paths = businessGitPathspec({ id })
     const [asset_commit, dirty, snapshot] = await Promise.all([
-      info(['log', '-1', '--format=%H', '--', path]), info(['status', '--porcelain', '--', path]),
-      candidateSnapshotAsync(join(catalog.repository, path), signal),
+      info(['log', '-1', '--format=%H', '--', ...paths]), info(['status', '--porcelain', '--', ...paths]),
+      candidateSnapshotAsync(join(catalog.repository, catalog.sources[id]!.asset_root), signal, businessAssetRootExclusions()),
     ])
     return businessDetail(root, id, { branch, commit, asset_commit, dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
   }))
@@ -213,14 +234,14 @@ export async function businessDetailAsync(root: string, selector: string, signal
     try { return await gitAsync(source.business_repository, args, signal) }
     catch { signal?.throwIfAborted(); return null }
   }
-  const path = `agents/${id}`
+  const identity = businessIdentity(selector), paths = businessGitPathspec(identity)
   const [branch, commit, asset_commit, dirty, versions, snapshot] = await Promise.all([
     source.tag ? null : info(['branch', '--show-current']),
     source.source_commit ?? info(['rev-parse', 'HEAD']),
-    source.source_commit ?? info(['log', '-1', '--format=%H', '--', path]),
-    source.tag ? null : info(['status', '--porcelain', '--', path]),
+    source.source_commit ?? info(['log', '-1', '--format=%H', '--', ...paths]),
+    source.tag ? null : info(['status', '--porcelain', '--', ...paths]),
     businessVersionCatalogAsync(root, [id], signal),
-    candidateSnapshotAsync(join(source.repository_root, path), signal),
+    candidateSnapshotAsync(join(source.repository_root, source.asset_root), signal, businessAssetRootExclusions(identity.variantId)),
   ])
   return businessDetail(root, selector, { branch, commit, asset_commit, dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
 }
@@ -231,9 +252,9 @@ function assetContent(bytes: Buffer): string | null {
 }
 
 export function businessRead(root: string, id: string, path: string) {
-  const source = businessSource(root, id), directory = dataPath(source.repository_root, `agents/${source.agent_id}`)
+  const source = businessSource(root, id), directory = dataPath(source.repository_root, source.asset_root)
   assertAssetPath(path)
-  if (!candidateFiles(directory).includes(path)) throw new Error('文件不在业务 Harness 资产中')
+  if (!candidateFiles(directory, [], businessAssetRootExclusions(source.variant_id)).includes(path)) throw new Error('文件不在业务 Harness 资产中')
   const bytes = readFileSync(dataPath(directory, path))
   const content = assetContent(bytes)
   if (content === null) return { path, content: null, message: '此文件请在业务仓中查看' }
@@ -241,11 +262,12 @@ export function businessRead(root: string, id: string, path: string) {
 }
 
 function assetLocation(root: string, selector: string, path: string) {
-  const source = businessSource(root, selector), base = `agents/${source.agent_id}/`
+  const source = businessSource(root, selector), base = `${source.source_path}/`
   try {
     if (typeof path !== 'string' || path.startsWith('agents/') && !path.startsWith(base)) throw new Error('路径不属于所选业务智能体')
     const rel = path.startsWith(base) ? path.slice(base.length) : path
-    const file = dataPath(dataPath(source.repository_root, base.slice(0, -1)), rel)
+    if (businessAssetRootExclusions(source.variant_id).includes(rel.split('/')[0]!)) throw new Error('路径不属于所选 Harness 运行资产')
+    const file = dataPath(dataPath(source.repository_root, source.asset_root), rel)
     assertAssetPath(rel)
     return { source, file, rel, path: base + rel }
   } catch (error) {

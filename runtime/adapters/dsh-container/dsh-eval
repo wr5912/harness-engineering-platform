@@ -37,7 +37,7 @@ from scenario_analysis import (SOURCE_DIAGNOSIS_MODES, ProcessCleanupError, anal
                                instance_workspace_environment, process_error_detail, review_full,
                                run_cancellable_process, source_diagnosis_mode, startup_timeout_detail)
 from source_contract import effective_node, resolve, selected_workspace_image, strict_json
-from run_record import (candidate_digest, evaluation_instance_contract, evaluation_pg_enabled, prepare_review_model_policy,
+from run_record import (business_root_exclusions, candidate_digest, evaluation_instance_contract, evaluation_pg_enabled, prepare_review_model_policy,
                         review_model_contract, run_input_fingerprint, runs_root, validate_required_mcp_tools)
 
 
@@ -821,6 +821,8 @@ def execute(args: argparse.Namespace) -> int:
                                                               shared_evaluation_store=evaluation_pg_enabled())
     source_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source") if getattr(args, key, None)}
     contract = resolve(args.source, repo=REPO, **source_options)
+    if contract.get("variant_id") and not contract.get("source_ref"):
+        raise EvaluationError("变体评测须使用已冻结的 Git 提交")
     if not (source_only or getattr(args, "mcp_fixture", None) or getattr(args, "instance_name", None)):
         contract = {**contract, "image": {**contract["image"], **selected_workspace_image(REPO)}}
     evaluation_path = Path(contract.get("evaluation_path", REPO / "agents" / contract["agent_id"] / "evaluation.md"))
@@ -854,9 +856,12 @@ def execute(args: argparse.Namespace) -> int:
         plan["image_build_fingerprint"] = identity["image_build_fingerprint"]
     if args.compare_to:
         plan["compare_to_run_id"] = args.compare_to
-    if source_ref:
-        plan["source_ref"] = source_ref
+    if contract.get("source_ref"):
+        plan["source_ref"] = contract["source_ref"]
         plan["source_snapshot_root"] = contract["source_snapshot_root"]
+    if contract.get("variant_id"):
+        plan["variant_id"] = contract["variant_id"]
+        plan["source_path"] = contract["source_path"]
     if getattr(args, "evaluation_source", None):
         plan["evaluation_source"] = args.evaluation_source
     if independent is not None:
@@ -870,7 +875,7 @@ def execute(args: argparse.Namespace) -> int:
         if not source_only:
             if review_model_contract(args.executor, review_mode):
                 prepare_review_model_policy(REPO, contract["agent_id"], model_policy_path, contract=contract)
-            digest = candidate_digest(Path(contract["candidate_root"]).parent)
+            digest = candidate_digest(Path(contract["candidate_root"]).parent, business_root_exclusions(contract))
             plan["inputs_sha256"] = run_input_fingerprint(contract, digest, cases, model_policy_path,
                                                           source_diagnosis=diagnosis_mode, required_mcp_tools=required_mcp_tools)
         print(json.dumps(plan, ensure_ascii=False, indent=2))

@@ -7,7 +7,7 @@ import type { InstanceBinding } from '../business-control/contracts.ts'
 import { FeedbackCaptureError, maxFeedbackTraceBytes, type FeedbackSelectionRequest, type FeedbackSelection,
   type FeedbackTraceSnapshot, type NativeFeedbackItem } from '../business-control/native-feedback.ts'
 import { redactText } from '../redact.ts'
-import { businessIdentity } from '../business-identity.ts'
+import { readBusinessIdentity } from '../business-identity.ts'
 
 type JsonMap = Record<string, unknown>
 type AmendCase = (payload: JsonMap, source: { id: string; expectedPreview?: string }, signal: AbortSignal) => Promise<ConnectionRpcResult<unknown>>
@@ -99,8 +99,8 @@ function timestamp(body: JsonMap, name: string): number | undefined {
 function receiveInput(payload: unknown): FeedbackRecordInput {
   const body = object(payload)
   const agent = requiredString(body, 'agent_id', agentIdentifier, 128)
-  const source = requiredString(body, 'source_id', /^business:[a-z0-9-]+(?:@[A-Za-z0-9._/%-]+)?$/, 256)
-  if (businessIdentity(source).id !== agent) throw new FeedbackError('invalid_request', '反馈来源不属于当前智能体')
+  const source = requiredString(body, 'source_id', /^business:/, 512)
+  if (readBusinessIdentity(source)?.id !== agent) throw new FeedbackError('invalid_request', '反馈来源不属于当前智能体')
   const note = optionalString(body, 'note', 8192)
   if (note !== undefined && !note.trim()) throw new FeedbackError('invalid_request', 'note 不能只有空白字符')
   return {

@@ -26,15 +26,15 @@ export function dataPath(root: string, path: string): string {
   let cursor = resolve(root)
   for (const part of path.split('/')) {
     cursor = join(cursor, part)
-    if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) throw new Error('不允许符号链接路径')
+    if (lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('不允许符号链接路径')
   }
   return cursor
 }
 
 /** 与 run_record.candidate_digest 共用路径、执行位和内容摘要口径。 */
-export function candidateDigest(candidate: string): string {
+export function candidateDigest(candidate: string, rootExcluded: readonly string[] = []): string {
   const hash = createHash('sha256')
-  for (const entry of candidateFiles(candidate)) {
+  for (const entry of candidateFiles(candidate, [], rootExcluded)) {
     const mode = lstatSync(join(candidate, entry)).mode & 0o111 ? 0o755 : 0o644
     hash.update(JSON.stringify([entry, mode, sha256(readFileSync(join(candidate, entry)))]))
   }
@@ -42,12 +42,12 @@ export function candidateDigest(candidate: string): string {
 }
 
 /** HTTP 查询逐文件异步读取，摘要顺序、执行位与同步装配合同相同。 */
-export async function candidateSnapshotAsync(candidate: string, signal?: AbortSignal) {
+export async function candidateSnapshotAsync(candidate: string, signal?: AbortSignal, rootExcluded: readonly string[] = []) {
   const hash = createHash('sha256'), files: string[] = []
   async function walk(path: string) {
     for (const name of (await readdir(join(candidate, path))).sort()) {
       signal?.throwIfAborted()
-      if (EXCLUDED.has(name) || name.endsWith('.llm-api-key')) continue
+      if (EXCLUDED.has(name) || name.endsWith('.llm-api-key') || (!path && rootExcluded.includes(name))) continue
       const rel = path ? `${path}/${name}` : name, file = join(candidate, rel)
       const stat = await lstat(file)
       if (stat.isSymbolicLink()) throw new Error('Candidate 不能包含符号链接')
@@ -62,12 +62,12 @@ export async function candidateSnapshotAsync(candidate: string, signal?: AbortSi
   return { files: files.sort(), digest: `sha256:${hash.digest('hex')}` }
 }
 
-export function candidateFiles(candidate: string, extraExcluded: readonly string[] = []): string[] {
+export function candidateFiles(candidate: string, extraExcluded: readonly string[] = [], rootExcluded: readonly string[] = []): string[] {
   const files: string[] = []
   const excluded = extraExcluded.length ? new Set([...EXCLUDED, ...extraExcluded]) : EXCLUDED
   function walk(path: string) {
     for (const name of readdirSync(join(candidate, path)).sort()) {
-      if (excluded.has(name) || name.endsWith('.llm-api-key')) continue
+      if (excluded.has(name) || name.endsWith('.llm-api-key') || (!path && rootExcluded.includes(name))) continue
       const rel = path ? `${path}/${name}` : name
       const stat = lstatSync(join(candidate, rel))
       if (stat.isSymbolicLink()) throw new Error('Candidate 不能包含符号链接')

@@ -565,3 +565,19 @@ test('服务端预备失败直接显示错误，不在浏览器创建工作区�
   assert.equal(f.assistant.getSnapshot().busy, false)
   f.assistant.dispose()
 })
+
+test('策划弹窗的请求编号用于实际原生提交', async () => {
+  const submissions = []
+  const f = fixture(async (_channel, endpoint, body) => {
+    if (endpoint === 'assistant/session') {
+      submissions.push(body)
+      return { ok: true, value: { session_id: body.session_id } }
+    }
+    return { ok: true, value: { proposals: [] } }
+  })
+  const request = 'requested-compute-variant'
+  await f.assistant.create('生成变体', { workflow: 'compute-variants', generation_intent: 'implement', request_id: request })
+  assert.equal(submissions[0].request_id, request)
+  assert.equal(submissions[0].context.request_id, request)
+  f.assistant.dispose()
+})

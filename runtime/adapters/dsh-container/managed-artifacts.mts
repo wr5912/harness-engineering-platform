@@ -11,13 +11,13 @@ export const managedProjectionDirectory = workspaceLocalRelativePath('business-s
 const managedPrefix = 'dsh/managed/'
 
 /** 模型锁缺件与已验证的生成结果共用容器内装载路径。 */
-export function managedPayloads(candidate: string, dataRoot: string, sourceRef?: string) {
+export function managedPayloads(candidate: string, dataRoot: string, sourceRef?: string, sourcePath?: string) {
   const files = new Map<string, { sha256: string; sourcePath: string }>()
   const assets = businessArtifacts(candidate, dataRoot)
   for (const [relative, artifact] of assets) {
     if (!existsSync(dataPath(candidate, relative))) files.set(relative.slice(managedPrefix.length), artifact)
   }
-  for (const [relative, artifact] of managedBusinessOutputs(candidate, dataRoot, sourceRef)) {
+  for (const [relative, artifact] of managedBusinessOutputs(candidate, dataRoot, sourceRef, sourcePath)) {
     const path = relative.slice(managedPrefix.length)
     if (assets.has(relative)) throw new Error(`业务插件构建输出不能同时是锁定制品：${relative}`)
     files.set(path, artifact)
@@ -26,8 +26,8 @@ export function managedPayloads(candidate: string, dataRoot: string, sourceRef?:
 }
 
 /** 宿主状态按逻辑路径来核对原始来源，启动时则校验已物化的同一对象。 */
-export function managedSourceOverlay(candidate: string, dataRoot: string, managed: string, sourceRef?: string) {
-  const payloads = managedPayloads(candidate, dataRoot, sourceRef)
+export function managedSourceOverlay(candidate: string, dataRoot: string, managed: string, sourceRef?: string, sourcePath?: string) {
+  const payloads = managedPayloads(candidate, dataRoot, sourceRef, sourcePath)
   if (!payloads.size) return
   if (managed === join(candidate, 'dsh/managed')) return {
     excluded: managedProjectionExcluded,
@@ -45,9 +45,9 @@ function assertProjection(path: string, entries: FileEntry[]) {
   if (problems.length) throw new Error(`托管业务制品投影校验失败：${problems.join('、')}`)
 }
 
-export function prepareManagedMount(candidate: string, dataRoot: string, dryRun = false, sourceRef?: string) {
+export function prepareManagedMount(candidate: string, dataRoot: string, dryRun = false, sourceRef?: string, sourcePath?: string) {
   const managed = dataPath(candidate, 'dsh/managed')
-  const payloads = managedPayloads(candidate, dataRoot, sourceRef)
+  const payloads = managedPayloads(candidate, dataRoot, sourceRef, sourcePath)
   if (!payloads.size || dryRun) return { managed }
   const entries = collectEntries(managed, managedProjectionExcluded).filter(entry => !payloads.has(entry.path))
   if (entries.some(file => file.type === 'symlink')) throw new Error('托管业务制品投影不支持未固定的符号链接')

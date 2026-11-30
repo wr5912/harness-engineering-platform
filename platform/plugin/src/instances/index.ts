@@ -1,5 +1,7 @@
 import { instanceDesiredSource } from '../agents/version-source.ts'
 import { businessIdentity, businessSources, businessVersionCatalogAsync, runtimeSource } from '../agents/business-source.ts'
+import { businessSelector, readBusinessIdentity } from '../business-identity.ts'
+import { businessVariantList, businessVariantRuntime } from '../agents/business-variants.ts'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { businessGatewayEntry } from '../business-control/entry.ts'
 import { pendingInstanceDelete } from '../business-control/instance.ts'
@@ -88,6 +90,7 @@ interface RegisteredSource {
   experiment_id: string
   agent_id: string
   source_ref?: string
+  variant_name?: string
   profile: 'web' | 'sdk'
   selectable: boolean
   reason: string
@@ -139,6 +142,7 @@ function assertName(name: unknown): string {
 
 function assertSource(source: unknown): string {
   if (typeof source !== 'string' || !source.trim()) throw new Error('来源必须是非空字符串')
+  if (source.startsWith('business:') && !readBusinessIdentity(source)) throw new Error('请选择有效的业务来源或固定算力变体')
   return source
 }
 
@@ -378,7 +382,7 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   }
   const ref = instanceSourceRef(request.manifest)
   const source = runtimeSource(assetRoot, request.source!, ref?.slice(4))
-  const candidate = join(source.repository_root, 'agents', agentId)
+  const candidate = join(source.repository_root, source.asset_root)
   const projected = await provider(agentId, selected, candidate, request.name)
   const policy = projected.policy && typeof projected.policy === 'object' && !Array.isArray(projected.policy)
     ? projected.policy as Record<string, unknown> : {}
@@ -402,15 +406,29 @@ async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ s
   const sources: RegisteredSource[] = []
   const business = businessSources(assetRoot)
   const versions = await businessVersionCatalogAsync(assetRoot, Object.keys(business.sources), signal)
+  const variants = businessVariantList(assetRoot, signal).variants
+  const variantSources = new Set(variants.map(variant => variant.source_id))
   for (const id of [...new Set([...Object.keys(business.sources), ...Object.keys(business.errors)])].sort()) {
     const source = business.sources[id]
-    for (const version of [{ source_id: `business:${id}`, tag: '当前工作树' }, ...(source ? versions[id]! : [])]) sources.push({
+    const ordinaryVersions = Object.hasOwn(versions, id) ? versions[id]!.filter(version => !variantSources.has(version.source_id)) : []
+    for (const version of [{ source_id: `business:${id}`, tag: '当前工作树' }, ...ordinaryVersions]) sources.push({
       source_id: version.source_id, experiment_id: version.source_id, agent_id: id,
       ...('commit' in version ? { source_ref: `git:${version.commit}` } : {}),
       profile: source?.profile === 'sdk' ? 'sdk' : 'web', selectable: !business.errors[id],
       reason: business.errors[id] ?? `业务仓 · ${version.tag}`,
       ...(source?.harness_runtime?.model_bindings?.main ? { model_binding: source.harness_runtime.model_bindings.main } : {}),
     })
+  }
+  for (const variant of variants) {
+    signal?.throwIfAborted()
+    const source = { source_id: variant.source_id, experiment_id: variant.source_id, agent_id: variant.agent_id,
+      source_ref: `git:${variant.source_commit}`, variant_name: variant.variant_name }
+    try {
+      const runtime = businessVariantRuntime(assetRoot, variant)
+      sources.push({ ...source, ...runtime, selectable: true, reason: variant.compute_tier === 'low' ? '低算力变体' : '中算力变体' })
+    } catch (error) {
+      sources.push({ ...source, profile: 'web', selectable: false, reason: redact((error as Error).message) })
+    }
   }
   const access = await businessAccess(assetRoot).then(value => value, () => undefined)
   const businessGatewayAvailable = !!access
@@ -484,7 +502,7 @@ async function assertKnownForMutation(assetRoot: string, name: string, signal?: 
   return state
 }
 
-async function requestForUp(assetRoot: string, request: InstanceActionRequest, requireRecordedModel: boolean): Promise<InstanceActionRequest & { manifest?: any; registered_source_digest?: string; provider_config_sha256?: string; workspace_capability: WorkspaceCapability }> {
+async function requestForUp(assetRoot: string, request: InstanceActionRequest, requireRecordedModel: boolean): Promise<InstanceActionRequest & { manifest?: any; registered_source_digest?: string; provider_config_sha256?: string; source_switch_from?: string; workspace_capability: WorkspaceCapability }> {
   const program = programRoot()
   const hasRegistration = request.operation === 'create' && (postgresInstanceRegistry(program)
     ? await readInstanceRegistration(program, assetRoot, request.name) !== null
@@ -502,15 +520,31 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   if (request.operation !== 'create' && !manifest) throw new Error(`未找到实例 ${request.name}`)
   const recordedSource = manifest ? instanceDesiredSource(assetRoot, manifest) : undefined
   const recordedRef = instanceSourceRef(manifest)
+  const recordedIdentity = readBusinessIdentity(recordedSource)
+  if (recordedIdentity?.variantId && recordedRef !== undefined && recordedRef !== `git:${recordedIdentity.tag}`) {
+    throw new Error('实例算力变体与登记的固定 Git 提交不一致')
+  }
   const requestedSource = request.source !== undefined ? assertSource(request.source)
-    : recordedRef && recordedSource?.startsWith('business:')
-      ? `business:${businessIdentity(recordedSource).id}@${recordedRef.slice(4)}` : recordedSource
+    : recordedRef && recordedIdentity
+      ? businessSelector({ ...recordedIdentity, tag: recordedRef.slice(4) }) : recordedSource
+  let sourceSwitchFrom: string | undefined
   if (recordedManifest && request.source !== undefined) {
     if (request.operation === 'reload') throw new Error('重载沿用已登记来源；切换业务版本请使用重启并选择来源')
     const registeredAgent = recordedManifest.agent_id ?? (typeof recordedManifest.source_id === 'string' && recordedManifest.source_id.startsWith('business:')
       ? businessIdentity(recordedManifest.source_id).id : undefined)
     if (!registeredAgent || runtimeSource(assetRoot, requestedSource!).agent_id !== registeredAgent) {
       throw new Error('既有实例只能切换同一业务智能体的来源；其他智能体请创建新实例')
+    }
+    const currentSource = recordedManifest.source_id
+    if (typeof currentSource !== 'string') throw new Error('实例缺少已登记的业务来源，请先核对实例状态')
+    const current = businessIdentity(currentSource), selected = businessIdentity(requestedSource!)
+    if (current.variantId !== selected.variantId) {
+      const currentFixed = /^[a-f0-9]{40}$/.test(current.tag ?? '') || Boolean(instanceSourceRef(recordedManifest))
+      if (request.operation !== 'restart' || request.expected_source_id !== currentSource
+        || !currentFixed || !/^[a-f0-9]{40}$/.test(selected.tag ?? '')) {
+        throw new Error('切换算力变体须通过重启选择固定 Git 版本，并核对当前实例来源')
+      }
+      sourceSwitchFrom = currentSource
     }
   }
   const runtime = requestedSource && runtimeSource(assetRoot, requestedSource, recordedRef?.slice(4))
@@ -557,7 +591,7 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   const reloadStatus = (manifest?.asset_reload_attempt as { status?: string } | undefined)?.status
   const interruptedReload = reloadStatus === 'running' || reloadStatus === 'unknown'
   return {
-    ...request, manifest,
+    ...request, manifest, source_switch_from: sourceSwitchFrom,
     business_control: businessControl,
     ...(businessControl ? {
       access_mode: accessMode,
@@ -573,7 +607,7 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   }
 }
 
-function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?: any }, dryRun = false): string[] {
+function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?: any; source_switch_from?: string }, dryRun = false): string[] {
   const args = ['up', '--name', request.name, '--source', request.source || '', '--mode', 'eval']
   if (request.business_control) args.push('--business-control', request.manifest?.business_control?.launch_config_file
     || request.manifest?.business_control?.config_file || businessAccessPath(assetRoot))
@@ -590,6 +624,7 @@ function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?:
   if (dryRun) args.push('--dry-run')
   else if (request.expected_launch_digest) args.push('--expected-launch-digest', request.expected_launch_digest)
   if (request.operation === 'restart') args.push('--replace')
+  if (request.source_switch_from) args.push('--expected-source-switch-from', request.source_switch_from)
   if (request.allow_missing_env) args.push('--allow-missing-env')
   if (request.manifest?.trusted_host) args.push('--trusted-host', request.manifest.trusted_host)
   if (request.manifest?.mounts?.analysis_workspace) args.push('--analysis-workspace', request.manifest.mounts.analysis_workspace)

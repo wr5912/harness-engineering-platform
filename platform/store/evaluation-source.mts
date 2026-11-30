@@ -3,6 +3,7 @@ import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, read
 import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
+import { readBusinessIdentity } from '../plugin/src/business-identity.ts'
 import { absentEvaluationResultsDigest, runIdPattern } from './evaluation-manifest.mts'
 
 const { load } = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml') as { load(value: string): unknown }
@@ -124,7 +125,8 @@ export function readEvaluationRunFiles(files: RunArtifact[], id: string): Evalua
   if (manifest.run_id !== id || typeof agent !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(agent) || typeof status !== 'string') {
     throw new Error('Run 清单的身份或状态无效')
   }
-  if (typeof manifest.source_id !== 'string' || manifest.source_id.split('@')[0] !== 'business:' + agent
+  const identity = readBusinessIdentity(manifest.source_id)
+  if (!identity || identity.id !== agent
     || manifest.experiment_id !== undefined && manifest.experiment_id !== manifest.source_id) throw new Error('Run 业务来源身份无效')
   if (!finalStatuses.has(status)) throw new Error('仍有未封存 Run，请完成后重新预览')
   for (const [field, name] of Object.entries(summaryFiles)) {
@@ -139,7 +141,11 @@ export function readEvaluationRunFiles(files: RunArtifact[], id: string): Evalua
   const cases = parseCases(read(paths, 'results.jsonl') ?? '', id, dataset, paths)
   if (summary.trial_count !== cases.length) throw new Error('Run 摘要的结果行数不一致')
   const origin = dataset.business_origin as EvaluationJson | undefined
-  const source = String(dataset.source_ref ?? manifest.source_ref ?? origin?.commit ?? '').replace(/^git:/, '')
+  const refs = [dataset.source_ref, manifest.source_ref, origin?.commit].filter(ref => ref !== undefined && ref !== null)
+  if (identity.variantId && refs.some(ref => typeof ref !== 'string' || ref.replace(/^git:/, '') !== identity.tag)) {
+    throw new Error('Run 固定提交与算力变体来源不一致')
+  }
+  const source = String(identity.variantId ? identity.tag : refs[0] ?? '').replace(/^git:/, '')
   return { id, agent, status, commit: /^[a-f0-9]{40}$/.test(source) ? source : null,
     started: timestamp(manifest.started_at ?? manifest.created_at), finished: timestamp(manifest.finished_at),
     pinned: manifest.pinned === true, manifest, dataset, summary, cases, files }

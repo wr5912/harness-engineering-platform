@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { defaultProgramRoot, workspaceLocalPath } from '../../paths.mts'
+import { readBusinessIdentity } from './business-identity.ts'
 
 export { defaultAssetRoot, instanceStateRoot, workspaceLocalPath } from '../../paths.mts'
 
@@ -69,8 +70,12 @@ export function workspaceOwnsInstance(assetRoot: string, manifest: Record<string
   const initialized = Boolean(appliedPlatform(assetRoot)) || existsSync(join(workspace.root, 'workspace.json'))
   const roots = [workspace.root, ...workspace.legacyRoots]
   // 实例必须声明当前 business source 和真实数据根；旧 Experiment/Candidate 挂载不再认领。
-  if (typeof manifest.source_id !== 'string' || !/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s/\\]+)?$/.test(manifest.source_id)) return false
+  const source = readBusinessIdentity(manifest.source_id)
+  if (!source) return false
+  if (!source.variantId && String(manifest.source_id).includes('/')) return false
   if (manifest.source_ref !== undefined && (typeof manifest.source_ref !== 'string' || !/^git:[a-f0-9]{40}$/.test(manifest.source_ref))) return false
+  if (source.variantId && (manifest.source_ref !== undefined && manifest.source_ref !== `git:${source.tag}`
+    || manifest.agent_id !== undefined && manifest.agent_id !== source.id)) return false
   if (manifest.workspace_id != null && (!initialized || manifest.workspace_id !== workspace.id)) return false
   if (typeof manifest.asset_root !== 'string' || !isAbsolute(manifest.asset_root) || !roots.includes(resolve(manifest.asset_root))) return false
   return true

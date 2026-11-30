@@ -1789,3 +1789,67 @@ test('停用研究动作在管理助手入口直接报未知，不向业务接�
   }
   assert.equal(f.calls.length, 0)
 })
+
+test('原生管理任务核对代表 Run，并只将已授权草稿固定和自动登记', async t => {
+  const { createBusinessRepository } = await import('./fixtures/business-workspace.mjs')
+  const { businessAsset, businessEdit } = await import('../src/agents/business-source.ts')
+  const environment = { ...process.env }
+  const root = mkdtempSync(join(tmpdir(), 'assistant-variant-generation-'))
+  let f
+  t.after(async () => {
+    await f?.dispose()
+    for (const key of Object.keys(process.env)) if (!(key in environment)) delete process.env[key]
+    Object.assign(process.env, environment)
+    rmSync(root, { recursive: true, force: true })
+  })
+  const fx = createBusinessRepository(root)
+  delete process.env.HARNESS_MANAGER_WORKSPACE_ROOT
+  const run = 'run-11111111-1111-4111-8111-111111111111'
+  let digest = 'a'.repeat(64)
+  f = fixture(t, async (endpoint, input, signal) => {
+    if (endpoint === 'agents/runs/show') {
+      assert.equal(input.run_id, run)
+      return { ok: true, value: { manifest: { agent_id: 'alpha', status: 'completed' },
+        source: { source_ref: 'git:' + fx.commit, candidate_sha256: digest } } }
+    }
+    if (endpoint === 'agents/edit/read') return { ok: true, value: businessAsset(root, input.experiment_id, input.path) }
+    if (endpoint === 'agents/edit/apply') return { ok: true, value: await businessEdit(root, input.experiment_id, input.edits, false, signal) }
+    if (endpoint === 'agents/compute-variants/resolve') {
+      const { businessVariantPath } = await import('../src/agents/variant-generation.ts')
+      return { ok: true, value: businessVariantPath(root, input) }
+    }
+  }, root)
+  const id = (await f.rpc('prepare-session', {})).value.session_id
+  const context = { workflow: 'compute-variants', skill: 'compute-variant-research', generation_intent: 'implement',
+    source_id: 'business:alpha', source_commit: fx.commit, source_dirty: false, agent_id: 'alpha',
+    candidate_sha256: fx.sourceVersion.candidate_sha256, source_run_ids: [run], variant_name: '授权变体', compute_tier: 'low' }
+  const payload = { session_id: id, request_id: 'native-variant-task', task: '执行变体任务', context }
+  const rejected = await f.rpc('session', payload)
+  assert.equal(rejected.ok, false)
+  assert.equal(existsSync(join(fx.agent, 'variants')), false)
+  digest = fx.sourceVersion.candidate_sha256
+  const submitted = await f.rpc('session', payload)
+  assert.equal(submitted.ok, true, JSON.stringify(submitted))
+  assert.equal(f.prompts.length, 1)
+  const status = (await f.execute(id, 'agents', 'compute-variants/status', { request_id: payload.request_id })).result.value
+  assert.ok(status.working_source_id.startsWith('business:alpha/variants/VAR-'))
+  assert.ok(f.prompts[0].content.some(row => row.text.includes(status.source_path)))
+  await assert.rejects(f.execute(id, 'agents', 'edit/apply', { experiment_id: 'business:alpha', edits: [] }), /已分配的变体草稿/)
+  await assert.rejects(f.execute(id, 'agents', 'assets/build', {
+    source_id: status.working_source_id, experiment_id: 'business:alpha',
+  }), /已分配的变体草稿/)
+  const path = 'dsh/workspace/AGENTS.md'
+  const prior = (await f.execute(id, 'agents', 'edit/read', { experiment_id: status.working_source_id, path })).result.value
+  const edited = await f.execute(id, 'agents', 'edit/apply', { experiment_id: status.working_source_id,
+    edits: [{ path, content: '# 变体行为\n', expected_sha256: prior.sha256 }] })
+  assert.equal(edited.state, 'completed')
+  const resolved = (await f.execute(id, 'agents', 'compute-variants/resolve', { source_id: status.working_source_id })).result.value
+  const registered = (await f.execute(id, 'agents', 'compute-variants/finalize', {
+    request_id: payload.request_id, expected_candidate_sha256: resolved.asset_sha256,
+  })).result.value
+  assert.equal(registered.status, 'registered')
+  assert.equal(registered.fixed_source_id, registered.variant.source_id)
+  assert.equal((await f.rpc('session', payload)).ok, true)
+  assert.equal(f.prompts.length, 1)
+  assert.equal(fx.git(['diff', 'HEAD~2', 'HEAD', '--name-only']).split('\n').every(file => file.startsWith(status.source_path + '/')), true)
+})

@@ -1453,6 +1453,26 @@ test('评测反馈为独立页签，新建评测切回快速范围不泄漏自�
   } finally { ui.cleanup() }
 })
 
+test('从算力变体进入评测时选中声明名称并预览对应的固定提交', async () => {
+  const source = `business:alpha@${'a'.repeat(40)}`
+  const variant = { id: source, agent_id: 'alpha', is_variant: true, variant_name: '低算力验收版' }
+  const ui = workbench({
+    target: { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: source, intent: 'start_eval' },
+    handler: async (action, payload, original) => action === 'detail'
+      ? { ...detail, experiment: { id: payload.experiment_id }, versions: [variant] } : original(action, payload),
+  })
+  try {
+    await ui.settle()
+    const picker = ui.byLabel('新建评测版本')
+    assert.equal(picker.props.value, source)
+    const option = picker.props.options.find(item => item.value === source)
+    assert.equal(option.label, variant.variant_name)
+    assert.equal(option.description, `变体 · ${source}`)
+    ui.button('执行预览').props.onClick(); await ui.settle()
+    assert.equal(ui.calls.find(call => call.action === 'eval/preview').payload.source, source)
+  } finally { ui.cleanup() }
+})
+
 test('从已关联反馈进入执行预览时只选择对应的用例', async () => {
   const ui = workbench({ target: { page: 'evaluation', tab: 'feedback', agent_id: 'alpha', experiment_id: expA } })
   try {

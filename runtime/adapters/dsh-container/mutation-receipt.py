@@ -47,7 +47,8 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def snapshot(root: Path, override: dict = None, *, allowed_roots: set[Path] = None, exclude_entry=None) -> dict:
+def snapshot(root: Path, override: dict = None, *, allowed_roots: set[Path] = None, exclude_entry=None,
+             exclude_root_names=()) -> dict:
     root = root.absolute()
     limits = narrowed_limits(override or {})
     if root not in (ALLOWED_ROOTS if allowed_roots is None else allowed_roots):
@@ -71,7 +72,8 @@ def snapshot(root: Path, override: dict = None, *, allowed_roots: set[Path] = No
         })
         has_entry = False
         for entry in folder.iterdir():
-            if entry.name == "node_modules" or (exclude_entry is not None and exclude_entry(entry.name)):
+            if (entry.name == "node_modules" or (exclude_entry is not None and exclude_entry(entry.name))
+                    or (depth == 0 and entry.name in exclude_root_names)):
                 continue
             has_entry = True
             nodes += 1
