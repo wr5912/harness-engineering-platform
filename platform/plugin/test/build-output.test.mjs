@@ -5,6 +5,7 @@ import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { basename, resolve, join } from 'node:path'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 const plugin = resolve(import.meta.dirname, '..'), root = resolve(plugin, '../..')
 const watched = ['platform/plugin/lib/index.js', 'platform/plugin/lib/client.js', 'platform/plugin/business/runtime.js',
@@ -42,7 +43,12 @@ test('客户端更新的构建入口只暂存管理客户端', t => {
   const before = snapshot()
   execFileSync(process.execPath, ['build.mjs', '--out-dir', directory, '--client-only'], { cwd: plugin, stdio: 'pipe' })
   assert.deepEqual(readdirSync(directory), ['client.js'])
-  assert.match(readFileSync(join(directory, 'client.js'), 'utf8'), /__ModuleLoader__\.load/)
+  const registered = []
+  runInNewContext(readFileSync(join(directory, 'client.js'), 'utf8'), {
+    window: { __ModuleLoader__: { load: entry => registered.push(entry) } },
+  })
+  assert.equal(registered.length, 1)
+  assert.equal(typeof registered[0].factory, 'function')
   assert.deepEqual(snapshot(), before)
 })
 

@@ -101,7 +101,8 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
       return start(id, request, run)
     }
     active.add(path)
-    void enqueue(async () => {
+    const release = () => active.delete(path)
+    enqueue(async () => {
       try {
         const running: SavedOperation = { ...record, state: 'running', updated_at: new Date().toISOString() }
         save(path, running)
@@ -115,10 +116,8 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
             message: '原操作未留下完整回执；请核对实例状态，平台不会自动重新执行' }
           try { save(path, record) } catch { /* 查询仍可从受理记录恢复状态。 */ }
         }
-      } finally {
-        active.delete(path)
       }
-    })
+    }).then(release, release)
     return project(record)
   }
   return { read, start, enqueue }

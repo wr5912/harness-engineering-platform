@@ -1192,8 +1192,8 @@ def migrate_native_profile_store(profile, pnpm, offline):
 
 
 def upgrade_legacy_profile(profile, executable, pnpm, offline):
-    legacy = legacy_profile_store(profile)
-    if not legacy and not next(owned_profile_migrations(profile), None):
+    has_pnpm_v10_store = legacy_profile_store(profile)
+    if not has_pnpm_v10_store and not next(owned_profile_migrations(profile), None):
         return False
     if not pnpm:
         raise PlatformError("旧版管理助手 Profile 迁移缺少锁定的 pnpm；请运行 ./platform/dsh-platform prepare。")
@@ -1201,7 +1201,7 @@ def upgrade_legacy_profile(profile, executable, pnpm, offline):
                sys.executable, __file__, str(profile), pnpm] + (["--offline"] if offline else [])
     result = build_command("管理助手 Profile 迁移", command)
     print(result.stdout, end="", flush=True)
-    return legacy
+    return has_pnpm_v10_store
 
 
 def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pnpm=None):
