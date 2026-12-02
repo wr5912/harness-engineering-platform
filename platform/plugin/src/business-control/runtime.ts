@@ -486,6 +486,13 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     apiRoutes.set(path, handler)
     return () => { if (apiRoutes.get(path) === handler) apiRoutes.delete(path) }
   }
+  const registerSessionApiRoute = (path: string, handler: BusinessApiHandler) => registerApiRoute(path, (req, res, base) => {
+    const sessionId = new URL(req.url || '/', 'http://runtime').searchParams.get('sessionId')
+    if (!sessionId) throw new Error('业务 API 缺少 Session')
+    const context = control.sessionContext(base, sessionId)
+    control.assert(context, 'session:read', [{ kind: 'session', id: sessionId }])
+    return withBusinessContext(context, () => handler(req, res, context))
+  })
   ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }),
     requiresAuthentication: () => !control.isAnonymousInstance(config.binding),
     basePath: config.basePath ?? `/agents/${config.binding.agentId}/instances/${config.binding.instanceId}/`, managedTools, resourceServers,
@@ -493,7 +500,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       const current = currentBusinessContext()
       return current ? { ...current.subject, expiresAt: current.identity?.expiresAt, shared: control.isSharedContext(current) } : undefined
     },
-    registerApiRoute,
+    registerApiRoute, registerSessionApiRoute,
     isTrustedChildSession: (parentId: string, childId: string) => trustedNativeChild(ctx, control, config.binding, parentId, childId),
     groupUrl: (id: string) => platformGroupUrl(config.assetRoot, id),
     groupFetch: (id: string, sessionId?: string) => connection.groupFetch(id, sessionId),

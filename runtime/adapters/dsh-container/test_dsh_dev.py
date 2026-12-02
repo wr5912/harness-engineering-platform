@@ -1371,14 +1371,23 @@ class TestEvaluationModeContract:
 
     def test_selected_profile_is_persisted_for_compose_lifecycle(self):
         contract = self.contract()
-        contract["profile_manifest"] = "/tmp/selected-web-profile.package.json"
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(dev, "STATE_ROOT", Path(temp)):
+            source = Path(temp) / "selected-web-profile.package.json"
+            source.write_text('{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-web-app"]}}}')
+            contract["profile_manifest"] = str(source)
             target = dev.write_instance("profile-probe", mode="verification", contract=contract, port=3082)
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
             assert (manifest["web_profile_manifest"]) == (contract["profile_manifest"])
             assert (dev.compose_env(contract, "verification", 3082, "profile-probe")
                              ["DSH_WEB_PROFILE_MANIFEST_HOST"]) == (contract["profile_manifest"])
             assert (dev.instance_compose_env(manifest)["DSH_WEB_PROFILE_MANIFEST_HOST"]) == (contract["profile_manifest"])
+            runtime = Path(manifest["web_profile_runtime_manifest"])
+            assert json.loads(runtime.read_text())["dsh"]["profile"]["bundles"] == [
+                "@deepseek-ai/dsh-web-app", "@hep/business-web-defaults",
+            ]
+            for environment in (dev.compose_env(contract, "verification", 3082, "profile-probe"),
+                                dev.instance_compose_env(manifest)):
+                assert environment["DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST"] == str(runtime)
 
     def test_legacy_profile_projection_keeps_original_seed_for_up_and_lifecycle(self):
         contract = self.contract()
@@ -3886,6 +3895,7 @@ class TestBindHomeMigration:
     def test_business_creation_initializes_heartbeat_and_restart_preserves_web_profile(self, tmp_path):
         seed_directory = tmp_path / "managed"
         seed_directory.mkdir()
+        (seed_directory / "web-profile.package.json").write_text('{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-web-app"]}}}')
         seed = seed_directory / "web-profile.seed.patch.yml"
         seed_text = ("- insert:\n  - id: mcp-session-manager\n    config:\n      servers: [{id: fixture}]\n"
                      "- id: typert-gateway\n  config: {websocketHeartbeatIntervalMs: 2000, customOption: true}\n")

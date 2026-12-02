@@ -744,6 +744,8 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
             if analysis_workspace else contract.get("runtime_profile_manifest", contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")))
         ),
     })
+    environment["DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST"] = contract.get(
+        "business_web_profile_manifest", environment["DSH_WEB_PROFILE_MANIFEST_HOST"])
     fallback_image = image_id or contract["image"].get("image_id")
     if fallback_image:
         environment["DSH_FALLBACK_VOLUME"] = instance_fallback_volume(name, fallback_image, project_name(name))
@@ -1704,11 +1706,18 @@ def project_native_profile_seed(profile: str, target: Path, home_directory: str 
 def project_profile_modules(profile: str | None, target: Path) -> dict:
     if not profile or not Path(profile).is_file():
         return {}
-    if not json.loads(Path(profile).read_text(encoding="utf-8")).get("dependencies"):
-        return {}
     projected = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), "--profile-bundles",
                      profile, str(target / "profile-compat/modules")])
     return json.loads(projected.stdout)
+
+
+def project_business_web_profile(contract: dict, profile: str, target: Path) -> str:
+    if contract.get("source_kind") != "business":
+        return profile
+    projected = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), profile,
+                     str(target / "profile-compat/business-web.package.json"), "--business-web-defaults"])
+    contract["business_web_profile_manifest"] = projected.stdout.strip()
+    return contract["business_web_profile_manifest"]
 
 
 def write_instance(name: str, *, mode: str, contract: dict, port: int,
@@ -1740,6 +1749,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
                          str(target / "profile-compat/web-profile.package.json")])
         runtime_profile = projected.stdout.strip()
     contract["runtime_profile_manifest"] = runtime_profile
+    business_web_profile = runtime_profile if analysis_workspace else project_business_web_profile(contract, runtime_profile, target)
     if not analysis_workspace and runtime_profile != original_profile:
         original_patch = str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed"))
         projected_patch = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), "--managed", original_patch,
@@ -1804,7 +1814,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
         health_path=health_path,
         runtime_secret="runtime_environment_values" in contract,
-        profile_modules=project_profile_modules(runtime_profile, target).get("directory") if not analysis_workspace else None,
+        profile_modules=project_profile_modules(business_web_profile, target).get("directory") if not analysis_workspace else None,
     )
     business = None
     if contract.get("business_control"):
@@ -1889,6 +1899,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         **({"runtime_environment_secret": RUNTIME_ENV_SECRET_FILE} if "runtime_environment_values" in contract else {}),
         **({"runtime_environment_sources": contract["runtime_environment_sources"]} if "runtime_environment_sources" in contract else {}),
         "web_profile_manifest": runtime_profile,
+        "web_profile_runtime_manifest": business_web_profile,
         "web_profile_seed_directory": seed_directory,
         "evaluation_patch": contract["evaluation_patch"],
         "managed_patch": None if analysis_workspace else (
@@ -1958,6 +1969,7 @@ def instance_compose_env(manifest: dict) -> dict:
         "DSH_CANDIDATE_SOURCE_HOST": manifest.get("candidate_source_root"),
         "DSH_PROJECT_WORKSPACE_HOST": manifest.get("project_workspace_host"),
         "DSH_WEB_PROFILE_MANIFEST_HOST": manifest.get("web_profile_manifest"),
+        "DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST": manifest.get("web_profile_runtime_manifest", manifest.get("web_profile_manifest")),
         "DSH_WEB_PROFILE_SEED_DIR_HOST": (
             manifest.get("web_profile_seed_directory") or
             (str(Path(manifest["web_profile_manifest"]).parent) if manifest.get("web_profile_manifest") else None)
@@ -5216,8 +5228,10 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
         root = Path(location)
         profile_modules = {}
         if not analysis_workspace:
-            profile_modules = project_profile_modules(contract.get("profile_manifest"), root)
             contract = prepare_harness_projection(dict(contract), root, copy_workspace=False)
+            original_profile = contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json"))
+            runtime_profile = project_business_web_profile(contract, original_profile, root)
+            profile_modules = project_profile_modules(runtime_profile, root)
             project_managed_plugin_availability(contract, root)
         rendered = render_compose(
             (ADAPTER / f"{args.mode}.compose.yaml").read_text(encoding="utf-8"),

@@ -127,7 +127,7 @@ services:
         target: /var/lib/dsh/cordis.patch.yml
         read_only: true
       - type: bind
-        source: ${DSH_WEB_PROFILE_MANIFEST_HOST:?Web Profile 由所选来源注入}
+        source: ${DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST:?Web Profile 运行清单由启动器注入}
         target: /var/lib/dsh/profiles/web/package.json
         read_only: true
       - type: bind

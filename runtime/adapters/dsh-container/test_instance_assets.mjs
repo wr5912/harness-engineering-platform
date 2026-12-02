@@ -195,6 +195,13 @@ test('实际装载清单使用投影而非编辑源，容器字节不符就拒�
   const { root, put, contract, manifest } = fixture(t)
   put('projection/demo/preset.yml', 'projected'); manifest.mounts.presets = join(root, 'projection')
   assert.notDeepEqual(appliedFiles(contract, manifest, root), sourceAssets(contract, manifest, root).files)
+  const profilePath = '/var/lib/dsh/profiles/web/package.json'
+  const sourceProfile = sourceAssets(contract, manifest, root).files.find(file => file.path === profilePath)
+  const projectedProfile = '{"dsh":{"profile":{"bundles":["@hep/business-web-defaults"]}}}'
+  manifest.web_profile_runtime_manifest = put('projection/web-profile.json', projectedProfile)
+  const appliedProfile = appliedFiles(contract, manifest, root).find(file => file.path === profilePath)
+  assert.equal(appliedProfile.sha256, createHash('sha256').update(projectedProfile).digest('hex'))
+  assert.notEqual(appliedProfile.sha256, sourceProfile.sha256)
   const file = put('actual.js', 'const actual = true')
   const sha256 = sourceAssets({ ...contract, presets: join(root, 'projection') }, manifest, root).files[0].sha256
   assert.throws(() => verifyFiles([{ path: file, sha256 }]), /挂载内容/)

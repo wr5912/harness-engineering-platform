@@ -48,7 +48,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
   for (const file of Object.values(runtime?.role_instructions ?? {}) as string[]) {
     filesAt(join(contract.candidate_source_root, file), `/opt/harness-candidate/${file}`, files, cache)
   }
-  const profile = projected ? manifest.web_profile_manifest : contract.profile_manifest
+  const profile = projected ? manifest.web_profile_runtime_manifest ?? manifest.web_profile_manifest : contract.profile_manifest
   if (profile) filesAt(profile, '/var/lib/dsh/profiles/web/package.json', files, cache)
   // 与现有 Compose 的只读适配挂载一致；不扫描整个程序仓库或业务数据目录。
   const adapter = manifest.adapter_root
@@ -61,6 +61,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       ...(manifest.lan_access ? ['verification-home-controls/lan-listen.patch.yml'] : []),
       ...(manifest.unsafe_no_auth ? ['verification-home-controls/web-unsafe-no-auth.patch.yml'] : []),
       ...(manifest.skip_testing_notice ? ['verification-home-controls/web-skip-testing-notice.patch.yml'] : []),
+      ...(contract.source_kind === 'business' ? ['business-web-defaults'] : []),
       ...(manifest.web_profile_manifest !== contract.profile_manifest ? ['schedule-compat'] : [])]) {
       filesAt(join(adapter, file), `/opt/dsh-adapter/${file}`, files, cache)
     }

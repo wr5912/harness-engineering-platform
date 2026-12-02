@@ -1,0 +1,3 @@
+- id: ui-settings
+  config:
+    enabled: false

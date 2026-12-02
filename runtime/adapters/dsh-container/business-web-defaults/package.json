@@ -1,0 +1,5 @@
+{
+  "name": "@hep/business-web-defaults",
+  "private": true,
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
