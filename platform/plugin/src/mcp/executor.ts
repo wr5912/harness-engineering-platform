@@ -15,7 +15,7 @@ import type { ManagedDispatch } from './control.ts'
 import { fromJSONSchema } from 'zod'
 import { workflowRuns } from './workflow-runs.ts'
 import { lfxDependencies } from './lfx-assets.ts'
-import { compositionExecutionDigest } from './execution-receipts.ts'
+import { compositionExecutionDigest, createCompositionExecutionStore } from './execution-receipts.ts'
 import { currentBusinessContext } from '../business-control/core.ts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
 import type { ContractCatalog, ContractStatus } from '../../../mcp/contracts.mts'
@@ -485,8 +485,33 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
       const frozenRegistry = { ...registry, extension: { ...registry.extension, workflows: { ...registry.extension?.workflows },
         ...(registry.extension?.frozenWorkflows ? { frozenWorkflows: new Map(registry.extension.frozenWorkflows) } : {}) }, openapi: new Map(registry.openapi), mcp: new Map(registry.mcp) }
       const compositionId = resolvedCatalog.compositions.find(entry => [entry.draft, entry.published, ...(entry.versions ?? []).map(item => item.config)].some(item => item && compositionVersionId(item) === compositionVersionId(config)))?.id ?? config.workflow
-      const accepted = await workflowRuns(registry.runRoot ?? assetRoot).start({ config: frozenConfig, input: validated, catalog: frozenCatalog, version, executionId: runContext.execution_id, compositionId }, workflow,
-        context => executeComposition(frozenRegistry, assetRoot, frozenConfig, validated, undefined, frozenCatalog, true, { ...runContext, workflowContext: context }, version),
+      const runs = workflowRuns(registry.runRoot ?? assetRoot)
+      const authority = currentBusinessContext()
+      const owner = authority?.scope.sessionId && authority.scope.instanceId && compositionExecutionDigest([
+        authority.scope.workspaceId, authority.scope.agentId, authority.scope.instanceId, authority.scope.sessionId, authority.subject.id,
+      ])
+      const accepted = await runs.start({ config: frozenConfig, input: validated, catalog: frozenCatalog, version, executionId: runContext.execution_id, compositionId, owner }, workflow,
+        workflowContext => {
+          if (owner && context) workflowContext.sessionScoped = true
+          if (owner && context && typeof validated.run_id === 'string') {
+            workflowContext.inputArtifact = (source, artifact) => {
+              registry.access!.assertRunRead(context, validated.run_id)
+              return runs.inputArtifact(validated.run_id, source, artifact, owner)
+            }
+            workflowContext.once = async (key, call) => {
+              const digest = compositionExecutionDigest([compositionId, key])
+              const receipt = await createCompositionExecutionStore(assetRoot).execute(`effect-${digest}`, {
+                composition_id: compositionId, version: 'once', revision: 'once', input_sha256: digest,
+                config_sha256: digest, implementation_sha256: digest,
+              }, async onRun => { await onRun(workflowContext.runId); return call() })
+              const runId = receipt.run_ids[0]
+              // 不向其他会话泄露原回执或运行标识。
+              if (runId && runId !== workflowContext.runId && runs.read(runId)?.owner !== owner) return { state: receipt.state }
+              return { state: receipt.state, runId, result: receipt.result }
+            }
+          }
+          return executeComposition(frozenRegistry, assetRoot, frozenConfig, validated, undefined, frozenCatalog, true, { ...runContext, workflowContext }, version)
+        },
         async preparation => {
           await dryRunComposition(registry, config, validated, resolvedCatalog)
           return workflow.prepare?.(validated, config, signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000), preparation)

@@ -28,12 +28,15 @@ import type { CompositionContract } from './composition-contract.ts'
 import type { LfxBundle } from './lfx-assets.ts'
 export type WorkflowContext = {
   runId: string; nodeId: string; signal: AbortSignal; shared: any
+  sessionScoped?: true
+  inputArtifact?(compositionId: string, artifactId: string): { filename: string; contentType: string; body: string }
+  once?(key: string, call: () => Promise<unknown>): Promise<{ runId?: string; state: 'running' | 'responded' | 'unknown'; result?: unknown }>
   composition?(selection: { compositionId: string; versionId: string }, input: Record<string, any>): Promise<any>
   progress(value: Record<string, any>): void
   call<T>(call: () => Promise<T>): Promise<T>
   map<T, R>(items: T[], call: (item: T, index: number) => Promise<R>): Promise<R[]>
 }
-type WorkflowArtifact = { id: string; filename: string; contentType: string; body: string }
+type WorkflowArtifact = { id: string; filename: string; contentType: string; body: string; internal?: true }
 type WorkflowArtifactContext = Pick<WorkflowContext, 'runId' | 'shared'> & { config: CompositionConfig }
 export type CompositionWorkflow = {
   responseMode?: 'complete'

@@ -6,6 +6,23 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { workflowRuns } from '../src/mcp/workflow-runs.ts'
 
+test('私有冻结证据仅允许原会话的后继编排读取', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-workflow-private-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const store = workflowRuns(root)
+  const run = await store.start({ config: {}, input: {}, catalog: {}, version: {}, executionId: 'prepare',
+    compositionId: 'prepare', owner: 'original-session' }, {
+    responseMode: 'complete',
+    artifacts: () => [{ id: 'snapshot', filename: 'snapshot.json', contentType: 'application/json', body: '{}', internal: true }],
+  }, async () => ({ ok: true }))
+  assert.deepEqual(run.artifacts, [])
+  assert.equal(run.owner, undefined)
+  assert.throws(() => store.artifact(run.run_id, 'snapshot'))
+  assert.throws(() => store.inputArtifact(run.run_id, 'prepare', 'snapshot', 'other-session'))
+  assert.throws(() => store.inputArtifact(run.run_id, 'other-composition', 'snapshot', 'original-session'))
+  assert.equal(store.inputArtifact(run.run_id, 'prepare', 'snapshot', 'original-session').body, '{}')
+})
+
 test('节点完成或失败在返回前落盘，后继不依赖延迟进度定时器', async t => {
   const root = mkdtempSync(join(tmpdir(), 'mcp-workflow-persist-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

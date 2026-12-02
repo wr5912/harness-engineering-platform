@@ -52,7 +52,7 @@ export function workflowRuns(root: string) {
       })
     }
   }
-  async function start(request: { config: CompositionConfig; input: Record<string, any>; catalog: Catalog; version: any; executionId: string; compositionId: string }, workflow: CompositionWorkflow,
+  async function start(request: { config: CompositionConfig; input: Record<string, any>; catalog: Catalog; version: any; executionId: string; compositionId: string; owner?: string }, workflow: CompositionWorkflow,
     execute: (context: WorkflowContext) => Promise<any>, prepare: (context: Pick<WorkflowContext, 'call'>) => Promise<any> = async () => undefined) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const identity = compositionExecutionDigest({ execution: request.executionId })
@@ -117,7 +117,7 @@ export function workflowRuns(root: string) {
     const runId = `run-${randomUUID()}`, path = file(runId)
     const record: any = { engine: 'workflow', run_id: runId, composition_id: request.compositionId, workflow: request.config.workflow,
       status: 'accepted', created_at: now(), input: request.input, version: request.version, plan: request.catalog,
-      scope: prepared?.scope, snapshot: prepared, progress: {}, nodes: {}, artifacts: [], metrics }
+      scope: prepared?.scope, snapshot: prepared, owner: request.owner, progress: {}, nodes: {}, artifacts: [], metrics }
     // 同一请求先落运行，再以排他文件登记身份；失败时不会启动上游调用。
     atomic(path, record)
     try { writeFileSync(identityFile, JSON.stringify({ binding, run_id: runId }), { flag: 'wx', mode: 0o600 }) }
@@ -178,14 +178,14 @@ export function workflowRuns(root: string) {
     }
   }
   function publicRun(value: any, fullResult = false) {
-    const { plan: _plan, snapshot: _snapshot, ...view } = value
+    const { plan: _plan, snapshot: _snapshot, owner: _owner, ...view } = value
     const compact = (result: any): any => {
       if (!result || typeof result !== 'object') return result
       const { items, facts, ...summary } = result
       return { ...summary, ...(items ? { item_count: items.length } : {}), ...(result.checks ? { checks: Object.fromEntries(Object.entries(result.checks).map(([key, check]) => [key, compact(check)])) } : {}) }
     }
     return { ...view, result: fullResult ? value.result : compact(value.result), nodes: Object.fromEntries(Object.entries(value.nodes).map(([key, node]: [string, any]) => [key, { ...compact(node), ...(node.result ? { result: compact(node.result) } : {}) }])),
-      artifacts: value.artifacts.map(({ body: _body, ...artifact }: any) => ({ ...artifact, bytes: artifact.bytes ?? Buffer.byteLength(_body ?? '') })) }
+      artifacts: value.artifacts.filter((item: any) => !item.internal).map(({ body: _body, ...artifact }: any) => ({ ...artifact, bytes: artifact.bytes ?? Buffer.byteLength(_body ?? '') })) }
   }
   function inspect(id: string, fullResult = false) { const value = read(id); return value ? publicRun(value, fullResult) : undefined }
   /** get_composition_run 的默认有界投影；完整 result/nodes 仍由 read/details/artifact 读取。 */
@@ -268,7 +268,7 @@ export function workflowRuns(root: string) {
       updated_at: value.updated_at, error, scope, input, version, progress, metrics,
       result: boundedResult(value.result),
       nodes_summary: { total: nodes.length, by_status: byStatus, failed: ids('failed'), running: ids('running'), completed: byStatus.completed ?? 0 }, detail_nodes: detailNodes,
-      artifacts: value.artifacts.map(({ body: _body, ...artifact }: any) => ({ id: artifact.id, filename: artifact.filename, contentType: artifact.contentType, bytes: artifact.bytes ?? Buffer.byteLength(_body ?? '') })),
+      artifacts: value.artifacts.filter((item: any) => !item.internal).map(({ body: _body, ...artifact }: any) => ({ id: artifact.id, filename: artifact.filename, contentType: artifact.contentType, bytes: artifact.bytes ?? Buffer.byteLength(_body ?? '') })),
       detail: { tool: 'get_composition_details', run_id: value.run_id, node_id: 'root', offset: 0, limit: 50, note: '完整 result、节点证据与 HTML 仍在原存储/产物中，按 node_id 分页读取。' },
     }
     if (Buffer.byteLength(JSON.stringify(result)) > MAX_BYTES) {
@@ -339,10 +339,19 @@ export function workflowRuns(root: string) {
     return { run_id: id, node_id: nodeId, offset, limit, total: items.length, items: items.slice(offset, offset + limit) }
   }
   function artifact(id: string, artifactId: string) {
-    const value = read(id)?.artifacts.find((item: any) => item.id === artifactId)
+    return artifactValue(read(id)?.artifacts.find((item: any) => item.id === artifactId && !item.internal))
+  }
+  function inputArtifact(id: string, compositionId: string, artifactId: string, owner: string) {
+    const run = read(id)
+    if (!owner || run?.owner !== owner || run.composition_id !== compositionId || run.status !== 'completed') {
+      throw new Error('原编排、运行状态或会话权限不匹配')
+    }
+    return artifactValue(run.artifacts.find((item: any) => item.id === artifactId && item.internal))
+  }
+  function artifactValue(value: any) {
     if (!value) throw new Error('运行产物不存在或尚未生成')
     const { filename, contentType, body } = value
     return { filename, contentType, body }
   }
-  return { start, inspect, summary, details, artifact, read, active: () => [...state.active] }
+  return { start, inspect, summary, details, artifact, inputArtifact, read, active: () => [...state.active] }
 }
