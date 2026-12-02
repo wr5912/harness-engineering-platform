@@ -813,8 +813,9 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
         with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             dev.assert_model_policy_current(policy, repo=repo, contract=contract)
 
-    def test_tagged_launch_checks_the_selected_harness_identity(self, isolated_workspace, tmp_path, capsys):
+    def test_tagged_launch_checks_the_selected_harness_identity(self, isolated_workspace, tmp_path, capsys, monkeypatch):
         repo, business = isolated_workspace
+        monkeypatch.setenv("HARNESS_PLATFORM_SERVICE_ROOT", str(tmp_path / "coordinator"))
         agent_id = "security-operations-expert"
         working_manifest = business / "agents" / agent_id / "harness.yaml"
         tagged_digest = hashlib.sha256(working_manifest.read_bytes()).hexdigest()
