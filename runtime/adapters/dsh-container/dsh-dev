@@ -43,7 +43,7 @@ if sys.version_info < (3, 10):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from instance_startup import EVALUATION_STARTUP_QUEUE_SECONDS
-from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, LOCK, REPO, effective_node, instance_desired_source, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
+from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, LOCK, REPO, effective_node, instance_desired_source, locked_runtime_image, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
 from workspace_paths import InstancePortConflict, InstanceRegistry, business_source_identity, instance_belongs_to_workspace, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
@@ -59,6 +59,8 @@ SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 IMAGE_ID_RE = re.compile(r"sha256:[0-9a-f]{64}")
+MISSING_IMAGE_RE = re.compile(r"(?:Error response from daemon:\s*|Error:\s*)?No such (?:image|object)(?::[^\r\n]*)?", re.IGNORECASE)
+RUNTIME_IMAGE_READINESS_TIMEOUT = 5.0
 MODES = ("verification",)
 MODE_ALIASES = {"eval": "verification"}
 MODE_CHOICES = ("eval", "verification")
@@ -2617,71 +2619,121 @@ def assert_runtime_dsh_version(image_id: str) -> None:
         fail(f"Runtime 镜像 {image_id} 的 DSH 版本不匹配：要求 {expected}，实际 {version}；请选择或构建匹配镜像")
 
 
-def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = None,
-                            replace: bool = False, override: dict | None = None, *,
-                            verify_version: bool = True) -> dict:
-    """读取实际镜像身份，启动路径同时验证镜像内的 DSH CLI。"""
+class RuntimeImageProbeError(RuntimeError):
+    def __init__(self, state: str, message: str, launch_message: str | None = None):
+        super().__init__(launch_message or message)
+        self.state = state
+        self.message = message
+
+
+def runtime_image_request(contract: dict, override: dict | None) -> dict:
     image = {**(contract.get("image") or {}), **(override or {})}
-    tag = image.get("local_image_tag")
-    expected_fingerprint = image.get("build_fingerprint")
-    expected_platform = image.get("platform")
     expected_id = (override or {}).get("image_id") or (override or {}).get("id")
-    tag = tag or expected_id
-    if not tag:
-        fail("没有可执行的 Runtime 镜像引用；请选择或导入镜像")
-    inspected = run(["docker", "image", "inspect", expected_id or tag, "--format", "{{json .}}"], check=False)
+    tag = image.get("local_image_tag") or expected_id
+    return {"tag": tag, "id": expected_id, "reference": expected_id or tag,
+            "fingerprint": image.get("build_fingerprint"), "platform": image.get("platform")}
+
+
+def inspect_runtime_image(requested: dict, *, timeout: float = 300) -> dict:
+    tag, reference = requested["tag"], requested["reference"]
+    if not isinstance(reference, str) or not reference:
+        raise RuntimeImageProbeError("unavailable", "没有可执行的 Runtime 镜像引用；请选择或导入镜像")
+    try:
+        inspected = run(["docker", "image", "inspect", reference, "--format", "{{json .}}"], check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeImageProbeError("unavailable", "Docker 镜像查询超时，请检查 Docker 服务后重试。") from None
+    except FileNotFoundError:
+        raise RuntimeImageProbeError("unavailable", "未找到 Docker 命令，请检查平台服务器上的 Docker 安装。") from None
+    except PermissionError:
+        raise RuntimeImageProbeError("unavailable", "没有访问 Docker 的权限，请检查平台服务账号的 Docker 权限。") from None
+    except OSError as error:
+        detail = redact_secrets(str(error))[-400:]
+        raise RuntimeImageProbeError("unavailable", f"无法执行 Docker 镜像查询：{detail}") from None
     if inspected.returncode != 0:
-        detail = redact_secrets((inspected.stderr or "").strip()) or "Docker 未返回具体原因"
-        fail(f"无法查询标准 Runtime 镜像 {tag}（docker image inspect 退出码 {inspected.returncode}）：{detail}；请检查 Docker 服务、访问权限及镜像是否已导入")
+        detail = redact_secrets((inspected.stderr or "").strip())
+        launch_message = (f"无法查询标准 Runtime 镜像 {tag}（docker image inspect 退出码 {inspected.returncode}）："
+                          f"{detail[-400:] or 'Docker 未返回具体原因'}；请检查 Docker 服务、访问权限及镜像是否已导入")
+        if MISSING_IMAGE_RE.fullmatch(detail):
+            raise RuntimeImageProbeError("missing", "本机找不到新建实例所用的镜像。请导入该镜像，或选择本机已有的镜像。", launch_message)
+        if re.search(r"permission denied|access denied|unauthorized|forbidden", detail, re.IGNORECASE):
+            message = "没有访问 Docker 的权限，请检查平台服务账号的 Docker 权限。"
+        elif re.search(r"cannot connect|failed to connect|connection refused|error during connect|is the docker daemon running", detail, re.IGNORECASE):
+            message = "无法连接 Docker 服务，请检查服务状态后重试。"
+        else:
+            message = f"无法读取 Docker 镜像，请检查 Docker 服务后重试。{detail[-400:]}"
+        raise RuntimeImageProbeError("unavailable", message, launch_message)
     try:
         metadata = json.loads((inspected.stdout or "").strip())
     except json.JSONDecodeError as error:
-        fail(f"无法解析标准 Runtime 镜像 {tag} 的元数据：{error}")
+        raise RuntimeImageProbeError("unavailable", f"无法解析标准 Runtime 镜像 {tag} 的元数据：{error}") from None
     if not isinstance(metadata, dict):
-        fail(f"镜像元数据不是对象：{tag}")
+        raise RuntimeImageProbeError("unavailable", f"镜像元数据不是对象：{tag}")
+    return metadata
+
+
+def observe_runtime_image(requested: dict, *, require_standalone: bool = False, timeout: float = 300) -> tuple[dict, list[str]]:
+    metadata = inspect_runtime_image(requested, timeout=timeout)
+    tag, expected_id = requested["tag"], requested["id"]
+    expected_fingerprint, expected_platform = requested["fingerprint"], requested["platform"]
     image_id = metadata.get("Id")
     config = metadata.get("Config")
     labels = config.get("Labels") if isinstance(config, dict) else {}
     if not isinstance(labels, dict):
         labels = {}
-    if (contract.get("native_mcp") or (current is not None and current[1].get("native_mcp"))) \
-            and labels.get("io.hep.runtime-role") != "standalone":
-        fail("原生 MCP 分组需要 standalone Runtime；请选择 hep image build --runtime-role standalone 构建的镜像")
+    if require_standalone and labels.get("io.hep.runtime-role") != "standalone":
+        raise RuntimeImageProbeError("unavailable", "原生 MCP 分组需要 standalone Runtime；请选择 hep image build --runtime-role standalone 构建的镜像")
     actual_fingerprint = labels.get(IMAGE_LABEL_KEY)
     platform = f"{metadata.get('Os')}/{metadata.get('Architecture')}"
+    warnings = []
     if not IMAGE_ID_RE.fullmatch(str(image_id or "")):
-        fail(f"镜像 {tag} 缺少有效的不可变 Image ID")
-    if verify_version:
-        assert_runtime_dsh_version(image_id)
+        warnings.append(f"镜像 {tag} 的 ID 格式未识别：{image_id!r}；继续使用实际引用。")
     if expected_fingerprint and actual_fingerprint != expected_fingerprint:
         legacy = labels.get("org.ai-agent-harness.dsh.image-build-fingerprint")
         reason = (f"；镜像记录使用 org.ai-agent-harness.dsh.image-build-fingerprint={legacy}"
                   if legacy and not actual_fingerprint else "")
-        print(
-            f"dsh-dev warning: 镜像 {tag} 的构建指纹不匹配（标签 {IMAGE_LABEL_KEY}，期望 {expected_fingerprint}，实际 {actual_fingerprint or '缺失'}）{reason}；"
-            "继续使用当前所选镜像。", file=sys.stderr,
+        warnings.append(
+            f"镜像 {tag} 的构建指纹不匹配（标签 {IMAGE_LABEL_KEY}，期望 {expected_fingerprint}，实际 {actual_fingerprint or '缺失'}）{reason}；"
+            "继续使用当前所选镜像。",
         )
     if expected_platform and platform != expected_platform:
-        print(f"dsh-dev warning: 镜像 {tag} 平台记录不同（期望 {expected_platform}，实际 {platform}），继续执行。", file=sys.stderr)
+        warnings.append(f"镜像 {tag} 平台记录不同（期望 {expected_platform}，实际 {platform}），继续执行。")
     if expected_id and image_id != expected_id:
-        print(f"dsh-dev warning: 镜像 {tag} ID 记录不同（期望 {expected_id}，实际 {image_id}），使用实际 ID。", file=sys.stderr)
+        warnings.append(f"镜像 {tag} ID 记录不同（期望 {expected_id}，实际 {image_id}），使用实际 ID。")
+    return {
+        "image_tag": tag,
+        "image_id": image_id,
+        "image_ref": image_reference(tag, image_id if isinstance(image_id, str) else None),
+        "image_build_fingerprint": actual_fingerprint or "",
+        "platform": platform,
+    }, [redact_secrets(warning)[-800:] for warning in warnings]
+
+
+def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = None,
+                            replace: bool = False, override: dict | None = None, *,
+                            verify_version: bool = True) -> dict:
+    """读取实际镜像身份，启动路径同时验证镜像内的 DSH CLI。"""
+    try:
+        identity, warnings = observe_runtime_image(
+            runtime_image_request(contract, override),
+            require_standalone=bool(contract.get("native_mcp") or current and current[1].get("native_mcp")),
+        )
+    except RuntimeImageProbeError as error:
+        fail(str(error))
+    if verify_version:
+        assert_runtime_dsh_version(identity["image_id"])
+    for warning in warnings:
+        print(f"dsh-dev warning: {warning}", file=sys.stderr)
     if current is not None:
         name = current[1].get("name") or current[0].name
         running_id, query_failed = running_dsh_image_id(name)
         if query_failed:
             print(f"dsh-dev warning: 未取得实例 {name} 当前镜像记录，继续执行。", file=sys.stderr)
-        if running_id and running_id != image_id and not replace:
+        if running_id and running_id != identity["image_id"] and not replace:
             print(
-                f"实例 {name} 当前运行镜像为 {running_id}，与待启动镜像 {image_id} 不同；"
+                f"实例 {name} 当前运行镜像为 {running_id}，与待启动镜像 {identity['image_id']} 不同；"
                 "继续执行所请求的实例操作。", file=sys.stderr,
             )
-    return {
-        "image_tag": tag,
-        "image_id": image_id,
-        "image_ref": image_reference(tag, image_id),
-        "image_build_fingerprint": actual_fingerprint or "",
-        "platform": platform,
-    }
+    return identity
 
 
 def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
@@ -3690,6 +3742,38 @@ def launch_image_override(args: argparse.Namespace, contract: dict, current: tup
     # 新直连实例的公共 MCP 入口由来源的 standalone 锁定镜像提供。
     selected = {} if current is None and contract.get("native_mcp") else selected_runtime_image(current)
     return {**selected, **explicit}
+
+
+def command_runtime_image_readiness(args: argparse.Namespace) -> None:
+    """只检查普通新建托管实例会查询的镜像，不解析业务资产或访问实例登记。"""
+    deadline = time.monotonic() + RUNTIME_IMAGE_READINESS_TIMEOUT
+    requested = {}
+    try:
+        override = launch_image_override(args, {}, None)
+        contract = {} if override else {"image": locked_runtime_image(timeout=max(0, deadline - time.monotonic()))}
+        requested = runtime_image_request(contract, override)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeImageProbeError("unavailable", "读取默认镜像信息超时，请重试。")
+        identity, warnings = observe_runtime_image(requested, timeout=remaining)
+        result = {"state": "warning" if warnings else "ready"}
+        if warnings:
+            result["message"] = "已找到镜像，但与预期信息有差异。创建预览时会再次检查。"
+            result["warnings"] = warnings
+        if IMAGE_ID_RE.fullmatch(str(identity["image_id"] or "")):
+            result["image_id"] = identity["image_id"]
+    except RuntimeImageProbeError as error:
+        result = {"state": error.state, "message": error.message}
+    except subprocess.TimeoutExpired:
+        result = {"state": "unavailable", "message": "读取默认镜像信息超时，请重试。"}
+    except (OSError, ValueError, TypeError) as error:
+        detail = redact_secrets(str(error))[-400:]
+        result = {"state": "unavailable", "message": f"无法读取默认镜像信息：{detail}"}
+    for output, key in (("reference", "reference"), ("target_platform", "platform")):
+        value = requested.get(key)
+        if isinstance(value, str) and value:
+            result[output] = redact_secrets(value)[-512:]
+    print(json.dumps(result, ensure_ascii=False))
 
 
 def pin_launch_image(contract: dict, identity: dict, override: dict) -> None:
@@ -5377,6 +5461,8 @@ def main() -> None:
     runtime_select.set_defaults(handler=command_runtime_image_select)
     runtime_sync = commands.add_parser("runtime-image-sync", help=argparse.SUPPRESS)
     runtime_sync.set_defaults(handler=command_runtime_image_sync)
+    runtime_readiness = commands.add_parser("runtime-image-readiness", help="检查新建托管实例所用的本机镜像")
+    runtime_readiness.set_defaults(handler=command_runtime_image_readiness)
     runtime_audit = commands.add_parser("runtime-image-audit", help="只读报告已有实例的 Runtime 镜像与登记差异")
     runtime_audit.set_defaults(handler=command_runtime_image_audit)
     runtime_prune = commands.add_parser("runtime-image-prune", help=argparse.SUPPRESS)

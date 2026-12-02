@@ -32,6 +32,14 @@ test('Runtime RPC 以异步 CLI 执行，保留环境/来源证据参数且不�
   assert.deepEqual(result.value.args.slice(-4), ['--image', 'sha256:target', '--evidence', '/srv/build.json'])
 })
 
+test('Runtime 就绪检查使用当前工作区，调用方不能覆盖镜像选择', async t => {
+  const { root, handler } = await fixture(t)
+  const result = await handler('runtime-images/readiness',
+    { environment: 'other', arch: 'arm64', image: 'fixture:other' }, new AbortController().signal)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.deepEqual(result.value.args, ['runtime-image-readiness', '--data-root', root, '--program-root', root])
+})
+
 test('Runtime prune RPC 默认只读预览，显式 false 才执行清理', async t => {
   const { handler } = await fixture(t)
   const preview = await handler('runtime-images/prune', {}, new AbortController().signal)

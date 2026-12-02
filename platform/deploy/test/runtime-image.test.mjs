@@ -35,6 +35,9 @@ function fixture(t, images, options = {}) {
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 const args = process.argv.slice(2), state = JSON.parse(readFileSync(process.env.FIXTURE_DOCKER, 'utf8'))
 appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(args)+'\\n')
+if (args[0]==='version') { console.log(JSON.stringify({Os:'linux',Arch:'amd64'})); process.exit(0) }
+if (args[0] === 'run' && args.at(-2) === '/opt/dsh/apps/cli/lib/bin.js' && args.at(-1) === '--version'
+  && state.images.some(image => image.Id === args.at(-3))) { console.log('0.2.2-rc.2'); process.exit(0) }
 if (args[0]==='load') { for(const value of state.load) console.log('Loaded image: '+value); process.exit(0) }
 if (args[0]==='ps') { console.log(state.containers.map((_,i)=>'container-'+i).join('\\n')); process.exit(0) }
 if (args[0]==='inspect') { console.log(JSON.stringify(state.containers.map(Image=>({Image})))); process.exit(0) }
@@ -103,6 +106,24 @@ test('默认登记的镜像字节缺失时显示不可用，即使同名 tag 指
   assert.equal(report.selected.local, false)
   assert.equal(report.selected.exportable, false)
   assert.equal(report.items[0].local, true)
+})
+
+test('部署命令按新实例实际使用的默认 ID 检查镜像，不扫描目录或改写登记', t => {
+  const f = fixture(t, [metadata('b', identity.tag, identity.fingerprint)])
+  const selection = { id: id('a'), tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint }
+  f.state({ selected: selection })
+  const before = readFileSync(f.registry, 'utf8')
+
+  const missing = f.call('runtime-image-readiness')
+  assert.equal(missing.state, 'missing')
+  assert.equal(missing.reference, id('a'))
+  assert.equal(readFileSync(f.registry, 'utf8'), before)
+  assert.deepEqual(f.calls().filter(args => args[0] === 'image').map(args => args.slice(1, 3)), [['inspect', id('a')]])
+
+  f.state({ selected: { ...selection, id: id('b') } })
+  const ready = f.call('runtime-image-readiness')
+  assert.equal(ready.state, 'ready')
+  assert.equal(ready.image_id, id('b'))
 })
 
 test('其他dataRoot无容器的默认、登记、pending和回退引用保护同宿主镜像', t => {

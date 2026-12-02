@@ -21,6 +21,33 @@ const autostartMarker = '# Managed by harness-engineering-platform dsh-platform 
 type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 
+type RuntimeImageReadiness = import('./deploy/runtime-image.mts').RuntimeImageReadiness
+
+async function readInstanceRuntime(dataRoot: string): Promise<RuntimeImageReadiness> {
+  try {
+    const { runtimeImageReadiness } = await import('./deploy/runtime-image.mts')
+    return await runtimeImageReadiness(programRoot, dataRoot, AbortSignal.timeout(5000))
+  } catch {
+    return { state: 'unavailable', message: '暂时无法检查托管实例镜像，请稍后用 status 重试。' }
+  }
+}
+
+function instanceRuntimeSummary(result: RuntimeImageReadiness): string {
+  const labels = { ready: '已就绪', warning: '请核对镜像', missing: '未准备', unavailable: '暂时无法检查' }
+  const reference = result.reference ? `（${result.reference}）` : ''
+  return `托管实例镜像：${result.message ?? labels[result.state]}${reference}`
+}
+
+async function reportPreparedRuntime(status: number, flags: ReadonlySet<string>, dataRoot: string): Promise<number> {
+  if (status !== 0 || flags.has('--build-only') || flags.has('--use-prebuilt')) return status
+  const runtime = await readInstanceRuntime(dataRoot)
+  const nextStep = runtime.state === 'missing'
+    ? ' 在程序仓运行 ./platform/hep image build --runtime-role managed，或在实例页面导入已有镜像，然后设为默认。'
+    : ''
+  console.log(instanceRuntimeSummary(runtime) + nextStep)
+  return status
+}
+
 async function reportBusinessDiagnostics(dataRoot: string, mode: 'images' | 'entries' | 'all') {
   try {
     const diagnostics = await import('./business-readiness.mts')
@@ -553,9 +580,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     const result = spawnSync(python(), privateArgs(args), { stdio: 'inherit', env })
     if (result.error) throw new Error('无法执行 Python 3.10+；请检查 HARNESS_PYTHON')
-    return result.status ?? 1
+    return reportPreparedRuntime(result.status ?? 1, flags, dataRoot)
   }
   if (command === 'status') {
+    const instanceRuntimeCheck = readInstanceRuntime(dataRoot)
     const state = managedState(dataRoot)
     let status = state ? 'starting' : 'stopped'
     if (state && ownsPort(state.pid, state.host, state.port)) status = await httpPhase(state.url)
@@ -571,8 +599,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     const lastExitFile = join(service, 'last-exit.json')
     const lastExit = existsSync(lastExitFile) ? json(lastExitFile) : undefined
+    const instanceRuntime = await instanceRuntimeCheck
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ status, ...state, runtimeNodeHeapMb, dataExtensionGeneration, owner, logSource, lastExit, database }, null, 2))
+      console.log(JSON.stringify({ status, ...state, runtimeNodeHeapMb, dataExtensionGeneration, owner, logSource, lastExit, database, instance_runtime: instanceRuntime }, null, 2))
     } else {
       const lines = [status + (state ? ' ' + (state.publicUrl ?? state.url) : '')]
       if (state) {
@@ -581,6 +610,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         lines.push('PID：' + state.pid, '堆启动配置：' + configuredHeap, '运行进程堆参数：' + runtimeHeap, '日志：' + logSource)
       }
       if (database) lines.push('数据库：' + database.state + (database.state === 'schema_mismatch' ? '（运行 hep db migrate）' : ''))
+      lines.push(instanceRuntimeSummary(instanceRuntime))
       console.log(lines.join('\n'))
     }
     return 0

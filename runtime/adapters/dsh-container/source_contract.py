@@ -100,7 +100,7 @@ def image_platform() -> str:
 
 
 def _node_image_identity(platform_name=None, *, lock_path=LOCK, adapter=ADAPTER, runtime_role="standalone",
-                         lock=None, digests=False):
+                         lock=None, digests=False, timeout=20):
     """旧评测工具复用 Node 镜像事实源。"""
     arguments = [effective_node(), str(ADAPTER / "image-identity.mts"), "--adapter", str(adapter),
                  "--lock-path", str(lock_path), "--runtime-role", runtime_role]
@@ -108,7 +108,7 @@ def _node_image_identity(platform_name=None, *, lock_path=LOCK, adapter=ADAPTER,
         arguments.append("--image-input-digests")
     else:
         arguments.extend(("--image-metadata", "--image-identity-for", platform_name or image_platform(), "--lock-stdin"))
-    checked = subprocess.run(arguments, input=json.dumps(lock), text=True, capture_output=True, timeout=20)
+    checked = subprocess.run(arguments, input=json.dumps(lock), text=True, capture_output=True, timeout=timeout)
     if checked.stderr:
         print(checked.stderr.rstrip(), file=sys.stderr)
     if checked.returncode:
@@ -127,8 +127,12 @@ def image_build_fingerprint(lock: dict, *, image_platform_name: str | None = Non
 
 
 def standard_runtime_image(lock: dict, *, lock_path: Path = LOCK, image_platform_name: str | None = None,
-                           runtime_role: str = "standalone") -> dict:
-    return _node_image_identity(image_platform_name, lock_path=lock_path, runtime_role=runtime_role, lock=lock)
+                           runtime_role: str = "standalone", timeout: float = 20) -> dict:
+    return _node_image_identity(image_platform_name, lock_path=lock_path, runtime_role=runtime_role, lock=lock, timeout=timeout)
+
+
+def locked_runtime_image(lock_path: Path = LOCK, *, timeout: float = 20) -> dict:
+    return standard_runtime_image(_read_source_lock(lock_path), lock_path=lock_path, timeout=timeout)
 
 
 def strict_json(path: Path, max_bytes: int = 1024 * 1024) -> dict:
@@ -200,7 +204,6 @@ def _business_contract(
     item: dict,
     *,
     repo: Path,
-    lock: dict,
     lock_path: Path,
     profile_manifest: Path,
     require_assets: bool,
@@ -252,7 +255,7 @@ def _business_contract(
     # preset_id 是运行时组合身份，agent_id 是业务 Agent 身份；两者允许不同。
     # 实际装载一致性由候选 harness.yaml 与基础 patch 默认值的一致性检查保证。
     declared_preset = preset_id(item["preset"])
-    image = standard_runtime_image(lock, lock_path=lock_path)
+    image = locked_runtime_image(lock_path)
     contract = {
         "schema_version": "2.1",
         "source_kind": "business",
@@ -336,8 +339,7 @@ def _resolve_business(source_id: str, *, repo: Path, lock_path: Path, require_as
                 or not real_file_below(business_root, relative):
             raise ValueError("invalid business profile manifest")
         profile_manifest = business_root / relative
-    lock = _read_source_lock(lock_path)
-    contract = _business_contract(item, repo=repo, lock=lock, lock_path=lock_path, profile_manifest=profile_manifest,
+    contract = _business_contract(item, repo=repo, lock_path=lock_path, profile_manifest=profile_manifest,
                                   require_assets=require_assets, business_root=business_root)
     contract["evaluation_path"] = str(Path(contract["reference_root"]) / "evaluation.md")
     contract["evaluation_source_path"] = str(Path(contract["source_path"]) / "evaluation.md")

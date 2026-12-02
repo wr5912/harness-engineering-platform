@@ -42,6 +42,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
       }
       if (result !== undefined) return result
       if (endpoint === 'instances/list') return { ok: true, value: { instances, workspace_id: 'fixture-workspace' } }
+      if (endpoint === 'instances/runtime-images/readiness') return { ok: true, value: { state: 'ready' } }
       if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: true, sources: [
         { source_id: 'experiment:EXP-basic-001', experiment_id: 'EXP-basic-001', agent_id: 'basic-agent', selectable: true, reason: '已登记' },
         { source_id: 'experiment:EXP-other-002', experiment_id: 'EXP-other-002', agent_id: 'other-agent', selectable: true, reason: '已登记' },
@@ -501,13 +502,14 @@ test('已完成SDK停止预览保留completed事实并原样提交，未知Docke
 
 test('SDK来源创建不依赖HTTP网关，不显示Web访问方式与端口设置', async () => {
   const ui = page({ respond(endpoint) {
+    if (endpoint === 'instances/runtime-images/readiness') return { ok: true, value: { state: 'missing', reference: 'hep:missing-managed' } }
     if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: false, sources: [{ source_id: 'experiment:EXP-basic-001', experiment_id: 'EXP-basic-001', agent_id: 'basic-agent', profile: 'sdk', selectable: true, reason: 'SDK 来源' }] } }
   } })
   await ui.settle(); openCreate(ui); ui.render(); await ui.settle(); chooseAgent(ui, 'basic-agent'); await ui.settle()
   chooseSource(ui, 'experiment:EXP-basic-001')
   ui.nodes().find(node => node.props['aria-label'] === '实例名').props.onChange({ target: { value: 'sdk-demo' } }); ui.render()
   assert.ok(ui.button('前往 SDK 调试'))
-  assert.doesNotMatch(ui.text(), /业务网关未启用|高级设置 · 端口|实例阶段/)
+  assert.doesNotMatch(ui.text(), /业务网关未启用|高级设置 · 端口|实例阶段|hep:missing-managed/)
   assert.equal(ui.calls.some(item => item.endpoint === 'instances/preview'), false)
 })
 
@@ -1632,6 +1634,8 @@ test('可见托管实例页每30秒只读检查、focus与恢复可见立即检�
   const ui = page({ browser: { document, window } })
   await ui.settle()
   const count = () => ui.calls.filter(call => call.endpoint === 'instances/list').length
+  const imageChecks = () => ui.calls.filter(call => call.endpoint === 'instances/runtime-images/readiness').length
+  assert.equal(imageChecks(), 1)
   let before = count()
   timers.get(1)(); await ui.settle(); assert.equal(count(), before + 1)
   before = count(); events.get('window:focus')(); await ui.settle(); assert.equal(count(), before + 1)
@@ -1640,26 +1644,129 @@ test('可见托管实例页每30秒只读检查、focus与恢复可见立即检�
   await ui.settle(); assert.equal(count(), before)
   document.visibilityState = 'visible'; events.get('document:visibilitychange')()
   await ui.settle(); assert.equal(count(), before + 1)
+  assert.equal(imageChecks(), 1, '实例轮询和焦点事件不重复检查镜像')
   ui.setActive(false); before = count(); await ui.settle()
   assert.equal(timers.size, 0); assert.equal(events.size, 0); assert.equal(count(), before)
   ui.setActive(true); await ui.settle(); assert.equal(count(), before + 1)
   before = count(); ui.invalidate(); await ui.settle(); assert.equal(count(), before + 1, '保留事件刷新')
+  assert.equal(imageChecks(), 2, '重新进入托管页再观察一次')
   assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 0)
+})
+
+test('接入实例页不查询托管 Runtime 镜像，进入托管才读取', async () => {
+  const ui = page({ target: { page: 'instances', tab: 'external' } })
+  await ui.settle()
+  const imageChecks = () => ui.calls.filter(call => call.endpoint === 'instances/runtime-images/readiness').length
+  assert.equal(imageChecks(), 0)
+  ui.setTarget({ page: 'instances', agent_id: 'basic-agent', source_id: 'experiment:EXP-basic-001' })
+  await ui.settle()
+  assert.equal(imageChecks(), 1)
+  ui.unmount()
+})
+
+test('新建实例只在确认缺少实际镜像时暂停，选择已有镜像后保留表单并恢复预览', async () => {
+  const missing = { ok: true, value: { state: 'missing', reference: 'hep:missing-managed', target_platform: 'linux/amd64' } }
+  const previousRead = deferred()
+  const image = { id: 'sha256:verified-image', tag: 'hep:existing-managed', arch: 'amd64', role: 'managed', standard: true, warnings: [] }
+  let reads = 0, lists = 0, selected = null
+  const ui = page({ respond(endpoint) {
+    if (endpoint === 'instances/runtime-images/readiness') {
+      reads++
+      if (reads === 2) return previousRead.promise
+      return selected ? { ok: true, value: { state: 'ready', reference: image.id } } : missing
+    }
+    if (endpoint === 'instances/runtime-images/list') {
+      lists++
+      return { ok: true, value: { expected: { tag: 'hep:wrong-standalone' }, selected, items: [image] } }
+    }
+    if (endpoint === 'instances/runtime-images/select') { selected = image; return { ok: true, value: { selected } } }
+  } })
+  await ui.settle()
+  assert.equal(reads, 1, '进入托管页先检查一次')
+  assert.equal(lists, 0, '打开镜像弹窗前无需全量枚举')
+  assert.match(ui.text(), /Runtime 镜像不在本机.*hep:missing-managed/)
+
+  openCreate(ui); await ui.settle()
+  chooseAgent(ui, 'basic-agent')
+  chooseSource(ui, 'experiment:EXP-basic-001')
+  ui.nodes().find(node => node.props['aria-label'] === '实例名').props.onChange({ target: { value: 'my-kept-instance' } })
+  ui.render()
+  assert.equal(reads, 1, '创建复用页面镜像检查')
+  assert.equal(ui.buttons('查看创建预览')[0].props.disabled, true)
+  const modalOpener = { focus() {}, isConnected: true }
+  ui.button('打开标准 Runtime 镜像').props.onClick({ currentTarget: modalOpener })
+  await ui.settle()
+  assert.ok(ui.button('设为默认'))
+  assert.match(ui.text(), /新建实例使用：hep:missing-managed/)
+  assert.doesNotMatch(ui.text(), /hep:wrong-standalone/)
+  assert.equal(reads, 2)
+
+  ui.nodes().find(node => node.props['aria-label'] === '关闭标准 Runtime 镜像选择').props.onClick()
+  ui.render()
+  ui.button('打开标准 Runtime 镜像').props.onClick({ currentTarget: modalOpener })
+  await ui.settle()
+  assert.equal(reads, 2, '再次打开弹窗共用在途检查')
+  assert.equal(lists, 2)
+  await ui.button('设为默认').props.onClick()
+  await ui.settle()
+  assert.equal(reads, 3, '设置默认后重新读取实际选择')
+  assert.equal(lists, 3)
+  previousRead.resolve(missing)
+  await ui.settle()
+  assert.ok(ui.buttons('当前默认')[0]?.props.disabled)
+  assert.match(ui.text(), /新建实例使用：sha256:verified-image/)
+  ui.nodes().find(node => node.props['aria-label'] === '关闭标准 Runtime 镜像选择').props.onClick()
+  await ui.settle()
+  assert.doesNotMatch(ui.text(), /Runtime 镜像不在本机/)
+  await ui.button('查看创建预览').props.onClick(); await ui.settle()
+  const submitted = ui.calls.find(call => call.endpoint === 'instances/preview')
+  assert.equal(submitted.payload.name, 'my-kept-instance')
+  assert.equal(submitted.payload.source, 'experiment:EXP-basic-001')
+  ui.unmount()
+})
+
+test('Web 深链显示镜像缺失，手动重查后读取失败和兼容提醒都能继续预览', async () => {
+  const target = { page: 'instances', agent_id: 'basic-agent', source_id: 'experiment:EXP-basic-001' }
+  for (const recovery of [
+    { ok: false, error: { message: 'Docker 不可访问' } },
+    { ok: true, value: { state: 'unavailable', message: '没有访问 Docker 的权限' } },
+    { ok: true, value: { state: 'warning', reference: 'sha256:historical-compatible', message: '正在使用已验证的历史镜像' } },
+  ]) {
+    let reads = 0
+    const ui = page({ target, respond(endpoint) {
+      if (endpoint === 'instances/runtime-images/readiness') return ++reads === 1
+        ? { ok: true, value: { state: 'missing', reference: 'hep:missing-managed' } } : recovery
+    } })
+    await ui.settle()
+    ui.nodes().find(node => node.props['aria-label'] === '实例名').props.onChange({ target: { value: 'deep-linked-instance' } })
+    ui.render()
+    assert.equal(reads, 1)
+    assert.equal(ui.buttons('查看创建预览')[0].props.disabled, true)
+    ui.button('重新检查镜像').props.onClick(); await ui.settle()
+    assert.equal(reads, 2)
+    assert.match(ui.text(), /暂时无法检查|没有访问 Docker 的权限|正在使用已验证的历史镜像/)
+    assert.ok(ui.button('查看创建预览'))
+    await ui.button('查看创建预览').props.onClick(); await ui.settle()
+    assert.ok(ui.calls.some(call => call.endpoint === 'instances/preview' && call.payload.name === 'deep-linked-instance'))
+    ui.unmount()
+  }
 })
 
 test('标准 Runtime 镜像按 immutable ID 选择并展示已验证的历史标准版本', async () => {
   const expectedTag = 'hep_standard_image:locked-amd64'
+  const standard = { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', fingerprint: 'sha256:expected', standard: true, warnings: [], tags: [expectedTag] }
+  let selectedImage = null
   const ui = page({ respond(endpoint, payload) {
     if (endpoint === 'instances/runtime-images/list') return { ok: true, value: {
       expected: { tag: expectedTag, fingerprint: 'sha256:expected' },
-      selected: null,
+      selected: selectedImage,
       items: [
-        { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', fingerprint: 'sha256:expected', standard: true, warnings: [], tags: [expectedTag] },
+        standard,
         { id: 'sha256:previous-standard', tag: 'hep_standard_image:previous-amd64', arch: 'amd64', fingerprint: 'sha256:previous', standard: true, warnings: [], source: { kind: 'build-evidence' } },
         { id: 'sha256:unrelated', tag: 'postgres:latest', arch: 'amd64', fingerprint: 'sha256:other', standard: false, warnings: ['镜像标签不符'], tags: ['postgres:latest'] },
       ],
     } }
-    if (endpoint === 'instances/runtime-images/select') return { ok: true, value: { selected: { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', fingerprint: 'sha256:expected', standard: true, warnings: [] } } }
+    if (endpoint === 'instances/runtime-images/select') { selectedImage = standard; return { ok: true, value: { selected: selectedImage } } }
   } })
   await ui.settle()
   assert.equal(ui.calls.some(call => call.endpoint === 'instances/runtime-images/list'), false)
@@ -1682,9 +1789,10 @@ test('标准 Runtime 镜像按 immutable ID 选择并展示已验证的历史标
 
 test('无tag标准Runtime镜像展示Image ID且可真正设为默认', async () => {
   const image = { id: 'sha256:untagged-standard', arch: 'amd64', fingerprint: 'sha256:verified', standard: true, warnings: [], source: { kind: 'build-evidence' } }
+  let selectedImage = null
   const ui = page({ respond(endpoint) {
-    if (endpoint === 'instances/runtime-images/list') return { ok: true, value: { expected: { tag: 'expected:tag' }, selected: null, items: [image] } }
-    if (endpoint === 'instances/runtime-images/select') return { ok: true, value: { selected: image } }
+    if (endpoint === 'instances/runtime-images/list') return { ok: true, value: { expected: { tag: 'expected:tag' }, selected: selectedImage, items: [image] } }
+    if (endpoint === 'instances/runtime-images/select') { selectedImage = image; return { ok: true, value: { selected: selectedImage } } }
   } })
   await ui.settle()
   await ui.button('标准 Runtime 镜像').props.onClick({ currentTarget: { focus() {} } }); await ui.settle()

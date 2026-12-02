@@ -214,12 +214,12 @@ async function runtimeImageAction(assetRoot: string, endpoint: string, payload: 
   const input = payloadObject(payload)
   const environment = input.environment === undefined ? 'lab' : runtimeImageText(input.environment, 'environment')
   const arch = runtimeImageArch(input.arch), program = resolve(programRoot())
-  const known = ['list', 'inspect', 'validate', 'import', 'select', 'usage', 'prune', 'update-instance', 'rollback']
+  const known = ['readiness', 'list', 'inspect', 'validate', 'import', 'select', 'usage', 'prune', 'update-instance', 'rollback']
   if (!known.includes(endpoint)) throw new Error('未知 Runtime 镜像操作')
   const args = [join(program, 'platform/deploy/cli.mts'), `runtime-image-${endpoint}`, '--data-root', resolve(assetRoot)]
-  if (endpoint !== 'usage') args.push('--environment', environment)
+  if (!['readiness', 'usage'].includes(endpoint)) args.push('--environment', environment)
   if (!['usage', 'prune'].includes(endpoint)) args.push('--program-root', program)
-  if (!['usage', 'prune', 'rollback'].includes(endpoint)) args.push('--arch', arch)
+  if (!['readiness', 'usage', 'prune', 'rollback'].includes(endpoint)) args.push('--arch', arch)
   if (['inspect', 'validate', 'select'].includes(endpoint)) args.push('--image', runtimeImageText(input.image, 'image'))
   if (endpoint === 'import') args.push('--archive', resolve(runtimeImageText(input.archive, 'archive')))
   if (['import', 'validate', 'select'].includes(endpoint) && input.evidence !== undefined) args.push('--evidence', resolve(runtimeImageText(input.evidence, 'evidence')))
@@ -243,7 +243,7 @@ async function runtimeImageAction(assetRoot: string, endpoint: string, payload: 
     const result = await execFile(process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath, args, {
       cwd: program, env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath },
       encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
-      ...(['list', 'inspect', 'usage'].includes(endpoint) ? { signal } : {}),
+      ...(['readiness', 'list', 'inspect', 'usage'].includes(endpoint) ? { signal } : {}),
     })
     return JSON.parse(result.stdout)
   } catch (error) {

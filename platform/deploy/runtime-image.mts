@@ -2,6 +2,8 @@ import { defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
 import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { expectedImage, inspectImage, loadImageArchive, verifyImageInfo, verifyStandaloneImageInfo, type ImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -24,6 +26,15 @@ export interface RuntimeImageRecord {
   role?: RuntimeRole
   selectedAt?: string
   warnings?: string[]
+}
+
+export interface RuntimeImageReadiness {
+  state: 'ready' | 'warning' | 'missing' | 'unavailable'
+  reference?: string
+  target_platform?: string
+  image_id?: string
+  warnings?: string[]
+  message?: string
 }
 
 interface RuntimeImageState {
@@ -93,6 +104,26 @@ function runtimeAdapter(dataRoot: string, command: string, args: string[], progr
     { timeout: 0, env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath, HEP_PYTHON: python } })
   return JSON.parse(output)
 }
+
+const execute = promisify(execFile)
+
+/** 用新实例的实际选择检查 Docker，只返回本次观察。 */
+export async function runtimeImageReadiness(programRoot: string, dataRoot: string, signal?: AbortSignal): Promise<RuntimeImageReadiness> {
+  try {
+    const python = runtimePython()
+    const { stdout } = await execute(python, [join(resolve(programRoot), 'runtime/adapters/dsh-container/dsh-dev'),
+      '--repo', resolve(dataRoot), 'runtime-image-readiness'], {
+      signal, timeout: 6_000, maxBuffer: 128 * 1024,
+      env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath, HEP_PYTHON: python },
+    })
+    const readiness = JSON.parse(stdout) as RuntimeImageReadiness | null
+    if (readiness && ['ready', 'warning', 'missing', 'unavailable'].includes(readiness.state)) return readiness
+  } catch {
+    signal?.throwIfAborted()
+  }
+  return { state: 'unavailable', message: '暂时无法核对新建实例的 Runtime 镜像，请重新读取。' }
+}
+
 /** prepare/安装恢复时登记当前数据根已有引用；Docker 原生 tag 是跨工作区保护的事实源。 */
 export function synchronizeRuntimeImageReferences(programRoot: string, dataRoot: string, environment = 'lab') {
   readState(dataRoot, environment)
