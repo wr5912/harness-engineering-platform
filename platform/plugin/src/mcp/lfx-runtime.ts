@@ -118,7 +118,8 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
     for (const child of Object.values(current.children)) await register(child)
   }
   await register(bundle)
-  const callback = lfxCallbacks(config, context, invoke, components, childContracts)
+  const callbacks = new AbortController()
+  const callback = lfxCallbacks(config, { ...context, signal: AbortSignal.any([context.signal, callbacks.signal]) }, invoke, components, childContracts)
   let callbackError: string | undefined
   const server = createServer((request, response) => {
     background('处理 LFX Worker 回调', async () => {
@@ -186,6 +187,7 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
     context.signal.throwIfAborted()
     throw error
   } finally {
+    callbacks.abort()
     await Promise.allSettled([api(`/hep/runs/${runKey}`, undefined, 'DELETE', AbortSignal.timeout(3000)), api(`/flows/${flowId}`, undefined, 'DELETE', AbortSignal.timeout(3000))])
     server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()))
   }
