@@ -68,6 +68,7 @@ function validateOptions(command: string, options: Options): void {
     'validate-component-extensions': ['program-root', 'data-root'],
     update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256'],
     'mcp-migrate': ['program-root', 'data-root'],
+    'runtime-image-readiness': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
     'runtime-image-inspect': ['program-root', 'data-root', 'environment', 'arch', 'image'],
     'runtime-image-validate': ['program-root', 'data-root', 'environment', 'arch', 'image', 'evidence'],
@@ -140,7 +141,7 @@ function usage(): string {
   dsh-deploy lfx-artifact-export --composition <已发布组合ID> [--data-root <目录>] [--artifacts-dir <目录>]
     写入已发布的冻结编排源制品和数据工作区内容锁。pack 可用同一 --artifacts-dir 读取。
 
-  dsh-deploy runtime-image-{list|inspect|validate|import|select|sync|usage|update-instance|rollback|prune}
+  dsh-deploy runtime-image-{readiness|list|inspect|validate|import|select|sync|usage|update-instance|rollback|prune}
     管理本机标准 Runtime 镜像；只记录环境默认值和实例回执，不修改五仓源码。
 
   dsh-deploy update [选项]
@@ -358,9 +359,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const program = resolve(text(options, 'program-root', REPO)!), dataRoot = resolve(text(options, 'data-root', defaultAssetRoot())!), environment = text(options, 'environment', 'lab')!
       const arch = text(options, 'arch') ? archOf(text(options, 'arch')) : (process.arch === 'arm64' ? 'arm64' : 'amd64') as Arch
       const image = text(options, 'image')
-      const { listRuntimeImages, inspectRuntimeImage, importRuntimeImage, selectRuntimeImage, synchronizeRuntimeImageReferences, runtimeImageUsage, updateRuntimeInstance, rollbackRuntimeInstance, pruneRuntimeImages } = await import('./runtime-image.mts')
+      const { runtimeImageReadiness, listRuntimeImages, inspectRuntimeImage, importRuntimeImage, selectRuntimeImage, synchronizeRuntimeImageReferences, runtimeImageUsage, updateRuntimeInstance, rollbackRuntimeInstance, pruneRuntimeImages } = await import('./runtime-image.mts')
       let result: unknown
-      if (command === 'runtime-image-list') result = listRuntimeImages(program, dataRoot, environment, arch)
+      if (command === 'runtime-image-readiness') result = await runtimeImageReadiness(program, dataRoot)
+      else if (command === 'runtime-image-list') result = listRuntimeImages(program, dataRoot, environment, arch)
       else if (command === 'runtime-image-inspect' || command === 'runtime-image-validate') { if (!image) throw new Error(`${command} 需要 --image`); result = inspectRuntimeImage(program, dataRoot, image, environment, arch, text(options, 'evidence')) }
       else if (command === 'runtime-image-import') { const archive = text(options, 'archive'); if (!archive) throw new Error('runtime-image-import 需要 --archive'); result = importRuntimeImage(program, dataRoot, archive, environment, arch, text(options, 'evidence')) }
       else if (command === 'runtime-image-select') { if (!image) throw new Error('runtime-image-select 需要 --image'); result = selectRuntimeImage(program, dataRoot, image, environment, arch, text(options, 'evidence')) }
@@ -713,11 +715,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         if ('plan' in report && report.plan) console.log(JSON.stringify(report.plan, null, 2))
         if (Object.keys(report.runtime).length) console.log(`运行时：${JSON.stringify(report.runtime)}`)
         console.log(`自启动：${report.autostart}`)
-        if (report.image) console.log(`镜像：${report.image.tag ?? report.image.id ?? ''} loaded=${report.image.loaded}`)
+        if (report.image && (report.status === 'planned' || report.image.loaded || report.image.reused)) {
+          const action = report.status === 'planned' ? '计划使用' : report.image.loaded ? '已导入' : '已复用'
+          const selection = report.image.selected ? '，已设为新建实例的默认镜像' : ''
+          console.log(`标准 Runtime 镜像：${action} ${report.image.tag ?? report.image.id ?? ''}${selection}`)
+        }
         if (report.rewritten.length) console.log(`路径已重写：${report.rewritten.length} 个文件`)
         if (report.oldReferences.length) console.warn(`仍存在旧路径引用：${report.oldReferences.length} 处`)
         if (report.pendingInstances.length) console.warn(`待重建实例：${report.pendingInstances.join(', ')}`)
-        for (const warning of report.warnings) console.warn(`警告：${warning}`)
+        for (const warning of report.warnings.filter(message => !report.image?.reused || message !== '复用主机上现有的所选 Runtime 镜像；未重复导入归档')) console.warn(`警告：${warning}`)
         if (report.sensitive) console.warn('安装包包含敏感数据根；请限制分发范围。')
       }
       return 0

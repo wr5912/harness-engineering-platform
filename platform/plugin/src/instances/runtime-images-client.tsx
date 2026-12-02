@@ -1,5 +1,53 @@
 import { useEffect, useRef, useState } from 'react'
 import { background } from '../background.ts'
+import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
+import { withUiRequestTimeout } from '../ui-request.ts'
+
+/** 镜像列表与新建检查共用权限入口，各自合并读取。镜像发生变更后只采纳重新读取的结果。 */
+export function useRuntimeImageRead<T>(rpc: PlatformPageProps['rpc'], active: boolean, action: 'list' | 'readiness') {
+  const [value, setValue] = useState<T | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const inFlight = useRef<Promise<void> | null>(null)
+  const scope = useRef({ rpc, active })
+  scope.current = { rpc, active }
+
+  useEffect(() => {
+    setValue(null)
+    setError('')
+    setLoading(false)
+    return () => { inFlight.current = null }
+  }, [rpc, active])
+
+  function reload({ afterMutation = false } = {}) {
+    if (!active || !scope.current.active || scope.current.rpc !== rpc) return Promise.resolve()
+    if (!afterMutation && inFlight.current) return inFlight.current
+    if (afterMutation && action === 'readiness') setValue(null)
+    setLoading(true)
+    setError('')
+    const read: Promise<void> = Promise.resolve().then(async () => {
+      const isCurrent = () => inFlight.current === read && scope.current.active && scope.current.rpc === rpc
+      try {
+        const result = await withUiRequestTimeout(rpc.call(CHANNEL, `instances/runtime-images/${action}`, {}), 'Runtime 镜像读取')
+        if (!result.ok) throw new Error(result.error.message)
+        if (isCurrent()) setValue(result.value as T)
+      } catch (failure) {
+        if (isCurrent()) {
+          if (action === 'readiness') setValue(null)
+          setError((failure as Error).message)
+        }
+      } finally {
+        if (isCurrent()) {
+          inFlight.current = null
+          setLoading(false)
+        }
+      }
+    })
+    inFlight.current = read
+    return read
+  }
+  return { value, setValue, loading, error, reload }
+}
 
 export interface RuntimeImageMaintenanceImage {
   id: string

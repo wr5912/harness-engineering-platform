@@ -63,7 +63,7 @@ def instance(dev, tmp_path):
 
 def selected_state(dev, selected):
     path = dev.REPO / ".local" / "runtime-images" / "registry.json"
-    path.parent.mkdir(parents=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"schemaVersion": 1, "environment": "lab", "selected": selected,
                                 "previousByInstance": {}}), encoding="utf-8")
     return path
@@ -131,6 +131,180 @@ def test_untagged_selected_image_and_existing_instance_use_immutable_id(dev, ins
     assert dev.selected_runtime_image()["local_image_tag"] == NEW_ID
     manifest = {**instance.manifest, "image_tag": None}
     assert dev.selected_runtime_image((instance.directory, manifest))["local_image_tag"] == OLD_ID
+
+
+def test_readiness_checks_selected_id_even_if_the_same_tag_exists(dev, monkeypatch, capsys):
+    tag = "hep_standard_image:movable"
+    selected_state(dev, {"id": OLD_ID, "tag": tag, "arch": "amd64", "fingerprint": OLD_FINGERPRINT})
+    inspected = []
+
+    def docker(command, **kwargs):
+        inspected.append(command[3])
+        assert command[:3] == ["docker", "image", "inspect"]
+        if command[3] == OLD_ID:
+            return subprocess.CompletedProcess(command, 1, "", f"Error response from daemon: No such image: {OLD_ID}")
+        return subprocess.CompletedProcess(command, 0, json.dumps({"Id": NEW_ID, "RepoTags": [tag]}), "")
+
+    monkeypatch.setattr(dev, "run", docker)
+    args = SimpleNamespace()
+    dev.command_runtime_image_readiness(args)
+    readiness = json.loads(capsys.readouterr().out)
+    assert readiness["state"] == "missing"
+    assert readiness["reference"] == OLD_ID
+    assert readiness["target_platform"] == "linux/amd64"
+    assert "导入" in readiness["message"]
+    with pytest.raises(SystemExit):
+        dev.validate_image_identity({}, override=dev.launch_image_override(args, {}, None))
+    assert "docker image inspect 退出码 1" in capsys.readouterr().err
+    assert inspected == [OLD_ID, OLD_ID]
+
+
+@pytest.mark.parametrize(("failure", "message"), [
+    (FileNotFoundError(), "未找到 Docker 命令"),
+    (PermissionError(), "没有访问 Docker 的权限"),
+    (subprocess.TimeoutExpired("docker", 5), "超时"),
+    ("permission denied while trying to connect to the Docker daemon socket", "没有访问 Docker 的权限"),
+    ("Cannot connect to the Docker daemon", "无法连接 Docker 服务"),
+    ("failed to connect to the docker API: dial unix socket: connect: no such file or directory", "无法连接 Docker 服务"),
+    ("proxy error while reading Docker response: No such image", "无法读取 Docker 镜像"),
+])
+def test_readiness_distinguishes_docker_query_failures_from_missing(dev, monkeypatch, capsys, failure, message):
+    selected_state(dev, {"id": OLD_ID, "arch": "amd64", "fingerprint": OLD_FINGERPRINT})
+
+    def docker(command, *, check, timeout):
+        assert command[:4] == ["docker", "image", "inspect", OLD_ID]
+        assert 0 < timeout <= dev.RUNTIME_IMAGE_READINESS_TIMEOUT and not check
+        if isinstance(failure, Exception):
+            raise failure
+        return subprocess.CompletedProcess(command, 1, "", failure)
+
+    monkeypatch.setattr(dev, "run", docker)
+    dev.command_runtime_image_readiness(SimpleNamespace())
+    readiness = json.loads(capsys.readouterr().out)
+    assert readiness["state"] == "unavailable"
+    assert readiness["reference"] == OLD_ID
+    assert message in readiness["message"]
+
+
+@pytest.mark.parametrize(("image_os", "arch", "fingerprint", "warning_count"), [
+    ("linux", "amd64", OLD_FINGERPRINT, 0),
+    ("linux", "arm64", NEW_FINGERPRINT, 2),
+    ("windows", "amd64", OLD_FINGERPRINT, 1),
+])
+def test_readiness_and_launch_share_selected_image_and_warnings(dev, monkeypatch, capsys, image_os, arch, fingerprint, warning_count):
+    selected_state(dev, {"id": OLD_ID, "arch": "amd64", "fingerprint": OLD_FINGERPRINT})
+    metadata = {"Id": OLD_ID, "Os": image_os, "Architecture": arch,
+                "Config": {"Labels": {dev.IMAGE_LABEL_KEY: fingerprint}}}
+
+    def docker(command, **_):
+        assert command[:4] == ["docker", "image", "inspect", OLD_ID]
+        return subprocess.CompletedProcess(command, 0, json.dumps(metadata), "")
+
+    def unexpected(*_, **__):
+        pytest.fail("已有工作区默认时不应扫描业务或重新准备来源")
+
+    monkeypatch.setattr(dev, "run", docker)
+    monkeypatch.setattr(dev, "locked_runtime_image", unexpected)
+    monkeypatch.setattr(dev, "resolve", unexpected)
+    args = SimpleNamespace()
+    dev.command_runtime_image_readiness(args)
+    readiness = json.loads(capsys.readouterr().out)
+    assert readiness["state"] == ("warning" if warning_count else "ready")
+    assert readiness["image_id"] == readiness["reference"] == OLD_ID
+    assert readiness["target_platform"] == "linux/amd64"
+    actual = dev.validate_image_identity({}, override=dev.launch_image_override(args, {}, None))
+    assert actual["image_id"] == readiness["image_id"]
+    warnings = capsys.readouterr().err
+    for warning in readiness.get("warnings", []):
+        assert warning in warnings
+    assert len(readiness.get("warnings", [])) == warning_count
+
+
+@pytest.mark.parametrize("damaged_registry", [True, False])
+def test_readiness_without_default_uses_locked_image_with_remaining_budget(dev, monkeypatch, capsys, damaged_registry):
+    if damaged_registry:
+        selected_state(dev, {"id": OLD_ID, "arch": "amd64"}).write_text("{", encoding="utf-8")
+    tag = "hep_standard_image:locked"
+    steps = []
+    started = dev.time.monotonic()
+    monkeypatch.setattr(dev.time, "monotonic", lambda: started + len(steps))
+
+    def locked_image(*, timeout):
+        steps.append(("lock", timeout))
+        return {"local_image_tag": tag, "build_fingerprint": OLD_FINGERPRINT, "platform": "linux/amd64"}
+
+    def docker(command, *, check, timeout):
+        assert command[:4] == ["docker", "image", "inspect", tag]
+        steps.append(("docker", timeout))
+        return subprocess.CompletedProcess(command, 0, json.dumps({
+            "Id": OLD_ID, "Os": "linux", "Architecture": "amd64",
+            "Config": {"Labels": {dev.IMAGE_LABEL_KEY: OLD_FINGERPRINT}},
+        }), "")
+
+    monkeypatch.setattr(dev, "locked_runtime_image", locked_image)
+    monkeypatch.setattr(dev, "run", docker)
+    dev.command_runtime_image_readiness(SimpleNamespace())
+    assert json.loads(capsys.readouterr().out) == {
+        "state": "ready", "reference": tag, "target_platform": "linux/amd64", "image_id": OLD_ID,
+    }
+    assert steps == [("lock", 5.0), ("docker", 4.0)]
+
+
+def test_native_mcp_uses_source_image_and_rejects_non_standalone_role(dev, monkeypatch, capsys):
+    selected_state(dev, {"id": NEW_ID, "arch": "amd64", "fingerprint": NEW_FINGERPRINT})
+    args = SimpleNamespace()
+    tag = "hep_standard_image:standalone"
+    contract = {"native_mcp": True, "image": {"local_image_tag": tag}}
+    metadata = {"Id": OLD_ID, "Os": "linux", "Architecture": "amd64",
+                "Config": {"Labels": {"io.hep.runtime-role": "managed"}}}
+
+    def docker(command, **_):
+        assert command[:4] == ["docker", "image", "inspect", tag]
+        return subprocess.CompletedProcess(command, 0, json.dumps(metadata), "")
+
+    monkeypatch.setattr(dev, "run", docker)
+    assert dev.launch_image_override(args, contract, None) == {}
+    with pytest.raises(SystemExit):
+        dev.validate_image_identity(contract, override=dev.launch_image_override(args, contract, None))
+    assert "需要 standalone Runtime" in capsys.readouterr().err
+    metadata["Config"]["Labels"]["io.hep.runtime-role"] = "standalone"
+    assert dev.validate_image_identity(contract)["image_id"] == OLD_ID
+
+
+def test_managed_create_rejects_effective_image_change_after_preview(dev, monkeypatch, capsys):
+    selected_state(dev, {"id": OLD_ID, "arch": "amd64", "fingerprint": OLD_FINGERPRINT})
+    args = SimpleNamespace(name="runtime-fixture", mode="verification", port=18560, analysis_workspace=None, dry_run=True)
+    monkeypatch.setenv("HEP_INSTANCE_PREVIEW_KEY", "a" * 64)
+    monkeypatch.setattr(dev, "assert_project_workspace_origin", lambda *_: None)
+    monkeypatch.setattr(dev, "require_unused_docker_name", lambda *_: None)
+    monkeypatch.setattr(dev, "reserved_instance_ports", lambda *_: set())
+    monkeypatch.setattr(dev, "check_environment", lambda *_: None)
+    monkeypatch.setattr(dev, "build_plan", lambda _args, contract, _origin: {
+        "image_id": contract["image"]["image_id"], "launch_digest": contract["launch_digest"],
+    })
+
+    def docker(command, **_):
+        assert command[:3] == ["docker", "image", "inspect"]
+        return subprocess.CompletedProcess(command, 0, json.dumps({
+            "Id": command[3], "Os": "linux", "Architecture": "amd64",
+            "Config": {"Labels": {dev.IMAGE_LABEL_KEY: OLD_FINGERPRINT}},
+        }), "")
+
+    def unexpected(*_):
+        pytest.fail("启动摘要变化时不得继续启动")
+
+    monkeypatch.setattr(dev, "run", docker)
+    monkeypatch.setattr(dev, "assert_asset_dependencies", unexpected)
+    source = {"source_id": "business:runtime-fixture", "runtime_environment_values": {}}
+    dev._command_up(args, {**source}, None)
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["image_id"] == OLD_ID
+    args.expected_launch_digest = preview["launch_digest"]
+    args.dry_run = False
+    selected_state(dev, {"id": NEW_ID, "arch": "amd64", "fingerprint": OLD_FINGERPRINT})
+    with pytest.raises(SystemExit):
+        dev._command_up(args, {**source}, None)
+    assert "启动输入与预览不一致，请重新预览" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("running", [False, True])
