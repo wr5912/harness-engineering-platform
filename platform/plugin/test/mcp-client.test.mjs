@@ -118,6 +118,7 @@ function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理
     },
     setBuiltinTools: tools => { props.publishedService.builtinTools = tools; render() },
     setView: value => { props.view = value; render() }, getView: () => props.view,
+    setVisibility: predicate => { props.isVisibleMcpId = predicate; render() },
     enableBatch: () => { props.connectionTestTarget = {}; props.renderToolbar = control => control; props.active = true; render() },
     setActive: value => { props.active = value; render() },
     unmount: () => cleanups.forEach(cleanup => cleanup?.()),
@@ -133,6 +134,8 @@ test('服务合同区分授权失败并打开现有凭据字段，正常服务�
   const ui = editor({ contractStatuses: { 'biz-soc-framework': { state: 'auth_failed', drift: [] } } })
   ui.setServerId(ui.server.id)
   assert.match(ui.text(ui.serviceButton(ui.server.id)), /授权失效/)
+  ui.button('工具与调试').props.onClick()
+  ui.render()
   ui.button('更新凭据').props.onClick()
   ui.render()
   assert.ok(ui.nodes().some(node => node.type === 'input' && node.props.type === 'password'))
@@ -144,6 +147,8 @@ test('服务合同授权恢复后显示最新探测结果，不要求再手动�
   const ui = editor({ contractStatuses })
   ui.setServerId(ui.server.id)
   assert.match(ui.text(ui.serviceButton(ui.server.id)), /授权失效/)
+  ui.button('工具与调试').props.onClick()
+  ui.render()
   assert.ok(ui.button('更新凭据'))
 
   const recoveredAt = '2026-11-23T08:01:00Z'
@@ -462,6 +467,9 @@ test('分组仍可选择全部内置查询，并保留已保存的原工具名�
 
 test('非空服务详情按原型层级呈现服务选择、状态摘要和真实发现结果', async () => {
   const ui = editor({ fetch: async () => ({ ok: true, json: async () => ({ tools: [{ name: 'lookup', description: '读取测试资产' }], resources: { resources: [] } }) }) })
+  const tabs = () => ui.nodes().find(node => node.props?.className === 'mcp-service-tabs').props.children
+  assert.deepEqual(Array.from(tabs(), ui.text), ['连接配置', '工具与调试'])
+  assert.equal(tabs()[0].props['aria-current'], 'page')
   assert.ok(ui.nodes().some(node => node.props?.className === 'mcp-mobile-service-picker'))
   const statusCards = () => ui.nodes().filter(node => node.type === 'article' && node.props?.children).map(ui.text)
   assert.equal(statusCards().length, 2)
@@ -470,6 +478,7 @@ test('非空服务详情按原型层级呈现服务选择、状态摘要和真�
   ui.button('连接测试').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   ui.render()
+  ui.button('工具与调试').props.onClick(); ui.render()
   assert.match(ui.text(ui.render()), /连接状态.*规范已读取.*工具发现.*1 个工具.*已发现的工具.*lookup.*读取测试资产/)
   assert.equal(ui.button('最近检查'), undefined)
   assert.match(ui.text(ui.render()), /最近检查/)
@@ -477,6 +486,46 @@ test('非空服务详情按原型层级呈现服务选择、状态摘要和真�
   ui.button('连接配置').props.onClick()
   ui.render()
   assert.ok(ui.input('ID'))
+  ui.button('工具与调试').props.onClick(); ui.render()
+  ui.setServerId('platform-compositions')
+  ui.setServerId(ui.server.id)
+  assert.equal(tabs()[0].props['aria-current'], 'page')
+})
+
+test('旅程测试配置隐藏时，各视图保留普通配置，保存保留隐藏项目', async () => {
+  const ui = editor()
+  const testServer = { ...ui.server, id: 'journey-test-service' }
+  const testGroup = { id: 'journey-test-group', members: [{ serverId: testServer.id, names: ['lookup'] }] }
+  const testTool = 'journey-test-composition'
+  ui.refreshValue({ servers: [testServer, ui.server], groups: [testGroup, ...ui.groups], sharedToken: '' })
+  ui.setPublishedTools(['ordinary_query', testTool])
+  ui.setVisibility(id => !id?.startsWith('journey-test-'))
+  assert.ok(ui.serviceButton(ui.server.id))
+  assert.equal(ui.serviceButton(testServer.id), undefined)
+  ui.setServerId(testServer.id)
+  assert.match(ui.text(ui.render()), /显示旅程测试配置/)
+  ui.setServerId(ui.server.id)
+  ui.input('描述（可选）').props.onChange({ target: { value: '普通服务' } }); ui.render()
+  await ui.button('保存更改').props.onClick()
+  assert.match(JSON.stringify(ui.writes[0].ops), /journey-test-service/)
+  assert.match(JSON.stringify(ui.writes[0].ops), /journey-test-group/)
+  ui.setServerId('platform-compositions')
+  assert.match(ui.text(ui.render()), /ordinary_query/)
+  assert.doesNotMatch(ui.text(ui.render()), /journey-test-/)
+  ui.setView('groups')
+  ui.setGroupId(testGroup.id)
+  assert.ok(ui.serviceButton('research'))
+  assert.doesNotMatch(ui.text(ui.render()), /journey-test-/)
+  ui.setView('connection')
+  assert.doesNotMatch(ui.text(ui.render()), /journey-test-/)
+  ui.setVisibility(() => true)
+  assert.match(ui.text(ui.render()), /journey-test-service.*journey-test-group/)
+  ui.setView('groups')
+  assert.ok(ui.serviceButton(testGroup.id))
+  ui.setView('servers')
+  assert.ok(ui.serviceButton(testServer.id))
+  ui.setServerId('platform-compositions')
+  assert.match(ui.text(ui.render()), /journey-test-composition/)
 })
 
 

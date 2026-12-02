@@ -30,8 +30,10 @@ type CompositionAttempt = { execution_id: string; selection_key: string; asset: 
 type PublicationReceipt = { versionId: string; revision: string; wasRecorded: boolean; state: 'pending' | 'confirmed' | 'observed'; reviewable?: boolean }
 type PublicationReceipts = Record<string, PublicationReceipt>
 type PublicationPreview = { candidateVersionId: string; candidateDigest: string; version: { implementationDigest: string } }
-type ConfigurationState = { status: 'loading' | 'unavailable' | 'ready'; value?: McpConfigurationView['value']; error?: string }
+type ConfigurationState = { status: 'loading' | 'unavailable' | 'ready'; revision?: string; value?: McpConfigurationView['value']; error?: string }
 const runQueryTools = compositionQueries.filter(tool => tool.toolName === 'get_composition_run' || tool.toolName === 'get_composition_artifact')
+const showAllMcpIds = () => true
+const hideJourneyTestIds = (id?: string) => !id?.startsWith('journey-test-')
 const compositionTestExample = { scope: { assetIds: [123] } }
 const versionDigest = /^[0-9a-f]{64}$/
 
@@ -107,6 +109,8 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
     setServiceError('')
   }
   const [serviceError, setServiceError] = useState('')
+  const [showJourneyTests, setShowJourneyTests] = useState(false)
+  const isVisibleMcpId = showJourneyTests ? showAllMcpIds : hideJourneyTestIds
   const managerRoot = useRef<HTMLDivElement>(null)
   const lastServer = useRef<string | undefined>(target?.server_id)
   const lastGroup = useRef<string | undefined>(target?.group_id)
@@ -147,10 +151,10 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
     if (active && page !== 'composition') onContext?.({ page: 'mcp', tab: page, server_id: target?.server_id, group_id: target?.group_id })
   }, [active, page, target?.server_id, target?.group_id, onContext])
   const servers = state.status === 'ready' ? [...(state.value?.servers ?? []), ...(publishedService ? [publishedService] : [])] : []
-  const missingServer = active && page !== 'composition' && target?.server_id && serviceLoaded && state.status === 'ready' && !servers.some((server: any) => server.id === target.server_id)
+  const missingServer = active && page !== 'composition' && target?.server_id && isVisibleMcpId(target.server_id) && serviceLoaded && state.status === 'ready' && !servers.some((server: any) => server.id === target.server_id)
   useEffect(() => {
     if (!active || page !== 'servers' || !target?.server_id) { locatedServer.current = ''; return }
-    if (state.status !== 'ready' || !servers.some((server: any) => server.id === target.server_id) || locatedServer.current === target.server_id) return
+    if (state.status !== 'ready' || !isVisibleMcpId(target.server_id) || !servers.some((server: any) => server.id === target.server_id) || locatedServer.current === target.server_id) return
     const root = managerRoot.current
     if (!root) return
     const locate = () => {
@@ -167,7 +171,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
     observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-current'] })
     const frame = requestAnimationFrame(() => { if (locate()) observer.disconnect() })
     return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame); observer.disconnect() }
-  }, [active, page, target?.server_id, state.status, state.revision, publishedService])
+  }, [active, page, target?.server_id, state.status, state.revision, publishedService, isVisibleMcpId])
   function selectTab(next: string) {
     setPage(next)
     if (active) onNavigate?.({ page: 'mcp', tab: next,
@@ -178,6 +182,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
     <header className="harness-page-heading harness-mcp-page-heading">
       <h1>MCP 管理</h1>
       <div className="harness-mcp-heading-actions" ref={setConnectionTestTarget}>
+        <label className="harness-mcp-test-visibility"><input type="checkbox" role="switch" checked={showJourneyTests} onChange={event => setShowJourneyTests(event.target.checked)} />显示旅程测试配置</label>
         <button type="button" className="harness-primary" disabled={state.status !== 'ready'} onClick={() => { selectTab('servers'); requestAnimationFrame(() => managerRoot.current?.querySelector<HTMLButtonElement>('.mcp-service-layout .mcp-add')?.click()) }}>＋ 接入服务</button>
       </div>
     </header>
@@ -191,11 +196,11 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
     {serviceError && <p role="alert">{serviceError}</p>}
     {missingServer && <p role="alert">服务 ID <code>{target.server_id}</code> 不存在。请选择其他服务，或检查此链接。</p>}
     <div ref={managerRoot} hidden={page === 'composition'}>
-      {target?.server_id && page === 'servers' && <button type="button" className="harness-mcp-return" onClick={() => {
+      {target?.server_id && isVisibleMcpId(target.server_id) && page === 'servers' && <button type="button" className="harness-mcp-return" onClick={() => {
         const item = managerRoot.current?.querySelector<HTMLElement>('.mcp-sidebar [aria-current="true"]')
         item?.scrollIntoView({ block: 'nearest' }); item?.focus()
       }}>返回服务列表</button>}
-      {state.status === 'ready' && <Manager view={page} active={active && serviceLoaded} connectionTestTarget={connectionTestTarget} onValidationError={() => selectTab('servers')} publishedService={publishedService} selectedServerId={target?.server_id} selectedGroupId={target?.group_id} PasswordInput={PasswordInput} SearchSelect={SearchSelect} renderToolbar={(control, container) => createPortal(control, container)} onOpenView={(view, serverId, groupId) => {
+      {state.status === 'ready' && <Manager view={page} active={active && serviceLoaded} connectionTestTarget={connectionTestTarget} onValidationError={() => selectTab('servers')} publishedService={publishedService} isVisibleMcpId={isVisibleMcpId} selectedServerId={target?.server_id} selectedGroupId={target?.group_id} PasswordInput={PasswordInput} SearchSelect={SearchSelect} renderToolbar={(control, container) => createPortal(control, container)} onOpenView={(view, serverId, groupId) => {
       lastServer.current = serverId
       lastGroup.current = groupId
       setPage(view)
@@ -227,14 +232,16 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
         return response
       } catch { return { ok: false, error: { message: 'MCP 数据配置保存失败，请检查连接后重试。' } } }
     }} />}</div>
-    <div hidden={page !== 'composition'}><CompositionPage rpc={rpc} configuration={state} updates={updates} active={active && page === 'composition'} target={target} onNavigate={onNavigate} onContext={compositionContext} onCatalogChange={value => { updateCatalog(value); setServiceLoaded(true) }} /></div>
+    <div hidden={page !== 'composition'}><CompositionPage rpc={rpc} configuration={state} isVisibleMcpId={isVisibleMcpId} updates={updates} active={active && page === 'composition'} target={target} onNavigate={onNavigate} onContext={compositionContext} onCatalogChange={value => { updateCatalog(value); setServiceLoaded(true) }} /></div>
   </main>
 }
 
-function CompositionPage({ rpc, configuration, onCatalogChange, updates, onContext, active, target, onNavigate }: PlatformPageProps & LivePageProps & NavigationProps & { configuration: ConfigurationState; active: boolean; onCatalogChange(value: any): void }) {
+function CompositionPage({ rpc, configuration, onCatalogChange, updates, onContext, active, target, onNavigate, isVisibleMcpId = hideJourneyTestIds }: PlatformPageProps & LivePageProps & NavigationProps & { configuration: ConfigurationState; active: boolean; isVisibleMcpId?(id?: string): boolean; onCatalogChange(value: any): void }) {
   const [data, setData] = useState<any>(null)
   const [selection, setSelection] = useState<{ id: string; version: 'draft' | 'published'; versionId?: string } | null>(null)
-  const [editor, setEditor] = useState<{ id?: string; revision: string; value: CompositionConfig } | null>(null)
+  const [editorDraft, setEditor] = useState<{ id?: string; revision: string; value: CompositionConfig } | null>(null)
+  const hiddenEditor = Boolean(editorDraft && !isVisibleMcpId(editorDraft.id))
+  const editor = hiddenEditor ? null : editorDraft
   const [recoveryDraft, setRecoveryDraft] = useState<{ id?: string; revision: string; value: CompositionConfig } | null>(null)
   const [conflictDetected, setConflictDetected] = useState(false)
   const [mappingValid, setMappingValid] = useState(true)
@@ -284,11 +291,11 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     if (updates.getSnapshot().domains.includes('mcp')) background('mcp/client/refreshCatalog', refreshCatalog)
   }), [updates])
   useEffect(() => {
-    if (!editor && !recoveryDraft) return
+    if (!editorDraft && !recoveryDraft) return
     const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', protect)
     return () => window.removeEventListener('beforeunload', protect)
-  }, [editor, recoveryDraft])
+  }, [editorDraft, recoveryDraft])
   useEffect(() => {
     if (active) onContext?.({ page: 'mcp', tab: 'composition', composition_id: selection?.id, version: selection?.version, version_id: selection?.versionId })
   }, [active, selection, onContext])
@@ -305,15 +312,17 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       version: selection.version, ...(selection.versionId ? { version_id: selection.versionId } : {}), replace: true })
   }, [active, selection, target?.composition_id, onNavigate])
   type SchemaView = { inputSchema?: Record<string, unknown>; bindingError?: string }
-  const entries: (Omit<CompositionEntry, 'versions'> & SchemaView & { versions?: (NonNullable<CompositionEntry['versions']>[number] & SchemaView)[];
+  const allEntries: (Omit<CompositionEntry, 'versions'> & SchemaView & { versions?: (NonNullable<CompositionEntry['versions']>[number] & SchemaView)[];
     draftInputSchema?: Record<string, unknown>; draftBindingError?: string; reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
+  const entries = allEntries.filter(item => isVisibleMcpId(item.id))
+  const hiddenSelection = !isVisibleMcpId(selection?.id)
   const entry = entries.find(item => item.id === selection?.id)
   const reviewTools = selection?.version === 'draft' ? entry?.reviewTools ?? [] : []
   const frozenVersion = selection?.versionId && selection.version === 'published' ? entry?.versions?.find(item => item.versionId === selection.versionId) : undefined
   const config = selection && (selection.version === 'draft' ? entry?.draft : selection.versionId ? frozenVersion?.config : entry?.published)
   useEffect(() => {
     if (!active || target?.page !== 'mcp' || target.tab !== 'composition') { locatedComposition.current = ''; return }
-    if (!target.composition_id || !data || selection?.id !== target.composition_id) return
+    if (!target.composition_id || !data || hiddenSelection || selection?.id !== target.composition_id) return
     const expectedVersion = target.version === 'draft' || (!target.version && entry?.draft) ? 'draft' : 'published'
     if (selection.version !== expectedVersion || (target.version_id && selection.versionId !== target.version_id)) return
     const routeKey = `${target.composition_id}:${selection.version}:${selection.versionId ?? ''}`
@@ -325,8 +334,8 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       detailRef.current.focus({ preventScroll: true })
     })
     return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame) }
-  }, [active, target?.page, target?.tab, target?.composition_id, target?.version, target?.version_id, data, selection, entry])
-  const historical = selection?.version === 'published' && Boolean(selection.versionId) && selection.versionId !== entry?.publishedVersionId
+  }, [active, target?.page, target?.tab, target?.composition_id, target?.version, target?.version_id, data, selection, entry, hiddenSelection])
+  const historical = !hiddenSelection && selection?.version === 'published' && Boolean(selection.versionId) && selection.versionId !== entry?.publishedVersionId
   const selectionKey = selection ? `${selection.id}:${selection.version}:${selection.versionId ?? ''}` : ''
   const publication = selection && publications[selection.id]
   const checkingPublication = publication?.state === 'pending'
@@ -397,13 +406,14 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error()
     testInput = workflow && inputSchema ? omitUnfilledArguments(inputSchema, input) : input
   } catch { inputError = '请输入有效的 JSON 对象' }
-  const registeredConnections = data?.connections ?? []
-  const connections = data?.connections?.filter((item: any) => item.kind === 'openapi') ?? []
+  const allConnections = data?.connections ?? []
+  const registeredConnections = allConnections.filter((item: any) => isVisibleMcpId(item.id))
+  const connections = registeredConnections.filter((item: any) => item.kind === 'openapi')
   const extensionReady = config?.flow ? Boolean(data?.extension?.flow) : workflow ? Boolean(inputSchema) : config?.kind ? Boolean(data?.extension?.stages) : true
   const upstream = extensionReady && config && (config.kind === 'threat-stage'
-    ? [config.bindings?.socConnectionId, config.bindings?.reportConnectionId].every(id => registeredConnections.some((item: any) => item.id === id))
-    : workflow ? Object.values(config.connections ?? {}).every(id => registeredConnections.some((item: any) => item.id === id)) : config.kind === 'composite' ? config.steps?.every(step => entries.find(item => item.id === step.compositionId)?.versions?.some(version => version.versionId === step.versionId))
-      : [config.connectionId, ...(config.flow ? [config.alertsConnectionId] : [])].every(id => connections.some((item: any) => item.id === id)))
+    ? [config.bindings?.socConnectionId, config.bindings?.reportConnectionId].every(id => allConnections.some((item: any) => item.id === id))
+    : workflow ? Object.values(config.connections ?? {}).every(id => allConnections.some((item: any) => item.id === id)) : config.kind === 'composite' ? config.steps?.every(step => allEntries.find(item => item.id === step.compositionId)?.versions?.some(version => version.versionId === step.versionId))
+      : [config.connectionId, ...(config.flow ? [config.alertsConnectionId] : [])].every(id => allConnections.some((item: any) => item.id === id && item.kind === 'openapi')))
   const rootGraph = result?.graph ?? (historical ? frozenGraph?.key === selectionKey ? frozenGraph.graph : undefined : selection && data?.compositions.find((item: any) => item.id === selection.id)?.graphs?.[selection.version])
   const graph = subflows.at(-1)?.graph ?? rootGraph
   const nodes = graph?.nodes ?? []
@@ -441,7 +451,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     onCatalogChange(value)
     setSelection(current => {
       if (current || target?.composition_id) return current
-      const first = value.compositions[0]
+      const first = value.compositions.find((item: CompositionEntry) => isVisibleMcpId(item.id))
       return first ? { id: first.id, version: first.draft ? 'draft' : 'published', ...(first.draft ? {} : { versionId: first.publishedVersionId }) } : null
     })
   }
@@ -456,7 +466,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     } catch (error) { if (id === requestId.current) setCatalogError(transportDetail(error)) }
     finally { if (id === requestId.current) setCatalogLoading(false) }
   })
-  useEffect(() => { background('mcp/client/refreshCatalog', refreshCatalog); return () => { requestId.current++ } }, [configuration])
+  useEffect(() => { background('mcp/client/refreshCatalog', refreshCatalog); return () => { requestId.current++ } }, [rpc, configuration.status, configuration.revision])
 
   function select(item: CompositionEntry, version: 'draft' | 'published', versionId?: string, focus = true, preserveParents = false) {
     if (!preserveParents) setParents([])
@@ -649,6 +659,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   const serviceHasTool = published && service?.tools?.names?.includes(published.toolName)
   const bindings = published && service && configuration.value?.groups
     ? (configuration.value.groups as { id: string; members: { serverId: string; names: string[] }[] }[]).flatMap(group => {
+      if (!isVisibleMcpId(group.id)) return []
       const member = group.members.find(item => item.serverId === service.id && item.names.includes(published.toolName))
       return member ? [{ id: group.id, missing: published.engine === 'lfx' ? runQueryTools.filter(tool => !member.names.includes(tool.toolName)) : [] }] : []
     })
@@ -671,13 +682,13 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   return <div className="harness-composition-workspace" data-list-open={listOpen} data-fullscreen={fullscreen}>
     <style>{threatEditorStyle}</style>
     <nav className="harness-card harness-composition-sidebar" aria-label="工具编排列表">
-      <h2>工具组合编排{data && (catalogLoading || busy && pendingAction === 'list') && <LoadingIndicator label="刷新编排目录" />}</h2><div className="harness-mcp-actions"><button className="harness-primary" type="button" disabled={busy || !!editor || !data} onClick={createDraft}>新建编排</button>
-        <button type="button" disabled={busy || !!editor} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>
+      <h2>工具组合编排{data && (catalogLoading || busy && pendingAction === 'list') && <LoadingIndicator label="刷新编排目录" />}</h2><div className="harness-mcp-actions"><button className="harness-primary" type="button" disabled={busy || !!editorDraft || !data} onClick={createDraft}>新建编排</button>
+        <button type="button" disabled={busy || !!editorDraft} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>
       <section aria-label="全部编排"><h3>{data ? `全部编排（${entries.length}）` : '全部编排'}</h3>
         {!data ? null : entries.length ? <ul>{entries.map(item => {
           const version = item.draft ? 'draft' : 'published'
           const value = item[version]!
-          return <li key={item.id}><button type="button" disabled={busy || !!editor} aria-current={selection?.id === item.id ? 'true' : undefined} onClick={() => select(item, version, version === 'published' ? item.publishedVersionId : undefined)}>
+          return <li key={item.id}><button type="button" disabled={busy || !!editorDraft} aria-current={selection?.id === item.id ? 'true' : undefined} onClick={() => select(item, version, version === 'published' ? item.publishedVersionId : undefined)}>
             <span>{value.title}</span><small>{value.toolName}</small>
             <span className="harness-composition-status">{item.published && <span data-state="published">已发布</span>}{item.draft && <span data-state="draft">有草稿</span>}</span>
           </button></li>
@@ -685,13 +696,13 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       </section>
     </nav>
     <section ref={detailRef} tabIndex={-1} className="harness-card harness-composition-detail" aria-label="组合编排详情" role={fullscreen ? 'dialog' : undefined} aria-modal={fullscreen ? true : undefined}>
-      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editor} options={entries.map(item => ({ value: item.id, label: (item.draft ?? item.published)!.title, description: (item.draft ?? item.published)!.toolName }))} onChange={id => { const item = entries.find(item => item.id === id); if (item) select(item, item.draft ? 'draft' : 'published', item.draft ? undefined : item.publishedVersionId, false) }}/><button type="button" disabled={busy || !!editor || !data} onClick={createDraft}>新建编排</button><button type="button" disabled={busy || !!editor} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>}
+      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editorDraft} options={entries.map(item => ({ value: item.id, label: (item.draft ?? item.published)!.title, description: (item.draft ?? item.published)!.toolName }))} onChange={id => { const item = entries.find(item => item.id === id); if (item) select(item, item.draft ? 'draft' : 'published', item.draft ? undefined : item.publishedVersionId, false) }}/><button type="button" disabled={busy || !!editorDraft || !data} onClick={createDraft}>新建编排</button><button type="button" disabled={busy || !!editorDraft} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>}
       <div className="harness-composition-topbar">
         <button type="button" className="harness-composition-list-toggle" aria-expanded={listOpen && !fullscreen} disabled={fullscreen} onClick={() => setListOpen(!listOpen)}>{listOpen ? '收起列表' : '展开列表'}</button>
         <h2>{editor ? (editor.id ? '编辑草稿' : '新建编排') : config?.title ?? '工具组合编排'}</h2>
         {!editor && config && <>
           <SearchSelect className="harness-composition-version" label="编排版本" value={selection?.version === 'draft' ? 'draft' : selection?.versionId ?? entry?.publishedVersionId ?? 'published'} options={versionOptions} disabled={busy} onChange={value => select(entry!, value === 'draft' ? 'draft' : 'published', value === 'draft' || value === 'published' ? undefined : value, false)}/>
-          <button type="button" disabled={busy} onClick={() => { setEditor({ id: entry!.id, revision: data.revision, value: { ...(entry!.draft ?? config!) } }); setResult(null); setError('') }}>{entry?.draft ? '继续编辑草稿' : '编辑'}</button>
+          <button type="button" disabled={busy || hiddenEditor} onClick={() => { setEditor({ id: entry!.id, revision: data.revision, value: { ...(entry!.draft ?? config!) } }); setResult(null); setError('') }}>{entry?.draft ? '继续编辑草稿' : '编辑'}</button>
           <Menu open={moreOpen} onClose={() => setMoreOpen(false)} portal align="end" anchor={<button ref={moreRef} type="button" aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>更多</button>}>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('config') }}>查看配置</MenuItemButton>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('source') }}>查看编排代码</MenuItemButton>
@@ -701,10 +712,10 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         </>}
         <button type="button" className="harness-composition-fullscreen-toggle" aria-pressed={fullscreen} onClick={() => setFullscreen(!fullscreen)}>{fullscreen ? '退出全屏' : '全屏'}</button>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && !hiddenSelection && !hiddenEditor && <p role="alert">{error}</p>}
       {catalogError && <p role="alert">读取编排目录失败：{catalogError}。{data && '当前显示上次读取的目录。'} <button type="button" disabled={catalogLoading} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>重新读取目录</button></p>}
-      {notice && <p role="status">{notice}</p>}
-      {publication && publicationTarget && <section className="harness-composition-recovery" aria-label="编排发布回执">
+      {notice && !hiddenSelection && !hiddenEditor && <p role="status">{notice}</p>}
+      {!hiddenSelection && publication && publicationTarget && <section className="harness-composition-recovery" aria-label="编排发布回执">
         <p role="status">{checkingPublication ? busy && pendingAction === 'publishComposition' ? '正在发布…' : '发布结果待核对' : publication.state === 'confirmed' ? '编排已发布' : '已核对到发布版本'} · <code>{publicationTarget.composition_id}</code></p>
         <p>版本 ID：<code>{publication.versionId}</code></p>
         {checkingPublication
@@ -713,6 +724,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
           : <a href={navigationHash(publicationTarget)}>查看发布版本</a>}
       </section>}
       {busy && pendingAction !== 'list' && <p role="status">正在处理…</p>}
+      {hiddenEditor && <p role="status">旅程测试草稿已保留。打开“显示旅程测试配置”继续编辑。</p>}
       {config && !extensionReady && <p role="alert">此编排依赖的业务扩展尚未装载。已有目录保持可读，请先启用工作区的 DSH 扩展。</p>}
       {conflict && <section className="harness-composition-conflict" role="alert"><h3>编排目录版本冲突</h3><p>当前编辑基于版本 <code>{editor?.revision.slice(0, 12)}</code>，页面已读取的目录版本为 <code>{data?.revision?.slice(0, 12)}</code>。本地草稿仍在编辑器中；请先取回草稿，再读取最新内容并手工重应用修改。</p>
         <div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(editor!.value, false)}>复制本地草稿</button><button type="button" onClick={() => exportDraft(editor!.value, true)}>下载本地草稿</button><button type="button" disabled={busy} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>读取最新目录</button>{data && editor?.revision !== data.revision && <button type="button" onClick={() => {
@@ -721,8 +733,8 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
           setConflictDetected(false); setNotice(latest ? '已装载最新内容。保留的本地草稿可复制或下载，请手工重应用修改后保存。' : '原编排已不存在；本地草稿仍可复制或下载。')
         }}>以最新版本继续编辑</button>}</div>
       </section>}
-      {recoveryDraft && <section className="harness-composition-conflict" role="status"><h3>保留的本地草稿</h3><p>原草稿基于版本 <code>{recoveryDraft.revision.slice(0, 12)}</code>；重新读取目录后请逐项核对并手工重应用。刷新页面前请复制或下载。</p><div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(recoveryDraft.value, false)}>复制保留草稿</button><button type="button" onClick={() => exportDraft(recoveryDraft.value, true)}>下载保留草稿</button><button type="button" onClick={() => setRecoveryDraft(null)}>放弃保留草稿</button></div></section>}
-      {!config && !editor ? !data ? catalogLoading && !catalogError && <LoadingIndicator label="读取编排目录" block /> : publication ? null : <div className="harness-composition-empty"><svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="12" width="8" height="8" rx="2"/><rect x="21" y="3" width="8" height="8" rx="2"/><rect x="21" y="21" width="8" height="8" rx="2"/><path d="M11 16h5V7h5m-5 9v9h5"/></svg><h3>{selection ? '重新选择工具组合' : '从一组工具开始编排'}</h3><p>{selection ? `所选编排 ${selection.id} 的${selection.version === 'draft' ? '草稿' : selection.versionId ? `发布版本 ${selection.versionId}` : '当前发布版本'}已不存在，请重新选择。` : '在左侧选择一个工具组合，或点击“新建编排”开始。'}</p></div> : <>
+      {recoveryDraft && isVisibleMcpId(recoveryDraft.id) && <section className="harness-composition-conflict" role="status"><h3>保留的本地草稿</h3><p>原草稿基于版本 <code>{recoveryDraft.revision.slice(0, 12)}</code>；重新读取目录后请逐项核对并手工重应用。刷新页面前请复制或下载。</p><div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(recoveryDraft.value, false)}>复制保留草稿</button><button type="button" onClick={() => exportDraft(recoveryDraft.value, true)}>下载保留草稿</button><button type="button" onClick={() => setRecoveryDraft(null)}>放弃保留草稿</button></div></section>}
+      {!config && !editor ? !data ? catalogLoading && !catalogError && <LoadingIndicator label="读取编排目录" block /> : publication && !hiddenSelection ? null : <div className="harness-composition-empty"><svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="12" width="8" height="8" rx="2"/><rect x="21" y="3" width="8" height="8" rx="2"/><rect x="21" y="21" width="8" height="8" rx="2"/><path d="M11 16h5V7h5m-5 9v9h5"/></svg><h3>{hiddenSelection ? '旅程测试编排已隐藏' : selection ? '重新选择工具组合' : '从一组工具开始编排'}</h3><p>{hiddenSelection ? '打开“显示旅程测试配置”查看编排。' : selection ? `所选编排 ${selection.id} 的${selection.version === 'draft' ? '草稿' : selection.versionId ? `发布版本 ${selection.versionId}` : '当前发布版本'}已不存在，请重新选择。` : '在左侧选择一个工具组合，或点击“新建编排”开始。'}</p></div> : <>
         {editor ? <form onSubmit={event => { event.preventDefault(); if (!mappingValid || missingConnection || conflict) return; background('mcp/client/action', () => action('saveCompositionDraft', { compositionId: editor.id, revision: editor.revision, draft: editor.value })) }} className="harness-composition-editor">
           <label>编排标题<input required maxLength={80} value={editor.value.title} onChange={event => setEditor({ ...editor, value: { ...editor.value, title: event.target.value } })} /></label>
           <label>工具名称<input required maxLength={64} pattern="[A-Za-z0-9_.\-]+" value={editor.value.toolName} onChange={event => setEditor({ ...editor, value: { ...editor.value, toolName: event.target.value } })} /></label>
@@ -799,7 +811,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
           </section></CompositionPanel>
         </div>}
       </>}
-      {preview && <div className="harness-composition-modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setPreview(null) }}><div ref={previewRef} tabIndex={-1} className="harness-composition-modal" role="dialog" aria-modal="true" aria-label={preview === 'config' ? '查看编排配置' : '查看编排代码'} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPreview(null) }; if (event.key === 'Tab') { const elements = previewRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),summary,pre[tabindex],a[href]'); if (!elements?.length) return; const first = elements[0], last = elements[elements.length - 1]; if (event.shiftKey && (document.activeElement === first || document.activeElement === previewRef.current)) { event.preventDefault(); last.focus() } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() } } }}>
+      {preview && config && <div className="harness-composition-modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setPreview(null) }}><div ref={previewRef} tabIndex={-1} className="harness-composition-modal" role="dialog" aria-modal="true" aria-label={preview === 'config' ? '查看编排配置' : '查看编排代码'} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPreview(null) }; if (event.key === 'Tab') { const elements = previewRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),summary,pre[tabindex],a[href]'); if (!elements?.length) return; const first = elements[0], last = elements[elements.length - 1]; if (event.shiftKey && (document.activeElement === first || document.activeElement === previewRef.current)) { event.preventDefault(); last.focus() } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() } } }}>
         <header><h2>{preview === 'config' ? '编排配置' : '编排代码'}</h2><button type="button" onClick={() => setPreview(null)} aria-label="关闭编排预览">×</button></header>
         <div><p>{config?.title} · {historical ? '历史发布版本' : selection?.version === 'published' ? '当前发布版本' : '已保存草稿'}{selection?.version === 'published' && <> · <code>{selection.versionId ?? entry?.publishedVersionId}</code></>}</p>{preview === 'config' ? <pre tabIndex={0}>{JSON.stringify(config, null, 2)}</pre> : <GeneratedCodeBrowser identity={`composition:${selection?.id}:${selection?.version}:${selection?.versionId ?? ''}:${data?.revision ?? ''}`} loadCatalog={async () => {
           const result = await rpc.call(CHANNEL, 'mcp/compositionSource', { selection })

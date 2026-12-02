@@ -74,6 +74,12 @@ export const mcpPageTheme = `
 .harness-mcp-page-heading h1{font-size:26px;line-height:1.3;margin:0;min-width:0;overflow-wrap:anywhere;letter-spacing:-.025em}
 .harness-mcp-heading-actions{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px;max-width:min(420px,100%);min-width:0;margin-left:auto}
 .harness-mcp-heading-actions>button{white-space:nowrap}
+.harness-mcp-test-visibility{display:inline-flex;min-height:40px;align-items:center;gap:8px;font-size:13px;white-space:nowrap;cursor:pointer}
+.harness-platform .harness-mcp-test-visibility input{appearance:none;position:relative;width:34px;height:20px;min-height:0;margin:0;padding:0;border:1px solid var(--hep-muted);border-radius:999px;background:var(--hep-surface-muted);cursor:pointer}
+.harness-mcp-test-visibility input::before{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--hep-muted)}
+.harness-platform .harness-mcp-test-visibility input:checked{border-color:var(--hep-primary);background:var(--hep-primary)}
+.harness-mcp-test-visibility input:checked::before{left:16px;background:var(--hep-on-primary)}
+.harness-mcp-test-visibility input:focus-visible{outline:2px solid var(--hep-focus);outline-offset:3px}
 .harness-mcp-test-summary{flex-basis:100%;color:var(--hep-muted);font-size:12px;line-height:1.6;text-align:right;overflow-wrap:anywhere}
 .harness-mcp-test-summary:empty{position:absolute}
 @media(max-width:760px){.harness-mcp-page>.harness-mcp-page-heading{flex-wrap:wrap}.harness-mcp-heading-actions:has(.harness-mcp-test-summary:not(:empty)){max-width:100%}}

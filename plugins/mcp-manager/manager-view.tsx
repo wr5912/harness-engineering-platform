@@ -7,6 +7,7 @@ import { createParameterEditor, initialArguments, parameterErrors, templateParam
 export function createManager(React: any) {
     const { useEffect, useState } = React
     const ParameterEditor = createParameterEditor(React)
+    const allMcpIds = () => true
     const compositionTools = server => [
       ...(server.publishedTools ?? []).map(tool => ({ ...tool, originLabel: '已发布编排' })),
       ...(server.builtinTools ?? []).map(tool => ({ ...tool, originLabel: '平台内置 · 运行查询' })),
@@ -146,7 +147,7 @@ export function createManager(React: any) {
       @media(prefers-reduced-motion:reduce){.mcp-manager button,.mcp-manager input,.mcp-manager select,.mcp-manager summary::before{transition:none}.mcp-manager button:active:not(:disabled){transform:none}}
     `
 
-    function Manager({ view, form, write, publishedService, selectedServerId, selectedGroupId, onSelectServerId, onSelectGroupId, onOpenView, onValidationError, toolbarTarget, connectionTestTarget, active = true, renderToolbar, PasswordInput, SearchSelect }) {
+    function Manager({ view, form, write, publishedService, isVisibleMcpId = allMcpIds, selectedServerId, selectedGroupId, onSelectServerId, onSelectGroupId, onOpenView, onValidationError, toolbarTarget, connectionTestTarget, active = true, renderToolbar, PasswordInput, SearchSelect }) {
       const state = form?.state
       const input = (value, change, props: import('react').InputHTMLAttributes<HTMLInputElement> = {}) => props.type === 'password' && !props.readOnly && PasswordInput
         ? <PasswordInput value={value ?? ''} onChange={event => change(event.target.value)} {...props} />
@@ -182,7 +183,7 @@ export function createManager(React: any) {
       const [serverQuery, setServerQuery] = useState('')
       const [selectionQueries, setSelectionQueries] = useState(new Map())
       const [scopeQueries, setScopeQueries] = useState({})
-      const [servicePane, setServicePane] = useState('tools')
+      const [servicePane, setServicePane] = useState('connection')
       const [activeGroup, setActiveGroup] = useState(0)
       const [templateReview, setTemplateReview] = useState(null)
       const templateRequest = React.useRef(null)
@@ -204,7 +205,7 @@ export function createManager(React: any) {
       const diagnosticInputs = React.useRef(null)
       const toolDrafts = React.useRef(new Map())
       const templateDrafts = React.useRef(new Map())
-      const selectionKey = selected || state?.value?.servers?.[0]?.id || ''
+      const selectionKey = selected || state?.value?.servers?.find(server => isVisibleMcpId(server.id))?.id || ''
       if (!previousDiagnostic.current || previousDiagnostic.current === selectionKey) diagnosticInputs.current = { toolName, argumentsText, uriText, templateUri, templateArguments, debugType, result, resultBasis }
       useEffect(() => {
         if (previousDiagnostic.current === selectionKey) return
@@ -229,7 +230,7 @@ export function createManager(React: any) {
       useEffect(() => {
         return () => { templateRequest.current?.abort(); templateRequest.current = null }
       }, [templateReviewScope])
-      const visibleTemplateReview = templateReview?.scope === templateReviewScope ? templateReview : null
+      const visibleTemplateReview = templateReview?.scope === templateReviewScope && isVisibleMcpId(templateReview.groupId) ? templateReview : null
       useEffect(() => {
         const dialog = templateDialog.current
         if (visibleTemplateReview && dialog && !dialog.open) dialog.showModal()
@@ -310,7 +311,7 @@ export function createManager(React: any) {
       }
       async function testConnections() {
         if (batchRequest.current || busy || !active || state?.status !== 'ready') return
-        const servers = [...(state.value.servers ?? []), ...(publishedService ? [publishedService] : [])]
+        const servers = savedServers.filter(server => isVisibleMcpId(server.id))
         const enabled = servers.filter(server => server.enabled !== false)
         const run = new AbortController()
         batchRequest.current = run
@@ -354,6 +355,9 @@ export function createManager(React: any) {
         return () => window.removeEventListener('beforeunload', protect)
       }, [draft, state?.value, state?.status, recoveryDraft])
       useEffect(() => {
+        setServicePane('connection')
+      }, [selectedServerId])
+      useEffect(() => {
         if (!selectedServerId || !draft) return
         setSelected(selectedServerId)
         const servers = [...draft.servers, ...(publishedService ? [publishedService] : [])]
@@ -378,7 +382,10 @@ export function createManager(React: any) {
       if (!draft || !state) return <div className="mcp-manager" role="status" aria-label="读取 MCP 配置" aria-busy="true"><style>{styles}</style><span className="mcp-loading-indicator" aria-hidden="true" /></div>
 
       const visibleServers = [...draft.servers, ...(publishedService ? [publishedService] : [])]
-      const filteredServers = visibleServers.map((server, index) => ({ server, index })).filter(({ server }) =>
+      const shownServers = visibleServers.map((server, index) => ({ server, index })).filter(({ server }) => isVisibleMcpId(server.id))
+      const shownGroups = draft.groups.map((group, index) => ({ group, index })).filter(({ group }) => isVisibleMcpId(group.id))
+      const publishedToolsOf = server => (server.publishedTools ?? []).filter(tool => isVisibleMcpId(tool.toolName || tool.name))
+      const filteredServers = shownServers.filter(({ server }) =>
         `${server.serverName ?? ''} ${server.id ?? ''} ${server.description ?? ''}`.toLowerCase().includes(serverQuery.trim().toLowerCase()))
       const addServer = () => { setActiveServer(draft.servers.length); setServicePane('connection'); onSelectServerId?.(); setDraft(previous => ({ ...previous, servers: [...previous.servers, emptyServer()] })) }
       const clearCheck = id => { if (id) setChecks(previous => { const next = { ...previous }; delete next[id]; return next }) }
@@ -442,6 +449,7 @@ export function createManager(React: any) {
         const openapi = (state.value.servers ?? []).find(server => server.id === serverId)?.specUrl
         const next = structuredClone(draft)
         for (const group of next.groups) {
+          if (!isVisibleMcpId(group.id)) continue
           for (const member of group.members ?? []) {
             if (member.serverId !== serverId) continue
             for (const [index, category] of categories.entries()) {
@@ -465,14 +473,19 @@ export function createManager(React: any) {
         return { draft: next, removed: removed.filter(category => category.values.length), migrated: migrated.filter(category => category.values.length), unavailable: categories.filter(category => !category.values) }
       }
       const savedServers = [...(state.value.servers ?? []), ...(publishedService ? [publishedService] : [])]
+      const diagnosticServers = savedServers.filter(server => isVisibleMcpId(server.id))
+      const diagnosticGroups = (state.value.groups ?? []).filter(group => isVisibleMcpId(group.id))
       const isGroup = selected.startsWith('group:')
-      const diagnosticGroup = isGroup ? (state.value.groups ?? []).find(group => group.id === selected.slice(6)) : null
-      const diagnosticServer = isGroup ? null : selected ? savedServers.find(server => server.id === selected) : savedServers[0]
+      const diagnosticGroup = isGroup ? diagnosticGroups.find(group => group.id === selected.slice(6)) : null
+      const diagnosticServer = isGroup ? null : selected ? diagnosticServers.find(server => server.id === selected) : diagnosticServers[0]
+      const hiddenDiagnostic = !isVisibleMcpId(isGroup ? selected.slice(6) : selected)
       const diagnosticId = (isGroup ? diagnosticGroup : diagnosticServer)?.id ?? ''
       const targetKey = `${isGroup ? 'group' : 'server'}:${diagnosticId}:${state.revision}`
       const diagnosticSignature = JSON.stringify(debugType === 'tools' ? { type: debugType, toolName, argumentsText } : debugType === 'templates' ? { type: debugType, templateUri, templateArguments } : { type: debugType, uriText })
       const currentCatalog = catalog?.targetKey === targetKey ? catalog.data : null
-      const currentTool = currentCatalog?.tools?.find(tool => tool.name === toolName)
+      const diagnosticTools = (currentCatalog?.tools ?? []).filter(tool => isVisibleMcpId(tool.name))
+      const currentTool = diagnosticTools.find(tool => tool.name === toolName)
+      const showResult = resultBasis && !hiddenDiagnostic && isVisibleMcpId(resultBasis.capability)
       const currentResource = currentCatalog?.resources?.resources?.find(item => item.uri === uriText)
       const currentTemplate = currentCatalog?.resourceTemplates?.resourceTemplates?.find(item => item.uriTemplate === templateUri)
       const parameterKey = `${selectionKey}:${debugType}:${debugType === 'tools' ? toolName : templateUri}`
@@ -679,7 +692,9 @@ export function createManager(React: any) {
       const incomingContent = JSON.stringify({ servers: state.value.servers ?? [], groups: state.value.groups ?? [], sharedToken: state.value.sharedToken ?? '' })
       const conflict = isDirty && (draft.revision !== state.revision || draftBase.current !== incomingContent)
       const draftContent = JSON.stringify(draft)
-      const currentServerIndex = selectedServerId ? visibleServers.findIndex(server => server.id === selectedServerId) : activeServer
+      const hiddenServer = !isVisibleMcpId(selectedServerId)
+      const currentServerIndex = selectedServerId ? shownServers.find(({ server }) => server.id === selectedServerId)?.index ?? -1
+        : shownServers.find(({ index }) => index === activeServer)?.index ?? shownServers[0]?.index ?? -1
       const editingServer = visibleServers[currentServerIndex]
       const currentCheck = checkOf(editingServer)
       const contractLabels = { ready: '合同探测通过', unreachable: '上游不可达', auth_failed: '授权失效',
@@ -708,10 +723,12 @@ export function createManager(React: any) {
       const scopeNames = editingServer?.tools?.names ?? []
       const scopeOptions = [...(scopeCatalog ?? []), ...scopeNames.filter(name => !(scopeCatalog ?? []).some(tool => tool.name === name))
         .map(name => ({ name, unavailable: true }))].filter(tool => `${tool.name} ${tool.description ?? ''}`.toLowerCase().includes(scopeQuery.trim().toLowerCase()))
-      const editingGroup = draft.groups[activeGroup]
+      const hiddenGroup = !isVisibleMcpId(draft.groups[activeGroup]?.id) && draft.groups[activeGroup]?.id === selectedGroupId
+      const currentGroupIndex = hiddenGroup ? -1 : shownGroups.find(({ index }) => index === activeGroup)?.index ?? shownGroups[0]?.index ?? -1
+      const editingGroup = draft.groups[currentGroupIndex]
       const selectedNames = new Map()
       for (const member of editingGroup?.members ?? []) {
-        const server = visibleServers.find(item => item.id === member.serverId && item.enabled !== false)
+        const server = visibleServers.find(item => item.id === member.serverId && item.enabled !== false && isVisibleMcpId(item.id))
         if (!server) continue
         const catalogs = [
           ['names', 'name', server.platformComposition ? compositionTools(server) : discovered[server.id]],
@@ -734,7 +751,7 @@ export function createManager(React: any) {
       const savedGroup = (state.value.groups ?? []).find(group => group.id === editingGroup?.id)
       const savedDuplicateIds = savedGroup ? duplicateMemberIds(savedGroup.members) : []
       const templateSources = !savedDuplicateIds.length ? (savedGroup?.members ?? []).flatMap(member => {
-        const server = savedServers.find(item => item.id === member.serverId && item.specUrl && !item.platformSource && item.enabled !== false)
+        const server = diagnosticServers.find(item => item.id === member.serverId && item.specUrl && !item.platformSource && item.enabled !== false)
         return server && member.resourceTemplates?.length ? [{ server, saved: member.resourceTemplates }] : []
       }) : []
       const canReviewTemplates = active && !busy && !conflict && !duplicateIds.length && templateSources.length > 0
@@ -780,7 +797,7 @@ export function createManager(React: any) {
           pendingTemplates.current = pendingTemplates.current.filter(update => !sameUpdate(update))
           const retained = pendingTemplates.current.some(update => update.groupId === groupId && update.serverId === serverId
             && update.current === existing.current)
-          editGroup(activeGroup, group => {
+          editGroup(currentGroupIndex, group => {
             const target = group.members.find(item => item.serverId === serverId)
             const restored = target.resourceTemplates.filter(uri => uri !== existing.current || retained || existing.alreadySelected)
             restored.splice(existing.index, 0, row.saved)
@@ -797,7 +814,7 @@ export function createManager(React: any) {
           alreadySelected: related?.alreadySelected ?? selected.includes(current),
           schema: templateSchemaSignature(row.item.inputSchema),
         }]
-        editGroup(activeGroup, group => {
+        editGroup(currentGroupIndex, group => {
           const target = group.members.find(item => item.serverId === serverId)
           target.resourceTemplates = [...new Set(target.resourceTemplates.map(uri => uri === row.saved ? current : uri))]
         })
@@ -815,7 +832,7 @@ export function createManager(React: any) {
       }
       const linkReady = !!savedGroup && !duplicateIds.length && !savedDuplicateIds.length
         && !!state.value.sharedToken && draft.sharedToken === state.value.sharedToken
-      const linkedMembers = linkReady ? savedGroup.members : editingGroup?.members ?? []
+      const linkedMembers = (linkReady ? savedGroup.members : editingGroup?.members ?? []).filter(member => isVisibleMcpId(member.serverId))
       const failedMembers = linkedMembers.filter(member =>
         checkOf(visibleServers.find(server => server.id === member.serverId))?.failed).map(member => member.serverId)
       const uncheckedMembers = linkedMembers.filter(member => {
@@ -844,7 +861,7 @@ export function createManager(React: any) {
           {visibleTemplateReview.pending && <p role="status">正在读取接口规范…</p>}
           {!visibleTemplateReview.pending && !visibleTemplateReview.results.some(result => result.error || result.rows.some(row => row.state !== 'unchanged'))
             && <p role="status">未发现已选模板地址或参数名称的变化。</p>}
-          {visibleTemplateReview.results.map(({ serverId, error, rows = [] }) => <section key={serverId} aria-label={serverId}>
+          {visibleTemplateReview.results.filter(result => isVisibleMcpId(result.serverId)).map(({ serverId, error, rows = [] }) => <section key={serverId} aria-label={serverId}>
             {error && <p role="status">{serverId}：检测失败。{error}</p>}
             {(error ? templateSources.find(source => source.server.id === serverId)?.saved.map(saved => ({ saved, state: 'unchecked' })) ?? [] : rows)
               .filter(row => row.state !== 'unchanged' && row.state !== 'unchecked' || stagedTemplate(serverId, row.saved)).map(row => {
@@ -890,7 +907,7 @@ export function createManager(React: any) {
               <div className="mcp-layout mcp-service-layout">
                 <aside className="mcp-card mcp-sidebar" aria-label="服务器列表">
                   <label className="mcp-service-search">查找服务<input type="search" value={serverQuery} onChange={event => setServerQuery(event.target.value)} placeholder="查找服务或用途" /></label>
-                  <span className="mcp-service-count">服务 · {visibleServers.length}</span>
+                  <span className="mcp-service-count">服务 · {shownServers.length}</span>
                   {filteredServers.map(({ server, index }) => {
                     const check = checkOf(server)
                     const contract = contractOf(server)
@@ -907,22 +924,22 @@ export function createManager(React: any) {
                       : checks[server.id] ? ['配置已变，需重查', 'changed']
                       : server.platformComposition ? ['平台服务', 'neutral']
                       : ['连接待检查', 'neutral']
-                    return <button key={index} className="mcp-list-item" data-server-id={server.id} type="button" aria-current={currentServerIndex === index ? 'true' : undefined} onClick={() => { setActiveServer(index); setServicePane('tools'); onSelectServerId?.(server.id) }}>
+                    return <button key={index} className="mcp-list-item" data-server-id={server.id} type="button" aria-current={currentServerIndex === index ? 'true' : undefined} onClick={() => { setActiveServer(index); setServicePane('connection'); onSelectServerId?.(server.id) }}>
                       <span className="mcp-service-title">{server.platformComposition ? server.description || '工具组合编排' : server.serverName || server.id || '新服务器'}</span>
-                      {server.platformComposition ? <span className="mcp-service-desc">{server.publishedTools?.length ?? 0} 个已发布编排 · {server.builtinTools?.length ?? 0} 个内置查询工具</span> : server.description?.trim() && server.description.trim() !== (server.serverName || server.id || '').trim() && <span className="mcp-service-desc">{server.description}</span>}
+                      {server.platformComposition ? <span className="mcp-service-desc">{publishedToolsOf(server).length} 个已发布编排 · {server.builtinTools?.length ?? 0} 个内置查询工具</span> : server.description?.trim() && server.description.trim() !== (server.serverName || server.id || '').trim() && <span className="mcp-service-desc">{server.description}</span>}
                       <span className="mcp-service-badge" data-state={badge[1]}>{badge[0]}</span>
                     </button>
                   })}
-                  {visibleServers.length > 0 && filteredServers.length === 0 && <p className="mcp-muted">没有匹配的服务，请调整搜索内容。</p>}
+                  {shownServers.length > 0 && filteredServers.length === 0 && <p className="mcp-muted">没有匹配的服务，请调整搜索内容。</p>}
                   <button className="mcp-add" type="button" onClick={addServer}>＋ 新增服务器</button>
                 </aside>
-                <div className="mcp-mobile-service-picker"><label>当前服务<select value={editingServer ? currentServerIndex : -1} onChange={event => { const index = Number(event.target.value); setActiveServer(index); setServicePane('tools'); onSelectServerId?.(visibleServers[index]?.id) }}>
-                  <option value={-1}>请选择服务</option>{visibleServers.map((server, index) => <option key={index} value={index}>{server.platformComposition ? server.description || server.id : server.serverName || server.id || '新服务器'}</option>)}
+                <div className="mcp-mobile-service-picker"><label>当前服务<select value={editingServer ? currentServerIndex : -1} onChange={event => { const index = Number(event.target.value); setActiveServer(index); setServicePane('connection'); onSelectServerId?.(visibleServers[index]?.id) }}>
+                  <option value={-1}>请选择服务</option>{shownServers.map(({ server, index }) => <option key={index} value={index}>{server.platformComposition ? server.description || server.id : server.serverName || server.id || '新服务器'}</option>)}
                 </select></label><button type="button" onClick={addServer}>接入服务</button></div>
                 {editingServer?.platformComposition ? <div className="mcp-card">
                   <div className="mcp-card-head"><h3>{editingServer.description || '工具组合编排'}</h3></div>
                   <div className="mcp-service-facts" aria-label="当前服务检查范围"><span>配置：平台工具目录</span><span>{currentCheck?.pending ? '目录检查中' : currentCheck?.failed ? '目录检查失败' : currentCheck?.partial ? '目录部分可用' : currentCheck ? '平台目录已读取' : '目录待检查'} · 工具调用待验证</span>{currentCheck?.at && <span>最近检查 {currentCheck.at}</span>}{currentCheck?.reason && <span role="alert">{currentCheck.reason}</span>}</div>
-                  <section className="mcp-section"><h3>已发布编排 · {editingServer.publishedTools?.length ?? 0}</h3>{editingServer.publishedTools?.length ? <ul className="mcp-catalog">{editingServer.publishedTools.map(tool => <li key={tool.toolName || tool.name}><strong>{tool.toolName || tool.name}</strong>{tool.description && <small>{tool.description}</small>}</li>)}</ul> : <p className="mcp-muted">当前没有已发布编排。</p>}</section>
+                  <section className="mcp-section"><h3>已发布编排 · {publishedToolsOf(editingServer).length}</h3>{publishedToolsOf(editingServer).length ? <ul className="mcp-catalog">{publishedToolsOf(editingServer).map(tool => <li key={tool.toolName || tool.name}><strong>{tool.toolName || tool.name}</strong>{tool.description && <small>{tool.description}</small>}</li>)}</ul> : <p className="mcp-muted">当前没有已发布编排。</p>}</section>
                   {!!editingServer.builtinTools?.length && <section className="mcp-section"><h3>平台内置 · 运行查询 · {editingServer.builtinTools.length}</h3><ul className="mcp-catalog">{editingServer.builtinTools.map(tool => <li key={tool.toolName || tool.name}><strong>{tool.toolName || tool.name}</strong>{tool.description && <small>{tool.description}</small>}</li>)}</ul></section>}
                 </div> : editingServer ? <div className="mcp-card">
                   <div className="mcp-card-head"><div><h3>{editingServer.serverName || editingServer.id || '新服务器'}</h3>{editingServer.description?.trim() && editingServer.description.trim() !== (editingServer.serverName || editingServer.id || '').trim() && <p className="mcp-muted">{editingServer.description}</p>}</div>
@@ -944,7 +961,7 @@ export function createManager(React: any) {
                     {currentContract.pendingDigest && state.writable && form.acceptContract && <button type="button" disabled={acceptingContract || editingServer.enabled === false}
                       title={currentContract.pendingDigest} onClick={() => void acceptCurrentContract()}>确认新合同</button>}
                   </div>}
-                  <nav className="mcp-service-tabs" aria-label="服务详情"><button type="button" aria-current={servicePane === 'tools' ? 'page' : undefined} onClick={() => setServicePane('tools')}>工具与调试</button><button type="button" aria-current={servicePane === 'connection' ? 'page' : undefined} onClick={() => setServicePane('connection')}>连接配置</button></nav>
+                  <nav className="mcp-service-tabs" aria-label="服务详情"><button type="button" aria-current={servicePane === 'connection' ? 'page' : undefined} onClick={() => setServicePane('connection')}>连接配置</button><button type="button" aria-current={servicePane === 'tools' ? 'page' : undefined} onClick={() => setServicePane('tools')}>工具与调试</button></nav>
                   {servicePane === 'tools' && <section className="mcp-section"><h3>已发现的工具</h3>{currentTools.length ? <ul className="mcp-discovered-list">{currentTools.map(tool => <li key={tool.name}><div><strong>{tool.name}</strong>{tool.description && <p className="mcp-muted">{tool.description}</p>}</div><button type="button" onClick={() => openDiagnostic(editingServer.id, tool.name)}>调试</button></li>)}</ul> : <p className="mcp-muted">{currentCheck?.failed ? '最近一次检查失败，暂不能列出当前配置的工具。' : '当前配置尚无已验证的工具目录。保存配置后运行连接测试，才能显示实际发现的工具。'}</p>}</section>}
                   {servicePane === 'connection' && <>
                   <section className="mcp-section"><h3>基本信息</h3><div className="mcp-fields">
@@ -1011,7 +1028,7 @@ export function createManager(React: any) {
                     setDraft(previous => ({ ...previous, servers: previous.servers.filter((_, at) => at !== currentServerIndex), groups: previous.groups.map(group => ({ ...group, members: group.members.filter(member => member.serverId !== serverId) })) }))
                     setActiveServer(nextIndex)
                   }}>删除服务器</button></div>
-                </div> : <div className="mcp-card mcp-empty"><strong>{selectedServerId ? '指定服务不存在' : '暂无服务器'}</strong><p>{selectedServerId ? '请选择其他服务，或检查此链接。' : '从左侧新增一个 MCP 服务器。'}</p></div>}
+                </div> : <div className="mcp-card mcp-empty"><strong>{hiddenServer ? '旅程测试服务已隐藏' : selectedServerId ? '指定服务不存在' : '暂无服务器'}</strong><p>{hiddenServer ? '打开“显示旅程测试配置”查看服务。' : selectedServerId ? '请选择其他服务，或检查此链接。' : '从左侧新增一个 MCP 服务器。'}</p></div>}
               </div>
             </>}
             {page === 'groups' && <>
@@ -1032,7 +1049,7 @@ export function createManager(React: any) {
               </div>
               <div className="mcp-layout">
                 <aside className="mcp-card mcp-sidebar" aria-label="分组列表">
-                  {draft.groups.map((group, index) => <button key={index} className="mcp-list-item" type="button" aria-current={activeGroup === index ? 'true' : undefined} onClick={() => setActiveGroup(index)}>
+                  {shownGroups.map(({ group, index }) => <button key={index} className="mcp-list-item" type="button" aria-current={currentGroupIndex === index ? 'true' : undefined} onClick={() => setActiveGroup(index)}>
                     <strong>{group.id || '新分组'}</strong><small>{group.members.reduce((count, member) => count + (member.names?.length ?? 0), 0)} 个工具 · {group.members.reduce((count, member) => count + (member.resourceUris?.length ?? 0), 0)} 个资源 · {group.members.reduce((count, member) => count + (member.resourceTemplates?.length ?? 0), 0)} 个模板</small>
                   </button>)}
                   <button className="mcp-add" type="button" onClick={() => { setActiveGroup(draft.groups.length); setDraft(previous => ({ ...previous, groups: [...previous.groups, emptyGroup()] })) }}>＋ 新增分组</button>
@@ -1040,7 +1057,7 @@ export function createManager(React: any) {
                 {editingGroup ? <div className="mcp-card">
                   <div className="mcp-card-head"><h3>{editingGroup.id || '新分组'}</h3></div>
                   <section className="mcp-section"><div className="mcp-fields"><label className="mcp-field">分组 ID{input(editingGroup.id, value => {
-                    if (!savedGroup) editGroup(activeGroup, group => { group.id = value })
+                    if (!savedGroup) editGroup(currentGroupIndex, group => { group.id = value })
                   }, { readOnly: Boolean(savedGroup) })}{savedGroup && <small>保存后 ID 固定。使用新 ID 时请删除此分组并重新创建。</small>}</label></div>
                     {/^[A-Za-z0-9_-]{1,32}$/.test(editingGroup.id) && <div className="mcp-actions"><span className="mcp-muted">MCP 链接</span>{linkReady && <code className="mcp-link">{new URL(`mcp/groups/${editingGroup.id}/v2`, state.publicUrl ?? document.baseURI).href}</code>}
                       {button('调试分组', () => openGroupDiagnostic(savedGroup.id), !linkReady)}
@@ -1052,7 +1069,7 @@ export function createManager(React: any) {
                     {!!nameConflicts.length && <div className="mcp-note" role="alert">以下同名接口不会发布，请调整选择；其他工具可继续使用。{nameConflicts.map(([name, entries]) => <p key={name}><strong>{name}</strong>：{[...entries.values()].join('；')}</p>)}</div>}
                     {editingGroup.id && !/^[A-Za-z0-9_-]{1,32}$/.test(editingGroup.id) && <p className="mcp-muted">分组 ID 须为 1–32 个字母、数字、下划线或连字符。</p>}
                     {!!duplicateIds.length && <div className="mcp-note">服务 {duplicateIds.join('、')} 在此分组中有重复成员，v2 链接不可用。合并会对工具、资源 URI 和资源模板取并集，并改变旧版分组的目标摘要；请保存后重新发现工具。
-                      <div className="mcp-actions">{button('合并同源成员', () => mergeDuplicateMembers(activeGroup))}</div></div>}
+                      <div className="mcp-actions">{button('合并同源成员', () => mergeDuplicateMembers(currentGroupIndex))}</div></div>}
                     {!duplicateIds.length && !!savedDuplicateIds.length && <div className="mcp-muted">重复成员已在草稿中合并；保存并等待配置刷新后，v2 链接才可使用。</div>}
                     {!savedGroup && !duplicateIds.length && <p className="mcp-muted">此分组尚未保存。保存后会生成可用链接。</p>}
                     {!!tokenNeeded && <div className="mcp-muted">保存配置时自动准备访问 Token 和分组链接。</div>}
@@ -1061,7 +1078,7 @@ export function createManager(React: any) {
                     <p className="mcp-muted">通过 Authorization: Bearer &lt;统一访问 Token&gt; 调用。分组作为对外命名边界：工具使用原始名称，DSH 连接名使用完整分组 ID，仅添加一次分组命名空间。DSH 名称超过 64 个字符或含不支持的字符时会缩短。</p>
                   </section>
                   <section className="mcp-section"><h3>选择开放的工具与资源</h3><p className="mcp-muted">发现使用上次保存的服务配置；名称下方显示原始标识、URI 与分组工具名。OpenAPI 同一接口合并显示 HTTP 方法和路径，可分别开放工具调用与资源读取；同时勾选只发布一个工具，资源仍可读取。筛选不更改勾选结果。</p>
-                    {visibleServers.map((server, index) => {
+                    {shownServers.map(({ server, index }) => {
                       const members = editingGroup.members.filter(item => item.serverId === server.id)
                       const selected = Object.fromEntries(['names', 'resourceUris', 'resourceTemplates'].map(field =>
                         [field, [...new Set<string>(members.flatMap(member => member[field] ?? []))]]))
@@ -1079,7 +1096,8 @@ export function createManager(React: any) {
                         type CatalogItem = { name?: string; title?: string; httpOperation?: { method: string; path: string }
                           groupToolName?: string; groupPublicNames?: Record<string, string>; originLabel?: string }
                         const catalog = new Map<string, CatalogItem>((section.discovered ?? []).map(item => [item[section.key], item] as [string, CatalogItem]))
-                        const items = [...new Set<string>([...selected[section.field], ...catalog.keys()])].map(value => {
+                        const items = [...new Set<string>([...selected[section.field], ...catalog.keys()])]
+                          .filter(value => !server.platformComposition || section.field !== 'names' || isVisibleMcpId(value)).map(value => {
                           const item = catalog.get(value)
                           const operation = server.specUrl ? item?.httpOperation : undefined
                           const nativeSelected = section.field !== 'names' && operation && discoveredTools?.some(candidate => candidate.name === item.name
@@ -1139,7 +1157,7 @@ export function createManager(React: any) {
                                 {operation && <span className="mcp-http-operation"><strong>{operation.method}</strong><code>{operation.path}</code></span>}
                                 {details.filter(detail => detail !== label).map(detail => <small className="mcp-muted" key={detail}>{detail}</small>)}
                               </span>
-                              const checkbox = choice => <input type="checkbox" checked={selected[choice.field].includes(choice.value)} disabled={needsMerge} onChange={() => toggleSelection(activeGroup, server.id, choice.field, choice.value)} />
+                              const checkbox = choice => <input type="checkbox" checked={selected[choice.field].includes(choice.value)} disabled={needsMerge} onChange={() => toggleSelection(currentGroupIndex, server.id, choice.field, choice.value)} />
                               return choices.length === 1 ? <label className="mcp-check" key={value}>{checkbox(choices[0])}{info}</label>
                                 : <div className="mcp-check mcp-operation" key={value} role="group" aria-label={label}>{info}<div className="mcp-operation-options">{choices.map(choice => <label key={choice.field}>{checkbox(choice)}{choice.title}</label>)}</div></div>
                             })}</div>
@@ -1152,27 +1170,27 @@ export function createManager(React: any) {
                       </details>
                     })}
                     {editingGroup.members.filter(member => !visibleServers.some(server => server.id === member.serverId)).map(member => <p className="mcp-note" key={member.serverId}>已选来源 {member.serverId} 不在服务列表中；请恢复该服务或取消此分组引用。</p>)}
-                    {!visibleServers.length && <p className="mcp-note">请先添加 MCP 服务器。</p>}
+                    {!shownServers.length && <p className="mcp-note">请先添加 MCP 服务器。</p>}
                   </section>
                   <div className="mcp-actions"><button className="mcp-danger" type="button"
                     disabled={busy || Boolean(savedGroup) && (!state.writable || conflict)}
-                    onClick={() => deleteGroup(editingGroup, activeGroup, savedGroup)}>删除分组</button></div>
-                </div> : <div className="mcp-card mcp-empty"><strong>暂无分组</strong><p>从左侧新增工具与资源分组。</p></div>}
+                    onClick={() => deleteGroup(editingGroup, currentGroupIndex, savedGroup)}>删除分组</button></div>
+                </div> : <div className="mcp-card mcp-empty"><strong>{hiddenGroup ? '旅程测试分组已隐藏' : '暂无分组'}</strong><p>{hiddenGroup ? '打开“显示旅程测试配置”查看分组。' : '从左侧新增工具与资源分组。'}</p></div>}
               </div>
             </>}
             {page === 'connection' && <div className="mcp-debug-workbench">
               <div className="mcp-card mcp-debug-target">
-                {objectSelect({ label: '调试对象', value: isGroup ? `group:${diagnosticId}` : `server:${diagnosticId}`, options: [...savedServers.map(server => ({ value: `server:${server.id}`, label: server.serverName || server.id, description: server.specUrl ? `${server.id} · OpenAPI 规范地址：${server.specUrl}` : server.id, group: '服务' })), ...(state.value.groups ?? []).map(group => ({ value: `group:${group.id}`, label: group.id, group: '已保存分组' }))], onChange: value => { if (value.startsWith('group:')) { setSelected(value); onSelectGroupId?.(value.slice(6)) } else { setSelected(value.slice(7)); onSelectServerId?.(value.slice(7)) } } })}
+                {objectSelect({ label: '调试对象', value: isGroup ? `group:${diagnosticId}` : `server:${diagnosticId}`, options: [...diagnosticServers.map(server => ({ value: `server:${server.id}`, label: server.serverName || server.id, description: server.specUrl ? `${server.id} · OpenAPI 规范地址：${server.specUrl}` : server.id, group: '服务' })), ...diagnosticGroups.map(group => ({ value: `group:${group.id}`, label: group.id, group: '已保存分组' }))], onChange: value => { if (value.startsWith('group:')) { setSelected(value); onSelectGroupId?.(value.slice(6)) } else { setSelected(value.slice(7)); onSelectServerId?.(value.slice(7)) } } })}
                 <div><span className="mcp-muted">使用已保存配置{isDirty ? ' · 当前有未保存草稿' : ''}</span>{diagnosticServer?.specUrl && <small className="mcp-muted">OpenAPI 规范地址：{diagnosticServer.specUrl}</small>}{diagnosticGroup && <small className="mcp-muted">分组端点：{new URL(`mcp/groups/${diagnosticGroup.id}/v2`, state.publicUrl ?? document.baseURI).href}</small>}</div>
                 {button('发现工具与资源', () => call('test'), busy || batch?.running || !diagnosticId)}
-                {!diagnosticId && <p role="alert">调试目标不存在或尚未保存，请重新选择。</p>}
+                {!diagnosticId && <p role="alert">{hiddenDiagnostic ? '打开“显示旅程测试配置”查看此调试对象。' : '调试目标不存在或尚未保存，请重新选择。'}</p>}
               </div>
               <section className="mcp-card mcp-debug-selection" aria-label="选择调试能力">
                 {openApiDiagnostics(currentCatalog?.openapiDiscovery)}
                 <nav className="mcp-service-tabs" aria-label="能力类型">{[['tools', '工具'], ['resources', '资源 URI'], ['templates', '资源模板']].map(([kind, label]) => <button key={kind} type="button" aria-current={debugType === kind ? 'page' : undefined} onClick={() => selectDebugType(kind)}>{label}</button>)}</nav>
                 {!currentCatalog ? <p className="mcp-empty">先发现当前对象的工具与资源。</p> : <>
                   {debugType === 'tools' && <>
-                    <div className="mcp-debug-selector"><span>工具</span>{objectSelect({ label: '工具', value: toolName, placeholder: '请选择工具', descriptionLines: 2, popupMinWidth: 560, options: (currentCatalog.tools ?? []).map(tool => ({ value: tool.name, label: tool.title && tool.title !== tool.name ? `${tool.title} · ${tool.name}` : tool.name, detail: diagnosticServer?.specUrl && tool.httpOperation?.urlTemplate ? `${tool.httpOperation.method} ${tool.httpOperation.urlTemplate}` : undefined, description: tool.description })), onChange: selectDebugTool })}</div>
+                    <div className="mcp-debug-selector"><span>工具</span>{objectSelect({ label: '工具', value: toolName, placeholder: '请选择工具', descriptionLines: 2, popupMinWidth: 560, options: diagnosticTools.map(tool => ({ value: tool.name, label: tool.title && tool.title !== tool.name ? `${tool.title} · ${tool.name}` : tool.name, detail: diagnosticServer?.specUrl && tool.httpOperation?.urlTemplate ? `${tool.httpOperation.method} ${tool.httpOperation.urlTemplate}` : undefined, description: tool.description })), onChange: selectDebugTool })}</div>
                     {currentCatalog.toolsUnavailable ? <p className="mcp-note">{currentCatalog.toolsError || '工具列表读取失败，可重新发现。'}</p> : !currentCatalog.tools?.length ? <p className="mcp-muted">没有可调用的工具。</p> : currentTool && description(currentTool.description, toolName)}
                     {currentTool && diagnosticServer?.specUrl && (currentTool.httpOperation?.urlTemplate ? <>
                       <p className="mcp-muted">接口地址模板：<code>{currentTool.httpOperation.method} {currentTool.httpOperation.urlTemplate}</code></p>
@@ -1204,8 +1222,8 @@ export function createManager(React: any) {
                   }, busy || !parametersValid)}</div>
                   <details className="mcp-debug-schema"><summary>原始参数定义</summary><pre>{JSON.stringify(parameterSchema ?? {}, null, 2)}</pre></details>
                 </> : <p className="mcp-muted">请选择{debugType === 'tools' ? '工具' : '资源模板'}。</p>}
-              </section><section className="mcp-card mcp-debug-result" aria-label="本次调试结果"><div className="mcp-card-head"><h3>返回结果</h3>{resultBasis && <div className="mcp-actions">{button('复制', () => copy('debug-result', JSON.stringify({ ...resultBasis, result }, null, 2)))}{button('下载', downloadResult)}</div>}</div>
-                {resultBasis ? <>
+              </section><section className="mcp-card mcp-debug-result" aria-label="本次调试结果"><div className="mcp-card-head"><h3>返回结果</h3>{showResult && <div className="mcp-actions">{button('复制', () => copy('debug-result', JSON.stringify({ ...resultBasis, result }, null, 2)))}{button('下载', downloadResult)}</div>}</div>
+                {showResult ? <>
                   <p className="mcp-debug-status" data-phase={resultBasis.phase} role={['failed', 'unknown', 'tool-error'].includes(resultBasis.phase) ? 'alert' : 'status'}>{({ running: '正在请求，等待返回结果…', received: '调用完成', 'tool-error': '工具返回错误', failed: '请求失败', unknown: '结果待核对' })[resultBasis.phase] || '已收到响应'}</p>
                   <p className="mcp-muted">{resultBasis.object} · {resultBasis.capability} · {resultBasis.at}</p>
                   {(resultBasis.targetKey !== targetKey || resultBasis.signature !== diagnosticSignature) && <p className="mcp-note">输入或保存范围已变化，以下是上次提交的结果。</p>}

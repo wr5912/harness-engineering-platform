@@ -35,7 +35,7 @@ function workbench(initialTarget = { page: 'mcp', tab: 'composition', compositio
     document: { baseURI: 'http://localhost:3090/hep/', body: { style: {} } },
     sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
   })
-  const props = { target: initialTarget, active: true, configuration: { status: 'ready' }, onCatalogChange() {}, onContext() {},
+  const props = { target: initialTarget, active: true, configuration: { status: 'ready', revision: 'configuration-r1' }, onCatalogChange() {}, onContext() {},
     onNavigate(value) { navigations.push(value); props.target = value; changed = true },
     updates: { subscribe(value) { listener = value; return () => { listener = undefined } }, getSnapshot: () => ({ domains: ['mcp'] }), invalidate() {} },
     rpc: { async call(_channel, endpoint, payload) {
@@ -66,8 +66,44 @@ function workbench(initialTarget = { page: 'mcp', tab: 'composition', compositio
   return { render, settle, nodes, text, button, menuItem, calls, navigations, copied,
     setActive(value) { props.active = value; render() }, setTarget(value) { props.target = value; render() },
     setConfiguration(value) { props.configuration = value; render() },
+    setVisibility(value) { props.isVisibleMcpId = value; render() },
     externalUpdate(value) { catalog = value; listener?.(); render() } }
 }
+
+test('旅程测试编排的深链默认隐藏，打开开关后可编辑，关闭再打开保留草稿', async () => {
+  const id = 'journey-test-inspection'
+  const title = '旅程测试编排标题'
+  const ui = workbench({ page: 'mcp', tab: 'composition', composition_id: id, version: 'draft' }, {
+    extraCompositions: [{ id, draft: { ...currentConfig, toolName: id, title } }],
+  })
+  await ui.settle()
+  assert.match(ui.text(), /全部编排（1）.*旅程测试编排已隐藏/)
+  assert.doesNotMatch(ui.text(), new RegExp(title))
+  assert.equal(ui.button('继续编辑草稿'), undefined)
+  ui.setVisibility(() => true)
+  assert.match(ui.text(), /全部编排（2）/)
+  ui.button('继续编辑草稿').props.onClick(); ui.render()
+  const titleInput = () => ui.nodes().find(node => node.type === 'input' && node.props.maxLength === 80)
+  titleInput().props.onChange({ target: { value: '未保存的旅程测试标题' } }); ui.render()
+  ui.setVisibility(id => !id?.startsWith('journey-test-'))
+  assert.equal(titleInput(), undefined)
+  assert.equal(ui.button('新建编排').props.disabled, true)
+  ui.setVisibility(() => true)
+  assert.equal(titleInput().props.value, '未保存的旅程测试标题')
+})
+
+test('配置刷新返回同一版本时，首次编排目录读取继续显示结果', async () => {
+  const requests = []
+  const ui = workbench(undefined, {
+    readCatalog: catalog => new Promise(resolve => requests.push(() => resolve({ ok: true, value: catalog }))),
+  })
+  ui.setConfiguration({ status: 'ready', revision: 'configuration-r1' })
+  assert.equal(requests.length, 1)
+  requests[0]()
+  await ui.settle()
+  assert.match(ui.text(), /全部编排（1）/)
+  assert.equal(requests.length, 1)
+})
 
 test('删除确认说明完整范围，取消不发送请求；清理失败保留对象并显示原因，成功清空选择', async () => {
   let confirmed = false, failed = true
