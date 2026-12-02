@@ -18,7 +18,8 @@ function bearerAccepted(req: any, sharedToken: string): boolean {
 }
 
 async function serveMcp(req: any, res: any, target: Target, currentTarget?: () => Target | undefined,
-  version: GroupVersion = 1, withGroupRequest?: (req: any, rpcMethod: string, run: () => Promise<any>, rpcRequest: any) => Promise<any>): Promise<void> {
+  version: GroupVersion = 1, withGroupRequest?: (req: any, rpcMethod: string, run: () => Promise<any>, rpcRequest: any) => Promise<any>,
+  exchangeWorkflow?: (payload: unknown, signal: AbortSignal) => Promise<any>): Promise<void> {
   const digest = target.kind === 'group' ? groupTargetDigest(target, version) : undefined
   let wireRequest: any
   const runRequest = (method: string, rpcRequest: any, run: () => Promise<any>) => withGroupRequest
@@ -79,6 +80,19 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
       if (withGroupRequest && request.method === 'POST') {
         try { wireRequest = await request.clone().json() } catch { /* 由 SDK 返回协议解析错误。 */ }
       }
+      if (wireRequest?.method === 'hep/workflow/exchange') {
+        const id = wireRequest.id ?? null
+        if (!exchangeWorkflow || wireRequest.jsonrpc !== '2.0' || id === null) {
+          return Response.json({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not available' } })
+        }
+        try {
+          assertTarget()
+          const result = await runRequest(wireRequest.method, wireRequest, () => exchangeWorkflow(wireRequest.params, request.signal))
+          return Response.json({ jsonrpc: '2.0', id, result }, { headers: { 'cache-control': 'no-store' } })
+        } catch {
+          return Response.json({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Workflow exchange refused' } })
+        }
+      }
       return handler.fetch(request, wireRequest === undefined ? options : { ...options, parsedBody: wireRequest })
     } })(req, res)
   } finally {
@@ -119,7 +133,8 @@ export const registerGroupServer: GroupTransportRegistration = (ctx, config, cur
       const group = current.groups.find(item => item.id === id)
       if (!group) return send(res, 404, { error: 'group not found' })
       await serveMcp(req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id, validatedConfiguration(config)), version,
-        config.withGroupRequest)
+        config.withGroupRequest, version === 2 && group.members.some(member => member.serverId === 'platform-compositions')
+          ? config.exchangeWorkflow : undefined)
     })
   } }), 'mcp-manager.groups')
 

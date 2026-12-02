@@ -252,7 +252,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       const gateway = control.config().gateway as Partial<BusinessGatewayConfig> | undefined
       const registered = gateway?.instances?.find(item => item.agentId === selected.agentId && item.instanceId === selected.instanceId)
       // 开发和匿名连接与普通 MCP 使用相同 Bearer；实例信息只用于草稿路由和 Run 关联。
-      if ((!registered && candidate.routing) || (registered && control.isUnrestrictedInstance(selected))) {
+      if (candidate?.routing && (!registered || control.isUnrestrictedInstance(selected))) {
         requireBusinessToken(req.headers.authorization, assetRoot)
         if (registered) try {
           const instance = await resolveGatewayInstance(assetRoot, registered)
@@ -285,6 +285,10 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       const assertion = businessGroupRequests.get(req)
       return assertion ? withDraftInstance(assertion.binding, run) : run()
     },
+    exchangeWorkflow: (payload: unknown, signal: AbortSignal) => {
+      if (!compositionHandler) throw new Error('编排服务未装载')
+      return compositionHandler('exchangeWorkflow', payload, signal, undefined as never)
+    },
     withGroupRequest: <T>(req: any, method: string, run: () => Promise<T>, rpcRequest: any) => {
       const publication = sourceRequests.get(req)
       if (publication) {
@@ -297,7 +301,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       }
       const assertion = businessGroupRequests.get(req)
       if (!assertion) return managementDispatch(assetRoot, run)
-      if (control.isUnrestrictedInstance(assertion.binding)) {
+      if (method !== 'hep/workflow/exchange' && control.isUnrestrictedInstance(assertion.binding)) {
         const scopedRun = () => withDraftInstance(assertion.binding, run)
         return assertion.context ? withBusinessContext(assertion.context, scopedRun) : managementDispatch(assetRoot, scopedRun)
       }

@@ -79,6 +79,9 @@ export type ResolvedCompositionBinding = {
 }
 /** DSH 原生插件登记实际业务运行器；平台不从工作区自动执行源码。 */
 export type CompositionExtension = {
+  exchangeWorkflow?(input: unknown, authority: import('../business-control/contracts.ts').BusinessContext,
+    signal: AbortSignal, start: (selection: { compositionId: string; toolName: string;
+      input: Record<string, any>; execution: { execution_id: string } }, matches: (config: CompositionConfig) => boolean) => Promise<any>, inspect: (runId: string) => any): Promise<unknown>
   id?: string
   sourceDigest?: string
   threat?: ThreatRuntime

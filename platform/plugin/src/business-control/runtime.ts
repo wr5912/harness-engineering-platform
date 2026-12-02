@@ -115,15 +115,18 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       if (unrestricted) headers.set('authorization', `Bearer ${readMcpSharedToken(connection.businessConfig.assetRoot)}`)
       const outgoing = new Request(input, { ...init, method, headers, redirect: 'error' })
       let requestDigest: string | undefined
-      if (method === 'POST') {
+      let signed = !unrestricted
+      if (method === 'POST' && (signed || kind === 'group')) {
         const body = await outgoing.clone().text()
         if (Buffer.byteLength(body) > 64 * 1024) throw new Error('业务 MCP 请求体超过 64 KiB')
-        if (!unrestricted) requestDigest = businessRpcDigest(JSON.parse(body))
+        const rpc = JSON.parse(body)
+        signed ||= kind === 'group' && rpc?.method === 'hep/workflow/exchange'
+        if (signed) requestDigest = businessRpcDigest(rpc)
       }
       const assertion: RuntimeAssertion = { binding: connection.businessConfig.binding,
         ...(context ? { context } : {}), ...(requestDigest ? { requestDigest } : {}),
-        ...(!unrestricted ? { issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}) }
-      if (unrestricted) {
+        ...(signed ? { issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}) }
+      if (!signed) {
         headers.set('x-harness-business-context', Buffer.from(JSON.stringify({ routing: {
           agentId: connection.businessConfig.binding.agentId, instanceId: connection.businessConfig.binding.instanceId,
           ...(context?.scope.sessionId ? { sessionId: context.scope.sessionId } : {}),
