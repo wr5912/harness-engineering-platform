@@ -19,6 +19,15 @@ export function registrationFor(task: NativeTask, sessionId: string): ScheduleAd
   return { kind: 'register', taskId: task.id, revision: task.updatedAt, nextAt: task.scheduledAt, promptDigest: promptDigest(task.prompt) }
 }
 
+export async function registerCreatedSchedule(schedule: NativeSchedules | undefined, authority: Authority, sessionId: string,
+  id: string, prompt: string, signal: AbortSignal): Promise<boolean> {
+  if (!schedule || !scheduleId.test(id)) return false
+  const task = await schedule.view({ id })
+  if ('code' in task || task.id !== id || task.prompt !== prompt.trim()) return false
+  const registration = registrationFor(task, sessionId)
+  return !!registration && authority(sessionId, registration, signal)
+}
+
 function readOccurrence(message: CurrentMessage) {
   if (message.source?.kind !== 'schedule' || message.content?.length !== 1 || message.content[0].type !== 'text') return
   const lines = message.content[0].text?.split('\n')

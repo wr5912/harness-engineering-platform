@@ -24,7 +24,7 @@ import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorksp
 import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessSessionFailure } from './request-diagnostics.ts'
 import { businessRuntimeInject } from './patch.ts'
 import type { ScheduleAdmission } from '../../../store/native-schedule.mts'
-import { admitScheduledMessage, registrationFor, type NativeSchedules } from './native-schedule.ts'
+import { admitScheduledMessage, registerCreatedSchedule, registrationFor, type NativeSchedules } from './native-schedule.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
@@ -579,6 +579,29 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     }
     return next()
   }, { prepend: true })
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec.name !== 'schedule_create') return next()
+    const sessionId = exec.agent?.session.id
+    const args = exec.arguments as { target?: string; prompt?: string } | undefined
+    const context = sessionId && control.contextForSession(sessionId)
+    const failed = (message: string) => ({ isError: true as const, error: { message }, content: [{ type: 'text' as const, text: message }] })
+    if (!sessionId || !context || args?.target !== 'this_session' || typeof args.prompt !== 'string')
+      return failed('自动化任务须选择本人当前会话')
+    try {
+      control.assert(context, 'session:prompt', [{ kind: 'session', id: sessionId }])
+      await control.inspect(context, 'input', args.prompt, exec.signal, 'session:prompt')
+      await connection.refresh()
+      if (!await scheduleAuthority(sessionId, { kind: 'check' }, exec.signal)) return failed('未能核对自动化任务的会话归属')
+    } catch {
+      return failed('未能核对自动化任务的会话归属')
+    }
+    const result = await next()
+    const task = result.value
+    if (result.isError || !task || typeof task !== 'object' || Array.isArray(task) || typeof task.id !== 'string') return result
+    if (!await registerCreatedSchedule(schedule(), scheduleAuthority, sessionId, task.id, args.prompt, exec.signal).catch(() => false))
+      return failed('原生任务已保存，执行归属未登记。请在自动化任务中核对状态')
+    return result
+  })
   // 所有模型工具先恢复Session真实归属；来源声明仅增加精确本地工具，受管MCP仍走平台授权。
   ;(ctx as any).tools.guard((exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown }) => {
     if (control.isUnrestrictedInstance(config.binding) && control.isAnonymousInstance(config.binding)) return

@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { admitScheduledMessage, registrationFor } from '../src/business-control/native-schedule.ts'
+import { admitScheduledMessage, registerCreatedSchedule, registrationFor } from '../src/business-control/native-schedule.ts'
+
+test('a task created by the native tool is registered only for its own session and stored prompt', async () => {
+  const id = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122'
+  const target = { kind: 'session', sessionId: 'session-owned' }
+  const task = { id, status: 'active', prompt: 'Read one pending item', target,
+    updatedAt: '2026-12-03T01:00:00.000Z', scheduledAt: '2026-12-03T01:01:00.000Z' }
+  const schedule = { view: ({ id: requested }) => (assert.equal(requested, id), task) }
+  const registrations = []
+  const authority = (session, request) => { registrations.push([session, request]); return true }
+  const register = (session, prompt) => registerCreatedSchedule(schedule, authority, session, id, prompt, AbortSignal.timeout(1000))
+  assert.equal(await register('session-other', task.prompt), false)
+  assert.equal(await register(target.sessionId, 'Altered prompt'), false)
+  assert.equal(await register(target.sessionId, ` ${task.prompt} `), true)
+  assert.deepEqual(registrations, [[target.sessionId, registrationFor(task, target.sessionId)]])
+})
 
 test('native schedule admission uses the stored prompt and exact session delivery receipt', async () => {
   const id = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122'
