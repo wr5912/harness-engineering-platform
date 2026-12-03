@@ -14,8 +14,8 @@ import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ASSET_ALERTS_IMPORT, businessModule, COMPOSITION_TEMPLATES_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT,
-  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, THREAT_SOURCE_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, THREAT_TOOL_RECEIPT_IMPORT } from '../../extensions/business-module.mts'
+import { ASSET_ALERTS_IMPORT, businessModule, DIAGNOSTIC_EVIDENCE_IMPORT, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT,
+  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -425,7 +425,7 @@ for (const [name, specifier] of [['巡检 HTML', INSPECTION_REPORT_IMPORT], ['�
   })
 }
 
-test('生产扩展把固定报告和草稿模板编进独立插件', async t => {
+test('生产扩展校验固定报告与资产模块并保留已发布的工作流', async t => {
   const f = reportModuleWorkspace(t)
   const sourceExtension = join(process.env.HARNESS_ASSET_ROOT, 'mcp/extensions/security-operations')
   const extensionRoot = join(f.data, 'mcp/extensions/security-operations')
@@ -447,120 +447,32 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   const documentBinding = { ...f.binding, export: './report-document-v1',
     sha256: createHash('sha256').update(document).digest('hex') }
   writeFileSync(documentPath, document)
-  const replay = 'export function requiredThreatReplayArtifacts() { return ["result.json"] }'
-  const replayPath = join(f.packagePath, 'replay-artifacts.mjs')
-  const stageProgram = `export const threatPython = "# fixed phase"
-export const threatStageAdmission = () => "run"
-export const initialThreatRun = () => ({})
-export const threatStageTimeout = () => 1000
-export const threatStageFailureStatus = () => undefined
-export const threatRunBindings = value => value
-export const assertNewThreatIncident = () => undefined
-export const assertThreatRunBinding = () => undefined
-export const assertThreatModelBinding = () => undefined`
-  const stagePath = join(f.packagePath, 'composition-stage.mjs')
-  const toolReceipt = 'export const threatToolEnvelope = value => value; export const isThreatToolCatalogFile = () => false; export const threatCatalogToolNames = () => []'
-  const receiptPath = join(f.packagePath, 'tool-receipt.mjs')
-  const receiptBinding = { ...f.binding, export: './tool-receipt-v1', sha256: createHash('sha256').update(toolReceipt).digest('hex') }
-  writeFileSync(receiptPath, toolReceipt)
-  const stageBinding = { ...f.binding, export: './composition-stage-v1', sha256: createHash('sha256').update(stageProgram).digest('hex') }
-  const template = 'export function seedThreatCompositions(connectionId, catalog) { catalog.compositions.push({id:"fixed-draft", draft:{connectionId}}) }; export const compositionSequencePolicy = { conditions: {} }; export const compositionStageContract = { input: () => ({ key: "fixture", description: "固定输入", pattern: "^.+$" }), output: { properties: {}, required: [] } }'
-  const templatePath = join(f.packagePath, 'composition-templates.mjs')
   const promptPath = join(f.packagePath, 'prompt.mjs')
   const prompt = 'export const diagnosticProposalPrompt = "固定样例提示词"'
   const promptBinding = { ...f.binding, export: './prompt-v1', sha256: createHash('sha256').update(prompt).digest('hex') }
   writeFileSync(promptPath, prompt)
-  const fixedDirectory = join(f.packagePath, 'composition-v1')
-  const fixedFile = join(fixedDirectory, 'source.json')
-  mkdirSync(fixedDirectory, { recursive: true })
-  const fixedRoot = 'fixture-source', fixedCatalog = fixedRoot + '/catalog', fixedName = fixedRoot + '.mjs'
-  const fixedFiles = { [fixedCatalog + '/catalog.json']: '{}', [fixedName]: 'export const fixed = "固定算法样例"' }
-  const tree = createHash('sha256')
-  const files = {}
-  for (const [name, value] of Object.entries(fixedFiles)) {
-    const contents = Buffer.from(value)
-    tree.update(name).update('\0').update(contents)
-    files[name] = { sha256: createHash('sha256').update(contents).digest('hex'),
-      bytes: contents.length, content: contents.toString('base64') }
-  }
-  const locked = { schemaVersion: 1, commit: 'a'.repeat(40), digest: tree.digest('hex'),
-    origin: { programCommit: 'b'.repeat(40), path: 'fixture-algorithm' },
-    entrypoints: { root: fixedRoot, catalog: fixedCatalog, bridge: fixedName }, files }
-  const fixed = JSON.stringify(locked)
-  const register = (advice, source, templateSource = template, replaySource = replay, algorithm = fixed, declaredBytes) => {
-    const fixedBytes = Buffer.from(algorithm)
-    writeFileSync(fixedFile, fixedBytes)
-    const fixedBinding = { ...f.binding, export: './composition-source-v1',
-      bytes: declaredBytes ?? fixedBytes.length, sha256: createHash('sha256').update(fixedBytes).digest('hex') }
+  const register = (advice, source) => {
     const assetFile = join(f.packagePath, 'asset-alerts.mjs')
     writeFileSync(assetFile, source)
-    writeFileSync(templatePath, templateSource)
-    writeFileSync(replayPath, replaySource)
-    writeFileSync(stagePath, stageProgram)
     f.register(advice, {
       [REPORT_DOCUMENT_IMPORT]: documentBinding,
-      [THREAT_SOURCE_IMPORT]: fixedBinding,
-      [THREAT_STAGE_PROGRAM_IMPORT]: stageBinding,
-      [THREAT_TOOL_RECEIPT_IMPORT]: receiptBinding,
       [DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT]: promptBinding,
-      [THREAT_REPLAY_IMPORT]: { ...f.binding, export: './replay-artifacts-v1', sha256: createHash('sha256').update(replaySource).digest('hex') },
       [ASSET_ALERTS_IMPORT]: { ...f.binding, export: './asset-alerts-v1', sha256: createHash('sha256').update(source).digest('hex') },
-      [COMPOSITION_TEMPLATES_IMPORT]: { ...f.binding, export: './composition-templates-v1', sha256: createHash('sha256').update(templateSource).digest('hex') },
     })
   }
   writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({
-    exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs', './report-document-v1': './report-document.mjs', './prompt-v1': './prompt.mjs',
-      './composition-templates-v1': './composition-templates.mjs', './replay-artifacts-v1': './replay-artifacts.mjs', './composition-source-v1': './composition-v1/source.json', './composition-stage-v1': './composition-stage.mjs', './tool-receipt-v1': './tool-receipt.mjs' },
+    exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs',
+      './report-document-v1': './report-document.mjs', './prompt-v1': './prompt.mjs' },
   }))
   const asset = 'export const assetAlertsFlow = { steps: () => ["固定资产查询"] }'
   assert.throws(build, /资产告警|唯一的工作区导入登记/)
   register(f.binding, asset)
-  rmSync(templatePath)
-  assert.throws(build, /composition-templates.*包、公开导出或文件不可用/)
-  writeFileSync(templatePath, template)
   rmSync(documentPath)
   assert.throws(build, /report-document.*包、公开导出或文件不可用/)
   writeFileSync(documentPath, document)
-  rmSync(replayPath)
-  assert.throws(build, /threat-replay.*包、公开导出或文件不可用/)
-  writeFileSync(replayPath, 'export function requiredThreatReplayArtifacts() { return [] }')
-  assert.throws(build, /threat-replay.*内容摘要不一致/)
-  writeFileSync(replayPath, replay)
-  writeFileSync(fixedFile, fixed + ' ')
-  assert.throws(build, /冻结组合源制品缺失或字节摘要不符/)
-  register(f.binding, asset, template, replay, fixed, 1)
-  assert.throws(build, /冻结组合源制品缺失或字节摘要不符/)
-  register(f.binding, asset, template, replay, fixed, 0)
-  assert.throws(build, /固定源码制品字节数或摘要无效/)
-  register(f.binding, asset, template, replay, fixed, 1024 * 1024 + 1)
-  assert.throws(build, /固定源码制品字节数或摘要无效/)
-  const altered = structuredClone(locked)
-  altered.files[fixedName].sha256 = '0'.repeat(64)
-  register(f.binding, asset, template, replay, JSON.stringify(altered))
-  assert.throws(build, /固定源码文件摘要不匹配.*fixture-source/)
-  delete altered.files[fixedName]
-  register(f.binding, asset, template, replay, JSON.stringify(altered))
-  assert.throws(build, /固定源码文件集合或整树摘要不匹配/)
-  register(f.binding, asset, template, replay, JSON.stringify({ ...locked, files: { ...files, 'extra.txt': files[fixedName] } }))
-  assert.throws(build, /固定源码文件集合或整树摘要不匹配/)
-  register(f.binding, asset, template, replay, JSON.stringify({ ...locked, files: { ...files, '../outside.txt': files[fixedName] } }))
-  assert.throws(build, /固定源码文件清单结构无效/)
-  rmSync(fixedFile)
-  symlinkSync(replayPath, fixedFile)
-  assert.throws(build, /threat-source.*包、公开导出或文件不可用/)
-  rmSync(fixedFile)
-  register(f.binding, asset)
-  rmSync(stagePath)
-  assert.throws(build, /threat-stage-program.*包、公开导出或文件不可用/)
-  writeFileSync(stagePath, stageProgram + ' ')
-  assert.throws(build, /threat-stage-program.*内容摘要不一致/)
-  writeFileSync(stagePath, stageProgram)
   writeFileSync(promptPath, prompt + ' ')
   assert.throws(build, /diagnostic-proposal-prompt.*内容摘要不一致/)
   writeFileSync(promptPath, prompt)
-  writeFileSync(receiptPath, toolReceipt + ' ')
-  assert.throws(build, /threat-tool-receipt.*内容摘要不一致/)
-  writeFileSync(receiptPath, toolReceipt)
   const archive = { id: 'frozen-only' }
   for (const field of ['previous', 'current']) {
     const bundle = { engine: 'lfx==1.13.1', flow: flow(), modules: {}, children: {}, typescript: `
@@ -581,7 +493,6 @@ export const assertThreatModelBinding = () => undefined`
   const draftSource = join(f.data, 'mcp/compositions/build-report/src/index.ts')
   writeFileSync(draftSource, readFileSync(draftSource, 'utf8') + '\n// 草稿源码修改只影响编排发布。\n')
   assert.equal(build(), output)
-  assert.equal(readFileSync(join(output, 'fixed-source/source.json'), 'utf8'), fixed)
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
   writeFileSync(f.file, updated)
   const updatedBinding = { ...f.binding, sha256: createHash('sha256').update(updated).digest('hex') }
@@ -594,12 +505,6 @@ export const assertThreatModelBinding = () => undefined`
   assert.throws(build, /资产告警业务模块必须为无依赖的固定导出/)
   writeFileSync(join(f.packagePath, 'asset-alerts.mjs'), asset)
   assert.throws(build, /内容摘要不一致/)
-  register(updatedBinding, asset, 'import { codeLabel } from "./advice.mjs"; export const seedThreatCompositions = () => codeLabel(); export const compositionSequencePolicy = { conditions: {} }; export const compositionStageContract = { input: () => ({ key: "fixture", description: "固定输入", pattern: "^.+$" }), output: { properties: {}, required: [] } }')
-  assert.throws(build, /编排模板业务模块必须为无依赖的固定导出/)
-  writeFileSync(templatePath, template)
-  assert.throws(build, /composition-templates.*内容摘要不一致/)
-  register(updatedBinding, asset, template, 'import { codeLabel } from "./advice.mjs"; export const requiredThreatReplayArtifacts = () => [codeLabel()]')
-  assert.throws(build, /研判复播制品业务模块必须为无依赖的固定导出/)
   rmSync(f.file)
   const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
   const extension = {}
@@ -623,9 +528,6 @@ export const assertThreatModelBinding = () => undefined`
       assert.throws(() => compositionInputSchema(unknown, extension), /未装载/)
       assert.equal(compositionWorkflow(unknown, extension), undefined)
       assert.deepEqual(extension.flow.steps(), ['固定资产查询'])
-      const catalog = { compositions: [] }
-      extension.seed(catalog, {})
-      assert.deepEqual(catalog.compositions, [{ id: 'fixed-draft', draft: { connectionId: 'platform-compositions' } }])
     }
     finally { stop?.() }
   } finally {

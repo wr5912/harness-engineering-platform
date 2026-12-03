@@ -17,16 +17,11 @@ export const DIAGNOSTIC_EVIDENCE_IMPORT = '@hep-extension/diagnostic-evidence'
 export const DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT = '@hep-extension/diagnostic-proposal-prompt'
 export const DIAGNOSTIC_PROPOSAL_SELECTION_IMPORT = '@hep-extension/diagnostic-proposal-selection'
 export const ASSET_ALERTS_IMPORT = '@hep-extension/asset-alerts'
-export const COMPOSITION_TEMPLATES_IMPORT = '@hep-extension/composition-templates'
-export const THREAT_SOURCE_IMPORT = '@hep-extension/threat-source'
-export const THREAT_REPLAY_IMPORT = '@hep-extension/threat-replay'
-export const THREAT_STAGE_PROGRAM_IMPORT = '@hep-extension/threat-stage-program'
-export const THREAT_TOOL_RECEIPT_IMPORT = '@hep-extension/threat-tool-receipt'
 export const SOC_RECEIPT_IMPORT = '@hep-extension/soc-receipt'
 export const EMERGENCY_ACTION_PARAMETERS_IMPORT = '@hep-extension/emergency-action-parameters'
 export const reportModuleImports = [
   REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_RECEIPT_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
-  DIAGNOSTIC_PROPOSAL_SELECTION_IMPORT, THREAT_REPLAY_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, SOC_RECEIPT_IMPORT, THREAT_TOOL_RECEIPT_IMPORT,
+  DIAGNOSTIC_PROPOSAL_SELECTION_IMPORT, SOC_RECEIPT_IMPORT,
   EMERGENCY_ACTION_PARAMETERS_IMPORT,
 ] as const
 
@@ -98,7 +93,7 @@ export function assertReportModuleImports(metafile: Metafile, unresolved: Readon
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [root, specifier] = process.argv.slice(2)
-  if (!root || ![ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT, ...reportModuleImports].includes(specifier)) {
+  if (!root || ![ASSET_ALERTS_IMPORT, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT, ...reportModuleImports].includes(specifier)) {
     throw new Error('需要数据根和已知业务模块名')
   }
   console.log(JSON.stringify(businessModule(root, specifier)))
