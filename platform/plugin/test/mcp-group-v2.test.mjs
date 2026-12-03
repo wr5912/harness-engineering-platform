@@ -80,9 +80,14 @@ test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重�
     async listTools() { return { tools: [published] } },
     async callTool(request) {
       calls.push(request)
+      if (published === rebuilt && request._meta.harness.expectedImplementationDigest === first._meta.harness.expectedImplementationDigest) {
+        return { content: [{ type: 'text', text: '固定组合实现已变化' }], isError: true,
+          structuredContent: { ok: false, error: { code: 'composition_implementation_changed' } } }
+      }
       return { content: [{ type: 'text', text: '固定样例' }] }
     },
   }
+  const rebuilt = definition('previousLabel', { ...first._meta.harness, expectedImplementationDigest: '3'.repeat(64) })
   const ctx = new Context(), scopes = [], preset = {}
   const services = ctx.plugin({ name: 'fixed-composition-mount-services', apply(inner) {
     inner.provide('webServer', { register: () => () => {}, publicPath: path => path })
@@ -120,6 +125,10 @@ test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重�
   await waitFor(() => ctx.tools.schemas(newAgent).find(item => item.name === name)?.parameters.required?.includes('currentLabel'))
   await ctx.tools.get(name, newAgent).execute({ currentLabel: '新版本样例' }, { agent: newAgent })
   assert.deepEqual(calls[1]._meta.harness, second._meta.harness)
+
+  published = rebuilt
+  await oldTool.execute({ previousLabel: '同版本的新实现摘要' }, { agent: oldAgent })
+  assert.deepEqual(calls.slice(2).map(call => call._meta.harness), [first._meta.harness, rebuilt._meta.harness])
 })
 
 test('共享 OpenAPI 入口保留工具成功和失败的 HTTP 状态', async t => {

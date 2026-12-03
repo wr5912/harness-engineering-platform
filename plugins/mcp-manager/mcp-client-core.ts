@@ -261,7 +261,7 @@ async function callManagedTool(server: any, name: string, args: any, meta?: Reco
       // 组合入口以一次版本解析核对工具名和版本，避免调用前再用当前目录筛选。
       server.platformAssertCurrent?.()
       return client.callTool({ name, arguments: args, _meta: meta }, { signal: server.platformSignal,
-        timeout: server.platformComposition ? 36 * 60_000 : server.platformTimeoutMs ?? 60_000 })
+        timeout: server.platformComposition ? 36 * 60_000 : server.platformTimeoutMs ?? 36 * 60_000 })
     }
     const tool = (await listCatalog(client, 'tools', server.platformSignal)).find((item: any) => item.name === name)
     if (!tool) throw new Error('工具不属于当前 MCP 范围')
@@ -331,10 +331,10 @@ function compositionDiscoveryServer(server: any): boolean {
   return Boolean(server.platformComposition || server.platformLocalGroup || server.platformGroup || server.platformConnection === 'group')
 }
 
-function discoveredCompositionBinding(server: any, tool: any): Record<string, unknown> | undefined {
-  const origin = tool._meta?.[GROUP_TOOL_META_KEY]
+function discoveredCompositionBinding(server: any, tool: any) {
+  const origin = tool?._meta?.[GROUP_TOOL_META_KEY]
   if (!server.platformComposition && !(compositionDiscoveryServer(server) && origin?.serverId === 'platform-compositions' && origin.kind === 'tool')) return
-  const binding = tool._meta?.harness
+  const binding = tool?._meta?.harness
   if (!fixedCompositionRequest({ harness: binding })) return
   const { compositionId, versionId, contractDigest, expectedImplementationDigest, draft } = binding
   return { harness: { compositionId, versionId, ...(contractDigest ? { contractDigest } : {}),
@@ -1117,13 +1117,26 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
           // 直接复用原生工具桥；避免进程内 HTTP loopback 丢失每次调用的业务主体。
           for (const tool of discoveredTools) {
             const publicName = publicToolName(serverName(server), tool.name)
-            const fixed = discoveredCompositionBinding(server, tool)
+            let fixed = discoveredCompositionBinding(server, tool)
             scope.ctx.effect(() => {
               const unregister = scope.ctx.tools.register(McpClient.createMcpToolDefinition(scope.ctx, {
               name: publicName, rawName: tool.name,
               description: tool.description ?? '', inputSchema: tool.inputSchema, outputSchema: tool.outputSchema,
               call: (args: any, execution: any) => withToolContext(execution, async () => {
-                return callManagedTool({ ...currentServer(), platformSignal: execution.signal }, tool.name, args, fixed)
+                const active = { ...currentServer(), platformSignal: execution.signal }
+                const binding = fixed?.harness
+                const reply = await callManagedTool(active, tool.name, args, fixed)
+                if (!binding?.contractDigest || binding.draft || !reply.isError
+                  || reply.structuredContent?.error?.code !== 'composition_implementation_changed') return reply
+                // 平台明确拒绝启动时，只刷新同一个发布版本和合同的实现摘要。
+                const tools = await discoverMountedTools(active, signal).catch(() => [])
+                const refreshed = discoveredCompositionBinding(active, tools.find(item => item.name === tool.name))
+                const update = refreshed?.harness
+                if (!update || update.compositionId !== binding.compositionId || update.versionId !== binding.versionId
+                  || update.contractDigest !== binding.contractDigest || update.draft || !update.expectedImplementationDigest
+                  || update.expectedImplementationDigest === binding.expectedImplementationDigest) return reply
+                fixed = refreshed
+                return callManagedTool(active, tool.name, args, refreshed)
               }),
               }))
               const registration = `${server.id}\0${publicName}`

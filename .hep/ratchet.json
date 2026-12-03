@@ -4,7 +4,7 @@
     "unmapped-rule": 0
   },
   "C-SSOT-02": {
-    "local-path": 7,
+    "local-path": 6,
     "home-root": 7
   },
   "C-SSOT-05": {
@@ -13,18 +13,18 @@
     "mcp-v1-store": 0
   },
   "C-REV-01": {
-    "max-depth": 543,
+    "max-depth": 497,
     "max-lines": 7,
-    "max-lines-per-function": 119,
-    "sonarjs/cognitive-complexity": 356,
+    "max-lines-per-function": 118,
+    "sonarjs/cognitive-complexity": 352,
     "floating-promise": 0,
-    "duplicate-blocks": 27,
-    "ruff-complexity": 53,
-    "python-file-lines": 6,
-    "unused-python": 8,
+    "duplicate-blocks": 25,
+    "ruff-complexity": 45,
+    "python-file-lines": 5,
+    "unused-python": 6,
     "unused-js-files": 18,
-    "unused-js-exports": 70,
-    "unused-js-dependencies": 11
+    "unused-js-exports": 69,
+    "unused-js-dependencies": 0
   },
   "C-ISO-01": {
     "floating-promise": 0,

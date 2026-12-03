@@ -490,8 +490,10 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
           const resolved = await resolveInRegistry(registry, assetRoot, config, catalog, { published: true })
           const actual = await resolvedVersion(assetRoot, resolved, catalog)
           if (request.contractDigest !== undefined && request.contractDigest !== resolved.contractDigest) return failure('conflict', '固定组合合同摘要不一致，请重新发现工具')
-          if (request.expectedImplementationDigest !== undefined && (actual.sourceDigest === 'unknown' || actual.businessExtension?.sourceDigest === 'unknown'
-            || actual.implementationDigest !== request.expectedImplementationDigest)) return failure('conflict', '固定组合实现已变化或来源不明，请恢复对应实现或重新预览')
+          const unknownSource = actual.sourceDigest === 'unknown' || actual.businessExtension?.sourceDigest === 'unknown'
+          if (request.expectedImplementationDigest !== undefined && (unknownSource || actual.implementationDigest !== request.expectedImplementationDigest)) {
+            return failure(unknownSource ? 'conflict' : 'composition_implementation_changed', '固定组合实现已变化或来源不明，请恢复对应实现或重新预览')
+          }
           return success(await executeComposition(resolved.registry, assetRoot, resolved.config, request.input ?? {}, signal, catalog, false, execution, actual))
         }
         const rollback = endpoint === 'rollbackComposition'
