@@ -198,7 +198,9 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   assert.equal((await execute('platform_mcp', { action: 'context', input: {} })).isError, false, '管理Session保持MCP工具访问')
   const listed = JSON.parse((await execute('platform_mcp', { action: 'list', input: {} })).content[0].text).result
   assert.equal(listed.ok, true, JSON.stringify(listed))
-  const writeInput = { revision: listed.value.revision, draft: { toolName: 'native_permission_check', title: '原生权限验收', description: '', connectionId: 'fixture' } }
+  const revision = JSON.parse((await execute('platform_mcp', { action: 'compositionRevision', input: {} })).content[0].text).result
+  assert.equal(revision.ok, true, JSON.stringify(revision))
+  const writeInput = { revision: revision.value.revision, draft: { toolName: 'native_permission_check', title: '原生权限验收', description: '', connectionId: 'fixture' } }
   const compositionsFile = join(assetRoot, 'config/mcp-compositions.json')
   let gate = 'deny'
   const disposeGate = ctx.on('tools/pre-execute', (execution, next) => execution.name === 'platform_mcp'
@@ -246,8 +248,9 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   assert.equal((await rpc('status', { session_id: id })).task_context.skill, 'compute-variant-research', '执行不清空任务身份')
   await rpc('session', { session_id: id, task: '返回仅策划', context: { skill: 'compute-variant-research', planning_intent: 'plan_only', generation_intent: 'implement' } })
   await assertCompute()
-  const planningCatalog = JSON.parse((await execute('platform_mcp', { action: 'list', input: {} })).content[0].text).result
-  const plannedDraft = await execute('platform_mcp', { action: 'saveCompositionDraft', input: { revision: planningCatalog.value.revision,
+  const planningRevision = JSON.parse((await execute('platform_mcp', { action: 'compositionRevision', input: {} })).content[0].text).result
+  assert.equal(planningRevision.ok, true, JSON.stringify(planningRevision))
+  const plannedDraft = await execute('platform_mcp', { action: 'saveCompositionDraft', input: { revision: planningRevision.value.revision,
     draft: { toolName: 'plan_only_native_permission_check', title: '策划上下文原生许可验收', description: '', connectionId: 'fixture' } } })
   assert.equal(plannedDraft.isError, false, 'plan_only 不增加原生工具拦截；当前业务写入继续由原生权限决定')
   assert.equal(JSON.parse(readFileSync(compositionsFile, 'utf8')).compositions.length, 2, '原生许可后策划上下文的真实草稿只保存一次')

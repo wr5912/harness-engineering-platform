@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { compositionCodeSource } from './source.ts'
 import { compositionInputSchema, compositionReadonly, compositionQueries } from './definition.ts'
-import { assertPublishedDependencies, compositionReferences, compositionConfig, publishCompositionVersion, publishedCompositionService, readCompositions, selectedComposition, versionConfig, writeCompositions } from './compositions.ts'
+import { assertPublishedDependencies, compositionReferences, compositionConfig, createCompositionReader, publishCompositionVersion, publishedCompositionService, readCompositions, selectedComposition, versionConfig, writeCompositions, type CompositionEntry } from './compositions.ts'
+import { createCatalogPager, entrySummary } from './catalog-page.ts'
 import { instanceStateRoot, workspaceConfigPath, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from './execution-receipts.ts'
 import { executableCatalog, type CompositionExecutionContext } from './extension.ts'
@@ -209,6 +210,45 @@ async function callMcpTool(connection: any, name: string, args: any, signal?: Ab
 export function createMcpHandler(assetRoot: string, options: { stateFile?: string; compositionsFile?: string; servers?: () => any[]; native?: McpRegistry['native']; threat?: McpRegistry['threat']; extension?: McpRegistry['extension'] } = {}): ConnectionRpcHandler {
   const registry = options.servers ? createRegistry() : createRegistry(assetRoot, options.stateFile)
   const compositionsFile = options.compositionsFile ?? workspaceConfigPath(assetRoot, 'mcp-compositions.json')
+  const readCatalog = createCompositionReader(compositionsFile)
+  const catalogPage = createCatalogPager()
+  function connections() {
+    if (options.servers) return options.servers().filter(server => server.enabled !== false).map(server => ({
+      id: server.id, name: server.serverName || server.id, kind: server.specUrl ? 'openapi' : 'mcp-http',
+    }))
+    return [
+      ...[...registry.openapi.values()].map(item => ({ id: item.id, kind: 'openapi', name: item.name })),
+      ...[...registry.mcp.values()].map(item => ({ id: item.id, kind: 'mcp-http', name: item.name ?? item.id })),
+    ]
+  }
+  function readConnection(id: string) {
+    if (options.servers) {
+      const server = options.servers().find(item => item.id === id && item.enabled !== false)
+      if (!server) return undefined
+      return {
+        id, name: server.serverName || id, kind: server.specUrl ? 'openapi' : 'mcp-http',
+        credential_configured: Boolean(server.apiKey || server.loginUsername && server.loginPassword || server.headers?.some((header: any) => header.value)),
+        status: registry.status.get(id) ?? { registered: true, specLoaded: 'unknown', toolCallSucceeded: 'unknown' },
+      }
+    }
+    const openapi = registry.openapi.get(id), mcp = registry.mcp.get(id)
+    const connection = openapi ?? mcp
+    if (!connection) return undefined
+    return {
+      id, name: connection.name ?? id, kind: openapi ? 'openapi' : 'mcp-http',
+      credential_configured: Boolean(connection.credentialRef),
+      status: registry.status.get(id) ?? { registered: true, specLoaded: openapi ? false : 'unknown', toolCallSucceeded: openapi ? false : 'unknown' },
+    }
+  }
+  async function savedComposition(request: any, compositionId: string, saved: ReturnType<typeof writeCompositions>, entry?: CompositionEntry, dry?: Awaited<ReturnType<typeof dryRunComposition>>) {
+    const { revision, cleanupError } = saved
+    if (cleanupError) return failure('composition_cleanup_failed', cleanupError, { compositionId, revision, committed: true, registered: false })
+    if (request.receipt !== 'compact') return success({ ...await listState(registry, assetRoot, compositionsFile), ...(dry ? { dry } : {}) })
+    return success({ compositionId, revision, registered: Boolean(entry), hasDraft: Boolean(entry?.draft),
+      published: Boolean(entry?.published), publishedVersionId: entry?.publishedVersionId,
+      ...(dry ? { dry: { ok: dry.ok, upstreamRequests: dry.upstreamRequests, checks: dry.checks, unverified: dry.unverified } } : {}),
+    })
+  }
   registry.native = options.native
   registry.threat = options.threat
   registry.control = managedDispatch(assetRoot)
@@ -224,6 +264,43 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
     try {
       if (endpoint.startsWith('control/')) return controlHandler(endpoint.slice('control/'.length), payload, signal, peer)
       if (registry.extension) registry.threat = registry.extension.threat
+      if (endpoint === 'connectionGet') {
+        const connection = readConnection((payload as any)?.serverId)
+        return connection ? success({ connection }) : failure('not_found', '连接未登记或未启用，请核对服务 ID')
+      }
+      if (endpoint === 'compositionRevision') return success({ revision: readCatalog().revision })
+      if (endpoint === 'compositionGet') {
+        const { compositionId, toolName, publishedOnly } = (payload as any) ?? {}
+        if ((typeof compositionId === 'string') === (typeof toolName === 'string')) throw new Error('请指定一个编排 ID 或工具名')
+        const { revision, byId, byName } = readCatalog()
+        const entry = typeof compositionId === 'string' ? byId.get(compositionId) : byName.get(toolName)
+        if (!entry) return failure('not_found', '未找到所选编排')
+        if (publishedOnly && (!entry.publishedVersionId || entry.published?.toolName !== toolName)) return failure('not_found', '已发布工具不存在')
+        const composition = entrySummary(entry)
+        if (publishedOnly && composition.published) return success({ revision, composition: {
+          ...composition, published: { ...composition.published, description: entry.published!.description },
+        } })
+        return success({ revision, composition })
+      }
+      if (endpoint === 'compositionDefinition') {
+        const request = payload as any
+        const { catalog, revision } = readCatalog()
+        const config = request.versionId ? versionConfig(catalog, request.compositionId, request.versionId) : selectedComposition(catalog, request)
+        return success({ compositionId: request.compositionId, revision, config })
+      }
+      if (endpoint === 'catalogPage') {
+        return success(catalogPage((payload as any) ?? {}, ({ section, idPrefix, compositionId }) => {
+          const matches = (id: string) => !idPrefix || id.startsWith(idPrefix)
+          if (section === 'connections') return connections().filter(item => matches(item.id)).map(item => ({ ...item, name: [...item.name].slice(0, 120).join('') }))
+          const { catalog, byId } = readCatalog()
+          if (section === 'compositions') return catalog.compositions.filter(item => matches(item.id)).map(entrySummary)
+          const entry = byId.get(compositionId!)
+          if (!entry) throw new Error('未找到所选编排')
+          return (entry.versions ?? []).filter(version => matches(version.versionId)).map(version => ({
+            id: version.versionId, publishedAt: version.publishedAt, published: version.versionId === entry.publishedVersionId,
+          }))
+        }))
+      }
       if (options.servers) {
         registry.openapi.clear()
         registry.mcp.clear()
@@ -274,7 +351,9 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         if (catalog.compositions.some(item => item.published && compositions.some(draft => draft.config.toolName === item.published?.toolName))) throw new Error('联调草稿工具名称与已发布工具冲突')
         const binding = { instanceId: request.instanceName, sourceDigest: manifest.business_control.source_digest, compositions }
         saveDraftBinding(assetRoot, binding)
-        return success(binding)
+        return success(request.receipt === 'compact'
+          ? { instanceId: binding.instanceId, sourceDigest: binding.sourceDigest, boundCount: compositions.length }
+          : binding)
       }
       if (endpoint === 'callBoundDraftComposition') {
         const request = payload as any, selected = boundDrafts(assetRoot).find(item => item.config.toolName === request.toolName)
@@ -292,9 +371,9 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         if (!receipt) return failure('not_found', '未找到原执行回执；尚不能确认原请求是否执行，请核对远端结果。')
         return success(receipt)
       }
-      if (endpoint === 'compositionSource') return success(compositionCodeSource(assetRoot, readCompositions(compositionsFile).catalog, payload))
+      if (endpoint === 'compositionSource') return success(compositionCodeSource(assetRoot, readCatalog().catalog, payload))
       if (endpoint === 'compositionGraph') {
-        const catalog = readCompositions(compositionsFile).catalog, request = payload as any
+        const { catalog } = readCatalog(), request = payload as any
         const config = request.versionId ? versionConfig(catalog, request.compositionId, request.versionId) : selectedComposition(catalog, request)
         return success(await compositionStructure(config, catalog, registry.extension, true))
       }
@@ -325,11 +404,13 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         if (request.revision !== revision) throw new Error('编排目录已变化，请刷新后重试；当前草稿未覆盖')
         const validated = compositionConfig({ kind: 'threat-stage', stage: 'collect', toolName: 'threat_collect', title: '取证与快判', description: '', bindings: request.bindings })
         registry.extension.seed(catalog, validated.bindings!)
-        writeCompositions(compositionsFile, catalog, revision)
+        const saved = writeCompositions(compositionsFile, catalog, revision)
+        if (request.receipt === 'compact') return success({ revision: saved.revision, seeded: true })
         return success(await listState(registry, assetRoot, compositionsFile))
       }
       if (['saveCompositionDraft', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition'].includes(endpoint)) {
-        const { catalog, revision } = readCompositions(compositionsFile)
+        const indexed = ['callPublishedComposition', 'executeComposition', 'dryRunComposition'].includes(endpoint) ? readCatalog() : undefined
+        const { catalog, revision } = indexed ?? readCompositions(compositionsFile)
         const request = (payload as any) ?? {}
         const execution = endpoint === 'executeComposition' && !currentBusinessContext() ? executionContext(request.execution ?? {}) : undefined
         if (execution) {
@@ -357,22 +438,23 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
             if (references.length) return failure('composition_referenced', '仍有已发布组合引用，请先调整依赖或下架父组合', { references })
             entry.draft ??= entry.published ? compositionConfig(entry.published) : undefined; delete entry.published; delete entry.publishedVersionId
           }
-          writeCompositions(compositionsFile, catalog, revision, endpoint === 'deleteComposition' ? request.compositionId : undefined)
-          return success(await listState(registry, assetRoot, compositionsFile))
+          const saved = writeCompositions(compositionsFile, catalog, revision, endpoint === 'deleteComposition' ? request.compositionId : undefined)
+          return await savedComposition(request, request.compositionId, saved, endpoint === 'withdrawComposition' ? entry : undefined)
         }
         if (endpoint === 'saveCompositionDraft') {
           const draft = compositionConfig(request.draft)
           if (draft.engine === 'lfx') delete draft.flowDigest
           const entry = request.compositionId ? catalog.compositions.find(item => item.id === request.compositionId) : undefined
           if (request.compositionId && !entry) throw new Error('所选编排不存在')
-          if (entry) entry.draft = draft
+          let target = entry
+          if (target) target.draft = draft
           else {
             const id = request.newId ?? `composition-${randomUUID()}`
             if (typeof id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(id) || catalog.compositions.some(item => item.id === id)) throw new Error('新组合 ID 无效或已存在')
-            catalog.compositions.push({ id, draft })
+            target = { id, draft }
+            catalog.compositions.push(target)
           }
-          writeCompositions(compositionsFile, catalog, revision)
-          return success(await listState(registry, assetRoot, compositionsFile))
+          return await savedComposition(request, target.id, writeCompositions(compositionsFile, catalog, revision), target)
         }
         if (endpoint === 'callPublishedComposition') {
           const execution = executionContext(request.execution)
@@ -380,7 +462,7 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
             || !request.compositionId || !request.versionId)) return failure('invalid_request', '固定实现需要完整组合、版本和实现摘要')
           if (request.compositionId !== undefined || request.versionId !== undefined) {
             if (typeof request.compositionId !== 'string' || typeof request.versionId !== 'string' || !request.versionId) return failure('invalid_request', '执行固定组合需要完整的组合 ID 和版本 ID')
-            if (!catalog.compositions.find(entry => entry.id === request.compositionId)?.published) return failure('not_found', '组合已下架或删除')
+            if (!indexed!.byId.get(request.compositionId)?.published) return failure('not_found', '组合已下架或删除')
             const frozen = versionConfig(catalog, request.compositionId, request.versionId)
             assertPublishedDependencies(catalog, frozen, new Set(), config => lfxDependencies(assetRoot, config))
             if (frozen.toolName !== request.toolName) return failure('conflict', '固定组合版本与工具名称不一致，请重新生成预览')
@@ -389,8 +471,8 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
               || actual.implementationDigest !== request.expectedImplementationDigest)) return failure('conflict', '固定组合实现已变化或来源不明，请恢复对应实现或重新预览')
             return success(await executeComposition(registry, assetRoot, frozen, request.input ?? {}, signal, catalog, false, execution, actual))
           }
-          const entry = catalog.compositions.find(item => item.published?.toolName === request.toolName)
-          if (!entry?.published) return failure('not_found', '已发布工具不存在')
+          const entry = indexed!.byName.get(request.toolName)
+          if (!entry?.published || entry.published.toolName !== request.toolName) return failure('not_found', '已发布工具不存在')
           assertPublishedDependencies(catalog, entry.published, new Set(), config => lfxDependencies(assetRoot, config))
           return success(await executeComposition(registry, assetRoot, entry.published, request.input ?? {}, signal, catalog, false, execution))
         }
@@ -405,10 +487,16 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
           const actual = await compositionVersion(assetRoot, frozen, registry.extension, catalog, registry)
           const published = config.workflow ? { ...frozen, implementation: actual.implementationDigest } : frozen
           publishCompositionVersion(entry, published, config.workflow ? actual.implementationDigest : undefined)
-          writeCompositions(compositionsFile, catalog, revision)
-          return success({ ...await listState(registry, assetRoot, compositionsFile), dry })
+          return await savedComposition(request, entry.id, writeCompositions(compositionsFile, catalog, revision), entry, dry)
         }
-        if (endpoint === 'dryRunComposition') return success({ ...await dryRunComposition(registry, config, request.input ?? {}, catalog), version: await compositionVersion(assetRoot, config, registry.extension, catalog, registry) })
+        if (endpoint === 'dryRunComposition') {
+          const dry = await dryRunComposition(registry, config, request.input ?? {}, catalog)
+          const version = await compositionVersion(assetRoot, config, registry.extension, catalog, registry)
+          if (request.receipt !== 'compact') return success({ ...dry, version })
+          const { ok, mode, upstreamRequests, checks, unverified } = dry
+          return success({ compositionId: request.compositionId, revision, ok, mode, upstreamRequests, checks, unverified,
+            version: { implementationDigest: version.implementationDigest } })
+        }
         if (!execution) return success(await executeComposition(registry, assetRoot, config, request.input ?? {}, signal, catalog))
         compositionInput(request.input ?? {}, config, registry.extension)
         const actual = await compositionVersion(assetRoot, config, registry.extension, catalog, registry)

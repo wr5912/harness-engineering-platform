@@ -167,5 +167,5 @@ test('助手写操作直接执行并写入原生记录，失败回执不标记�
   assert.equal((await execution).state, 'failed')
   assert.equal((await status()).proposals[0].state, 'failed')
   assert.equal((await status()).proposals.some(item => item.state === 'awaiting_confirmation'), false)
-  assert.deepEqual(calls, [{ endpoint: 'mcp/saveCompositionDraft', input: { draft, confirmed: true } }])
+  assert.deepEqual(calls, [{ endpoint: 'mcp/saveCompositionDraft', input: { draft, confirmed: true, receipt: 'compact' } }])
 })

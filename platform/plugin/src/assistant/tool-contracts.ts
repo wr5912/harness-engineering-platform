@@ -11,7 +11,7 @@ export const assistantActions: Record<AssistantDomain, readonly string[]> = {
   instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch',
     'runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
     'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune'],
-  mcp: ['list', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'seedThreatCompositions', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
+  mcp: ['list', 'connectionGet', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'seedThreatCompositions', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
   browser: ['inspect'],
 }
 
@@ -93,18 +93,23 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['runtime-images/prune', 'environment dry_run image_ids', '默认预览清理候选及保护原因；dry_run=false 使用原生 Docker 删除候选。默认镜像、实例和容器引用、回退及进行中切换引用均保留，不强制删除。'],
   ],
   mcp: [
-    ['list', '', '读取连接身份、登记/发现/调用状态、编排版本绑定与字符串 revision；模型目录省略流程图和版本配置，不能据此认定已读源码或重写完整编排。流程和源码按 compositionGraph/compositionSource 读取，真实工具及 inputSchema 按 test(serverId) 发现。'],
-    ['configuration', '', '读取当前公开配置及字符串 revision；凭据仅返回已配置状态，通过 MCP 管理页面维护。'],
-    ['saveConfiguration', 'ops revision', 'revision 使用 configuration 返回的字符串；ops 项为 {op:"set"|"unset"|"deleteGroup",path:string[],value?:any}。新增服务用 ["servers",String(value.servers.length)]，新增分组用 ["groups",String(value.groups.length)]；更新用当前索引，删除服务用 unset。分组值为 {id,members:[{serverId,names,resourceUris,resourceTemplates}]}，成员选择来自实际目录。已保存分组的 ID 固定，删除分组只发送 {op:"deleteGroup",path:["groups",分组ID]}，成功后可以另行新建。保存后回读配置和实际目录，发生冲突时先重新读取 revision。凭据和 Header 值通过页面维护。'],
-    ['test resources resourceTemplates sources/list', 'serverId', 'serverId 来自当前配置。test 和 sources/components 提供真实可用工具及其输入合同。'],
+    ['list', 'section idPrefix compositionId cursor limit', '用于发现或盘点，默认每页 20 项。section=compositions/connections/versions，默认 compositions；versions 需要 compositionId。可按 ID 前缀筛选，续页原样传 nextCursor，全部范围核对时读至无游标。游标过期按原筛选重新开始。已知对象直接读取 compositionGet 或 connectionGet。'],
+    ['connectionGet', 'serverId', '读取单个连接的登记及最近观测状态。要主动验证发现或实际 Schema 时使用 test。'],
+    ['compositionGet', 'compositionId toolName', '按编排 ID 或工具名读取草稿、发布状态、当前发布版本和字符串 revision。流程、源码、配置分别按 compositionGraph、compositionSource、compositionDefinition 阅读。'],
+    ['compositionRevision', '', '只读取编排并发校验 revision。创建新编排时使用。'],
+    ['compositionDefinition', 'compositionId version versionId', '返回单一编排版本的原始扁平配置。version 取 draft/published，固定历史版本使用 versionId。准备编辑时读取；仅核对状态使用 compositionGet。'],
+    ['configuration', 'serverId groupId section revision offset limit', '默认返回 revision 及服务和分组数量。指定 serverId 或 groupId 读取公开配置和索引。未知 ID 时按 section=servers/groups 分页查看 ID，续页传 nextOffset 作为 offset 并带原 revision。凭据值通过 MCP 管理页面维护。'],
+    ['saveConfiguration', 'ops revision', 'revision 取 configuration；ops={op:"set"|"unset"|"deleteGroup",path:string[],value?:any}[]。新增取 serverCount 或 groupCount 为索引，更新取对应对象 index，删除服务用 unset。分组值为 {id,members:[{serverId,names,resourceUris,resourceTemplates}]}，成员来自实际目录。已保存分组 ID 固定，删除用 {op:"deleteGroup",path:["groups",分组ID]}，成功后可新建。回读目标验证，冲突时先按目标读取 revision。凭据及 Header 值由页面维护。'],
+    ['test', 'serverId toolName', '主动发现服务的工具与输入合同。已知工具名时传 toolName，只取该工具的发现结果。'],
+    ['resources resourceTemplates sources/list', 'serverId', 'serverId 来自当前配置。'],
     ['sources/components sources/logs sources/refresh', 'serverId sourceId'],
     ['readResource', 'serverId uri'], ['callTool', 'serverId toolName arguments', '先读取实际工具 inputSchema，再传 arguments；执行遵循 DSH 原生权限。'],
     ['sources/create', 'serverId name specUrl', '向当前配置的管理服务创建 OpenAPI 来源。'],
     ['sources/toggle', 'serverId sourceId enabled'], ['sources/preview sources/invoke', 'serverId sourceId toolName arguments', '按 sources/components 返回的组件合同提供参数。'],
-    ['saveCompositionDraft', 'compositionId newId revision draft', 'revision 来自 list；新编排省略 compositionId，可用 newId 指定稳定 ID；更新时必须指定已有 compositionId。'],
+    ['saveCompositionDraft', 'compositionId newId revision draft', '修改从 compositionDefinition 取所选配置和 revision；新建从 compositionRevision 取 revision，省略 compositionId，可用 newId 指定稳定 ID。写入后凭回执 ID 定向核对。'],
     ['bindCompositionDrafts', 'instanceName compositionIds revision', '对实际实例固定 LFX 草稿用于端到端联调，不发布。仅该实例的实际来源可发现和执行这些固定草稿；分组仍需选择对应工具名。实现或来源变化后重新绑定；compositionIds=[] 解除绑定。'],
-    ['publishComposition executeComposition dryRunComposition', 'compositionId version revision input', '先保存草稿；version=draft/published，发布只接受 draft；使用当前 revision。'],
-    ['withdrawComposition deleteComposition', 'compositionId revision', '使用 list 返回的身份与 revision。下架停止新调用，已受理运行继续；删除须先下架、解除引用且无在途运行，清理该编排完整资产目录（源码、文档及发布包），历史运行记录保留。旧删除残留或清理失败时，先核对登记与资产目录，再使用原 compositionId 和最新 revision 显式继续清理。结果未知先回读，不自动重复写入。'],
+    ['publishComposition executeComposition dryRunComposition', 'compositionId version revision input', '先保存草稿；version=draft/published，发布只接受 draft；使用当前 revision。预演回执含校验结果与未验证项，流程图按需调用 compositionGraph。'],
+    ['withdrawComposition deleteComposition', 'compositionId revision', '使用 compositionGet 返回的身份与 revision。下架停止新调用，已受理运行继续；删除须先下架、解除引用且无在途运行，清理该编排资产目录，保留历史运行。资产清理失败时核对登记与目录后，按原 ID 和最新 revision 继续清理。结果未知先定向回读。'],
     ['callPublishedComposition', 'toolName input', '服务器从当前目录固定实际已发布版本，按 DSH 原生权限执行。'],
     ['compositionSource', 'selection path expected_sha256', '省略 path 列实际源码目录；selection.version 只取 draft/published，固定历史版本同时传 version=published 和实际 versionId；path 和 expected_sha256 使用目录回执。仅读实际文件，不执行。'],
     ['compositionGraph', 'compositionId version versionId', '读取实际控制流程图；当前选择传 version=draft/published，固定历史版本传实际 versionId，二者择一；versionId 不是 draft/published。查询不执行节点。'],
@@ -229,6 +234,19 @@ export function assistantActionContract(domain: AssistantDomain, action: string)
     instructions: hint[2]!,
   }
   const properties = Object.fromEntries(hint[1].split(' ').filter(Boolean).map(key => [key, fields[key] ?? (/^(?:.*_id|.*_sha256|.*_ref|agent_id|source|target_source|name|description|role|path|ref|content|title|scene|expected_behavior|mode|executor|review|model|compare_to|left|right|filename|status|outcome|operation|serverId|sourceId|componentId|compositionId|artifactId|toolName|specUrl|uri|version|revision|topic|variant_name|strategy|resource_metric|variant_model|variant_reasoning_effort|entry_path|check_id)$/.test(key) ? string : {})]))
+  if (domain === 'mcp' && action === 'list') {
+    properties.section = { type: 'string', enum: ['compositions', 'connections', 'versions'] }
+    properties.cursor = string
+    properties.idPrefix = string
+    properties.limit = { type: 'integer', minimum: 1, maximum: 50 }
+  }
+  if (domain === 'mcp' && action === 'configuration') {
+    properties.groupId = string
+    properties.section = { type: 'string', enum: ['servers', 'groups'] }
+    properties.offset = { type: 'integer', minimum: 0 }
+    properties.limit = { type: 'integer', minimum: 1, maximum: 50 }
+  }
+  if (domain === 'mcp' && ['compositionDefinition', 'compositionGraph'].includes(action)) properties.versionId = string
   if (action === 'eval/preview' || action === 'eval/start') {
     properties.program_root = { ...string, description: '可选的已构建程序根绝对路径；省略时使用当前平台程序。评测保留原生模型策略和凭据注入。' }
     properties.concurrency = { type: 'integer', minimum: 1, maximum: 8, description: '独立 Case 并发上限，默认1；只并行 parallel_cases，其他用例独占执行。' }

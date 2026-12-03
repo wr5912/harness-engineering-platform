@@ -15,6 +15,113 @@ import { compositionConfig, publishCompositionVersion, readCompositions, writeCo
 import { mappedInput } from '../src/mcp/nested.ts'
 import { registerFixedCompositionTools, withFixedCompositionExecution } from '../src/workflows/fixed-composition.ts'
 
+test('管理目录按节分页，定向详情与写入只返回目标，并保留并发 revision', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'mcp-manager-catalog-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'compositions.json')
+  const make = id => ({ id, draft: { toolName: id, title: '多字节'.repeat(26), description: '说明'.repeat(250), connectionId: 'service' } })
+  const entries = Array.from({ length: 60 }, (_, index) => make(`target-${String(index).padStart(2, '0')}`))
+  await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: entries }))
+  const { createMcpHandler } = await loadMcpModule()
+  let servers = ['service', 'service-b', 'service-c'].map(id => ({ id, specUrl: 'http://127.0.0.1:8080/openapi.json', apiKey: 'fixture-secret' }))
+  const rpc = createMcpHandler(root, { compositionsFile: file, servers: () => servers })
+  const get = await rpc('compositionGet', { compositionId: entries[45].id })
+  assert.equal(get.ok, true, JSON.stringify(get))
+  assert.equal(get.value.composition.id, entries[45].id)
+  assert.equal(get.value.composition.draft.toolName, entries[45].id)
+  const first = (await rpc('catalogPage', { limit: 50 })).value
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 8192)
+  assert.ok(first.items.length > 0 && first.items.length < 50)
+  assert.ok(first.nextCursor)
+  assert.equal((await rpc('catalogPage', { section: 'connections', cursor: first.nextCursor })).ok, false)
+  const second = (await rpc('catalogPage', { cursor: first.nextCursor })).value
+  assert.equal(second.as_of, first.as_of)
+  assert.equal(second.items[0].id, entries[first.items.length].id)
+  const connection = (await rpc('connectionGet', { serverId: 'service' })).value
+  assert.equal(connection.connection.status.toolCallSucceeded, 'unknown')
+  assert.equal(connection.connection.credential_configured, true)
+  assert.ok(!JSON.stringify(connection).includes('fixture-secret'))
+  const connectionPage = (await rpc('catalogPage', { section: 'connections', limit: 1 })).value
+  assert.equal(connectionPage.items[0].status, undefined)
+  const saved = await rpc('saveCompositionDraft', { compositionId: entries[45].id, revision: get.value.revision, draft: { ...entries[45].draft, title: '最新' }, receipt: 'compact' })
+  assert.equal(saved.ok, true, JSON.stringify(saved))
+  assert.equal(saved.value.compositionId, entries[45].id)
+  assert.equal(saved.value.compositions, undefined)
+  assert.equal(saved.value.revision, (await rpc('compositionRevision', {})).value.revision)
+  assert.notEqual(saved.value.revision, get.value.revision)
+  assert.equal((await rpc('saveCompositionDraft', { compositionId: entries[45].id, revision: get.value.revision, draft: entries[45].draft, receipt: 'compact' })).ok, false)
+  const dry = await rpc('dryRunComposition', { compositionId: entries[45].id, revision: saved.value.revision, version: 'draft', input: { asset: 'host-a' }, receipt: 'compact' })
+  assert.equal(dry.ok, true, JSON.stringify(dry))
+  assert.equal(dry.value.upstreamRequests, 0)
+  assert.ok(dry.value.checks.length && dry.value.unverified.length && dry.value.version.implementationDigest)
+  assert.equal(dry.value.graph, undefined)
+  assert.equal(dry.value.input, undefined)
+  const published = await rpc('publishComposition', { compositionId: entries[45].id, revision: saved.value.revision, version: 'draft', input: { asset: 'host-a' }, receipt: 'compact' })
+  assert.equal(published.ok, true, JSON.stringify(published))
+  assert.equal(published.value.dry.upstreamRequests, 0)
+  assert.equal(published.value.dry.graph, undefined)
+  const versionId = published.value.publishedVersionId
+  assert.equal((await rpc('catalogPage', { section: 'versions', compositionId: entries[45].id })).value.items[0].id, versionId)
+  assert.equal((await rpc('compositionDefinition', { compositionId: entries[45].id, versionId })).value.config.title, '最新')
+  const withdrawn = await rpc('withdrawComposition', { compositionId: entries[45].id, revision: published.value.revision, receipt: 'compact' })
+  assert.equal(withdrawn.value.published, false)
+  assert.equal((await rpc('callPublishedComposition', { toolName: entries[45].id, compositionId: entries[45].id, versionId })).error.code, 'not_found')
+  const deleted = await rpc('deleteComposition', { compositionId: entries[45].id, revision: withdrawn.value.revision, receipt: 'compact' })
+  assert.equal(deleted.value.registered, false)
+  assert.equal((await rpc('compositionGet', { compositionId: entries[45].id })).error.code, 'not_found')
+  servers = [{ id: 'other', url: 'http://127.0.0.1:8081/mcp' }]
+  assert.equal((await rpc('connectionGet', { serverId: 'service' })).ok, false)
+  assert.equal((await rpc('connectionGet', { serverId: 'other' })).value.connection.status.toolCallSucceeded, 'unknown')
+  assert.deepEqual((await rpc('catalogPage', { cursor: connectionPage.nextCursor })).value.items.map(item => item.id), ['service-b', 'service-c'])
+  assert.equal((await rpc('catalogPage', { cursor: first.nextCursor })).value.items[0].id, second.items[0].id)
+})
+
+test('当前、五倍和十倍编排目录下，预热定向读取不重读任一编排包', async t => {
+  const { createMcpHandler } = await loadMcpModule()
+  for (const size of [12, 60, 120]) {
+    const root = await mkdtemp(join(tmpdir(), 'mcp-point-read-'))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const file = join(root, 'compositions.json')
+    const compositions = []
+    for (let i = 0; i < size; i++) {
+      const id = `tool-${i}`
+      const path = `compositions/${id}/composition.json`
+      const entry = { id }
+      publishCompositionVersion(entry, { toolName: id, title: id, description: '历史配置'.repeat(50), connectionId: 'source' })
+      await mkdir(join(root, 'compositions', id), { recursive: true })
+      await writeFile(join(root, path), JSON.stringify(entry))
+      compositions.push({ id, path })
+    }
+    await writeFile(file, JSON.stringify({ schema_version: '2.0', compositions }))
+    const handler = createMcpHandler(root, { compositionsFile: file })
+    const measure = async run => {
+      const start = performance.now(), result = await run()
+      assert.equal(result.ok, true, JSON.stringify(result))
+      return { result, bytes: Buffer.byteLength(JSON.stringify(result)), ms: +(performance.now() - start).toFixed(2) }
+    }
+    const whole = await measure(() => handler('list', {}))
+    const cold = await measure(() => handler('compositionGet', { toolName: 'tool-0' }))
+    const read = t.mock.method(fs, 'readFileSync'), stat = t.mock.method(fs, 'statSync')
+    syncBuiltinESMExports()
+    let warm, reads, stats
+    try {
+      warm = await measure(() => handler('compositionGet', { toolName: 'tool-0' }))
+      reads = read.mock.calls.filter(({ arguments: [path] }) => typeof path === 'string' && path.startsWith(root)).length
+      stats = stat.mock.calls.filter(({ arguments: [path] }) => typeof path === 'string' && path.startsWith(root)).length
+    } finally { read.mock.restore(); stat.mock.restore(); syncBuiltinESMExports() }
+    assert.equal(reads, 0)
+    assert.equal(stats, size + 1)
+    assert.deepEqual(warm.result, cold.result)
+    assert.equal(warm.result.value.composition.publishedVersionId, whole.result.value.compositions[0].publishedVersionId)
+    const page = await measure(() => handler('catalogPage', {}))
+    assert.ok(page.bytes <= 8192)
+    t.diagnostic(JSON.stringify({ size, wholeBytes: whole.bytes, pointBytes: warm.bytes, pageBytes: page.bytes, rawListMs: whole.ms, coldPointMs: cold.ms, warmPointMs: warm.ms, packageReads: reads, metadataChecks: stats }))
+    const path = join(root, compositions.at(-1).path)
+    await writeFile(path, (await readFile(path, 'utf8')) + '\n')
+    assert.notEqual((await handler('compositionRevision', {})).value.revision, warm.result.value.revision)
+  }
+})
+
 async function loadMcpModule(native = false) {
   process.env.HARNESS_PROGRAM_ROOT = new URL('../../../', import.meta.url).pathname
   const outdir = await mkdtemp(join(tmpdir(), 'mcp-module-'))
@@ -1269,9 +1376,17 @@ test('目录清理失败不报成功，释放锁后可使用原 ID 继续清理'
   await writeFile(join(target, 'source.ts'), 'source')
   await writeFile(file, JSON.stringify({ schema_version: '2.0', compositions: [] }))
   const state = readCompositions(file)
+  const { createMcpHandler } = await loadMcpModule()
+  const handler = createMcpHandler(root, { compositionsFile: file })
   const remove = t.mock.method(fs, 'rmSync', () => { throw Object.assign(new Error('fixture'), { code: 'EACCES' }) })
   syncBuiltinESMExports()
-  try { assert.throws(() => writeCompositions(file, state.catalog, state.revision, 'probe'), /登记已移除.*清理失败.*EACCES/) }
+  try {
+    const result = await handler('deleteComposition', { compositionId: 'probe', revision: state.revision, receipt: 'compact' })
+    assert.equal(result.error.code, 'composition_cleanup_failed')
+    assert.equal(result.error.details.committed, true)
+    assert.equal(result.error.details.revision, readCompositions(file).revision)
+    assert.match(result.error.message, /登记已移除.*清理失败.*EACCES/)
+  }
   finally { remove.mock.restore(); syncBuiltinESMExports() }
   assert.equal(fs.existsSync(`${file}.lock`), false)
   assert.equal(fs.existsSync(target), true)

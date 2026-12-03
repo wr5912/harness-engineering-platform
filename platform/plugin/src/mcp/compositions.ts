@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ThreatBindings, ThreatStage } from './extension.ts'
 import { compositionQueries } from './definition.ts'
@@ -122,14 +122,24 @@ function validateCatalog(catalog: Catalog) {
   }
 }
 
-export function readCompositions(file: string, ownsLock = false) {
-  if (!ownsLock && existsSync(`${file}.lock`)) throw new Error('组合目录正在保存，请稍后重试')
-  const text = existsSync(file) ? readFileSync(file, 'utf8') : JSON.stringify({ schema_version: '1.0', compositions: [] })
+const emptyCatalog = JSON.stringify({ schema_version: '1.0', compositions: [] })
+const catalogRevision = (text: string, contents: string[]) => createHash('sha256').update([text, ...contents].join('\0')).digest('hex')
+
+function compositionPaths(document: any): { id: string; path: string }[] {
+  if (!Array.isArray(document.compositions)) throw new Error('组合包索引无效')
+  const ids = new Set<string>()
+  for (const item of document.compositions) {
+    if (!item || typeof item.id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(item.id) || item.path !== `compositions/${item.id}/composition.json` || ids.has(item.id)) throw new Error('组合包索引无效')
+    ids.add(item.id)
+  }
+  return document.compositions
+}
+
+function decodeCatalog(text: string, readPackage: (path: string) => string) {
   const document = JSON.parse(text)
   const contents: string[] = []
-  const catalog: Catalog = document.schema_version === '2.0' ? { schema_version: '1.0', compositions: document.compositions.map((item: any) => {
-    if (!item || typeof item.id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(item.id) || item.path !== `compositions/${item.id}/composition.json`) throw new Error('组合包索引无效')
-    const content = readFileSync(join(dirname(file), item.path), 'utf8')
+  const catalog: Catalog = document.schema_version === '2.0' ? { schema_version: '1.0', compositions: compositionPaths(document).map(item => {
+    const content = readPackage(item.path)
     contents.push(item.path, content)
     const entry = JSON.parse(content)
     if (entry.id !== item.id) throw new Error('组合包与索引身份不一致')
@@ -142,7 +152,52 @@ export function readCompositions(file: string, ownsLock = false) {
     entry.versions ??= []
     if (!entry.versions.some(version => version.versionId === entry.publishedVersionId)) entry.versions.push({ versionId: entry.publishedVersionId, publishedAt: entry.published.publishedAt, config: compositionConfig(entry.published) })
   }
-  return { catalog, revision: createHash('sha256').update([text, ...contents].join('\0')).digest('hex') }
+  return { catalog, revision: catalogRevision(text, contents) }
+}
+
+export function readCompositions(file: string, ownsLock = false) {
+  if (!ownsLock && existsSync(`${file}.lock`)) throw new Error('组合目录正在保存，请稍后重试')
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : emptyCatalog
+  return decodeCatalog(text, path => readFileSync(join(dirname(file), path), 'utf8'))
+}
+
+export function createCompositionReader(file: string) {
+  function stamp(path: string) {
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+    return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+  }
+  function versions(paths: string[]) {
+    return paths.map(path => stamp(path))
+  }
+  function checkLock() {
+    if (existsSync(`${file}.lock`)) throw new Error('组合目录正在保存，请稍后重试')
+  }
+  let cached: (ReturnType<typeof readCompositions> & {
+    index: ReturnType<typeof stamp>; paths: string[]; stamps: ReturnType<typeof versions>
+    byId: Map<string, CompositionEntry>; byName: Map<string, CompositionEntry>
+  }) | undefined
+  return () => {
+    checkLock()
+    const index = stamp(file)
+    if (cached && cached.index === index && versions(cached.paths).every((value, i) => value === cached!.stamps[i])) {
+      checkLock()
+      return cached
+    }
+    const text = index ? readFileSync(file, 'utf8') : emptyCatalog
+    const document = JSON.parse(text)
+    const paths = document.schema_version === '2.0' ? compositionPaths(document).map(item => join(dirname(file), item.path)) : []
+    const stamps = versions(paths)
+    const value = decodeCatalog(text, path => readFileSync(join(dirname(file), path), 'utf8'))
+    checkLock()
+    if (stamp(file) !== index || versions(paths).some((value, i) => value !== stamps[i])) throw new Error('编排目录在读取时发生变化，请稍后重读')
+    const byName = new Map<string, CompositionEntry>()
+    for (const entry of value.catalog.compositions) {
+      if (entry.draft) byName.set(entry.draft.toolName, entry)
+      if (entry.published) byName.set(entry.published.toolName, entry)
+    }
+    cached = { ...value, index, paths, stamps, byId: new Map(value.catalog.compositions.map(entry => [entry.id, entry])), byName }
+    return cached
+  }
 }
 
 export function writeCompositions(file: string, catalog: Catalog, expectedRevision: unknown, deletedId?: string) {
@@ -159,12 +214,16 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
   const lock = `${file}.lock`, descriptor = openSync(lock, 'wx')
   try {
     if (readCompositions(file, true).revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试')
+    let revision: string
     if (existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).schema_version === '2.0') {
       const backups = new Map<string, string | undefined>()
+      const contents: string[] = []
       try {
         for (const entry of catalog.compositions) {
-          const target = join(dirname(file), 'compositions', entry.id, 'composition.json')
+          const path = `compositions/${entry.id}/composition.json`
+          const target = join(dirname(file), path)
           const value = JSON.stringify(entry, null, 2) + '\n'
+          contents.push(path, value)
           const old = existsSync(target) ? readFileSync(target, 'utf8') : undefined
           if (value === old) continue
           backups.set(target, old)
@@ -172,20 +231,25 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
           writeFileSync(`${target}.tmp`, value); renameSync(`${target}.tmp`, target)
         }
         const index = { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) }
-        writeFileSync(`${file}.tmp`, JSON.stringify(index, null, 2) + '\n'); renameSync(`${file}.tmp`, file)
+        const text = JSON.stringify(index, null, 2) + '\n'
+        revision = catalogRevision(text, contents)
+        writeFileSync(`${file}.tmp`, text); renameSync(`${file}.tmp`, file)
       } catch (error) {
         for (const [target, value] of backups) { if (value === undefined) unlinkSync(target); else writeFileSync(target, value) }
         throw error
       }
     } else {
       const temp = `${file}.${process.pid}.tmp`
-      writeFileSync(temp, JSON.stringify(catalog, null, 2) + '\n')
+      const text = JSON.stringify(catalog, null, 2) + '\n'
+      revision = catalogRevision(text, [])
+      writeFileSync(temp, text)
       renameSync(temp, file)
     }
     if (deletedId) {
       try { rmSync(join(dirname(file), 'compositions', deletedId), { recursive: true, force: true }) }
-      catch (error) { throw new Error(`编排登记已移除，但资产目录清理失败（${(error as NodeJS.ErrnoException).code ?? '未知原因'}）；请核对目录后使用同一编排 ID 继续删除`) }
+      catch (error) { return { revision, cleanupError: `编排登记已移除，但资产目录清理失败（${(error as NodeJS.ErrnoException).code ?? '未知原因'}）；请核对目录后使用同一编排 ID 继续删除` } }
     }
+    return { revision }
   } finally { closeSync(descriptor); unlinkSync(lock) }
 }
 
