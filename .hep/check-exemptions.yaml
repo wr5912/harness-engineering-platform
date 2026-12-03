@@ -128,6 +128,11 @@
   expires: '2026-12-03'
 
 - id: C-REV-01
+  path: platform/plugin/src/business-control/gateway.ts
+  reason: 原生日程试点复用签名控制入口，签名信封与匿名实例校验增加一处嵌套。保留拒绝顺序，限期与现有控制入口复杂度一起复核。
+  expires: '2026-12-15'
+
+- id: C-REV-01
   path: platform/plugin/src/business-control/runtime.ts
   reason: 业务网关运行模块由独立构建入口装载。暂保留现有启动、来源及权限链路，后续一起核对静态入口识别和复杂度。
   expires: '2026-12-03'

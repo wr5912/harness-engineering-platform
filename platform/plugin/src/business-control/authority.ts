@@ -64,6 +64,12 @@ export async function businessPermissionAuditStore() {
   return { store: await import(module) as typeof import('../../../store/business-permission-audit.mts'), url }
 }
 
+export async function nativeScheduleAuthorityStore() {
+  const root = programRoot(), url = businessAuthorityUrl(loadEnvironment({ root }))
+  const module = pathToFileURL(join(root, 'platform/store/native-schedule.mts')).href
+  return { store: await import(module) as typeof import('../../../store/native-schedule.mts'), url }
+}
+
 async function externalAuthorityLocation() {
   const root = programRoot()
   try { lstatSync(platformEnvPath(root)) } catch (error) {

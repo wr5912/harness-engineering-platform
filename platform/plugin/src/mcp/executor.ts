@@ -494,9 +494,10 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
         workflowContext => {
           if (owner && context) workflowContext.sessionScoped = true
           if (owner && context && typeof validated.run_id === 'string') {
-            workflowContext.inputArtifact = (source, artifact) => {
-              registry.access!.assertRunRead(context, validated.run_id)
-              return runs.inputArtifact(validated.run_id, source, artifact, owner)
+            workflowContext.inputArtifact = (source, artifact, sourceRunId = validated.run_id) => {
+              if (typeof sourceRunId !== 'string') throw new Error('缺少原运行标识')
+              registry.access!.assertRunRead(context, sourceRunId)
+              return runs.inputArtifact(sourceRunId, source, artifact, owner)
             }
             workflowContext.once = async (key, call) => {
               const digest = compositionExecutionDigest([compositionId, key])

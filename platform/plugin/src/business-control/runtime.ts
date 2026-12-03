@@ -1,4 +1,5 @@
 import { background } from '../background.ts'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
@@ -22,6 +23,7 @@ import { FeedbackCaptureError, feedbackSelectionRequest, readNativeFeedback, typ
 import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorkspaceFileActions, businessWorkspacePathError } from './workspace-files.ts'
 import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessSessionFailure } from './request-diagnostics.ts'
 import { businessRuntimeInject } from './patch.ts'
+import type { ScheduleAdmission } from '../../../store/native-schedule.mts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
@@ -36,6 +38,10 @@ const generalReads = ['session/list', 'session/search', 'session/modelCatalog', 
   'pluginInventory/list', 'pluginManager/listBundles', 'pluginManager/listPlugins']
 /** 自动化任务当前按实例开放；任务目录尚未按访问者过滤，跨用户可见性作为已知缺陷记录。 */
 const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/history', 'schedule/delete', 'schedule/update', 'event:schedule/changed']
+const scheduleWrites = new Set(['schedule/create', 'schedule/edit', 'schedule/update', 'schedule/run'])
+const checkedScheduleRequest = new AsyncLocalStorage<string>()
+type ScheduleMutationGuard = (patch: Record<string, unknown>, signal: AbortSignal, id?: string) =>
+  Promise<{ kind: 'deny'; reason: string } | { expectedUpdatedAt: string | null } | undefined>
 const sessionActions = ['session/page', 'session/follow', 'session/projections', 'session/attachment', 'session/prompt', 'session/cancel', 'session/updateQueue', 'session/rename', 'session/fork', 'session/selectModel']
 const nativeFeedbackActions = ['messageFeedback/list', 'messageFeedback/put', 'messageFeedback/delete']
 const sessionEvents = ['event:api-session/activity', 'event:api-session/added', 'event:api-session/error', 'event:api-session/removed', 'event:api-session/status']
@@ -265,6 +271,21 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       return
     }
   }
+  async scheduleAdmission(sessionId: string, scheduleAdmission: ScheduleAdmission, signal: AbortSignal): Promise<boolean> {
+    const { binding, coordinatorOrigin, sharedSecretFile } = this.businessConfig
+    if (this.control.isUnrestrictedInstance(binding) || this.control.isAnonymousInstance(binding)) return false
+    const context = this.control.contextForSession(sessionId)
+    if (!context || !matchesInstance(context, binding) || context.subject.kind !== 'human' || this.control.isSharedContext(context)) return false
+    const url = new URL(`/control/${binding.instanceId}`, coordinatorOrigin)
+    const secret = readBusinessSecret(sharedSecretFile), nonce = randomBytes(24).toString('base64url')
+    const assertion = { binding, context, scheduleAdmission, nonce, issuedAt: Date.now() }
+    const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(signBusinessControlAssertion(secret, assertion, 'POST', url.pathname)),
+      signal: AbortSignal.any([signal, this.businessLifetime.signal, AbortSignal.timeout(2500)]) })
+    if (!response.ok) return false
+    const reply = verifyBusinessControlAssertion(secret, await response.json(), 'RESPONSE', url.pathname, binding, this.nonces)
+    return reply.requestDigest === nonce && reply.scheduleAdmitted === true
+  }
   private peerTrustKey(context: BusinessContext): string {
     const evidence = context.identity?.evidence
     return JSON.stringify([context.subject, evidence && { issuer: evidence.issuer, externalSubject: evidence.externalSubject, method: evidence.method, credentialRef: evidence.credentialRef, expiresAt: evidence.expiresAt }])
@@ -332,6 +353,8 @@ export function registerBusinessRemotePolicy(ctx: Context, control: BusinessCont
         resource: id === undefined ? { kind } : { kind, id }, role: { name: '业务归属', resource: kind, actions },
         condition(request: { action: string; args?: unknown }) {
           try {
+            if (scheduleWrites.has(request.action) && ctx.get('scheduleMutationGuard') &&
+              request.args !== undefined && checkedScheduleRequest.getStore() !== request.action) throw new Error('日程写入未核验')
             if (request.action === 'workspace/create' && !fixedWorkspaceRequest(request.args, workspacePath)) throw new Error('业务工作区使用服务端固定路径')
             const workspaceFile = businessWorkspaceFileActions.includes(request.action)
             const session = workspaceFile ? workspaceFileSession(request.args)
@@ -498,6 +521,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   })
   ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }),
     requiresAuthentication: () => !control.isAnonymousInstance(config.binding),
+    scheduleAdmission: (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) => connection.scheduleAdmission(sessionId, request, signal),
     basePath: config.basePath ?? `/agents/${config.binding.agentId}/instances/${config.binding.instanceId}/`, managedTools, resourceServers,
     currentIdentity: () => {
       const current = currentBusinessContext()
@@ -597,6 +621,26 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       let body = !streaming && ['POST', 'PUT', 'PATCH'].includes(req.method || '') ? await readBody(req) : undefined
       const envelope = body ? JSON.parse(body.toString()) : undefined
       const args = envelope?.payload?.args
+      const scheduleGuard = ctx.get('scheduleMutationGuard') as ScheduleMutationGuard | undefined
+      let checkedSchedule: string | undefined
+      if (scheduleGuard && scheduleWrites.has(endpoint)) {
+        const request = args?.request
+        if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('缺少日程操作参数')
+        if (endpoint !== 'schedule/create' && (typeof request.id !== 'string' || !request.id)) throw new Error('缺少日程标识')
+        if (endpoint === 'schedule/edit' && !['update', 'delete'].includes(request.action)) throw new Error('未知日程操作')
+        if (endpoint !== 'schedule/edit' || request.action === 'update') {
+          const patch = endpoint === 'schedule/run' ? { active: true } : endpoint === 'schedule/create' ? request : request.patch ?? request
+          const checked = await scheduleGuard(patch, lifetime.signal, endpoint === 'schedule/create' ? undefined : request.id)
+          if (checked && 'kind' in checked) throw new Error(checked.reason)
+          if (checked && 'expectedUpdatedAt' in checked && endpoint !== 'schedule/run') {
+            if (request.expectedUpdatedAt !== undefined && request.expectedUpdatedAt !== checked.expectedUpdatedAt)
+              throw new Error('日程版本已经变化，请查询当前状态')
+            request.expectedUpdatedAt = checked.expectedUpdatedAt
+            body = Buffer.from(JSON.stringify(envelope))
+          }
+        }
+        checkedSchedule = endpoint
+      }
       stage = 'runtime-session-context'
       const workspaceFile = businessWorkspaceFileActions.includes(endpoint)
       const session = workspaceFile ? workspaceFileSession(args)
@@ -633,7 +677,10 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       // 原生二进制入口仅接受 owner；仅在会话归属核对后为本次上传使用临时 Peer。
       const uploadPeer = upload && admission.peer.principal.kind !== 'owner' ? connection.createPeer({ principal: { kind: 'owner' } }) : undefined
       let response: Response
-      try { response = await withBusinessContext(context, () => fetchHandler.fetch(request, uploadPeer ?? admission.peer)) }
+      try {
+        const dispatch = () => withBusinessContext(context, () => fetchHandler.fetch(request, uploadPeer ?? admission.peer))
+        response = await (checkedSchedule ? checkedScheduleRequest.run(checkedSchedule, dispatch) : dispatch())
+      }
       finally { await uploadPeer?.dispose() }
       if (response.status >= 400) logBusinessSessionFailure(trace, stage, response.status)
       if (endpoint === 'workspace/create') {

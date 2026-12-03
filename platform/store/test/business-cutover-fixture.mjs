@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { setEnvironment } from '../../env/config.mts'
+import { useNativeScheduleAdmission } from '../native-schedule.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const cli = fileURLToPath(new URL('../../hep.mts', import.meta.url))
@@ -149,6 +150,30 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     assert.deepEqual(await outcome(), { active: true, epochs: 1, sessions: 1, restrictions: 1 })
     const expected = { sha: checked.sha256, backup: adopted.backup_audit_id, binding: updated.instance_binding_digest }
     assert.deepEqual(await events(), [{ ...expected, outcome: 'adopted' }, { ...expected, outcome: 'activated' }])
+
+    const binding = { workspaceId: workspace, instanceId: instance, runtimeGeneration: session.runtimeGeneration }
+    const admission = (request, target = session.sessionId, subject = session.subjectId) =>
+      useNativeScheduleAdmission(data, appFile, binding, target, subject, request)
+    const taskId = 'schedule-' + randomUUID()
+    const revision = new Date().toISOString()
+    const firstAt = new Date(Date.now() + 1000).toISOString()
+    const nextAt = new Date(Date.now() + 2500).toISOString()
+    assert.equal(await admission({ kind: 'check' }), true)
+    const registration = { kind: 'register', taskId, revision, nextAt: firstAt }
+    assert.equal(await admission(registration), true)
+    assert.equal(await admission(registration), false)
+    await wait(Math.max(0, Date.parse(firstAt) - Date.now() + 10))
+    const first = { kind: 'admit', taskId, occurrenceAt: firstAt, deliveredAt: firstAt, revision: firstAt, nextAt, messageId: 'first-message' }
+    assert.equal(await admission(first, 'other-session'), false)
+    assert.equal(await admission(first, session.sessionId, 'other-subject'), false)
+    assert.equal(await admission({ ...first, revision: new Date(Date.parse(firstAt) + 1).toISOString() }), false)
+    assert.deepEqual((await Promise.all([admission(first), admission(first)])).sort(), [false, true])
+    assert.equal(await admission({ ...first, messageId: 'duplicate-delivery' }), false)
+    await wait(Math.max(0, Date.parse(nextAt) - Date.now() + 10))
+    const last = { ...first, occurrenceAt: nextAt, deliveredAt: nextAt, revision: nextAt, nextAt: null }
+    assert.equal(await admission(last), false)
+    assert.equal(await admission({ ...last, messageId: 'last-message' }), true)
+    assert.equal(await admission({ ...last, messageId: 'replayed' }), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

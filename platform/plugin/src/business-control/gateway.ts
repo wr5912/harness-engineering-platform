@@ -2,7 +2,7 @@ import { background } from '../background.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { sharedInstanceIdentity, getBusinessControl } from './core.ts'
+import { sharedInstanceIdentity, getBusinessControl, type BusinessControl } from './core.ts'
 import { resolveGatewayInstance, type BusinessGatewayInstance, type RegisteredBusinessInstance } from './instance.ts'
 import { createAgentAccessHandler } from '../agent-access/index.ts'
 import { createExternalAccessHandler } from '../instances/external/index.ts'
@@ -12,6 +12,7 @@ import { FeedbackCaptureError, feedbackSelectionRequest, type FeedbackSelection,
 import { businessFeedbackPath } from './contracts.ts'
 import { runningPlatformEntry } from '../platform-entry.ts'
 import { BUSINESS_REQUEST_ID_HEADER, businessSessionAction, logBusinessProxyFailure, logBusinessSessionFailure } from './request-diagnostics.ts'
+import { nativeScheduleAuthorityStore } from './authority.ts'
 export { resolveBusinessInstance } from './instance.ts'
 export type { BusinessGatewayInstance, RegisteredBusinessInstance } from './instance.ts'
 import type { BusinessContext, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule, GatewayProviderRegistration } from './contracts.ts'
@@ -44,6 +45,24 @@ async function readControlRequest(req: IncomingMessage): Promise<Record<string, 
   const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('控制续租信封无效')
   return value
+}
+async function admitNativeSchedule(assetRoot: string, control: BusinessControl, binding: RegisteredBusinessInstance['binding'],
+  context: RuntimeAssertion['context'], request: NonNullable<RuntimeAssertion['scheduleAdmission']>, signal: AbortSignal): Promise<boolean> {
+  const pilots = control.config().nativeSchedulePilotInstances
+  if (!Array.isArray(pilots) || !pilots.includes(binding.instanceId)) return false
+  const sessionId = context?.scope.sessionId
+  if (!context || !sessionId || context.subject.kind !== 'human' || control.isSharedContext(context))
+    throw new Error('原生日程缺少独立的登录会话')
+  await control.refreshAuthority()
+  const current = control.contextForSession(sessionId)
+  if (!current || current.scope.runtimeGeneration !== binding.runtimeGeneration || current.scope.workspaceId !== binding.workspaceId
+    || current.scope.instanceId !== binding.instanceId || current.scope.agentId !== binding.agentId || current.sourceDigest !== binding.sourceDigest
+    || current.subject.id !== context.subject.id || current.subject.identitySource !== context.subject.identitySource
+    || current.subject.kind !== 'human' || control.isSharedContext(current)) throw new Error('原生日程会话归属已变更')
+  await control.revalidateIdentity(current, signal)
+  control.assert(current, 'session:prompt', [{ kind: 'session', id: sessionId }])
+  const { store, url } = await nativeScheduleAuthorityStore()
+  return store.useNativeScheduleAdmission(assetRoot, url, binding, sessionId, current.subject.id, request)
 }
 function escapeHtml(value: unknown): string { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;') }
 function renderBusinessGatewayHome(input: { identity?: AuthenticatedIdentity; availableAgents: { agentId: string }[]; anonymousInstances?: BusinessGatewayInstance[]; unavailableCount?: number; rules: AgentAccessRule[]; facts: RiskFact[]; restrictions: Restriction[]; authenticationMessage: string; managementUrl?: string; sessionEndpoint?: string; riskProvider: boolean; accessProvider: boolean; agentStatuses: { agentId: string; instanceId: string; pinnedSourceDigest?: string; status: AgentInstanceStatus }[]; operations: readonly OperationRule[] }): string {
@@ -332,6 +351,13 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         const body = await readControlRequest(req)
         const assertion = unrestricted ? readBusinessAssertionValue(body, instance.binding)
           : verifyBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), body, 'POST', req.url, instance.binding, controlNonces)
+        if (assertion.scheduleAdmission !== undefined) {
+          if (unrestricted || !body.assertion || body.assertion !== assertion || control.isAnonymousInstance(instance.binding))
+            throw new Error('原生日程试点需要受控的登录实例')
+          const scheduleAdmitted = await admitNativeSchedule(assetRoot, control, instance.binding, assertion.context, assertion.scheduleAdmission, lifetime.signal)
+          const reply = { ...assertionFor(instance), requestDigest: assertion.nonce, scheduleAdmitted }
+          return json(res, 200, signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
+        }
         control.recordAgentAuthentication(instance.binding)
         const acknowledgement = assertion.acknowledgement ?? assertion.snapshot
         if (!unrestricted && acknowledgement) control.acknowledge(instanceId, acknowledgement.restrictionVersion, acknowledgement.leaseId)
