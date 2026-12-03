@@ -37,6 +37,13 @@ const hideJourneyTestIds = (id?: string) => !id?.startsWith('journey-test-')
 const compositionTestExample = { scope: { assetIds: [123] } }
 const versionDigest = /^[0-9a-f]{64}$/
 
+function defaultCompositionVersion(entry: CompositionEntry) {
+  if (entry.draft) return { version: 'draft' as const, versionId: undefined, config: entry.draft }
+  if (entry.published) return { version: 'published' as const, versionId: entry.publishedVersionId, config: entry.published }
+  const latest = entry.versions?.at(-1)
+  if (latest) return { version: 'published' as const, versionId: latest.versionId, config: latest.config }
+}
+
 function publicationStorageKey(value: { workspace_id?: string }) {
   return `hep:mcp-publications:${document.baseURI}:${value.workspace_id ?? 'legacy'}`
 }
@@ -279,14 +286,26 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   const [testOpen, setTestOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const locatedComposition = useRef('')
+  type SchemaView = { inputSchema?: Record<string, unknown>; bindingError?: string }
+  const allEntries: (Omit<CompositionEntry, 'versions'> & SchemaView & { versions?: (NonNullable<CompositionEntry['versions']>[number] & SchemaView)[];
+    draftInputSchema?: Record<string, unknown>; draftBindingError?: string; reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
+  const entries = allEntries.filter(item => isVisibleMcpId(item.id))
+  const listItems = entries.flatMap(item => {
+    const fallback = defaultCompositionVersion(item)
+    return fallback ? [{ item, ...fallback }] : []
+  })
+  const requestedEntry = allEntries.find(item => item.id === target?.composition_id)
+  const requestedDefault = !target?.version && !target?.version_id && requestedEntry ? defaultCompositionVersion(requestedEntry) : undefined
+  const routeVersion = target?.version ?? requestedDefault?.version ?? 'published'
+  const routeVersionId = target?.version_id || requestedDefault?.versionId
   const routeMatchesSelection = !target?.composition_id || target.composition_id === selection?.id
-    && (!target.version || target.version === selection?.version) && target.version_id === selection?.versionId
+    && routeVersion === selection.version && routeVersionId === selection.versionId
   const result = routeMatchesSelection ? rawResult : null
   useEffect(() => {
     if (routeMatchesSelection) return
     actionId.current++
     setResult(null); setError(''); setNotice(''); setBusy(false)
-  }, [target?.composition_id, target?.version, target?.version_id])
+  }, [target?.composition_id, routeVersion, routeVersionId])
   useEffect(() => updates?.subscribe(() => {
     if (updates.getSnapshot().domains.includes('mcp')) background('mcp/client/refreshCatalog', refreshCatalog)
   }), [updates])
@@ -301,20 +320,14 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   }, [active, selection, onContext])
   useEffect(() => {
     if (!active || target?.page !== 'mcp' || target.tab !== 'composition' || !target.composition_id) return
-    const requested = data?.compositions?.find((item: CompositionEntry) => item.id === target.composition_id)
-    if (!target.version && !data) return
-    const next = { id: target.composition_id, version: target.version === 'draft' || (!target.version && requested?.draft) ? 'draft' as const : 'published' as const,
-      ...(target.version_id ? { versionId: target.version_id } : {}) }
+    if (!target.version && !target.version_id && !data) return
+    const next = { id: target.composition_id, version: routeVersion, versionId: routeVersionId }
     setSelection(current => current?.id === next.id && current.version === next.version && current.versionId === next.versionId ? current : next)
-  }, [active, data, target?.page, target?.tab, target?.composition_id, target?.version, target?.version_id])
+  }, [active, data, target?.page, target?.tab, target?.composition_id, routeVersion, routeVersionId])
   useEffect(() => {
     if (active && selection && !target?.composition_id) onNavigate?.({ page: 'mcp', tab: 'composition', composition_id: selection.id,
       version: selection.version, ...(selection.versionId ? { version_id: selection.versionId } : {}), replace: true })
   }, [active, selection, target?.composition_id, onNavigate])
-  type SchemaView = { inputSchema?: Record<string, unknown>; bindingError?: string }
-  const allEntries: (Omit<CompositionEntry, 'versions'> & SchemaView & { versions?: (NonNullable<CompositionEntry['versions']>[number] & SchemaView)[];
-    draftInputSchema?: Record<string, unknown>; draftBindingError?: string; reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
-  const entries = allEntries.filter(item => isVisibleMcpId(item.id))
   const hiddenSelection = !isVisibleMcpId(selection?.id)
   const entry = entries.find(item => item.id === selection?.id)
   const reviewTools = selection?.version === 'draft' ? entry?.reviewTools ?? [] : []
@@ -322,9 +335,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   const config = selection && (selection.version === 'draft' ? entry?.draft : selection.versionId ? frozenVersion?.config : entry?.published)
   useEffect(() => {
     if (!active || target?.page !== 'mcp' || target.tab !== 'composition') { locatedComposition.current = ''; return }
-    if (!target.composition_id || !data || hiddenSelection || selection?.id !== target.composition_id) return
-    const expectedVersion = target.version === 'draft' || (!target.version && entry?.draft) ? 'draft' : 'published'
-    if (selection.version !== expectedVersion || (target.version_id && selection.versionId !== target.version_id)) return
+    if (!target.composition_id || !data || hiddenSelection || !selection || !routeMatchesSelection) return
     const routeKey = `${target.composition_id}:${selection.version}:${selection.versionId ?? ''}`
     if (locatedComposition.current === routeKey) return
     const frame = requestAnimationFrame(() => {
@@ -334,7 +345,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       detailRef.current.focus({ preventScroll: true })
     })
     return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame) }
-  }, [active, target?.page, target?.tab, target?.composition_id, target?.version, target?.version_id, data, selection, entry, hiddenSelection])
+  }, [active, target?.page, target?.tab, target?.composition_id, data, selection, hiddenSelection, routeMatchesSelection])
   const historical = !hiddenSelection && selection?.version === 'published' && Boolean(selection.versionId) && selection.versionId !== entry?.publishedVersionId
   const selectionKey = selection ? `${selection.id}:${selection.version}:${selection.versionId ?? ''}` : ''
   const publication = selection && publications[selection.id]
@@ -451,8 +462,12 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     onCatalogChange(value)
     setSelection(current => {
       if (current || target?.composition_id) return current
-      const first = value.compositions.find((item: CompositionEntry) => isVisibleMcpId(item.id))
-      return first ? { id: first.id, version: first.draft ? 'draft' : 'published', ...(first.draft ? {} : { versionId: first.publishedVersionId }) } : null
+      for (const item of value.compositions as CompositionEntry[]) {
+        if (!isVisibleMcpId(item.id)) continue
+        const fallback = defaultCompositionVersion(item)
+        if (fallback) return { id: item.id, version: fallback.version, versionId: fallback.versionId }
+      }
+      return null
     })
   }
   const refreshCatalog = useQueuedRefresh(active, async () => {
@@ -648,7 +663,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   const versionOptions = entry ? [
     ...(entry.draft ? [{ value: 'draft', label: '草稿', group: '草稿' }] : []),
     ...(entry.published ? [{ value: entry.publishedVersionId ?? 'published', label: '当前发布版本', description: entry.publishedVersionId, group: '已发布' }] : []),
-    ...(entry.versions ?? []).filter(version => version.versionId !== entry.publishedVersionId).map(version => ({ value: version.versionId, label: `历史版本 ${version.versionId.slice(0, 12)}`, description: `${version.versionId} · ${version.publishedAt ?? '发布时间未记录'}`, group: '历史版本' })),
+    ...(entry.versions ?? []).filter(version => !entry.published || version.versionId !== entry.publishedVersionId).map(version => ({ value: version.versionId, label: `历史版本 ${version.versionId.slice(0, 12)}`, description: `${version.versionId} · ${version.publishedAt ?? '发布时间未记录'}`, group: '历史版本' })),
   ] : []
   const viewingDraft = selection?.version === 'draft'
   const versionStatus = viewingDraft
@@ -684,25 +699,23 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     <nav className="harness-card harness-composition-sidebar" aria-label="工具编排列表">
       <h2>工具组合编排{data && (catalogLoading || busy && pendingAction === 'list') && <LoadingIndicator label="刷新编排目录" />}</h2><div className="harness-mcp-actions"><button className="harness-primary" type="button" disabled={busy || !!editorDraft || !data} onClick={createDraft}>新建编排</button>
         <button type="button" disabled={busy || !!editorDraft} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>
-      <section aria-label="全部编排"><h3>{data ? `全部编排（${entries.length}）` : '全部编排'}</h3>
-        {!data ? null : entries.length ? <ul>{entries.map(item => {
-          const version = item.draft ? 'draft' : 'published'
-          const value = item[version]!
-          return <li key={item.id}><button type="button" disabled={busy || !!editorDraft} aria-current={selection?.id === item.id ? 'true' : undefined} onClick={() => select(item, version, version === 'published' ? item.publishedVersionId : undefined)}>
+      <section aria-label="全部编排"><h3>{data ? `全部编排（${listItems.length}）` : '全部编排'}</h3>
+        {!data ? null : listItems.length ? <ul>{listItems.map(({ item, config: value, version, versionId }) =>
+          <li key={item.id}><button type="button" disabled={busy || !!editorDraft} aria-current={selection?.id === item.id ? 'true' : undefined} onClick={() => select(item, version, versionId)}>
             <span>{value.title}</span><small>{value.toolName}</small>
-            <span className="harness-composition-status">{item.published && <span data-state="published">已发布</span>}{item.draft && <span data-state="draft">有草稿</span>}</span>
+            <span className="harness-composition-status">{item.published && <span data-state="published">已发布</span>}{item.draft && <span data-state="draft">有草稿</span>}{!item.published && !item.draft && <span>仅历史版本</span>}</span>
           </button></li>
-        })}</ul> : <p>暂无编排</p>}
+        )}</ul> : <p>暂无编排</p>}
       </section>
     </nav>
     <section ref={detailRef} tabIndex={-1} className="harness-card harness-composition-detail" aria-label="组合编排详情" role={fullscreen ? 'dialog' : undefined} aria-modal={fullscreen ? true : undefined}>
-      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editorDraft} options={entries.map(item => ({ value: item.id, label: (item.draft ?? item.published)!.title, description: (item.draft ?? item.published)!.toolName }))} onChange={id => { const item = entries.find(item => item.id === id); if (item) select(item, item.draft ? 'draft' : 'published', item.draft ? undefined : item.publishedVersionId, false) }}/><button type="button" disabled={busy || !!editorDraft || !data} onClick={createDraft}>新建编排</button><button type="button" disabled={busy || !!editorDraft} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>}
+      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editorDraft} options={listItems.map(({ item, config }) => ({ value: item.id, label: config.title, description: config.toolName }))} onChange={id => { const row = listItems.find(({ item }) => item.id === id); if (row) select(row.item, row.version, row.versionId, false) }}/><button type="button" disabled={busy || !!editorDraft || !data} onClick={createDraft}>新建编排</button><button type="button" disabled={busy || !!editorDraft} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>}
       <div className="harness-composition-topbar">
         <button type="button" className="harness-composition-list-toggle" aria-expanded={listOpen && !fullscreen} disabled={fullscreen} onClick={() => setListOpen(!listOpen)}>{listOpen ? '收起列表' : '展开列表'}</button>
         <h2>{editor ? (editor.id ? '编辑草稿' : '新建编排') : config?.title ?? '工具组合编排'}</h2>
         {!editor && config && <>
           <SearchSelect className="harness-composition-version" label="编排版本" value={selection?.version === 'draft' ? 'draft' : selection?.versionId ?? entry?.publishedVersionId ?? 'published'} options={versionOptions} disabled={busy} onChange={value => select(entry!, value === 'draft' ? 'draft' : 'published', value === 'draft' || value === 'published' ? undefined : value, false)}/>
-          <button type="button" disabled={busy || hiddenEditor} onClick={() => { setEditor({ id: entry!.id, revision: data.revision, value: { ...(entry!.draft ?? config!) } }); setResult(null); setError('') }}>{entry?.draft ? '继续编辑草稿' : '编辑'}</button>
+          {entry && (entry.draft || entry.published) && <button type="button" disabled={busy || hiddenEditor} onClick={() => { setEditor({ id: entry.id, revision: data.revision, value: { ...(entry.draft ?? config) } }); setResult(null); setError('') }}>{entry.draft ? '继续编辑草稿' : '编辑'}</button>}
           <Menu open={moreOpen} onClose={() => setMoreOpen(false)} portal align="end" anchor={<button ref={moreRef} type="button" aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>更多</button>}>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('config') }}>查看配置</MenuItemButton>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('source') }}>查看编排代码</MenuItemButton>
@@ -729,8 +742,9 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       {conflict && <section className="harness-composition-conflict" role="alert"><h3>编排目录版本冲突</h3><p>当前编辑基于版本 <code>{editor?.revision.slice(0, 12)}</code>，页面已读取的目录版本为 <code>{data?.revision?.slice(0, 12)}</code>。本地草稿仍在编辑器中；请先取回草稿，再读取最新内容并手工重应用修改。</p>
         <div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(editor!.value, false)}>复制本地草稿</button><button type="button" onClick={() => exportDraft(editor!.value, true)}>下载本地草稿</button><button type="button" disabled={busy} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>读取最新目录</button>{data && editor?.revision !== data.revision && <button type="button" onClick={() => {
           const latest = entries.find(item => item.id === editor!.id)
-          setRecoveryDraft(editor); setEditor(latest ? { id: latest.id, revision: data.revision, value: structuredClone(latest.draft ?? latest.published!) } : null)
-          setConflictDetected(false); setNotice(latest ? '已装载最新内容。保留的本地草稿可复制或下载，请手工重应用修改后保存。' : '原编排已不存在；本地草稿仍可复制或下载。')
+          const latestConfig = latest?.draft ?? latest?.published
+          setRecoveryDraft(editor); setEditor(latestConfig ? { id: latest?.id, revision: data.revision, value: structuredClone(latestConfig) } : null)
+          setConflictDetected(false); setNotice(latestConfig ? '已装载最新内容。保留的本地草稿可复制或下载，请手工重应用修改后保存。' : latest ? '原编排仅有历史版本；本地草稿仍可复制或下载。' : '原编排已不存在；本地草稿仍可复制或下载。')
         }}>以最新版本继续编辑</button>}</div>
       </section>}
       {recoveryDraft && isVisibleMcpId(recoveryDraft.id) && <section className="harness-composition-conflict" role="status"><h3>保留的本地草稿</h3><p>原草稿基于版本 <code>{recoveryDraft.revision.slice(0, 12)}</code>；重新读取目录后请逐项核对并手工重应用。刷新页面前请复制或下载。</p><div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(recoveryDraft.value, false)}>复制保留草稿</button><button type="button" onClick={() => exportDraft(recoveryDraft.value, true)}>下载保留草稿</button><button type="button" onClick={() => setRecoveryDraft(null)}>放弃保留草稿</button></div></section>}

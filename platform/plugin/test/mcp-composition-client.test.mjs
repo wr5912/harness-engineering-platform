@@ -152,6 +152,37 @@ test('组合深链恢复冻结发布版本，失效版本不回退到当前发�
   assert.equal(ui.calls.at(-1).payload.versionId, 'c'.repeat(64))
 })
 
+test('仅有历史发布的编排保留在桌面与移动列表中，并打开冻结版本', async () => {
+  const id = 'archived-composition', versionId = 'd'.repeat(64)
+  const title = '归档编排标题', config = { ...oldConfig, title, toolName: 'archived_tool' }
+  const target = { page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: oldId }
+  const extraCompositions = [{ id, versions: [{ versionId: oldId, config: oldConfig }, { versionId, config }] }]
+  for (const narrow of [false, true]) {
+    const ui = workbench(target, { extraCompositions, narrow })
+    await ui.settle()
+    assert.ok(ui.text().includes('旧发布标题'))
+    if (narrow) {
+      const picker = ui.nodes().find(node => node.props?.label === '选择编排')
+      assert.equal(picker.props.options.find(option => option.value === id)?.label, title)
+      picker.props.onChange(id)
+    } else {
+      ui.nodes().find(node => node.type === 'button' && ui.text(node).includes(title)).props.onClick()
+    }
+    await ui.settle()
+    assert.equal(ui.navigations.at(-1).version_id, versionId)
+    assert.equal(ui.calls.findLast(call => call.endpoint === 'mcp/compositionGraph').payload.versionId, versionId)
+    assert.match(ui.text(), /历史发布版本，只读查看/)
+    assert.equal(ui.button('测试（dry）'), undefined)
+    assert.equal(ui.button('编辑'), undefined)
+    ui.setTarget({ page: 'mcp', tab: 'composition', composition_id: id })
+    await ui.settle()
+    assert.match(ui.text(), /历史发布版本，只读查看/)
+    ui.setTarget({ page: 'mcp', tab: 'composition', composition_id: id, version: 'published' })
+    await ui.settle()
+    assert.match(ui.text(), /当前发布版本已不存在/)
+  }
+})
+
 test('草稿深链显示当前发布状态和版本 ID，并可切换到发布版本', async () => {
   const draftRoute = id => ({ page: 'mcp', tab: 'composition', composition_id: id, version: 'draft' })
   const draft = { ...currentConfig, title: '待编辑草稿', toolName: 'find_asset_draft' }
@@ -296,6 +327,22 @@ test('组合目录冲突后保留草稿，读取最新并手工重应用再保�
   assert.equal(save.payload.revision, 'r2')
   assert.equal(save.payload.draft.title, '手工合并后的标题')
   assert.match(ui.text(), /手工合并后的标题/)
+})
+
+test('编排下架并移除草稿时仍能取回正在编辑的内容', async () => {
+  const id = 'composition-one'
+  const ui = workbench({ page: 'mcp', tab: 'composition', composition_id: id, version: 'published', version_id: currentId })
+  await ui.settle()
+  ui.button('编辑').props.onClick(); ui.render()
+  ui.nodes().find(node => node.type === 'input' && node.props.value?.includes('标题')).props.onChange({ target: { value: '待保存标题' } }); ui.render()
+  ui.externalUpdate({ revision: 'r2', connections: [], extension: null,
+    compositions: [{ id, versions: [{ versionId: currentId, config: currentConfig }] }] })
+  await ui.settle()
+  ui.button('以最新版本继续编辑').props.onClick(); ui.render()
+  assert.match(ui.text(), /原编排仅有历史版本/)
+  assert.equal(ui.button('编辑'), undefined)
+  ui.button('复制保留草稿').props.onClick(); await new Promise(setImmediate)
+  assert.equal(JSON.parse(ui.copied.at(-1)).title, '待保存标题')
 })
 
 test('执行 A 时路由切换到 B，旧回执不会显示在 B 或解除 B 的忙碌状态', async () => {
