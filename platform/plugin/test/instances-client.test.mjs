@@ -1489,6 +1489,32 @@ test('缺失实例深链不请求日志，提供保留对象的只读重试与�
   assert.equal(ui.nodes().some(node => node.props?.className === 'instance-detail-route-notice'), false)
 })
 
+test('反馈深链的原实例被移除或以同名重建时保留原始反馈入口', async () => {
+  const feedback_id = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f'
+  const target = { page: 'instances', instance_name: 'basic-instance', agent_id: 'basic-agent', feedback_id,
+    runtime_generation: 'historical-generation' }
+  let message = '未找到实例 basic-instance'
+  const ui = page({ target, instances: [], respond(endpoint, payload) {
+    if (endpoint !== 'instances/detail') return
+    assert.equal(payload.expected_runtime_generation, 'historical-generation')
+    return { ok: false, error: { message } }
+  } })
+  await ui.settle()
+  assert.match(ui.text(), /不存在或已移除/)
+  ui.button('返回反馈详情').props.onClick()
+  const returned = ui.navigations.at(-1)
+  assert.deepEqual(JSON.parse(JSON.stringify(returned)), { page: 'evaluation', tab: 'feedback', agent_id: 'basic-agent', feedback_id })
+  ui.setTarget(returned)
+  message = '当前登记的运行代次与反馈记录不一致，请返回反馈查看原始证据。'
+  ui.setTarget(target)
+  await ui.settle()
+  assert.match(ui.text(), /运行代次与反馈记录不一致/)
+  ui.invalidate()
+  await ui.settle()
+  assert.match(ui.text(), /运行代次与反馈记录不一致/)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/logs'), false)
+})
+
 test('实例来源运行历史在评测中心维护，实例页仅保留固定来源跳转', async () => {
   const ui = page()
   await ui.settle(); ui.button('详情').props.onClick(); await ui.settle()

@@ -49,6 +49,7 @@ export interface FeedbackListFilter {
   agent_id?: string
   feedback_id?: string
   case_id?: string
+  case_association?: 'linked' | 'unlinked'
   instance_id?: string
   rating?: FeedbackRating
   state?: FeedbackState | 'missing'
@@ -192,7 +193,8 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => db.transaction().execute(async transaction => {
         await assertWorkspace(transaction, workspace)
         await sql`update hep.feedback_records set state = 'pending-review', updated_at = now()
-          where workspace_id = ${workspace.id} and id = ${id} and state = 'received'`.execute(transaction)
+          where workspace_id = ${workspace.id} and id = ${id}
+            and (state = 'received' or (state = 'retryable' and turn_evidence is not null and turn_evidence <> '[]'::jsonb))`.execute(transaction)
         const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
         return row ? rowValue(row) : undefined
@@ -229,6 +231,8 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
           ${filter.agent_id ? sql`and agent_id = ${filter.agent_id}` : sql``}
           ${filter.feedback_id ? sql`and id = ${filter.feedback_id}` : sql``}
           ${filter.case_id ? sql`and applied_case_id = ${filter.case_id}` : sql``}
+          ${filter.case_association === 'linked' ? sql`and applied_case_id is not null`
+            : filter.case_association === 'unlinked' ? sql`and applied_case_id is null` : sql``}
           ${filter.instance_id ? sql`and instance_id = ${filter.instance_id}` : sql``}
           ${filter.rating ? sql`and rating = ${filter.rating}` : sql``}
           ${filter.state === 'missing' ? sql`and state in ('received', 'pending-review')

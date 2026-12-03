@@ -999,7 +999,10 @@ export function EvaluationPage({ rpc, updates, onAssistant, onContext, target, o
         onChange={value => changeScope(value)} options={[{ value: '', label: '选择智能体' }, ...agents.map(agent => ({ value: agent.id, label: agentName(agent.id) }))]} /></label>}
       onBusy={setFeedbackBusy} onAssistant={onAssistant}
       onFeedback={(feedbackId, instance) => chooseTab('feedback', { feedback_id: feedbackId || undefined, instance_name: instance || undefined })}
-      onReturnToInstance={name => onNavigate?.({ page: 'instances', instance_name: name })}
+      onReturnToInstance={(name, agentId, feedback) => onNavigate?.({
+        page: 'instances', instance_name: name, agent_id: agentId,
+        ...(feedback && { feedback_id: feedback.id, runtime_generation: feedback.runtime_generation }),
+      })}
       onCase={(id, feedbackId) => openFeedbackCase(id, feedbackId)}
       onEvaluate={(id, feedbackId) => openFeedbackCase(id, feedbackId, true)} />
     <section role="tabpanel" id="evaluation-panel-runs" aria-labelledby="evaluation-tab-runs" hidden={tab !== 'runs' || !runId}>

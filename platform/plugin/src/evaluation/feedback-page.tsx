@@ -10,7 +10,7 @@ import { CaseCreationDialog, type CreatedCaseDocument } from './cases-editor.tsx
 type FeedbackRow = Omit<FeedbackRecord, 'turn_evidence'> & { evidence_available: boolean }
 type FeedbackPreview = { feedback_id: string; candidate: { agent_id: string; instance_id: string; turn_evidence?: FeedbackTurn[] } }
 type FeedbackList = { items: FeedbackRow[]; next?: string; instances?: string[] }
-type Filter = { instance: string; rating: string; state: string }
+type Filter = { instance: string; rating: string; association: string }
 type CaseReceipt = { feedbackId: string; caseId: string; recovered: boolean; kind?: FeedbackCaseLink }
 type Props = PlatformPageProps & {
   active: boolean
@@ -22,21 +22,18 @@ type Props = PlatformPageProps & {
   onFeedback(id: string, instance: string): void
   onCase(id: string, feedbackId: string): void
   onEvaluate(id: string, feedbackId: string): void
-  onReturnToInstance?(name: string): void
+  onReturnToInstance?(name: string, agentId: string, feedback?: Pick<FeedbackRow, 'id' | 'runtime_generation'>): void
   onBusy?(busy: boolean): void
   onAssistant?(task: string, context: Record<string, unknown>): Promise<void>
-}
-const states: Record<FeedbackRecord['state'], string> = {
-  received: '待处理', 'pending-review': '待确认', accepted: '已纳入用例', rejected: '暂不采用', retryable: '待重试',
 }
 const resolutions: Record<NonNullable<FeedbackRecord['user_resolution']>, string> = {
   resolved: '已确认解决', unresolved: '尚未解决', unverified: '还没验证',
 }
-const defaults: Filter = { instance: '', rating: '', state: '' }
+const defaults: Filter = { instance: '', rating: '', association: '' }
 const ratingLabel = (rating: FeedbackRecord['rating']) => rating === 'positive' ? '点赞' : '点踩'
 const rowTitle = (row: FeedbackRow) => row.note?.trim().split(/\r?\n/, 1)[0] || (ratingLabel(row.rating) + '反馈')
-const rowState = (row: FeedbackRow) => row.case_link_kind === 'evidence' ? '证据已关联'
-  : !row.evidence_available && ['received', 'pending-review'].includes(row.state) ? '待补充' : states[row.state]
+const resolutionLabel = (row: FeedbackRow) => row.user_resolution ? resolutions[row.user_resolution] : '未填写'
+const caseStatus = (row: FeedbackRow) => row.applied_case_id ? '已关联' : row.state === 'rejected' ? '不收录为用例' : '未关联'
 
 async function feedbackCall<T>(rpc: PlatformPageProps['rpc'], action: string, payload: Record<string, unknown>, timeout = '读取评测反馈'): Promise<T> {
   const reply = await withUiRequestTimeout(rpc.call(CHANNEL, 'agents/' + action, payload), timeout)
@@ -79,9 +76,8 @@ function FeedbackFilters({ instanceIds, filter, onChange }: { instanceIds: strin
     <label>用户评价<select aria-label="筛选用户评价" value={filter.rating} onChange={event => onChange({ ...filter, rating: event.target.value })}>
       <option value="">全部评价</option><option value="positive">点赞</option><option value="negative">点踩</option>
     </select></label>
-    <label>处理进度<select aria-label="筛选处理进度" value={filter.state} onChange={event => onChange({ ...filter, state: event.target.value })}>
-      <option value="">全部进度</option>{Object.entries(states).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      <option value="missing">待补充</option>
+    <label>用例关联<select aria-label="筛选用例关联" value={filter.association} onChange={event => onChange({ ...filter, association: event.target.value })}>
+      <option value="">全部</option><option value="unlinked">未关联</option><option value="linked">已关联</option>
     </select></label>
   </div>
 }
@@ -89,11 +85,12 @@ function FeedbackFilters({ instanceIds, filter, onChange }: { instanceIds: strin
 function FeedbackTable({ rows, onOpen }: { rows: FeedbackRow[]; onOpen(id: string): void }) {
   return <div className="harness-table-scroll" role="region" aria-label="评测反馈列表，可横向滚动" tabIndex={0}>
     <table className="harness-eval-run-table harness-eval-feedback-table" aria-label="评测反馈列表">
-      <thead><tr><th>反馈摘要</th><th>用户评价</th><th>处理进度</th><th>更新时间</th><th>操作</th></tr></thead>
+      <thead><tr><th>反馈摘要</th><th>用户评价</th><th>用户报告解决情况</th><th>用例关联</th><th>更新时间</th><th>操作</th></tr></thead>
       <tbody>{rows.map(row => <tr key={row.id}>
         <td data-label="反馈摘要"><strong>{rowTitle(row)}</strong><small className="harness-eval-muted">{row.instance_id}</small></td>
-        <td data-label="用户评价">{ratingLabel(row.rating)}{row.user_resolution && <small>用户报告{resolutions[row.user_resolution]}</small>}</td>
-        <td data-label="处理进度"><span className="harness-eval-badge">{rowState(row)}</span></td>
+        <td data-label="用户评价">{ratingLabel(row.rating)}</td>
+        <td data-label="用户报告解决情况">{resolutionLabel(row)}</td>
+        <td data-label="用例关联"><span className="harness-eval-badge">{caseStatus(row)}</span>{row.applied_case_id && <small>{row.applied_case_id}</small>}</td>
         <td data-label="更新时间"><time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleString('zh-CN')}</time></td>
         <td data-label="操作"><button type="button" onClick={() => onOpen(row.id)} aria-label={'查看反馈 ' + rowTitle(row)}>查看反馈</button></td>
       </tr>)}</tbody>
@@ -104,16 +101,18 @@ function FeedbackTable({ rows, onOpen }: { rows: FeedbackRow[]; onOpen(id: strin
 type TraceReceipt = { feedback_id: string; status: 'unavailable' }
   | { feedback_id: string; status: 'archived'; trace_sha256: string; trace: FeedbackTraceSnapshot }
 
-function Evidence({ rpc, active, row, turns }: PlatformPageProps & { active: boolean; row: FeedbackRow; turns: FeedbackTurn[] }) {
+function Evidence({ rpc, active, row, turns, children }: PlatformPageProps & {
+  active: boolean; row: FeedbackRow; turns?: FeedbackTurn[]; children?: ReactNode
+}) {
   const [traceOpen, setTraceOpen] = useState(false)
   const trace = useFeedbackData<TraceReceipt>(rpc, 'feedback/selected-trace', traceOpen ? { feedback_id: row.id } : undefined, active)
   const receipt = trace.data?.feedback_id === row.id ? trace.data : undefined
   return <section aria-label="原始交互与证据" className="harness-eval-feedback-evidence">
     <h3>原始交互与证据</h3>
-    {turns.length > 0 && <small>提交时保存的脱敏轮次与工具摘要</small>}
     {row.note && <><h4>用户反馈</h4><p>{row.note}</p></>}
-    {row.user_resolution && <p>用户报告{resolutions[row.user_resolution]}。平台待核验。</p>}
-    {turns.length ? <ol className="harness-eval-turns">{turns.map((turn, index) => <li key={turn.id}>
+    {children}
+    {!!turns?.length && <small>提交时保存的脱敏轮次与工具摘要</small>}
+    {turns?.length ? <ol className="harness-eval-turns">{turns.map((turn, index) => <li key={turn.id}>
       <h4>选中第 {index + 1} 轮</h4>
       <h5>用户输入</h5>{turn.inputs.map(message => <p key={message.id}>{message.text}{message.excerpt && <small>（摘录）</small>}</p>)}
       <h5>原回复</h5>{turn.replies.map(message => <p key={message.id}>{message.text}{message.excerpt && <small>（摘录）</small>}
@@ -121,8 +120,8 @@ function Evidence({ rpc, active, row, turns }: PlatformPageProps & { active: boo
       {!!turn.tools.length && <details><summary>工具回执</summary><ul>
         {turn.tools.map(tool => <li key={tool.id}>{tool.name} · {tool.failed ? '执行失败' : tool.result_sha256 ? '已收到结果摘要' : '缺少执行结果'}</li>)}
       </ul></details>}
-    </li>)}</ol> : <p>缺少所选轮次证据，整理用例前请核对来源。</p>}
-    {turns.length > 0 && <>
+    </li>)}</ol> : turns && <p>此反馈缺少所选轮次证据。</p>}
+    {!!turns?.length && <>
       <button type="button" aria-expanded={traceOpen} onClick={() => setTraceOpen(open => !open)}>{traceOpen ? '收起所选原始轨迹' : '查看所选原始轨迹'}</button>
       {traceOpen && <div role="region" aria-label="所选原始轨迹">
         {trace.loading ? <LoadingIndicator label="读取所选原始轨迹" />
@@ -134,7 +133,7 @@ function Evidence({ rpc, active, row, turns }: PlatformPageProps & { active: boo
     </>}
     <details><summary>反馈提交时的实例版本与选轮</summary>
       <dl><dt>登记来源</dt><dd>{row.source_id}</dd><dt>登记来源摘要</dt><dd><code>{row.source_digest}</code></dd>
-        <dt>运行代次</dt><dd>{row.runtime_generation}</dd><dt>会话</dt><dd>{row.session_id}</dd>
+        <dt>运行代次</dt><dd>{row.runtime_generation}</dd><dt>原生反馈版本</dt><dd>{row.native_version}</dd><dt>会话</dt><dd>{row.session_id}</dd>
         <dt>被评回复</dt><dd>{row.message_id}</dd><dt>所选轮次</dt><dd>{row.selected_turn_ids.join('、')}</dd></dl>
     </details>
   </section>
@@ -178,13 +177,12 @@ function LinkedCase({ rpc, row, caseId, receipt, onCase, onEvaluate }: PlatformP
 function ExistingCaseChoice({ rpc, feedbackId, active, disabled, onChoose }: PlatformPageProps & {
   feedbackId: string; active: boolean; disabled: boolean; onChoose(caseId: string, kind: FeedbackCaseLink): void
 }) {
-  const [expanded, setExpanded] = useState(false)
   const [caseId, setCaseId] = useState('')
   const options = useFeedbackData<{ cases: { id: string; title: string }[] }>(rpc, 'feedback/case-options',
-    { feedback_id: feedbackId }, active && expanded)
+    { feedback_id: feedbackId }, active)
   const cases = options.data?.cases ?? []
-  return <details onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary>使用已有用例</summary>
+  const canChoose = !disabled && !options.loading && !options.error && cases.some(item => item.id === caseId)
+  return <>
     {options.loading && <LoadingIndicator label="读取已有用例" />}
     {options.error && <p role="alert">{options.error} <button type="button" onClick={options.reload}>重试</button></p>}
     {!options.loading && !options.error && !cases.length && <p>当前智能体暂无可关联用例。</p>}
@@ -193,10 +191,10 @@ function ExistingCaseChoice({ rpc, feedbackId, active, disabled, onChoose }: Pla
         <option value="">选择用例</option>
         {cases.map(item => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
       </select></label>
-      <div className="harness-eval-actions"><button type="button" disabled={!caseId || disabled} onClick={() => onChoose(caseId, 'amended')}>补充已有用例</button>
-        <button type="button" disabled={!caseId || disabled} onClick={() => onChoose(caseId, 'evidence')}>仅关联证据</button></div>
     </>}
-  </details>
+    <div className="harness-eval-actions"><button type="button" disabled={!canChoose} onClick={() => onChoose(caseId, 'evidence')}>仅关联证据</button>
+      <button type="button" disabled={!canChoose} onClick={() => onChoose(caseId, 'amended')}>补充已有用例</button></div>
+  </>
 }
 
 export function CaseFeedbackLink({ rpc, agentId, caseId, active, onOpen }: PlatformPageProps & {
@@ -215,19 +213,20 @@ export function CaseFeedbackLink({ rpc, agentId, caseId, active, onOpen }: Platf
 export function FeedbackPage(props: Props) {
   const { rpc, active, agentId, feedbackId, instanceName, onFeedback } = props
   const [scope, setScope] = useState({ agentId, instanceName, filter: { ...defaults, instance: instanceName } })
+  const [organizing, setOrganizing] = useState('')
   const [editor, setEditor] = useState('')
   const [caseLink, setCaseLink] = useState<{ caseId: string; kind: FeedbackCaseLink }>()
   const [editorBusy, setEditorBusy] = useState(false)
   const [receipt, setReceipt] = useState<CaseReceipt>()
   const [action, setAction] = useState<{ id: string; busy?: boolean; error?: string }>()
   const [pagination, setPagination] = useState<{ key: string; history: string[] }>()
-  const filter = scope.agentId === agentId && scope.instanceName === instanceName ? scope.filter : { ...defaults, instance: instanceName }
-  const setFilter = (next: Filter) => setScope({ agentId, instanceName, filter: next })
+  const filter = scope.agentId === agentId && (scope.instanceName === instanceName || (!!feedbackId && !instanceName))
+    ? scope.filter : { ...defaults, instance: instanceName }
   const key = JSON.stringify([agentId, filter])
   const history = pagination?.key === key ? pagination.history : []
   const list = useFeedbackData<FeedbackList>(rpc, 'feedback/list', agentId && !feedbackId ? {
     agent_id: agentId, instance_id: filter.instance || undefined, rating: filter.rating || undefined,
-    state: filter.state || undefined, limit: 25, after: history.at(-1), include_instances: true,
+    case_association: filter.association || undefined, limit: 25, after: history.at(-1), include_instances: true,
   } : undefined, active)
   const detail = useFeedbackData<FeedbackList>(rpc, 'feedback/list',
     agentId && feedbackId ? { agent_id: agentId, feedback_id: feedbackId } : undefined, active)
@@ -239,14 +238,19 @@ export function FeedbackPage(props: Props) {
     && preview.data.candidate.instance_id === row.instance_id ? preview.data.candidate : undefined
   const evidenceReady = !!row?.evidence_available && !!evidence?.turn_evidence?.length && !preview.loading && !preview.error
   const selectedReceipt = receipt?.feedbackId === row?.id ? receipt : undefined
-  const caseId = row?.applied_case_id ?? selectedReceipt?.caseId
+  const caseId = row?.applied_case_id
   const editing = !!row && editor === row.id && !caseId
+  const organizingCase = !!row && organizing === row.id
+  const checkingReceipt = !!selectedReceipt && caseId !== selectedReceipt.caseId
   const busy = action?.id === row?.id && !!action?.busy || editing && editorBusy
   useEffect(() => { props.onBusy?.(busy); return () => props.onBusy?.(false) }, [busy, props.onBusy])
 
   function navigate(id: string) {
     if (busy) return
     setAction(undefined)
+    setOrganizing('')
+    setEditor('')
+    if (!id && row) list.reload()
     onFeedback(id, filter.instance)
   }
 
@@ -266,12 +270,36 @@ export function FeedbackPage(props: Props) {
     setReceipt({ feedbackId: id, caseId: result.case.id, recovered: result.recovered === true, kind: result.case_link_kind })
   }
 
+  async function startAssistant(selected: FeedbackRow, analysis: boolean) {
+    setAction({ id: selected.id, busy: true })
+    try {
+      if (!analysis && selected.state === 'retryable') {
+        const { feedback } = await feedbackCall<{ feedback: FeedbackRecord }>(rpc, 'feedback/mark-pending-review',
+          { feedback_id: selected.id }, '恢复用例复核')
+        detail.reload()
+        if (feedback?.id !== selected.id || feedback.state !== 'pending-review') throw new Error('无法恢复用例复核，请重新核对反馈。')
+      }
+      await props.onAssistant?.(analysis
+        ? '请只读分析这条评测反馈。用 agents/feedback/candidate-preview 按当前反馈编号读取保存的证据，必要时用 agents/feedback/selected-trace 读取同一反馈的已选轨迹。结合用户报告、被评回复和工具回执，分别说明观察到的事实、可能原因、证据缺口与下一步验证。实例已移除或证据缺失时，说明还能从哪些现有证据判断。请勿保存草稿、修改配置或文件、重试实例或启动评测。'
+        : '用 evaluation-review 技能把这条反馈提炼成可复测的验收用例，保存草稿供我核对。', {
+        page: 'evaluation', tab: 'feedback', agent_id: selected.agent_id, feedback_id: selected.id,
+        instance_name: selected.instance_id, source_session_id: selected.session_id, source_message_id: selected.message_id,
+        selected_turn_ids: selected.selected_turn_ids,
+        ...(analysis ? { workflow: 'feedback-analysis', source_id: selected.source_id, source_digest: selected.source_digest,
+          runtime_generation: selected.runtime_generation } : { skill: 'evaluation-review' }),
+      })
+      setAction(undefined)
+    } catch (cause) {
+      setAction({ id: selected.id, error: (cause as Error).message })
+    }
+  }
+
   return <section hidden={!active} role="tabpanel" id="evaluation-panel-feedback" aria-labelledby="evaluation-tab-feedback"
     className="harness-card harness-eval-feedback">
     <div className="harness-eval-section-heading"><h2>{feedbackId ? '反馈详情' : '评测反馈'}</h2>
       <div className="harness-eval-actions">
         {feedbackId ? <button type="button" disabled={busy} onClick={() => navigate('')}>返回反馈列表</button>
-          : instanceName && props.onReturnToInstance && <button type="button" onClick={() => props.onReturnToInstance?.(instanceName)}>返回实例详情</button>}
+          : instanceName && props.onReturnToInstance && <button type="button" onClick={() => props.onReturnToInstance?.(instanceName, agentId)}>返回实例详情</button>}
         {!feedbackId && agentId && <button type="button" disabled={list.loading} onClick={() => {
           setPagination(undefined)
           list.reload()
@@ -288,9 +316,13 @@ export function FeedbackPage(props: Props) {
         if (next.instance !== filter.instance) onFeedback('', next.instance)
       }} />
       {!!rows.length && <FeedbackTable rows={rows} onOpen={navigate} />}
-      {!list.error && !list.loading && !rows.length && (filter.instance || filter.rating || filter.state
+      {!list.error && !list.loading && !rows.length && (filter.instance || filter.rating || filter.association
         ? <div className="harness-eval-empty">当前筛选无反馈
-          <button type="button" onClick={() => { setPagination(undefined); setFilter(defaults); onFeedback('', '') }}>清除筛选</button></div>
+          <button type="button" onClick={() => {
+            setPagination(undefined)
+            setScope({ agentId, instanceName: '', filter: defaults })
+            onFeedback('', '')
+          }}>清除筛选</button></div>
         : <p className="harness-eval-empty">暂无评测反馈。可在开启评测反馈模式的开发实例中通过回复的赞踩提交。</p>)}
       {(history.length > 0 || list.data?.next) && <div className="harness-eval-actions" aria-label="反馈列表分页">
         <button type="button" disabled={list.loading || !history.length}
@@ -304,40 +336,50 @@ export function FeedbackPage(props: Props) {
     {row && <>
       <h3>{rowTitle(row)}</h3>
       <div className="harness-eval-feedback-facts">
-        <span>{props.agentName} / {row.instance_id}</span><span>{ratingLabel(row.rating)}</span>
-        <span>原生评分已保存</span><span>平台已接收</span><span>{caseId ? '已关联用例' : rowState(row)}</span>
+        <span>{props.agentName || row.agent_id} / {row.instance_id}</span>
+        <span>用户评价 · {ratingLabel(row.rating)}</span>
+        <span>用户报告解决情况 · {resolutionLabel(row)}</span>
+        <span>用例关联 · {caseStatus(row)}{caseId && ' · ' + caseId}</span>
+      </div>
+      <div className="harness-eval-actions">
+        {props.onReturnToInstance && <button type="button" disabled={busy} onClick={() => props.onReturnToInstance?.(
+          row.instance_id, row.agent_id, { id: row.id, runtime_generation: row.runtime_generation })}>打开实例</button>}
+        {props.onAssistant && <button type="button" className="harness-primary" disabled={busy}
+          onClick={() => background('evaluation/feedback/analysis', () => startAssistant(row, true))}>分析问题</button>}
+        <button type="button" aria-controls="evaluation-feedback-case" aria-expanded={organizingCase || !!caseId}
+          disabled={!evidenceReady || busy || detail.loading || !!detail.error || !!caseId || checkingReceipt || row.state === 'rejected' || editing}
+          onClick={() => setOrganizing(organizingCase ? '' : row.id)}>整理复测用例</button>
       </div>
       {action?.id === row.id && action.error && <p role="alert">{action.error}</p>}
       <div className="harness-eval-feedback-grid">
-        {preview.loading ? <LoadingIndicator label="读取反馈证据" block />
-          : preview.error || !evidence ? <p role="alert">反馈证据读取失败。{preview.error ?? '读取结果与当前反馈不匹配。'} <button type="button" onClick={preview.reload}>重试</button></p>
-          : <Evidence key={row.id} rpc={rpc} active={active} row={row} turns={evidence.turn_evidence ?? []} />}
-        <section aria-label="预期草稿与用例">
-          {caseId ? <LinkedCase key={caseId} rpc={rpc} row={row} caseId={caseId} receipt={selectedReceipt}
+        <Evidence key={row.id} rpc={rpc} active={active} row={row} turns={evidence && (evidence.turn_evidence ?? [])}>
+          {preview.loading ? <LoadingIndicator label="读取反馈证据" block />
+            : preview.error || !evidence ? <p role="alert">反馈证据读取失败。{preview.error ?? '读取结果与当前反馈不匹配。'} <button type="button" onClick={preview.reload}>重试</button></p>
+            : null}
+        </Evidence>
+        <section id="evaluation-feedback-case" aria-label="复测用例"
+          hidden={evidenceReady && !organizingCase && !caseId && !checkingReceipt && row.state !== 'rejected' && !editing}>
+          {checkingReceipt ? detail.loading ? <LoadingIndicator label="核对反馈关联" />
+            : <p role="alert">已收到用例写入回执，待核对反馈关联。 <button type="button" onClick={detail.reload}>重新核对</button></p>
+            : caseId ? <LinkedCase key={caseId} rpc={rpc} row={row} caseId={caseId} receipt={selectedReceipt}
             onCase={() => props.onCase(caseId, row.id)} onEvaluate={() => props.onEvaluate(caseId, row.id)} />
-            : row.state === 'rejected' ? <p>这条反馈已标记为暂不采用。</p>
+            : row.state === 'rejected' ? <p>这条反馈已标记为不收录为用例。</p>
             : editing ? <CaseCreationDialog key={row.id} rpc={rpc} inline active={active} agentId={agentId}
               experimentId={'business:' + agentId} sourceFeedback={row.id} caseLink={caseLink} onSaved={result => didSave(row.id, result)}
               onBusy={setEditorBusy} onClose={() => { setEditor(''); detail.reload() }} />
-            : <>
-              <h3>预期草稿</h3>
-              {!preview.loading && !evidenceReady && <p>需要可核对的轮次证据。</p>}
-              <button type="button" className="harness-primary" disabled={!evidenceReady || busy || detail.loading || !!detail.error}
-                onClick={() => { setCaseLink(undefined); setEditor(row.id) }}>整理用例</button>
-              {evidenceReady && <ExistingCaseChoice key={row.id} rpc={rpc} active={active} feedbackId={row.id} disabled={busy || !!detail.error}
-                onChoose={(caseId, kind) => { setCaseLink({ caseId, kind }); setEditor(row.id) }} />}
-            </>}
-          {!caseId && row.state !== 'rejected' && <div className="harness-eval-actions">
-            {props.onAssistant && evidenceReady && <button type="button" disabled={busy}
-              onClick={() => background('evaluation/feedback/assist', () => props.onAssistant!(
-                '用 evaluation-review 技能把这条反馈提炼成可复测的验收用例，保存草稿供我核对。',
-                {
-                  page: 'evaluation', tab: 'feedback', skill: 'evaluation-review', agent_id: row.agent_id, feedback_id: row.id,
-                  instance_name: row.instance_id, source_session_id: row.session_id,
-                  source_message_id: row.message_id, selected_turn_ids: row.selected_turn_ids,
-                }))}>请管理助手提炼</button>}
-            {['received', 'pending-review'].includes(row.state) && <button type="button" disabled={busy || !!detail.error}
-              onClick={() => background('evaluation/feedback/reject', () => reject(row))}>{busy ? '正在保存' : '暂不采用'}</button>}
+            : organizingCase && evidenceReady ? <>
+              <h3>整理复测用例</h3>
+              <button type="button" className="harness-primary" disabled={busy || detail.loading || !!detail.error}
+                onClick={() => { setCaseLink(undefined); setEditor(row.id) }}>新增用例</button>
+              <ExistingCaseChoice key={row.id} rpc={rpc} active={active} feedbackId={row.id} disabled={busy || detail.loading || !!detail.error}
+                onChoose={(caseId, kind) => { setCaseLink({ caseId, kind }); setEditor(row.id) }} />
+            </> : !preview.loading && !evidenceReady && <p>整理用例需要可核对的轮次证据，可以先分析问题。</p>}
+          {(organizingCase || (!preview.loading && !evidenceReady)) && !caseId && !checkingReceipt && row.state !== 'rejected' && <div className="harness-eval-actions">
+            {organizingCase && props.onAssistant && evidenceReady && (!editing || caseLink?.kind !== 'evidence') && <button type="button" disabled={busy || detail.loading || !!detail.error}
+              onClick={() => background('evaluation/feedback/assist', () => startAssistant(row, false))}>请管理助手提炼</button>}
+            {!editing && <button type="button" disabled={busy || detail.loading || !!detail.error} onClick={() => {
+              if (window.confirm('将此反馈标记为不收录为用例？之后仍可查看反馈和分析问题。')) background('evaluation/feedback/reject', () => reject(row))
+            }}>不收录为用例</button>}
           </div>}
         </section>
       </div>

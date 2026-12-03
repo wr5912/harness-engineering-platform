@@ -936,7 +936,8 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
         }
         if (domain === 'agents' && args.action === 'feedback/draft-save') {
           const task = state.task_context
-          if (task.page !== 'evaluation' || task.tab !== 'feedback' || task.feedback_id !== input.feedback_id || typeof task.feedback_id !== 'string') {
+          if (task.page !== 'evaluation' || task.tab !== 'feedback' || task.workflow === 'feedback-analysis'
+            || task.feedback_id !== input.feedback_id || typeof task.feedback_id !== 'string') {
             throw new Error('请从该条评测反馈发起提炼任务')
           }
           const receipt = await dispatch(domain, args.action, input, exec.signal)

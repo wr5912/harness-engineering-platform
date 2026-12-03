@@ -19,6 +19,7 @@ export const evaluationPageTheme = `
 .harness-eval-feedback-table td:first-child{max-width:360px;overflow-wrap:anywhere}
 .harness-eval-feedback-facts{display:flex;flex-wrap:wrap;gap:8px 16px;margin:8px 0 20px;font-size:13px;color:var(--hep-muted)}
 .harness-eval-feedback-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:20px}
+.harness-eval-feedback-grid:has(>section[hidden]){grid-template-columns:minmax(0,1fr)}
 .harness-eval-feedback-grid>section{min-width:0;border:1px solid var(--hep-border);border-radius:12px;padding:16px}
 .harness-eval-feedback-evidence :is(p,dd,code){white-space:pre-wrap;overflow-wrap:anywhere}
 .harness-eval-feedback-evidence dt{color:var(--hep-muted);font-size:13px}

@@ -191,11 +191,12 @@ function fixture(t, cases, amend) {
       return receipt
     },
     async list(filter = {}) {
-      const { feedback_id, case_id, after, limit, ...fields } = filter
+      const { feedback_id, case_id, case_association, after, limit, ...fields } = filter
       const sorted = [...rows.values()].reverse()
       const start = after ? sorted.findIndex(row => row.id === after) + 1 : 0
       return sorted.slice(start).filter(row => Object.entries(fields).every(([field, value]) => value === undefined || row[field] === value)
-        && (!feedback_id || row.id === feedback_id) && (!case_id || row.applied_case_id === case_id)).slice(0, limit ?? 100)
+        && (!feedback_id || row.id === feedback_id) && (!case_id || row.applied_case_id === case_id)
+        && (!case_association || Boolean(row.applied_case_id) === (case_association === 'linked'))).slice(0, limit ?? 100)
     },
     async instances(agentId) { return [...new Set([...rows.values()].filter(row => row.agent_id === agentId).map(row => row.instance_id))] },
     async caseDraft(id) { return drafts.get(id) },
@@ -337,6 +338,13 @@ test('反馈按智能体翻页，历史详情与用例回链不依赖当前页',
   const { value: second } = await f.call('feedback/list', { ...query, after: first.next })
   assert.deepEqual(second.items.map(row => row.id), [oldest.id])
   assert.equal(second.next, undefined)
+  const linked = (await f.call('feedback/list', { ...query, case_association: 'linked' })).value
+  assert.deepEqual(linked.items.map(row => row.id), [oldest.id])
+  assert.equal(linked.next, undefined)
+  assert.deepEqual((await f.call('feedback/list', { ...query, case_association: 'unlinked' })).value.items.map(row => row.id), [newer.id])
+  for (const invalid of ['accepted', '', null, false]) {
+    assert.equal((await f.call('feedback/list', { ...query, case_association: invalid })).error.code, 'invalid_request')
+  }
   for (const lookup of [{ feedback_id: oldest.id }, { case_id: 'U-DEMO-001' }]) {
     const { value } = await f.call('feedback/list', { ...query, ...lookup })
     assert.deepEqual(value.items.map(row => row.id), [oldest.id])

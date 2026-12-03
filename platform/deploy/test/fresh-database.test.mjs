@@ -57,11 +57,12 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
   assert.deepEqual((await reconcileBusinessAuthority(data, database)).issues, [])
   const feedback = createFeedbackStore(data, database)
   assert.deepEqual(await feedback.list(), [])
-  const receipt = await feedback.receive({
+  const input = {
     idempotency_key: 'local-fixture', agent_id: 'zz-test-example', source_id: 'business:zz-test-example', source_digest: 'sha256:' + 'b'.repeat(64),
     instance_id: 'zz-test-fixture', runtime_generation: 'generation-fixture', session_id: 'session-fixture', message_id: 'reply-fixture',
     selected_turn_ids: ['reply-fixture'], rating: 'positive', native_version: '1',
-  })
+  }
+  const receipt = await feedback.receive(input)
   assert.equal(receipt.status, 'received')
   assert.deepEqual((await feedback.list()).map(entry => entry.id), [receipt.feedback.id])
 
@@ -71,6 +72,31 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
       where workspace_id = ${workspaceId} and activated_at is not null order by activated_at`.execute(db)
     assert.deepEqual(rows.map(row => row.domain), domains)
     assert.ok(rows.every(row => Number(row.row_count) === 0))
+    await sql`insert into hep.instances (id, workspace_id, name, agent_id, mode, status)
+      values ('instance-fixture', ${workspaceId}, ${input.instance_id}, ${input.agent_id}, 'explicit', 'running')`.execute(db)
+    const turns = [{ id: input.message_id, inputs: [], replies: [], tools: [] }]
+    const trace = { body: '{}', sha256: 'sha256:' + 'a'.repeat(64) }
+    const { feedback: older } = await feedback.receive({ ...input, idempotency_key: 'older', turn_evidence: turns, note: '原始反馈' }, trace)
+    const { feedback: newer } = await feedback.receive({ ...input, idempotency_key: 'newer', turn_evidence: turns })
+    await sql`update hep.feedback_records set state = 'retryable' where id in (${receipt.feedback.id}, ${older.id})`.execute(db)
+    assert.equal((await feedback.markPendingReview(receipt.feedback.id)).state, 'retryable')
+    for (const [record, caseId] of [[older, 'U-FIXTURE-1'], [newer, 'U-FIXTURE-2']]) {
+      assert.equal((await feedback.markPendingReview(record.id)).state, 'pending-review')
+      assert.deepEqual(await feedback.applyCase(record.id, caseId, async () => ({ ok: true }), 'evidence'), { ok: true })
+    }
+    const { feedback: unlinked } = await feedback.receive({ ...input, idempotency_key: 'unlinked' })
+    const list = options => feedback.list({ agent_id: input.agent_id, instance_id: input.instance_id, ...options })
+    assert.deepEqual((await list({ case_association: 'linked', limit: 1 })).map(row => row.id), [newer.id])
+    assert.deepEqual((await list({ case_association: 'linked', after: newer.id, limit: 1 })).map(row => row.id), [older.id])
+    assert.deepEqual((await list({ case_association: 'unlinked' })).map(row => row.id), [unlinked.id, receipt.feedback.id])
+    assert.deepEqual((await list({ case_association: 'unlinked', state: 'missing' })).map(row => row.id), [unlinked.id])
+
+    await sql`update hep.instances set status = 'deleted', deleted_at = now() where id = 'instance-fixture'`.execute(db)
+    const archived = await feedback.get(older.id)
+    assert.equal(archived.note, '原始反馈')
+    assert.deepEqual(archived.turn_evidence, turns)
+    assert.equal(archived.applied_case_id, 'U-FIXTURE-1')
+    assert.deepEqual(await feedback.trace(older.id), trace)
   } finally { await db.destroy() }
   const archives = join(data, '.local/backups/postgres')
   const [backup] = readdirSync(archives)

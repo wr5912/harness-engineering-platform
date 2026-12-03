@@ -1565,6 +1565,8 @@ test('反馈详情把当前选轮交给评测用例技能，页面只请求助�
   })
   try {
     await ui.settle()
+    ui.button('整理复测用例').props.onClick()
+    ui.render()
     assert.equal(ui.button('请管理助手提炼').props.disabled, false)
     ui.button('请管理助手提炼').props.onClick()
     await ui.settle()
@@ -1576,6 +1578,41 @@ test('反馈详情把当前选轮交给评测用例技能，页面只请求助�
       instance_name: row.instance_id, source_session_id: row.session_id, source_message_id: row.message_id,
       selected_turn_ids: row.selected_turn_ids,
     })
+    assert.deepEqual(ui.calls.map(call => call.action), ['feedback/list', 'feedback/candidate-preview'])
+  } finally { ui.cleanup() }
+})
+
+test('缺少证据且未收录的反馈仍能独立打开实例和分析原问题', async () => {
+  const row = { id: 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f', agent_id: 'alpha', instance_id: 'sample-instance',
+    session_id: 'session-sample', message_id: 'message-selected', selected_turn_ids: [],
+    source_id: 'business:alpha', source_digest: 'sha256:' + 'a'.repeat(64), runtime_generation: 'generation-sample',
+    note: '原反馈', rating: 'negative', user_resolution: 'unresolved', state: 'rejected', evidence_available: false }
+  const opened = []
+  const ui = workbench({
+    feedbackProps: { agentId: row.agent_id, agentName: '示例智能体', feedbackId: row.id, instanceName: '',
+      onReturnToInstance: (...args) => opened.push(args) },
+    handler(action, payload, original) {
+      if (action === 'feedback/list') return { items: [row] }
+      if (action === 'feedback/candidate-preview') throw new Error('没有轮次证据')
+      return original(action, payload)
+    },
+  })
+  try {
+    await ui.settle()
+    assert.match(ui.text(), /尚未解决/)
+    assert.match(ui.text(), /不收录为用例/)
+    assert.equal(ui.button('整理复测用例').props.disabled, true)
+    ui.button('打开实例').props.onClick()
+    assert.deepEqual(JSON.parse(JSON.stringify(opened)), [[row.instance_id, row.agent_id, { id: row.id, runtime_generation: row.runtime_generation }]])
+    ui.button('分析问题').props.onClick()
+    await ui.settle()
+    const [request] = ui.assistants
+    assert.match(request.task, /feedback\/candidate-preview/)
+    assert.match(request.task, /只读/)
+    for (const key of ['source_id', 'source_digest', 'runtime_generation']) assert.equal(request.context[key], row[key])
+    assert.equal(request.context.feedback_id, row.id)
+    assert.equal(request.context.source_session_id, row.session_id)
+    assert.equal(request.context.session_id, undefined)
     assert.deepEqual(ui.calls.map(call => call.action), ['feedback/list', 'feedback/candidate-preview'])
   } finally { ui.cleanup() }
 })

@@ -165,6 +165,17 @@ test('反馈提炼只能按当前反馈编号读取选轮证据，回执沿用�
   }
 })
 
+test('反馈分析仍可读取本条证据，拒绝误保存用例草稿', async t => {
+  const f = fixture(t)
+  const feedback_id = 'feedback-11111111-1111-4111-8111-111111111111'
+  const { value } = await f.rpc('session', { task: '分析本条反馈',
+    context: { page: 'evaluation', tab: 'feedback', workflow: 'feedback-analysis', feedback_id } })
+  assert.equal((await f.execute(value.session_id, 'agents', 'feedback/candidate-preview', { feedback_id })).state, 'completed')
+  const count = f.calls.length
+  await assert.rejects(f.execute(value.session_id, 'agents', 'feedback/draft-save', { feedback_id }), /发起提炼任务/)
+  assert.equal(f.calls.length, count)
+})
+
 test('MCP 目录模型投影保留状态与版本绑定，流程源码按需读取且不改完整 API 回执', t => {
   const f = fixture(t)
   const large = '真实流程节点与配置'.repeat(20000)

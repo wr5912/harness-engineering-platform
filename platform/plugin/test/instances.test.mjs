@@ -433,6 +433,15 @@ test('实例列表保留真实状态，业务实例详情不混入旧 Experiment
     assert.equal(detail.value.runs.length, 0)
     assert.equal(listed.value.workspace_id, 'workspace-fixture')
     assert.equal(detail.value.session_scope.note.includes('不读取会话内容'), true)
+    const manifest = join(fx.state, 'dsh-dev/running-one/instance.json')
+    const scoped = () => handler('detail', { name: 'running-one', expected_runtime_generation: 'generation-fixture' }, new AbortController().signal)
+    const current = JSON.parse(readFileSync(manifest, 'utf8'))
+    writeFileSync(manifest, JSON.stringify({ ...current, business_control: { runtime_generation: 'generation-fixture' } }))
+    assert.equal((await scoped()).ok, true)
+    writeFileSync(manifest, JSON.stringify({ ...current, business_control: { runtime_generation: 'generation-replacement' } }))
+    assert.match((await scoped()).error.message, /运行代次与反馈记录不一致/)
+    rmSync(manifest)
+    assert.match((await scoped()).error.message, /未找到实例/)
   } finally {
     if (previous === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = previous

@@ -391,6 +391,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const detailRequest = useRef(0)
   const actionPreviewRequest = useRef(0)
   const detailName = useRef<string | undefined>(undefined)
+  const detailScope = useRef<Pick<PlatformNavigation, 'agent_id' | 'runtime_generation' | 'feedback_id'>>({})
   const sourceRequest = useRef(0)
   const sourceReadBusy = useRef(false)
   const modelReadBusy = useRef(false)
@@ -597,8 +598,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       setRefreshError('')
       if (detailName.current) {
         const name = detailName.current
-        if (rows.some(item => item.name === name)) background('instances/client/list-detail', () => openDetail(name, true))
-        else {
+        if (detailScope.current.feedback_id || detailScope.current.runtime_generation || rows.some(item => item.name === name)) {
+          background('instances/client/list-detail', () => openDetail(name, true))
+        } else {
           detailRequest.current++
           embedRequest.current++
           setDetailLoading(false)
@@ -734,19 +736,22 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   useEffect(() => {
     const entering = lastTargetPage.current !== 'instances'
     lastTargetPage.current = target?.page
-    if (target?.page !== 'instances' || !target.source_id || (!entering && target.source_id === lastPreselectedSource.current)) return
+    if (target?.page !== 'instances' || target.instance_name || !target.source_id || (!entering && target.source_id === lastPreselectedSource.current)) return
     lastPreselectedSource.current = target.source_id
     setCreating(true)
     setForm(current => ({ ...current, source: target.source_id! }))
     setSelectedAgent(target.agent_id || sourceById.get(target.source_id)?.agent_id || '')
     setCreateModelDraft(undefined)
-  }, [target?.page, target?.source_id, target?.agent_id])
+  }, [target?.page, target?.source_id, target?.agent_id, target?.instance_name])
   useEffect(() => {
     const source = sourceById.get(form.source)
     if (source && !selectedAgent) setSelectedAgent(source.agent_id)
   }, [sources, form.source, selectedAgent])
   useEffect(() => {
-    if (target?.page !== 'instances') return
+    if (target?.page !== 'instances') {
+      if (detailScope.current.feedback_id) closeDetail(true)
+      return
+    }
     if (target.tab?.startsWith('external')) { setInstanceView('external'); setExternalVisited(true); return }
     if (target.instance_name || target.source_id) setInstanceView('managed')
     const name = target.instance_name
@@ -754,10 +759,13 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       if (detailName.current) closeDetail(true)
       return
     }
-    if (detailName.current !== name) background('instances/client/openDetail', () => openDetail(name, false, true))
+    if (detailName.current !== name || detailScope.current.agent_id !== target.agent_id
+      || detailScope.current.runtime_generation !== target.runtime_generation || detailScope.current.feedback_id !== target.feedback_id) {
+      background('instances/client/openDetail', () => openDetail(name, false, true))
+    }
     const tab = detailTabs.find(item => item.id === target.tab)?.id
     if (tab) setDetailTab(tab)
-  }, [target?.page, target?.instance_name, target?.tab])
+  }, [target?.page, target?.instance_name, target?.tab, target?.agent_id, target?.runtime_generation, target?.feedback_id])
   useEffect(() => {
     if (!focusDetail.current || loading || detailLoading) return
     const section = detail ? detailSection.current : detailNotice ? detailNoticeSection.current : null
@@ -1133,6 +1141,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const request = ++detailRequest.current
     const previousName = detailName.current
     detailName.current = name
+    if (fromRoute) detailScope.current = { agent_id: target?.agent_id, runtime_generation: target?.runtime_generation, feedback_id: target?.feedback_id }
+    else if (!background || previousName !== name) detailScope.current = {}
+    const { agent_id: agent, runtime_generation: generation, feedback_id: feedback } = detailScope.current
     if (!background) {
       if (previousName !== name || !detail) setInstanceModelEdit(null)
       if (opener) detailOpener.current = opener
@@ -1150,8 +1161,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     setDetailLoading(true)
     if (!background) setError('')
     try {
-      const nextDetail = await withUiRequestTimeout(call<Detail>('detail', { name }), '实例详情读取')
+      const nextDetail = await withUiRequestTimeout(call<Detail>('detail', { name, ...(generation && { expected_runtime_generation: generation }) }), '实例详情读取')
       if (request !== detailRequest.current || name !== detailName.current) return
+      if (feedback && agent && nextDetail.instance.agent_id !== agent) throw new Error('当前登记的智能体与反馈记录不一致，请返回反馈查看原始证据。')
       const nextLogs = await withUiRequestTimeout(call<{ logs: string }>('logs', { name, tail: 200 }), '实例日志读取').then(value => ({ logs: value.logs, error: '' }), err => ({ logs: '', error: (err as Error).message }))
       if (request !== detailRequest.current || name !== detailName.current) return
       setDetail(nextDetail)
@@ -1161,6 +1173,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     } catch (err) {
       if (request === detailRequest.current) {
         const message = (err as Error).message
+        if (feedback || generation) {
+          setDetail(null)
+          setLogs('')
+          setLogsError('')
+        }
         setDetailNotice(/(?:实例.*不存在|未找到实例|instance.*not.?found)/i.test(message) ? `实例“${name}”不存在或已移除。请返回列表核对当前登记，或重新读取。` : `实例“${name}”详情读取失败：${message}`)
       }
     } finally {
@@ -1172,6 +1189,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     detailRequest.current++
     embedRequest.current++
     detailName.current = undefined
+    detailScope.current = {}
     focusListOnReturn.current = true
     setDetail(null)
     setInstanceModelEdit(null)
@@ -1188,7 +1206,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
 
   function selectDetailTab(tab: typeof detailTabs[number]['id']) {
     setDetailTab(tab)
-    if (detailName.current) onNavigate?.({ page: 'instances', instance_name: detailName.current, tab, experiment_id: sourceFilterTarget })
+    if (detailName.current) onNavigate?.({ page: 'instances', instance_name: detailName.current, ...detailScope.current, tab, experiment_id: sourceFilterTarget })
   }
 
   async function webUrl(name: string) {
@@ -1510,7 +1528,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       </section>
 
       {detailLoading && !detail && <LoadingIndicator label="读取实例详情" block />}
-      {!detail && !detailLoading && detailName.current && detailNotice && <div ref={detailNoticeSection} tabIndex={-1} role="alert" className="instance-error instance-detail-route-notice">{detailNotice} <button type="button" className="instance-button" onClick={() => { background('instances/client/openDetail', () => openDetail(detailName.current!, false, true)) }}>重新读取实例</button><button type="button" className="instance-button" onClick={() => closeDetail()}>返回实例列表</button></div>}
+      {!detail && !detailLoading && detailName.current && detailNotice && <div ref={detailNoticeSection} tabIndex={-1} role="alert" className="instance-error instance-detail-route-notice">{detailNotice} <button type="button" className="instance-button" onClick={() => { background('instances/client/openDetail', () => openDetail(detailName.current!, false, true)) }}>重新读取实例</button>
+        {target?.feedback_id && <button type="button" className="instance-button" onClick={() => onNavigate?.({
+          page: 'evaluation', tab: 'feedback', agent_id: target.agent_id, feedback_id: target.feedback_id,
+        })}>返回反馈详情</button>}
+        <button type="button" className="instance-button" onClick={() => closeDetail()}>返回实例列表</button></div>}
       {detail ? (
         <section ref={detailSection} tabIndex={-1} className="harness-instance-detail instance-panel" aria-label="实例详情">
           <header className="instance-detail-header">

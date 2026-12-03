@@ -131,6 +131,8 @@ function filter(body: JsonMap): FeedbackListFilter {
   if (state && !['received', 'pending-review', 'accepted', 'rejected', 'retryable', 'missing'].includes(state)) throw new FeedbackError('invalid_request', 'state 无效')
   const rating = optionalString(body, 'rating', 16)
   if (rating !== undefined && rating !== 'positive' && rating !== 'negative') throw new FeedbackError('invalid_request', 'rating 无效')
+  const association = body.case_association
+  if (association !== undefined && association !== 'linked' && association !== 'unlinked') throw new FeedbackError('invalid_request', 'case_association 无效')
   const limit = body.limit
   if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100)) {
     throw new FeedbackError('invalid_request', 'limit 须为 1 至 100 的整数')
@@ -139,6 +141,7 @@ function filter(body: JsonMap): FeedbackListFilter {
     agent_id: body.agent_id === undefined ? undefined : requiredString(body, 'agent_id', agentIdentifier, 128),
     feedback_id: body.feedback_id === undefined ? undefined : feedbackId(body),
     case_id: body.case_id === undefined ? undefined : requiredString(body, 'case_id', caseIdPattern, 128),
+    case_association: association,
     instance_id: body.instance_id === undefined ? undefined : requiredString(body, 'instance_id', identifier, 256),
     rating,
     state: state as FeedbackListFilter['state'],

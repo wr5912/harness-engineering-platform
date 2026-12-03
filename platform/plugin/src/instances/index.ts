@@ -841,10 +841,18 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
   }
 }
 
-async function detail(assetRoot: string, name: string, signal?: AbortSignal) {
+async function detail(assetRoot: string, name: string, signal?: AbortSignal, expectedGeneration?: string) {
   const listing = await listInstances(assetRoot, signal, { name })
   const instance = listing.instances.find(item => item.name === name)
   if (!instance) throw new Error(`未找到实例 ${name}`)
+  if (expectedGeneration !== undefined) {
+    const manifest = await manifestFor(assetRoot, name)
+    if (!manifest) throw new Error(`未找到实例 ${name}`)
+    const control = manifest.business_control as { runtime_generation?: string } | undefined
+    if (control?.runtime_generation !== expectedGeneration) {
+      throw new Error('当前登记的运行代次与反馈记录不一致，请返回反馈查看原始证据。')
+    }
+  }
   return {
     instance,
     runs: [],
@@ -1069,7 +1077,9 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       }
       if (endpoint === 'detail') {
         const object = payloadObject(payload)
-        return ok(await detail(assetRoot, assertName(object.name), signal))
+        const generation = object.expected_runtime_generation
+        if (generation !== undefined && (typeof generation !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(generation))) throw new Error('实例运行代次无效')
+        return ok(await detail(assetRoot, assertName(object.name), signal, generation))
       }
       if (endpoint === 'preview') return ok(await previewOne(assetRoot, actionRequest(payload), signal, modelPolicy))
       if (endpoint === 'batch-preview') {

@@ -380,7 +380,10 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
     || target.server_id || target.composition_id || target.version_id || target.job_id || target.run_id || target.case_id)
   const fixedExperiment = fixed?.source?.startsWith('experiment:') ? fixed.source.slice('experiment:'.length) : undefined
   const fixedTarget: PlatformNavigation | null = fixed ? fixed.instance_name
-    ? { page: 'instances', instance_name: fixed.instance_name, agent_id: fixed.agent_id, ...(fixed.source ? { source_id: fixed.source } : {}) }
+    ? { page: 'instances', instance_name: fixed.instance_name, agent_id: fixed.agent_id, ...(fixed.source ? { source_id: fixed.source } : {}),
+      ...(taskContext?.workflow === 'feedback-analysis' ? {
+        feedback_id: taskContext.feedback_id as string, runtime_generation: taskContext.runtime_generation as string,
+      } : {}) }
     : { page: 'agents', agent_id: fixed.agent_id, ...(fixedExperiment ? { experiment_id: fixedExperiment } : {}), tab: 'overview' } : null
   const viewedIds = [
     ['Agent ID', target.agent_id], ['版本 ID', target.experiment_id], ['实例名', target.instance_name], ['来源 ID', target.source_id],
