@@ -7,7 +7,7 @@ import { createParameterEditor, initialArguments, parameterErrors, templateParam
 export function createManager(React: any) {
     const { useEffect, useState } = React
     const ParameterEditor = createParameterEditor(React)
-    const allMcpIds = () => true
+    const allMcpIds: (id?: string) => boolean = () => true
     const compositionTools = server => [
       ...(server.publishedTools ?? []).map(tool => ({ ...tool, originLabel: '已发布编排' })),
       ...(server.builtinTools ?? []).map(tool => ({ ...tool, originLabel: '平台内置 · 运行查询' })),
