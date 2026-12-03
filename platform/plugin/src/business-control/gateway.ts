@@ -48,17 +48,17 @@ async function readControlRequest(req: IncomingMessage): Promise<Record<string, 
 }
 async function admitNativeSchedule(assetRoot: string, control: BusinessControl, binding: RegisteredBusinessInstance['binding'],
   context: RuntimeAssertion['context'], request: NonNullable<RuntimeAssertion['scheduleAdmission']>, signal: AbortSignal): Promise<boolean> {
-  const pilots = control.config().nativeSchedulePilotInstances
-  if (!Array.isArray(pilots) || !pilots.includes(binding.instanceId)) return false
   const sessionId = context?.scope.sessionId
-  if (!context || !sessionId || context.subject.kind !== 'human' || control.isSharedContext(context))
-    throw new Error('原生日程缺少独立的登录会话')
+  const anonymous = control.isAnonymousInstance(binding)
+  if (!context || !sessionId || context.subject.kind !== 'human' || control.isSharedContext(context) !== anonymous)
+    throw new Error('原生自动化任务缺少可信的业务会话')
+  if (request.kind === 'check') await control.persistObservedSessions(binding)
   await control.refreshAuthority()
   const current = control.contextForSession(sessionId)
   if (!current || current.scope.runtimeGeneration !== binding.runtimeGeneration || current.scope.workspaceId !== binding.workspaceId
     || current.scope.instanceId !== binding.instanceId || current.scope.agentId !== binding.agentId || current.sourceDigest !== binding.sourceDigest
     || current.subject.id !== context.subject.id || current.subject.identitySource !== context.subject.identitySource
-    || current.subject.kind !== 'human' || control.isSharedContext(current)) throw new Error('原生日程会话归属已变更')
+    || current.subject.kind !== 'human' || control.isSharedContext(current) !== anonymous) throw new Error('原生日程会话归属已变更')
   await control.revalidateIdentity(current, signal)
   control.assert(current, 'session:prompt', [{ kind: 'session', id: sessionId }])
   const { store, url } = await nativeScheduleAuthorityStore()
@@ -352,11 +352,9 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         const assertion = unrestricted ? readBusinessAssertionValue(body, instance.binding)
           : verifyBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), body, 'POST', req.url, instance.binding, controlNonces)
         if (assertion.scheduleAdmission !== undefined) {
-          if (unrestricted || !body.assertion || body.assertion !== assertion || control.isAnonymousInstance(instance.binding))
-            throw new Error('原生日程试点需要受控的登录实例')
           const scheduleAdmitted = await admitNativeSchedule(assetRoot, control, instance.binding, assertion.context, assertion.scheduleAdmission, lifetime.signal)
           const reply = { ...assertionFor(instance), requestDigest: assertion.nonce, scheduleAdmitted }
-          return json(res, 200, signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
+          return json(res, 200, unrestricted ? reply : signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
         }
         control.recordAgentAuthentication(instance.binding)
         const acknowledgement = assertion.acknowledgement ?? assertion.snapshot

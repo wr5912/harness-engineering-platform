@@ -24,6 +24,7 @@ import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorksp
 import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessSessionFailure } from './request-diagnostics.ts'
 import { businessRuntimeInject } from './patch.ts'
 import type { ScheduleAdmission } from '../../../store/native-schedule.mts'
+import { admitScheduledMessage, registrationFor, type NativeSchedules } from './native-schedule.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
@@ -37,11 +38,9 @@ const generalReads = ['session/list', 'session/search', 'session/modelCatalog', 
   'dynamicCordisRunner/inventory', 'dynamicCordisRunner/syncInspectManifest', 'commands/list', 'skills/list', 'voiceMode/follow',
   'pluginInventory/list', 'pluginManager/listBundles', 'pluginManager/listPlugins']
 /** 自动化任务当前按实例开放；任务目录尚未按访问者过滤，跨用户可见性作为已知缺陷记录。 */
-const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/history', 'schedule/delete', 'schedule/update', 'event:schedule/changed']
-const scheduleWrites = new Set(['schedule/create', 'schedule/edit', 'schedule/update', 'schedule/run'])
+const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/history', 'schedule/create', 'schedule/edit', 'event:schedule/changed']
+const scheduleWrites = new Set(['schedule/create', 'schedule/edit'])
 const checkedScheduleRequest = new AsyncLocalStorage<string>()
-type ScheduleMutationGuard = (patch: Record<string, unknown>, signal: AbortSignal, id?: string) =>
-  Promise<{ kind: 'deny'; reason: string } | { expectedUpdatedAt: string | null } | undefined>
 const sessionActions = ['session/page', 'session/follow', 'session/projections', 'session/attachment', 'session/prompt', 'session/cancel', 'session/updateQueue', 'session/rename', 'session/fork', 'session/selectModel']
 const nativeFeedbackActions = ['messageFeedback/list', 'messageFeedback/put', 'messageFeedback/delete']
 const sessionEvents = ['event:api-session/activity', 'event:api-session/added', 'event:api-session/error', 'event:api-session/removed', 'event:api-session/status']
@@ -273,17 +272,20 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
   }
   async scheduleAdmission(sessionId: string, scheduleAdmission: ScheduleAdmission, signal: AbortSignal): Promise<boolean> {
     const { binding, coordinatorOrigin, sharedSecretFile } = this.businessConfig
-    if (this.control.isUnrestrictedInstance(binding) || this.control.isAnonymousInstance(binding)) return false
     const context = this.control.contextForSession(sessionId)
-    if (!context || !matchesInstance(context, binding) || context.subject.kind !== 'human' || this.control.isSharedContext(context)) return false
+    if (!context || !matchesInstance(context, binding) || context.subject.kind !== 'human'
+      || this.control.isAnonymousInstance(binding) !== this.control.isSharedContext(context)) return false
+    const unrestricted = this.control.isUnrestrictedInstance(binding)
     const url = new URL(`/control/${binding.instanceId}`, coordinatorOrigin)
-    const secret = readBusinessSecret(sharedSecretFile), nonce = randomBytes(24).toString('base64url')
+    const secret = unrestricted ? undefined : readBusinessSecret(sharedSecretFile), nonce = randomBytes(24).toString('base64url')
     const assertion = { binding, context, scheduleAdmission, nonce, issuedAt: Date.now() }
-    const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(signBusinessControlAssertion(secret, assertion, 'POST', url.pathname)),
+    const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json',
+      ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}) },
+      body: JSON.stringify(secret ? signBusinessControlAssertion(secret, assertion, 'POST', url.pathname) : assertion),
       signal: AbortSignal.any([signal, this.businessLifetime.signal, AbortSignal.timeout(2500)]) })
     if (!response.ok) return false
-    const reply = verifyBusinessControlAssertion(secret, await response.json(), 'RESPONSE', url.pathname, binding, this.nonces)
+    const value = await response.json() as Record<string, unknown>
+    const reply = secret ? verifyBusinessControlAssertion(secret, value, 'RESPONSE', url.pathname, binding, this.nonces) : readBusinessAssertionValue(value, binding)
     return reply.requestDigest === nonce && reply.scheduleAdmitted === true
   }
   private peerTrustKey(context: BusinessContext): string {
@@ -353,7 +355,7 @@ export function registerBusinessRemotePolicy(ctx: Context, control: BusinessCont
         resource: id === undefined ? { kind } : { kind, id }, role: { name: '业务归属', resource: kind, actions },
         condition(request: { action: string; args?: unknown }) {
           try {
-            if (scheduleWrites.has(request.action) && ctx.get('scheduleMutationGuard') &&
+            if (scheduleWrites.has(request.action) &&
               request.args !== undefined && checkedScheduleRequest.getStore() !== request.action) throw new Error('日程写入未核验')
             if (request.action === 'workspace/create' && !fixedWorkspaceRequest(request.args, workspacePath)) throw new Error('业务工作区使用服务端固定路径')
             const workspaceFile = businessWorkspaceFileActions.includes(request.action)
@@ -463,7 +465,7 @@ export function registerBusinessInboxChecks(ctx: Context, control: BusinessContr
 
 export const name = 'harness-business-runtime'
 export const inject = businessRuntimeInject
-const scheduleTools = new Set(['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete'])
+const scheduleTools = new Set(['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_update', 'schedule_delete'])
 
 export function businessToolDeniedReason(exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown },
   sessionContext: (id: string) => BusinessContext | undefined, managedTools: ReadonlySet<string>,
@@ -504,6 +506,9 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   ctx.effect(() => () => control.setAvailable(false), 'business Runtime: authorization lifecycle')
   const managedTools = new Set<string>(), resourceServers = new Set<string>(), localTools = new Set(config.localTools ?? [])
   const connection = new BusinessConnection(ctx, config, control)
+  const schedule = () => ctx.get('schedule') as NativeSchedules | undefined
+  const scheduleAuthority = (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) =>
+    connection.scheduleAdmission(sessionId, request, signal)
   type BusinessApiHandler = (req: IncomingMessage, res: ServerResponse, context: BusinessContext) => void | Promise<void>
   const apiRoutes = new Map<string, BusinessApiHandler>()
   const registerApiRoute = (path: string, handler: BusinessApiHandler) => {
@@ -521,7 +526,11 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   })
   ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }),
     requiresAuthentication: () => !control.isAnonymousInstance(config.binding),
-    scheduleAdmission: (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) => connection.scheduleAdmission(sessionId, request, signal),
+    authorizeCurrentRequest: async (sessionId: string, message: Parameters<typeof admitScheduledMessage>[3], signal: AbortSignal) => {
+      if (message.source?.kind === 'user') return { kind: 'direct' as const }
+      const text = await admitScheduledMessage(schedule(), scheduleAuthority, sessionId, message, signal)
+      return text === undefined ? undefined : { kind: 'deferred' as const, text }
+    },
     basePath: config.basePath ?? `/agents/${config.binding.agentId}/instances/${config.binding.instanceId}/`, managedTools, resourceServers,
     currentIdentity: () => {
       const current = currentBusinessContext()
@@ -557,6 +566,16 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
         exec.agent ? workingDirectory.ensure(exec.agent, exec.signal) : undefined, exec.signal)
     } catch {
       return exec.signal.aborted ? { kind: 'cancel' } : { kind: 'deny', reason: businessWorkspacePathError }
+    }
+    if (exec.name === 'schedule_edit' || exec.name === 'schedule_view') {
+      const args = exec.arguments as { id?: string; action?: string; active?: boolean; expectedUpdatedAt?: string | null } | undefined
+      if (!args?.id || !exec.agent) return { kind: 'deny', reason: '缺少自动化任务标识' }
+      const task = await schedule()?.view({ id: args.id })
+      if (!task || 'code' in task || task.target.kind !== 'session' || task.target.sessionId !== exec.agent.session.id)
+        return { kind: 'deny', reason: '请在自动化任务页面管理该任务' }
+      if (exec.name === 'schedule_edit' && args.action !== 'delete' && !(args.action === 'update' && args.active === false
+        && Object.keys(args).every(key => ['id', 'action', 'active', 'expectedUpdatedAt'].includes(key))))
+        return { kind: 'deny', reason: '请在自动化任务页面修改任务或恢复执行' }
     }
     return next()
   }, { prepend: true })
@@ -621,23 +640,33 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       let body = !streaming && ['POST', 'PUT', 'PATCH'].includes(req.method || '') ? await readBody(req) : undefined
       const envelope = body ? JSON.parse(body.toString()) : undefined
       const args = envelope?.payload?.args
-      const scheduleGuard = ctx.get('scheduleMutationGuard') as ScheduleMutationGuard | undefined
       let checkedSchedule: string | undefined
-      if (scheduleGuard && scheduleWrites.has(endpoint)) {
+      let scheduleSession: string | undefined
+      if (scheduleWrites.has(endpoint)) {
         const request = args?.request
         if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('缺少日程操作参数')
-        if (endpoint !== 'schedule/create' && (typeof request.id !== 'string' || !request.id)) throw new Error('缺少日程标识')
-        if (endpoint === 'schedule/edit' && !['update', 'delete'].includes(request.action)) throw new Error('未知日程操作')
-        if (endpoint !== 'schedule/edit' || request.action === 'update') {
-          const patch = endpoint === 'schedule/run' ? { active: true } : endpoint === 'schedule/create' ? request : request.patch ?? request
-          const checked = await scheduleGuard(patch, lifetime.signal, endpoint === 'schedule/create' ? undefined : request.id)
-          if (checked && 'kind' in checked) throw new Error(checked.reason)
-          if (checked && 'expectedUpdatedAt' in checked && endpoint !== 'schedule/run') {
-            if (request.expectedUpdatedAt !== undefined && request.expectedUpdatedAt !== checked.expectedUpdatedAt)
-              throw new Error('日程版本已经变化，请查询当前状态')
-            request.expectedUpdatedAt = checked.expectedUpdatedAt
-            body = Buffer.from(JSON.stringify(envelope))
-          }
+        let target = request.target
+        if (endpoint === 'schedule/edit') {
+          if (typeof request.id !== 'string' || !['update', 'delete'].includes(request.action)) throw new Error('未知日程操作')
+          const task = await schedule()?.view({ id: request.id })
+          if (!task || 'code' in task) throw new Error('未找到该日程')
+          target = task.target
+          const moved = request.patch?.target
+          if (moved !== undefined && (moved?.kind !== 'session' || moved.sessionId !== target.sessionId)) throw new Error('请在新会话创建任务')
+          if (request.expectedUpdatedAt !== undefined && request.expectedUpdatedAt !== (task.updatedAt ?? null))
+            throw new Error('日程版本已经变化，请查询当前状态')
+          request.expectedUpdatedAt = task.updatedAt ?? null
+          body = Buffer.from(JSON.stringify(envelope))
+        }
+        if (target?.kind !== 'session' || typeof target.sessionId !== 'string') throw new Error('自动化任务须选择本人已有会话')
+        const owner = control.sessionContext(base, target.sessionId)
+        control.assert(owner, 'session:prompt', [{ kind: 'session', id: target.sessionId }])
+        const prompt = endpoint === 'schedule/create' ? request.prompt : request.patch?.prompt
+        if (typeof prompt === 'string') await control.inspect(owner, 'input', prompt, lifetime.signal, 'session:prompt')
+        if (request.action !== 'delete' && request.patch?.active !== false) {
+          await connection.refresh()
+          if (!await scheduleAuthority(target.sessionId, { kind: 'check' }, lifetime.signal)) throw new Error('未能核对自动化任务的会话归属')
+          scheduleSession = target.sessionId
         }
         checkedSchedule = endpoint
       }
@@ -683,6 +712,17 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       }
       finally { await uploadPeer?.dispose() }
       if (response.status >= 400) logBusinessSessionFailure(trace, stage, response.status)
+      if (scheduleSession && (endpoint === 'schedule/create' || args.request.action === 'update')) {
+        const { result } = await response.clone().json()
+        if (result?.ok && result.value?.status === 'active') {
+          const registration = registrationFor(result.value, scheduleSession)
+          const registered = registration && await scheduleAuthority(scheduleSession, registration, lifetime.signal).catch(() => false)
+          if (!registered) {
+            await sendFetch(res, Response.json({ error: '原生任务已保存，执行归属未登记。请在自动化任务中核对状态', taskId: result.value.id }, { status: 502 }))
+            return
+          }
+        }
+      }
       if (endpoint === 'workspace/create') {
         const result = await response.clone().json() as { result?: { ok?: boolean; value?: { workspace?: { sessionIds?: string[] } } } }
         const workspace = result.result?.ok ? result.result.value?.workspace : undefined

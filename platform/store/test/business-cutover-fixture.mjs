@@ -159,11 +159,13 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     const firstAt = new Date(Date.now() + 1000).toISOString()
     const nextAt = new Date(Date.now() + 2500).toISOString()
     assert.equal(await admission({ kind: 'check' }), true)
-    const registration = { kind: 'register', taskId, revision, nextAt: firstAt }
+    const promptDigest = 'a'.repeat(64)
+    const registration = { kind: 'register', taskId, revision, nextAt: firstAt, promptDigest }
     assert.equal(await admission(registration), true)
     assert.equal(await admission(registration), false)
     await wait(Math.max(0, Date.parse(firstAt) - Date.now() + 10))
-    const first = { kind: 'admit', taskId, occurrenceAt: firstAt, deliveredAt: firstAt, revision: firstAt, nextAt, messageId: 'first-message' }
+    const first = { kind: 'admit', taskId, occurrenceAt: firstAt, deliveredAt: firstAt, revision: firstAt, nextAt, messageId: 'first-message', promptDigest }
+    assert.equal(await admission({ ...first, promptDigest: 'b'.repeat(64) }), false)
     assert.equal(await admission(first, 'other-session'), false)
     assert.equal(await admission(first, session.sessionId, 'other-subject'), false)
     assert.equal(await admission({ ...first, revision: new Date(Date.parse(firstAt) + 1).toISOString() }), false)
