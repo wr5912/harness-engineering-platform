@@ -51,18 +51,16 @@
     ],
     "test-composition-contract": [
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/asset-alerts.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/composition-nested.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/evaluation-source.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-lifecycle.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-services.test.mjs"
+      "../manager-workspace/harness-engineering-platform-data/mcp/shared/threat-judgement/tests/published.test.mjs"
     ],
     "test-composition-runtime": [
       "platform/plugin/test/mcp-composition-version.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/policy-response.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-equivalence.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-runtime.test.mjs"
+      "../manager-workspace/harness-engineering-platform-data/mcp/shared/threat-judgement/tests/{published,incident}.test.mjs"
     ],
     "test-report-browser": [
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-report-browser.offline.test.mjs"
