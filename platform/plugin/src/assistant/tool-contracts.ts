@@ -13,7 +13,7 @@ export const assistantActions: Record<AssistantDomain, readonly string[]> = {
   instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch',
     'runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
     'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune'],
-  mcp: ['list', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'rollbackComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'seedThreatCompositions', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
+  mcp: ['list', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'rollbackComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
   browser: ['inspect'],
 }
 
@@ -121,7 +121,7 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['callPublishedComposition', 'toolName input', '提案从当前目录核对实际发布版本及合同摘要，确认时按原版本和 DSH 原生权限执行。'],
     ['compositionSource', 'selection path expected_sha256', '省略 path 列实际源码目录；selection.version 只取 draft/published，固定历史版本同时传 version=published 和实际 versionId；path 和 expected_sha256 使用目录回执。仅读实际文件，不执行。'],
     ['compositionGraph', 'compositionId version versionId', '读取实际控制流程图；当前选择传 version=draft/published，固定历史版本传实际 versionId，二者择一；versionId 不是 draft/published。查询不执行节点。'],
-    ['compositionRun', 'run_id'], ['compositionArtifact', 'run_id artifactId'], ['seedThreatCompositions', 'revision bindings', '仅在业务扩展实际装载且用户要求时使用。'],
+    ['compositionRun', 'run_id'], ['compositionArtifact', 'run_id artifactId'],
     ['compositionDetails', 'run_id node_id offset limit', '按运行回执中的节点 ID 分页读取原始明细，以 offset 加已返回条数续读至 total，不把摘要当完整明细。'],
     ['control/status', '', '读取基础许可、风险事实、限制与真实实例回执；定时任务不在首期覆盖范围。'],
     ['control/saveConfiguration', 'revision enabled agents', '使用 control/status 的字符串 revision 和当前 agents 规则；只修改开放与基础授权，不发送凭据。'],

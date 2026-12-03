@@ -1043,22 +1043,19 @@ test('管理工具不再公开或执行可变 Candidate 比较，固定历史回
   ])
 })
 
-test('业务用例更新与业务样例创建可达，写操作经原生许可后只执行一次', async t => {
+test('业务用例更新可达，写操作经原生许可后只执行一次', async t => {
   const f = fixture(t)
   const id = (await f.rpc('session', { context: { skill: 'agent-maintenance', workflow: 'research' } })).value.session_id
-  for (const [domain, action, input] of [
-    ['agents', 'cases/update', { experiment_id: 'EXP-basic-001', case_id: 'U-BASIC-001', expected_sha256: 'a'.repeat(64), title: '基本输入', inputs: ['读取基本状态'], expected_behavior: '引用实际状态', fast: true }],
-    ['mcp', 'seedThreatCompositions', { revision: 'fixture-revision', bindings: { socConnectionId: 'basic-soc', reportConnectionId: 'basic-report' } }],
-  ]) {
-    const operation = f.execute(id, domain, action, input)
-    const proposed = await f.operation(id)
-    assert.equal(proposed.action, action)
-    assert.equal(f.calls.filter(call => call.endpoint === `${domain}/${action}`).length, 1)
-    await f.rpc('confirm', { session_id: id, proposal_id: proposed.id })
-    assert.equal((await operation).state, 'completed')
-    await f.rpc('confirm', { session_id: id, proposal_id: proposed.id })
-    assert.equal(f.calls.filter(call => call.endpoint === `${domain}/${action}`).length, 1)
-  }
+  const action = 'cases/update'
+  const input = { experiment_id: 'EXP-basic-001', case_id: 'U-BASIC-001', expected_sha256: 'a'.repeat(64), title: '基本输入', inputs: ['读取基本状态'], expected_behavior: '引用实际状态', fast: true }
+  const operation = f.execute(id, 'agents', action, input)
+  const proposed = await f.operation(id)
+  assert.equal(proposed.action, action)
+  assert.equal(f.calls.filter(call => call.endpoint === 'agents/cases/update').length, 1)
+  await f.rpc('confirm', { session_id: id, proposal_id: proposed.id })
+  assert.equal((await operation).state, 'completed')
+  await f.rpc('confirm', { session_id: id, proposal_id: proposed.id })
+  assert.equal(f.calls.filter(call => call.endpoint === 'agents/cases/update').length, 1)
   assert.equal((await f.execute(id, 'agents', 'assets/read-fixed', { agent_id: 'basic', experiment_id: 'EXP-basic-001', ref: `git:${'a'.repeat(40)}` })).state, 'completed')
   for (const action of ['compositionRun', 'compositionArtifact', 'compositionDetails', 'withdrawComposition', 'deleteComposition']) {
     const response = await f.execute(id, 'mcp', action, { run_id: 'basic-run', artifactId: 'summary' })

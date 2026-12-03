@@ -97,7 +97,6 @@ export type CompositionExtension = {
   loadFrozenWorkflow?(config: CompositionConfig): Promise<CompositionWorkflow | undefined>
   /** 平台为本次解析生成，调用进入队列后随运行保留。 */
   resolveComposition?: (config: CompositionConfig) => ResolvedCompositionBinding | undefined
-  seed?(catalog: Catalog, bindings: ThreatBindings): void
 }
 
 /** 目录仍可编辑；工具发现只暴露当前已装载实现能够执行的发布项。 */

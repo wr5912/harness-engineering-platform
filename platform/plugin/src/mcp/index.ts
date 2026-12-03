@@ -133,7 +133,7 @@ async function listState(registry: McpRegistry, assetRoot: string, compositionsF
     draftTools: drafts.compositions.map(item => ({ ...item.config, ...item.definition })),
     draftBindingError: drafts.error,
     publishedService: publishedCompositionService(catalog, { ...catalog, compositions: compositions.filter(entry => entry.published && entry.binding) }),
-    extension: registry.extension?.id ? { id: registry.extension.id, seed: Boolean(registry.extension.seed), flow: Boolean(registry.extension.flow), stages: Boolean(registry.extension.threat), workflows: Object.entries(registry.extension.workflows ?? {}).map(([id, workflow]) => ({ id, inputSchema: workflow.inputSchema })) } : null,
+    extension: registry.extension?.id ? { id: registry.extension.id, flow: Boolean(registry.extension.flow), stages: Boolean(registry.extension.threat), workflows: Object.entries(registry.extension.workflows ?? {}).map(([id, workflow]) => ({ id, inputSchema: workflow.inputSchema })) } : null,
     revision,
     implementation: await compositionVersion(assetRoot, undefined, registry.extension),
   }
@@ -428,16 +428,6 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
           control.assert(context, 'read', [{ kind: 'run', id: request.run_id }])
         }
         return success(artifact)
-      }
-      if (endpoint === 'seedThreatCompositions') {
-        if (!registry.extension?.seed) throw new Error('业务组合扩展尚未装载')
-        const { catalog, revision } = readCompositions(compositionsFile)
-        const request = (payload as any) ?? {}
-        if (request.revision !== revision) throw new Error('编排目录已变化，请刷新后重试；当前草稿未覆盖')
-        const validated = compositionConfig({ kind: 'threat-stage', stage: 'collect', toolName: 'threat_collect', title: '取证与快判', description: '', bindings: request.bindings })
-        registry.extension.seed(catalog, validated.bindings!)
-        writeCompositions(compositionsFile, catalog, revision)
-        return success(await listState(registry, assetRoot, compositionsFile))
       }
       if (['saveCompositionDraft', 'publishComposition', 'rollbackComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition'].includes(endpoint)) {
         const { catalog, revision } = readCompositions(compositionsFile)
