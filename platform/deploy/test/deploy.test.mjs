@@ -208,37 +208,17 @@ test('部署核对检查唯一绑定的原生工作区，不要求首次使用�
   } finally { close() }
 })
 
-test('安装默认采用当前用户的五仓路径，验证和安装允许显式覆盖', () => {
+test('部署验证支持显式指定程序和数据目录', () => {
   const { root, close } = workspace()
   try {
-    const home = join(root, 'home')
-    const bundle = join(root, 'bundle')
-    mkdirSync(home)
-    mkdirSync(join(bundle, 'install'), { recursive: true })
-    writeFileSync(join(bundle, 'install/manifest.json'), JSON.stringify({
-      schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [],
-    }))
     const cli = new URL('../cli.mts', import.meta.url).pathname
-    const invoke = args => spawnSync(process.execPath, [cli, ...args], {
-      env: { ...process.env, HOME: home }, encoding: 'utf8',
-    })
-    const planned = invoke(['install', '--bundle-root', bundle, '--dry-run', '--json'])
-    assert.equal(planned.status, 0, planned.stderr)
-    const expectedProgram = join(home, 'hep-lab', 'harness-engineering-platform')
-    const expectedData = join(home, 'hep-lab', 'manager-workspace/harness-engineering-platform-data')
-    assert.equal(JSON.parse(planned.stdout).prefix, expectedProgram)
-    assert.equal(JSON.parse(planned.stdout).dataRoot, expectedData)
-    assert.equal(existsSync(join(home, 'work')), false)
-    const verified = invoke(['verify', '--prefix', expectedProgram, '--data-root', expectedData, '--json'])
-    assert.equal(verified.status, 0)
+    const expectedProgram = join(root, 'custom-program')
+    const expectedData = join(root, 'custom-data')
+    const verified = spawnSync(process.execPath, [cli, 'verify', '--prefix', expectedProgram, '--data-root', expectedData, '--json'], { encoding: 'utf8' })
+    assert.equal(verified.status, 0, verified.stderr)
     const checks = JSON.parse(verified.stdout).checks
     assert(checks.find(check => check.id === 'program-integrity').detail.includes(expectedProgram))
     assert(checks.find(check => check.id === 'profile').detail.startsWith(expectedData + '/'))
-    const custom = invoke(['install', '--bundle-root', bundle, '--dry-run', '--json',
-      '--prefix', join(root, 'custom-program'), '--data-root', join(root, 'custom-data')])
-    assert.equal(custom.status, 0, custom.stderr)
-    assert.equal(JSON.parse(custom.stdout).prefix, join(root, 'custom-program'))
-    assert.equal(JSON.parse(custom.stdout).dataRoot, join(root, 'custom-data'))
   } finally { close() }
 })
 

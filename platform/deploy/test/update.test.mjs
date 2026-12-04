@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createServer } from 'node:http'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { sha256File } from '../manifest.mts'
@@ -250,6 +251,120 @@ test('MCP 管理插件定向热更新校验原制品摘要，失败时重新装�
   assert.equal(report.activation, 'native-hmr')
   assert.equal(report.pid, 123)
   assert.equal(readFileSync(f.live, 'utf8'), 'new-code')
+})
+
+function businessRuntimeFixture(t, overrides) {
+  const f = fixture(t, { target: 'business-runtime.js', ...overrides })
+  const prepared = join(f.programRoot, 'prepared-business-runtime.js')
+  writeFileSync(prepared, 'new-code')
+  const sha = value => createHash('sha256').update(value).digest('hex')
+  const artifact = { scope: 'business-runtime', path: prepared, baseSha256: sha('old-code') }
+  return { ...f, artifact, options: { ...f.options, preparedArtifact: artifact }, sha }
+}
+
+test('业务 Runtime 制品预览校验宿主原摘要，应用只写所选制品且不激活', async t => {
+  const busy = [{ kind: 'session', id: 'current-management', state: 'running' }]
+  const f = businessRuntimeFixture(t, { initialBusy: busy, afterBuildBusy: busy }), inspect = f.services.inspect
+  f.services.inspect = async (...args) => ({ ...await inspect(...args), pendingActivation: true })
+  const report = await updatePlatform({ ...f.options, dryRun: true }, f.services)
+  assert.equal(report.status, 'planned'); assert.equal(report.activityChecked, false); assert.equal(report.pid, 123)
+  assert.deepEqual(report.artifact, { target: 'platform/plugin/lib/business-runtime.js', baseSha256: f.artifact.baseSha256, candidateSha256: f.sha('new-code') })
+  assert.equal(existsSync(join(f.programRoot, '.local/platform-updates')), false)
+  assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, [])
+  const otherPaths = ['index.js', 'platform-mcp-manager.js', 'mcp-manager.js', 'composition-source-index.json'].map(name => join(f.live, '..', name))
+  for (const path of otherPaths) writeFileSync(path, 'preserve-shared-mcp')
+  const applied = await updatePlatform(f.options, f.services)
+  assert.equal(applied.status, 'applied'); assert.equal(applied.activation, 'next-instance-reload'); assert.equal(applied.activityChecked, false)
+  assert.equal(applied.pid, 123); assert.deepEqual(applied.changed, [report.artifact.target])
+  assert.equal(applied.artifact.appliedSha256, f.sha('new-code'))
+  assert.equal(readFileSync(f.live, 'utf8'), 'new-code')
+  assert.equal(readFileSync(join(applied.stage, 'backup/0'), 'utf8'), 'old-code')
+  assert.deepEqual(JSON.parse(readFileSync(applied.receipt, 'utf8')), applied)
+  assert.deepEqual(f.events, ['build', 'verify'])
+  for (const path of otherPaths) assert.equal(readFileSync(path, 'utf8'), 'preserve-shared-mcp')
+})
+
+test('业务 Runtime 拒绝不符摘要、非单一范围、离线安装和重启选项', async t => {
+  const f = businessRuntimeFixture(t)
+  await assert.rejects(updatePlatform({ ...f.options, preparedArtifact: { ...f.artifact, baseSha256: 'a'.repeat(64) } }, f.services), /宿主现有业务 Runtime摘要与预期不符/)
+  for (const option of ['clientOnly', 'interruptSessions']) await assert.rejects(updatePlatform({ ...f.options, [option]: true }, f.services), /不可与/)
+  const link = join(f.programRoot, 'runtime-link.js'); symlinkSync(f.artifact.path, link)
+  await assert.rejects(updatePlatform({ ...f.options, preparedArtifact: { ...f.artifact, path: link } }, f.services), /需要本机常规文件/)
+  const install = join(f.programRoot, '.local/installation.json'); mkdirSync(join(install, '..')); writeFileSync(install, '{}')
+  await assert.rejects(updatePlatform(f.options, f.services), /仅适用于当前本机源码平台/)
+  assert.deepEqual(f.events, [])
+  const other = businessRuntimeFixture(t), build = other.services.build
+  other.services.build = async (...args) => (await build(...args)).map(item => ({ ...item, target: join(item.target, '..', 'index.js') }))
+  await assert.rejects(updatePlatform(other.options, other.services), /仅业务 Runtime更新包含其他目标/)
+  assert.equal(readFileSync(other.live, 'utf8'), 'old-code'); assert.deepEqual(other.events, ['build'])
+})
+
+test('业务 Runtime 应用失败恢复旧字节与原权限，不启停或覆盖并行更新', async t => {
+  const f = businessRuntimeFixture(t, { failVerify: true })
+  chmodSync(f.live, 0o640)
+  await assert.rejects(updatePlatform(f.options, f.services), /旧制品已恢复并核验/)
+  assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.equal(statSync(f.live).mode & 0o777, 0o640)
+  assert.deepEqual(f.events, ['build', 'verify', 'verify'])
+  const concurrent = businessRuntimeFixture(t), verify = concurrent.services.verify
+  concurrent.services.verify = async (...args) => { writeFileSync(concurrent.live, 'parallel-code'); return verify(...args) }
+  await assert.rejects(updatePlatform(concurrent.options, concurrent.services), /回读摘要不符；旧制品恢复未确认/)
+  assert.equal(readFileSync(concurrent.live, 'utf8'), 'parallel-code'); assert.deepEqual(concurrent.events, ['build', 'verify'])
+})
+
+test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发认证或业务请求', async t => {
+  const f = businessRuntimeFixture(t), cli = fileURLToPath(new URL('../cli.mts', import.meta.url))
+  writeFileSync(f.live, 'export const revision = 1\n')
+  writeFileSync(f.artifact.path, 'export const revision = 2\n')
+  f.artifact.baseSha256 = f.sha(readFileSync(f.live))
+  const home = join(f.programRoot, 'home'), dshHome = join(f.programRoot, 'manager-home')
+  mkdirSync(home); mkdirSync(dshHome)
+  const stateDir = join(f.options.dataRoot, '.local/platform-service'); mkdirSync(stateDir, { recursive: true })
+  const worker = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { createServer } from 'node:http'
+    const server = createServer((_request, response) => { console.error('unexpected live request'); response.writeHead(500).end() })
+    server.listen(0, '127.0.0.1', () => console.log(server.address().port))`,
+  ], { env: { HOME: home, DSH_HOME: dshHome, HARNESS_MANAGER_DSH_HOME: dshHome, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const received = []; worker.stderr.on('data', chunk => received.push(chunk.toString()))
+  const exited = once(worker, 'exit')
+  t.after(async () => { if (worker.exitCode === null && worker.signalCode === null) worker.kill(); await exited })
+  const port = Number((await once(worker.stdout, 'data'))[0].toString().trim())
+  const state = { pid: worker.pid, birth: processBirth(worker.pid), host: '127.0.0.1', port,
+    programRoot: f.programRoot, dataRoot: f.options.dataRoot, url: `http://127.0.0.1:${port}/hep/`, phase: 'running', detached: true }
+  const record = join(stateDir, 'state.json'); writeFileSync(record, JSON.stringify(state))
+  const invoke = (...args) => spawnSync(process.execPath, [cli, 'update', '--program-root', f.programRoot, '--data-root', f.options.dataRoot, '--json', ...args], { encoding: 'utf8', timeout: 10_000 })
+  const artifact = ['--business-runtime-artifact', f.artifact.path, '--business-runtime-base-sha256', f.artifact.baseSha256]
+  for (const [args, message] of [
+    [artifact.slice(0, 2), /须同时指定/],
+    [[...artifact, '--prefix', f.programRoot, '--remote-data-root', f.options.dataRoot], /仅适用于当前本机源码平台/],
+    [[...artifact, '--mcp-manager-artifact', f.artifact.path, '--mcp-manager-base-sha256', f.artifact.baseSha256], /每次只能更新一个指定制品/],
+  ]) {
+    const rejected = invoke(...args); assert.equal(rejected.status, 1, rejected.stderr); assert.match(rejected.stderr, message)
+  }
+  writeFileSync(record, JSON.stringify({ ...state, birth: 'different-generation' }))
+  const stale = invoke(...artifact, '--dry-run'); assert.equal(stale.status, 1, stale.stderr)
+  assert.match(stale.stderr, /只支持当前已启动并受管的本机平台/)
+  writeFileSync(record, JSON.stringify(state))
+  const preview = invoke(...artifact, '--dry-run'); assert.equal(preview.status, 0, preview.stderr)
+  assert.equal(JSON.parse(preview.stdout).artifact.candidateSha256, f.sha(readFileSync(f.artifact.path)))
+  const stageRoot = join(f.programRoot, '.local/platform-updates')
+  assert.equal(existsSync(stageRoot), false)
+  assert.equal(readFileSync(f.live, 'utf8'), 'export const revision = 1\n')
+  writeFileSync(f.artifact.path, 'invalid (')
+  const invalid = invoke(...artifact); assert.equal(invalid.status, 1, invalid.stderr); assert.match(invalid.stderr, /更新步骤未完成/)
+  assert.equal(readFileSync(f.live, 'utf8'), 'export const revision = 1\n')
+  writeFileSync(f.artifact.path, 'export const revision = 2\n')
+  const apply = invoke(...artifact); assert.equal(apply.status, 0, apply.stderr)
+  const report = JSON.parse(apply.stdout)
+  assert.equal(report.pid, worker.pid); assert.equal(processBirth(worker.pid), state.birth)
+  assert.equal(report.activation, 'next-instance-reload'); assert.equal(report.activityChecked, false)
+  assert.equal(report.artifact.appliedSha256, f.sha(readFileSync(f.live)))
+  assert.equal(readFileSync(record, 'utf8'), JSON.stringify(state)); assert.deepEqual(received, [])
+  assert.equal(existsSync(join(f.options.dataRoot, '.local/credentials')), false)
+  const lock = join(stageRoot, 'update.lock'); assert.equal(existsSync(lock), false)
+  mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) }))
+  const blocked = invoke(...artifact.slice(0, -1), report.artifact.appliedSha256)
+  assert.equal(blocked.status, 1, blocked.stderr); assert.match(blocked.stderr, /另一个平台更新仍在执行/)
+  assert.equal(readFileSync(f.live, 'utf8'), 'export const revision = 2\n')
 })
 
 test('显式客户端更新保留并行数据扩展与服务端制品，不激活待重载服务端', async t => {

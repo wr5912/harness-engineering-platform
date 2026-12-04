@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { once, EventEmitter } from 'node:events'
 import childProcess from 'node:child_process'
@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import { unzipSync, strFromU8 } from 'fflate'
 import { expectedImage } from '../../deploy/image.mts'
 import { inspectRuntimeImage, listRuntimeImages } from '../../deploy/runtime-image.mts'
@@ -107,6 +108,7 @@ async function browserFixture(t, options = {}) {
     return { code: 0, stdout: JSON.stringify({ ok: true, stage: 'completed', screenshot_file: 'screenshot.png', evidence: { files: ['screenshot.png'] } }) + '\n' }
   }
   const docker = args => {
+    if (args[0] === 'rm' && args[1] === '-f') return { code: 0, stdout: args[2] }
     if (args[0] === 'image' && args[1] === 'ls') return { code: 0, stdout: images.map(value => JSON.stringify({ ID: value.Id, Repository: value.RepoTags[0].split(':')[0], Tag: value.RepoTags[0].split(':')[1] })).join('\n') }
     if (args[0] === 'image' && args[1] === 'inspect') {
       const value = images.find(value => value.Id === args[2] || value.RepoTags.includes(args[2]))
@@ -129,7 +131,14 @@ async function browserFixture(t, options = {}) {
     child.stdout = new PassThrough(); child.stderr = new PassThrough()
     let payload = ''
     child.stdin = settings.stdio[0] === 'pipe' ? new Writable({ write(chunk, _encoding, done) { payload += chunk.toString(); done() } }) : null
-    child.kill = signal => { child.emit('close', null, signal); return true }
+    child.kill = signal => {
+      child.stdout.end(); child.stderr.end()
+      child.emit('close', null, signal)
+      return true
+    }
+    const onAbort = () => child.kill(settings.killSignal ?? 'SIGTERM')
+    settings.signal?.addEventListener('abort', onAbort, { once: true })
+    child.once('close', () => settings.signal?.removeEventListener('abort', onAbort))
     setImmediate(async () => {
       try {
         const result = inspecting
@@ -164,6 +173,69 @@ async function failureEvidence(result, code, stage) {
   assert.ok(process.processes.every(value => !Object.hasOwn(value, 'stdout')), '不持久化完整 inspect stdout 或驱动输出')
   return process
 }
+
+test('页面核验总时限从已登记入口解析开始计时并保留超时阶段', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'browser-target-deadline-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const calls = []
+  const inspect = createBrowserInspector(root, async (action, _, signal) => {
+    calls.push(action)
+    await delay(1300, undefined, { signal })
+    return { ok: false, error: { message: '入口暂不可用' } }
+  })
+  const result = await inspect({ target: { kind: 'instance', name: 'browser-test' }, timeout_ms: 1000 }, new AbortController().signal)
+  await failureEvidence(result, 'browser_deadline', 'target_resolution')
+  assert.deepEqual(calls, ['instances/url'])
+  assert.ok(result.timings_ms.target_resolution >= 900)
+})
+
+test('页面操作达到总时限后按本次容器名清理并保留结果未知，页面动作只发出一次', async t => {
+  const f = await browserFixture(t)
+  f.setDriver(() => delay(1600, { code: 1 }))
+  const result = await f.run({ timeout_ms: 1000,
+    actions: [{ action: 'click', locator: { kind: 'role', value: 'button', name: '保存' } }] })
+  await failureEvidence(result, 'browser_deadline', 'browser_startup')
+  assert.equal(result.action_outcome, 'unknown')
+  assert.equal(result.cleanup_status, 'removed')
+  const runs = f.commands.filter(args => args[0] === 'run')
+  assert.equal(runs.length, 1)
+  const name = runs[0][runs[0].indexOf('--name') + 1]
+  assert.match(name, /^hep-browser-[a-f0-9-]+$/)
+  assert.deepEqual(f.commands.filter(args => args[0] === 'rm'), [['rm', '-f', name]])
+})
+
+test('浏览器容器先触发截止时，回执定位到驱动最后报告的页面阶段', async t => {
+  const f = await browserFixture(t)
+  f.setDriver(async () => ({ code: 124, stderr: 'hep-browser-stage: navigation\nhep-browser-stage: action\nhep-browser-deadline\n' }))
+  const result = await f.run({ actions: [{ action: 'click', locator: { kind: 'role', value: 'button', name: '核对' } }] })
+  await failureEvidence(result, 'browser_deadline', 'action')
+  assert.equal(result.action_outcome, 'unknown')
+  assert.equal(result.cleanup_status, 'removed')
+  assert.ok(Number.isInteger(result.timings_ms.browser_driver))
+})
+
+test('平台登录沿用页面核验总时限并在超时后阻止启动容器', async t => {
+  const f = await browserFixture(t)
+  await mkdir(join(f.root, '.local/credentials'), { recursive: true })
+  bindPlatformEntry(f.root, 'http://platform.test/hep/')
+  await writeFile(join(f.root, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
+  t.mock.method(globalThis, 'fetch', (_url, options) => delay(1600, null, { signal: options.signal }))
+  const result = await f.run({ target: { kind: 'platform', page: 'home' }, timeout_ms: 1000 })
+  await failureEvidence(result, 'browser_deadline', 'authentication')
+  assert.equal(f.commands.filter(args => args[0] === 'run').length, 0)
+})
+
+test('用户取消正在执行的页面检查时停止本次容器，不再执行页面动作', async t => {
+  const f = await browserFixture(t)
+  const controller = new AbortController()
+  f.setDriver(() => {
+    setImmediate(() => controller.abort(new Error('user-cancelled')))
+    return delay(300, { code: 1 })
+  })
+  await assert.rejects(f.inspect({ target: { kind: 'instance', name: 'browser-test' } }, controller.signal), /user-cancelled/)
+  assert.equal(f.commands.filter(args => args[0] === 'run').length, 1)
+  assert.equal(f.commands.filter(args => args[0] === 'rm').length, 1)
+})
 
 test('浏览器核验使用锁定的工具镜像与不可变 ID，保留截图', async t => {
   const f = await browserFixture(t)
@@ -514,6 +586,14 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
   process.env.DSH_IMAGE_TAG = 'fixture-runtime-without-browser:offline'
   process.env.HARNESS_PROGRAM_ROOT = new URL('../../../', import.meta.url).pathname.replace(/\/$/, '')
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } })
+  if (process.env.HEP_BROWSER_TEST_IMAGE_PROOF) {
+    const source = process.env.HEP_BROWSER_TEST_IMAGE_PROOF
+    const proof = JSON.parse(await readFile(source, 'utf8'))
+    assert.match(proof.id, /^sha256:[a-f0-9]{64}$/)
+    const directory = join(root, '.local/runtime-images/proofs')
+    await mkdir(directory, { recursive: true })
+    await copyFile(source, join(directory, `${proof.id.slice(7)}.json`))
+  }
   const inspect = createBrowserInspector(root, runtimePlatform(root))
   const target = { kind: 'platform', page: 'home' }, signal = new AbortController().signal
   const result = await inspect({ target, actions: [
@@ -522,7 +602,7 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
     { action: 'click', locator: { kind: 'role', value: 'button', name: '核对' } },
     { action: 'wait_for', text: '操作完成' },
   ], screenshot: { scope: 'full_page' } }, signal)
-  assert.equal(result.ok, true)
+  assert.equal(result.ok, true, result.error?.message)
   assert.ok(result._screenshot.bytes.length > 100)
   assert.match(await readFile(join(result.evidence.path, 'snapshot.txt'), 'utf8'), /操作完成/)
   const actions = await readFile(join(result.evidence.path, 'actions.json'), 'utf8')
@@ -539,9 +619,12 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
     glyphs.push(glyph._screenshot.bytes)
   }
   assert.notDeepEqual(glyphs[0], glyphs[1], '中文应渲染不同字形，不能全部显示为缺字方框')
-  const failure = await inspect({ target, actions: [{ action: 'wait_for', text: '不存在的测试文本' }], timeout_ms: 1000 }, signal)
-  assert.equal(failure.ok, false)
-  assert.equal(failure.stage, 'action')
-  assert.equal(failure.error.code, 'browser_action')
-  assert.ok(failure.evidence.files.includes('result.json'))
+  const failure = await inspect({ target, actions: [{ action: 'wait_for', text: '不存在的测试文本' }], timeout_ms: 8000 }, signal)
+  await failureEvidence(failure, 'browser_deadline', 'action')
+  assert.ok(['removed', 'already_removed'].includes(failure.cleanup_status))
+  const name = `hep-browser-${failure.evidence.path.split('/').at(-1)}`
+  const remaining = childProcess.spawnSync('docker', ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8' })
+  assert.equal(remaining.status, 0, remaining.stderr)
+  assert.equal(remaining.stdout.trim(), '', '本次超时容器已停止并清理')
+  t.diagnostic(`真实浏览器成功调用分段（毫秒）${JSON.stringify(result.timings_ms)}；8 秒超时分段 ${JSON.stringify(failure.timings_ms)}；清理 ${failure.cleanup_status}`)
 })

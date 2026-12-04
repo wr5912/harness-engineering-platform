@@ -219,6 +219,115 @@ test('MCP 目录模型投影保留状态与版本绑定，流程源码按需读�
   assert.deepEqual(JSON.parse(output.render({ action: 'compositionGraph' }, graph)[0].text), graph, '显式详情读取仍返回完整结果')
   const failed = { ok: false, error: { code: 'mcp_failed', message: '连接暂不可读', details: {} } }
   assert.deepEqual(JSON.parse(output.render({ action: 'list' }, failed)[0].text), failed, '失败回执不投影成空成功目录')
+  const oldLarge = { ...receipt, result: { ok: true, value: { ...catalogue, compositions: Array(60).fill(catalogue.compositions[0]) } } }
+  const restored = JSON.parse(output.render({ action: 'list' }, oldLarge)[0].text).result.value
+  assert.equal(restored.compositionCount, 60)
+  assert.equal(restored.revision, catalogue.revision)
+  assert.equal(restored.compositions, undefined)
+  const oldWrite = JSON.parse(output.render({ action: 'publishComposition' }, receipt)[0].text).result.value
+  assert.equal(oldWrite.revision, catalogue.revision)
+  assert.equal(oldWrite.compositions, undefined)
+})
+
+test('已注册管理工具发送分区查询、按 ID 读取及写入紧凑回执选项', async t => {
+  const id = 'selected-composition'
+  const page = { section: 'compositions', items: [{ id }] }
+  const f = fixture(t, endpoint => endpoint === 'mcp/catalogPage' ? { ok: true, value: page } : undefined)
+  const session = (await f.rpc('session', {})).value.session_id
+  const listing = await f.execute(session, 'mcp', 'list', { idPrefix: 'selected-' })
+  const render = f.tools.get('platform_mcp').output.render({ action: 'list' }, listing)[0].text
+  assert.deepEqual(JSON.parse(render).result.value, page)
+  await f.execute(session, 'mcp', 'compositionGet', { compositionId: id })
+  await f.execute(session, 'mcp', 'dryRunComposition', { compositionId: id, revision: 'r1', version: 'draft' })
+  await f.execute(session, 'mcp', 'withdrawComposition', { compositionId: id, revision: 'r1' })
+  assert.deepEqual(f.calls.filter(call => call.endpoint.startsWith('mcp/')), [
+    { endpoint: 'mcp/catalogPage', input: { idPrefix: 'selected-' } },
+    { endpoint: 'mcp/compositionGet', input: { compositionId: id } },
+    { endpoint: 'mcp/dryRunComposition', input: { compositionId: id, revision: 'r1', version: 'draft', receipt: 'compact' } },
+    { endpoint: 'mcp/withdrawComposition', input: { compositionId: id, revision: 'r1', confirmed: true, receipt: 'compact' } },
+  ])
+})
+
+test('实例回执压缩重复的 CLI 输出并保留命令验证事实和完整操作记录', async t => {
+  const log = '重复日志与启动诊断'.repeat(2000)
+  const loaded = { digest: 'sha256:loaded', verification: 'runtime-observer' }
+  const model = { provider: 'registered', model: 'active-model' }
+  const actual = { name: 'isolated', agent_id: 'test-agent', port: 3199,
+    dsh_running: true, listener_verified: true, base_url: 'http://localhost:3199/',
+    model_policy: { sha256: 'model-policy-digest', default: model, extra: log },
+    asset_status: { status: 'current', current_digest: loaded.digest, loaded, debug: log } }
+  const hint = { hint: log }
+  const command = { value: hint, json_objects: [actual, hint], stdout: log, stderr: log,
+    workspace_capability: { workspace_mode: 'workspace-write', permission_mode: 'workspace-write' } }
+  const receipt = { name: 'isolated', operation: 'start', ok: true, requested_source_id: 'business:test-agent', value: command }
+  const f = fixture(t, endpoint => endpoint === 'instances/run' ? { ok: true, value: receipt } : undefined)
+  const id = (await f.rpc('session', {})).value.session_id
+  const result = await f.execute(id, 'instances', 'run', { name: 'isolated', operation: 'start' })
+  const output = f.tools.get('platform_instances').output
+  const args = { action: 'run' }
+  const rendered = output.render(args, result)[0].text
+  const compact = JSON.parse(rendered)
+  t.diagnostic(`实例启动回执 ${Buffer.byteLength(JSON.stringify(result))} → ${Buffer.byteLength(rendered)} B`)
+  assert.ok(Buffer.byteLength(rendered) < 1500)
+  assert.equal(compact.proposal_id, result.proposal_id)
+  assert.equal(compact.state, 'completed')
+  assert.equal(compact.result.value.requested_source_id, 'business:test-agent')
+  assert.deepEqual(compact.result.value.value.value, {
+    name: 'isolated', agent_id: 'test-agent', port: 3199, dsh_running: true, listener_verified: true,
+    base_url: actual.base_url, model_policy: { sha256: 'model-policy-digest', default: model },
+    asset_status: { status: 'current', current_digest: loaded.digest, loaded },
+  })
+  assert.equal(compact.result.value.value.workspace_capability.workspace_mode, 'workspace-write')
+  assert.equal(compact.result.value.value.stdout, undefined)
+  assert.deepEqual(output.presentationMeta(args, result).result, compact.result)
+  assert.equal((await f.operation(id)).result.value.value.stdout, log)
+})
+
+test('实例批量模型回执保留失败、未知、未派发与保留 HOME 的核验结果', t => {
+  const f = fixture(t)
+  const log = 'CLI detail '.repeat(7000)
+  const actual = { name: 'first', stopped: true, home_preserved: true, containers_removed: true }
+  const failed = { name: 'second', operation: 'stop', ok: false, status: 'unknown', error: { code: 'operation_failed', message: '未核验' } }
+  const undispatched = { ...failed, name: 'third', status: 'not_dispatched', error: { code: 'operation_failed', message: '前项结果未知，本项未派发' } }
+  const receipts = [{ name: 'first', operation: 'stop', ok: true,
+    value: { value: actual, json_objects: [actual], stdout: log, stderr: log } }, failed, undispatched]
+  const result = { kind: 'platform-operation', domain: 'instances', action: 'batch', state: 'failed', proposal_id: 'operation',
+    result: { ok: true, value: { ok: false, partial_success: true, receipts } } }
+  const output = f.tools.get('platform_instances').output
+  const rendered = output.render({ action: 'batch' }, result)[0].text
+  assert.ok(Buffer.byteLength(rendered) < 1500)
+  const compact = JSON.parse(rendered)
+  assert.equal(compact.state, 'failed')
+  assert.equal(compact.result.value.partial_success, true)
+  assert.deepEqual(compact.result.value.receipts.slice(1), [failed, undispatched])
+  assert.deepEqual(compact.result.value.receipts[0].value.value, actual)
+  const rejected = { ok: false, error: { code: 'operation_failed', message: '未执行' } }
+  assert.deepEqual(JSON.parse(output.render({ action: 'run' }, rejected)[0].text), rejected)
+})
+
+test('管理助手实例日志默认只取短尾，显式行数和平台读取保留', async t => {
+  const f = fixture(t)
+  const id = (await f.rpc('session', {})).value.session_id
+  await f.execute(id, 'instances', 'logs', { name: 'isolated' })
+  await f.execute(id, 'instances', 'logs', { name: 'isolated', tail: 100 })
+  assert.deepEqual(f.calls.filter(item => item.endpoint === 'instances/logs').map(item => item.input), [
+    { name: 'isolated', tail: 40 },
+    { name: 'isolated', tail: 100 },
+  ])
+})
+
+test('管理助手 Run 概览走分页摘要，已知 Case 直接读原证据', async t => {
+  const f = fixture(t)
+  const id = (await f.rpc('session', {})).value.session_id
+  const run_id = 'run-11111111-1111-4111-8111-111111111111'
+  await f.execute(id, 'agents', 'runs/show', { run_id })
+  await f.execute(id, 'agents', 'runs/show', { run_id, case_cursor: 20 })
+  await f.execute(id, 'agents', 'runs/show', { run_id, case_id: 'U-CASE-021' })
+  assert.deepEqual(f.calls.filter(call => call.endpoint.startsWith('agents/runs/')), [
+    { endpoint: 'agents/runs/summary', input: { run_id } },
+    { endpoint: 'agents/runs/summary', input: { run_id, case_cursor: 20 } },
+    { endpoint: 'agents/runs/show', input: { run_id, case_id: 'U-CASE-021' } },
+  ])
 })
 
 test('业务访问配置保存保留严格输入，不附加 confirmed 字段', async t => {
@@ -782,19 +891,32 @@ test('MCP 配置使用数据仓库 revision，调试管理复用实际 dispatche
   const calls = []
   const bridge = assistantMcp({ configuration: () => ({ revision: 'r9', value: { servers: [{ id: 'soc', enabled: true,
     url: 'http://fixture.invalid/mcp', apiKey: 'opaque-fixture-key', headers: [{ name: 'X-Custom', value: 'opaque-fixture-header' }],
-    tools: { mode: 'all', names: [] } }], groups: [], sharedToken: 'opaque-fixture-group' } }),
+    tools: { mode: 'all', names: [] } }], groups: [{ id: 'g-a', members: [] }, { id: 'g-b', members: [] }], sharedToken: 'opaque-fixture-group' } }),
     saveConfiguration(...args) { calls.push(args); return { revision: 'r10' } },
-    dispatch: async request => { calls.push(request); return { status: 200, value: { tools: [] } } } })
+    dispatch: async request => {
+      calls.push(request)
+      const tool = { name: 'target', inputSchema: { type: 'object' } }
+      return { status: 200, value: request.serverId === 'unavailable'
+        ? { tools: [], toolsUnavailable: true, toolsError: '上游发现超时' }
+        : { tools: [tool, { name: 'unrelated' }], resources: { resources: [{ uri: 'fixture://unused' }] } } }
+    } })
   const signal = new AbortController().signal
-  const view = (await bridge('configuration', {}, signal)).value
+  const overview = (await bridge('configuration', {}, signal)).value
+  assert.deepEqual(overview, { revision: 'r9', serverCount: 1, groupCount: 2 })
+  const groups = (await bridge('configuration', { section: 'groups', limit: 1 }, signal)).value
+  assert.deepEqual(groups.items, [{ id: 'g-a', index: 0 }])
+  assert.deepEqual((await bridge('configuration', { section: 'groups', offset: groups.nextOffset, revision: groups.revision }, signal)).value.items, [{ id: 'g-b', index: 1 }])
+  await assert.rejects(bridge('configuration', { section: 'groups', offset: 1, revision: 'r8' }, signal), /配置已变化/)
+  const view = (await bridge('configuration', { serverId: 'soc' }, signal)).value
   assert.equal(view.revision, 'r9')
-  assert.equal(view.server_access[0].headers[0].configured, true)
+  assert.equal(view.access.headers[0].configured, true)
   for (const secret of ['opaque-fixture-key', 'opaque-fixture-header', 'opaque-fixture-group']) {
     assert.ok(!JSON.stringify(view).includes(secret), '助手配置投影不得回显任意格式的凭据')
   }
-  await bridge('saveConfiguration', { ops: [{ op: 'set', path: ['servers', '0', 'description'], value: '更新' }], revision: 'r9' }, signal)
+  const saved = await bridge('saveConfiguration', { ops: [{ op: 'set', path: ['servers', '0', 'description'], value: '更新' }], revision: 'r9' }, signal)
+  assert.deepEqual(saved.value, { revision: 'r10', appliedOperations: 1 })
   assert.equal(calls[0][1], 'r9')
-  await assert.rejects(bridge('saveConfiguration', { ops: [{ op: 'set', path: ['servers'], value: view.value.servers }], revision: 'r9' }, signal), /整体替换/)
+  await assert.rejects(bridge('saveConfiguration', { ops: [{ op: 'set', path: ['servers'], value: [view.server] }], revision: 'r9' }, signal), /整体替换/)
   await assert.rejects(bridge('saveConfiguration', { ops: [{ op: 'set', path: ['servers', '0', 'headers'], value: [] }], revision: 'r9' }, signal), /凭据/)
   for (const op of [
     { op: 'set', path: ['sharedToken'], value: 'opaque-fixture-group' },
@@ -805,6 +927,9 @@ test('MCP 配置使用数据仓库 revision，调试管理复用实际 dispatche
   assert.equal(calls.length, 1, '直接桥接拒绝凭据修改，不调用配置保存')
   await bridge('sources/list', { serverId: 'soc' }, signal)
   assert.equal(calls[1].action, 'sources')
+  const tested = await bridge('test', { serverId: 'soc', toolName: 'target' }, signal)
+  assert.deepEqual(tested.value, { serverId: 'soc', tool: { name: 'target', inputSchema: { type: 'object' } } })
+  assert.match((await bridge('test', { serverId: 'unavailable', toolName: 'target' }, signal)).error.message, /上游发现超时/)
 })
 
 test('MCP 调试错误保留调度状态和上游原因', async () => {
@@ -847,8 +972,8 @@ test('资产编辑经业务预览拒绝旧来源，原生业务编辑照常执�
 for (const action of ['callPublishedComposition', 'callTool']) test(`${action} 提案冻结实际发布版本，后续发布不改变确认目标`, async t => {
   const originalVersion = '1'.repeat(64), nextVersion = '2'.repeat(64)
   const entry = { id: 'composition-fixed', publishedVersionId: originalVersion, published: { toolName: 'basic_status', title: '原版基础状态', description: '固定基础模拟数据' } }
-  const f = fixture(t, (endpoint, input) => endpoint === 'mcp/list'
-    ? { ok: true, value: { compositions: [entry] } }
+  const f = fixture(t, (endpoint, input) => endpoint === 'mcp/compositionGet'
+    ? { ok: true, value: { composition: entry } }
     : endpoint === 'mcp/callPublishedComposition' ? { ok: true, value: { executed_version: input.versionId } } : undefined)
   const id = (await f.rpc('session', {})).value.session_id
   const input = action === 'callTool' ? { serverId: 'platform-compositions', toolName: 'basic_status', arguments: { asset: 'test' } }
@@ -867,6 +992,7 @@ for (const action of ['callPublishedComposition', 'callTool']) test(`${action} �
   assert.equal(confirmed.value.result.value.executed_version, originalVersion)
   assert.equal((await operation).state, 'completed')
   await f.rpc('confirm', { session_id: id, proposal_id: card.id })
+  assert.deepEqual(f.calls.filter(call => call.endpoint !== 'mcp/callPublishedComposition'), [{ endpoint: 'mcp/compositionGet', input: { toolName: 'basic_status', publishedOnly: true } }])
   assert.deepEqual(f.calls.filter(call => call.endpoint === 'mcp/callPublishedComposition').map(call => call.input), [{
     toolName: 'basic_status', compositionId: entry.id, versionId: originalVersion, input: { asset: 'test' }, confirmed: true,
   }])

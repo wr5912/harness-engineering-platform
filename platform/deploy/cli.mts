@@ -66,7 +66,7 @@ function validateOptions(command: string, options: Options): void {
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
     'pack-component': ['component', 'commit', 'environment', 'out', 'program-root', 'data-root'],
     'validate-component-extensions': ['program-root', 'data-root'],
-    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256'],
+    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256', 'business-runtime-artifact', 'business-runtime-base-sha256', 'security-operations-extension-artifact', 'security-operations-extension-base-sha256', 'security-operations-extension-candidate-sha256', 'interrupt-session-id'],
     'mcp-migrate': ['program-root', 'data-root'],
     'runtime-image-readiness': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
@@ -156,8 +156,15 @@ function usage(): string {
     --client-base-sha256 <摘要> 核对待替换制品的 SHA-256，须与上述选项同时指定
     --mcp-manager-artifact <文件> 使用指定制品热加载本机 MCP 管理插件
     --mcp-manager-base-sha256 <摘要> 核对待替换制品的 SHA-256，须与上述选项同时指定
+    --business-runtime-artifact <文件> 仅替换本机源码平台共享的业务 Runtime 制品，不启停平台或实例
+    --business-runtime-base-sha256 <摘要> 核对宿主现有制品的 SHA-256，须与上述选项同时指定
+    --security-operations-extension-artifact <目录> 仅切换本机已登记安全运营扩展的原生构建制品
+    --security-operations-extension-base-sha256 <摘要> 旧 plugin.js 的 SHA-256
+    --security-operations-extension-candidate-sha256 <摘要> 候选 plugin.js 的 SHA-256；以上三个参数须同时指定
+    --interrupt-session-id <ID> 定向更新仅允许中断此明确授权的在途原生会话，其他任务仍阻止应用
+    定向扩展更新沿用原平台服务、启动与恢复分别等待就绪，不重建其他制品、不发布组合。
     --json                      输出更新回执
-    源码更新保留配置、会话和实例；默认有在途任务或无法确认空闲时不应用。
+    源码更新保留配置、会话和实例；需要核对在途任务的更新在无法确认空闲时默认不应用。
 
   dsh-deploy update --prefix <目录> --remote-data-root <目录> [选项]
     --program-root <目录>       本地程序仓库，默认当前仓库
@@ -410,13 +417,19 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 0
     }
     if (command === 'update') {
-      const clientArtifact = text(options, 'client-artifact'), clientBase = text(options, 'client-base-sha256')
-      const mcpArtifact = text(options, 'mcp-manager-artifact'), mcpBase = text(options, 'mcp-manager-base-sha256')
-      if (!!clientArtifact !== !!clientBase) throw new Error('--client-artifact 和 --client-base-sha256 须同时指定')
-      if (!!mcpArtifact !== !!mcpBase) throw new Error('--mcp-manager-artifact 和 --mcp-manager-base-sha256 须同时指定')
-      if (clientArtifact && mcpArtifact) throw new Error('每次只能更新一个指定制品')
-      const preparedArtifact = clientArtifact && clientBase ? { scope: 'client' as const, path: clientArtifact, baseSha256: clientBase }
-        : mcpArtifact && mcpBase ? { scope: 'mcp-manager' as const, path: mcpArtifact, baseSha256: mcpBase } : undefined
+      const prepared = (['client', 'mcp-manager', 'business-runtime'] as const).flatMap(scope => {
+        const path = text(options, `${scope}-artifact`), baseSha256 = text(options, `${scope}-base-sha256`)
+        if (!!path !== !!baseSha256) throw new Error(`--${scope}-artifact 和 --${scope}-base-sha256 须同时指定`)
+        return path && baseSha256 ? [{ scope, path, baseSha256 }] : []
+      })
+      const scope = 'security-operations-extension' as const
+      const extensionPath = text(options, `${scope}-artifact`), extensionBase = text(options, `${scope}-base-sha256`), candidateSha256 = text(options, `${scope}-candidate-sha256`)
+      const interruptSessionId = text(options, 'interrupt-session-id')
+      if ([extensionPath, extensionBase, candidateSha256].some(value => value !== undefined) && (!extensionPath || !extensionBase || !candidateSha256)) throw new Error(`--${scope}-artifact、--${scope}-base-sha256 和 --${scope}-candidate-sha256 须同时指定`)
+      const extensionArtifact = extensionPath && extensionBase && candidateSha256 ? { scope, path: extensionPath, baseSha256: extensionBase, candidateSha256 } : undefined
+      if (interruptSessionId !== undefined && !extensionArtifact) throw new Error('--interrupt-session-id 仅适用于定向扩展更新')
+      if (prepared.length + Number(!!extensionArtifact) > 1) throw new Error('每次只能更新一个指定制品')
+      const preparedArtifact = extensionArtifact ?? prepared[0]
       if (['ssh', 'prefix', 'remote-data-root', 'minimal-data', 'install-deps', 'start', 'cancel-prepare'].some(key => options[key] !== undefined)) {
         if (flag(options, 'interrupt-sessions')) throw new Error('--interrupt-sessions 仅适用于当前本机源码平台')
         if (flag(options, 'client-only')) throw new Error('--client-only 仅适用于当前本机源码平台')
@@ -430,7 +443,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const { updatePlatform } = await import('./update.mts')
       const report = await updatePlatform({ programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
         dryRun: flag(options, 'dry-run'), interruptSessions: flag(options, 'interrupt-sessions'), clientOnly: flag(options, 'client-only'),
-        managementOnly: flag(options, 'management-only'), preparedArtifact })
+        managementOnly: flag(options, 'management-only'), preparedArtifact, interruptSessionId })
       console.log(JSON.stringify(report, null, 2))
       return report.status === 'busy' ? 1 : 0
     }

@@ -4,6 +4,7 @@ import { createRequire, isBuiltin } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { pnpmInstalledLockMatches } from '../build-env.mts'
 import { workspaceLocalPath } from '../paths.mts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
@@ -11,6 +12,7 @@ const checks = 'platform/check'
 const plugin = 'platform/plugin'
 const pluginLock = `${plugin}/pnpm-lock.yaml`
 const moduleRoot = join(program, checks, 'node_modules')
+const requirePlugin = createRequire(join(program, plugin, 'package.json'))
 const manifest = JSON.parse(readFileSync(join(program, checks, 'package.json'), 'utf8')) as { version: string }
 
 function copy(source: string, target: string) {
@@ -43,7 +45,8 @@ function copyPluginDependencies(root: string, dependencies: Set<string>) {
   if (!dependencies.size) return
   const modules = realpathSync(join(program, plugin, 'node_modules'))
   const target = join(root, plugin, 'node_modules')
-  if (!readFileSync(join(modules, '.pnpm/lock.yaml')).equals(readFileSync(join(root, pluginLock)))) {
+  if (!pnpmInstalledLockMatches(readFileSync(join(root, pluginLock), 'utf8'),
+    readFileSync(join(modules, '.pnpm/lock.yaml'), 'utf8'), requirePlugin('js-yaml').load)) {
     throw Error('平台插件已安装依赖与仓库锁不一致，请按仓库锁准备检查器依赖')
   }
   const packages = new Set<string>()
@@ -107,7 +110,7 @@ exec "$node" "$root/platform/check/runner.mts" "$@"
 async function distribute(target: string) {
   if (existsSync(target)) throw Error(`输出目录已存在：${target}`)
   const sourceCommit = execFileSync('git', ['-C', program, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
-  const { build } = createRequire(join(program, plugin, 'package.json'))('esbuild')
+  const { build } = requirePlugin('esbuild')
   const { metafile } = await build({ absWorkingDir: program, entryPoints: [`${checks}/runner.mts`],
     bundle: true, write: false, metafile: true, packages: 'external', platform: 'node', format: 'esm' })
   const assets = readdirSync(join(program, checks)).filter(name => name.endsWith('.toml') || name.endsWith('.json') || name.endsWith('.yaml'))

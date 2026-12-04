@@ -1360,6 +1360,58 @@ for (const stopped of [true, false]) test(`取消评测等待 CLI 收尾；实�
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 
+test('Run 摘要按冻结范围分页并保留判定，不读取任一 Case 的响应或轨迹', async t => {
+  const { createAgentsHandler } = await loadServer()
+  const fx = fixture()
+  const runId = 'run-11111111-1111-4111-8111-111111111111'
+  const base = join(fx.root, 'evolution/runs', runId)
+  try {
+    write(join(base, 'run.yaml'), 'run_id: ' + runId + '\nsource_id: business:test-agent\nexperiment_id: business:test-agent\nagent_id: test-agent\nstatus: completed\nevaluation_ref: agents/test-agent/evaluation.md\n')
+    write(join(base, 'summary.json'), JSON.stringify({ run_id: runId, effective_verdict: 'failed' }))
+    write(join(base, 'evidence/U-CASE-002/response.json'), 'unparseable payload from another case')
+    write(join(base, 'evidence/U-CASE-003/trace.jsonl'), 'unparseable trace from another case')
+    const handler = createAgentsHandler(fx.root)
+    for (const count of [12, 60, 120]) {
+      const cases = Array.from({ length: count }, (_, index) => ({
+        case_id: `U-CASE-${String(index + 1).padStart(3, '0')}`, title: '代表业务说明'.repeat(180), inputs: ['原文'.repeat(300)]
+      }))
+      write(join(base, 'inputs.lock.json'), JSON.stringify({ evaluation_cases: cases,
+        case_catalog: [...cases.map(row => ({ case_id: row.case_id })), { case_id: 'U-CASE-999' }] }))
+      write(join(base, 'results.jsonl'), [{ input_id: cases[0].case_id, verdict: 'passed', evidence_ref: 'evidence/U-CASE-001/response.json' },
+        { input_id: cases.at(-1).case_id, verdict: 'failed', evidence_ref: 'evidence/U-CASE-001/response.json' }].map(row => JSON.stringify(row)).join('\n'))
+      const all = []
+      let maxBytes = 0
+      let case_cursor
+      do {
+        const page = await rpc(handler, 'runs/summary', { run_id: runId, case_cursor })
+        assert.equal(page.run_id, runId)
+        assert.equal(page.effective_verdict, 'failed')
+        assert.equal(page.case_counts.total, count)
+        assert.equal(page.case_counts.pending, count - 2)
+        assert.equal(page.uncovered_case_count, 1)
+        maxBytes = Math.max(maxBytes, Buffer.byteLength(JSON.stringify(page)))
+        assert.ok(maxBytes <= 7800)
+        all.push(...page.cases)
+        case_cursor = page.next_case_cursor
+      } while (case_cursor !== null)
+      assert.deepEqual(all.map(row => row.case_id), cases.map(row => row.case_id))
+      assert.equal(all[0].verdict, 'passed')
+      assert.equal(all.at(-1).verdict, 'failed')
+      assert.equal(all[0].inputs, undefined)
+      t.diagnostic(`${count} Case 的最大摘要页 ${maxBytes} B`)
+    }
+    const selected = await rpc(handler, 'runs/show', { run_id: runId, case_id: 'U-CASE-001' })
+    assert.equal(selected.cases.length, 1)
+    assert.equal(selected.cases[0].frozen.inputs[0], '原文'.repeat(300))
+    await assert.rejects(() => rpc(handler, 'runs/summary', { run_id: runId, case_cursor: -1 }), /invalid_request:/)
+    await rm(join(base, 'inputs.lock.json'))
+    const legacy = await rpc(handler, 'runs/summary', { run_id: runId })
+    assert.equal(legacy.case_counts, null)
+    assert.equal(legacy.next_case_cursor, null)
+    assert.match(legacy.model_projection, /未知/)
+  } finally { await rm(fx.root, { recursive: true, force: true }) }
+})
+
 for (const legacy of [false, true]) test(`Run evidence reads ${legacy ? 'legacy selection with unknown contract' : 'frozen case'}, redacts and never rewrites records`, async () => {
   const { createAgentsHandler } = await loadServer()
   const fx = fixture()

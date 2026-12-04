@@ -51,7 +51,7 @@ export interface AssistantServices {
 
 const readActions = new Set(['research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
 for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/usage', 'runtime-images/prune']) readActions.add(action)
-for (const action of ['control/status', 'compositionDetails']) readActions.add(action)
+for (const action of ['control/status', 'compositionDetails', 'compositionGraph', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'connectionGet']) readActions.add(action)
 for (const action of ['documents/read', 'documents/inspect', 'documents/status']) readActions.add(action)
 for (const action of feedbackReadActions) readActions.add(action)
 for (const action of ['compute-variants/list', 'compute-variants/resolve', 'compute-variants/status']) readActions.add(action)
@@ -188,27 +188,74 @@ function wireValue(value: any) {
   }
   return JSON.parse(JSON.stringify(source || decisionFragment ? view(value) : redactAssistant(value)))
 }
+const compactMcpActions = new Set(['saveCompositionDraft', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'bindCompositionDrafts', 'seedThreatCompositions', 'dryRunComposition'])
+
+const pickFields = (item: any, keys: string[]) => Object.fromEntries(keys.filter(key => item?.[key] !== undefined).map(key => [key, item[key]]))
+
+function instanceModelReceipt(item: any) {
+  const command = item?.value
+  if (!item?.ok || !Array.isArray(command?.json_objects)) return item
+  const actual = command.value?.name === item.name ? command.value
+    : command.json_objects.findLast((entry: any) => entry?.name === item.name) ?? command.value
+  const status = actual?.asset_status
+  const verification = pickFields(actual, ['name', 'agent_id', 'operation', 'source_id', 'source_ref', 'port', 'base_url', 'profile', 'target_preset', 'session_preset',
+    'dsh_running', 'listener_verified', 'image_verified', 'replaced', 'stopped', 'containers_removed', 'deleted', 'registration_deleted',
+    'home_deleted', 'home_volume', 'home_preserved', 'retention_verified', 'plan_digest'])
+  if (actual?.stop) verification.stop = pickFields(actual.stop, ['stopped', 'containers_removed', 'home_preserved'])
+  if (actual?.model_policy) verification.model_policy = {
+    ...pickFields(actual.model_policy, ['source', 'sha256', 'enforced']),
+    default: actual.model_policy.default == null ? actual.model_policy.default
+      : pickFields(actual.model_policy.default, ['provider', 'model', 'reasoningEffort']),
+  }
+  if (status) verification.asset_status = {
+    ...pickFields(status, ['status', 'current_digest', 'generation_digest']),
+    ...(status.loaded ? { loaded: pickFields(status.loaded, ['digest', 'verification', 'verified_at']) } : {}),
+  }
+  return { ...item, value: {
+    value: verification,
+    ...pickFields(command, ['workspace_capability']),
+    model_projection: '原始命令输出保留在平台操作记录。按 name 用 detail 核对状态和实际资产，必要时用 logs；业务入口用 url。缺失字段表示未在本回执核验。',
+  } }
+}
+
 /** 完整冻结差异留在持久操作记录；模型按清单与摘要核对，不重复接收编译产物正文。 */
 function modelToolValue(domain: Domain, action: string, value: any) {
-  if (domain === 'mcp' && action === 'list') {
-    const pick = (item: any, keys: string[]) => Object.fromEntries(keys.filter(key => item?.[key] !== undefined).map(key => [key, item[key]]))
+  if (domain === 'instances' && ['run', 'batch'].includes(action) && value?.result?.ok) {
+    const result = value.result
+    const projected = action === 'batch' && Array.isArray(result.value?.receipts)
+      ? { ...result.value, receipts: result.value.receipts.map(instanceModelReceipt) }
+      : instanceModelReceipt(result.value)
+    return { ...value, result: { ...result, value: projected } }
+  }
+  if (domain === 'mcp' && (action === 'list' || compactMcpActions.has(action))) {
+    const pick = pickFields
     const configuration = (item: any) => pick(item, ['toolName', 'title', 'description', 'connectionId', 'kind', 'engine', 'workflow', 'publishedAt'])
     const compact = (item: any): any => {
       if (!item || typeof item !== 'object') return item
-      if (Array.isArray(item.connections)) return {
-        ...pick(item, ['workspace_id', 'revision', 'connections', 'draftBindingError']),
-        compositions: (item.compositions ?? []).map((entry: any) => ({
-          ...pick(entry, ['id', 'publishedVersionId', 'binding']),
-          ...(entry.draft ? { draft: configuration(entry.draft) } : {}),
-          ...(entry.published ? { published: configuration(entry.published) } : {}),
-          versions: (entry.versions ?? []).map((version: any) => pick(version, ['versionId', 'publishedAt', 'implementationDigest', 'binding', 'bindingError'])),
-        })),
-        draftTools: (item.draftTools ?? []).map(configuration),
-        publishedService: item.publishedService ? pick(item.publishedService, ['id', 'serverName', 'description', 'enabled', 'platformComposition', 'tools']) : item.publishedService,
-        extension: item.extension ? { ...pick(item.extension, ['id', 'seed', 'flow', 'stages']),
-          workflows: (item.extension.workflows ?? []).map((workflow: any) => pick(workflow, ['id'])) } : item.extension,
-        implementation: item.implementation ? pick(item.implementation, ['gitCommit', 'gitDirty', 'programCommit', 'programDirty', 'sourceDigest', 'businessExtension', 'digest', 'implementationDigest']) : item.implementation,
-        model_projection: '此目录保留连接实际状态、编排身份与版本绑定，省略流程图、版本配置和输入 schema。用 compositionGraph 读取所选流程、compositionSource 读取实际源码；用 test(serverId) 发现工具及 inputSchema。编辑编排前先读所选源码，不用此摘要替换完整配置。目录登记不代表已发现或已成功调用。',
+      if (Array.isArray(item.connections)) {
+        const overview = {
+          ...pick(item, ['workspace_id', 'revision']),
+          connectionCount: item.connections.length,
+          compositionCount: item.compositions?.length ?? 0,
+          model_projection: '旧回执保留于操作记录。按已知 ID 用 compositionGet 或 connectionGet 核对当前对象；盘点使用 list 分节分页。当前查询不代表历史状态。',
+        }
+        if (action !== 'list' || item.connections.length + (item.compositions?.length ?? 0) > 20) return overview
+        const projection = {
+          ...pick(item, ['workspace_id', 'revision', 'connections', 'draftBindingError']),
+          compositions: (item.compositions ?? []).map((entry: any) => ({
+            ...pick(entry, ['id', 'publishedVersionId', 'binding']),
+            ...(entry.draft ? { draft: configuration(entry.draft) } : {}),
+            ...(entry.published ? { published: configuration(entry.published) } : {}),
+            versions: (entry.versions ?? []).map((version: any) => pick(version, ['versionId', 'publishedAt', 'implementationDigest', 'binding', 'bindingError'])),
+          })),
+          draftTools: (item.draftTools ?? []).map(configuration),
+          publishedService: item.publishedService ? pick(item.publishedService, ['id', 'serverName', 'description', 'enabled', 'platformComposition', 'tools']) : item.publishedService,
+          extension: item.extension ? { ...pick(item.extension, ['id', 'seed', 'flow', 'stages']),
+            workflows: (item.extension.workflows ?? []).map((workflow: any) => pick(workflow, ['id'])) } : item.extension,
+          implementation: item.implementation ? pick(item.implementation, ['gitCommit', 'gitDirty', 'programCommit', 'programDirty', 'sourceDigest', 'businessExtension', 'digest', 'implementationDigest']) : item.implementation,
+          model_projection: '此目录保留连接实际状态、编排身份与版本绑定，省略流程图、版本配置和输入 schema。用 compositionGraph 读取所选流程、compositionSource 读取实际源码；用 test(serverId) 发现工具及 inputSchema。编辑编排前先读所选源码，不用此摘要替换完整配置。目录登记不代表已发现或已成功调用。',
+        }
+        return Buffer.byteLength(JSON.stringify(projection)) <= 7800 ? projection : overview
       }
       return { ...item, ...(item.value ? { value: compact(item.value) } : {}), ...(item.result ? { result: compact(item.result) } : {}) }
     }
@@ -419,6 +466,10 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       if (domain === 'mcp' && services.mcp && (['configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool'].includes(action) || action.startsWith('sources/') || action.startsWith('control/'))) {
         return await services.mcp!(action, input, signal)
       }
+      if (domain === 'mcp' && action === 'list') action = 'catalogPage'
+      if (domain === 'mcp' && compactMcpActions.has(action)) input = { ...input, receipt: 'compact' }
+      if (domain === 'instances' && action === 'logs' && input.tail === undefined) input = { ...input, tail: 40 }
+      if (domain === 'agents' && action === 'runs/show' && [undefined, null, ''].includes(input.case_id)) action = 'runs/summary'
       return await platform(`${domain}/${action}`, input, signal, peer ?? managementPeer)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -433,9 +484,9 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     if (domain === 'mcp' && action === 'saveCompositionDraft') input = { ...input, draft: compositionConfig(input.draft) }
     let preview: any = prepared ?? { action, input: redactAssistant(input) }
     if (domain === 'mcp' && (action === 'callPublishedComposition' || action === 'callTool' && input.serverId === COMPOSITION_SERVICE_ID)) {
-      const listed = await dispatch('mcp', 'list', {}, signal)
-      if (!listed.ok) return wireValue(listed)
-      const entry = listed.value.compositions.find((item: any) => item.published?.toolName === input.toolName)
+      const selected = await dispatch('mcp', 'compositionGet', { toolName: input.toolName, publishedOnly: true }, signal)
+      if (!selected.ok) return wireValue(selected)
+      const entry = selected.value.composition
       if (!entry?.publishedVersionId) throw new Error('已发布工具不存在，请重新读取工具目录')
       if (entry.bindingError) throw new Error(entry.bindingError)
       const businessInput = action === 'callTool' ? input.arguments ?? {} : input.input ?? {}

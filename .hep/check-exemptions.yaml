@@ -166,3 +166,43 @@
   path: runtime/adapters/dsh-container/dsh-dev
   reason: 实例适配器含受管启动、切换、重载及 SDK 路径，Ruff 与 Vulture 报告仍高于基线。先保留既有适配行为，后续按实际消费者核对复杂度与未使用声明。
   expires: '2026-12-09'
+
+- id: C-REV-01
+  path: platform/deploy/update.mts
+  reason: 主线增加定向制品校验和装载回滚，暂保留事务流程的函数长度和嵌套，待独立拆分更新阶段。
+  expires: 2026-12-11
+
+- id: C-REV-01
+  path: platform/lifecycle.mts
+  reason: 主线接入托管服务就绪超时和恢复路径，暂保留跨模式回退流程，待拆分启动与恢复验证。
+  expires: 2026-12-11
+
+- id: C-TEST-02
+  path: platform/deploy/test/security-operations-extension.test.mjs
+  reason: 定向更新回归检查临时制品字节与回滚内容，暂保留被源码断言规则命中的行为断言。
+  expires: 2026-12-11
+
+- id: C-TEST-02
+  path: runtime/adapters/dsh-container/test_retained_managed.mjs
+  reason: 受管工作区测试断言临时导出文件的原始内容，暂保留被源码断言规则命中的行为断言。
+  expires: 2026-12-11
+
+- id: C-CON-06
+  path: platform/deploy/cli.mts
+  reason: 主线带来定向安全运营扩展更新参数，暂保留已交付命令，待迁移为通用扩展登记。
+  expires: 2026-12-11
+
+- id: C-CON-06
+  path: platform/deploy/update.mts
+  reason: 主线带来定向扩展更新与运行验证，暂保留已交付入口，待迁移为通用扩展装载合同。
+  expires: 2026-12-11
+
+- id: C-CON-06
+  path: platform/deploy/security-operations-extension.mts
+  reason: 主线带来安全运营扩展的制品校验和可回滚替换，待迁移为通用扩展合同。
+  expires: 2026-12-11
+
+- id: C-CON-06
+  path: platform/deploy/test/security-operations-extension.test.mjs
+  reason: 定向扩展更新的现有行为测试与交付入口一起保留，待迁移通用合同后同步测试。
+  expires: 2026-12-11

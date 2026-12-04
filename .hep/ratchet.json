@@ -13,17 +13,17 @@
     "mcp-v1-store": 0
   },
   "C-REV-01": {
-    "max-depth": 496,
+    "max-depth": 473,
     "max-lines": 7,
     "max-lines-per-function": 118,
-    "sonarjs/cognitive-complexity": 352,
+    "sonarjs/cognitive-complexity": 348,
     "floating-promise": 0,
     "duplicate-blocks": 25,
     "ruff-complexity": 45,
     "python-file-lines": 5,
     "unused-python": 6,
     "unused-js-files": 18,
-    "unused-js-exports": 69,
+    "unused-js-exports": 68,
     "unused-js-dependencies": 0
   },
   "C-ISO-01": {

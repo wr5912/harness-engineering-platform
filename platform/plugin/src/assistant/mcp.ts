@@ -36,16 +36,36 @@ export function assistantMcp(manager: ManagerConfig) {
     if (action === 'configuration') {
       if (!manager.configuration) throw new Error('MCP 数据配置尚未装载')
       const view = manager.configuration()
-      return { ok: true, value: { revision: view.revision,
-        value: { servers: view.value.servers.map(server => {
-          const { apiKey, loginUsername, loginPassword, headers, ...publicServer } = server
-          return { ...publicServer, ...(headers ? { headers: headers.map(({ name }: { name: string }) => ({ name })) } : {}) }
-        }), groups: view.value.groups },
-        group_access_configured: Boolean(view.value.sharedToken),
-        server_access: view.value.servers.map(server => ({ id: server.id,
-          credential_configured: Boolean(server.apiKey), login_configured: Boolean(server.loginUsername && server.loginPassword),
-          headers: (server.headers ?? []).map((header: { name: string; value: string }) => ({ name: header.name, configured: Boolean(header.value) })) })),
-      } }
+      const { servers, groups } = view.value
+      const value = { revision: view.revision, serverCount: servers.length, groupCount: groups.length }
+      if ([input.serverId, input.groupId, input.section].filter(item => item !== undefined).length > 1) throw new Error('请选择一个服务、一个分组或一个目录分节')
+      if (input.serverId !== undefined) {
+        const index = servers.findIndex(server => server.id === input.serverId)
+        if (index < 0) throw new Error('MCP 服务不存在，请核对服务 ID')
+        const { apiKey, loginUsername, loginPassword, headers, ...server } = servers[index]
+        return { ok: true, value: { ...value, index, server, access: {
+          credential_configured: Boolean(apiKey), login_configured: Boolean(loginUsername && loginPassword),
+          headers: (headers ?? []).map((header: { name: string; value: string }) => ({ name: header.name, configured: Boolean(header.value) })),
+        } } }
+      }
+      if (input.groupId !== undefined) {
+        const index = groups.findIndex(group => group.id === input.groupId)
+        if (index < 0) throw new Error('MCP 分组不存在，请核对分组 ID')
+        return { ok: true, value: { ...value, index, group: groups[index], access_configured: Boolean(view.value.sharedToken) } }
+      }
+      if (input.section !== undefined) {
+        const { section, offset = 0, limit = 20 } = input
+        if (section !== 'servers' && section !== 'groups') throw new Error('请选择 servers 或 groups')
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error('目录偏移或每页条数无效')
+        if (offset > 0 && input.revision !== view.revision) throw new Error('MCP 配置已变化或缺少上一页 revision，请从首页重新读取')
+        const entries = section === 'servers' ? servers : groups
+        const items = entries.slice(offset, offset + limit).map((item, index) => ({
+          id: item.id, index: offset + index, ...(section === 'servers' ? { enabled: 'enabled' in item ? item.enabled !== false : true } : {}),
+        }))
+        const nextOffset = offset + items.length
+        return { ok: true, value: { ...value, section, items, ...(nextOffset < entries.length ? { nextOffset } : {}) } }
+      }
+      return { ok: true, value }
     }
     if (action === 'saveConfiguration') {
       if (!manager.saveConfiguration) throw new Error('MCP 数据配置尚未装载')
@@ -60,11 +80,20 @@ export function assistantMcp(manager: ManagerConfig) {
         }
       }
       if (mcpCredentialEdit(input)) throw new Error('MCP 凭据请使用管理页面维护')
-      return { ok: true, value: await manager.saveConfiguration(input.ops, input.revision) }
+      const saved = await manager.saveConfiguration(input.ops, input.revision)
+      return { ok: true, value: { revision: saved.revision, appliedOperations: input.ops.length } }
     }
     if (!manager.dispatch) throw new Error('MCP 调试服务尚未就绪')
     const nativeAction = action === 'sources/list' ? 'sources' : action.startsWith('sources/') ? action.slice(8) : action
     const response = await manager.dispatch({ ...input, action: nativeAction }, signal)
-    return response.status < 400 ? { ok: true, value: response.value } : { ok: false, error: dispatchError(nativeAction, response) }
+    if (response.status >= 400) return { ok: false, error: dispatchError(nativeAction, response) }
+    if (action === 'test' && typeof input.toolName === 'string') {
+      const { tools, toolsUnavailable, toolsError } = response.value ?? {}
+      const tool = Array.isArray(tools) ? tools.find(item => item.name === input.toolName) : undefined
+      if (toolsUnavailable || !Array.isArray(tools)) return { ok: false, error: dispatchError(nativeAction, { status: response.status, value: { message: toolsError ?? '上游工具发现结果不可用' } }) }
+      if (!tool) return { ok: false, error: { code: 'not_found', message: '发现结果没有所选工具', details: { serverId: input.serverId, toolName: input.toolName } } }
+      return { ok: true, value: { serverId: input.serverId, tool } }
+    }
+    return { ok: true, value: response.value }
   }
 }
