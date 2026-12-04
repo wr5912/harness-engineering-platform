@@ -19,12 +19,10 @@ export function useNativeScheduleAdmission(dataRoot: string, urlFile: string, bi
   if (request?.kind !== 'check') {
     if (!request || !['register', 'admit'].includes(request.kind) || !/^schedule-[a-f0-9-]{36}$/.test(request.taskId)
       || !instant(request.revision) || !/^[a-f0-9]{64}$/.test(request.promptDigest)) throw new Error('无效的原生日程登记')
-    if (request.kind === 'register' && (!instant(request.nextAt) || Date.parse(request.nextAt) <= Date.now()))
-      throw new Error('原生日程首个发生项须在未来')
-    if (request.kind === 'admit' && (!instant(request.occurrenceAt) || Date.parse(request.occurrenceAt) > Date.now()
-      || !instant(request.deliveredAt) || request.deliveredAt < request.occurrenceAt || request.revision < request.deliveredAt
+    if (request.kind === 'register' && !instant(request.nextAt)) throw new Error('无效的原生日程时间')
+    if (request.kind === 'admit' && (!instant(request.occurrenceAt) || !instant(request.deliveredAt)
       || typeof request.messageId !== 'string' || !request.messageId || request.messageId.length > 128
-      || (request.nextAt !== null && (!instant(request.nextAt) || request.nextAt <= request.occurrenceAt))))
+      || (request.nextAt !== null && !instant(request.nextAt))))
       throw new Error('无效的原生日程发生项')
   }
   return useBusinessAuthority(dataRoot, urlFile, async (db, workspace) => {
@@ -46,14 +44,13 @@ export function useNativeScheduleAdmission(dataRoot: string, urlFile: string, bi
         returning 1`.execute(db)
       return inserted.rows.length === 1
     }
-    // shortcut: a missed occurrence needs a new registration, revisit when native delivery exposes an occurrence ID and task revision.
+    // The native delivery receipt owns the occurrence time. next_at is only an observation.
     const admitted = await sql`with eligible as (
         select workspace_id, instance_id, runtime_generation, task_id from hep.native_schedule_registrations
         where workspace_id = ${workspace.id} and instance_id = ${instanceId} and runtime_generation = ${runtimeGeneration}
           and task_id = ${request.taskId} and session_id = ${sessionId} and subject_id = ${subjectId}
           and prompt_digest = ${request.promptDigest}
-          and greatest(task_revision + interval '1 millisecond', ${request.deliveredAt}::timestamptz) = ${request.revision}::timestamptz
-          and next_at = ${request.occurrenceAt}::timestamptz
+          and task_revision < ${request.revision}::timestamptz
         for update
       ), admitted as (
         insert into hep.native_schedule_occurrences

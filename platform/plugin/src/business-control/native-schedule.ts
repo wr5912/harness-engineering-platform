@@ -56,14 +56,12 @@ export async function admitScheduledMessage(schedule: NativeSchedules | undefine
     for (let attempt = 0; attempt < 10; attempt++) {
       signal.throwIfAborted()
       const task = await schedule.view({ id: occurrence.schedule_id })
-      if ('code' in task || task.prompt !== occurrence.reminder_prompt || task.target.kind !== 'session'
+      if ('code' in task || task.id !== occurrence.schedule_id || task.prompt !== occurrence.reminder_prompt || task.target.kind !== 'session'
         || task.target.sessionId !== sessionId || !task.updatedAt) return
       const delivery = task.lastDelivery
       if (delivery?.messageId === message.id) {
         if (delivery.targetSessionId !== sessionId || delivery.scheduledAt !== occurrence.occurrence_at) return
-        const nextAt = task.status === 'ended' && task.scheduledAt === delivery.scheduledAt ? null
-          : task.status === 'active' && task.scheduledAt > delivery.scheduledAt ? task.scheduledAt : undefined
-        if (nextAt === undefined) return
+        const nextAt = task.status === 'active' ? task.scheduledAt : null
         const authorized = await authority(sessionId, { kind: 'admit', taskId: task.id, revision: task.updatedAt, nextAt,
           occurrenceAt: delivery.scheduledAt, deliveredAt: delivery.deliveredAt, messageId: message.id, promptDigest: promptDigest(task.prompt) }, signal)
         return authorized ? task.prompt : undefined

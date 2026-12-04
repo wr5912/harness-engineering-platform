@@ -41,6 +41,9 @@ test('native schedule admission uses the stored prompt and exact session deliver
   assert.equal(await invoke(batch([item, item])), undefined)
   assert.equal(await invoke(batch([{ ...item, reminder_prompt: 'changed' }])), undefined)
   assert.equal(await invoke(batch([{ ...item, occurrence_at: nextAt }])), undefined)
+  task.id = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e123'
+  assert.equal(await invoke(batch([item])), undefined)
+  task.id = id
   assert.equal(requests.length, 0)
   assert.equal(await invoke(batch([item])), prompt)
   assert.equal(requests[0].promptDigest, registrationFor(task, sessionId).promptDigest)

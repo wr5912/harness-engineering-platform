@@ -18,6 +18,7 @@ import { instanceStateRoot } from '../../paths.mts'
 import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
 import { importAudit, listWorkspaceAudit, planAuditImport, recordWorkspaceAudit } from '../audit.mts'
 import { restoreAuthoritativePostgres } from '../restore-authorities.mts'
+import { useNativeScheduleAdmission } from '../native-schedule.mts'
 import { verifyExternalSessionCreate } from './external-session-create-fixture.mjs'
 import { verifyExternalLegacyImport } from './external-legacy-import-fixture.mjs'
 import { verifyExternalInvocations } from './external-invocations-fixture.mjs'
@@ -238,6 +239,28 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(await persistBusinessRestriction(data, appFile, { ...prior, active: false }, prior), 16)
     await assert.rejects(persistBusinessRestriction(data, appFile, prior, prior), /限制已变化/)
     const session = authority.sessions[0]
+    await t.test('只用原生回执确认触发时间，拒绝跨归属调用和重放', async () => {
+      const taskId = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122'
+      const promptDigest = 'a'.repeat(64)
+      const start = Date.now()
+      const at = milliseconds => new Date(start + milliseconds).toISOString()
+      const request = (occurrence, next, messageId) => ({ kind: 'admit', taskId, promptDigest,
+        occurrenceAt: at(occurrence), deliveredAt: at(occurrence + 10), revision: at(occurrence + 10), nextAt: at(next), messageId })
+      const admission = (value, owner = session.subjectId, target = session.sessionId, binding = session) =>
+        useNativeScheduleAdmission(data, appFile, binding, target, owner, value)
+      assert.equal(await admission({ kind: 'register', taskId, revision: at(0), nextAt: at(100), promptDigest }), true)
+      await wait(550)
+      assert.equal(await admission(request(100, 200, 'first')), true)
+      const resumed = request(400, 500, 'resumed')
+      assert.equal(await admission(resumed, 'different-owner'), false)
+      assert.equal(await admission(resumed, session.subjectId, 'different-session'), false)
+      assert.equal(await admission(resumed, session.subjectId, session.sessionId, { ...session, runtimeGeneration: 'different-generation' }), false)
+      assert.equal(await admission({ ...resumed, promptDigest: 'b'.repeat(64) }), false)
+      assert.deepEqual((await Promise.all([admission(resumed), admission(resumed)])).sort(), [false, true])
+      assert.equal(await admission(request(300, 400, 'missed')), false)
+      assert.equal(await admission(request(450, 600, 'native-before-observed-next')), true)
+      assert.equal(await admission(resumed), false)
+    })
     await persistBusinessSessions(data, appFile, session, [{ ...session, sessionId: 'recorded-session' }])
     const activeBusiness = await loadBusinessAuthority(data, appFile)
     assert.deepEqual(activeBusiness.sessions.map(row => row.sessionId), ['fixture-session', 'recorded-session'])

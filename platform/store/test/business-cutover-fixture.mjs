@@ -164,11 +164,12 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     assert.equal(await admission(registration), true)
     assert.equal(await admission(registration), false)
     await wait(Math.max(0, Date.parse(firstAt) - Date.now() + 10))
-    const first = { kind: 'admit', taskId, occurrenceAt: firstAt, deliveredAt: firstAt, revision: firstAt, nextAt, messageId: 'first-message', promptDigest }
+    const laterRevision = new Date(Date.parse(firstAt) + 1).toISOString()
+    const first = { kind: 'admit', taskId, occurrenceAt: firstAt, deliveredAt: firstAt, revision: laterRevision, nextAt, messageId: 'first-message', promptDigest }
     assert.equal(await admission({ ...first, promptDigest: 'b'.repeat(64) }), false)
     assert.equal(await admission(first, 'other-session'), false)
     assert.equal(await admission(first, session.sessionId, 'other-subject'), false)
-    assert.equal(await admission({ ...first, revision: new Date(Date.parse(firstAt) + 1).toISOString() }), false)
+    assert.equal(await admission({ ...first, revision }), false)
     assert.deepEqual((await Promise.all([admission(first), admission(first)])).sort(), [false, true])
     assert.equal(await admission({ ...first, messageId: 'duplicate-delivery' }), false)
     await wait(Math.max(0, Date.parse(nextAt) - Date.now() + 10))
