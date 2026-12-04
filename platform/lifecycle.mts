@@ -16,6 +16,7 @@ import { managerHome } from './manager-home.mts'
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const autostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
+const defaultReadyTimeoutMs = 60_000
 type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 function rewritePlatformOwnedUrls(path: string, previousEntry: string | undefined, currentEntry: string) {
@@ -106,9 +107,18 @@ export function ownsPort(pid: number, host: string, port: number): boolean {
   return false
 }
 
-async function httpPhase(url: string): Promise<'running' | 'initializing' | 'unavailable'> {
+function validateReadyTimeout(timeoutMs: number) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('--ready-timeout-ms 必须是正整数，单位毫秒')
+}
+
+function remainingReadyTime(deadline: number, max = 1000): number {
+  return Math.max(0, Math.min(max, Math.ceil(deadline - performance.now())))
+}
+
+async function httpPhase(url: string, timeoutMs = 1000): Promise<'running' | 'initializing' | 'unavailable'> {
+  if (!timeoutMs) return 'unavailable'
   try {
-    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(1000) })
+    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) })
     void response.body?.cancel().catch(() => {})
     return [200, 302, 303].includes(response.status)
       ? (response.headers.get('x-harness-bootstrap') ? 'initializing' : 'running') : 'unavailable'
@@ -186,6 +196,7 @@ function stripLauncherPrefix(value: string): string {
   return value.replace(/^dsh-platform:\s*/gm, '')
 }
 class ConfigurationError extends Error { exitCode = 78 }
+class ReadyTimeoutError extends Error { code = 'ETIMEDOUT'; exitCode = 124 }
 function runStartPreflight(args: string[]): string {
   const result = spawnSync(python(), privateArgs([...args, '--dry-run']), { encoding: 'utf8' })
   if (result.error) throw new Error(`无法执行启动预检：${result.error.message}`)
@@ -232,10 +243,10 @@ function startupDiagnostic(log: string, offset = 0): string {
     if (descriptor !== undefined) closeSync(descriptor)
   }
 }
-function probe(command: string, args: string[]) {
-  const result = spawnSync(command, args, { encoding: 'utf8', env: commandEnvironment(command, args) })
-  if (result.error) return { available: false, status: undefined, output: result.error.message }
-  return { available: true, status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}`.trim() }
+function probe(command: string, args: string[], timeout?: number) {
+  const result = spawnSync(command, args, { encoding: 'utf8', env: commandEnvironment(command, args), timeout })
+  if (result.error) return { available: false, status: undefined, output: result.error.message, timedOut: (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' }
+  return { available: true, status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}`.trim(), timedOut: false }
 }
 function autostartUnitPath() { return join(homedir(), '.config/systemd/user', autostartService) }
 function ensureLinger() {
@@ -316,15 +327,50 @@ function insideService(): boolean {
   try { return readFileSync('/proc/self/cgroup', 'utf8').split('\n').some(line => line.endsWith('/' + autostartService)) }
   catch { return false }
 }
-async function waitForService(dataRoot: string): Promise<State> {
-  const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
+function acceptsHttpPhase(phase: Awaited<ReturnType<typeof httpPhase>>, full: boolean): phase is 'running' | 'initializing' {
+  return phase === 'running' || !full && phase === 'initializing'
+}
+
+const systemdLogs = `journalctl --user -u ${autostartService}`
+async function waitForService(dataRoot: string, timeoutMs = defaultReadyTimeoutMs, full = false): Promise<State> {
+  const deadline = performance.now() + timeoutMs
+  while (remainingReadyTime(deadline)) {
     const state = managedState(dataRoot)
-    if (state && ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url) !== 'unavailable') return state
-    if (probe('systemctl', ['--user', 'is-failed', autostartService]).status === 0) break
-    await delay(200)
+    if (state && ownsPort(state.pid, state.host, state.port)) {
+      const phase = await httpPhase(state.url, remainingReadyTime(deadline))
+      if (acceptsHttpPhase(phase, full) && processBirth(state.pid) === state.birth) return full ? { ...state, phase } : state
+    }
+    const remaining = remainingReadyTime(deadline)
+    if (!remaining) break
+    if (!full) {
+      if (probe('systemctl', ['--user', 'is-failed', autostartService]).status === 0) break
+    } else {
+      // Type=simple 的 start 成功不代表服务就绪，崩溃也可能立即进入自动重启而不是 failed。
+      const unit = probe('systemctl', ['--user', 'show', '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result', autostartService], remaining)
+      if (!unit.timedOut) {
+        if (!unit.available || unit.status !== 0) throw new Error(`无法核对 systemd 平台启动状态；请运行 ${systemdLogs}`)
+        const fields = Object.fromEntries(unit.output.split('\n').map(line => line.split('=', 2)))
+        if (['failed', 'inactive'].includes(fields.ActiveState) || fields.SubState?.startsWith('auto-restart')) {
+          throw new Error(`systemd 平台启动失败（${fields.ActiveState}/${fields.SubState}，Result=${fields.Result ?? 'unknown'}）；请运行 ${systemdLogs}`)
+        }
+      }
+    }
+    await delay(remainingReadyTime(deadline, 200))
   }
-  throw new Error(`systemd 平台未在 60 秒内就绪；请运行 journalctl --user -u ${autostartService} 查看实际启动错误`)
+  if (!full) throw new Error(`systemd 平台未在 60 秒内就绪；请运行 ${systemdLogs} 查看实际启动错误`)
+  throw new ReadyTimeoutError(`systemd 平台未在 ${timeoutMs} 毫秒内就绪；请运行 ${systemdLogs} 查看启动状态`)
+}
+
+async function waitForExistingProcess(state: State, timeoutMs: number) {
+  const deadline = performance.now() + timeoutMs
+  while (remainingReadyTime(deadline)) {
+    if (processBirth(state.pid) !== state.birth) throw new Error(`平台启动失败：原受管进程已退出；日志：${state.log}`)
+    if (ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url, remainingReadyTime(deadline)) === 'running'
+      && processBirth(state.pid) === state.birth) return
+    await delay(remainingReadyTime(deadline, 100))
+  }
+  if (processBirth(state.pid) !== state.birth) throw new Error(`平台启动失败：原受管进程已退出；日志：${state.log}`)
+  throw new ReadyTimeoutError(`平台 HTTP 就绪等待超过 ${timeoutMs} 毫秒；日志：${state.log}`)
 }
 
 async function stop(dataRoot: string) {
@@ -341,7 +387,9 @@ async function stop(dataRoot: string) {
 }
 
 /** 恢复更新前已验证的运行命令；旧制品可能与当前源码的缓存路径不同，不能重新渲染Profile。 */
-export async function restoreManagedProcess(original: State, command: string[], environment: NodeJS.ProcessEnv): Promise<State> {
+export async function restoreManagedProcess(original: State, command: string[], environment: NodeJS.ProcessEnv, timeoutMs?: number): Promise<State> {
+  const timeout = timeoutMs === undefined ? defaultReadyTimeoutMs : timeoutMs
+  validateReadyTimeout(timeout)
   if (!original.detached || !isAbsolute(command[0] ?? '') || command[command.indexOf('--profile') + 1] !== 'harness-platform'
     || command[command.indexOf('--patch') + 1] !== join(managerHome(original.dataRoot, environment), 'profiles/harness-platform/harness-platform.patch.yml')
     || environment.HARNESS_PROGRAM_ROOT !== original.programRoot || environment.HARNESS_ASSET_ROOT !== original.dataRoot
@@ -349,7 +397,7 @@ export async function restoreManagedProcess(original: State, command: string[], 
   if (serviceOwner(original.dataRoot) && !insideService()) {
     atomic(join(original.dataRoot, '.local/platform-service/state.json'), original)
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
-    return waitForService(original.dataRoot)
+    return waitForService(original.dataRoot, timeout, timeoutMs !== undefined)
   }
   const service = join(original.dataRoot, '.local/platform-service'), unlock = await lock(join(service, 'operation.lock'))
   try {
@@ -359,20 +407,27 @@ export async function restoreManagedProcess(original: State, command: string[], 
     closeSync(fd)
     let failure: Error | undefined
     child.on('error', error => { failure = error })
-    if (!child.pid) throw new Error('原平台命令无法启动，恢复未确认')
-    const state = { ...original, pid: child.pid, birth: processBirth(child.pid)!, phase: 'starting' }
+    const birth = child.pid && processBirth(child.pid)
+    if (!child.pid || !birth) throw new Error(`原平台命令无法启动，恢复未确认；日志：${original.log}`)
+    const state = { ...original, pid: child.pid, birth, phase: 'starting' }
     atomic(join(service, 'state.json'), state)
+    const checkProcess = () => {
+      if (failure || processBirth(state.pid) !== state.birth) throw new Error(`原平台启动失败；日志：${state.log}`)
+    }
     try {
-      const deadline = Date.now() + 60_000
-      while (Date.now() < deadline) {
-        if (failure || processBirth(state.pid) !== state.birth) throw new Error(`原平台启动失败；日志：${state.log}`)
-        if (ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url) === 'running') {
+      const deadline = performance.now() + timeout
+      while (remainingReadyTime(deadline)) {
+        checkProcess()
+        if (ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url, remainingReadyTime(deadline)) === 'running') {
+          checkProcess()
           state.phase = 'running'; atomic(join(service, 'state.json'), state)
           return state
         }
-        await delay(100)
+        await delay(remainingReadyTime(deadline, 100))
       }
-      throw new Error(`原平台恢复等待超过60秒；日志：${state.log}`)
+      checkProcess()
+      if (timeoutMs === undefined) throw new Error(`原平台恢复等待超过60秒；日志：${state.log}`)
+      throw new ReadyTimeoutError(`原平台恢复等待超过 ${timeoutMs} 毫秒；日志：${state.log}`)
     } finally { child.unref() }
   } finally { unlock() }
 }
@@ -396,6 +451,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   --foreground                 前台运行，供 systemd 等进程管理器使用
   --max-old-space-size MiB      Node.js 老生代堆上限，首次默认 8192 MiB（8 GiB）
                                重启、再次启动和更新沿用上次设置；需改值时使用 restart
+  --ready-timeout-ms 毫秒       仅 start：等待完整 HTTP 就绪，不将初始化引导视为就绪
   --dry-run                    仅 start：检查启动条件，不启动或停止服务
   -h, --help                   显示帮助，也支持放在子命令后
 
@@ -417,17 +473,19 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     return manageAutostart(subcommand, dataRoot, autostartArgs.includes('--json'))
   }
   const flags = new Set<string>(), values: Record<string, string> = {}
-  const allowed: Record<string, string[]> = { prepare: ['--offline', '--build-only', '--use-prebuilt'], start: ['--recover', '--foreground', '--dry-run', '--host', '--port', '--public-url', '--max-old-space-size'], restart: ['--foreground', '--host', '--port', '--public-url', '--max-old-space-size'], stop: [], status: ['--json'] }
+  const allowed: Record<string, string[]> = { prepare: ['--offline', '--build-only', '--use-prebuilt'], start: ['--recover', '--foreground', '--dry-run', '--host', '--port', '--public-url', '--max-old-space-size', '--ready-timeout-ms'], restart: ['--foreground', '--host', '--port', '--public-url', '--max-old-space-size'], stop: [], status: ['--json'] }
   if (!allowed[command]) throw new Error(`未知命令：${command}`)
   for (let n = 0; n < rest.length; n++) {
     const key = rest[n]
     if (!allowed[command].includes(key) || flags.has(key)) throw new Error(`不支持或重复的选项：${key}`)
     flags.add(key)
-    if (['--host', '--port', '--public-url', '--max-old-space-size'].includes(key)) {
+    if (['--host', '--port', '--public-url', '--max-old-space-size', '--ready-timeout-ms'].includes(key)) {
       if (!rest[n + 1] || rest[n + 1].startsWith('--')) throw new Error(`${key} 需要值`)
       values[key] = rest[++n]
     }
   }
+  const readyTimeoutMs = flags.has('--ready-timeout-ms') ? Number(values['--ready-timeout-ms']) : undefined
+  if (readyTimeoutMs !== undefined) validateReadyTimeout(readyTimeoutMs)
   if (command === 'prepare') {
     const result = spawnSync(python(), privateArgs(['prepare', ...(flags.has('--offline') || process.env.HEP_OFFLINE === '1' ? ['--offline'] : []),
       ...['--build-only', '--use-prebuilt'].filter(flag => flags.has(flag))]), { stdio: 'inherit' })
@@ -466,7 +524,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (command === 'start' && existing && (existing.url !== address!.url || (existing.publicUrl ?? existing.url) !== address!.publicUrl
       || flags.has('--max-old-space-size') && existing.nodeHeapMb !== nodeHeapMb)) throw new Error('平台运行设置已变化；请用 restart 应用，原进程已保留')
     if (command === 'start' && existing) {
-      if (!ownsPort(existing.pid, existing.host, existing.port) || await httpPhase(existing.url) === 'unavailable') throw new Error(`平台进程仍在运行但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
+      if (readyTimeoutMs !== undefined) await waitForExistingProcess(existing, readyTimeoutMs)
+      else if (!ownsPort(existing.pid, existing.host, existing.port) || await httpPhase(existing.url) === 'unavailable') throw new Error(`平台进程仍在运行但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
       await reportBusinessRuntimeImages(programRoot, dataRoot)
       console.log(`平台已启动：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}`)
       return 0
@@ -477,8 +536,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     atomic(join(service, 'state.json'), { pid: 0, birth: '', phase: 'stopped', detached: true, programRoot, dataRoot, log: join(service, 'platform.log'), ...previous, ...address!, nodeHeapMb })
     rmSync(join(service, 'explicit-stop'), { force: true })
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
-    const state = await waitForService(dataRoot)
-    console.log(`平台已启动（systemd）：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：journalctl --user -u ${autostartService}`)
+    const state = await waitForService(dataRoot, readyTimeoutMs, readyTimeoutMs !== undefined)
+    console.log(`平台已启动（systemd）：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：${systemdLogs}`)
     return 0
   }
   const unlock = await lock(join(service, 'operation.lock'))
@@ -498,9 +557,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       if (existing.url !== address!.url) throw new Error(`平台已使用 ${existing.url} 启动；请用 restart 修改地址`)
       if ((existing.publicUrl ?? existing.url) !== address!.publicUrl) throw new Error('平台公开入口已变化；请用 restart 应用地址')
       if (flags.has('--max-old-space-size') && existing.nodeHeapMb !== nodeHeapMb) throw new Error('Node.js 堆上限需要重启生效；请用 restart --max-old-space-size 修改，原平台进程已保留')
-      if (!ownsPort(existing.pid, existing.host, existing.port)) throw new Error(`平台进程仍在启动但尚未监听；请检查日志 ${existing.log}`)
-      const phase = await httpPhase(existing.url)
-      if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
+      let phase: Awaited<ReturnType<typeof httpPhase>> = 'running'
+      if (readyTimeoutMs !== undefined) await waitForExistingProcess(existing, readyTimeoutMs)
+      else {
+        if (!ownsPort(existing.pid, existing.host, existing.port)) throw new Error(`平台进程仍在启动但尚未监听；请检查日志 ${existing.log}`)
+        phase = await httpPhase(existing.url)
+        if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
+      }
       console.log(`平台${phase === 'initializing' ? '等待初始化' : '已启动'}：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}\n日志：${existing.log}`)
       if (phase === 'running') {
         await reportBusinessRuntimeImages(programRoot, dataRoot)
@@ -537,31 +600,37 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       console.error(`平台子进程退出：${JSON.stringify(exit)}`)
       resolveExit(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1))
     }))
-    if (!child.pid) {
+    const birth = child.pid && processBirth(child.pid)
+    if (!child.pid || !birth) {
       if (saved && readFileSync(accessPath, 'utf8') === saved) {
         if (before === undefined) rmSync(accessPath); else writeFileSync(accessPath, before, { mode: 0o600 })
       }
+      if (child.pid) throw new Error(`平台启动失败：子进程已退出；日志：${log}`)
       throw new Error('无法执行 Python 3.10+；平台未启动')
     }
-    const state: State = { pid: child.pid, birth: processBirth(child.pid)!, programRoot, dataRoot, ...address!, log, phase: 'starting', detached: true, nodeHeapMb }
+    const state: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, log, phase: 'starting', detached: true, nodeHeapMb }
     atomic(join(service, 'state.json'), state)
     const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
     const sigint = () => forward('SIGINT'), sigterm = () => forward('SIGTERM')
     process.on('SIGINT', sigint); process.on('SIGTERM', sigterm)
+    const checkProcess = () => {
+      if (failure || processBirth(state.pid) !== state.birth) {
+        const detail = failure?.message || startupDiagnostic(log, logOffset)
+        throw new Error(`平台启动失败${detail ? `：\n${detail}` : ''}\n日志：${log}`)
+      }
+    }
     try {
-      const timeout = foreground ? 10 * 60_000 : 60_000
-      const startedAt = Date.now()
+      const timeout = readyTimeoutMs ?? (foreground ? 10 * 60_000 : defaultReadyTimeoutMs)
+      const startedAt = performance.now()
       const deadline = startedAt + timeout
       let nextProgressAt = startedAt + 5_000
       console.log(`平台启动中：${address!.publicUrl ?? address!.url}\nPID：${state.pid}\n日志：${log}`)
-      while (Date.now() < deadline) {
-        if (failure || processBirth(state.pid) !== state.birth) {
-          const detail = failure?.message || startupDiagnostic(log, logOffset)
-          throw new Error(`平台启动失败${detail ? `：\n${detail}` : ''}\n日志：${log}`)
-        }
+      while (remainingReadyTime(deadline)) {
+        checkProcess()
         if (ownsPort(state.pid, state.host, state.port)) {
-          const phase = await httpPhase(state.url)
-          if (phase !== 'unavailable') {
+          const phase = await httpPhase(state.url, remainingReadyTime(deadline))
+          if (acceptsHttpPhase(phase, readyTimeoutMs !== undefined)) {
+            checkProcess()
             state.phase = phase
             atomic(join(service, 'state.json'), state)
             console.log(`平台${state.phase === 'initializing' ? '等待初始化' : '已启动'}：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：${log}`)
@@ -572,15 +641,18 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
             return 0
           }
         }
-        if (!foreground && Date.now() >= nextProgressAt) {
-          const elapsed = Math.floor((Date.now() - startedAt) / 1000)
+        if (!foreground && performance.now() >= nextProgressAt) {
+          const elapsed = Math.floor((performance.now() - startedAt) / 1000)
           console.log(`平台仍在启动（已等待 ${elapsed} 秒）；日志：${log}`)
           nextProgressAt += 5_000
         }
-        await delay(100)
+        await delay(remainingReadyTime(deadline, 100))
       }
+      checkProcess()
       const detail = startupDiagnostic(log, logOffset)
-      throw new Error(`平台启动等待超过 ${foreground ? '10 分钟' : '60 秒'}${detail ? `；最近诊断：\n${detail}` : ''}\n日志：${log}`)
+      const duration = readyTimeoutMs === undefined ? (foreground ? '10 分钟' : '60 秒') : `${readyTimeoutMs} 毫秒`
+      const message = `平台启动等待超过 ${duration}${detail ? `；最近诊断：\n${detail}` : ''}\n日志：${log}`
+      throw readyTimeoutMs === undefined ? new Error(message) : new ReadyTimeoutError(message)
     } catch (error) {
       child.unref()
       if (saved && readFileSync(accessPath, 'utf8') === saved && processBirth(state.pid) !== state.birth) {
