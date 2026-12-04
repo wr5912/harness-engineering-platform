@@ -640,12 +640,12 @@ test('固定来源中的平台分组连接随部署入口装配，不改写资�
   const f = fixture(t), file = join(f.managed, 'agent.patch.yml')
   bindPlatformEntry(f.config.assetRoot, 'http://current.example/hep/')
   const entries = [{ insert: [{ id: 'analysis', config: { connections: { runtimeGroup: {
-    id: 'threat-analysis-runtime', url: 'http://old.example/hep/mcp/groups/threat-analysis-runtime/v2' } }, external: 'http://external.example/mcp' } }] }]
+    id: 'analysis-group', url: 'http://old.example/hep/mcp/groups/analysis-group/v2' } }, external: 'http://external.example/mcp' } }] }]
   writeFileSync(file, yaml.dump(entries).replace(/^(\s*)external: /m, (_, indent) => `${indent}watch: !!js process.env.DSH_HARNESS_MODE === 'authoring'\n${indent}external: `))
   const original = readFileSync(file, 'utf8')
   const result = renderBusinessInstance(f.config, { ...f.input, managedPatch: file })
   const patch = yaml.load(result.patch, { schema: yaml.DEFAULT_SCHEMA.extend(new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value })) }).find(item => item.id === 'analysis')
-  assert.equal(patch.config.connections.runtimeGroup.url, 'http://current.example/hep/mcp/groups/threat-analysis-runtime/v2')
+  assert.equal(patch.config.connections.runtimeGroup.url, 'http://current.example/hep/mcp/groups/analysis-group/v2')
   assert.equal(patch.config.external, 'http://external.example/mcp')
   assert.equal(patch.config.watch, "process.env.DSH_HARNESS_MODE === 'authoring'")
   assert.match(result.patch, /!!js/)
@@ -674,4 +674,37 @@ test('旧运行设置保留其它组，来源新增的显式组引用仍传给�
   writeFileSync(settings, yaml.dump(old))
   const sameId = yaml.load(renderBusinessInstance(f.config, { ...f.input, runtimeSettings: settings }).patch).flatMap(item => item.insert ?? []).find(item => item.id === 'business-mcp-manager')
   assert.deepEqual(sameId.config.groups, old[0].insert[0].config.groups, '不静默覆盖运行设置中已有同ID选择')
+})
+
+test('存量业务实例装配当前发布的来源分组，剔除已下线的旧连接', t => {
+  const f = fixture(t), source = join(f.managed, 'web-profile.seed.patch.yml')
+  bindPlatformEntry(f.config.assetRoot, 'http://current.example/hep/')
+  const rows = yaml.load(readFileSync(source, 'utf8'))
+  const selected = { mode: 'selected', names: ['prepare_threat_evidence', 'submit_threat_judgement'] }
+  const currentGroup = { id: 'threat-compositions', url: '/mcp/groups/threat-compositions/v2', tools: selected }
+  const direct = { id: 'soc', serverName: 'personal-soc', url: 'http://external.example/mcp' }
+  rows[0].insert[0].config.servers.push(currentGroup)
+  writeFileSync(source, yaml.dump(rows))
+  const settings = join(f.root, 'settings.yml')
+  const old = structuredClone(rows)
+  const previous = { id: 'threat-analysis-runtime', url: 'http://old.example/hep/mcp/groups/threat-analysis-runtime/v2' }
+  const other = { id: 'personal-group', url: '/mcp/groups/personal-group/v2' }
+  old[0].insert[0].config.servers = [previous, other, direct]
+  const saved = yaml.dump(old)
+  writeFileSync(settings, saved)
+  const projection = mcpRuntimeCatalogPath(f.config.assetRoot)
+  const catalog = JSON.parse(readFileSync(projection, 'utf8'))
+  catalog.groups = [currentGroup, other].map(({ id }) => ({ id, members: [] }))
+  writeFileSync(projection, JSON.stringify(catalog))
+  const renderServers = () => yaml.load(renderBusinessInstance(f.config, { ...f.input, runtimeSettings: settings }).patch)
+    .flatMap(row => row.insert ?? []).find(row => row.id === 'business-mcp-manager').config.servers
+  const servers = renderServers()
+  assert.deepEqual(servers.map(({ id }) => id), ['personal-group', 'soc', 'threat-compositions'])
+  assert.equal(servers[0].url, 'http://current.example/hep/mcp/groups/personal-group/v2')
+  assert.equal(servers[1].serverName, direct.serverName)
+  assert.deepEqual(servers[2], { ...currentGroup, url: 'http://current.example/hep/mcp/groups/threat-compositions/v2' })
+  assert.equal(readFileSync(settings, 'utf8'), saved)
+  old[0].insert[0].config.servers.push({ ...currentGroup, enabled: false })
+  writeFileSync(settings, yaml.dump(old))
+  assert.equal(renderServers().find(server => server.id === currentGroup.id).enabled, false)
 })

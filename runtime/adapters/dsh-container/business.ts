@@ -320,7 +320,9 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   if (!Array.isArray(retainedGroups) || !Array.isArray(declaredGroups)) throw new Error('业务来源 MCP 配置种子无效')
   const projection = mcpRuntimeCatalogPath(config.assetRoot)
   const projected = existsSync(projection)
-  const openApiIds = new Set(projected ? readMcpRuntimeCatalog(config.assetRoot)?.servers.filter(server => server.specUrl).map(server => server.id) : [])
+  const catalog = projected ? readMcpRuntimeCatalog(config.assetRoot) : undefined
+  const openApiIds = new Set(catalog?.servers.filter(server => server.specUrl).map(server => server.id))
+  const publishedGroupIds = new Set(catalog?.groups.map(group => group.id))
   const groups = retainedGroups.map((group: any) => {
     const declared = declaredGroups.find((item: any) => item.id === group.id)
     return { ...group, members: group.members.map((member: any) => {
@@ -337,13 +339,20 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     }) }
   })
   groups.push(...declaredGroups.filter((group: any) => !retainedGroups.some((current: any) => current.id === group.id)))
+  const declaredServers: any[] = sourceManager?.config.servers ?? []
+  const retainedServers: any[] = manager?.config.servers ?? []
+  const declaredServerIds = new Set(declaredServers.map(server => server.id))
+  const retainedServerIds = new Set(retainedServers.map(server => server.id))
+  const bindGroup = (server: any) => bindPlatformGroupConnection(server, id => platformGroupUrl(config.assetRoot, id))
+  const missingGroups = declaredServers.filter(server => publishedGroupIds.has(server.id) && !retainedServerIds.has(server.id) && bindGroup(server))
   const managerConfig = manager && {
-    servers: (manager.config.servers ?? []).map((server: any) => {
-      const group = bindPlatformGroupConnection(server, id => platformGroupUrl(config.assetRoot, id))
+    servers: [...retainedServers, ...missingGroups].flatMap(server => {
+      const group = bindGroup(server)
+      if (group && catalog && !declaredServerIds.has(server.id) && !publishedGroupIds.has(server.id)) return []
       const selected = { id: server.id, enabled: server.enabled, tools: server.tools ?? { mode: 'all', names: [] } }
-      if (group) return { ...selected, url: group.url }
-      return typeof server.serverName === 'string' && server.serverName
-        ? { ...selected, serverName: server.serverName } : selected
+      if (group) return [{ ...selected, url: group.url }]
+      return [typeof server.serverName === 'string' && server.serverName
+        ? { ...selected, serverName: server.serverName } : selected]
     }),
     groups,
   }
