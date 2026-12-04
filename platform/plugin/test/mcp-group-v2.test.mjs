@@ -502,6 +502,11 @@ test('v2 拒绝跨来源、上游重复和旧名冲突，离线来源不让出�
   ] }]
   const { client } = await groupServer(t, manager, servers, groups)
   const v2 = await client(2)
+  state.offline = true
+  await assert.rejects(v2.callTool({ name: 'healthy', arguments: {} }), /资源名称尚未发现/)
+  state.offline = false
+  await assert.rejects(v2.callTool({ name: 'same', arguments: {} }), /冲突/)
+  assert.equal((await v2.callTool({ name: 'healthy', arguments: { value: 'cold' } })).content[0].text, 'third:cold')
   assert.deepEqual((await v2.listTools()).tools.map(tool => tool.name), ['healthy'])
   for (const name of ['echo', 'same', 'first__echo', 'second__echo']) {
     await assert.rejects(v2.callTool({ name, arguments: {} }), /冲突/)

@@ -398,10 +398,6 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
     ...(previous?.resources.filter(resource => resource.item.name === requestedName
       || resourceToolName(resource.server.id, resource.kind, resource.item) === requestedName).map(resource => resource.server.id) ?? []),
   ])
-  if (requestedServers?.size && !previous && target.group.members.some(member => !requestedServers.has(member.serverId)
-    && ((member.resourceUris?.length ?? 0) + (member.resourceTemplates?.length ?? 0) > 0))) {
-    throw new Error('MCP 分组资源名称尚未发现，请先重新发现工具后调用')
-  }
   const catalogs = await Promise.all(target.group.members.map(async (member: any) => {
     const server = target.servers.find(item => item.id === member.serverId && item.enabled)
     if (!server) return []
@@ -418,13 +414,21 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
     })
   }))
   const bindings = catalogs.flat()
-  const resources = await resourceToolsFor(requestedServers ? { ...target,
-    group: { ...target.group, members: target.group.members.filter(member => requestedServers.has(member.serverId)) } } : target, signal, unavailable)
+  const scopedResources = previous && requestedServers?.size
+  const resourceIssues: string[] = []
+  // DSH 可沿用已发现的工具目录；网关冷启动时先重建资源名称映射，核对冲突后才调用。
+  const resources = await resourceToolsFor(scopedResources ? { ...target,
+    group: { ...target.group, members: target.group.members.filter(member => requestedServers.has(member.serverId)) } } : target, signal, resourceIssues)
+  unavailable.push(...resourceIssues)
+  const resourceDiscoveryFailed = target.group.members.some(member => resourceIssues.includes(member.serverId))
+  if (!previous && requestedName !== undefined && resourceDiscoveryFailed) {
+    throw new Error('MCP 分组资源名称尚未发现：来源资源目录读取失败，本次未调用工具')
+  }
   // 保留已发现的资源身份，短暂离线不能把它的名称交给另一个来源。
   if (previous) for (const resource of previous.resources) {
     if (!resources.some(item => item.uri === resource.uri)) resources.push({ ...resource, tool: undefined })
   }
-  if (!requestedServers) groupResourceBindings.set(target.group.id, { digest, resources })
+  if (!scopedResources) groupResourceBindings.set(target.group.id, { digest, resources })
   for (const resource of resources) {
     const { server, kind, item, tool } = resource
     const equivalent = (server.specUrl || server.platformSource?.kind === 'openapi') && bindings.find(binding => binding.server.id === server.id && binding.sourceName === item.name
