@@ -6,7 +6,7 @@ import { collectEntries, writeChecksums } from '../../manifest.mts'
 import type { AgentPackageManifest } from '../types.mts'
 import { writeRuntimeEntrypoint } from './compact.mts'
 
-interface RuntimeImageUpdate { tag: string; id: string; fingerprint: string }
+interface RuntimeImageUpdate { tag: string; id: string; fingerprint?: string }
 
 export function withAgentPackageUpdate<T>(root: string, action: (current: AgentPackageManifest) => T): T {
   readCurrentAgentPackage(root)
@@ -40,14 +40,14 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
   const backup = mkdtempSync(join(dirname(root), '.agent-runtime-backup-'))
   const replaced: string[] = []
   const installed: string[] = []
-  const paths = ['dsh-dev', 'runtime/dsh-dev.mjs', 'runtime/node', 'config/README.md']
+  const paths = ['dsh-dev', 'runtime/dsh-dev.mjs', 'runtime/runtime-environment.mts', 'runtime/node', 'config/README.md']
   try {
     writeRuntimeEntrypoint(prepared, programRoot, manifest.package.arch)
     mkdirSync(join(prepared, 'config'))
     copyFileSync(join(programRoot, 'platform/deploy/agent/runtime/config.README.md'), join(prepared, 'config/README.md'))
     const obsoleteImage = image && image.id !== manifest.image.id ? manifest.image.archive : undefined
     if (image) {
-      const fields = { IMAGE_TAG: image.tag, IMAGE_ID: image.id, IMAGE_FINGERPRINT: image.fingerprint }
+      const fields = { IMAGE_TAG: image.tag, IMAGE_ID: image.id, IMAGE_FINGERPRINT: image.fingerprint ?? '' }
       const config = 'config/deployment.env'
       const rows = readFileSync(join(root, config), 'utf8').trimEnd().split('\n')
         .filter(line => !/^(IMAGE_TAG|IMAGE_ID|IMAGE_FINGERPRINT)\s*=/.test(line))

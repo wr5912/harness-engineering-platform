@@ -1693,7 +1693,7 @@ test('接入实例页不查询托管 Runtime 镜像，进入托管才读取', as
 test('新建实例只在确认缺少实际镜像时暂停，选择已有镜像后保留表单并恢复预览', async () => {
   const missing = { ok: true, value: { state: 'missing', reference: 'hep:missing-managed', target_platform: 'linux/amd64' } }
   const previousRead = deferred()
-  const image = { id: 'sha256:verified-image', tag: 'hep:existing-managed', arch: 'amd64', role: 'managed', standard: true, warnings: [] }
+  const image = { id: 'sha256:verified-image', tag: 'hep:existing-standalone', arch: 'amd64', role: 'standalone', registrable: true, standard: true, warnings: [] }
   let reads = 0, lists = 0, selected = null
   const ui = page({ respond(endpoint) {
     if (endpoint === 'instances/runtime-images/readiness') {
@@ -1780,7 +1780,7 @@ test('Web 深链显示镜像缺失，手动重查后读取失败和兼容提醒�
 
 test('标准 Runtime 镜像按 immutable ID 选择并展示已验证的历史标准版本', async () => {
   const expectedTag = 'hep_standard_image:locked-amd64'
-  const standard = { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', fingerprint: 'sha256:expected', standard: true, warnings: [], tags: [expectedTag] }
+  const standard = { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', role: 'standalone', registrable: true, fingerprint: 'sha256:expected', standard: true, warnings: [], tags: [expectedTag] }
   let selectedImage = null
   const ui = page({ respond(endpoint, payload) {
     if (endpoint === 'instances/runtime-images/list') return { ok: true, value: {
@@ -1788,11 +1788,11 @@ test('标准 Runtime 镜像按 immutable ID 选择并展示已验证的历史标
       selected: selectedImage,
       items: [
         standard,
-        { id: 'sha256:previous-standard', tag: 'hep_standard_image:previous-amd64', arch: 'amd64', fingerprint: 'sha256:previous', standard: true, warnings: [], source: { kind: 'build-evidence' } },
+        { id: 'sha256:previous-standard', tag: 'hep_standard_image:previous-amd64', arch: 'amd64', role: 'standalone', registrable: true, fingerprint: 'sha256:previous', standard: true, warnings: [], source: { kind: 'build-evidence' } },
         { id: 'sha256:unrelated', tag: 'postgres:latest', arch: 'amd64', fingerprint: 'sha256:other', standard: false, warnings: ['镜像标签不符'], tags: ['postgres:latest'] },
       ],
     } }
-    if (endpoint === 'instances/runtime-images/select') { selectedImage = standard; return { ok: true, value: { selected: selectedImage } } }
+    if (endpoint === 'instances/runtime-images/select') { selectedImage = standard; return { ok: true, value: { selected: selectedImage, warnings: ['构建指纹与当前输入不同'] } } }
   } })
   await ui.settle()
   assert.equal(ui.calls.some(call => call.endpoint === 'instances/runtime-images/list'), false)
@@ -1807,6 +1807,7 @@ test('标准 Runtime 镜像按 immutable ID 选择并展示已验证的历史标
   await ui.button('设为默认').props.onClick(); await ui.settle()
   const selected = ui.calls.find(call => call.endpoint === 'instances/runtime-images/select')
   assert.deepEqual(JSON.parse(JSON.stringify(selected?.payload)), { image: 'sha256:standard' })
+  assert.match(ui.text(), /构建指纹与当前输入不同/)
   assert.match(ui.text(), /hep_standard_image:previous-amd64/)
   const close = ui.nodes().find(node => node.type === 'button' && node.props?.['aria-label'] === '关闭标准 Runtime 镜像选择')
   await close.props.onClick(); ui.render()
@@ -1814,7 +1815,7 @@ test('标准 Runtime 镜像按 immutable ID 选择并展示已验证的历史标
 })
 
 test('无tag标准Runtime镜像展示Image ID且可真正设为默认', async () => {
-  const image = { id: 'sha256:untagged-standard', arch: 'amd64', fingerprint: 'sha256:verified', standard: true, warnings: [], source: { kind: 'build-evidence' } }
+  const image = { id: 'sha256:untagged-standard', arch: 'amd64', role: 'standalone', registrable: true, fingerprint: 'sha256:verified', standard: true, warnings: [], source: { kind: 'build-evidence' } }
   let selectedImage = null
   const ui = page({ respond(endpoint) {
     if (endpoint === 'instances/runtime-images/list') return { ok: true, value: { expected: { tag: 'expected:tag' }, selected: selectedImage, items: [image] } }
@@ -1836,19 +1837,17 @@ test('标准 Runtime 镜像展示角色与独立包资格，托管镜像不冒�
       expected: { tag: 'hep:expected' },
       selected: null,
       items: [
-        { id: 'sha256:managed', tag: 'hep:managed', arch: 'amd64', role: 'managed', fingerprint: 'sha256:managed-fingerprint', standard: true, warnings: [] },
-        { id: 'sha256:standalone', tag: 'hep:standalone', arch: 'amd64', role: 'standalone', fingerprint: 'sha256:standalone-fingerprint', standard: true, warnings: [] },
+        { id: 'sha256:managed', tag: 'hep:managed', arch: 'amd64', role: 'managed', registrable: true, fingerprint: 'sha256:managed-fingerprint', standard: true, warnings: [] },
+        { id: 'sha256:standalone', tag: 'hep:standalone', arch: 'amd64', role: 'standalone', registrable: true, compatibility: { checkedAt: '2026-12-04T00:00:00Z' }, fingerprint: 'sha256:standalone-fingerprint', standard: true, warnings: [] },
       ],
     } }
   } })
   await ui.settle()
   await ui.button('标准 Runtime 镜像').props.onClick({ currentTarget: { focus() {} } }); await ui.settle()
   const text = ui.text()
-  assert.match(text, /角色：managed/)
+  assert.doesNotMatch(text, /角色：managed/)
   assert.match(text, /角色：standalone/)
-  assert.match(text, /不可用于独立导出/)
-  assert.match(text, /可用于独立导出/)
   assert.match(text, /本地：可用/)
   assert.match(text, /归档：未提供/)
-  assert.match(text, /已核验/)
+  assert.match(text, /基础校验通过/)
 })

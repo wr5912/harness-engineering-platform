@@ -42,7 +42,7 @@ def selected_workspace_image(repo: Path) -> dict:
             raise ValueError("selected 没有镜像引用")
         if arch not in ("amd64", "arm64"):
             print(f"dsh-dev warning: Runtime 镜像架构记录未识别：{arch}，继续使用所选镜像。", file=sys.stderr)
-        return {"local_image_tag": tag or image_id, "image_id": image_id, "build_fingerprint": fingerprint,
+        return {"local_image_tag": tag or image_id, "image_id": image_id, "build_fingerprint": fingerprint, "workspace_default": True,
                 "platform": f"linux/{arch}"}
     except FileNotFoundError:
         return {}

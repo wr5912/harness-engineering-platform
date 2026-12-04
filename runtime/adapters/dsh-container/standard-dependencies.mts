@@ -22,3 +22,20 @@ export function standardDependencies(programRoot: string, role: RuntimeRole = 's
     python(requirements: string[]) { return requirements.filter(line => !python.has(normalize(line))) },
   }
 }
+
+export const pythonRuntimeProbe = `import importlib, importlib.metadata as md, json, sys
+from packaging.requirements import Requirement
+for line in json.loads(sys.argv[1]):
+    r = Requirement(line.split(' --hash=')[0])
+    if r.marker and not r.marker.evaluate():
+        continue
+    actual = md.version(r.name)
+    if actual not in r.specifier:
+        raise RuntimeError(f'{r.name}: expected {r.specifier}, got {actual}')
+    distribution = md.distribution(r.name)
+    modules = distribution.read_text('top_level.txt')
+    if modules:
+        for module in modules.splitlines():
+            if module.strip():
+                importlib.import_module(module.strip())
+`

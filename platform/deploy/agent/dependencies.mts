@@ -55,7 +55,7 @@ function runtimeArtifacts(programRoot: string): Array<{ artifact: string; import
 }
 
 type RuntimeDependencyScope = { kind: 'selected'; source: string } | { kind: 'active' | 'release' }
-type RuntimeDependencyOptions = { source?: string; arch?: Arch; role?: RuntimeRole }
+type RuntimeDependencyOptions = { source?: string; arch?: Arch; role?: RuntimeRole; reuseDefault?: boolean }
 
 function buildDependencyScope(source?: string): RuntimeDependencyScope {
   return source === undefined ? { kind: 'active' } : { kind: 'selected', source }
@@ -131,12 +131,8 @@ export function auditReleaseRuntimeDependencies(programRoot: string, assetRoot: 
   return inspectRuntimeDependencies(programRoot, assetRoot, { kind: 'release' }, options)
 }
 
-function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope, options: Omit<RuntimeDependencyOptions, 'source'>) {
-  const catalog = standardDependencies(programRoot, options.role)
-  const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
-  const runtime = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
-  const fullLock = runtime.dependencies
-  const lockedNode = runtimeDependenciesForRole(fullLock, options.role)
+function verifyRuntimeNodeLock(directory: string, role?: RuntimeRole) {
+  const fullLock = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
   const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'))
   for (const [name, version] of Object.entries(fullLock)) {
     const item = lock.packages?.['node_modules/' + name]
@@ -144,6 +140,13 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
       throw new Error(`标准 Runtime 依赖锁不一致或缺少完整性摘要：${name}@${version}`)
     }
   }
+  return runtimeDependenciesForRole(fullLock, role)
+}
+
+function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope, options: Omit<RuntimeDependencyOptions, 'source'>) {
+  const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
+  const lockedNode = options.reuseDefault ? undefined : verifyRuntimeNodeLock(directory, options.role)
+  const catalog = lockedNode && standardDependencies(programRoot, options.role)
   const candidates = runtimeCandidates(programRoot, assetRoot, scope)
   const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
   const { buildSync } = require('esbuild')
@@ -154,10 +157,15 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
       // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
       .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
   }
-  const problems = runtimePeerDependencyFindings(programRoot, candidates, lockedNode).map(finding => `${finding.path}: ${finding.message}`)
+  const problems = lockedNode ? runtimePeerDependencyFindings(programRoot, candidates, lockedNode).map(finding => `${finding.path}: ${finding.message}`) : []
   const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
   const imports = new Set<string>()
   const python = new Set<string>()
+  const ranges: Record<string, string[]> = Object.create(null)
+  const requireRange = (name: string, manifest: any) => {
+    const range = manifest.dependencies?.[name] ?? manifest.peerDependencies?.[name]
+    if (typeof range === 'string') (ranges[name] ??= []).push(range)
+  }
   for (const { id, source, candidate, repository, fixedCommit, fixedSourcePath, rootExclusions, extra, profileManifest } of candidates) {
     const input = { programRoot, assetRoot, arch: options.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64') } as AgentPackageInput
     const agentImports = new Set<string>()
@@ -166,22 +174,34 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
     const replaced = options.role === 'managed' ? replacedManagedMcpEntries(candidate, profileManifest, load) : new Set()
     const dependencies = [...dependencyPackages(candidate, input, extra ? [extra] : []), ...pythonPackages(candidate, input, extra ? [extra] : [], rootExclusions)]
     for (const dependency of dependencies) {
-      if (dependency.kind === 'python') for (const line of dependency.requirements ?? []) agentPython.add(line.split(' --hash=')[0].trim())
-      else for (const name of dependency.dependencies) agentImports.add(name)
+      if (dependency.kind === 'python') {
+        if (options.reuseDefault && dependency.unresolved) agentProblems.push(`${id}/${dependency.path}: 未解析的 Python 环境声明`)
+        dependency.requirements?.forEach(line => agentPython.add(line.split(' --hash=')[0].trim()))
+        continue
+      }
+      const path = dependency.path.startsWith('candidate/') ? dependency.path.slice(10) : `dsh/${dependency.path}`
+      const pkg = JSON.parse(readFileSync(join(candidate, path, 'package.json'), 'utf8'))
+      const required = options.reuseDefault
+        ? dependency.dependencies.filter(name => !Object.hasOwn(pkg.optionalDependencies ?? {}, name))
+        : dependency.dependencies
+      required.forEach(name => {
+        agentImports.add(name)
+        if (options.reuseDefault) requireRange(name, pkg)
+      })
     }
     // 无 package.json 的业务脚本也必须声明可装载的第三方模块；不能只检查清单。
     const generated = runtimeBusinessOutputs(candidate, assetRoot, repository, fixedCommit, fixedSourcePath)
     for (const file of new Set([...candidateFiles(candidate, ['.venv', 'venv'], rootExclusions), ...generated.files.keys()])) {
       if (!/\.(?:[cm]?js|ts)$/.test(file) || /(?:^|\/)(?:test|tests|__tests__)(?:\/)|\.(?:test|spec)\./.test(file)) continue
-      if (replaced.has(file) || generated.missing.has(file) || /(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
+      if (replaced.has(file) || generated.missing.has(file) || generated.buildInputs.has(file) || /(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
       if (!['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])].some(root => file.startsWith(root))) continue
       for (const specifier of specifiers(generated.files.get(file)?.sourcePath ?? join(candidate, file))) {
         agentImports.add(specifier)
         const name = modulePackage(specifier)
-        if (!Object.hasOwn(lockedNode, name)) agentProblems.push(`${id}/${file}: 未锁定第三方导入 ${specifier}`)
+        if (lockedNode && !Object.hasOwn(lockedNode, name)) agentProblems.push(`${id}/${file}: 未锁定第三方导入 ${specifier}`)
       }
     }
-    for (const dep of runtimeDependencies(input, { candidate, dependencies } as AgentSourceSnapshot, options.role)) {
+    for (const dep of options.reuseDefault ? [] : runtimeDependencies(input, { candidate, dependencies } as AgentSourceSnapshot, options.role)) {
       if (!dep.ready) agentProblems.push(`${id}/${dep.path}: ${dep.reason}`)
     }
     agentReports.push({ agent: id, source, imports: [...agentImports].sort(), python: [...agentPython].sort(), problems: agentProblems })
@@ -193,12 +213,13 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
   for (const { artifact, imports: required } of runtimeArtifacts(programRoot)) {
     const specifiers = required.filter(name => !name.startsWith('@deepseek-ai/'))
     for (const specifier of specifiers) imports.add(specifier)
-    for (const missing of catalog.node(pluginManifest, specifiers.map(modulePackage))) problems.push(`platform/${artifact}: ${missing}`)
+    if (catalog) for (const missing of catalog.node(pluginManifest, specifiers.map(modulePackage))) problems.push(`platform/${artifact}: ${missing}`)
+    else for (const specifier of specifiers) requireRange(modulePackage(specifier), pluginManifest)
   }
   if (problems.length) throw new Error(`共享标准 Runtime 依赖不完整，请更新依赖锁并重建镜像：\n${problems.join('\n')}`)
-  const node = lockedNode
+  const node = lockedNode ?? Object.fromEntries([...new Set([...imports].map(modulePackage))].map(name => [name, ranges[name] ?? []]))
   // 无根导出的库按实际使用的子路径验证；其余全部直接依赖也必须实际加载。
   for (const name of Object.keys(node)) if (![...imports].some(item => item.startsWith(name + '/'))) imports.add(name)
-  for (const line of readFileSync(join(directory, 'requirements.txt'), 'utf8').split(/\r?\n/)) if (line.trim() && !line.startsWith('#')) python.add(line.split(' --hash=')[0].trim())
-  return { role: options.role ?? 'standalone', scope: scope.kind, agents: agentReports.map(report => report.agent), agentReports, node, imports: [...imports].sort(), python: [...python].sort() }
+  if (!options.reuseDefault) for (const line of readFileSync(join(directory, 'requirements.txt'), 'utf8').split(/\r?\n/)) if (line.trim() && !line.startsWith('#')) python.add(line.split(' --hash=')[0].trim())
+  return { role: options.role ?? 'standalone', scope: scope.kind, agents: agentReports.map(report => report.agent), agentReports, node, imports: [...imports].sort(), python: [...python].sort(), reuseDefault: Boolean(options.reuseDefault) }
 }

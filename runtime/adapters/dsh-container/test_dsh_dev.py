@@ -1073,7 +1073,7 @@ class TestEvaluationModeContract:
 
     def test_managed_plugin_dependencies_are_present_before_start(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(
-            dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr="")
+            dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout='{"voice":["ws（要求 ^8，实际 缺失）"]}', stderr="")
         ) as probe:
             managed = Path(temp)
             plugin = managed / "voice"
@@ -1094,7 +1094,7 @@ class TestEvaluationModeContract:
             (external / "ws").mkdir(parents=True)
             with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract, str(external))
-            probe.return_value.stdout = '["@deepseek-ai/schemastery", "ws"]'
+            probe.return_value.stdout = '{"voice":[]}'
             dev.check_managed_plugin_dependencies(contract)
             assert ("--network") in (probe.call_args.args[0])
             with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
@@ -1103,7 +1103,7 @@ class TestEvaluationModeContract:
     def test_candidate_without_node_modules_uses_standard_runtime_extensions(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(
             dev, "run", return_value=subprocess.CompletedProcess(
-                [], 0, stdout='["pinyin-pro","sherpa-onnx-node"]', stderr=""
+                [], 0, stdout='{"dsh-voice-hub":[]}', stderr=""
             )
         ) as probe:
             managed = Path(temp)
@@ -1117,14 +1117,14 @@ class TestEvaluationModeContract:
             assert (probe.call_count) == (1)
             command = probe.call_args.args[0]
             assert (contract["image"]["local_image_tag"]) in (command)
-            assert ("runtimeInstallationClosure()") in (command[-1])
+            assert "runtimeInstallationClosure()" in command[-2]
             assert not ((plugin / "node_modules").exists())
-            probe.return_value.stdout = '[]'
+            probe.return_value.stdout = '{"dsh-voice-hub":["pinyin-pro（要求 ^3.29.4，实际 3.0.0）"]}'
             with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract)
             assert ("标准 Runtime") in (error.getvalue())
             assert (str(plugin / "package.json")) in (error.getvalue())
-            assert any(name in error.getvalue() and version in error.getvalue() for name, version in (("pinyin-pro", "^3.29.4"), ("sherpa-onnx-node", "^1.13.6")))
+            assert "pinyin-pro（要求 ^3.29.4，实际 3.0.0）" in error.getvalue()
             assert (contract["image"]["local_image_tag"]) in (error.getvalue())
 
     def test_optional_managed_plugin_missing_dependency_is_disabled_in_runtime_patch(self):
@@ -1140,7 +1140,8 @@ class TestEvaluationModeContract:
 """
             source.write_text(original, encoding="utf-8")
             contract = self.contract(managed=str(managed), patch="/opt/dsh-managed/main.patch.yml")
-            with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr="")):
+            probe = subprocess.CompletedProcess([], 0, stdout='{"extra-display":["hep-fixture-missing（要求 ^1，实际 缺失）"]}', stderr="")
+            with mock.patch.object(dev, "run", return_value=probe):
                 dev.check_managed_plugin_dependencies(contract)
             optional = contract["optional_managed_plugins"]
             assert len(optional) == 1 and optional[0]["id"] == "extra-display"
@@ -1153,7 +1154,7 @@ class TestEvaluationModeContract:
             ]
             assert source.read_text(encoding="utf-8") == original
             package.write_text('{"dependencies":{"hep-fixture-missing":"^1"}}', encoding="utf-8")
-            with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr="")), \
+            with mock.patch.object(dev, "run", return_value=probe), \
                     contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract)
             assert "hep-fixture-missing" in error.getvalue()
@@ -2345,6 +2346,8 @@ class TestRuntimeEnvironmentRetention:
         def run(command, **options):
             if command[:2] == ["docker", "image"]:
                 return subprocess.CompletedProcess(command, 0, "", "")
+            if "--dependencies" in command:
+                return subprocess.CompletedProcess(command, 0, '{"status":"ready"}', "")
             if command[:3] == [dev.NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"), "--private-files"]:
                 return subprocess.CompletedProcess(command, 0, "[]", "")
             if "--managed-web" in command:
@@ -2447,6 +2450,8 @@ class TestUpCommandState:
         return types.SimpleNamespace(**base)
 
     def runtime_command(self, command, **_options):
+        if "--dependencies" in command:
+            return subprocess.CompletedProcess(command, 0, '{"status":"ready"}', "")
         private_files = command[:3] == [dev.NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"), "--private-files"]
         return subprocess.CompletedProcess(command, 0, "[]" if private_files else "", "")
 

@@ -60,13 +60,14 @@ export interface RuntimeImageMaintenanceImage {
   created?: string
   source?: { kind?: string; commit?: string; scope?: string }
   standard?: boolean
+  compatibility?: { checkedAt: string }
   registrable?: boolean
   warnings?: string[]
 }
 
 type Warnings = { warnings?: string[]; warning?: string; message?: string }
 type ImportResult = Warnings & { imported: RuntimeImageMaintenanceImage }
-type RegisterResult = { image: RuntimeImageMaintenanceImage; needs_evidence: boolean }
+type RegisterResult = { image: RuntimeImageMaintenanceImage }
 type UsageResult = Warnings & { image_id: string; instances: { name: string; image_id?: string; image_tag?: string }[]; current_workspace_reference?: boolean; other_workspace_reference_count?: number }
 type PruneResult = Warnings & { dry_run: boolean; candidates: RuntimeImageMaintenanceImage[]; protected_image_ids: string[]; deleted?: string[]; failed?: { id: string; error: string }[]; skipped_image_ids?: string[] }
 type Call = <T>(action: string, input: unknown) => Promise<T>
@@ -79,8 +80,8 @@ function Notices({ value }: { value: Warnings }) {
 
 function ServerImageOptions({ images }: { images: readonly RuntimeImageMaintenanceImage[] }) {
   const groups = [
-    { label: '待核验的 Runtime 镜像', items: images.filter(image => !image.standard) },
-    { label: '已核验的标准 Runtime 镜像', items: images.filter(image => image.standard) },
+    { label: '基础校验待执行', items: images.filter(image => !image.compatibility) },
+    { label: '基础校验通过', items: images.filter(image => image.compatibility) },
   ]
   return <>{groups.filter(group => group.items.length).map(group => <optgroup key={group.label} label={group.label}>
     {group.items.map(image => <option key={image.id} value={image.id}>
@@ -99,7 +100,7 @@ function useRuntimeImageRegistration(execute: Execute, onImagesChanged: () => vo
       image, ...(proof ? { evidence: proof } : {}),
     }, async value => {
       setResult(value)
-      if (value.image.standard) {
+      if (value.image.compatibility) {
         try { await onImagesChanged() }
         catch (failure) { throw new Error(`镜像已登记，列表刷新失败，请重新读取。${failure instanceof Error ? failure.message : failure}`) }
       }
@@ -117,16 +118,14 @@ function RegisterServerImage({ image, disabled, registration }: {
   const proof = evidence.trim()
   const invalidPath = proof.length > 0 && !proof.startsWith('/')
 
-  if (result?.image.standard) return <p role="status">已登记为标准 Runtime。可在上方列表设为默认。</p>
-  if (image.standard) return <p className="instance-muted">已通过标准 Runtime 校验，可在上方列表直接选择。</p>
   return <>
-    {result && <div role="status"><Notices value={result.image} /></div>}
-    {result?.needs_evidence && <label className="instance-field">服务器构建证据绝对路径
-      <span className="instance-muted">请提供这份镜像的构建证据（dsh-image-build.json）。</span>
+    {(result?.image.compatibility || image.compatibility) && <p role="status">{image.role === 'managed' ? '已通过托管 Runtime 基础校验。' : '已通过 Runtime 基础校验，可设为默认。'}</p>}
+    {result && <Notices value={result.image} />}
+    <label className="instance-field">服务器构建证据绝对路径（可选）
       <input aria-label="服务器构建证据绝对路径" className="instance-field-input" placeholder="/srv/images/dsh-image-build.json" value={evidence} disabled={disabled} onChange={event => setEvidence(event.target.value)} />
       {invalidPath && <small className="instance-error">请输入服务器上的绝对路径。</small>}
-    </label>}
-    <button type="button" className="instance-button" disabled={disabled || invalidPath || Boolean(result && (!result.needs_evidence || !proof))} onClick={() => {
+    </label>
+    <button type="button" className="instance-button" disabled={disabled || invalidPath} onClick={() => {
       background('instances/runtime-images-client/register', () => register(image.id))
     }}>校验并登记</button>
   </>
@@ -207,10 +206,10 @@ export function RuntimeImageMaintenance({ call, images, onImagesChanged, active 
           <div className="instance-create-advanced-body">
             <div className="instance-actions">
               {(['inspect', 'validate'] as const).map(action => <button key={action} type="button" className="instance-button" disabled={disabled || !selected} onClick={() => {
-                if (selected) background('instances/runtime-images-client/execute', () => execute<{ image: RuntimeImageMaintenanceImage }>(action === 'inspect' ? '正在读取镜像详情…' : '正在校验镜像…', `runtime-images/${action}`, { image: selected.id }, result => setDetail(result.image)))
-              }}>{action === 'inspect' ? '读取镜像详情' : '校验所选镜像'}</button>)}
+                if (selected) background('instances/runtime-images-client/execute', () => execute<{ image: RuntimeImageMaintenanceImage }>(action === 'inspect' ? '正在读取镜像详情…' : '正在核对构建来源…', `runtime-images/${action}`, { image: selected.id }, result => setDetail(result.image)))
+              }}>{action === 'inspect' ? '读取镜像详情' : '核对构建来源'}</button>)}
             </div>
-            {selected && detail && <div aria-label="镜像详情结果"><p><code>{detail.id}</code> · {detail.arch || '未知架构'} · {detail.standard ? '标准 Runtime 已验证' : '尚未验证为标准 Runtime'}</p>
+            {selected && detail && <div aria-label="镜像详情结果"><p><code>{detail.id}</code> · {detail.arch || '未知架构'} · {detail.compatibility ? '基础校验通过' : '基础校验待执行'} · {detail.standard ? '构建来源已核验' : '构建来源待核验'}</p>
               {detail.size !== undefined && <p>大小：{detail.size.toLocaleString()} 字节</p>}{detail.created && <p>创建时间：{detail.created}</p>}
               {detail.fingerprint && <p>构建指纹：<code>{detail.fingerprint}</code></p>}{detail.source && <p>来源：{detail.source.kind}{detail.source.commit && <> · <code>{detail.source.commit}</code></>}{detail.source.scope && <> · {detail.source.scope}</>}</p>}<Notices value={detail} /></div>}
             <button type="button" className="instance-button" disabled={disabled || !selected} onClick={() => {

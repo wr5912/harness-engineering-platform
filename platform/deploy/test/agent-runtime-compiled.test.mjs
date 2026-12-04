@@ -32,8 +32,13 @@ test('复制到其他目录的 compiled worker 仍从显式程序根装载运行
     kind: 'standalone-agent', schemaVersion: 3, source: preview, package: { arch }, image, files: collectEntries(staging, ['state']),
   }))
   const priorRunner = join(staging, 'runtime/dsh-dev.mjs')
+  const loader = join(staging, 'runtime/runtime-environment.mts')
+  execFileSync(process.execPath, ['--check', loader])
+  writeFileSync(loader, "console.log('更新前的环境加载脚本')\n")
   writeFileSync(priorRunner, "console.log('更新前的运行器')\n")
   const refreshed = await refreshAgentPreview(staging, programRoot, preview)
+  execFileSync(process.execPath, ['--check', loader])
+  assert.equal(execFileSync(process.execPath, [join(refreshed.backup, 'runtime/runtime-environment.mts')], { encoding: 'utf8' }).trim(), '更新前的环境加载脚本')
   assert.equal(existsSync(join(staging, 'standalone_agent_launcher')), false)
   assert.equal(execFileSync(process.execPath, [join(refreshed.backup, 'runtime/dsh-dev.mjs')], { encoding: 'utf8' }).trim(), '更新前的运行器')
   assert.equal(readFileSync(join(staging, 'state/home/session'), 'utf8'), '原始会话')

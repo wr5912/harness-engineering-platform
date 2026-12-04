@@ -81,8 +81,7 @@ interface RuntimeImageRow {
   source?: { kind?: string; commit?: string; tree?: string; repository?: string; version?: string; scope?: string; evidence_sha256?: string }
   local?: boolean
   archive?: string | boolean
-  exportable?: boolean
-  verified?: boolean
+  compatibility?: { checkedAt: string }
   standard: boolean
   registrable?: boolean
   warnings: string[]
@@ -94,7 +93,7 @@ function runtimeImageRoleLabel(image: RuntimeImageRow): string {
 }
 
 function runtimeImageVerifiedLabel(image: RuntimeImageRow): string {
-  return (image.verified ?? image.standard) ? '已核验' : '未核验'
+  return image.compatibility ? '基础校验通过' : '基础校验待执行'
 }
 
 function runtimeImageLocalLabel(image: RuntimeImageRow): string {
@@ -103,13 +102,6 @@ function runtimeImageLocalLabel(image: RuntimeImageRow): string {
 
 function runtimeImageArchiveLabel(image: RuntimeImageRow): string {
   return image.archive === true || typeof image.archive === 'string' ? '归档：可用' : '归档：未提供'
-}
-
-function runtimeImageExportLabel(image: RuntimeImageRow): string {
-  if (image.role === 'managed') return '不可用于独立导出'
-  if (image.exportable === false) return '不可用于独立导出'
-  if (image.exportable === true || (image.role === 'standalone' && image.standard)) return '可用于独立导出'
-  return '独立导出资格待核对'
 }
 
 type ModelRef = Pick<ModelSelection, 'provider' | 'model'>
@@ -520,12 +512,12 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   async function selectRuntimeImage(image: RuntimeImageRow) {
-    if (!image.standard) return
-    setRuntimeImageMessage('正在更新默认 Runtime 镜像…')
+    if (!image.registrable || image.role === 'managed') return
+    setRuntimeImageMessage('正在校验镜像并设置默认值…')
     try {
-      const value = await call<{ selected?: RuntimeImageRow | null; warning?: string }>('runtime-images/select', { image: image.id })
+      const value = await call<{ selected?: RuntimeImageRow | null; warnings?: string[] }>('runtime-images/select', { image: image.id })
       setRuntimeImages(current => current ? { ...current, selected: value.selected ?? current.selected } : current)
-      setRuntimeImageMessage(value.warning || `已将 ${image.tag || image.id} 设为默认镜像；已有实例保持原镜像。`)
+      setRuntimeImageMessage([`已将 ${image.tag || image.id} 设为默认镜像。`, ...new Set(value.warnings ?? [])].join(' '))
       await refreshRuntimeImages({ afterMutation: true })
     } catch (err) {
       setRuntimeImageMessage((err as Error).message)
@@ -534,7 +526,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
 
   async function updateRuntimeImage() {
     const image = runtimeImages?.items.find(item => item.id === runtimeImageTarget)
-    if (!image?.id || !image.fingerprint || !runtimeImageTarget) return
+    if (!image?.id || !image.registrable || !runtimeImageTarget) return
     const instance = detail?.instance
     if (!instance) return
     setRuntimeImageMessage(`正在切换实例 ${instance.name} 的 Runtime 镜像…`)
@@ -1278,7 +1270,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   const selectedNames = [...selected]
-  const runtimeImageCandidates = runtimeImages?.items.filter(image => image.standard) ?? []
+  const runtimeImageCandidates = runtimeImages?.items.filter(image => image.registrable && image.role !== 'managed') ?? []
   const runtimeImageReference = runtimeImageReadiness?.reference
   const checkRuntimeImageAgain = <button type="button" className="instance-button" disabled={runtimeImageChecking} onClick={() => { background('instances/client/loadRuntimeImageReadiness', loadRuntimeImageReadiness) }}>重新检查镜像{runtimeImageChecking ? <LoadingIndicator label="检查新建实例的 Runtime 镜像" /> : null}</button>
   const missingRuntimeImageNotice = runtimeImageMissing && <div role="alert" className="instance-error">
@@ -1418,7 +1410,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       </dialog>
       <dialog ref={runtimeImageDialog} id="runtime-image-picker" aria-labelledby="runtime-image-picker-title" className="instance-dialog runtime-image-dialog" onCancel={event => { event.preventDefault(); setRuntimeImageOpen(false) }}>
         {runtimeImageOpen && <>
-        <header className="instance-dialog-heading instance-create-heading"><div className="instance-heading-with-help"><h2 id="runtime-image-picker-title">选择标准 Runtime 镜像</h2><HelpTooltip label="标准 Runtime 镜像选择说明" active={active && runtimeImageOpen} text="通过当前构建合同校验，或已有合格构建证据的标准版本可选。" /></div><button ref={runtimeImageCloseButton} type="button" onClick={() => setRuntimeImageOpen(false)} className="instance-dialog-close" aria-label="关闭标准 Runtime 镜像选择">×</button></header>
+        <header className="instance-dialog-heading instance-create-heading"><div className="instance-heading-with-help"><h2 id="runtime-image-picker-title">选择标准 Runtime 镜像</h2><HelpTooltip label="标准 Runtime 镜像选择说明" active={active && runtimeImageOpen} text="设置时检查镜像架构和 Runtime 基础组件。选定业务后再检查其运行依赖。" /></div><button ref={runtimeImageCloseButton} type="button" onClick={() => setRuntimeImageOpen(false)} className="instance-dialog-close" aria-label="关闭标准 Runtime 镜像选择">×</button></header>
         <div className="instance-dialog-content">
           {runtimeImageError && <p role="alert" className="instance-error">Runtime 镜像读取失败：{runtimeImageError}</p>}
           {runtimeImageMessage && <p role="status" className="instance-muted">{runtimeImageMessage}</p>}
@@ -1428,8 +1420,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             {runtimeImageCandidates.length === 0
               ? <div className="instance-embed-empty">{runtimeImageMissing && runtimeImageReference
                   ? <>本机缺少新建实例所需的镜像 <code>{runtimeImageReference}</code>。可从服务器选择其他 Runtime 镜像，或导入所需归档。</>
-                  : '没有已核验的标准 Runtime 镜像。可以从服务器选择镜像进行校验，或从镜像归档导入。'}</div>
-              : <><div className="runtime-image-list-heading"><strong>可用标准镜像 · {runtimeImageRows.length}</strong></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态与资格</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.id === runtimeImages.selected?.id ? '当前' : '可用'}</span><small className="instance-muted">角色：{runtimeImageRoleLabel(image)}</small><small className="instance-muted">{runtimeImageLocalLabel(image)} · {runtimeImageArchiveLabel(image)}</small><small className="instance-muted">{runtimeImageVerifiedLabel(image)} · {runtimeImageExportLabel(image)}</small></td><td><code title={image.tag}>{image.tag || image.id}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.id === runtimeImages.selected?.id} onClick={() => { background('instances/client/selectRuntimeImage', () => selectRuntimeImage(image)) }}>{image.id === runtimeImages.selected?.id ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag || image.id}；架构 ${image.arch}；Image ID ${image.id}；角色 ${runtimeImageRoleLabel(image)}；${runtimeImageLocalLabel(image)}；${runtimeImageArchiveLabel(image)}；${runtimeImageVerifiedLabel(image)}；${runtimeImageExportLabel(image)}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
+                  : '没有符合默认用途的本机镜像。可以从镜像归档导入。'}</div>
+              : <><div className="runtime-image-list-heading"><strong>标准 Runtime 候选 · {runtimeImageRows.length}</strong></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态与资格</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.id === runtimeImages.selected?.id ? '当前默认' : '候选'}</span><small className="instance-muted">角色：{runtimeImageRoleLabel(image)}</small><small className="instance-muted">{runtimeImageLocalLabel(image)} · {runtimeImageArchiveLabel(image)}</small><small className="instance-muted">{runtimeImageVerifiedLabel(image)}</small></td><td><code title={image.tag}>{image.tag || image.id}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.id === runtimeImages.selected?.id} onClick={() => { background('instances/client/selectRuntimeImage', () => selectRuntimeImage(image)) }}>{image.id === runtimeImages.selected?.id ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag || image.id}；架构 ${image.arch}；Image ID ${image.id}；角色 ${runtimeImageRoleLabel(image)}；${runtimeImageLocalLabel(image)}；${runtimeImageArchiveLabel(image)}；${runtimeImageVerifiedLabel(image)}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
           </>}
           <RuntimeImageMaintenance call={call} images={runtimeImages?.items} onImagesChanged={() => refreshRuntimeImages({ afterMutation: true, reportFailure: true })} active={active && runtimeImageOpen} loading={runtimeImageLoading} />
         </div>
@@ -1592,7 +1584,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             {!isSdk(detail.instance) && <div className="instance-model-panel" aria-label="管理实例 Runtime 镜像">
               <div className="instance-source-heading"><strong>实例 Runtime 镜像</strong><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={() => { background('instances/client/loadRuntimeImages', loadRuntimeImages) }}>读取标准镜像{runtimeImageLoading && <LoadingIndicator label="读取标准镜像" />}</button></div>
               <p className="instance-muted">当前登记：<code>{detail.instance.image_tag || '未记录'}</code></p>
-              {runtimeImages && <div className="instance-runtime-image-update"><label className="instance-field">目标镜像<select aria-label="选择实例目标 Runtime 镜像" className="instance-field-input" value={runtimeImageTarget} onChange={event => setRuntimeImageTarget(event.target.value)}><option value="">选择已核验镜像</option>{runtimeImageCandidates.filter(image => image.fingerprint).map(image => <option key={image.id} value={image.id}>{image.tag || image.id} · {image.arch}</option>)}</select></label><div className="instance-model-actions"><button type="button" className="instance-button" disabled={!runtimeImageTarget || runtimeImageLoading} onClick={() => { background('instances/client/updateRuntimeImage', updateRuntimeImage) }}>切换实例镜像</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={async () => { setRuntimeImageMessage(`正在回退实例 ${detail.instance.name}…`); try { await call('runtime-images/rollback', { instance: detail.instance.name }); setRuntimeImageMessage('已提交 Runtime 镜像回退；请刷新详情核对实际加载。'); await openDetail(detail.instance.name, true) } catch (err) { setRuntimeImageMessage((err as Error).message) } }}>回退当前镜像</button></div></div>}
+              {runtimeImages && <div className="instance-runtime-image-update"><label className="instance-field">目标镜像<select aria-label="选择实例目标 Runtime 镜像" className="instance-field-input" value={runtimeImageTarget} onChange={event => setRuntimeImageTarget(event.target.value)}><option value="">选择目标 Runtime</option>{runtimeImages.items.filter(image => image.registrable).map(image => <option key={image.id} value={image.id}>{image.tag || image.id} · {image.arch}</option>)}</select></label><div className="instance-model-actions"><button type="button" className="instance-button" disabled={!runtimeImageTarget || runtimeImageLoading} onClick={() => { background('instances/client/updateRuntimeImage', updateRuntimeImage) }}>切换实例镜像</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={async () => { setRuntimeImageMessage(`正在回退实例 ${detail.instance.name}…`); try { await call('runtime-images/rollback', { instance: detail.instance.name }); setRuntimeImageMessage('已提交 Runtime 镜像回退；请刷新详情核对实际加载。'); await openDetail(detail.instance.name, true) } catch (err) { setRuntimeImageMessage((err as Error).message) } }}>回退当前镜像</button></div></div>}
               {runtimeImageMessage && <p role="status" className="instance-muted">{runtimeImageMessage}</p>}
             </div>}
             <DetailDrawer title="Runtime 与存储信息" active={active && detailTab === 'overview'} identity={detail.instance.name}><dl className="instance-detail-grid">{[

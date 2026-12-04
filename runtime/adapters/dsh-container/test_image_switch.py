@@ -149,6 +149,7 @@ def test_new_instance_uses_selected_identity_and_existing_instance_retains_its_i
     assert dev.selected_runtime_image() == {
         "local_image_tag": "hep_standard_image:new", "image_id": NEW_ID,
         "build_fingerprint": NEW_FINGERPRINT, "platform": "linux/amd64",
+        "workspace_default": True,
     }
     assert dev.selected_runtime_image((instance.directory, instance.manifest)) == {
         "local_image_tag": "hep_standard_image:old", "image_id": OLD_ID,
@@ -194,7 +195,7 @@ def test_readiness_checks_selected_id_even_if_the_same_tag_exists(dev, monkeypat
     assert readiness["target_platform"] == "linux/amd64"
     assert "导入" in readiness["message"]
     with pytest.raises(SystemExit):
-        dev.validate_image_identity({}, override=dev.launch_image_override(args, {}, None))
+        dev.validate_image_identity({}, override=dev.launch_image_override(args, None))
     assert "docker image inspect 退出码 1" in capsys.readouterr().err
     assert inspected == [OLD_ID, OLD_ID]
 
@@ -226,12 +227,13 @@ def test_readiness_distinguishes_docker_query_failures_from_missing(dev, monkeyp
     assert message in readiness["message"]
 
 
-@pytest.mark.parametrize(("image_os", "arch", "fingerprint", "warning_count"), [
-    ("linux", "amd64", OLD_FINGERPRINT, 0),
-    ("linux", "arm64", NEW_FINGERPRINT, 2),
-    ("windows", "amd64", OLD_FINGERPRINT, 1),
+@pytest.mark.parametrize(("image_os", "arch", "fingerprint", "state"), [
+    ("linux", "amd64", OLD_FINGERPRINT, "ready"),
+    ("linux", "amd64", NEW_FINGERPRINT, "warning"),
+    ("linux", "arm64", NEW_FINGERPRINT, "unavailable"),
+    ("windows", "amd64", OLD_FINGERPRINT, "unavailable"),
 ])
-def test_readiness_and_launch_share_selected_image_and_warnings(dev, monkeypatch, capsys, image_os, arch, fingerprint, warning_count):
+def test_readiness_and_launch_share_selected_image_and_warnings(dev, monkeypatch, capsys, image_os, arch, fingerprint, state):
     selected_state(dev, {"id": OLD_ID, "arch": "amd64", "fingerprint": OLD_FINGERPRINT})
     metadata = {"Id": OLD_ID, "Os": image_os, "Architecture": arch,
                 "Config": {"Labels": {dev.IMAGE_LABEL_KEY: fingerprint}}}
@@ -241,7 +243,7 @@ def test_readiness_and_launch_share_selected_image_and_warnings(dev, monkeypatch
     def docker(command, **_):
         calls.append(command[:2])
         if command[:2] == ["docker", "run"]:
-            assert command[-3] == OLD_ID
+            assert command[command.index("--entrypoint") + 2] == OLD_ID
             return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
         assert command[:4] == ["docker", "image", "inspect", OLD_ID]
         return subprocess.CompletedProcess(command, 0, json.dumps(metadata), "")
@@ -255,17 +257,24 @@ def test_readiness_and_launch_share_selected_image_and_warnings(dev, monkeypatch
     args = SimpleNamespace()
     dev.command_runtime_image_readiness(args)
     readiness = json.loads(capsys.readouterr().out)
-    assert readiness["state"] == ("warning" if warning_count else "ready")
-    assert readiness["image_id"] == readiness["reference"] == OLD_ID
+    assert readiness["state"] == state
+    assert readiness["reference"] == OLD_ID
     assert readiness["target_platform"] == "linux/amd64"
     assert calls == [["docker", "image"]]
-    actual = dev.validate_image_identity({}, override=dev.launch_image_override(args, {}, None))
+    override = dev.launch_image_override(args, None)
+    if state == "unavailable":
+        with pytest.raises(SystemExit):
+            dev.validate_image_identity({}, override=override)
+        assert "架构不符" in capsys.readouterr().err
+        assert calls == [["docker", "image"], ["docker", "image"]]
+        return
+    actual = dev.validate_image_identity({}, override=override)
     assert actual["image_id"] == readiness["image_id"]
     assert calls[-1] == ["docker", "run"]
     warnings = capsys.readouterr().err
     for warning in readiness.get("warnings", []):
         assert warning in warnings
-    assert len(readiness.get("warnings", [])) == warning_count
+    assert len(readiness.get("warnings", [])) == (1 if state == "warning" else 0)
 
 
 @pytest.mark.parametrize("damaged_registry", [True, False])
@@ -298,28 +307,28 @@ def test_readiness_without_default_uses_locked_image_with_remaining_budget(dev, 
     assert steps == [("lock", 5.0), ("docker", 4.0)]
 
 
-def test_native_mcp_uses_source_image_and_rejects_non_standalone_role(dev, monkeypatch, capsys):
+def test_native_mcp_uses_platform_default_and_rejects_non_standalone_role(dev, monkeypatch, capsys):
     selected_state(dev, {"id": NEW_ID, "arch": "amd64", "fingerprint": NEW_FINGERPRINT})
     args = SimpleNamespace()
     tag = "hep_standard_image:standalone"
     contract = {"native_mcp": True, "image": {"local_image_tag": tag}}
-    metadata = {"Id": OLD_ID, "Os": "linux", "Architecture": "amd64",
+    metadata = {"Id": NEW_ID, "Os": "linux", "Architecture": "amd64",
                 "Config": {"Labels": {"io.hep.runtime-role": "managed"}}}
 
     def docker(command, **_):
         if command[:2] == ["docker", "run"]:
-            assert command[-3] == OLD_ID
+            assert command[command.index("--entrypoint") + 2] == NEW_ID
             return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
-        assert command[:4] == ["docker", "image", "inspect", tag]
+        assert command[:4] == ["docker", "image", "inspect", NEW_ID]
         return subprocess.CompletedProcess(command, 0, json.dumps(metadata), "")
 
     monkeypatch.setattr(dev, "run", docker)
-    assert dev.launch_image_override(args, contract, None) == {}
+    override = dev.launch_image_override(args, None)
     with pytest.raises(SystemExit):
-        dev.validate_image_identity(contract, override=dev.launch_image_override(args, contract, None))
+        dev.validate_image_identity(contract, override=override)
     assert "需要 standalone Runtime" in capsys.readouterr().err
     metadata["Config"]["Labels"]["io.hep.runtime-role"] = "standalone"
-    assert dev.validate_image_identity(contract)["image_id"] == OLD_ID
+    assert dev.validate_image_identity(contract, override=override)["image_id"] == NEW_ID
 
 
 def test_managed_create_rejects_effective_image_change_after_preview(dev, monkeypatch, capsys):
@@ -336,7 +345,7 @@ def test_managed_create_rejects_effective_image_change_after_preview(dev, monkey
 
     def docker(command, **_):
         if command[:2] == ["docker", "run"]:
-            assert command[-3] in (OLD_ID, NEW_ID)
+            assert command[command.index("--entrypoint") + 2] in (OLD_ID, NEW_ID)
             return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
         assert command[:3] == ["docker", "image", "inspect"]
         return subprocess.CompletedProcess(command, 0, json.dumps({
@@ -970,7 +979,9 @@ def test_default_selection_environment_is_a_label_and_preserves_previous(dev, mo
     monkeypatch.setattr(dev, "instance_startup_lock", lambda: nullcontext())
     monkeypatch.setattr(dev, "validate_image_identity", lambda *_args, **_kwargs: {
         'image_id': NEW_ID, 'image_tag': NEW_ID, 'platform': 'linux/amd64', 'image_build_fingerprint': NEW_FINGERPRINT,
+        'role': 'standalone',
     })
+    monkeypatch.setattr(dev, "assert_runtime_core", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(dev, "hold_runtime_image_reference", lambda _image: None)
     monkeypatch.setattr(dev, "warn_runtime_image_references", lambda: {"warnings": []})
     target = {"id": NEW_ID, "arch": "amd64", "fingerprint": NEW_FINGERPRINT}

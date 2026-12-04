@@ -38,6 +38,12 @@ appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(args)+'\\n')
 if (args[0]==='version') { console.log(JSON.stringify({Os:'linux',Arch:'amd64'})); process.exit(0) }
 if (args[0] === 'run' && args.at(-2) === '/opt/dsh/apps/cli/lib/bin.js' && args.at(-1) === '--version'
   && state.images.some(image => image.Id === args.at(-3))) { console.log('0.2.2-rc.2'); process.exit(0) }
+const probeIndex = args.lastIndexOf('-e');
+if (args[0] === 'run' && probeIndex > 0 && state.images.some(image => image.Id === args[probeIndex - 1])) {
+  const image = state.images.find(image => image.Id === args[probeIndex - 1]);
+  if (image.ProbeError) { console.error(image.ProbeError); process.exit(1) }
+  process.exit(0)
+}
 if (args[0]==='load') { for(const value of state.load) console.log('Loaded image: '+value); process.exit(0) }
 if (args[0]==='ps') { console.log(state.containers.map((_,i)=>'container-'+i).join('\\n')); process.exit(0) }
 if (args[0]==='inspect') { console.log(JSON.stringify(state.containers.map(Image=>({Image})))); process.exit(0) }
@@ -81,20 +87,16 @@ console.log(JSON.stringify(receipt));
   return { root, state, call, calls: () => readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse), registry, docker: data, environment }
 }
 
-test('镜像目录保留实际架构、完整大小/时间和未验证镜像诊断', t => {
+test('镜像目录只列本机 Runtime 候选，显示大小、时间与校验状态', t => {
   const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint), metadata('b', 'other/runtime:v1', identity.fingerprint, 'arm64'), metadata('c')])
   const report = f.call('runtime-image-list', ['--arch', 'amd64'])
-  assert.equal(report.items.length, 3)
-  const standard = report.items.find(item => item.id === id('a')), wrong = report.items.find(item => item.id === id('b'))
+  assert.equal(report.items.length, 1)
+  const [standard] = report.items
   assert.equal(standard.standard, true)
-  assert.equal(standard.exportable, true)
+  assert.equal(standard.exportable, false)
   assert.equal(standard.size, 123456)
   assert.equal(standard.created, '2026-11-15T00:00:00Z')
   assert.equal(standard.source.kind, 'current-build')
-  assert.equal(wrong.arch, 'arm64')
-  assert.equal(wrong.standard, false)
-  assert.equal(wrong.exportable, false)
-  assert.ok(wrong.warnings.some(value => value.includes('架构不符')))
   assert.equal(report.selected, null)
 })
 
@@ -117,13 +119,13 @@ test('服务器 Runtime 候选与登记预检使用同一资格条件', t => {
   assert.deepEqual(items.filter(item => item.registrable).map(item => item.id), [id('a'), id('b')])
   assert.deepEqual(items.filter(item => item.standard).map(item => item.id), [id('a')])
   for (const { id: target, registrable } of items) {
-    const { image, needs_evidence } = f.call('runtime-image-register', ['--image', target, '--arch', 'amd64'])
-    assert.equal(image.standard || needs_evidence, registrable, target)
+    const { image } = f.call('runtime-image-register', ['--image', target, '--arch', 'amd64'])
+    assert.equal(Boolean(image.compatibility?.checkedAt), registrable, target)
   }
 })
 
-test('登记服务器上的镜像只写来源证据，使用完整 ID 并在刷新后可选', t => {
-  const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint), metadata('b', undefined)])
+test('登记保留基础校验与可选来源证据，按完整 ID 刷新', t => {
+  const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint), metadata('b', 'hep_standard_image:historical')])
   f.state({ selected: { id: id('a') }, previousByInstance: { example: { id: id('a') } } })
   const before = readFileSync(f.registry, 'utf8')
   const evidence = join(f.root, 'build.json')
@@ -134,17 +136,17 @@ test('登记服务器上的镜像只写来源证据，使用完整 ID 并在刷�
     source_commit: '1'.repeat(40), source_tree: '2'.repeat(40), image_input_digests: { Dockerfile: id('b') } }
   const missing = register()
   assert.equal(missing.image.standard, false)
-  assert.equal(missing.needs_evidence, true)
+  assert.ok(missing.image.compatibility.checkedAt)
   writeFileSync(evidence, JSON.stringify({ ...build, local_image_id: id('a') }))
   assert.equal(register('--evidence', evidence).image.standard, false)
-  assert.equal(existsSync(proof), false)
+  assert.ok(existsSync(proof))
   writeFileSync(evidence, JSON.stringify({ ...build, local_image_id: id('b') }))
   assert.equal(register('--evidence', evidence).image.standard, true)
   assert.equal(register().image.standard, true)
   assert.equal(JSON.parse(readFileSync(proof, 'utf8')).id, id('b'))
   assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).items.find(image => image.id === id('b')).standard, true)
   assert.equal(readFileSync(f.registry, 'utf8'), before)
-  assert.ok(f.calls().every(args => args[0] === 'image' && ['inspect', 'ls'].includes(args[1])))
+  assert.ok(f.calls().some(args => args[0] === 'run' && args.includes('--network') && args.includes('none') && args.includes(id('b'))))
 })
 
 test('登记拒绝短 ID、已消失镜像、通用镜像和错误架构，来源写入失败不得报告成功', t => {
@@ -157,7 +159,7 @@ test('登记拒绝短 ID、已消失镜像、通用镜像和错误架构，来�
   for (const char of ['b', 'c']) {
     const result = register(id(char))
     assert.equal(result.image.standard, false)
-    assert.equal(result.needs_evidence, false)
+    assert.equal(result.image.compatibility, undefined)
     assert.ok(result.image.warnings.length > 0)
   }
   f.state({})
@@ -297,21 +299,24 @@ test('显式构建证据固定旧标准版本，选择不受当前源码指纹�
   const report = f.call('runtime-image-list', ['--arch', 'amd64'])
   assert.equal(report.selected.id, old.Id)
   assert.equal(report.items[0].standard, true)
-  assert.equal(report.items[0].exportable, false)
+  assert.equal(report.items[0].exportable, true)
   assert.equal(report.items[0].source.commit, '1'.repeat(40))
   assert.equal(JSON.parse(readFileSync(f.registry)).selected.id, old.Id)
 })
 
-test('错误架构选择返回实际架构 warning，仍按用户选择设为默认', t => {
-  const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint, 'arm64')])
-  const report = f.call('runtime-image-select', ['--image', id('a'), '--arch', 'amd64'])
-  assert.equal(report.selected.id, id('a'))
-  assert.equal(report.selected.arch, 'arm64')
-  assert.ok(report.warnings.some(value => value.includes('架构不符')))
+test('错误架构和缺少基础物件都拒绝替换既有默认值', t => {
+  const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint, 'arm64'),
+    { ...metadata('b', 'hep_standard_image:no-browser'), ProbeError: 'chromium missing' }])
+  f.state({ selected: { id: id('c'), arch: 'amd64' } })
+  const before = readFileSync(f.registry, 'utf8')
+  assert.throws(() => f.call('runtime-image-select', ['--image', id('a'), '--arch', 'amd64']), /架构不符/)
+  assert.throws(() => f.call('runtime-image-select', ['--image', id('b')]), /chromium missing/)
+  assert.equal(readFileSync(f.registry, 'utf8'), before)
+  assert.equal(f.calls().some(args => args[0] === 'image' && args[1] === 'tag'), false)
 })
 
 test('无proof和构建指纹的镜像仍可设为默认，列表保留选择并报告差异', t => {
-  const image = metadata('a', 'local/runtime:editable'); image.Config.Labels = {}
+  const image = metadata('a', 'local/hep_standard_image:editable'); image.Config.Labels = {}
   const f = fixture(t, [image])
   const selected = f.call('runtime-image-select', ['--image', image.Id])
   assert.equal(selected.selected.id, image.Id)
@@ -320,16 +325,19 @@ test('无proof和构建指纹的镜像仍可设为默认，列表保留选择并
   const listed = f.call('runtime-image-list')
   assert.equal(listed.selected.id, image.Id)
   assert.equal(listed.items[0].standard, false)
+  assert.ok(listed.items[0].compatibility.checkedAt)
 })
 
 test('构建证据错误只提醒，实际镜像可选择且不伪造已验证来源', t => {
-  const image = metadata('b', 'local/runtime:changed'), f = fixture(t, [image]), evidence = join(f.root, 'evidence.json')
+  const image = metadata('b', 'local/hep_standard_image:changed'), f = fixture(t, [image]), evidence = join(f.root, 'evidence.json')
   writeFileSync(evidence, JSON.stringify({ build_status: 'pass', local_image_id: id('c'), source_commit: 'wrong' }))
   const selected = f.call('runtime-image-select', ['--image', image.Id, '--evidence', evidence])
   assert.equal(selected.selected.id, image.Id)
   assert.equal(selected.selected.source, undefined)
   assert.ok(selected.warnings.some(value => value.includes('构建证据与镜像')))
-  assert.equal(existsSync(join(f.root, '.local/runtime-images/proofs', 'b'.repeat(64) + '.json')), false)
+  const record = JSON.parse(readFileSync(join(f.root, '.local/runtime-images/proofs', 'b'.repeat(64) + '.json'), 'utf8'))
+  assert.equal(record.source, undefined)
+  assert.ok(record.compatibility.checkedAt)
 })
 
 test('可选来源记录目录不可用时只提醒，仍保存用户默认镜像选择', t => {

@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, sdkLaunch, webLaunch } from './instance-compose.mts'
 
@@ -52,11 +53,11 @@ export function standaloneCompose(options: StandaloneLaunch) {
       HOME: standaloneHome, DSH_HOME: standaloneHome, STANDALONE_ROOT: '/opt/standalone',
       STANDALONE_RUNTIME: standaloneRuntime, STANDALONE_PROFILE: profile,
       STANDALONE_UID: String(uid), STANDALONE_GID: String(gid),
-      STANDALONE_WEB_BIND_HOST: '0.0.0.0',
       DSH_TELEMETRY_DISABLED: '1', DSH_WORKSPACE_PATH: cwd, DSH_PERMISSION_MODE: writable ? 'workspace-write' : 'read-only',
     },
   })
   const environmentLoader = standaloneRuntime + '/runtime-environment.mts'
+  const bundledLoader = join(root, 'runtime/runtime-environment.mts')
   const startup = webUrl ? webLaunch({
       environmentLoader, port, patches: [homeState + '/runtime.patch.yml'],
       publicUrl: webUrl.href, trustedHosts: [...new Set([host + ':' + port, '127.0.0.1:' + port, 'localhost:' + port])],
@@ -76,10 +77,12 @@ export function standaloneCompose(options: StandaloneLaunch) {
         ...common, ...startup, user: uid + ':' + gid,
         volumes: [...baseMounts, bind(join(home, 'standalone/managed'), '/opt/dsh-managed'),
           bind(join(home, 'standalone/presets'), '/opt/dsh-presets'),
-          bind(join(home, 'profiles/node_modules'), '/opt/node_modules')],
+          bind(join(home, 'profiles/node_modules'), '/opt/node_modules'),
+          ...(existsSync(bundledLoader) ? [bind(bundledLoader, environmentLoader)] : [])],
         environment: { ...common.environment, NODE_USE_ENV_PROXY: '1', HEP_RUNTIME_ENVIRONMENT_FILE: homeState + '/environment.llm-api-key',
           ...(sdk ? { HARNESS_SDK_OPTIONS: homeState + '/sdk-options.json',
-            ...(options.offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) } : {}) },
+            ...(options.offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) }
+            : { HEP_RUNTIME_BIND_BRIDGE: '1' }) },
         env_file: [{ path: escape(join(root, 'config/deployment.env')), required: true }, { path: escape(join(root, '.env')), required: false }],
         depends_on: { 'home-init': { condition: 'service_completed_successfully' } },
         ...(!sdk ? { restart: 'unless-stopped', ports: [portMapping],

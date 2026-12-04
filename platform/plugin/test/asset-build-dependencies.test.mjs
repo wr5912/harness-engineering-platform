@@ -65,7 +65,7 @@ test('受控构建绑定业务合同，旧合同阻止写入，兼容合同的�
   const confirmed = { ...request, expected_candidate_sha256: preview.value.candidate_sha256,
     expected_preview_sha256: preview.value.preview_sha256 }
   const older = JSON.parse(schema)
-  older.$id = older.$id.replace('/1.2.0/', '/1.1.0/')
+  older.$id = older.$id.replace(/\/\d+\.\d+\.\d+\//, '/1.1.0/')
   delete older.$defs.harness.properties.asset_builds
   write(f.root, contractPath, JSON.stringify(older))
   const rejected = await handler('build', confirmed)

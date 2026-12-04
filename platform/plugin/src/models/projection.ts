@@ -250,7 +250,7 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
     const businessCandidate = businessRoot !== resolve(assetRoot)
       && (candidateAbsolute.startsWith(`${businessRoot}/`) || candidateAbsolute.includes('/.local/business-sources/'))
     if (businessCandidate || existsSync(workspaceLocalPath(assetRoot, 'asset-dependencies', id, 'current.json'))) {
-      dependencies = resolvePreparedAssetDependencies(assetRoot, id, {}, candidatePath)
+      dependencies = resolvePreparedAssetDependencies(assetRoot, id, { runtime: true }, candidatePath)
       if (dependencies.status !== 'ready') throw new Error(`业务依赖尚未准备：${dependencies.reasons.join('；')}`)
     }
   }

@@ -32,6 +32,7 @@ class TestNativeCompose:
             (target / "compose.yaml").write_text('services: {}')
             manifest = {"home_directory": str(home), "project": "dsh-dev-native"}
             with mock.patch.object(dev, "instance_dir", return_value=target), \
+                 mock.patch.object(dev.InstanceRegistry, "postgres", False), \
                  mock.patch.object(dev, "require_docker_registration"), \
                  mock.patch.object(dev, "project_containers", return_value=[]):
                 assert (dev.delete_instance("native", manifest)["deleted"])

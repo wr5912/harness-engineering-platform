@@ -235,9 +235,11 @@ function trackedOutputs(build: BusinessBuild, candidate: string, commit: () => s
 function businessOutputProjection(candidate: string, dataRoot: string, resolveCommit: () => string, liveCheckout: boolean, fixedRepository?: string, fixedSourcePath?: string) {
   const files = new Map<string, { sourcePath: string; sha256: string }>()
   const missing = new Set<string>()
+  const builds = businessBuilds(candidate)
+  const buildInputs = new Set(builds.flatMap(build => build.inputs.map(entry => `${build.directory}/${entry.path}`)))
   let resolved: string | undefined
   const commit = () => resolved ??= resolveCommit()
-  for (const build of businessBuilds(candidate)) {
+  for (const build of builds) {
     const complete = build.outputs.every(path => lstatSync(dataPath(build.root, path), { throwIfNoEntry: false })?.isFile())
     const tracked = complete ? trackedOutputs(build, candidate, commit, liveCheckout, fixedRepository, fixedSourcePath) : undefined
     if (complete && (!tracked || build.outputs.every(path => tracked.has(path)))) continue
@@ -252,7 +254,7 @@ function businessOutputProjection(candidate: string, dataRoot: string, resolveCo
       files.set(`${build.directory}/${entry.path}`, { sourcePath: dataPath(target, `files/${entry.path}`), sha256: entry.sha256! })
     }
   }
-  return { files, missing }
+  return { files, missing, buildInputs }
 }
 
 /** 构建输出仅在打包机读取。旧提交内的完整 lib 布局仍可以正常交付。 */

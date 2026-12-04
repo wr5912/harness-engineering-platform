@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { candidateDigest, candidateFiles, dataPath } from '../tasks/files.ts'
 import { businessSourceSelector, runtimeSource } from './business-source.ts'
 import { businessAssetRootExclusions } from '../business-identity.ts'
 import { programRoot } from '../workspace.ts'
 import { assertRuntimeCandidateOrigin } from '../models/harness-runtime.ts'
-import { standardDependencies } from '../../../../runtime/adapters/dsh-container/standard-dependencies.mts'
+import { pythonRuntimeProbe, standardDependencies } from '../../../../runtime/adapters/dsh-container/standard-dependencies.mts'
+import { run } from '../../../deploy/fsutil.mts'
 
 type Body = Record<string, any>
 export type DependencyTarget = { image: string; image_id: string; python_version: string; python_abi: string; os: string; libc: string; architecture: string }
@@ -68,8 +69,8 @@ function declarations(candidate: string, rootExclusions: string[]): Declaration[
   return result.sort((a, b) => a.path.localeCompare(b.path))
 }
 function declarationHash(items: Declaration[]) { return hash(JSON.stringify(items)) }
-/** 只读验证，不探测 Docker，也不执行已准备模块。供实例和评测共用。 */
-export function resolvePreparedAssetDependencies(assetRoot: string, experimentId: string, _expected: { image?: string; image_id?: string } = {}, candidatePath?: string): PreparedAssetDependencies {
+/** 研发按依赖锁检查，实例预览核对声明，启动按不可变镜像检查。 */
+export function resolvePreparedAssetDependencies(assetRoot: string, experimentId: string, expected: { image_id?: string; runtime?: boolean } = {}, candidatePath?: string): PreparedAssetDependencies {
   try {
     const sourceId = candidatePath && experimentId.startsWith('business:') ? businessSourceSelector(assetRoot, experimentId, candidatePath) : experimentId
     const candidate = candidatePath && assertRuntimeCandidateOrigin(assetRoot, candidatePath)
@@ -77,15 +78,58 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
     if (candidate && resolve(source.candidate) !== resolve(candidate)) throw new Error('依赖来源版本不一致')
     const items = declarations(source.candidate, source.rootExclusions)
     if (!items.length) return { status: 'ready', reasons: [], mounts: [], environment: {} }
-    const standard = standardDependencies(programRoot())
-    const missing = items.flatMap(item => (item.kind === 'node'
-      ? standard.node(readNodeManifest(dataPath(source.candidate, item.path)))
-      : standard.python(pythonRequirements(source.candidate, item).trim().split('\n').filter(Boolean)))
-      .map(name => `${item.path}: ${name}`))
+    const declared = items.map(item => ({
+      path: item.path,
+      manifest: item.kind === 'node' ? readNodeManifest(dataPath(source.candidate, item.path)) : undefined,
+      requirements: item.kind === 'python' ? pythonRequirements(source.candidate, item).trim().split('\n').filter(Boolean) : [],
+    }))
+    const root = programRoot()
+    if (expected.image_id) {
+      const node = Object.fromEntries(declared.filter(item => item.path.startsWith('dsh/workspace/') && item.manifest)
+        .map(({ path, manifest }) => [path, Object.fromEntries(Object.entries(manifest.dependencies ?? {})
+          .filter(([name]) => !Object.hasOwn(manifest.optionalDependencies ?? {}, name)))]))
+      const python = [...new Set(declared.flatMap(item => item.requirements))]
+      checkImageDependencies(root, expected.image_id, node, python)
+    }
+    const standard = expected.runtime ? undefined : standardDependencies(root)
+    const missing = standard ? declared.flatMap(item => (item.manifest
+      ? standard.node(item.manifest)
+      : standard.python(item.requirements)).map(name => `${item.path}: ${name}`)) : []
     return { status: missing.length ? 'pending' : 'ready',
       reasons: missing.length ? [`标准 Runtime 镜像尚未包含兼容依赖：${missing.join('、')}；请更新平台 Runtime 依赖锁并重建共享标准镜像`] : [],
       mounts: [], environment: {}, receipt: { declarations_sha256: declarationHash(items) } }
-  } catch (error) { return { status: 'pending', reasons: [`无法核对业务来源 ${experimentId} 与标准 Runtime 依赖锁：${error instanceof Error ? error.message : String(error)}`], mounts: [], environment: {} } }
+  } catch (error) { return { status: 'pending', reasons: [`业务来源 ${experimentId} 的标准 Runtime 依赖检查失败：${error instanceof Error ? error.message : String(error)}`], mounts: [], environment: {} } }
+}
+
+function checkImageDependencies(root: string, imageId: string, node: Record<string, Record<string, unknown>>, python: string[]) {
+  if (!python.length && Object.values(node).every(deps => !Object.keys(deps).length)) return
+  if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
+  const adapter = join(root, 'runtime/adapters/dsh-container')
+  run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+    '--mount', `type=bind,source=${adapter},target=/opt/dsh-adapter,readonly`,
+    '--entrypoint', 'node', imageId, '--input-type=module', '-'], { timeout: 120_000, input: `
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import { runtimeInstallationClosure } from '/opt/dsh-adapter/runtime-packages.mjs';
+const { satisfies } = createRequire('/opt/dsh/apps/cli/package.json')('semver');
+const installed = runtimeInstallationClosure();
+for (const [path, dependencies] of Object.entries(${JSON.stringify(node)})) {
+  for (const [name, range] of Object.entries(dependencies)) {
+    const directory = installed.get(name);
+    const actual = directory && JSON.parse(readFileSync(directory + '/package.json', 'utf8')).version;
+    if (!actual || !satisfies(actual, range, { includePrerelease: true })) {
+      throw new Error(path + ': ' + name + '（要求 ' + range + '，实际 ' + (actual || '缺失') + '）');
+    }
+  }
+}
+const python = ${JSON.stringify(python)};
+if (python.length) {
+  const result = spawnSync('python3', ['-c', ${JSON.stringify(pythonRuntimeProbe)}, JSON.stringify(python)], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(result.error?.message || result.stderr || 'Python 依赖检查失败');
+}
+` })
 }
 
 function pythonRequirements(candidate: string, item: Declaration) {

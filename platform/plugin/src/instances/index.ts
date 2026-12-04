@@ -227,7 +227,8 @@ async function runtimeImageAction(assetRoot: string, endpoint: string, payload: 
   if (endpoint === 'usage') args.push('--image-id', runtimeImageText(input.image_id, 'image_id'))
   if (endpoint === 'update-instance') {
     args.push('--instance', assertName(input.instance), '--image-id', runtimeImageText(input.image_id, 'image_id'),
-      '--image-tag', runtimeImageText(input.image_tag ?? input.image_id, 'image_tag'), '--fingerprint', runtimeImageText(input.fingerprint, 'fingerprint'))
+      '--image-tag', runtimeImageText(input.image_tag ?? input.image_id, 'image_tag'))
+    if (input.fingerprint) args.push('--fingerprint', runtimeImageText(input.fingerprint, 'fingerprint'))
     if (optionalBoolean(input.dry_run, 'dry_run')) args.push('--dry-run')
   }
   if (endpoint === 'rollback') args.push('--instance', assertName(input.instance))

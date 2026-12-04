@@ -89,6 +89,9 @@ for (const manifest of [{ dependencies: { 'pinyin-pro': '^99.0.0' } }, { optiona
     f.put(join(f.data, '.local/asset-dependencies/business:demo/current.json'), JSON.stringify({ digest: 'a'.repeat(64), status: 'ready' }))
     const managed = resolvePreparedAssetDependencies(f.data, 'business:demo')
     assert.equal(managed.status, 'pending'); assert.match(managed.reasons.join(';'), /标准 Runtime 镜像.*重建共享标准镜像/)
+    const preview = resolvePreparedAssetDependencies(f.data, 'business:demo', { runtime: true })
+    assert.equal(preview.status, 'ready', preview.reasons.join(';'))
+    assert.deepEqual(preview.receipt, managed.receipt)
     const [name, version] = Object.entries(manifest.dependencies ?? manifest.optionalDependencies)[0]
     assert.ok(managed.reasons.join(';').includes(`${name}（声明 ${version}，标准镜像 `))
     assert.deepEqual(managed.mounts, [])

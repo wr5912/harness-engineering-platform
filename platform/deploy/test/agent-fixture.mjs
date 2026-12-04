@@ -48,8 +48,10 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '原始测试资产'], business)
   if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
   write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
+  write(join(program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ cli_version: '1.0.0' }))
   write(join(program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
   symlinkSync(new URL('../../../runtime/adapters/dsh-container/dsh-dev.mts', import.meta.url), join(program, 'runtime/adapters/dsh-container/dsh-dev.mts'))
+  symlinkSync(new URL('../../../runtime/adapters/dsh-container/runtime-environment.mts', import.meta.url), join(program, 'runtime/adapters/dsh-container/runtime-environment.mts'))
   for (const name of ['mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
   writeRuntimeProjection(program)
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
@@ -97,8 +99,14 @@ if (args[0] === 'image' && args[1] === 'inspect') {
     RepoTags: [${JSON.stringify(tag)}] }]))
 } else if (args[0] === 'run') {
   const input = fs.readFileSync(0, 'utf8')
-  if (!input.includes('const contract = ')) throw new Error('Runtime probe was not provided on stdin')
-  console.log(JSON.stringify({ status: 'passed' }))
+  const contract = JSON.parse(input.match(/^const contract = (.+);$/m)[1])
+  const path = ${JSON.stringify(join(program, 'runtime/adapters/dsh-container/standalone-deps'))}
+  const node = JSON.parse(fs.readFileSync(path + '/package.json', 'utf8')).dependencies
+  const python = fs.readFileSync(path + '/requirements.txt', 'utf8')
+  for (const requirement of contract.python) {
+    if (!python.includes(requirement)) throw new Error('标准镜像缺少 Python 依赖 ' + requirement)
+  }
+  console.log(JSON.stringify({ status: 'passed', node }))
 } else {
   process.exit(91)
 }

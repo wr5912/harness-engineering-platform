@@ -28,7 +28,7 @@ const actionOptions = {
 const flags = new Set(['replace', 'dry-run', 'all', 'follow'])
 type Action = keyof typeof actionOptions
 type Args = Record<string, boolean | string | undefined>
-type Launch = StandaloneLaunch & { name: string; seed?: string }
+type Launch = StandaloneLaunch & { name: string; seed?: string; arch?: string }
 const help = '用法：./dsh-dev install|up|ps|url|logs|stop|cleanup|configure|sdk-prepare|sdk-run|sdk-example [参数]\n独立智能体首次安装到安装账户的 ~/standalone/<agent_id>'
 
 function readDeployment(root: string) {
@@ -73,11 +73,15 @@ function readLaunch(root: string, args: Args): Launch {
   if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host)) throw new Error('--host 必须为主机名或 IPv4 地址')
   const image = config.IMAGE_ID || config.IMAGE_TAG
   if (!image || /\s/.test(image)) throw new Error('安装配置缺少有效的 Runtime 镜像')
+  const manifestPath = join(root, 'manifest.json')
+  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : undefined
+  if (manifest?.image?.id && image !== manifest.image.id) throw new Error('部署配置的 Runtime Image ID 与包清单不符')
+  if (manifest?.package?.arch && config.AGENT_ARCH !== manifest.package.arch) throw new Error('部署配置的 Runtime 架构与包清单不符')
   const profile = config.AGENT_PROFILE
   const seedConfiguration = join(root, 'config/seed/standalone.json')
   const offlineKnowledge = profile === 'sdk' && existsSync(seedConfiguration)
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
-  return { root, name, harness, project, image, owner, host, profile, writable: profile === 'web' || !!seed, seed, offlineKnowledge,
+  return { root, name, harness, project, image, arch: config.AGENT_ARCH, owner, host, profile, writable: profile === 'web' || !!seed, seed, offlineKnowledge,
     ...runtimeUser(config),
     port: integer(option(args, 'port') ?? config.AGENT_PORT, DEFAULT_INSTANCE_START, 'Web 端口', 1, 65535) }
 }
@@ -120,6 +124,8 @@ function assertDshVersion(launch: Launch, image: string) {
 }
 
 function ensureDocker(launch: Launch) {
+  const native = { x64: 'amd64', arm64: 'arm64' }[process.arch as 'x64' | 'arm64']
+  if (!native || launch.arch && launch.arch !== native) throw new Error(`独立包架构 ${launch.arch ?? '未知'} 与本机架构 ${native ?? process.arch} 不符`)
   const script = join(launch.root, 'runtime/bootstrap-docker.sh')
   const env = composeProcessEnvironment(target(launch).environment)
   const check = () => execute('bash', [script, '--check-compose'], { unchecked: true, env })
@@ -128,7 +134,7 @@ function ensureDocker(launch: Launch) {
     const checked = check()
     if (checked.code !== 0) throw new ExecutionError('Docker 离线准备', checked.code, checked.stderr)
   }
-  const inspect = ['image', 'inspect', '--format', '{{.Id}}', launch.image]
+  const inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', launch.image]
   let image = docker(launch, inspect, true)
   if (image.code !== 0) {
     const archive = join(launch.root, 'images/dsh-runtime.tar')
@@ -136,7 +142,9 @@ function ensureDocker(launch: Launch) {
     docker(launch, ['load', '--input', archive], false, 600_000)
     image = docker(launch, inspect)
   }
-  const imageId = image.stdout.trim()
+  const [imageId, actualPlatform] = image.stdout.trim().split(/\s+/)
+  if (launch.image.startsWith('sha256:') && imageId !== launch.image) throw new Error('实际 Runtime Image ID 与部署配置不符')
+  if (actualPlatform !== `linux/${native}`) throw new Error(`实际 Runtime 镜像架构应为 linux/${native}，发现 ${actualPlatform ?? '未知'}`)
   assertDshVersion(launch, imageId)
   return imageId
 }

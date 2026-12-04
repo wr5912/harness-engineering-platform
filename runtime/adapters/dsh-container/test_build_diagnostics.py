@@ -61,6 +61,7 @@ else:
         "task_cli_version": "1.0", "task_pnpm_version": "10", "task_build_network": "default", "task_apt_mirror": "http://mirrors.aliyun.com/debian",
         "task_npm_registry": "https://npm.example/", "task_image_build_fingerprint": "expected-fp", "task_image_label_key": "fingerprint", "task_image_input_digests": "{}",
         "task_runtime_role": role,
+        "task_node": os.environ["HEP_NODE"], "task_adapter_dir": str(SCRIPT.parent),
     }
     source = SCRIPT.read_text()
     body = "\n".join(f"{key}={shlex.quote(value)}" for key, value in setup.items()) + "\n" + source_recording(source) + "\n" + source[source.index("task_diagnostic_probe() {"):]

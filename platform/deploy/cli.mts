@@ -142,7 +142,7 @@ function usage(): string {
   dsh-deploy lfx-artifact-export --composition <已发布组合ID> [--data-root <目录>] [--artifacts-dir <目录>]
     写入已发布的冻结编排源制品和数据工作区内容锁。pack 可用同一 --artifacts-dir 读取。
 
-  dsh-deploy runtime-image-{readiness|list|inspect|validate|import|select|sync|usage|update-instance|rollback|prune}
+  dsh-deploy runtime-image-{readiness|list|inspect|validate|register|import|select|sync|usage|update-instance|rollback|prune}
     管理本机标准 Runtime 镜像；只记录环境默认值和实例回执，不修改五仓源码。
 
   dsh-deploy update [选项]
@@ -380,7 +380,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       else if (command === 'runtime-image-usage') { const imageId = text(options, 'image-id'); if (!imageId) throw new Error('runtime-image-usage 需要 --image-id'); result = await runtimeImageUsage(dataRoot, imageId, program) }
       else if (command === 'runtime-image-update-instance') {
         const instance = text(options, 'instance'), imageId = text(options, 'image-id'), imageTag = text(options, 'image-tag'), fingerprint = text(options, 'fingerprint')
-        if (!instance || !imageId || !fingerprint) throw new Error('runtime-image-update-instance 需要 --instance、--image-id、--fingerprint；--image-tag 仅作显示别名')
+        if (!instance || !imageId) throw new Error('runtime-image-update-instance 需要 --instance、--image-id；标签和构建指纹用于诊断')
         result = await updateRuntimeInstance(program, dataRoot, instance, { id: imageId, tag: imageTag, fingerprint, arch }, environment, flag(options, 'dry-run'))
       } else if (command === 'runtime-image-rollback') { const instance = text(options, 'instance'); if (!instance) throw new Error('runtime-image-rollback 需要 --instance'); result = await rollbackRuntimeInstance(program, dataRoot, instance, environment) }
       else result = await pruneRuntimeImages(dataRoot, environment, flag(options, 'dry-run'), text(options, 'image-ids-json') === undefined ? undefined : JSON.parse(text(options, 'image-ids-json')!), program)

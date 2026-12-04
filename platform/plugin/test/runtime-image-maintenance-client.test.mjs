@@ -9,6 +9,7 @@ const source = (await build({ entryPoints: [new URL('../src/instances/runtime-im
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react', 'react/jsx-runtime'] })).outputFiles[0].text
 const imageA = { id: `sha256:${'a'.repeat(64)}`, tag: 'hep_standard_image:one', arch: 'amd64', registrable: true }
 const imageB = { id: `sha256:${'b'.repeat(64)}`, tag: 'hep_standard_image:two', arch: 'arm64', registrable: true }
+const compatibility = { checkedAt: '2026-11-16T01:00:00Z' }
 
 function component({ respond, onImported, active = true, images = [imageA, imageB] } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = []
@@ -58,7 +59,7 @@ function component({ respond, onImported, active = true, images = [imageA, image
 
 test('服务器镜像选择器仅显示 Runtime 候选，空状态保留归档入口', () => {
   const pending = { ...imageA, fingerprint: imageA.id, standard: false }
-  const verified = { ...imageB, arch: 'amd64', standard: true }
+  const verified = { ...imageB, arch: 'amd64', standard: true, compatibility }
   const postgres = { id: `sha256:${'c'.repeat(64)}`, tag: 'postgres:fixture', registrable: false }
   const wrongArch = { id: `sha256:${'d'.repeat(64)}`, tag: 'runtime:arm', arch: 'arm64', fingerprint: imageA.id, registrable: false }
   const ui = component({ images: [postgres, verified, wrongArch, pending] })
@@ -76,19 +77,18 @@ test('服务器镜像选择器仅显示 Runtime 候选，空状态保留归档�
 
 test('服务器镜像登记按完整 ID 提交，按需获取证据并在成功后刷新', async () => {
   const candidate = { ...imageA, fingerprint: imageA.id, standard: false }
-  const standard = { ...imageB, standard: true }
+  const standard = { ...imageB, standard: true, compatibility }
   const proofLabel = '服务器构建证据绝对路径'
   const ui = component({ images: [candidate, standard], respond: (_action, input) => ({
-    image: { ...candidate, standard: Boolean(input.evidence), warnings: input.evidence ? [] : ['镜像构建指纹不符'] },
-    needs_evidence: !input.evidence,
+    image: { ...candidate, compatibility, standard: Boolean(input.evidence), warnings: input.evidence ? [] : ['镜像构建指纹不符'] },
   }) })
   assert.equal(ui.field(proofLabel), undefined)
   ui.fill('服务器镜像', standard.id)
-  assert.match(ui.text(), /已通过标准 Runtime 校验/)
-  assert.equal(ui.button('校验并登记'), undefined)
+  assert.match(ui.text(), /已通过 Runtime 基础校验/)
+  assert.ok(ui.button('校验并登记'))
   ui.fill('服务器镜像', candidate.id)
   ui.button('校验并登记').props.onClick(); await ui.settle()
-  assert.equal(ui.imported, 0)
+  assert.equal(ui.imported, 1)
   assert.match(ui.text(), /镜像构建指纹不符/)
   ui.fill(proofLabel, 'build.json')
   assert.equal(ui.button('校验并登记').props.disabled, true)
@@ -98,8 +98,8 @@ test('服务器镜像登记按完整 ID 提交，按需获取证据并在成功�
     { action: 'runtime-images/register', input: { image: candidate.id } },
     { action: 'runtime-images/register', input: { image: candidate.id, evidence: '/srv/runtime/build.json' } },
   ])
-  assert.equal(ui.imported, 1)
-  assert.match(ui.text(), /已登记为标准 Runtime/)
+  assert.equal(ui.imported, 2)
+  assert.match(ui.text(), /已通过 Runtime 基础校验，可设为默认/)
   ui.setImages([standard])
   assert.equal(ui.field('服务器镜像').props.value, '')
   assert.match(ui.text(), /所选镜像已不在服务器列表中/)
@@ -217,9 +217,9 @@ test('详情和校验读取实际ID，展示真实元数据、来源和校验结
   const ui = component({ respond: () => ({ image: { ...imageA, size: 123456, created: '2026-11-16T01:00:00Z', standard: true,
     source: { kind: 'build-evidence', commit: 'abc', scope: 'technical-fixture' }, warnings: ['验证提示'] } }) })
   ui.fill('服务器镜像', imageA.id)
-  for (const name of ['读取镜像详情', '校验所选镜像']) { ui.button(name).props.onClick(); await ui.settle() }
+  for (const name of ['读取镜像详情', '核对构建来源']) { ui.button(name).props.onClick(); await ui.settle() }
   assert.deepEqual(ui.calls.map(call => call.action), ['runtime-images/inspect', 'runtime-images/validate'])
   assert.ok(ui.calls.every(call => call.input.image === imageA.id))
-  assert.match(ui.text(), /123,456 字节/); assert.match(ui.text(), /标准 Runtime 已验证/)
+  assert.match(ui.text(), /123,456 字节/); assert.match(ui.text(), /构建来源已核验/)
   assert.match(ui.text(), /technical-fixture/); assert.match(ui.text(), /验证提示/)
 })

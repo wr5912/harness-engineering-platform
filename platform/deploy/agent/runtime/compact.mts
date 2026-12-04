@@ -26,6 +26,7 @@ export function writeRuntimeEntrypoint(staging: string, programRoot: string, arc
   chmodSync(node, 0o755)
   const { buildSync } = createRequire(join(programRoot, 'platform/plugin/package.json'))('esbuild')
   const source = join(programRoot, 'runtime/adapters/dsh-container/dsh-dev.mts')
+  copyFileSync(join(programRoot, 'runtime/adapters/dsh-container/runtime-environment.mts'), join(staging, 'runtime/runtime-environment.mts'))
   buildSync({ entryPoints: [source], bundle: true, platform: 'node', target: 'node24', format: 'esm',
     outfile: join(staging, 'runtime/dsh-dev.mjs'),
     banner: { js: "import { createRequire as createBuiltRequire } from 'node:module'; const require = createBuiltRequire(import.meta.url);" },
@@ -37,11 +38,11 @@ export function writeRuntimeEntrypoint(staging: string, programRoot: string, arc
 /** 通用适配器在标准镜像内；归档只带 Harness、入口和现场配置。 */
 export async function writeCompactRuntime(staging: string, options: RuntimeBundleOptions) {
   if (!options.programRoot) throw new Error('运行包需要明确的平台程序根')
-  if (!options.imageId || !options.imageFingerprint) console.error('提醒：运行包镜像身份记录不完整；运行时采用当前 Compose 镜像')
+  if (!options.imageId) throw new Error('独立运行包缺少不可变 Runtime Image ID')
   mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
   writeRuntimeEntrypoint(staging, options.programRoot, options.arch)
   copyFileSync(join(options.programRoot, 'platform/deploy/agent/runtime/config.README.md'), join(staging, 'config/README.md'))
-  writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./dsh-dev up --replace；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint}\n# AGENT_PORT=${DEFAULT_INSTANCE_START}\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
+  writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./dsh-dev up --replace；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint ?? ''}\n# AGENT_PORT=${DEFAULT_INSTANCE_START}\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
   const environmentTemplate = join(options.harnessRoot ?? join(staging, 'harness'), 'dsh/workspace/deployment.env.example')
   if (existsSync(environmentTemplate)) appendFileSync(join(staging, 'config/deployment.env'), '\n# 业务 Harness 公开环境配置\n' + readFileSync(environmentTemplate, 'utf8').trimEnd() + '\n')
   if (Object.keys(options.runtimeEnvironment ?? {}).length) {

@@ -3,12 +3,10 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from '../image.mts'
 import { safeRelative } from '../fsutil.mts'
-import { selectedRuntimeImage, type RuntimeImageRecord } from '../runtime-image.mts'
+import { nativeRuntimeArch, selectedRuntimeImage, type RuntimeImageRecord } from '../runtime-image.mts'
 import { readRuntimeRole, runtimeRoleLabel } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 import type { Arch } from '../manifest.mts'
-import { inspectAgentSnapshot } from './snapshot.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
-import { runtimeDependencies } from './dependencies.mts'
 import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
 import { prepareSelectedBusinessBuilds } from '../business-build.mts'
@@ -26,7 +24,7 @@ export function inspectAgentResources(input: AgentPackageInput, identity?: Retur
     if (![1, 2].includes(manifest?.schemaVersion ?? 0)) warn(`资源清单 schemaVersion 记录为 ${manifest?.schemaVersion ?? '缺失'}`)
     if (manifest?.arch !== input.arch) warn(`resources.json 的 arch 期望 ${input.arch}，实际 ${manifest?.arch ?? '缺失'}`)
     if (!manifest?.image?.archive) warn('资源清单缺少 image.archive')
-    for (const key of ['id', 'fingerprint'] as const) if (!manifest?.image?.[key]) warn(`资源清单 image.${key} 未记录`)
+    if (!manifest?.image?.id) warn('资源清单 image.id 未记录')
     try {
       const expected = identity ?? expectedImage(input.programRoot, input.arch)
       for (const key of ['tag', 'fingerprint'] as const) if (manifest?.image?.[key] !== expected[key]) warn(`image.${key} 与标准 Runtime 记录不同：期望 ${expected[key]}，实际 ${manifest?.image?.[key] ?? '缺失'}`)
@@ -41,6 +39,7 @@ function platformDefault(dataRoot: string, requested?: Arch): RuntimeImageRecord
   if (!/^sha256:[a-f0-9]{64}$/.test(selected.id)) throw new Error('平台默认标准 Runtime 镜像的 ID 无效，请重新登记。')
   const arch = selected.arch
   if (arch !== 'amd64' && arch !== 'arm64') throw new Error('平台默认标准 Runtime 镜像的架构无效，请重新登记。')
+  if (arch !== nativeRuntimeArch()) throw new Error(`平台默认标准 Runtime 架构与当前平台不一致（${nativeRuntimeArch()}），请重新选择。`)
   if (requested && requested !== arch) throw new Error(`独立包架构须与平台默认标准 Runtime 一致（${arch}），请求为 ${requested}。`)
   return { ...selected, arch }
 }
@@ -49,22 +48,28 @@ export function platformAgentArch(dataRoot: string, requested?: Arch): Arch {
   return platformDefault(dataRoot, requested).arch
 }
 
-export function selectAgentRuntime(input: AgentPackageInput): { archive?: string; image: ImageInfo; expected: ReturnType<typeof expectedImage> } {
+export function assertAgentRuntimeStillSelected(input: AgentPackageInput, imageId: string) {
+  if (platformDefault(input.assetRoot, input.arch).id !== imageId) throw new Error('平台默认标准 Runtime 镜像已更换，请重新检查安装包。')
+}
+
+export function selectAgentRuntime(input: AgentPackageInput): { archive?: string; image: ImageInfo; tag: string; warnings: string[] } {
   const selected = platformDefault(input.assetRoot, input.arch)
   if (input.expectedImageId && selected.id !== input.expectedImageId) throw new Error('平台默认标准 Runtime 镜像已更换，请重新检查安装包。')
   const requireStandalone = (role?: string) => {
     if (readRuntimeRole(role) === 'managed') throw new Error('平台默认标准 Runtime 为 managed，缺少独立启动能力。请先将同架构、支持独立运行的标准 Runtime 设为默认。')
   }
   requireStandalone(selected.role)
-  const expected = expectedImage(input.programRoot, input.arch)
+  let expected: ReturnType<typeof expectedImage> | undefined
+  try { expected = expectedImage(input.programRoot, input.arch) } catch { /* 来源信息仅用于诊断。 */ }
   const validate = (image: ImageInfo) => {
-    const problems = verifyImageInfo(image, { id: selected.id, arch: input.arch, fingerprint: expected.fingerprint })
+    const problems = verifyImageInfo(image, { id: selected.id, arch: input.arch })
     if (problems.length) throw new Error(problems.join('；'))
     requireStandalone(image.labels?.[runtimeRoleLabel])
-    return image
+    return { image, tag: image.repoTags?.find(tag => tag === selected.tag) ?? image.repoTags?.[0] ?? image.id,
+      warnings: verifyImageInfo(image, { fingerprint: expected?.fingerprint }) }
   }
   const fromArchive = (archive: string) => ({
-    archive, image: validate(inspectImageArchive(archive, selected.tag ?? expected.tag, input.arch)), expected,
+    archive, ...validate(inspectImageArchive(archive, selected.tag ?? '', input.arch)),
   })
   if (input.imageArchive) return fromArchive(resolve(input.imageArchive))
 
@@ -80,14 +85,13 @@ export function selectAgentRuntime(input: AgentPackageInput): { archive?: string
     try { return fromArchive(archive) }
     catch (error) { issues.push(`已有归档：${(error as Error).message}`) }
   }
-  try { return { image: validate(inspectImage(selected.id)), expected } }
+  try { return validate(inspectImage(selected.id)) }
   catch (error) { issues.push(`本地镜像：${(error as Error).message}`) }
   throw new Error(`平台默认标准 Runtime 镜像 ${selected.id}（linux/${input.arch}）不可用于导出。${issues.join('；')}。请恢复该镜像，或通过 --image-archive 提供同一镜像的归档。`)
 }
 
-export async function saveAgentRuntimeImage(image: ImageInfo, expectedTag: string, archive: string, hooks: AgentPackageHooks) {
-  const reference = image.repoTags?.find(tag => tag === expectedTag) ?? image.repoTags?.[0] ?? image.id
-  try { await agentCommand('docker', ['save', '-o', archive, reference], { signal: hooks.signal }) }
+export async function saveAgentRuntimeImage(imageId: string, archive: string, hooks: AgentPackageHooks) {
+  try { await agentCommand('docker', ['save', '-o', archive, imageId], { signal: hooks.signal }) }
   catch (error) {
     hooks.signal?.throwIfAborted()
     throw new Error(`本地 Runtime 镜像归档失败：${(error as Error).message}`, { cause: error })
@@ -99,12 +103,9 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
   hooks.signal?.throwIfAborted()
   const target = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
   if (existsSync(target) && (lstatSync(target).isSymbolicLink() || !lstatSync(target).isDirectory())) throw new Error('运行资源目标必须是普通目录')
-  const { archive: existingArchive, image: info, expected } = selected ?? selectAgentRuntime(input)
+  const { archive: existingArchive, image: info, tag } = selected ?? selectAgentRuntime(input)
   const offline = hooks.offline ?? (input.mode === 'offline')
   await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
-  const snapshot = inspectAgentSnapshot(input)
-  const missing = runtimeDependencies(input, snapshot).filter(item => !item.ready)
-  if (missing.length) throw new Error(missing.map(item => `${item.name}：${item.reason}`).join('；'))
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.prepare-'))
   try {
@@ -114,15 +115,16 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
     if (existingArchive) {
       await agentCommand('/bin/cp', ['--', existingArchive, join(staging, imageArchive)], { signal: hooks.signal })
     } else {
-      await saveAgentRuntimeImage(info, expected.tag, join(staging, imageArchive), hooks)
+      await saveAgentRuntimeImage(info.id, join(staging, imageArchive), hooks)
     }
-    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id, role: 'standalone' }, input.experimentId)
+    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id, role: 'standalone', reuseDefault: true }, input.experimentId)
     const manifest: AgentResourceManifest = { schemaVersion: 2, arch: input.arch, createdAt: new Date().toISOString(),
-      image: { tag: info.repoTags?.find(tag => tag === expected?.tag) ?? info.repoTags?.[0] ?? info.id, id: info.id,
+      image: { tag, id: info.id,
         fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: (info.arch ?? input.arch) as AgentResourceManifest['arch'], archive: imageArchive },
       dependencies: [] }
     writeFileSync(join(staging, 'resources.json'), JSON.stringify(manifest, null, 2) + '\n')
     hooks.signal?.throwIfAborted()
+    assertAgentRuntimeStillSelected(input, info.id)
     if (existsSync(target)) {
       const previous = `${target}.previous-${process.pid}`
       if (existsSync(previous)) throw new Error('运行资源备份目录已存在，请先核对上次准备结果')

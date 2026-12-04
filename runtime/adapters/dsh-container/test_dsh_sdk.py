@@ -32,7 +32,7 @@ class TestSdkMode:
                     "workspace": "workspace", "presets": "presets", "managed": "managed",
                     "optional_env_names": ["SERVICE_URL", "OPTIONAL_MODEL"],
                     "environment_defaults": {"SERVICE_URL": "http://default.test", "OPTIONAL_MODEL": ""}}
-        identity = {"image_id": "image", "image_build_fingerprint": "fingerprint"}
+        identity = {"image_id": "image", "image_tag": "standard", "platform": "linux/amd64", "image_build_fingerprint": "fingerprint"}
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.dict(dev.os.environ, {"SERVICE_URL": "", "HEP_TEST_INSTANCE_REGISTRY": "file"}, clear=True))
             stack.enter_context(mock.patch.object(dev, "REPO", tmp_path))
@@ -149,7 +149,7 @@ class TestSdkMode:
             recorded = target / "instance.json"; recorded.write_text(json.dumps(manifest))
             original = recorded.read_bytes()
             contract = {"profile": "sdk", "agent_id": "sdk-example"}
-            def preparing(_contract):
+            def preparing(_contract, **_identity_options):
                 marker.touch()
                 return {"image_id": "fixture-image"}
             with mock.patch.dict(dev.os.environ, {"HARNESS_SDK_STOP_FILE": str(marker)}), \
