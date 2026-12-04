@@ -185,6 +185,21 @@ test('LFX依赖准备不计算镜像身份，不会在离线安装路径隐式�
   assert.deepEqual(f.rows(), before)
 })
 
+test('pnpm 虚拟存储省略补丁路径时复用依赖，补丁哈希变化时拒绝离线复用', async t => {
+  const f = fixture(t)
+  await prepareBuildEnvironment('lfx-prepare', f.root, f.env)
+  const lock = { lockfileVersion: '9.0', importers: {}, patchedDependencies: { 'example@1.0.0': { hash: 'same-hash', path: 'patches/example.patch' } } }
+  write(join(f.plugin, 'pnpm-lock.yaml'), JSON.stringify(lock))
+  const virtualLock = join(f.plugin, 'node_modules/.pnpm/lock.yaml')
+  const before = f.rows()
+  const offline = { ...f.env, HEP_OFFLINE: '1' }
+  write(virtualLock, JSON.stringify({ ...lock, patchedDependencies: { 'example@1.0.0': 'same-hash' } }))
+  await prepareBuildEnvironment('lfx-prepare', f.root, offline)
+  assert.deepEqual(f.rows(), before)
+  write(virtualLock, JSON.stringify({ ...lock, patchedDependencies: { 'example@1.0.0': 'stale-hash' } }))
+  await assert.rejects(prepareBuildEnvironment('lfx-prepare', f.root, offline), /离线环境缺少与当前锁匹配的插件依赖/)
+})
+
 
 const lockedVersion = '11.28.5'
 function installedPnpm(directory, version = lockedVersion, entry = 'bin/pnpm.mjs') {

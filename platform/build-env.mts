@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 const buildCommands = new Set(['release-plan', 'release-prepare', 'pack', 'agent-preview', 'agent-prepare', 'lfx-prepare'])
 
@@ -178,11 +179,26 @@ export async function prepareNativePnpm(programRoot: string, environment: NodeJS
   return installPrivatePnpm(root, version, environment)
 }
 
+function matchesInstalledLock(directory: string, require: NodeJS.Require): boolean {
+  const wanted = readFileSync(join(directory, 'pnpm-lock.yaml'))
+  const installed = readFileSync(join(directory, 'node_modules/.pnpm/lock.yaml'))
+  if (wanted.equals(installed)) return true
+  const { load } = require('js-yaml')
+  const expected = load(wanted.toString('utf8'))
+  const actual = load(installed.toString('utf8'))
+  // pnpm 的虚拟存储用补丁哈希代替仓库锁中带相对路径的记录。
+  for (const [name, patch] of Object.entries<{ hash?: string; path?: string } | string>(expected.patchedDependencies ?? {})) {
+    if (typeof patch === 'object' && typeof patch?.hash === 'string' && typeof patch.path === 'string'
+      && typeof actual.patchedDependencies?.[name] === 'string') expected.patchedDependencies[name] = patch.hash
+  }
+  return isDeepStrictEqual(expected, actual)
+}
+
 function dependenciesReady(root: string): boolean {
   const directory = join(root, 'platform/plugin'), manifest = join(directory, 'package.json')
   try {
-    if (!readFileSync(join(directory, 'pnpm-lock.yaml')).equals(readFileSync(join(directory, 'node_modules/.pnpm/lock.yaml')))) return false
     const require = createRequire(manifest), pkg = JSON.parse(readFileSync(manifest, 'utf8'))
+    if (!matchesInstalledLock(directory, require)) return false
     for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies })) {
       if (!existsSync(join(directory, 'node_modules', name))) return false
       try { if (!existsSync(require.resolve(name))) return false } catch { if (!existsSync(require.resolve(`${name}/package.json`))) return false }
