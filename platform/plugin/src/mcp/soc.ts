@@ -11,7 +11,7 @@ export function createSoc(dispatch: Dispatch, servers: () => any[]) {
     if (!server?.specUrl) throw new Error(`所需 OpenAPI 连接未登记：${connection}`)
     return createHash('sha256').update(JSON.stringify(server)).digest('hex')
   }
-  const invoke = async (connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, expected?: string) => {
+  const invoke = async (connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, expected?: string, timeoutMs = 30_000) => {
     signal.throwIfAborted()
     const identity = fingerprint(connection)
     if (expected && identity !== expected) throw new Error('连接配置已变化，请重新提交；本次不会切换目标')
@@ -59,7 +59,7 @@ export function createSoc(dispatch: Dispatch, servers: () => any[]) {
       arguments: arguments_ }
       : template ? { action: 'readResource', uriTemplate: template.uriTemplate, arguments: args }
         : { action: 'readResource', uri: resource.uri }
-    const reply = await dispatch({ ...request, serverId: connection, timeoutMs: 30_000 }, signal)
+    const reply = await dispatch({ ...request, serverId: connection, timeoutMs }, signal)
     if (reply.status >= 400) throw dependencyError('invocation', {
       connection,
       operation,
