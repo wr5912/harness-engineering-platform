@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { background } from '../background.ts'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
+import { navigationHash } from '../navigation.ts'
 import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import { withUiRequestTimeout } from '../ui-request.ts'
 import type { FeedbackCaseLink, FeedbackRecord } from '../../../store/feedback.mts'
@@ -82,17 +83,69 @@ function FeedbackFilters({ instanceIds, filter, onChange }: { instanceIds: strin
   </div>
 }
 
-function FeedbackTable({ rows, onOpen }: { rows: FeedbackRow[]; onOpen(id: string): void }) {
+function FeedbackActions({ row, busy, onInstance, onAnalyze, onOrganize, onDelete }: {
+  row: FeedbackRow; busy: boolean; onInstance?: () => void; onAnalyze?: () => void; onOrganize(): void; onDelete(): void
+}) {
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const id = 'feedback-actions-' + row.id
+  const linked = !!row.applied_case_id || row.state === 'accepted'
+  useEffect(() => {
+    const popover = menu.current
+    const button = trigger.current
+    if (!popover || !button) return
+    const positionMenu = () => {
+      if (!popover.matches(':popover-open')) return
+      const anchor = button.getBoundingClientRect()
+      const top = anchor.bottom + 4 + popover.offsetHeight <= window.innerHeight - 8
+        ? anchor.bottom + 4 : Math.max(8, anchor.top - popover.offsetHeight - 4)
+      popover.style.top = top + 'px'
+      popover.style.left = Math.max(8, Math.min(anchor.right - popover.offsetWidth, window.innerWidth - popover.offsetWidth - 8)) + 'px'
+      popover.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    }
+    popover.addEventListener('toggle', positionMenu)
+    return () => popover.removeEventListener('toggle', positionMenu)
+  }, [])
+  function run(action: () => void) {
+    menu.current?.hidePopover()
+    action()
+  }
+  return <>
+    <button ref={trigger} type="button" {...{ popovertarget: id }} disabled={busy} aria-label={'操作 ' + rowTitle(row)}>
+      操作 <span aria-hidden="true">▾</span>
+    </button>
+    <div ref={menu} id={id} {...{ popover: 'auto' }} role="group" aria-label={'反馈操作 ' + rowTitle(row)} className="harness-eval-feedback-menu">
+      {onInstance && <button type="button" onClick={() => run(onInstance)}>打开实例</button>}
+      {onAnalyze && <button type="button" onClick={() => run(onAnalyze)}>分析问题</button>}
+      <button type="button" disabled={row.state === 'rejected'} onClick={() => run(onOrganize)}>
+        {row.applied_case_id ? '查看关联用例' : '整理复测用例'}
+      </button>
+      <button type="button" className="harness-eval-delete" disabled={linked} onClick={() => run(onDelete)}>
+        {linked ? '删除反馈（已关联用例）' : '删除反馈'}
+      </button>
+    </div>
+  </>
+}
+
+function FeedbackTable({ rows, instance, busy, onOpen, actions }: {
+  rows: FeedbackRow[]; instance: string; busy: boolean; onOpen(id: string): void; actions(row: FeedbackRow): ReactNode
+}) {
   return <div className="harness-table-scroll" role="region" aria-label="评测反馈列表，可横向滚动" tabIndex={0}>
     <table className="harness-eval-run-table harness-eval-feedback-table" aria-label="评测反馈列表">
       <thead><tr><th>反馈摘要</th><th>用户评价</th><th>用户报告解决情况</th><th>用例关联</th><th>更新时间</th><th>操作</th></tr></thead>
       <tbody>{rows.map(row => <tr key={row.id}>
-        <td data-label="反馈摘要"><strong>{rowTitle(row)}</strong><small className="harness-eval-muted">{row.instance_id}</small></td>
+        <td data-label="反馈摘要"><a className="harness-eval-feedback-link" href={navigationHash({
+          page: 'evaluation', tab: 'feedback', agent_id: row.agent_id, feedback_id: row.id, instance_name: instance || undefined,
+        })} onClick={event => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          event.preventDefault()
+          if (!busy) onOpen(row.id)
+        }}>{rowTitle(row)}</a><small className="harness-eval-muted">{row.instance_id}</small></td>
         <td data-label="用户评价">{ratingLabel(row.rating)}</td>
         <td data-label="用户报告解决情况">{resolutionLabel(row)}</td>
         <td data-label="用例关联"><span className="harness-eval-badge">{caseStatus(row)}</span>{row.applied_case_id && <small>{row.applied_case_id}</small>}</td>
         <td data-label="更新时间"><time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleString('zh-CN')}</time></td>
-        <td data-label="操作"><button type="button" onClick={() => onOpen(row.id)} aria-label={'查看反馈 ' + rowTitle(row)}>查看反馈</button></td>
+        <td data-label="操作">{actions(row)}</td>
       </tr>)}</tbody>
     </table>
   </div>
@@ -218,8 +271,9 @@ export function FeedbackPage(props: Props) {
   const [caseLink, setCaseLink] = useState<{ caseId: string; kind: FeedbackCaseLink }>()
   const [editorBusy, setEditorBusy] = useState(false)
   const [receipt, setReceipt] = useState<CaseReceipt>()
-  const [action, setAction] = useState<{ id: string; busy?: boolean; error?: string }>()
+  const [action, setAction] = useState<{ id: string; agentId: string; busy?: boolean; error?: string; deleted?: boolean }>()
   const [pagination, setPagination] = useState<{ key: string; history: string[] }>()
+  const heading = useRef<HTMLHeadingElement>(null)
   const filter = scope.agentId === agentId && (scope.instanceName === instanceName || (!!feedbackId && !instanceName))
     ? scope.filter : { ...defaults, instance: instanceName }
   const key = JSON.stringify([agentId, filter])
@@ -231,7 +285,8 @@ export function FeedbackPage(props: Props) {
   const detail = useFeedbackData<FeedbackList>(rpc, 'feedback/list',
     agentId && feedbackId ? { agent_id: agentId, feedback_id: feedbackId } : undefined, active)
   const records = feedbackId ? detail : list
-  const rows = list.data?.items ?? []
+  const listAction = !feedbackId && action?.agentId === agentId ? action : undefined
+  const rows = (list.data?.items ?? []).filter(item => !listAction?.deleted || item.id !== listAction.id)
   const row = detail.data?.items.find(item => item.id === feedbackId && item.agent_id === agentId)
   const preview = useFeedbackData<FeedbackPreview>(rpc, 'feedback/candidate-preview', row ? { feedback_id: row.id } : undefined, active)
   const evidence = preview.data && preview.data.feedback_id === row?.id && preview.data.candidate.agent_id === agentId
@@ -242,27 +297,46 @@ export function FeedbackPage(props: Props) {
   const editing = !!row && editor === row.id && !caseId
   const organizingCase = !!row && organizing === row.id
   const checkingReceipt = !!selectedReceipt && caseId !== selectedReceipt.caseId
-  const busy = action?.id === row?.id && !!action?.busy || editing && editorBusy
+  const busy = !!action?.busy || editing && editorBusy
   useEffect(() => { props.onBusy?.(busy); return () => props.onBusy?.(false) }, [busy, props.onBusy])
 
-  function navigate(id: string) {
+  function navigate(id: string, organize = false) {
     if (busy) return
     setAction(undefined)
-    setOrganizing('')
+    setOrganizing(organize ? id : '')
     setEditor('')
     if (!id && row) list.reload()
     onFeedback(id, filter.instance)
   }
 
+  function openInstance(selected: FeedbackRow) {
+    props.onReturnToInstance?.(selected.instance_id, selected.agent_id, { id: selected.id, runtime_generation: selected.runtime_generation })
+  }
+
+  async function removeFeedback(selected: FeedbackRow) {
+    if (!window.confirm(`删除反馈「${rowTitle(selected)}」？平台保存的反馈正文、归档证据及用例草稿会被清除，此操作无法撤销。`)) return
+    const target = { id: selected.id, agentId: selected.agent_id }
+    setAction({ ...target, busy: true })
+    try {
+      await feedbackCall(rpc, 'feedback/delete', { feedback_id: selected.id, confirm: true }, '删除反馈')
+      setAction({ ...target, deleted: true })
+      heading.current?.focus()
+      if (rows.length === 1 && history.length) setPagination({ key, history: history.slice(0, -1) })
+      list.reload()
+    } catch (cause) {
+      setAction({ ...target, error: (cause as Error).message })
+    }
+  }
+
   async function reject(selected: FeedbackRow) {
-    setAction({ id: selected.id, busy: true })
+    setAction({ id: selected.id, agentId: selected.agent_id, busy: true })
     try {
       await feedbackCall(rpc, 'feedback/reject', { feedback_id: selected.id }, '保存反馈处理结果')
       setEditor('')
       detail.reload()
       setAction(undefined)
     } catch (cause) {
-      setAction({ id: selected.id, error: (cause as Error).message })
+      setAction({ id: selected.id, agentId: selected.agent_id, error: (cause as Error).message })
     }
   }
 
@@ -271,7 +345,7 @@ export function FeedbackPage(props: Props) {
   }
 
   async function startAssistant(selected: FeedbackRow, analysis: boolean) {
-    setAction({ id: selected.id, busy: true })
+    setAction({ id: selected.id, agentId: selected.agent_id, busy: true })
     try {
       if (!analysis && selected.state === 'retryable') {
         const { feedback } = await feedbackCall<{ feedback: FeedbackRecord }>(rpc, 'feedback/mark-pending-review',
@@ -290,17 +364,17 @@ export function FeedbackPage(props: Props) {
       })
       setAction(undefined)
     } catch (cause) {
-      setAction({ id: selected.id, error: (cause as Error).message })
+      setAction({ id: selected.id, agentId: selected.agent_id, error: (cause as Error).message })
     }
   }
 
   return <section hidden={!active} role="tabpanel" id="evaluation-panel-feedback" aria-labelledby="evaluation-tab-feedback"
     className="harness-card harness-eval-feedback">
-    <div className="harness-eval-section-heading"><h2>{feedbackId ? '反馈详情' : '评测反馈'}</h2>
+    <div className="harness-eval-section-heading"><h2 ref={heading} tabIndex={-1}>{feedbackId ? '反馈详情' : '评测反馈'}</h2>
       <div className="harness-eval-actions">
         {feedbackId ? <button type="button" disabled={busy} onClick={() => navigate('')}>返回反馈列表</button>
           : instanceName && props.onReturnToInstance && <button type="button" onClick={() => props.onReturnToInstance?.(instanceName, agentId)}>返回实例详情</button>}
-        {!feedbackId && agentId && <button type="button" disabled={list.loading} onClick={() => {
+        {!feedbackId && agentId && <button type="button" disabled={busy || list.loading} onClick={() => {
           setPagination(undefined)
           list.reload()
         }}>刷新反馈</button>}
@@ -311,23 +385,35 @@ export function FeedbackPage(props: Props) {
     {records.loading && !records.data && <LoadingIndicator label="读取评测反馈" block />}
     {!feedbackId && agentId && <>
       <FeedbackFilters instanceIds={list.data?.instances ?? []} filter={filter} onChange={next => {
+        if (busy) return
         setPagination(undefined)
         setScope({ agentId, instanceName: next.instance, filter: next })
         if (next.instance !== filter.instance) onFeedback('', next.instance)
       }} />
-      {!!rows.length && <FeedbackTable rows={rows} onOpen={navigate} />}
+      {listAction?.error && <p role="alert">{listAction.error}</p>}
+      {listAction?.deleted && <p role="status">反馈已删除。</p>}
+      {!!rows.length && <FeedbackTable rows={rows} instance={filter.instance} busy={busy} onOpen={navigate} actions={item =>
+        <FeedbackActions row={item} busy={busy}
+          onInstance={props.onReturnToInstance && (() => openInstance(item))}
+          onAnalyze={props.onAssistant && (() => background('evaluation/feedback/analysis', () => startAssistant(item, true)))}
+          onOrganize={() => {
+            if (item.applied_case_id) props.onCase(item.applied_case_id, item.id)
+            else navigate(item.id, true)
+          }}
+          onDelete={() => background('evaluation/feedback/delete', () => removeFeedback(item))} />} />}
       {!list.error && !list.loading && !rows.length && (filter.instance || filter.rating || filter.association
         ? <div className="harness-eval-empty">当前筛选无反馈
           <button type="button" onClick={() => {
+            if (busy) return
             setPagination(undefined)
             setScope({ agentId, instanceName: '', filter: defaults })
             onFeedback('', '')
           }}>清除筛选</button></div>
         : <p className="harness-eval-empty">暂无评测反馈。可在开启评测反馈模式的开发实例中通过回复的赞踩提交。</p>)}
       {(history.length > 0 || list.data?.next) && <div className="harness-eval-actions" aria-label="反馈列表分页">
-        <button type="button" disabled={list.loading || !history.length}
+        <button type="button" disabled={busy || list.loading || !history.length}
           onClick={() => setPagination({ key, history: history.slice(0, -1) })}>上一页</button>
-        <button type="button" disabled={list.loading || !list.data?.next} onClick={() => {
+        <button type="button" disabled={busy || list.loading || !list.data?.next} onClick={() => {
           if (list.data?.next) setPagination({ key, history: [...history, list.data.next] })
         }}>下一页</button>
       </div>}
@@ -342,8 +428,7 @@ export function FeedbackPage(props: Props) {
         <span>用例关联 · {caseStatus(row)}{caseId && ' · ' + caseId}</span>
       </div>
       <div className="harness-eval-actions">
-        {props.onReturnToInstance && <button type="button" disabled={busy} onClick={() => props.onReturnToInstance?.(
-          row.instance_id, row.agent_id, { id: row.id, runtime_generation: row.runtime_generation })}>打开实例</button>}
+        {props.onReturnToInstance && <button type="button" disabled={busy} onClick={() => openInstance(row)}>打开实例</button>}
         {props.onAssistant && <button type="button" className="harness-primary" disabled={busy}
           onClick={() => background('evaluation/feedback/analysis', () => startAssistant(row, true))}>分析问题</button>}
         <button type="button" aria-controls="evaluation-feedback-case" aria-expanded={organizingCase || !!caseId}

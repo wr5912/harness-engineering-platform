@@ -181,6 +181,16 @@ function fixture(t, cases, amend) {
       return { status: 'received', feedback }
     },
     async get(id) { return [...rows.values()].find(row => row.id === id) },
+    async remove(id, checkCase) {
+      const row = await this.get(id)
+      if (!row) return 'missing'
+      if (row.applied_case_id) return 'linked'
+      await checkCase(row)
+      rows.delete(row.idempotency_key)
+      drafts.delete(id)
+      archives.delete(id)
+      return 'deleted'
+    },
     async trace(id) { return archives.get(id) },
     async markPendingReview(id) { const row = await this.get(id); if (row?.state === 'received') row.state = 'pending-review'; return row },
     async applyCase(id, caseId, callback, linkKind) {
@@ -214,6 +224,25 @@ function fixture(t, cases, amend) {
   const call = (endpoint, payload, principal = { kind: 'owner' }) => handler(endpoint, payload, signal, { principal })
   return { root, rows, capture, call, request, selection, signal, archives, drafts }
 }
+
+test('删除反馈要求管理身份和确认，并保护已经写入文件的用例来源', async t => {
+  let linkedCase
+  const f = fixture(t, async endpoint => {
+    assert.equal(endpoint, 'cases/create-context')
+    return { ok: true, value: { linked_case: linkedCase } }
+  })
+  const { feedback } = await f.capture()
+  const payload = { feedback_id: feedback.id, confirm: true }
+  assert.equal((await f.call('feedback/delete', payload, { kind: 'business' })).error.code, 'forbidden')
+  assert.equal((await f.call('feedback/delete', { feedback_id: feedback.id })).error.code, 'invalid_request')
+  await f.call('feedback/mark-pending-review', { feedback_id: feedback.id })
+  linkedCase = { id: 'U-RELATED' }
+  assert.equal((await f.call('feedback/delete', payload)).error.code, 'conflict')
+  linkedCase = undefined
+  assert.deepEqual(await f.call('feedback/delete', payload), { ok: true, value: { deleted: true } })
+  assert.deepEqual(await f.call('feedback/delete', payload), { ok: true, value: { deleted: true } })
+  assert.equal((await f.call('feedback/selected-trace', { feedback_id: feedback.id })).error.code, 'not_found')
+})
 
 test('原生反馈登记实际固定变体，拒绝草稿或其他智能体来源', async t => {
   const { capture } = fixture(t)

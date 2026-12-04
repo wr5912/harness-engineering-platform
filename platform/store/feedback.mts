@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { programRoot, workspaceIdentity } from '../plugin/src/workspace.ts'
 import { evaluationDatabase } from './evaluation-registration.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
+import { appendAuditEvent } from './audit.mts'
 import type { FeedbackResolution, FeedbackTurn } from '../plugin/src/business-control/native-feedback.ts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
@@ -77,6 +78,7 @@ export interface FeedbackStore {
   saveCaseDraft(id: string, sourceDigest: string, draft: FeedbackCaseDraft): Promise<boolean>
   markPendingReview(id: string): Promise<FeedbackRecord | undefined>
   reject(id: string): Promise<FeedbackRecord | undefined>
+  remove(id: string, checkCase: (record: FeedbackRecord) => Promise<void>): Promise<'deleted' | 'linked' | 'missing'>
   applyCase<T extends { ok: boolean }>(id: string, caseId: string, apply: (record: FeedbackRecord) => Promise<T>, kind?: FeedbackCaseLink): Promise<T | undefined>
 }
 
@@ -147,16 +149,22 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
     const db = createStore(readDatabaseUrl(urlFile!))
     try { return await action(db) } finally { await db.destroy() }
   }
+  async function lockFeedback(transaction: Store, id: string) {
+    await assertWorkspace(transaction, workspace)
+    const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
+      where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null for update`.execute(transaction)
+    return row
+  }
   return {
     receive(input, trace) {
       return use(db => db.transaction().execute(async transaction => {
         await assertWorkspace(transaction, workspace)
         await sql`select pg_advisory_xact_lock(hashtextextended(${workspace.id + ':feedback:' + input.idempotency_key}, 0))`.execute(transaction)
-        const { rows: [prior] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
+        const { rows: [prior] } = await sql<FeedbackRow & { deleted_at: Date | null }>`select ${columns}, deleted_at from hep.feedback_records
           where workspace_id = ${workspace.id} and idempotency_key = ${input.idempotency_key}`.execute(transaction)
         if (prior) {
           const feedback = rowValue(prior)
-          if (!equivalentInput(feedback, input)) conflictError()
+          if (!prior.deleted_at && !equivalentInput(feedback, input)) conflictError()
           return { status: 'duplicate' as const, feedback }
         }
         const id = 'feedback-' + randomUUID()
@@ -177,7 +185,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => {
         await assertWorkspace(db, workspace)
         const { rows: [row] } = await sql<FeedbackTraceArchive>`select trace_body as body, trace_sha256 as sha256
-          from hep.feedback_records where workspace_id = ${workspace.id} and id = ${id} and trace_body is not null`.execute(db)
+          from hep.feedback_records where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null and trace_body is not null`.execute(db)
         return row
       })
     },
@@ -185,7 +193,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => {
         await assertWorkspace(db, workspace)
         const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
-          where workspace_id = ${workspace.id} and id = ${id}`.execute(db)
+          where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null`.execute(db)
         return row ? rowValue(row) : undefined
       })
     },
@@ -193,10 +201,10 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => db.transaction().execute(async transaction => {
         await assertWorkspace(transaction, workspace)
         await sql`update hep.feedback_records set state = 'pending-review', updated_at = now()
-          where workspace_id = ${workspace.id} and id = ${id}
+          where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null
             and (state = 'received' or (state = 'retryable' and turn_evidence is not null and turn_evidence <> '[]'::jsonb))`.execute(transaction)
         const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
-          where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
+          where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null`.execute(transaction)
         return row ? rowValue(row) : undefined
       }))
     },
@@ -204,16 +212,31 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => {
         await assertWorkspace(db, workspace)
         const { rows: [row] } = await sql<FeedbackRow>`update hep.feedback_records set state = 'rejected', updated_at = now()
-          where workspace_id = ${workspace.id} and id = ${id} and state in ('received', 'pending-review', 'retryable', 'rejected')
+          where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null
+            and state in ('received', 'pending-review', 'retryable', 'rejected')
           returning ${columns}`.execute(db)
         return row ? rowValue(row) : undefined
       })
     },
+    remove(id, checkCase) {
+      return use(db => db.transaction().execute(async transaction => {
+        const row = await lockFeedback(transaction, id)
+        if (!row) return 'missing'
+        if (row.applied_case_id || row.state === 'accepted') return 'linked'
+        await checkCase(rowValue(row))
+        // 保留防重身份与分页位置，清除用户填写的反馈和归档证据。
+        await sql`update hep.feedback_records set deleted_at = now(), updated_at = now(), category = null, note = null,
+          selected_turn_ids = '[]'::jsonb, turn_evidence = null, tool_evidence_digest = null, user_resolution = null,
+          trace_body = null, trace_sha256 = null, case_draft = null
+          where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
+        await appendAuditEvent(transaction, workspace.id, { actor: 'platform-owner', action: 'delete',
+          objectKind: 'feedback', objectId: id, outcome: 'removed' })
+        return 'deleted'
+      }))
+    },
     applyCase(id, caseId, apply, kind) {
       return use(db => db.transaction().execute(async transaction => {
-        await assertWorkspace(transaction, workspace)
-        const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
-          where workspace_id = ${workspace.id} and id = ${id} for update`.execute(transaction)
+        const row = await lockFeedback(transaction, id)
         if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === caseId
           && (row.case_link_kind ?? undefined) === kind)) return undefined
         const result = await apply(rowValue(row))
@@ -227,7 +250,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => {
         await assertWorkspace(db, workspace)
         const { rows } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
-          where workspace_id = ${workspace.id}
+          where workspace_id = ${workspace.id} and deleted_at is null
           ${filter.agent_id ? sql`and agent_id = ${filter.agent_id}` : sql``}
           ${filter.feedback_id ? sql`and id = ${filter.feedback_id}` : sql``}
           ${filter.case_id ? sql`and applied_case_id = ${filter.case_id}` : sql``}
@@ -249,7 +272,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => {
         await assertWorkspace(db, workspace)
         const { rows } = await sql<{ instance_id: string }>`select distinct instance_id from hep.feedback_records
-          where workspace_id = ${workspace.id} and agent_id = ${agentId} order by instance_id`.execute(db)
+          where workspace_id = ${workspace.id} and agent_id = ${agentId} and deleted_at is null order by instance_id`.execute(db)
         return rows.map(row => row.instance_id)
       })
     },
@@ -257,7 +280,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => {
         await assertWorkspace(db, workspace)
         const { rows: [row] } = await sql<{ case_draft: FeedbackCaseDraft | null }>`select case_draft from hep.feedback_records
-          where workspace_id = ${workspace.id} and id = ${id}`.execute(db)
+          where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null`.execute(db)
         return row?.case_draft ?? undefined
       })
     },
@@ -265,7 +288,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(async db => {
         await assertWorkspace(db, workspace)
         const { rows } = await sql`update hep.feedback_records set case_draft = ${JSON.stringify(draft)}::jsonb
-          where workspace_id = ${workspace.id} and id = ${id} and source_digest = ${sourceDigest}
+          where workspace_id = ${workspace.id} and id = ${id} and source_digest = ${sourceDigest} and deleted_at is null
             and state in ('received', 'pending-review') and turn_evidence <> '[]'::jsonb
           returning id`.execute(db)
         return rows.length === 1

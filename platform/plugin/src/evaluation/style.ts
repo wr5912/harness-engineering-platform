@@ -17,6 +17,10 @@ export const evaluationPageTheme = `
 .harness-eval-feedback>.harness-eval-filters{margin-top:16px}
 .harness-eval-feedback-table td small{display:block;margin-top:4px}
 .harness-eval-feedback-table td:first-child{max-width:360px;overflow-wrap:anywhere}
+.harness-eval-feedback-link{color:var(--hep-link);font-weight:600;text-decoration:underline;text-underline-offset:2px}
+.harness-eval-feedback-menu{position:fixed;inset:auto;margin:0;width:12rem;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);overflow:auto;padding:6px;color:var(--hep-text);background:var(--hep-popover-bg,var(--hep-surface));border:1px solid var(--hep-border);border-radius:var(--hep-control-radius);box-shadow:var(--hep-dialog-shadow)}
+.harness-eval-feedback-menu:popover-open{display:grid;gap:4px}
+.harness-platform .harness-eval-feedback-menu>button{text-align:left}
 .harness-eval-feedback-facts{display:flex;flex-wrap:wrap;gap:8px 16px;margin:8px 0 20px;font-size:13px;color:var(--hep-muted)}
 .harness-eval-feedback-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:20px}
 .harness-eval-feedback-grid:has(>section[hidden]){grid-template-columns:minmax(0,1fr)}

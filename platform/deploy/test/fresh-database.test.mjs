@@ -97,6 +97,23 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
     assert.deepEqual(archived.turn_evidence, turns)
     assert.equal(archived.applied_case_id, 'U-FIXTURE-1')
     assert.deepEqual(await feedback.trace(older.id), trace)
+
+    const removableInput = { ...input, idempotency_key: 'removable', note: '待删除反馈', turn_evidence: turns }
+    const { feedback: removable } = await feedback.receive(removableInput, trace)
+    const checkCase = async () => {}
+    assert.equal(await feedback.remove(older.id, checkCase), 'linked')
+    await assert.rejects(feedback.remove(removable.id, async () => { throw new Error('用例已写入') }), /用例已写入/)
+    assert.equal(await feedback.remove(removable.id, checkCase), 'deleted')
+    assert.equal(await feedback.remove(removable.id, checkCase), 'missing')
+    assert.equal(await feedback.get(removable.id), undefined)
+    assert.equal(await feedback.trace(removable.id), undefined)
+    assert.deepEqual((await list({ after: removable.id })).map(row => row.id), [unlinked.id, newer.id, older.id, receipt.feedback.id])
+    const replay = await feedback.receive(removableInput, trace)
+    assert.equal(replay.status, 'duplicate')
+    assert.equal(replay.feedback.id, removable.id)
+    assert.equal(replay.feedback.note, undefined)
+    assert.equal(replay.feedback.turn_evidence, undefined)
+    assert.equal(await feedback.get(removable.id), undefined)
   } finally { await db.destroy() }
   const archives = join(data, '.local/backups/postgres')
   const [backup] = readdirSync(archives)

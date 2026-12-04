@@ -308,7 +308,7 @@ function sameCase(linked: JsonMap, draft: ReturnType<typeof feedbackDraft>): boo
     && Array.isArray(draft.inputs) && JSON.stringify(linked.inputs) === JSON.stringify(draft.inputs.map(normalize))
 }
 
-/** 管理入口只读取已核验反馈和推动人工复核。 */
+/** 管理入口读取已核验反馈、推进人工复核和处理反馈删除。 */
 export function createFeedbackHandler(assetRoot: string, repository: FeedbackStore | undefined = defaultFeedbackStore(assetRoot),
   cases?: ConnectionRpcHandler, amend?: AmendCase): ConnectionRpcHandler {
   return async (endpoint, payload, signal, peer) => {
@@ -327,6 +327,21 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
       }
       const body = object(payload)
       const id = feedbackId(body)
+      const context = (agentId: string) => cases!('cases/create-context',
+        { experiment_id: `business:${agentId}`, source_feedback_id: id }, signal, peer)
+      if (endpoint === 'feedback/delete') {
+        if (body.confirm !== true) return failure('invalid_request', '请确认删除反馈')
+        const removed = await repository.remove(id, async record => {
+          if (record.state === 'pending-review' || record.state === 'rejected') {
+            if (!cases) throw new FeedbackError('feedback_case_unavailable', '无法核对反馈关联的用例')
+            const file = await context(record.agent_id)
+            if (!file.ok) throw new FeedbackError(file.error.code, file.error.message)
+            if (object(file.value).linked_case) throw new FeedbackError('conflict', '该反馈已关联用例，不能删除')
+          }
+          if (signal.aborted) throw new FeedbackError('aborted', '已取消删除反馈')
+        })
+        return removed === 'linked' ? failure('conflict', '该反馈已关联用例，不能删除') : result({ deleted: true })
+      }
       if (endpoint === 'feedback/mark-pending-review') {
         const record = await repository.markPendingReview(id)
         if (!record) return failure('not_found', '未找到反馈记录')
@@ -353,11 +368,10 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
           ? result({ feedback_id: id, saved: true }) : failure('conflict', '反馈已处理，请刷新后核对')
       }
       if (!cases) return failure('feedback_case_unavailable', '反馈用例入口尚未就绪')
-      const context = () => cases('cases/create-context', { experiment_id: `business:${record.agent_id}`, source_feedback_id: id }, signal, peer)
       const read = (caseId: string) => cases('cases/read', { experiment_id: `business:${record.agent_id}`, case_id: caseId }, signal, peer)
       if (endpoint === 'feedback/case-options') return cases('cases/list', { agent_id: record.agent_id }, signal, peer)
       if (endpoint === 'feedback/candidate-context' || endpoint === 'feedback/reject') {
-        const file = await context()
+        const file = await context(record.agent_id)
         if (!file.ok) return file
         const value = object(file.value)
         if (endpoint === 'feedback/reject') {
@@ -389,7 +403,7 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
         if (endpoint === 'feedback/candidate-preview') {
           if (record.state !== 'pending-review') return failure('conflict', '请先打开反馈进入复核')
           if (kind === 'evidence') return evidenceLink(() => read(draft.case_id), record, draft.expected_sha256)
-          const file = await context()
+          const file = await context(record.agent_id)
           if (!file.ok) return file
           const value = object(file.value)
           if (value.linked_case) return sameCase(object(value.linked_case), draft)
@@ -403,7 +417,7 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
         const receipt = await repository.applyCase(id, draft.case_id, async locked => {
           const current = feedbackDraft(body, locked)
           if (kind === 'evidence') return evidenceLink(() => read(current.case_id), locked, current.expected_sha256, sha256)
-          const file = await context()
+          const file = await context(locked.agent_id)
           if (!file.ok) return file
           const value = object(file.value)
           if (value.linked_case) return sameCase(object(value.linked_case), current) && value.sha256 === sha256
