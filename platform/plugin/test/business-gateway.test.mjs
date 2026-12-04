@@ -1494,6 +1494,14 @@ test('两个独立状态根经真实控制HTTP同步Session、检测事实、限
 })
 
 
+test('开发实例新建会话返回前，平台已能关联该会话的 MCP 调用', async t => {
+  const { coordinator, rpc } = await setup(t, { sharedDevelopment: true })
+  const response = await rpc('shared', 'session/create', {})
+  assert.equal(response.status, 200)
+  const { result: { value: { sessionId } } } = await response.json()
+  assert.equal(coordinator.contextForSession(sessionId)?.scope.sessionId, sessionId)
+})
+
 test('报告连接在解析后停用或下载等待中变化，分别阻止上游和正文释放', async t => {
   const before = await reportFixture(t); before.invalidateConnection(); assert.equal((await before.get()).status, 403); assert.equal(before.requested(), 0); before.release()
   const during = await reportFixture(t); const downloading = during.get(); await during.arrival; during.invalidateConnection(); during.release(); const blocked = await downloading; assert.equal(blocked.status, 403); assert.ok(!(await blocked.text()).includes('PRIVATE-REPORT-BODY')); assert.equal(during.requested(), 1)

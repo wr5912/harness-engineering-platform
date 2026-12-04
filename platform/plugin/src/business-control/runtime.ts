@@ -223,6 +223,12 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     this.refreshing = task
     return task
   }
+  async synchronizeNewSession(): Promise<void> {
+    if (!this.control.isUnrestrictedInstance(this.businessConfig.binding)) return
+    // 旧心跳可能在原生会话绑定前就已采集观察。
+    await this.refreshing?.catch(() => {})
+    await this.refresh()
+  }
   /** 确认前先完成旧心跳，再发送含本次检测事实的新观察；调用取消不打断共享心跳。 */
   async refreshLatest(signal?: AbortSignal): Promise<void> {
     if (this.control.isUnrestrictedInstance(this.businessConfig.binding)) return
@@ -754,7 +760,11 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       if (endpoint === 'session/create' || endpoint === 'session/fork') {
         stage = 'runtime-session-binding'
         const result = await response.clone().json() as { result?: { ok?: boolean; value?: { sessionId?: string } } }
-        if (result.result?.ok && result.result.value?.sessionId) { control.bindSession(base, result.result.value.sessionId); (ctx as any).remoteAccess.invalidate(admission.peer.principal) }
+        if (result.result?.ok && result.result.value?.sessionId) {
+          control.bindSession(base, result.result.value.sessionId);
+          (ctx as any).remoteAccess.invalidate(admission.peer.principal)
+          await connection.synchronizeNewSession().catch(error => logBusinessSessionFailure(trace, 'runtime-session-sync', 503, error))
+        }
       }
       stage = 'runtime-response'
       await sendFetch(res, response)
