@@ -200,16 +200,21 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           from hep.mcp_services service where id = ${id} for update`.execute(transaction)).rows[0]!
         if (row.observed_at && row.observed_at.toISOString() >= observation.at) return statusOf(row)!
         const candidate = 'catalog' in observation ? observation.catalog : undefined
-        const previous = candidate && row.lkg_tools_digest ? await readCatalog(workspace, row.lkg_tools_digest) : undefined
+        let restoreArtifact = false
+        const previous = candidate && row.lkg_tools_digest ? await readCatalog(workspace, row.lkg_tools_digest).catch(error => {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || contractDigest(candidate) !== row.lkg_tools_digest) throw error
+          restoreArtifact = true
+          return candidate
+        }) : undefined
         const comparison = candidate ? compareCatalog(previous, candidate) : undefined
         const lkgDigest = comparison ? contractDigest(comparison.lkg) : row.lkg_tools_digest
         const state = 'error' in observation ? observation.error : comparison?.drift.length ? 'spec_drift' : 'ready'
         const drift = comparison ? [...new Set([...comparison.drift, ...comparison.lkg.removed ?? []])].sort() : row.drifted_tools
         const version = candidate?.protocolVersion ?? row.protocol_version
         let artifactId: string | undefined
-        if (comparison && lkgDigest !== row.lkg_tools_digest) {
+        if (comparison && (restoreArtifact || lkgDigest !== row.lkg_tools_digest)) {
           artifactId = await persistCatalog(transaction, id, comparison.lkg, lkgDigest!)
-          if (row.lkg_tools_digest) {
+          if (row.lkg_tools_digest && lkgDigest !== row.lkg_tools_digest) {
             await appendAuditEvent(transaction, workspace.id, { actor: 'mcp-contract-probe', action: 'compatible_catalog_update',
               objectKind: 'mcp_service', objectId: id, outcome: 'applied', detail: { previous: row.lkg_tools_digest, current: lkgDigest } })
           }

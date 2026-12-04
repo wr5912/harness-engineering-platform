@@ -761,5 +761,14 @@ test('相同 MCP 目录按工作区独立登记，继续读取且保留老路径
     assert.deepEqual(await readFile(oldFile), bytes)
     assert.deepEqual(await readFile(original.absolute), bytes)
     assert.deepEqual(await readFile(peer.absolute), bytes)
+
+    await unlink(oldFile)
+    await unlink(original.absolute)
+    const later = { ...observed, at: '2026-11-24T00:00:00.000Z' }
+    const changed = mcpContract([{ name: 'different_weather', inputSchema: { type: 'object' } }], '2025-06-18')
+    await assert.rejects(() => one.observe(service, { ...later, catalog: changed }), { code: 'ENOENT' })
+    assert.equal((await one.observe(service, later)).lkgDigest, digest)
+    assert.deepEqual(await one.retainedCatalog(service.id, digest), catalog)
+    assert.deepEqual(await registration(original.id), { id: original.id, sha256: digest, rel_path: original.relative })
   } finally { await db.destroy() }
 })
