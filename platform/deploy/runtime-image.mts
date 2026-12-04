@@ -162,6 +162,14 @@ function runtimeImageWarnings(info: ImageInfo, identity: { tag: string; fingerpr
     ...(!identity.tag || info.repoTags?.includes(identity.tag) ? [] : [`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}`]),
   ]
 }
+function registrationWarnings(info: ImageInfo, arch: Arch, imageId?: string): string[] {
+  const warnings = verifyImageInfo(info, { id: imageId, arch })
+  const role = info.labels?.[runtimeRoleLabel]
+  const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
+  if (role && role !== 'managed' && role !== 'standalone') warnings.push(`镜像 Runtime 角色无效：${role}`)
+  if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) warnings.push('标准 Runtime 构建指纹缺失或无效')
+  return warnings
+}
 export function selectedRuntimeImage(dataRoot: string, environment = 'lab'): RuntimeImageRecord | null {
   return readState(dataRoot, environment).selected ?? null
 }
@@ -170,7 +178,7 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
   const output = run('docker', ['image', 'ls', '--format', '{{json .}}'])
   const identity = expected(programRoot, arch)
   let managedIdentity: ReturnType<typeof expected> | undefined
-  const seen = new Set<string>(), items: Array<RuntimeImageRecord & { tags: string[], standard: boolean, warnings: string[], local: true, exportable: boolean }> = []
+  const seen = new Set<string>(), items: Array<RuntimeImageRecord & { tags: string[], standard: boolean, registrable: boolean, warnings: string[], local: true, exportable: boolean }> = []
   for (const line of output.split('\n').filter(Boolean)) {
     const row = JSON.parse(line) as { Repository?: string, Tag?: string, ID?: string }
     const tag = row.Repository && row.Tag && row.Tag !== '<none>' ? `${row.Repository}:${row.Tag}` : undefined
@@ -182,10 +190,14 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
     seen.add(info.id)
     const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
     const selectedIdentity = info.labels?.[runtimeRoleLabel] === 'managed' ? (managedIdentity ??= expected(programRoot, arch, 'managed')) : identity
-    const { warnings, source } = verification(info, selectedIdentity, arch, state)
+    const eligibilityWarnings = registrationWarnings(info, arch)
+    const registrable = eligibilityWarnings.length === 0
+    const { warnings, source } = registrable
+      ? verification(info, selectedIdentity, arch, state)
+      : { warnings: eligibilityWarnings, source: undefined }
     const displayTag = info.repoTags?.includes(selectedIdentity.tag) ? selectedIdentity.tag : visibleTags(info)[0]
     const exportable = !!identity.fingerprint && !verifyStandaloneImageInfo(info, { arch, fingerprint: identity.fingerprint }).length
-    items.push({ ...record(info, arch, fingerprint, displayTag), source, tags: visibleTags(info), standard: warnings.length === 0, warnings, local: true, exportable })
+    items.push({ ...record(info, arch, fingerprint, displayTag), source, tags: visibleTags(info), standard: warnings.length === 0, registrable, warnings, local: true, exportable })
   }
   const current = items.find(item => item.id === state.selected?.id)
   const selected = state.selected ? { ...state.selected, local: !!current, exportable: current?.exportable ?? false } : null
@@ -254,10 +266,7 @@ export function registerRuntimeImage(programRoot: string, dataRoot: string, imag
   catch (error) { throw new Error(`无法读取所选镜像，请重新读取镜像列表。${error instanceof Error ? error.message : error}`) }
 
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
-  const warnings = verifyImageInfo(info, { id: imageId, arch })
-  const role = info.labels?.[runtimeRoleLabel]
-  if (role && role !== 'managed' && role !== 'standalone') warnings.push(`镜像 Runtime 角色无效：${role}`)
-  if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) warnings.push('标准 Runtime 构建指纹缺失或无效')
+  const warnings = registrationWarnings(info, arch, imageId)
   if (warnings.length) {
     return { schemaVersion: 1, environment, image: { ...record(info, arch, fingerprint), warnings, standard: false }, needs_evidence: false }
   }

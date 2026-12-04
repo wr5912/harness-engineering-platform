@@ -7,8 +7,8 @@ import { build } from 'esbuild'
 const require = createRequire(import.meta.url)
 const source = (await build({ entryPoints: [new URL('../src/instances/runtime-images-client.tsx', import.meta.url).pathname],
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react', 'react/jsx-runtime'] })).outputFiles[0].text
-const imageA = { id: `sha256:${'a'.repeat(64)}`, tag: 'hep_standard_image:one', arch: 'amd64' }
-const imageB = { id: `sha256:${'b'.repeat(64)}`, tag: 'hep_standard_image:two', arch: 'arm64' }
+const imageA = { id: `sha256:${'a'.repeat(64)}`, tag: 'hep_standard_image:one', arch: 'amd64', registrable: true }
+const imageB = { id: `sha256:${'b'.repeat(64)}`, tag: 'hep_standard_image:two', arch: 'arm64', registrable: true }
 
 function component({ respond, onImported, active = true, images = [imageA, imageB] } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = []
@@ -55,6 +55,24 @@ function component({ respond, onImported, active = true, images = [imageA, image
     setActive(value) { props.active = value; render() }, setImages(value) { props.images = value; render() },
     unmount() { cleanups.forEach(cleanup => cleanup?.()) } }
 }
+
+test('服务器镜像选择器仅显示 Runtime 候选，空状态保留归档入口', () => {
+  const pending = { ...imageA, fingerprint: imageA.id, standard: false }
+  const verified = { ...imageB, arch: 'amd64', standard: true }
+  const postgres = { id: `sha256:${'c'.repeat(64)}`, tag: 'postgres:fixture', registrable: false }
+  const wrongArch = { id: `sha256:${'d'.repeat(64)}`, tag: 'runtime:arm', arch: 'arm64', fingerprint: imageA.id, registrable: false }
+  const ui = component({ images: [postgres, verified, wrongArch, pending] })
+  const select = () => ui.field('服务器镜像')
+  const options = () => ui.nodes(select()).filter(node => node.type === 'option').map(node => node.props.value)
+  assert.deepEqual(options(), ['', pending.id, verified.id])
+  ui.fill('服务器镜像', pending.id)
+  ui.setImages([postgres, wrongArch, { ...pending, registrable: false }])
+  assert.deepEqual(options(), [''])
+  assert.equal(select().props.value, '')
+  assert.equal(select().props.disabled, true)
+  assert.match(ui.text(), /服务器上没有可用的 Runtime 镜像候选/)
+  assert.ok(ui.button('导入镜像归档'))
+})
 
 test('服务器镜像登记按完整 ID 提交，按需获取证据并在成功后刷新', async () => {
   const candidate = { ...imageA, fingerprint: imageA.id, standard: false }

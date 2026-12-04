@@ -98,6 +98,30 @@ test('镜像目录保留实际架构、完整大小/时间和未验证镜像诊�
   assert.equal(report.selected, null)
 })
 
+test('服务器 Runtime 候选与登记预检使用同一资格条件', t => {
+  const role = (image, name) => {
+    image.Config.Labels['io.hep.runtime-role'] = name
+    return image
+  }
+  const images = [
+    metadata('a', identity.tag, identity.fingerprint),
+    role(metadata('b', 'runtime:historical'), 'managed'),
+    metadata('c', 'runtime:arm', id('c'), 'arm64'),
+    { ...metadata('d', 'runtime:windows'), Os: 'windows' },
+    role(metadata('e', 'runtime:invalid-role'), 'tool'),
+    metadata('f', 'runtime:invalid-fingerprint', 'not-a-digest'),
+    metadata('1', 'postgres:fixture', null),
+  ]
+  const f = fixture(t, images)
+  const { items } = f.call('runtime-image-list', ['--arch', 'amd64'])
+  assert.deepEqual(items.filter(item => item.registrable).map(item => item.id), [id('a'), id('b')])
+  assert.deepEqual(items.filter(item => item.standard).map(item => item.id), [id('a')])
+  for (const { id: target, registrable } of items) {
+    const { image, needs_evidence } = f.call('runtime-image-register', ['--image', target, '--arch', 'amd64'])
+    assert.equal(image.standard || needs_evidence, registrable, target)
+  }
+})
+
 test('登记服务器上的镜像只写来源证据，使用完整 ID 并在刷新后可选', t => {
   const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint), metadata('b', undefined)])
   f.state({ selected: { id: id('a') }, previousByInstance: { example: { id: id('a') } } })

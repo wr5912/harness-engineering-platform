@@ -60,6 +60,7 @@ export interface RuntimeImageMaintenanceImage {
   created?: string
   source?: { kind?: string; commit?: string; scope?: string }
   standard?: boolean
+  registrable?: boolean
   warnings?: string[]
 }
 
@@ -78,9 +79,8 @@ function Notices({ value }: { value: Warnings }) {
 
 function ServerImageOptions({ images }: { images: readonly RuntimeImageMaintenanceImage[] }) {
   const groups = [
-    { label: '待核验的 Runtime 镜像', items: images.filter(image => image.fingerprint && !image.standard) },
+    { label: '待核验的 Runtime 镜像', items: images.filter(image => !image.standard) },
     { label: '已核验的标准 Runtime 镜像', items: images.filter(image => image.standard) },
-    { label: '其他本地镜像', items: images.filter(image => !image.fingerprint && !image.standard) },
   ]
   return <>{groups.filter(group => group.items.length).map(group => <optgroup key={group.label} label={group.label}>
     {group.items.map(image => <option key={image.id} value={image.id}>
@@ -119,7 +119,6 @@ function RegisterServerImage({ image, disabled, registration }: {
 
   if (result?.image.standard) return <p role="status">已登记为标准 Runtime。可在上方列表设为默认。</p>
   if (image.standard) return <p className="instance-muted">已通过标准 Runtime 校验，可在上方列表直接选择。</p>
-  if (!image.fingerprint) return <p className="instance-muted">镜像缺少 Runtime 构建指纹，无法登记为标准镜像。</p>
   return <>
     {result && <div role="status"><Notices value={result.image} /></div>}
     {result?.needs_evidence && <label className="instance-field">服务器构建证据绝对路径
@@ -136,7 +135,7 @@ function RegisterServerImage({ image, disabled, registration }: {
 /** 与实例镜像选择共用同一接口；归档来自服务器，清理范围固定为已展示候选。 */
 export function RuntimeImageMaintenance({ call, images, onImagesChanged, active = true, loading = false }: {
   call: Call
-  images: readonly RuntimeImageMaintenanceImage[]
+  images?: readonly RuntimeImageMaintenanceImage[]
   onImagesChanged(): void | Promise<void>
   active?: boolean
   loading?: boolean
@@ -153,7 +152,8 @@ export function RuntimeImageMaintenance({ call, images, onImagesChanged, active 
   const inFlight = useRef(false)
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  const selected = images.find(image => image.id === imageId)
+  const candidates = images?.filter(image => image.standard || image.registrable) ?? []
+  const selected = candidates.find(image => image.id === imageId)
   useEffect(() => { if (imageId && !selected) setImageId(null) }, [imageId, selected])
   const disabled = !active || Boolean(busy)
   const registration = useRuntimeImageRegistration(execute, onImagesChanged)
@@ -192,13 +192,14 @@ export function RuntimeImageMaintenance({ call, images, onImagesChanged, active 
     <details className="instance-create-advanced" open>
       <summary>从服务器选择镜像</summary>
       <div className="instance-create-advanced-body">
-        <label className="instance-field">服务器镜像<select aria-label="服务器镜像" className="instance-field-input" value={selected?.id ?? ''} disabled={disabled || loading || !images.length} onChange={event => {
+        <label className="instance-field">服务器镜像<select aria-label="服务器镜像" className="instance-field-input" value={selected?.id ?? ''} disabled={disabled || loading || !candidates.length} onChange={event => {
           setImageId(event.target.value)
           setDetail(null)
           setUsage(null)
           setError('')
           registration.reset()
-        }}><option value="" disabled>选择本机镜像</option><ServerImageOptions images={images} /></select></label>
+        }}><option value="" disabled>选择 Runtime 镜像</option><ServerImageOptions images={candidates} /></select></label>
+        {images && !loading && !candidates.length && <p className="instance-muted">服务器上没有可用的 Runtime 镜像候选，可导入镜像归档。</p>}
         {imageId === null && <p role="status">所选镜像已不在服务器列表中，请重新选择。</p>}
         {selected && <RegisterServerImage image={selected} disabled={disabled || loading} registration={registration} />}
         <details className="instance-create-advanced">
