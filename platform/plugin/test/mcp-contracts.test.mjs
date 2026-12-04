@@ -17,9 +17,11 @@ import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { probeMcpContract, contractService } from '../src/mcp/contract-probe.ts'
+import { contractTools } from '../src/mcp/contract-tools.ts'
 import { startMcpContractMonitor, watchMcpContract } from '../src/mcp/contract-monitor.ts'
 import { compositionConfig, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
+import { bindPlatformEntry } from '../src/platform-entry.ts'
 import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
 import { mcpCutoverBackup, seedMcpPredecessors } from './mcp-cutover-fixture.mjs'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
@@ -39,6 +41,12 @@ async function fixture(t, customize) {
       if (replies.specStatus === 0) return
       if (replies.specStatus !== 200) return response.writeHead(replies.specStatus).end()
       if (replies.token && request.headers.authorization !== 'Bearer ' + replies.token) return response.writeHead(401).end()
+      if (replies.etag) {
+        replies.validators ??= []
+        replies.validators.push(request.headers['if-none-match'])
+        response.setHeader('ETag', replies.etag)
+        if (request.headers['if-none-match'] === replies.etag) return response.writeHead(304).end()
+      }
       const forecast = get(replies.renamed ? 'forecast_v2' : replies.operation ?? 'forecast')
       if (replies.units !== undefined) forecast.parameters.push({ name: 'units', in: 'query', required: replies.units, schema: { type: 'string' } })
       return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
@@ -62,7 +70,13 @@ async function fixture(t, customize) {
     for await (const part of request) body += part
     const message = JSON.parse(body)
     if (message.id === undefined) return response.writeHead(202).end()
-    const result = message.method === 'initialize' ? { protocolVersion: replies.version, capabilities: { tools: { listChanged: replies.listChanged } },
+    if (replies.nativeResource && message.method === 'resources/templates/list') {
+      return response.writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } }))
+    }
+    const result = message.method === 'resources/list' ? { resources: [replies.nativeResource] }
+      : message.method === 'initialize' ? { protocolVersion: replies.version, capabilities: { tools: { listChanged: replies.listChanged },
+        ...(replies.nativeResource ? { resources: {} } : {}) },
       serverInfo: { name: 'weather-test', version: '1' } } : { tools: [{ name: 'forecast', inputSchema: {
         type: 'object', properties: { city: { type: 'string' } }, ...(replies.nativeRequired ? { required: ['city'] } : {}),
       } }] }
@@ -82,6 +96,53 @@ async function fixture(t, customize) {
       nativeStream.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n')
     } }
 }
+
+test('后台 OpenAPI 探测复用 ETag 并读取变更后的规范', async t => {
+  const { openapi, replies } = await fixture(t)
+  replies.etag = '"initial"'
+  replies.token = 'fixture-weather-key'
+  const server = { ...openapi, apiKey: replies.token }
+  const first = await probeMcpContract(server)
+  assert.ok(first.catalog)
+  const unchanged = await probeMcpContract(server)
+  assert.deepEqual(unchanged.catalog, first.catalog)
+  replies.etag = '"changed"'
+  replies.renamed = true
+  const changed = await probeMcpContract(server)
+  assert.deepEqual(changed.catalog.tools.map(tool => tool.name), ['calendar', 'forecast_v2'])
+  assert.deepEqual(replies.validators, [undefined, '"initial"', '"initial"'])
+})
+
+test('后台 OpenAPI 探测恢复过期的登录凭据', async t => {
+  let token = 'initial'
+  let logins = 0
+  const { openapi } = await fixture(t, (request, response) => {
+    if (request.url === '/login') {
+      logins++
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ token }))
+      return true
+    }
+    if (request.url === '/spec' && request.headers.authorization !== token) {
+      response.writeHead(401).end()
+      return true
+    }
+    return false
+  })
+  const server = { ...openapi, authType: 'login', loginUrl: new URL('/login', openapi.specUrl).href,
+    loginUsername: 'test', loginPassword: 'test' }
+  assert.ok((await probeMcpContract(server)).catalog)
+  token = 'renewed'
+  assert.ok((await probeMcpContract(server)).catalog)
+  assert.equal(logins, 2)
+})
+
+test('上游未实现资源模板列表时仍可发布原生工具和资源', async t => {
+  const { mcp, replies } = await fixture(t)
+  replies.nativeResource = { name: 'sample', uri: 'fixture:/sample' }
+  const { catalog } = await probeMcpContract(mcp)
+  assert.deepEqual(catalog.tools.map(tool => tool.name), ['forecast'])
+  assert.deepEqual(catalog.nativeResources, { resources: [replies.nativeResource], resourceTemplates: [] })
+})
 
 test('C-EXT-03 只降级受必填字段或接口改名影响的操作，旧目录可恢复', async t => {
   const { replies, openapi } = await fixture(t)
@@ -367,6 +428,30 @@ test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍�
 
 const postgresFile = process.env.HEP_TEST_MCP_POSTGRES_FILE
 
+test('已验证的 MCP 目录跨读取器复用，保留故障前目录并限制连接作用域', { skip: !postgresFile }, async t => {
+  const { data } = isolatedWorkspace(t, 'hep-mcp-last-good-')
+  const store = createMcpContractStore(data, postgresFile)
+  const { openapi, replies } = await fixture(t)
+  const service = contractService(openapi)
+  const first = await probeMcpContract(openapi)
+  assert.equal((await store.observe(service, first)).state, 'ready')
+  replies.specStatus = 503
+  const failure = await probeMcpContract(openapi)
+  assert.equal((await store.observe(service, failure)).state, 'unreachable')
+  const read = contractTools(createMcpContractStore(data, postgresFile)).publishedCatalog
+  const retained = await read(openapi)
+  assert.deepEqual(retained.resourceTemplates.map(template => template.name), ['calendar', 'forecast'])
+  assert.match(retained.issue, /stage=specification state=unreachable observed_at=/)
+  assert.deepEqual((await read({ ...openapi, apiKey: 'changed' })).resourceTemplates, [])
+  replies.specStatus = 200
+  replies.units = false
+  const recovery = await probeMcpContract(openapi)
+  assert.equal((await store.observe(service, recovery)).state, 'ready')
+  const refreshed = await read(openapi)
+  assert.equal(refreshed.issue, undefined)
+  assert.equal(refreshed.resourceTemplates.find(template => template.name === 'forecast').inputSchema.properties.units.type, 'string')
+})
+
 function readAudit({ data, program, env }) {
   const command = fileURLToPath(new URL('../../hep.mts', import.meta.url))
   const result = spawnSync(process.execPath, [command, 'db', 'audit', '--root', program, '--data-root', data,
@@ -481,7 +566,7 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.notEqual(independent.specUrl, openapi.specUrl)
   const independentBaseline = await store.observe(contractService(independent), await probeMcpContract(independent))
   assert.equal(independentBaseline.state, 'ready')
-  assert.equal(independentBaseline.lkgDigest, baseline.lkgDigest)
+  assert.notEqual(independentBaseline.lkgDigest, baseline.lkgDigest)
   const original = await store.retainedCatalog(openapi.id, baseline.lkgDigest)
   const compositionHandler = createMcpHandler(data, { compositionsFile, servers: () => [openapi, independent], contracts: store })
   const { acceptContract, assertContract } = contractTools(store)
@@ -633,6 +718,7 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
 
 test('管理端保存天气服务凭据后自动探测并清除 401 授权失效', { skip: !postgresFile, timeout: 15000 }, async t => {
   const { root, data, program } = isolatedWorkspace(t, 'hep-mcp-save-probe-')
+  bindPlatformEntry(data, 'http://127.0.0.1/hep/')
   const { openapi, replies } = await fixture(t)
   replies.operation = 'weather_credential_check'
   replies.token = 'fixture-weather-key'

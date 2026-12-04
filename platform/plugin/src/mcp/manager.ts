@@ -21,7 +21,7 @@ import { resolveGroupResourceAddress } from '../../../../plugins/mcp-manager/res
 import { workspaceConfigPath } from '../workspace.ts'
 import { mcpRegistryEnabled, type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
 import type { McpConfiguration } from './store.ts'
-import type { ContractStatus, RetainedToolCatalog } from '../../../mcp/contracts.mts'
+import type { ContractStatus, PublishedCatalog, RetainedToolCatalog } from '../../../mcp/contracts.mts'
 import type { McpHttpDiagnostic, McpLocalTransport } from './client-http.ts'
 
 export const { name, Config, validateConfiguration } = manager
@@ -112,6 +112,7 @@ export interface PlatformMcpServices {
   saveRegistry?(revision: string, value: McpConfiguration): Promise<McpCredentialProjection>
   acceptContract?(current: () => any, digest: string, signal?: AbortSignal): Promise<ContractStatus>
   retainedTools?(server: unknown, error?: unknown): Promise<RetainedToolCatalog | undefined>
+  publishedCatalog?(server: unknown): Promise<PublishedCatalog>
 }
 
 export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
@@ -216,6 +217,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     platformMcpLocalTransport: platform?.mcpLocalTransport,
     platformExecute: execute,
     platformRetainedTools: platform?.retainedTools,
+    platformPublishedCatalog: platform?.publishedCatalog,
     platformAssertToolContract: platform?.assertContract,
     ...(businessRuntime ? {
       // 引用成员仅供组服务内部调用，不自动变成主/子角色的新底层MCP客户端。

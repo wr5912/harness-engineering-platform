@@ -164,6 +164,7 @@ export function snapshot(config: any) {
     const expected = serverFingerprint(server)
     const groupTransport = config.platformTransportForServer?.(server)
     const platformFetch = groupTransport?.fetch ?? config.platformFetchForServer?.(server)
+    let publication: Promise<any> | undefined
     const assertCurrent = () => {
       const current = config.servers.get().find((item: any) => item.id === server.id)
       if (!current || current.enabled === false || serverFingerprint(current) !== expected) throw new Error('MCP 当前连接或工具范围已变化')
@@ -172,6 +173,8 @@ export function snapshot(config: any) {
       platformToolResources: true, platformAssertCurrent: assertCurrent,
       platformMcpObserver: config.platformMcpObserver, platformMcpLocalTransport: config.platformMcpLocalTransport,
       platformRetainedTools: config.platformRetainedTools, platformAssertToolContract: config.platformAssertToolContract,
+      platformPublishedCatalog: config.platformPublishedCatalog && !server.platformComposition && !server.platformSource && !groupTransport
+        ? (active: any) => publication ??= config.platformPublishedCatalog(active) : undefined,
       platformRequestHeaders: config.platformExecute?.requestHeaders,
       platformExecute: config.platformExecute ? (operation: any, dispatch: (signal: AbortSignal) => Promise<any>, signal?: AbortSignal) =>
         config.platformExecute(operation, (controlledSignal: AbortSignal) => { assertCurrent(); return dispatch(controlledSignal) }, signal) : undefined }
@@ -214,19 +217,34 @@ async function serverTools(server: any): Promise<any[]> {
   }
 }
 
+async function publishedCatalog(server: any, unavailable: string[]) {
+  if (!server.platformPublishedCatalog) return
+  const catalog = await server.platformPublishedCatalog(server)
+  if (catalog.issue) unavailable.push(`${server.id}: ${catalog.issue}`)
+  return catalog
+}
+
+async function publishedTools(server: any, unavailable: string[]): Promise<any[]> {
+  return (await publishedCatalog(server, unavailable))?.tools ?? serverTools(server)
+}
+
 async function retainedServerTools(server: any, error?: unknown) {
   try { return await server.platformRetainedTools?.(server, error) }
   catch { return undefined }
 }
 
 async function liveServerTools(server: any): Promise<any[]> {
-  if (server.platformLocalGroup) return server.platformLocalGroup.tools(server.platformSignal)
+  if (server.platformLocalGroup) return server.platformLocalGroup.tools(server.platformSignal, server.platformCatalogIssues)
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return server.platformToolResources ? source.businessTools : source.tools
   }
   const items = await traceMcpCatalog(server, selected => discover(selected, 'native:tools',
-    active => withClient(active, client => listCatalog(client, 'tools', active.platformSignal))))
+    active => withClient(active, client => listCatalog(client, 'tools', active.platformSignal, meta => {
+      if (!server.platformConnection && !server.platformGroup) return
+      const issues = (meta[GROUP_DISCOVERY_META_KEY] as { unavailable?: unknown })?.unavailable
+      if (Array.isArray(issues)) server.platformCatalogIssues?.push(...issues.filter(isCatalogIssue))
+    }))))
   return sourceCatalog(server, items)
 }
 
@@ -320,6 +338,9 @@ export type GroupVersion = 1 | 2
 
 export const GROUP_TARGET_META_KEY = 'io.deepseek.dsh/mcp-group-target'
 export const GROUP_DISCOVERY_META_KEY = 'io.deepseek.dsh/mcp-group-discovery'
+function isCatalogIssue(issue: unknown): issue is string {
+  return typeof issue === 'string' && /^[A-Za-z0-9_-]{1,32}: stage=(transport|initialize|catalog|specification|publication) state=[a-z_]{1,32}( observed_at=[\dT:.Z+-]{1,32})?$/.test(issue)
+}
 export const GROUP_TOOL_META_KEY = 'io.deepseek.dsh/mcp-group-tool'
 
 function fixedCompositionRequest(meta?: Record<string, unknown>): boolean {
@@ -391,20 +412,23 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
   const digest = createHash('sha256').update(JSON.stringify([groupTargetDigest(target, 2), target.group.members,
     target.servers.map(server => [server.id, server.specUrl, server.url, server.platformSource?.endpoint])])).digest('hex')
   const cached = groupResourceBindings.get(target.group.id)
-  const previous = cached?.digest === digest ? cached : undefined
+  const localCatalog = target.servers.some(server => server.platformPublishedCatalog)
+  const previous = !localCatalog && cached?.digest === digest ? cached : undefined
   // 调用只刷新其来源；其他已选名称仍占位，冲突判断不依赖对方在线。
   const requestedServers = requestedName === undefined ? undefined : new Set<string>([
     ...target.group.members.filter(member => member.names.some(name => name === requestedName || v2ToolName(member.serverId, name) === requestedName)).map(member => member.serverId),
     ...(previous?.resources.filter(resource => resource.item.name === requestedName
       || resourceToolName(resource.server.id, resource.kind, resource.item) === requestedName).map(resource => resource.server.id) ?? []),
   ])
-  const catalogs = await Promise.all(target.group.members.map(async (member: any) => {
+  const catalogs = Promise.all(target.group.members.map(async (member: any) => {
     const server = target.servers.find(item => item.id === member.serverId && item.enabled)
     if (!server) return []
     if (server.draftBindingError) unavailable.push(`${server.id}: stage=discovery operation=draft-binding state=unavailable; ${server.draftBindingError}`)
     const selected = member.names.filter((name: string) => server.tools?.mode !== 'selected' || server.tools.names.includes(name))
     let tools: any[] = []
-    if (selected.length && (!requestedServers || requestedServers.has(server.id))) try { tools = await serverTools({ ...server, platformSignal: signal ?? server.platformSignal }) }
+    if (selected.length && (!requestedServers || requestedServers.has(server.id) || server.platformPublishedCatalog)) try {
+      tools = await publishedTools({ ...server, platformSignal: signal ?? server.platformSignal }, unavailable)
+    }
     catch (error) { if (signal?.aborted) throw error; unavailable.push(server.id) }
     // 暂时离线或失效的已选名称仍占用身份，防止同名工具悄然换成其他来源。
     return selected.flatMap((name: string) => {
@@ -413,12 +437,15 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
         name, kind: 'tool', aliases: [v2ToolName(server.id, name)] }))
     })
   }))
-  const bindings = catalogs.flat()
   const scopedResources = previous && requestedServers?.size
   const resourceIssues: string[] = []
+  // 混合目录中的资源发现可以降级，为已发布工具进入首轮会话留出时间。
+  const limitResourceDiscovery = requestedName === undefined && target.group.members.some(member => member.names.length)
   // DSH 可沿用已发现的工具目录；网关冷启动时先重建资源名称映射，核对冲突后才调用。
-  const resources = await resourceToolsFor(scopedResources ? { ...target,
-    group: { ...target.group, members: target.group.members.filter(member => requestedServers.has(member.serverId)) } } : target, signal, resourceIssues)
+  const [toolCatalogs, resources] = await Promise.all([catalogs, resourceToolsFor(scopedResources ? { ...target,
+    group: { ...target.group, members: target.group.members.filter(member => requestedServers.has(member.serverId)) } } : target,
+  signal, resourceIssues, limitResourceDiscovery)])
+  const bindings = toolCatalogs.flat()
   unavailable.push(...resourceIssues)
   const resourceDiscoveryFailed = target.group.members.some(member => resourceIssues.includes(member.serverId))
   if (!previous && requestedName !== undefined && resourceDiscoveryFailed) {
@@ -428,7 +455,7 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
   if (previous) for (const resource of previous.resources) {
     if (!resources.some(item => item.uri === resource.uri)) resources.push({ ...resource, tool: undefined })
   }
-  if (!scopedResources) groupResourceBindings.set(target.group.id, { digest, resources })
+  if (!localCatalog && !scopedResources) groupResourceBindings.set(target.group.id, { digest, resources })
   for (const resource of resources) {
     const { server, kind, item, tool } = resource
     const equivalent = (server.specUrl || server.platformSource?.kind === 'openapi') && bindings.find(binding => binding.server.id === server.id && binding.sourceName === item.name
@@ -462,7 +489,7 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
 
 export async function toolsFor(target: Target, version: GroupVersion = 1, signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
   if (target.kind === 'agent') {
-    const tools = await serverTools({ ...target.server, platformSignal: signal ?? target.server.platformSignal })
+    const tools = await publishedTools({ ...target.server, platformSignal: signal ?? target.server.platformSignal }, unavailable)
     return tools.filter((tool: any) => !target.server.tools || target.server.tools.mode === 'all'
       || target.server.tools.names.includes(tool.name))
   }
@@ -472,7 +499,7 @@ export async function toolsFor(target: Target, version: GroupVersion = 1, signal
   const catalogs = await Promise.all(target.group.members.filter(member => member.names.length).map(async member => {
     const server = target.servers.find(item => item.id === member.serverId && item.enabled)
     if (!server) return { member, server, tools: [] as any[] }
-    const tools = await serverTools({ ...server, platformSignal: signal ?? server.platformSignal })
+    const tools = await publishedTools({ ...server, platformSignal: signal ?? server.platformSignal }, unavailable)
     return { member, server, tools }
   }))
   for (const { member, server, tools } of catalogs) {
@@ -521,7 +548,9 @@ function sourceTemplate(value: string): { template: any; variableNames: string[]
   return { template, variableNames, requiredNames }
 }
 
-export async function resourceCatalog(server: any, kind: 'r' | 't'): Promise<any[]> {
+export async function resourceCatalog(server: any, kind: 'r' | 't', unavailable?: string[]): Promise<any[]> {
+  const catalog = unavailable && await publishedCatalog(server, unavailable)
+  if (catalog) return kind === 'r' ? catalog.resources : catalog.resourceTemplates
   if (server.platformLocalGroup) return server.platformLocalGroup.resources(kind, server.platformSignal)
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
@@ -595,7 +624,8 @@ function openApiTemplateBindings(server: any, selected: string[], source: any, u
   })
 }
 
-async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
+async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: AbortSignal, unavailable: string[] = [],
+  discoverySignal = signal, execution = false): Promise<any[]> {
   const result: any[] = []
   const uris = new Set<string>()
   const catalogs = await Promise.all(target.group.members.map(async member => {
@@ -604,15 +634,18 @@ async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: 
     if (!server || !selected.length) return { member, server, selected, catalog: [] as any[] }
     let catalog: any[]
     try {
-      const active = { ...server, platformSignal: signal ?? server.platformSignal }
+      const active = { ...server, platformSignal: discoverySignal ?? server.platformSignal }
       if (kind === 't' && server.specUrl && !server.platformSource) {
-        const source = await server.platformOpenApi.loadOpenApi(active)
+        const published = !execution && await publishedCatalog(active, unavailable)
+        const source = published || await server.platformOpenApi.loadOpenApi(active)
+        if (published && !published.resourceTemplates.length) return { server, selected: [], catalog: [] }
         return { server, selected, catalog: source.resourceTemplates, source }
       }
-      catalog = await resourceCatalog(active, kind)
+      catalog = await resourceCatalog(active, kind, execution ? undefined : unavailable)
+      if (!execution && active.platformPublishedCatalog && !catalog.length) return { server, selected: [], catalog }
     }
     catch (error) {
-      if (signal?.aborted) throw error
+      if (execution || signal?.aborted) throw error
       return { member, server, selected, catalog: [] as any[], failed: true }
     }
     return { member, server, selected, catalog }
@@ -654,8 +687,9 @@ export async function resourcesFor(target: GroupTarget, kind: 'r' | 't', signal?
     ? { ...item, uri } : { ...item, uriTemplate: `${uri}{?${parsed.variableNames.join(',')}}` })
 }
 
-async function resourceToolsFor(target: GroupTarget, signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
-  const selected = (await Promise.all((['r', 't'] as const).map(kind => selectedResources(target, kind, signal, unavailable)))).flat()
+async function resourceToolsFor(target: GroupTarget, signal?: AbortSignal, unavailable: string[] = [], limited = false): Promise<any[]> {
+  const discoverySignal = limited ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(2500)]) : signal
+  const selected = (await Promise.all((['r', 't'] as const).map(kind => selectedResources(target, kind, signal, unavailable, discoverySignal)))).flat()
   return selected.map(binding => {
     const { server, kind, item, parsed } = binding
     const inputSchema = kind === 'r' ? { type: 'object', properties: {}, additionalProperties: false }
@@ -674,11 +708,16 @@ export async function callSelectedTool(target: Target, version: GroupVersion, na
   const fixed = fixedCompositionRequest(meta)
   let owner = target.kind === 'group' && version === 2 ? undefined : toolOwner(target, name, version)
   if (target.kind === 'group' && version === 2) {
-    const bindings = await groupToolBindings(target, signal, [], name)
+    const unavailable: string[] = []
+    const bindings = await groupToolBindings(target, signal, unavailable, name)
     const matches = bindings.filter(binding => binding.name === name || binding.aliases.includes(name))
     if (matches.length > 1 || matches.some(binding => binding.conflict)) throw new Error('MCP 分组工具名冲突，请调整分组选择并重新发现')
     const binding = matches[0]?.aliasResources?.[name] ?? matches[0]
-    if (!binding || (!binding.tool && !(binding.kind === 'tool' && binding.server.platformComposition))) throw new Error('工具不属于当前 MCP 范围或来源当前不可用')
+    if (!binding || (!binding.tool && !(binding.kind === 'tool' && binding.server.platformComposition))) {
+      const unavailableSource = binding && unavailable.find(issue => isCatalogIssue(issue) && issue.startsWith(`${binding.server.id}: `))
+      if (unavailableSource) throw new Error(`MCP 来源目录暂不可用（${unavailableSource}，本次未发起上游操作）`)
+      throw new Error('工具不属于当前 MCP 范围或来源当前不可用')
+    }
     if (fixed && binding.kind !== 'tool') throw new Error('固定组合工具不属于当前 MCP 来源')
     owner = { server: binding.server, rawName: binding.sourceName }
     if (binding.kind !== 'tool') {
@@ -686,7 +725,7 @@ export async function callSelectedTool(target: Target, version: GroupVersion, na
       const violations = validateJsonSchemaValue(tool.inputSchema, args, '')
       if (violations.length) throw new Error(`资源工具参数无效：${violations.join('; ')}`)
       const query = Object.entries(args).map(([key, value]) => `${key}=${(Array.isArray(value) ? value : [value]).map(item => encodeURIComponent(String(item))).join(',')}`).join('&')
-      const response = binding.source ? await readBoundOpenApiTemplate(binding, uri, args, assertCurrent)
+      const response = binding.source?.operations ? await readBoundOpenApiTemplate(binding, uri, args, assertCurrent)
         : await readGroupResource(target, parsed && query && !server.specUrl ? `${uri}?${query}` : uri, signal, assertCurrent,
           server.specUrl ? args : undefined)
       // DSH 将嵌入资源显示为占位符；正文通过 text 交给模型，原始内容保留在 structuredContent。
@@ -744,11 +783,16 @@ export async function readGroupResource(target: GroupTarget, uri: string, signal
   const server = target.servers.find(item => item.id === proxy.serverId && item.enabled)
   if (proxy.groupId !== target.group.id || !server || !selected.length) throw new Error('Resource URI 不属于当前 MCP 分组')
   if (proxy.kind === 't' && server.specUrl && !server.platformSource) {
-    const bindings = await selectedResources({ ...target, group: { ...target.group, members: [member] } }, 't', signal)
+    const bindings = await selectedResources({ ...target, group: { ...target.group, members: [member] } }, 't', signal, [], signal, true)
     const published = new Set<string>(bindings.map(binding => binding.item.uriTemplate))
     const matched = resolveGroupResourceAddress(server, proxy.sourceUri, published)
     const binding = bindings.find(binding => binding.item.uriTemplate === matched)
     if (!binding) throw new Error('Resource URI 不属于当前 MCP 分组或已不可用')
+    if (args !== undefined) {
+      const violations = validateJsonSchemaValue(binding.item.inputSchema, args, '')
+      if (violations.length) throw new Error(`资源工具参数已变化：${violations.join('; ')}`)
+      return readBoundOpenApiTemplate(binding, uri, args, assertCurrent)
+    }
     const values = templateValues(proxy.query, binding.parsed.variableNames)
     if (binding.parsed.requiredNames.some((name: string) => !Object.hasOwn(values, name))) throw new Error('Resource URI 模板缺少路径参数')
     const wireValues = Object.fromEntries(Object.entries(values)
@@ -848,14 +892,14 @@ function transientDiscoveryFailure(error: unknown): boolean {
   return false
 }
 
-async function discoverMountedTools(server: any, lifetime: AbortSignal) {
+async function discoverMountedTools(server: any, lifetime: AbortSignal, issues: string[] = []) {
   const signal = server.platformSignal ? AbortSignal.any([lifetime, server.platformSignal]) : lifetime
   const timeoutMs = Number.isSafeInteger(server.platformTimeoutMs) && server.platformTimeoutMs > 0
     ? Math.min(server.platformTimeoutMs, 10_000) : 10_000
   const discover = async (timeout: AbortSignal) => {
     signal.throwIfAborted()
     server.platformAssertCurrent?.()
-    const tools = await serverTools({ ...server, platformSignal: AbortSignal.any([signal, timeout]) })
+    const tools = await publishedTools({ ...server, platformSignal: AbortSignal.any([signal, timeout]), platformCatalogIssues: issues }, issues)
     signal.throwIfAborted()
     server.platformAssertCurrent?.()
     return tools
@@ -911,7 +955,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
       return result
     }
     return { ...server, platformLocalGroup: {
-      tools: (signal?: AbortSignal) => run(target => toolsFor(target, 2, signal)),
+      tools: (signal?: AbortSignal, issues?: string[]) => run(target => toolsFor(target, 2, signal, issues)),
       call: (name: string, args: any, meta?: Record<string, unknown>, signal?: AbortSignal) =>
         run((target, assertTarget) => callSelectedTool(target, 2, name, args, meta, signal, assertTarget), meta),
       resources: (kind: 'r' | 't', signal?: AbortSignal) => run(target => resourcesFor(target, kind, signal)),
@@ -1062,7 +1106,8 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     const enabled = selected.filter(server => server.enabled && (server.platformLocalGroup
       || !connectionIssue(server) && (server.platformComposition || server.specUrl || resolvedUrl(server))))
     // 并发发现有界执行；单个上游失败时，其余工具仍可装载。
-    const discoveries = await Promise.allSettled(enabled.map(server => discoverMountedTools(server, signal)))
+    const catalogIssues = enabled.map((): string[] => [])
+    const discoveries = await Promise.allSettled(enabled.map((server, index) => discoverMountedTools(server, signal, catalogIssues[index])))
     signal.throwIfAborted()
     for (const [index, server] of enabled.entries()) {
       const result = discoveries[index]
@@ -1072,11 +1117,15 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
         unavailable.add(server.id)
         continue
       }
+      const issues = [...new Set(catalogIssues[index].filter(isCatalogIssue))]
+      if (issues.length) {
+        unavailable.add(server.id)
+        ctx.logger?.warn(`MCP 服务 ${server.id} 的平台发布目录状态：${issues.join('；')}`)
+      } else unavailable.delete(server.id)
       const discoveredTools = result.value.filter((item: any) => server.tools.mode === 'all' || server.tools.names.includes(item.name))
       const signature = JSON.stringify(discoveredTools)
       const existing = scopes.get(server.id)
       if (existing?.signature === signature) {
-        unavailable.delete(server.id)
         continue
       }
       if (existing) {
@@ -1156,7 +1205,6 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
             })
           }
         }
-        unavailable.delete(server.id)
       } catch (error) {
         scopes.delete(server.id)
         await scope.dispose()

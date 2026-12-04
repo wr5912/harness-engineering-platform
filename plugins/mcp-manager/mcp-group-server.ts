@@ -35,11 +35,14 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
     const mcp = new McpServer({ name: target.kind === 'group' ? target.group.id : serverName(target.server),
       version: '0.1.0' }, { capabilities: target.kind === 'agent' || target.kind === 'group' && version === 2
         ? { tools: {}, resources: {} } : { tools: {} } })
+    const listingMeta = (unavailable: string[]) => ({
+      ...(digest ? { [GROUP_TARGET_META_KEY]: version === 1 ? { digest } : { digest, version } } : {}),
+      ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable: [...new Set(unavailable)].sort() } } : {}),
+    })
     mcp.server.setRequestHandler('tools/list', async (request: any, extra: any) => runRequest('tools/list', request, async () => {
       const unavailable: string[] = []
       const tools = await toolsFor(target, version, extra?.mcpReq?.signal ?? extra?.signal, unavailable); assertTarget()
-      return { tools: sourceWireCatalog(target, tools), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: version === 1 ? { digest } : { digest, version },
-        ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
+      return { tools: sourceWireCatalog(target, tools), _meta: listingMeta(unavailable) }
     }))
     mcp.server.setRequestHandler('tools/call', async (request: any, extra: any) => runRequest('tools/call', request, async () => {
       assertTarget(request)
@@ -53,17 +56,15 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
         const signal = extra?.mcpReq?.signal ?? extra?.signal
         const unavailable: string[] = []
         const resources = target.kind === 'group' ? await resourcesFor(target, 'r', signal, unavailable)
-          : (await resourceCatalog({ ...target.server, platformSignal: signal }, 'r'))
-        assertTarget(); return { resources: sourceWireCatalog(target, resources), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
-          ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
+          : (await resourceCatalog({ ...target.server, platformSignal: signal }, 'r', unavailable))
+        assertTarget(); return { resources: sourceWireCatalog(target, resources), _meta: listingMeta(unavailable) }
       }))
       mcp.server.setRequestHandler('resources/templates/list', async (request: any, extra: any) => runRequest('resources/templates/list', request, async () => {
         const signal = extra?.mcpReq?.signal ?? extra?.signal
         const unavailable: string[] = []
         const resourceTemplates = target.kind === 'group' ? await resourcesFor(target, 't', signal, unavailable)
-          : (await resourceCatalog({ ...target.server, platformSignal: signal }, 't'))
-        assertTarget(); return { resourceTemplates: sourceWireCatalog(target, resourceTemplates), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
-          ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
+          : (await resourceCatalog({ ...target.server, platformSignal: signal }, 't', unavailable))
+        assertTarget(); return { resourceTemplates: sourceWireCatalog(target, resourceTemplates), _meta: listingMeta(unavailable) }
       }))
       mcp.server.setRequestHandler('resources/read', async (request: any, extra: any) => runRequest('resources/read', request, async () => {
         assertTarget(request)

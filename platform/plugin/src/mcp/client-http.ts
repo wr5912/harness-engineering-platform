@@ -135,7 +135,8 @@ export function validateUrl(value: string): string {
   return url.href
 }
 
-export async function listCatalog(client: any, kind: 'tools' | 'resources' | 'resourceTemplates', signal?: AbortSignal): Promise<any[]> {
+export async function listCatalog(client: any, kind: 'tools' | 'resources' | 'resourceTemplates', signal?: AbortSignal,
+  onMetadata?: (meta: Record<string, unknown>) => void): Promise<any[]> {
   const capability = kind === 'tools' ? 'tools' : 'resources'
   if (typeof client.getServerCapabilities === 'function' && !client.getServerCapabilities()?.[capability]) return []
   const method = kind === 'tools' ? 'listTools' : kind === 'resources' ? 'listResources' : 'listResourceTemplates'
@@ -144,7 +145,8 @@ export async function listCatalog(client: any, kind: 'tools' | 'resources' | 're
   let cursor: string | undefined
   do {
     if (cursors.size >= MAX_CATALOG_ITEMS) budget.fail('分页次数', MAX_CATALOG_ITEMS, kind)
-    const page = await client[method](cursor ? { cursor } : undefined, { signal })
+    const page = await client[method](cursor ? { cursor } : undefined, { signal, cacheMode: 'refresh' })
+    if (page._meta) onMetadata?.(page._meta)
     for (const item of page[kind]) {
       if (items.length >= MAX_CATALOG_ITEMS) budget.fail('目录条目', MAX_CATALOG_ITEMS, kind)
       budget.value(item, String(item.name ?? item.uri ?? item.uriTemplate ?? kind)); items.push(item)

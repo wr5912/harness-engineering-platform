@@ -21,6 +21,7 @@ type ContractRow = {
   drifted_tools: string[]
   protocol_version: string | null
   pending_digest?: string | null
+  stage?: ContractStatus['stage']
 }
 
 function artifactRelative(digest: string, workspaceId?: string): string {
@@ -80,6 +81,7 @@ async function saveCatalog(workspace: Workspace, catalog: ContractCatalog, diges
 
 function statusOf(row: ContractRow | undefined): ContractStatus | undefined {
   return row?.observed_at ? { at: row.observed_at.toISOString(), state: row.status, drift: row.drifted_tools,
+    ...(row.stage ? { stage: row.stage } : {}),
     ...(row.lkg_tools_digest ? { lkgDigest: row.lkg_tools_digest } : {}),
     ...(row.status === 'spec_drift' && row.pending_digest ? { pendingDigest: row.pending_digest } : {}),
     ...(row.protocol_version ? { protocolVersion: row.protocol_version } : {}) } : undefined
@@ -127,7 +129,9 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
     async status(ids: string[]) {
       if (!ids.length) return new Map<string, ContractStatus>()
       const { rows } = await sql<(ContractRow & { service_key: string })>`
-        select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest
+        select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest,
+          (select probe.stage from hep.contract_probes probe where probe.service_id = service.id and probe.at = service.observed_at
+            and probe.stage != 'tool' limit 1) as stage
         from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
         where ${currentWorkspace} and service_key = any(${ids}::text[])`.execute(sharedReadStore(urlFile))
       return new Map(rows.flatMap(row => {
@@ -222,7 +226,7 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           auth_kind = ${service.authKind}, observed_at = ${observation.at}, protocol_version = ${version}, status = ${state},
           drifted_tools = ${drift}::text[], lkg_tools_digest = ${lkgDigest}, lkg_spec_digest = ${service.kind === 'openapi' ? lkgDigest : null},
           contract_artifact_id = coalesce(${artifactId ?? null}, contract_artifact_id) where id = ${id}`.execute(transaction)
-        return statusOf({ observed_at: new Date(observation.at), status: state, drifted_tools: drift,
+        return statusOf({ observed_at: new Date(observation.at), status: state, stage, drifted_tools: drift,
           lkg_tools_digest: lkgDigest, protocol_version: version, pending_digest: candidateDigest })!
       }))
     },

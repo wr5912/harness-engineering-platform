@@ -699,6 +699,7 @@ export function createManager(React: any) {
       const currentCheck = checkOf(editingServer)
       const contractLabels = { ready: '合同探测通过', unreachable: '上游不可达', auth_failed: '授权失效',
         protocol_incompatible: '协议不兼容', spec_drift: '规范漂移', tool_error: '工具调用失败' }
+      const contractStages = { transport: '连接上游', initialize: '初始化 MCP', catalog: '列举 MCP 目录', specification: '读取 OpenAPI 规范' }
       const contractOf = server => server && !serverDraftChanged(server) ? state.contractStatuses?.[server.id] : undefined
       const currentContract = contractOf(editingServer)
       const acceptCurrentContract = async () => {
@@ -955,6 +956,8 @@ export function createManager(React: any) {
                   {currentContract && (contractLabels[currentContract.state] || currentContract.drift?.length > 0) && <div>
                     <p role="status">{currentContract.state === 'ready' && currentContract.drift?.length ? '合同已确认' : contractLabels[currentContract.state]}
                       {currentContract.drift?.length > 0 && <> · {currentContract.state === 'ready' ? '已移除工具' : '待复核工具'} {currentContract.drift.join('、')}</>}
+                      {currentContract.stage && contractStages[currentContract.stage] && <> · {contractStages[currentContract.stage]}</>}
+                      {currentContract.state !== 'ready' && <> · {currentContract.lkgDigest ? '已保留上次通过的合同记录' : '等待首次验证目录'}</>}
                       {currentContract.at && <> · 最近合同探测 <time dateTime={currentContract.at}>{currentContract.at}</time></>}
                     </p>
                     {currentContract.state === 'auth_failed' && servicePane !== 'connection' && <button type="button" onClick={() => setServicePane('connection')}>更新凭据</button>}

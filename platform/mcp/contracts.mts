@@ -4,18 +4,22 @@ export type ContractError = 'unreachable' | 'auth_failed' | 'protocol_incompatib
 export type ContractStage = 'transport' | 'initialize' | 'catalog' | 'specification' | 'tool'
 export type ContractToolDefinition = { name: string; description?: string; inputSchema: unknown; outputSchema?: unknown }
 export type RetainedToolCatalog = { tools: ContractToolDefinition[]; drift: string[]; unavailable: boolean }
+export type PublishedCatalog = { tools: any[]; resources: any[]; resourceTemplates: any[]; issue?: string }
 export type ContractTool = {
   name: string
   route?: string
   fixed: string
   fields?: Record<string, { digest: string; required: boolean }>
   definition?: ContractToolDefinition
+  publication?: { tool?: any; resource?: any; template?: any }
 }
-export type ContractCatalog = { tools: ContractTool[]; protocolVersion?: string; removed?: string[] }
+export type ContractCatalog = { tools: ContractTool[]; protocolVersion?: string; removed?: string[];
+  connection?: string; nativeResources?: Omit<PublishedCatalog, 'tools' | 'issue'> }
 export type ContractService = { id: string; kind: 'openapi' | 'mcp'; url: string; authKind: string }
 export type ContractObservation =
   { at: string; latencyMs: number } & ({ catalog: ContractCatalog } | { error: ContractError; stage: ContractStage })
-export type ContractStatus = { at: string; state: 'ready' | ContractError; drift: string[]; lkgDigest?: string; pendingDigest?: string; protocolVersion?: string }
+export type ContractStatus = { at: string; state: 'ready' | ContractError; drift: string[]; stage?: ContractStage;
+  lkgDigest?: string; pendingDigest?: string; protocolVersion?: string }
 
 const annotations = new Set(['description', 'title', 'examples', 'example', '$comment', 'externalDocs'])
 const unordered = new Set(['required', 'enum', 'type'])
@@ -105,6 +109,7 @@ export function compareCatalog(previous: ContractCatalog | undefined, candidate:
     if (tool.route && renamedRoutes.has(tool.route)) drift.add(tool.name)
     if (!drift.has(tool.name)) lkg.set(tool.name, tool)
   }
+  if (drift.size && previous.connection && previous.connection !== candidate.connection) return { lkg: previous, drift: [...drift].sort() }
   const removed = previous.removed?.filter(name => !lkg.has(name))
   return { lkg: { ...candidate, tools: [...lkg.values()].sort((a, b) => a.name.localeCompare(b.name)),
     ...(removed?.length ? { removed } : {}) }, drift: [...drift].sort() }

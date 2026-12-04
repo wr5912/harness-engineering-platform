@@ -43,7 +43,7 @@ export async function discover<T>(server: any, kind: string, run: (server: any) 
         if (jobs.get(key) === current) jobs.delete(key)
         current.dispose()
       }
-      reject(new Error(`服务 ${server.id}：发现${signal.reason?.name === 'TimeoutError' ? '超过 20 秒期限（含排队）' : '已取消'}`))
+      reject(new Error(`服务 ${server.id}：发现${signal.reason?.name === 'TimeoutError' ? '超过 20 秒期限（含排队）' : '已取消'}`, { cause: signal.reason }))
     }
     signal.addEventListener('abort', aborted, { once: true })
     job.dispose = () => signal.removeEventListener('abort', aborted)

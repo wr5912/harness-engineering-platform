@@ -143,13 +143,15 @@ test('服务合同区分授权失败并打开现有凭据字段，正常服务�
 })
 
 test('服务合同授权恢复后显示最新探测结果，不要求再手动连接测试', () => {
-  const contractStatuses = { 'biz-soc-framework': { state: 'auth_failed', at: '2026-11-23T08:00:00Z', drift: [] } }
+  const contractStatuses = { 'biz-soc-framework': { state: 'auth_failed', stage: 'specification',
+    lkgDigest: 'ad'.repeat(32), at: '2026-11-23T08:00:00Z', drift: [] } }
   const ui = editor({ contractStatuses })
   ui.setServerId(ui.server.id)
   assert.match(ui.text(ui.serviceButton(ui.server.id)), /授权失效/)
   ui.button('工具与调试').props.onClick()
   ui.render()
   assert.ok(ui.button('更新凭据'))
+  assert.match(ui.text(ui.render()), /读取 OpenAPI 规范.*已保留上次通过的合同记录/)
 
   const recoveredAt = '2026-11-23T08:01:00Z'
   contractStatuses[ui.server.id] = { state: 'ready', at: recoveredAt, drift: [] }
@@ -159,7 +161,7 @@ test('服务合同授权恢复后显示最新探测结果，不要求再手动�
   assert.equal(ui.text(badge), '合同探测通过')
   assert.equal(badge.props['data-state'], 'verified')
   assert.ok(ui.nodes().some(node => node.type === 'time' && node.props.dateTime === recoveredAt))
-  assert.doesNotMatch(ui.text(ui.render()), /授权失效|连接成功/)
+  assert.doesNotMatch(ui.text(ui.render()), /授权失效|连接成功|已保留上次通过的合同记录/)
   assert.equal(ui.button('更新凭据'), undefined)
 })
 

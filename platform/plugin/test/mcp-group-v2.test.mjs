@@ -225,6 +225,38 @@ test('v2 调用按来源路由，健康工具与资源工具不等待无关挂�
   await assert.rejects(call('slow', {}), /timeout|aborted/i, '只取消真正挂起的目标调用')
 })
 
+test('v2 混合分组的慢 OpenAPI 资源发现不阻塞首轮工具目录', async t => {
+  const manager = await managerModule(t)
+  const healthy = await fixtureMcp(t, 'healthy', [])
+  let online = false
+  const upstream = await serve(t, (_request, response) => {
+    if (!online) return
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ openapi: '3.0.0',
+      paths: { '/incidents': { get: { operationId: 'pending_incidents', parameters: [
+        { name: 'id', in: 'query', schema: { type: 'string' } },
+      ], responses: { 200: { description: 'OK' } } } } } }))
+  })
+  const servers = [
+    { id: 'healthy', enabled: true, url: healthy, tools: { mode: 'all', names: [] } },
+    { id: 'soc', enabled: true, specUrl: `${upstream}/spec`, tools: { mode: 'selected', names: [] } },
+  ]
+  const groups = [{ id: 'mixed', members: [
+    { serverId: 'healthy', names: ['echo'], resourceUris: [], resourceTemplates: [] },
+    { serverId: 'soc', names: [], resourceUris: [], resourceTemplates: [`${upstream}/incidents{?id}`] },
+  ] }]
+  const group = await groupServer(t, manager, servers, groups)
+  const client = await group.client(2)
+  const catalog = await client.listTools(undefined, { signal: AbortSignal.timeout(4500) })
+  assert.deepEqual(catalog.tools.map(tool => tool.name), ['echo'])
+  assert.ok(catalog._meta['io.deepseek.dsh/mcp-group-discovery'].unavailable.includes('soc'))
+  const result = await client.callTool({ name: 'echo', arguments: { value: 'ok' } }, { signal: AbortSignal.timeout(1500) })
+  assert.equal(result.content[0].text, 'healthy:ok')
+
+  online = true
+  const recovered = await client.listTools()
+  assert.deepEqual(recovered.tools.map(tool => tool.name).sort(), ['echo', 'pending_incidents'])
+})
+
 async function groupServer(t, manager, servers, groups, methods = [], rpcRequests = [], overrides = {}) {
   const routes = []
   const origin = await serve(t, (request, response) => {
@@ -252,6 +284,58 @@ async function groupServer(t, manager, servers, groups, methods = [], rpcRequest
   }
   return { origin, context, token, client, rpcRequests }
 }
+
+test('平台公开目录在冷启动和重复列举时均不访问上游', async t => {
+  const manager = await managerModule(t)
+  let upstreamRequests = 0
+  let hang = true
+  const upstream = await serve(t, (request, response) => {
+    upstreamRequests++
+    assert.equal(request.url, '/spec')
+    if (!hang) response.writeHead(503).end()
+  })
+  const address = `${upstream}/incidents{?id}`
+  const servers = [
+    { id: 'native', enabled: true, url: upstream, tools: { mode: 'all', names: [] } },
+    { id: 'soc', enabled: true, specUrl: `${upstream}/spec`, tools: { mode: 'all', names: [] } },
+    { id: 'new', enabled: true, url: upstream, tools: { mode: 'all', names: [] } },
+  ]
+  const groups = [{ id: 'snapshot', members: [
+    { serverId: 'native', names: ['echo'], resourceUris: [], resourceTemplates: [] },
+    { serverId: 'soc', names: [], resourceUris: [], resourceTemplates: [address] },
+    { serverId: 'new', names: ['unverified'], resourceUris: [], resourceTemplates: [] },
+  ] }]
+  const echo = { name: 'echo', inputSchema: { type: 'object' } }
+  const template = { name: 'pending_incidents', uriTemplate: address,
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    httpOperation: { method: 'GET', path: '/incidents' } }
+  const { client, origin, token } = await groupServer(t, manager, servers, groups, [], [], {
+    platformPublishedCatalog: async server => ({
+      tools: server.id === 'native' ? [echo] : [],
+      resources: [], resourceTemplates: server.id === 'soc' ? [template] : [],
+      issue: server.id === 'new' ? 'stage=catalog state=pending' : server.id === 'soc' ? 'stage=specification state=unreachable' : undefined,
+    }),
+  })
+  const source = new Client({ name: 'catalog-source-test', version: '1' })
+  t.after(() => source.close())
+  await source.connect(new StreamableHTTPClientTransport(new URL('/mcp/servers/soc/v2', origin), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  }))
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const group = await client(2)
+    const catalog = await group.listTools(undefined, { signal: AbortSignal.timeout(1500) })
+    assert.deepEqual(catalog.tools.map(tool => tool.name).sort(), ['echo', 'pending_incidents'])
+    assert.deepEqual(new Set(catalog._meta['io.deepseek.dsh/mcp-group-discovery'].unavailable),
+      new Set(['new: stage=catalog state=pending', 'soc: stage=specification state=unreachable']))
+    assert.equal((await group.listResourceTemplates(undefined, { signal: AbortSignal.timeout(1500) })).resourceTemplates.length, 1)
+    assert.equal((await source.listResourceTemplates(undefined, { signal: AbortSignal.timeout(1500) })).resourceTemplates[0]?.uriTemplate, address)
+  }
+  assert.equal(upstreamRequests, 0)
+  hang = false
+  const group = await client(2)
+  await assert.rejects(group.callTool({ name: 'pending_incidents', arguments: {} }), /读取接口规范失败.*HTTP 503/)
+  assert.equal(upstreamRequests, 1)
+})
 
 test('原生 MCP 目录链路的编号跨发布入口到本机服务，超时和响应仅记录固定诊断字段', { timeout: 30_000 }, async t => {
   const manager = await managerModule(t)

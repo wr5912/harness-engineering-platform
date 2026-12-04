@@ -8,6 +8,8 @@ import { serviceFetch, openApiError, type OpenApiStage } from '../../platform/pl
 
 const MAX_DOCUMENT = 2 * 1024 * 1024
 const MAX_RESULT = 1024 * 1024
+const MAX_VALIDATED_DOCUMENTS = 16
+const validatedDocuments = new Map<string, { text: string; etag: string | null; modified: string | null; authenticated: boolean }>()
 export const OPENAPI_RESPONSE_META_KEY = 'io.deepseek.dsh/openapi-response'
 
 function requestSignal(server: any): AbortSignal {
@@ -103,7 +105,7 @@ async function authorizedFetch(server: any, url: URL, init: RequestInit, spec?: 
   }
   let result = await request()
   // 已派发的业务写请求不因 401 自动重放；规格发现仍可刷新凭据重试。
-  if (result.response.status === 401 && server.authType === 'login' && !controlled && !server.platformContractProbe) {
+  if (result.response.status === 401 && server.authType === 'login' && !controlled) {
     await result.response.body?.cancel()
     const state = loginState(server)
     if (state.token === result.credential) state.token = undefined
@@ -113,24 +115,63 @@ async function authorizedFetch(server: any, url: URL, init: RequestInit, spec?: 
 }
 
 export function loadOpenApi(server: any): Promise<any> {
-  return discover(server, 'openapi', loadOpenApiDocument).then(source => ({ ...source, server }))
+  return discover(server, server.platformContractProbe ? 'openapi:contract' : 'openapi', loadOpenApiDocument)
+    .then(source => ({ ...source, server }))
+}
+
+function rememberSpecification(key: string, response: Response, body: string, authenticated: boolean) {
+  const previous = response.status === 304 ? validatedDocuments.get(key) : undefined
+  const etag = response.headers.get('etag') ?? previous?.etag ?? null
+  const modified = response.headers.get('last-modified') ?? previous?.modified ?? null
+  validatedDocuments.delete(key)
+  if (!etag && !modified) return
+  if (/\bno-store\b/i.test(response.headers.get('cache-control') ?? '') || response.headers.get('vary') === '*') return
+  validatedDocuments.set(key, { text: body, etag, modified, authenticated })
+  if (validatedDocuments.size > MAX_VALIDATED_DOCUMENTS) validatedDocuments.delete(validatedDocuments.keys().next().value!)
+}
+
+async function readSpecification(server: any, specUrl: string, url: string, stage: OpenApiStage) {
+  const key = server.platformContractProbe ? createHash('sha256').update(JSON.stringify([server.id, specUrl, url,
+    server.insecureSkipVerify, server.authType, server.authHeader, server.apiKey, server.loginUrl,
+    server.loginUsername, server.loginPassword, server.loginTokenPath])).digest('hex') : undefined
+  const previous = key ? validatedDocuments.get(key) : undefined
+  const headers = new Headers()
+  if (previous?.etag) headers.set('If-None-Match', previous.etag)
+  if (previous?.modified) headers.set('If-Modified-Since', previous.modified)
+  const request = { headers, signal: requestSignal(server) }
+  let authenticated = previous?.authenticated ?? false
+  const authorized = async () => (await authorizedFetch(server, new URL(url), request, undefined, undefined, undefined, stage)).response
+  let response = authenticated ? await authorized() : await serviceFetch(server, url, request, stage)
+  if (!authenticated && [401, 403].includes(response.status) && (server.authType === 'login' || server.apiKey)) {
+    await response.body?.cancel()
+    authenticated = true
+    headers.delete('If-None-Match')
+    headers.delete('If-Modified-Since')
+    response = await authorized()
+  }
+  if (key && response.status === 304 && previous?.authenticated === authenticated) {
+    rememberSpecification(key, response, previous.text, authenticated)
+    return previous.text
+  }
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw openApiError(new Error(`HTTP ${response.status} ${response.statusText}`), { stage, url, httpStatus: response.status })
+  }
+  const body = await limitedText(response, MAX_DOCUMENT)
+  if (key) rememberSpecification(key, response, body, authenticated)
+  return body
+}
+
+function isResourceOperation(item: any): boolean {
+  return item.method === 'get' && !item.body && item.parameters.every((parameter: { name: string; in: string }) =>
+    ['path', 'query'].includes(parameter.in) && !structuredSchema(item.inputSchema.properties[parameter.name])
+    && (parameter.in !== 'query' || /^[A-Za-z0-9_.-]+$/.test(parameter.name)))
 }
 
 async function loadOpenApiDocument(server: any): Promise<any> {
   assertConnectionReady(server)
   const specUrl = validateSpecUrl(server.specUrl)
-  const description = await readApiDescription(specUrl, async (url, stage) => {
-    let response = await serviceFetch(server, url, { signal: requestSignal(server) }, stage)
-    if ([401, 403].includes(response.status) && (server.authType === 'login' || server.apiKey)) {
-      await response.body?.cancel()
-      response = (await authorizedFetch(server, new URL(url), { signal: requestSignal(server) }, undefined, undefined, undefined, stage)).response
-    }
-    if (!response.ok) {
-      await response.body?.cancel()
-      throw openApiError(new Error(`HTTP ${response.status} ${response.statusText}`), { stage, url, httpStatus: response.status })
-    }
-    return limitedText(response, MAX_DOCUMENT)
-  })
+  const description = await readApiDescription(specUrl, (url, stage) => readSpecification(server, specUrl, url, stage))
   const { spec, base, operations } = description
   const catalogBudget = new DiscoveryBudget(`OpenAPI 服务 ${server.id || new URL(specUrl).host}`)
   const tools: any[] = []
@@ -138,12 +179,9 @@ async function loadOpenApiDocument(server: any): Promise<any> {
   const resourceTemplates: any[] = []
   const readable: any[] = []
   for (const item of operations.values()) {
-    const { name, method, path, body, raw, uri, description, inputSchema, httpOperation } = item
+    const { name, raw, uri, description, inputSchema, httpOperation } = item
     const parameters: { name: string; in: string }[] = item.parameters
-    const queryReadable = method === 'get' && parameters.some(parameter => parameter.in === 'query')
-    if (method === 'get' && !body && parameters.every(parameter => ['path', 'query'].includes(parameter.in)
-      && !structuredSchema(inputSchema.properties[parameter.name])
-      && (parameter.in !== 'query' || /^[A-Za-z0-9_.-]+$/.test(parameter.name)))) {
+    if (isResourceOperation(item)) {
       readable.push(item)
       const info = { name, title: raw.summary, description, httpOperation, mimeType: 'application/json',
         inputSchema: { ...inputSchema, additionalProperties: false } }
@@ -153,7 +191,7 @@ async function loadOpenApiDocument(server: any): Promise<any> {
           + (queryNames.length ? `{?${queryNames.join(',')}}` : '') })
       }
       else resources.push({ ...info, uri })
-      if (queryReadable) tools.push({ name, title: raw.summary, description, httpOperation, inputSchema })
+      if (parameters.some(parameter => parameter.in === 'query')) tools.push({ name, title: raw.summary, description, httpOperation, inputSchema })
     } else {
       tools.push({ name, title: raw.summary, description, httpOperation, inputSchema })
     }
