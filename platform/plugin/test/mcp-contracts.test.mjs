@@ -729,8 +729,15 @@ test('相同 MCP 目录按工作区独立登记，继续读取且保留老路径
   const [original, peer] = paths
   const bytes = await readFile(original.absolute)
   assert.deepEqual(await readFile(peer.absolute), bytes)
-  assert.deepEqual(await one.retainedCatalog(service.id, digest), catalog)
-  assert.deepEqual(await two.retainedCatalog(service.id, digest), catalog)
+  await Promise.all(Array.from({ length: 8 }, async (_, index) => {
+    const store = index % 2 === 0 ? one : two
+    const [statuses, catalogs, retained] = await Promise.all([
+      store.status([service.id]), store.catalogs([service.id]), store.retainedCatalog(service.id, digest),
+    ])
+    assert.equal(statuses.get(service.id)?.lkgDigest, digest)
+    assert.deepEqual(catalogs.get(service.id), catalog)
+    assert.deepEqual(retained, catalog)
+  }))
 
   const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(postgresFile))

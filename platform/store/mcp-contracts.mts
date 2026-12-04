@@ -8,7 +8,7 @@ import { compareCatalog, contractDigest, type ContractCatalog, type ContractErro
 import { workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { appendAuditEvent } from './audit.mts'
-import { createStore, databaseUrlFile, readDatabaseUrl } from './store.mts'
+import { createStore, databaseUrlFile, readDatabaseUrl, sharedReadStore } from './store.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const serviceId = /^[A-Za-z0-9_-]{1,64}$/
@@ -126,34 +126,28 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
     },
     async status(ids: string[]) {
       if (!ids.length) return new Map<string, ContractStatus>()
-      return use(async db => {
-        const { rows } = await sql<(ContractRow & { service_key: string })>`
-          select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest
-          from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
-          where ${currentWorkspace} and service_key = any(${ids}::text[])`.execute(db)
-        return new Map(rows.flatMap(row => {
-          const status = statusOf(row)
-          return status ? [[row.service_key, status] as const] : []
-        }))
-      })
+      const { rows } = await sql<(ContractRow & { service_key: string })>`
+        select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest
+        from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+        where ${currentWorkspace} and service_key = any(${ids}::text[])`.execute(sharedReadStore(urlFile))
+      return new Map(rows.flatMap(row => {
+        const status = statusOf(row)
+        return status ? [[row.service_key, status] as const] : []
+      }))
     },
     async catalogs(ids: string[]) {
       if (!ids.length) return new Map<string, ContractCatalog>()
-      return use(async db => {
-        const { rows } = await sql<{ service_key: string; lkg_tools_digest: string }>`
-          select service_key, lkg_tools_digest from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
-          where ${currentWorkspace} and service_key = any(${ids}::text[]) and lkg_tools_digest is not null`.execute(db)
-        return new Map(await Promise.all(rows.map(async row =>
-          [row.service_key, await readCatalog(workspace, row.lkg_tools_digest)] as const)))
-      })
+      const { rows } = await sql<{ service_key: string; lkg_tools_digest: string }>`
+        select service_key, lkg_tools_digest from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+        where ${currentWorkspace} and service_key = any(${ids}::text[]) and lkg_tools_digest is not null`.execute(sharedReadStore(urlFile))
+      return new Map(await Promise.all(rows.map(async row =>
+        [row.service_key, await readCatalog(workspace, row.lkg_tools_digest)] as const)))
     },
     async retainedCatalog(serverId: string, digest: string) {
       if (!serviceId.test(serverId) || !digestPattern.test(digest)) return
-      return use(async db => {
-        const { rows } = await sql`select service.id from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
-          where ${currentWorkspace} and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(db)
-        if (rows.length) return readCatalog(workspace, digest)
-      })
+      const { rows } = await sql`select service.id from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+        where ${currentWorkspace} and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(sharedReadStore(urlFile))
+      if (rows.length) return readCatalog(workspace, digest)
     },
     async accept(service: ContractService, observation: ContractObservation, expected: string, actor: string): Promise<ContractStatus> {
       if (!serviceId.test(service.id) || !digestPattern.test(expected) || !('catalog' in observation)
