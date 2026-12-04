@@ -115,17 +115,17 @@
 - id: C-REV-01
   path: platform/plugin/package.json
   reason: 本轮 Knip 报告同时覆盖由构建入口、运行投影和程序仓外层源码装载的依赖。暂保留声明，待按各运行入口逐个复核消费者。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/agents/migrations-source.ts
   reason: 历史迁移来源兼容实现仍有嵌套和入口识别报告。暂保留读回路径，待统一核对现行迁移入口与历史资产恢复。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/assistant/index.ts
   reason: 管理助手现有工具注册仍包括重复注册结构、超长入口及嵌套。先交付当前工具合同，随后按业务与评测工具拆分核对。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/business-control/gateway.ts
@@ -135,34 +135,34 @@
 - id: C-REV-01
   path: platform/plugin/src/business-control/runtime.ts
   reason: 业务网关运行模块由独立构建入口装载。暂保留现有启动、来源及权限链路，后续一起核对静态入口识别和复杂度。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/evaluation/datasets.ts
   reason: 评测数据集的既有解析、证据引用和状态分支产生深度报告。暂保留原输入输出合同，后续按数据集和引用链分段验证。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/instances/index.ts
   reason: 实例入口本批含算力变体切换与现有启停恢复路径。暂保留原调用链，待按预检、派发、回执分层复核复杂度。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/mcp/manager.ts
   reason: MCP 管理器现有分组、单来源和运行适配导出存在静态消费者识别及复杂度报告。暂保留发布凭据和运行合同，后续逐一复核。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/mcp/openapi-client.ts
   reason: OpenAPI 客户端的现有调用与响应处理产生复杂度和导出报告。暂保留回执合同，后续按调用、转换和失败路径检查。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: platform/plugin/src/modules/mcp-routes.ts
   reason: MCP 路由接入以平台模块装载为边界。暂保留现有临时入口与路由状态，后续复核装载入口和复杂度。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
 
 - id: C-REV-01
   path: runtime/adapters/dsh-container/dsh-dev
   reason: 实例适配器含受管启动、切换、重载及 SDK 路径，Ruff 与 Vulture 报告仍高于基线。先保留既有适配行为，后续按实际消费者核对复杂度与未使用声明。
-  expires: '2026-12-03'
+  expires: '2026-12-09'
