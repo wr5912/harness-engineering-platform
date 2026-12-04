@@ -737,15 +737,15 @@ def runtime_env_names(contract: dict, analysis_workspace: str | None = None) -> 
 
 
 def existing_runtime_environment(args: argparse.Namespace, contract: dict,
-                                 current: tuple[Path, dict] | None) -> dict[str, str]:
-    """同一来源重启时，仅从本实例容器恢复调用环境未显式提供的声明变量。"""
+                                 current: tuple[Path, dict] | None, *, recorded_names: set[str] | None = None) -> dict[str, str]:
+    """同一来源重启时恢复声明变量；复用原 Compose 时只采用原容器的值。"""
     if current is None:
         return {}
     validate_existing_identity(args.name, current[1], contract, args.mode, args.analysis_workspace)
     names = required_env_names(contract, args.analysis_workspace)
     if args.analysis_workspace is None:
         names += source_optional_env_names(contract)
-    missing = set(names) - os.environ.keys()
+    missing = set(names) - os.environ.keys() if recorded_names is None else recorded_names
     if not missing:
         return {}
     require_docker_registration(args.name, current[1])
@@ -2091,7 +2091,7 @@ def assert_reload_source(contract: dict) -> None:
         fail("重载期间来源已变化，加载结果尚未核验；请重新预览")
 
 
-def verify_load_receipt(name: str, contract: dict, expected: dict) -> dict:
+def verify_load_receipt(name: str, contract: dict, expected: dict, *, retained: dict | None = None) -> dict:
     target, manifest = load_instance(name)
     generation = observe_generation(name, manifest)
     if not generation["running"]:
@@ -2114,6 +2114,8 @@ def verify_load_receipt(name: str, contract: dict, expected: dict) -> dict:
                 fail("实际加载回执属于前一运行代次，当前代次尚未核验；已保留当前服务，请刷新实例状态")
             current_source = asset_command("source", asset_contract(manifest), manifest)
             current_files = asset_command("applied", contract, manifest, directory=str(target))
+            if retained:
+                retained_applied_files(name, current_files, expected["files"], retained, generation)
             current = current_source["digest"] == expected["digest"] and current_files == expected["files"]
             receipt = {**receipt, **{key: expected[key] for key in ("source_files", "configuration_digest") if key in expected},
                        "verification": "runtime-observer", "container_id": generation["id"], "started_at": generation["started_at"]}
@@ -2171,7 +2173,227 @@ def reload_one(args: argparse.Namespace) -> None:
         command_up(launch)
 
 
+def retained_reload_helper(script: str, payload: dict, *args: str) -> dict:
+    result = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / script), *args], input=json.dumps(payload),
+                            text=True, capture_output=True, timeout=60)
+    if result.returncode:
+        fail(redact_secrets(result.stderr.strip()[-450:]) or "保留运行资产核验失败；未声明重载成功")
+    return json.loads(result.stdout)
+
+
+def retained_reload_snapshot(args: argparse.Namespace):
+    require_not_deleting(args.name)
+    contract, manifest, status = reload_snapshot(args.name)
+    target = instance_dir(args.name)
+    business = manifest.get("business_control") or {}
+    if (manifest.get("source_kind") != "business" or not manifest.get("source_id", "").startswith("business:")
+            or manifest.get("source_ref") or manifest.get("profile") != "web" or manifest.get("mcp_fixture")
+            or business.get("access_mode") != "anonymous" or manifest.get("retained_managed")
+            or manifest.get("mounts", {}).get("analysis_workspace") or target.resolve() != target):
+        fail("保留已装载目录复启只支持未做过此投影的实时来源托管免登录 Web 实例")
+    if status["status"] not in {"current", "pending_reload"} or (manifest.get("asset_reload_attempt") or {}).get("status") in {"running", "unknown"}:
+        fail("原运行代次没有可用的实际装载回执；未复启实例")
+    directory, sep, commit = args.retain_loaded_managed.partition("@")
+    if not sep or not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", directory) or not re.fullmatch(r"[a-f0-9]{40}", commit):
+        fail("保留目录参数必须是 managed 顶层插件目录名@40位小写Git提交")
+    if manifest.get("mount_modes", {}).get("managed") != "ro" or Path(manifest["mounts"]["managed"]).resolve() != Path(contract["managed"]).resolve():
+        fail("原实例不是登记来源的只读 managed 挂载；未复启实例")
+    expected_path = target / "asset-load/expected.json"
+    compose_path = target / "compose.yaml"
+    for path in (expected_path, compose_path, target / "instance.json"):
+        if path.resolve() != path or not path.is_file():
+            fail("原启动配置不是实例登记目录下的普通文件；未复启实例")
+    expected = json.loads(expected_path.read_bytes())
+    compose = compose_path.read_bytes()
+    plan = retained_reload_helper("retained-reload.mts", {
+        "directory": directory, "receipt": manifest["asset_load"], "expected": expected,
+        "source": asset_command("source", contract, manifest), "applied": asset_command("applied", contract, manifest),
+    })
+    spec = {"repository": contract["business_repository"], "agentId": manifest["agent_id"],
+            "name": directory, "commit": commit, "files": expected["files"]}
+    verified = retained_reload_helper("retained-managed.mts", spec)
+    if verified != {"directory": directory, "commit": commit, "fileCount": plan["retained_file_count"]}:
+        fail("保留目录候选与原装载清单不一致；未复启实例")
+    host = target / "retained-managed" / f"{directory}-{commit}"
+    retained = {"directory": directory, "commit": commit, "host": str(host), "file_count": verified["fileCount"]}
+    rendered, names = retained_reload_compose(compose, retained, args.name)
+    plan.update({"name": args.name, "source_id": manifest["source_id"], "port": manifest["port"],
+                 "image_id": manifest["image_id"], "access_mode": business["access_mode"],
+                 "current_asset_digest": status["current_digest"], "generation_digest": status["generation_digest"],
+                 "effective_asset_digest": expected["digest"], "effective_files_digest": manifest["asset_load"]["files_digest"],
+                 "compose_sha256": hashlib.sha256(compose).hexdigest(), "prior_observation": expected["nonce"],
+                 "retained_managed": retained, "retention": ["HOME", "sessions", "model", "port", "gateway_identity", "source"]})
+    plan["plan_digest"] = "sha256:" + hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return target, contract, manifest, expected, compose, rendered, names, spec, plan
+
+
+def retained_reload_compose(original: bytes, retained: dict, name: str) -> tuple[bytes, set[str]]:
+    compose = yaml.safe_load(original)
+    dsh = compose.get("services", {}).get("dsh", {})
+    volumes = dsh.get("volumes", [])
+    destination = f"/opt/dsh-managed/{retained['directory']}"
+    targets = [item.get("target", "") for item in volumes if isinstance(item, dict)]
+    parents = [item for item in volumes if isinstance(item, dict) and item.get("target") == "/opt/dsh-managed"]
+    if (len(parents) != 1 or len(targets) != len(volumes) or dsh.get("container_name") != name
+            or parents[0].get("type") != "bind" or parents[0].get("read_only") is not True
+            or any(path == destination or path.startswith(destination + "/") or path == "/opt/harness-candidate" for path in targets)):
+        fail("原 Compose 的 managed 挂载边界不适用于保留目录；未复启实例")
+    env = dsh.get("environment", [])
+    if not isinstance(env, list) or any(not isinstance(item, str) for item in env):
+        fail("原 Compose 的环境投影格式不适用；未复启实例")
+    names = {item for item in env if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", item)}
+    if any(key.startswith(("COMPOSE_", "DOCKER_", "DSH_", "HARNESS_")) or key in {"PATH", "HOME", "LD_PRELOAD"} for key in names):
+        fail("原 Compose 的继承环境含启动器保留变量；未复启实例")
+    mount = {"type": "bind", "source": retained["host"].replace("$", "$$"), "target": destination, "read_only": True}
+    volumes.insert(volumes.index(parents[0]) + 1, mount)
+    return yaml.safe_dump(compose, sort_keys=False, allow_unicode=True).encode(), names
+
+
+def retained_applied_files(name: str, current: list, expected: list, retained: dict, generation: dict | None = None) -> None:
+    destination = f"/opt/dsh-managed/{retained['directory']}"
+    prefix = destination + "/"
+
+    def outside(files):
+        return {item["path"]: item["sha256"] for item in files if not item["path"].startswith(prefix)}
+
+    if outside(current) != outside(expected):
+        fail("保留目录之外的运行资产已变化，未记录重载成功")
+    verified = retained_reload_helper("retained-reload.mts", {**retained, "files": expected}, "verify")
+    if verified.get("file_count") != retained["file_count"]:
+        fail("保留目录实体摘要核对失败")
+    if generation:
+        verify_retained_container_mounts(generation["id"], {
+            destination: (retained["host"], False), "/var/lib/dsh": (str(instance_dir(name) / "dsh-home"), True),
+        })
+
+
+def verify_retained_container_mounts(container: str, expected: dict) -> None:
+    inspected = run(["docker", "inspect", "--format", "{{json .Mounts}}", container])
+    mounts = json.loads(inspected.stdout)
+    for destination, (source, writable) in expected.items():
+        matches = [mount for mount in mounts if mount.get("Destination") == destination]
+        if (len(matches) != 1 or matches[0].get("Source") != source or matches[0].get("Type") != "bind"
+                or matches[0].get("RW") is not writable):
+            fail(f"未核对到实例 {destination} 的既有绑定与读写模式")
+
+
+def preflight_retained_compose(target: Path, name: str, rendered: bytes, retained: dict, environment: dict) -> None:
+    def normalized(command: list[str]) -> dict:
+        result = run([*command, "config", "--format", "json"], env=environment, check=False)
+        if result.returncode:
+            fail("无法展开原 Compose 或本次预览；未复启实例")
+        return json.loads(result.stdout)
+
+    original = normalized(compose_command(target, name))
+    with tempfile.TemporaryDirectory(prefix=".retained-reload-", dir=target) as stage:
+        preflight = Path(stage) / "compose.yaml"
+        preflight.write_bytes(rendered)
+        prospective = normalized(["docker", "compose", "--project-directory", str(target), "-p", project_name(name), "-f", str(preflight)])
+    vols = prospective["services"]["dsh"]["volumes"]
+    destination = f"/opt/dsh-managed/{retained['directory']}"
+    extra = [mount for mount in vols if mount.get("target") == destination]
+    if (len(extra) != 1 or extra[0].get("source") != retained["host"] or extra[0].get("type") != "bind"
+            or extra[0].get("read_only") is not True):
+        fail("Compose 未核对到唯一原资产只读挂载；未复启实例")
+    vols.remove(extra[0])
+    if original != prospective:
+        fail("展开的 Compose 还有其他变化；未复启实例")
+
+
+def reload_retained_managed(args: argparse.Namespace) -> None:
+    if len(args.name) != 1 or args.apply_source_mcp or args.model_policy:
+        fail("保留已装载目录复启只允许一个实例，不能同时同步 MCP 或重新投影模型")
+    args.name = args.name[0]
+    with (nullcontext() if args.dry_run else instance_startup_lock()):
+        target, contract, manifest, expected, compose, rendered, names, spec, plan = retained_reload_snapshot(args)
+        if args.dry_run:
+            print(json.dumps(plan, ensure_ascii=False))
+            return
+        if (args.expected_asset_digest != [plan["current_asset_digest"]] or args.expected_generation_digest != [plan["generation_digest"]]
+                or args.expected_retained_plan_digest != plan["plan_digest"]):
+            fail("复启的来源、代次或保留目录计划已变化；请使用同一预览的三个摘要，本次未执行")
+        home = image_switch_home_snapshot(manifest)
+        if Path(home["path"]) != target / "dsh-home" or (target / ".env").exists() or (target / ".env").is_symlink():
+            fail("无法在不重新投影环境的情况下保留原 HOME 与连接；未复启实例")
+        original_generation = observe_generation(args.name, manifest)
+        verify_retained_container_mounts(original_generation["id"], {
+            "/var/lib/dsh": (home["path"], True), "/opt/dsh-managed": (manifest["mounts"]["managed"], False),
+        })
+        running_image, image_unknown = running_dsh_image_id(args.name)
+        if image_unknown or running_image != plan["image_id"] or not IMAGE_ID_RE.fullmatch(running_image or ""):
+            fail("无法核对原容器正在使用的标准镜像；未复启实例")
+        runtime = {**manifest, "model_policy": {**manifest.get("model_policy", {}),
+                    "credential_refs": manifest.get("model_policy", {}).get("credential_env_names", [])}}
+        inherited = existing_runtime_environment(argparse.Namespace(name=args.name, mode=manifest["mode"], analysis_workspace=None),
+                                                 runtime, (target, manifest), recorded_names=names)
+        if not set(required_env_names(runtime)).issubset(names):
+            fail("原 Compose 缺少已登记的运行环境变量；未复启实例")
+        check_environment(runtime, environment=inherited)
+        environment = instance_compose_env(manifest)
+        for key in names:
+            environment.pop(key, None)
+        environment.update(inherited)
+        environment.update(COMPOSE_REMOVE_ORPHANS="false", COMPOSE_IGNORE_ORPHANS="true")
+        retained = plan["retained_managed"]
+        host = Path(retained["host"])
+        store = target / "retained-managed"
+        if store.resolve() != store or host.resolve() != host:
+            fail("保留资产目录不能为符号链接；未复启实例")
+        activity = image_switch_activity(manifest)
+        if activity.get("running_sessions") != 0:
+            fail("未确认测试实例空闲；未复启实例")
+        store.mkdir(exist_ok=True, mode=0o755)
+        if not host.exists():
+            with tempfile.TemporaryDirectory(prefix=".preflight-", dir=store) as stage:
+                candidate = Path(stage) / "candidate"
+                retained_reload_helper("retained-managed.mts", {**spec, "destination": str(candidate)})
+                if host.resolve() != host or host.exists():
+                    fail("保留目录在预检期间出现冲突；未复启实例")
+                os.rename(candidate, host)
+        retained_applied_files(args.name, asset_command("applied", contract, manifest), expected["files"], retained)
+        preflight_retained_compose(target, args.name, rendered, retained, environment)
+        if retained_reload_snapshot(args)[-1]["plan_digest"] != plan["plan_digest"] or image_switch_activity(manifest).get("running_sessions") != 0:
+            fail("预检后实例资产、代次或活跃会话已变化；未复启实例")
+        expected_path, compose_path = target / "asset-load/expected.json", target / "compose.yaml"
+        old_expectation = expected_path.read_bytes()
+        expected = {**expected, "nonce": secrets.token_hex(16)}
+        dispatched = False
+        try:
+            record_reload_attempt(args.name, "running", "按上次核验的闭包复启；不会同步当前来源的目录改动")
+            current = load_instance(args.name)[1]
+            current["retained_managed"] = retained
+            _atomic_replace(target / "instance.json", json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True).encode() + b"\n")
+            _atomic_replace(expected_path, json.dumps(expected, ensure_ascii=False).encode())
+            _atomic_replace(compose_path, rendered)
+            dispatched = True
+            run(compose_command(target, args.name, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", "dsh"),
+                env=environment, kill_group=True)
+            if not wait_for_instance_listener(args.name, manifest["port"]):
+                fail("复启后尚未核对到原实例监听，先查看状态和日志，不要重放")
+            image, unknown = running_dsh_image_id(args.name)
+            if unknown or image != plan["image_id"]:
+                fail("复启后的实例镜像尚未核验")
+            verify_image_switch_home(manifest, home)
+            status = verify_load_receipt(args.name, contract, expected, retained=retained)
+        except (SystemExit, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            if not dispatched:
+                _atomic_replace(expected_path, old_expectation)
+                _atomic_replace(compose_path, compose)
+                _atomic_replace(target / "instance.json", json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode() + b"\n")
+            else:
+                record_reload_attempt(args.name, "unknown", "复启结果未核验；保留只读挂载、HOME 与最后装载回执，先查状态，不自动重试")
+            raise
+        print(json.dumps({"name": args.name, "operation": "reload", "retention_verified": True,
+                          "plan_digest": plan["plan_digest"], "retained_managed": retained,
+                          "deferred_paths": plan["deferred_paths"], "asset_status": status}, ensure_ascii=False))
+
+
 def command_reload(args: argparse.Namespace) -> None:
+    if getattr(args, "retain_loaded_managed", None) is not None:
+        reload_retained_managed(args)
+        return
+    if getattr(args, "expected_retained_plan_digest", None) is not None:
+        fail("保留目录计划摘要只能用于按已装载目录复启")
     # 每个目标均进入现有 up/replace 的锁、预检和保留 HOME 路径；批次不重放失败项。
     import io
     from contextlib import redirect_stdout, redirect_stderr
@@ -4020,6 +4242,10 @@ def main() -> None:
     reload_parser.add_argument("--expected-asset-digest", action="append")
     reload_parser.add_argument("--expected-generation-digest", action="append")
     reload_parser.add_argument("--apply-source-mcp", action="store_true", help="显式同步来源 MCP 服务连接，保留其他 HOME 设置")
+    reload_parser.add_argument("--retain-loaded-managed", metavar="DIRECTORY@COMMIT",
+                               help="只复启一个既有免登录实例；以已核验的原字节保留一个 managed 插件目录，不更新其他资产")
+    reload_parser.add_argument("--expected-retained-plan-digest", metavar="SHA256",
+                               help="保留已装载目录复启的同一只读预览计划摘要")
     reload_parser.add_argument("--model-policy", help="既有平台实例的当前模型策略，保留登记的模型选择")
     reload_parser.set_defaults(handler=command_reload)
 
