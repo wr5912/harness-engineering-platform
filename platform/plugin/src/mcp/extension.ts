@@ -29,6 +29,7 @@ import type { LfxBundle } from './lfx-assets.ts'
 export type WorkflowContext = {
   runId: string; nodeId: string; signal: AbortSignal; shared: any
   sessionScoped?: true
+  callerModel?: string
   inputArtifact?(compositionId: string, artifactId: string, sourceRunId?: string): { filename: string; contentType: string; body: string }
   once?(key: string, call: () => Promise<unknown>): Promise<{ runId?: string; state: 'running' | 'responded' | 'unknown'; result?: unknown }>
   composition?(selection: { compositionId: string; versionId: string }, input: Record<string, any>): Promise<any>

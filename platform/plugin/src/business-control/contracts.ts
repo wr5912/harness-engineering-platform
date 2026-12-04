@@ -23,6 +23,8 @@ export interface ControlScope {
 }
 export interface BusinessContext {
   requestId: string; subject: Subject; scope: ControlScope; sourceDigest: string; invocationId?: string
+  /** 从原生 Session 的同一次模型工具调用取得，经 Runtime 签名传递。 */
+  callerModel?: string
   /** 来自已验证凭据；不含凭据值。 */
   identity?: { evidence: IdentityEvidence; expiresAt: string }
 }

@@ -14,7 +14,7 @@ import { setBusinessReportHeaderResolver } from '../business-control/reports.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
 import { McpConfigStore, readMcpRuntimeCatalog, type McpConfigurationView } from './store.ts'
 import type { CompositionExtension } from './extension.ts'
-import type { BusinessContext } from '../business-control/contracts.ts'
+import type { BusinessContext, InstanceBinding } from '../business-control/contracts.ts'
 import { withDraftInstance } from './draft-bindings.ts'
 import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, mountMcpServers } from './connections.ts'
 import { resolveGroupResourceAddress } from '../../../../plugins/mcp-manager/resource-address.ts'
@@ -251,6 +251,11 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       const selected = candidate?.routing ?? candidate?.binding ?? {}
       const gateway = control.config().gateway as Partial<BusinessGatewayConfig> | undefined
       const registered = gateway?.instances?.find(item => item.agentId === selected.agentId && item.instanceId === selected.instanceId)
+      const verify = (binding: InstanceBinding) => {
+        const logical = new URL(req.url || '/', 'http://localhost')
+        const path = ctx.webServer.publicPath(logical.pathname) + logical.search
+        return verifyBusinessAssertion(readBusinessSecret(gateway?.sharedSecretFile), req.headers, req.method || 'POST', path, binding, groupNonces)
+      }
       // 开发和匿名连接与普通 MCP 使用相同 Bearer；实例信息只用于草稿路由和 Run 关联。
       if (candidate?.routing && (!registered || control.isUnrestrictedInstance(selected))) {
         requireBusinessToken(req.headers.authorization, assetRoot)
@@ -262,7 +267,16 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
           try { context = typeof sessionId === 'string' ? control.contextForSession(sessionId) : undefined } catch { /* 关联信息不是接入门禁。 */ }
           if (context?.scope.instanceId !== instance.binding.instanceId) context = undefined
           if (context) context = { ...context, invocationId: candidate.routing?.invocationId ?? candidate.context?.invocationId }
-          businessGroupRequests.set(req, { binding: instance.binding, ...(context ? { context } : {}) })
+          let requestDigest: string | undefined
+          if (context && req.headers['x-harness-business-signature']) try {
+            const signed = verify(instance.binding)
+            const model = signed.context?.callerModel
+            if (signed.requestDigest && signed.context?.scope.sessionId === sessionId && typeof model === 'string' && model.trim() && model.length <= 256) {
+              context = { ...context, callerModel: model }
+              requestDigest = signed.requestDigest
+            }
+          } catch { /* Bearer access can proceed without model provenance. */ }
+          businessGroupRequests.set(req, { binding: instance.binding, context, requestDigest })
         } catch { /* 当前来源尚未登记时，正常 Bearer 连接仍可使用已发布服务。 */ }
         return true
       }
@@ -270,11 +284,8 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       let instance: Awaited<ReturnType<typeof resolveGatewayInstance>>
       try { instance = await resolveGatewayInstance(assetRoot, registered) }
       catch { throw new BusinessTransportError('binding', '业务实例来源或代次不匹配') }
-      const logical = new URL(req.url || '/', 'http://localhost')
-      const path = ctx.webServer.publicPath(logical.pathname) + logical.search
       let assertion: RuntimeAssertion
-      try { assertion = verifyBusinessAssertion(readBusinessSecret(gateway?.sharedSecretFile), req.headers,
-        req.method || 'POST', path, instance.binding, groupNonces) }
+      try { assertion = verify(instance.binding) }
       catch { throw new BusinessTransportError('signature', '已发布实例的签名无效、过期或已使用') }
       control.registerInstance(instance.binding)
       control.recordAgentAuthentication(instance.binding)
@@ -303,7 +314,11 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       if (!assertion) return managementDispatch(assetRoot, run)
       if (method !== 'hep/workflow/exchange' && control.isUnrestrictedInstance(assertion.binding)) {
         const scopedRun = () => withDraftInstance(assertion.binding, run)
-        return assertion.context ? withBusinessContext(assertion.context, scopedRun) : managementDispatch(assetRoot, scopedRun)
+        const context = assertion.context
+        if (!context) return managementDispatch(assetRoot, scopedRun)
+        const callerModel = assertion.requestDigest && method === 'tools/call' && assertion.requestDigest === businessRpcDigest(rpcRequest)
+          ? context.callerModel : undefined
+        return withBusinessContext({ ...context, callerModel }, scopedRun)
       }
       if (!control.enabled()) throw new BusinessTransportError('registration', '业务接入已关闭')
       const scopedRun = () => withDraftInstance(assertion.binding, run)
@@ -345,8 +360,15 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       let context: BusinessContext | undefined
       try { context = typeof sessionId === 'string' ? control.contextForSession(sessionId) : undefined }
       catch (error) { if (!unrestricted) throw error }
+      const invocationId = execution.callId
+      const message = typeof invocationId === 'string' && execution.agent?.session?.snapshotEvents?.()
+        .findLast((event: any) => event.type === 'assistant/message' && event.data.message?.source?.kind === 'model'
+          && event.data.message.content?.some((block: any) => block.type === 'tool-call' && block.id === invocationId))?.data.message
+      const model = message?.source?.model
+      const callerModel = typeof model === 'string' && model.trim() && model.length <= 256 ? model : undefined
+      const invocation = { invocationId, ...(callerModel ? { callerModel } : {}) }
       if (unrestricted) {
-        return context ? withBusinessContext({ ...context, invocationId: execution.callId }, run) : run()
+        return context ? withBusinessContext({ ...context, ...invocation }, run) : run()
       }
       if (runtime && (!sessionId || !context)) throw new Error('业务工具调用缺少受信 Session 归属')
       if (context) {
@@ -358,7 +380,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
           || active.sourceDigest !== context.sourceDigest)) throw new Error('业务工具调用的主体或实例与当前上下文不一致')
         if (runtime && active?.scope.sessionId && active.scope.sessionId !== sessionId
           && !runtime.isTrustedChildSession?.(active.scope.sessionId, sessionId)) throw new Error('业务工具调用的 Session 与当前上下文不一致')
-        return withBusinessContext({ ...context, invocationId: execution.callId }, run)
+        return withBusinessContext({ ...context, ...invocation }, run)
       }
       if (currentBusinessContext()) return run()
       return managementDispatch(assetRoot, run)

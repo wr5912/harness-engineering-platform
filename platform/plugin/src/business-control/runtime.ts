@@ -108,7 +108,8 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       if (actual.href !== expected) throw new Error('平台 MCP 请求目标已变化')
       const unrestricted = connection.control.isUnrestrictedInstance(connection.businessConfig.binding)
       let context: BusinessContext | undefined
-      try { context = sessionId ? connection.control.contextForSession(sessionId) : currentBusinessContext() }
+      const active = currentBusinessContext()
+      try { context = !sessionId || active?.scope.sessionId === sessionId ? active : connection.control.contextForSession(sessionId) }
       catch (error) { if (!unrestricted) throw error }
       if (!unrestricted && sessionId && !context) throw new Error('业务 MCP 请求缺少当前 Session')
       if (!unrestricted && context) connection.control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
@@ -120,24 +121,29 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       if (unrestricted) headers.set('authorization', `Bearer ${readMcpSharedToken(connection.businessConfig.assetRoot)}`)
       const outgoing = new Request(input, { ...init, method, headers, redirect: 'error' })
       let requestDigest: string | undefined
+      let provenanceKey: Buffer | undefined
       let signed = !unrestricted
       if (method === 'POST' && (signed || kind === 'group')) {
         const body = await outgoing.clone().text()
         if (Buffer.byteLength(body) > 64 * 1024) throw new Error('业务 MCP 请求体超过 64 KiB')
         const rpc = JSON.parse(body)
         signed ||= kind === 'group' && rpc?.method === 'hep/workflow/exchange'
-        if (signed) requestDigest = businessRpcDigest(rpc)
+        if (!signed && kind === 'group' && rpc?.method === 'tools/call' && context?.callerModel) {
+          try { provenanceKey = readBusinessSecret(connection.businessConfig.sharedSecretFile) } catch { /* Bearer access does not require a signing key. */ }
+        }
+        if (signed || provenanceKey) requestDigest = businessRpcDigest(rpc)
       }
-      const assertion: RuntimeAssertion = { binding: connection.businessConfig.binding,
-        ...(context ? { context } : {}), ...(requestDigest ? { requestDigest } : {}),
-        ...(signed ? { issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}) }
-      if (!signed) {
-        headers.set('x-harness-business-context', Buffer.from(JSON.stringify({ routing: {
+      const routing = unrestricted && !signed ? {
           agentId: connection.businessConfig.binding.agentId, instanceId: connection.businessConfig.binding.instanceId,
           ...(context?.scope.sessionId ? { sessionId: context.scope.sessionId } : {}),
           ...(context?.invocationId ? { invocationId: context.invocationId } : {}),
-        } })).toString('base64url'))
-      } else for (const [key, value] of Object.entries(signBusinessAssertion(readBusinessSecret(connection.businessConfig.sharedSecretFile), assertion, method,
+      } : undefined
+      const assertion = { binding: connection.businessConfig.binding,
+        ...(context ? { context } : {}), ...(requestDigest ? { requestDigest } : {}), ...(routing ? { routing } : {}),
+        ...(signed || provenanceKey ? { issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}) } satisfies RuntimeAssertion & { routing?: object }
+      if (!signed && !provenanceKey) {
+        headers.set('x-harness-business-context', Buffer.from(JSON.stringify({ routing })).toString('base64url'))
+      } else for (const [key, value] of Object.entries(signBusinessAssertion(provenanceKey ?? readBusinessSecret(connection.businessConfig.sharedSecretFile), assertion, method,
         actual.pathname + actual.search))) headers.set(key, value)
       return fetch(outgoing, { headers, redirect: 'error' })
     }

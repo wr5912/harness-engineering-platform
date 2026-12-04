@@ -492,7 +492,10 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
       ])
       const accepted = await runs.start({ config: frozenConfig, input: validated, catalog: frozenCatalog, version, executionId: runContext.execution_id, compositionId, owner }, workflow,
         workflowContext => {
-          if (owner && context) workflowContext.sessionScoped = true
+          if (owner && context) {
+            workflowContext.sessionScoped = true
+            workflowContext.callerModel = authority?.callerModel
+          }
           if (owner && context && typeof validated.run_id === 'string') {
             workflowContext.inputArtifact = (source, artifact, sourceRunId = validated.run_id) => {
               if (typeof sourceRunId !== 'string') throw new Error('缺少原运行标识')

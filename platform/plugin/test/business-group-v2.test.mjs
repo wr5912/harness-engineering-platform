@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
-import { businessAssertionHeaders, businessRpcDigest, resolveBusinessInstance, signBusinessAssertion } from '../lib/business-gateway.js'
+import { businessAssertionHeaders, businessRpcDigest, resolveBusinessInstance, signBusinessAssertion, verifyBusinessAssertion } from '../lib/business-gateway.js'
 import { useFileMcpRegistries, writeMcpFixture } from '../../testkit/mcp.mts'
 import { runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
@@ -23,6 +23,44 @@ test('业务 RPC 摘要递归忽略对象键顺序，保留数组顺序与 JSON 
     businessRpcDigest({ method: 'tools/call', params: { values: [null] } }))
   assert.notEqual(businessRpcDigest(first), businessRpcDigest({ ...reordered,
     params: { ...reordered.params, arguments: { ...reordered.params.arguments, values: [2, 1] } } }))
+})
+
+test('匿名 Runtime 保留 Bearer，并将实际调用模型连同工具请求摘要签名', async t => {
+  useFileMcpRegistries(t)
+  const root = mkdtempSync(join(tmpdir(), 'business-group-model-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const token = 'a'.repeat(64)
+  mkdirSync(join(root, 'config'))
+  writeMcpFixture(join(root, 'config/mcp-manager.json'), { servers: [], groups: [], sharedToken: token })
+  const secret = randomBytes(48), sharedSecretFile = join(root, 'business.secret')
+  writeFileSync(sharedSecretFile, secret)
+  const binding = { workspaceId: 'workspace', agentId: 'soc', instanceId: 'soc-instance',
+    runtimeGeneration: 'generation', sourceDigest: 'source' }
+  const session = { scope: { ...binding, sessionId: 'session-model' }, sourceDigest: binding.sourceDigest }
+  const { BusinessConnection } = await import('../lib/business-runtime.js')
+  const request = { method: 'tools/call', params: { name: 'submit', arguments: { decision: 'original' } } }
+  const server = createServer((_req, res) => res.end('{}'))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)) })
+  const base = `http://127.0.0.1:${server.address().port}/hep/`
+  bindPlatformEntry(root, base)
+  const url = new URL('mcp/groups/soc-tools/v2', base)
+  let headers
+  server.on('request', req => { headers = req.headers })
+  const runtimeFetch = BusinessConnection.prototype.groupFetch.call({ businessConfig: { assetRoot: root, binding, sharedSecretFile },
+    control: { isUnrestrictedInstance: () => true, contextForSession: () => session } }, 'soc-tools', 'session-model')
+  const invoke = () => withBusinessContext({ ...session, callerModel: 'chosen-model' },
+    () => runtimeFetch(url, { method: 'POST', body: JSON.stringify(request), headers: { 'x-harness-business-signature': 'external' } }))
+  await (await invoke()).text()
+  assert.equal(headers.authorization, `Bearer ${token}`)
+  const signed = verifyBusinessAssertion(secret, headers, 'POST', url.pathname, binding, new Map())
+  assert.equal(signed.context.callerModel, 'chosen-model')
+  assert.equal(signed.context.scope.sessionId, 'session-model')
+  assert.equal(signed.requestDigest, businessRpcDigest(request))
+  rmSync(sharedSecretFile)
+  await (await invoke()).text()
+  assert.equal(headers.authorization, `Bearer ${token}`)
+  assert.equal(headers['x-harness-business-signature'], undefined)
 })
 
 test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', async t => {
