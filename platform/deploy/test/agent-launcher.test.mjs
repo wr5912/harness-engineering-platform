@@ -11,6 +11,7 @@ import { writeZipInstaller, zipCreate } from '../fsutil.mts'
 
 const programRoot = fileURLToPath(new URL('../../..', import.meta.url))
 const imageId = 'sha256:' + 'b'.repeat(64)
+const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const { cli_version: version } = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
 
 async function fixture(t, profile = 'web') {
@@ -22,7 +23,7 @@ async function fixture(t, profile = 'web') {
   writeFileSync(join(root, 'harness/harness.yaml'), 'agent: {id: zz-test-node}\nloadable_assets: {preset_id: zz-test-node}\nproject_workspace: {path: dsh/workspace/project}\n')
   writeFileSync(join(root, 'harness/dsh/workspace/project/original.md'), '业务工作区种子')
   await writeCompactRuntime(root, {
-    programRoot, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', agentId: 'zz-test-node', profile,
+    programRoot, arch, agentId: 'zz-test-node', profile,
     imageTag: 'dsh:zz-test', imageId, imageFingerprint: 'sha256:' + 'a'.repeat(64),
   })
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({
@@ -33,7 +34,7 @@ async function fixture(t, profile = 'web') {
   writeFileSync(join(root, 'runtime/bootstrap-docker.sh'), '#!/bin/sh\nexec docker compose version\n', { mode: 0o755 })
   for (const cmd of ['bash', 'dirname', 'realpath', 'mktemp', 'basename', 'chmod', 'unzip', 'rm', 'cat', 'flock']) symlinkSync('/usr/bin/' + cmd, join(bin, cmd))
   const state = { trace, active: join(parent, 'active'), root: join(parent, 'root'), failure: join(parent, 'failure') }
-  const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify({ ...state, imageId, version }) + '\n' + String.raw`
+  const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify({ ...state, imageId, arch, version }) + '\n' + String.raw`
 const fs = require('node:fs')
 const { createHash } = require('node:crypto')
 const { join } = require('node:path')
@@ -47,6 +48,8 @@ const action = index >= 0 ? args[index + 2] : null
 if (fs.existsSync(state.failure) && fs.readFileSync(state.failure, 'utf8') === action) { console.error('模拟 Compose 启动失败'); process.exit(37) }
 if (args[0] === 'ps') {
   if (fs.existsSync(active) && (args[1] !== '-q' || fs.readFileSync(active, 'utf8') === 'running')) console.log('fixture-container')
+} else if (args[0] === 'image' && args[3] === '{{.Id}} {{.Os}}/{{.Architecture}}') {
+  console.log(state.imageId + ' linux/' + state.arch)
 } else if (args[0] === 'image' || args[0] === 'inspect' && args[2] === '{{.Image}}') {
   console.log(state.imageId)
 } else if (args[0] === 'run') {
