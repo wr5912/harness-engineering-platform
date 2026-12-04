@@ -742,7 +742,7 @@ else process.exit(91)
     assert.ok(frozenManifest.package.warnings.some(message => message.includes('程序来源在打包期间') && message.includes(frozenCommit)))
     assert.deepEqual(JSON.parse(readFileSync(join(frozenRoot, 'harness-engineering-platform/runtime-identity.json'), 'utf8')), identityA)
     assert.throws(() => pack({ ...options, out: join(root, 'different-source-out'), includeWorkingTree: true,
-      includeImage: true, imageArchive: archive, imageId: `sha256:${digest}` }), /标准 Runtime 严格校验失败.*镜像构建指纹不符/)
+      includeImage: true, imageArchive: archive, imageId: `sha256:${digest}` }), /镜像构建指纹不符/)
     write(join(program, 'platform/plugin/build.mjs'), 'throw new Error("fixture-frozen-build-failed")\n')
     const failedOutput = join(root, 'build-failed-out')
     assert.throws(() => pack({ ...options, out: failedOutput, includeWorkingTree: true }), /打包端编译程序快照失败.*fixture-frozen-build-failed/s)

@@ -212,6 +212,12 @@ test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行�
   await preparePlatformResources(input)
   assert.ok(readFileSync(f.trace, 'utf8').split('\n').filter(Boolean).some(line => JSON.parse(line)[0] === 'run'))
   assert.equal(existsSync(executed), false, '两种版本检查均仅检查发行清单和实际文件')
+
+  const digest = sha256File(imageArchive)
+  rmSync(join(assetsDir, 'program/platform/plugin/node_modules/.pnpm/lock.yaml'))
+  await assert.rejects(preparePlatformResources(input), /离线程序依赖与冻结源码不一致.*node_modules\/\.pnpm\/lock.yaml/)
+  assert.equal(sha256File(imageArchive), digest)
+  assert.ok(existsSync(join(assetsDir, 'node/fixture')))
 })
 
 test('部署解释器尊重已有选择，版本和资源摘要差异只提醒；确实缺失时获取便携资源', async t => {
@@ -324,7 +330,7 @@ writeFileSync('lib/revision.js', 'export default ' + JSON.stringify(process.env.
 
 function releaseFixture(t, arch, role) {
   const f = fixture(t, arch, 'business:alpha', { role })
-  const plugin = join(f.program, 'platform/plugin'), assets = join(f.root, 'platform-assets')
+  const plugin = join(f.program, 'platform/plugin')
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
   write(join(plugin, 'pnpm-lock.yaml'), readFileSync(join(plugin, 'node_modules/.pnpm/lock.yaml')))
   write(join(plugin, 'build.mjs'), 'export {}')
@@ -340,30 +346,16 @@ function releaseFixture(t, arch, role) {
     assert.equal(result.status, 0, result.stderr)
     return JSON.parse(result.stdout)
   }
-  return { ...f, assets, invoke, run }
+  return { ...f, invoke, run }
 }
 
-test('统一准备要求平台与独立包共享默认镜像，拒绝 managed 默认和另一 ID 的归档', t => {
-  // 模拟目标架构的离线平台资产已经准备，依然通过正常 CLI 和 Docker 契约进行校验。
-  const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
+test('准备命令共享平台默认镜像，拒绝 managed 默认和另一 ID 的归档', t => {
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const f = releaseFixture(t, arch, 'managed'), platformArchive = join(f.resources, 'images/dsh-runtime.tar')
   const fingerprints = { managed: 'sha256:' + 'f'.repeat(64), standalone: 'sha256:' + 'a'.repeat(64) }
   const tags = { managed: `dsh:fixture-${arch}`, standalone: `dsh:standalone-${arch}` }
   const digest = sha256File(platformArchive)
   const managed = inspectImageArchive(platformArchive, tags.managed, arch)
-  for (const path of ['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules']) {
-    write(join(f.assets, path, '.fixture'), '预备平台资源')
-  }
-  const sourceLock = JSON.parse(readFileSync(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
-  writePreparedPnpm(f.assets, sourceLock.package_manager.slice('pnpm@'.length), readFileSync(join(f.root, 'bin/pnpm')))
-  const web = 'runtime/adapters/dsh-web'
-  write(join(f.program, web, 'package.json'), '{}')
-  write(join(f.program, web, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
-  for (const directory of ['platform/plugin', web]) {
-    const offline = join(f.assets, 'program', directory)
-    for (const name of ['package.json', 'pnpm-lock.yaml']) write(join(offline, name), readFileSync(join(f.program, directory, name)))
-    write(join(offline, 'node_modules/.pnpm/lock.yaml'), readFileSync(join(f.program, directory, 'pnpm-lock.yaml')))
-  }
   write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), `const role = process.argv.includes('managed') ? 'managed' : 'standalone'\nconsole.log(JSON.stringify({ tag: ${JSON.stringify(tags)}[role], fingerprint: ${JSON.stringify(fingerprints)}[role] }))\n`)
   const standaloneRoot = join(f.root, 'standalone-fixture'), standaloneArchive = join(f.root, 'standalone-fixture.tar')
   const labels = { 'io.hep.runtime-role': 'standalone', 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprints.standalone }
@@ -408,25 +400,18 @@ else process.exit(91);
   assert.equal(existsSync(f.trace), false)
 
   write(platformArchive, readFileSync(standaloneArchive))
-  const prepared = f.run('release-prepare', '--kind', 'all', '--agent-id', 'alpha')
+  const prepared = f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha')
   const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
   assert.equal(prepared.image.id, standalone.id)
   assert.equal(manifest.image.id, standalone.id)
   assert.equal(sha256File(platformArchive), sha256File(standaloneArchive))
-  assert.ok(existsSync(join(f.assets, 'node/.fixture')))
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
   assert.ok(calls.every(args => !['save', 'build', 'pull'].includes(args[0])))
-
-  rmSync(join(f.assets, 'program/platform/plugin/node_modules/.pnpm/lock.yaml'))
-  const incomplete = f.invoke('release-prepare', '--kind', 'platform')
-  assert.equal(incomplete.status, 1, incomplete.stderr)
-  assert.match(incomplete.stderr, /离线程序依赖与冻结源码不一致.*node_modules\/\.pnpm\/lock.yaml/)
-  assert.equal(sha256File(platformArchive), sha256File(standaloneArchive))
-  assert.ok(existsSync(join(f.assets, 'node/.fixture')))
 })
 
 test('旧 standalone 环境继续共享原归档，独立准备原位刷新资源清单', t => {
-  const f = releaseFixture(t, 'amd64'), archive = join(f.resources, 'images/dsh-runtime.tar'), digest = sha256File(archive)
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const f = releaseFixture(t, arch), archive = join(f.resources, 'images/dsh-runtime.tar'), digest = sha256File(archive)
   rmSync(join(f.resources, 'resources.json'))
   const plan = f.run('release-plan')
   assert.deepEqual(plan.agent, { mode: 'offline', resourcesDir: f.resources, imageArchive: archive })

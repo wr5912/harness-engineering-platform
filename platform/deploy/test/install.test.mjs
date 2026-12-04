@@ -31,6 +31,11 @@ const previousConfigHome = process.env.XDG_CONFIG_HOME
 process.env.XDG_CONFIG_HOME = join(root, 'user-config')
 const selectedPython = process.env.HEP_PYTHON
 assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运行测试')
+const sourceLock = new URL('../../../runtime/adapters/dsh-container/source.lock.json', import.meta.url)
+const { cli_version: bundledDshVersion } = JSON.parse(readFileSync(sourceLock, 'utf8'))
+const dockerDshVersionProbe = `if (a[0] === 'run' && a.at(-2) === '/opt/dsh/apps/cli/lib/bin.js' && a.at(-1) === '--version') {
+  console.log(${JSON.stringify(bundledDshVersion)}); process.exit(0)
+}`
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 test.after(() => {
   if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfigHome
@@ -57,7 +62,7 @@ function bundle(name) {
     write(join(path, 'harness-engineering-platform/platform', name), readFileSync(new URL(`../../${name}`, import.meta.url), 'utf8'))
   }
   write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
-  for (const file of ['dsh-dev', 'instance_startup.py', 'source_contract.py', 'workspace_paths.py']) {
+  for (const file of ['dsh-dev', 'instance_startup.py', 'source.lock.json', 'source_contract.py', 'workspace_paths.py']) {
     write(join(path, 'harness-engineering-platform/runtime/adapters/dsh-container', file), readFileSync(new URL(`../../../runtime/adapters/dsh-container/${file}`, import.meta.url)))
   }
   writeLauncher(path, 'import os, sys\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
@@ -969,7 +974,7 @@ test('包内 Git 可用时优先使用，包内和系统均不可用时明确失
 
 test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提醒', () => {
   const fakeBin = join(root, 'docker-bin'), id = 'sha256:' + 'a'.repeat(64), other = 'sha256:' + 'b'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2),v={Id:a.at(-1)==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}; if(a[0]==='image'&&a[1]==='ls') process.exit(0); else if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify(a.includes('--format')?v:[v]));\n`, true)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2),v={Id:a[2]==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'io.hep.runtime-role':'standalone','org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};\n${dockerDshVersionProbe}\nif(a[0]==='image'&&a[1]==='ls') process.exit(0); else if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify(a.includes('--format')?v:[v]));\n`, true)
   const previous = process.env.PATH
   process.env.PATH = fakeBin + ':' + previous
   try {
@@ -1031,8 +1036,9 @@ test('首次安装绑定实际随包镜像供新实例选择，更新保留现�
   write(join(fakeBin, 'docker'), `#!${process.execPath}
 const fs=require('fs'),a=process.argv.slice(2)
 const loaded=${JSON.stringify(loaded)}
-const image={Id:'${bundled}',RepoTags:['hep:bundled'],Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}
+const image={Id:'${bundled}',RepoTags:['hep:bundled'],Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'io.hep.runtime-role':'standalone','org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({args:a,node:process.env.HEP_NODE,python:process.env.HEP_PYTHON})+'\\n')
+${dockerDshVersionProbe}
 if(a[0]==='image'&&a[1]==='inspect') {
   if(process.env.HEP_FIXTURE_IMAGE_UNLOADED==='1'&&!fs.existsSync(loaded)) process.exit(1)
   console.log(JSON.stringify(a.includes('--format')?image:[image]))
@@ -1096,7 +1102,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
 for (const mode of ['fresh', 'old-compose']) test(`${mode} 主机安装在导入镜像前调用随包Docker能力引导，后续步骤复用准备结果`, () => {
   const path = bundle(mode + '-host-bootstrap-bundle'), prefix = join(root, mode + '-host-bootstrap-program')
   const fakeBin = join(root, mode + '-host-bootstrap-bin'), ready = join(root, mode + '-docker-ready'), id = 'sha256:' + 'a'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2),v={Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};if(${JSON.stringify(mode)}==='fresh'&&!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);if(a[0]==='image'&&a[1]==='ls')process.exit(0);if(a[0]==='image')console.log(JSON.stringify(a.includes('--format')?v:[v]));else console.log('ready');\n`, true)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2),v={Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'io.hep.runtime-role':'standalone','org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};\nif(${JSON.stringify(mode)}==='fresh'&&!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);\n${dockerDshVersionProbe}\nif(a[0]==='image'&&a[1]==='ls')process.exit(0);if(a[0]==='image')console.log(JSON.stringify(a.includes('--format')?v:[v]));else console.log('ready');\n`, true)
   write(join(path, 'harness-engineering-platform/platform/deploy/bootstrap-docker.sh'), `#!/bin/sh\nif [ "$1" = --check-compose ]; then [ -f '${ready}' ]; exit; fi\n[ "$1" = '${path}/install/host-resources' ] || exit 8\ntouch '${ready}'\n`, true)
   write(join(path, 'install/host-resources/manifest.json'), '{}')
   manifest(path, { archive: 'image.tar', tag: 'hep:standard', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
