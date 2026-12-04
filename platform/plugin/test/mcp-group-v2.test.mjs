@@ -76,8 +76,9 @@ test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重�
     inputSchema: { type: 'object', properties: { [field]: { type: 'string' } }, required: [field] }, _meta: { harness: fixed } })
   const first = definition('previousLabel', binding('1')), second = definition('currentLabel', binding('2'))
   let published = first
+  const discovery = Promise.withResolvers()
   const calls = [], platformClient = {
-    async listTools() { return { tools: [published] } },
+    async listTools() { await discovery.promise; return { tools: [published] } },
     async callTool(request) {
       calls.push(request)
       if (published === rebuilt && request._meta.harness.expectedImplementationDigest === first._meta.harness.expectedImplementationDigest) {
@@ -114,8 +115,10 @@ test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重�
     return agent
   }
   const name = 'mcp__compositions__read_note'
-  const oldAgent = await session('old-session')
-  await waitFor(() => ctx.tools.get(name, oldAgent))
+  const initialSession = session('old-session')
+  setImmediate(discovery.resolve)
+  const oldAgent = await initialSession
+  assert.ok(ctx.tools.get(name, oldAgent), '首次选择工具前应等待已配置的平台组合发现')
   const oldTool = ctx.tools.get(name, oldAgent)
   published = second
   await oldTool.execute({ previousLabel: '旧版本样例' }, { agent: oldAgent })

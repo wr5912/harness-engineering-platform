@@ -882,7 +882,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
   const publicPath = (path: string) => ctx.webServer.publicPath?.(path) ?? path
   const withToolContext = (execution: any, task: () => Promise<any>) => config.withToolContext ? config.withToolContext(execution, task) : task()
   const mounted = new Map<object, { version: string; ready: Promise<MountedServers>; users: number;
-    controller: AbortController; unavailable: Set<string>; retry?: Promise<void> }>()
+    controller: AbortController; unavailable: Set<string>; compositionReady?: Promise<void>; retry?: Promise<void> }>()
   const registeredTools = new Map<string, number>()
   const registeredResourceServers = new Map<string, number>()
   const warn = (message: string, error: unknown) => {
@@ -1168,7 +1168,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
 
   // 配置是可修复的扩展能力状态，不是插件或原生 Session 的启动前置条件。
   try { snapshot(config) } catch (error) { warn('MCP 配置不可用', error) }
-  if (config.autoMountServers !== false) ctx.on('agent/created', ({ agent }: any) => {
+  if (config.autoMountServers !== false) ctx.on('agent/created', async ({ agent, signal }: any) => {
     const preset = scopeParentOf(agent)
     if (!preset) return
     let current: ReturnType<typeof snapshot>
@@ -1183,22 +1183,25 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
       const previous = entry
       const unavailable = new Set<string>()
       const controller = new AbortController()
-      const ready = (async () => {
+      const scopes: MountedServers = new Map()
+      const previousDisposed = (async () => {
         if (previous) {
           previous.controller.abort()
           await previous.retry?.catch(() => {})
           await previous.ready.then(disposeMountedServers, () => {})
         }
-        const scopes: MountedServers = new Map()
-        try {
-          await loadServers(current.servers, preset, scopes, unavailable, controller.signal)
-          return scopes
-        } catch (error) {
-          await disposeMountedServers(scopes)
-          throw error
-        }
       })()
-      entry = { version, users: 0, ready, unavailable, controller }
+      const compositions = current.servers.filter(server => server.enabled && compositionDiscoveryServer(server))
+      const others = current.servers.filter(server => !compositionDiscoveryServer(server))
+      const load = (servers: any[]) => previousDisposed.then(() => loadServers(servers, preset, scopes, unavailable, controller.signal))
+      const compositionReady = compositions.length ? load(compositions) : undefined
+      const ready = Promise.allSettled([compositionReady, load(others)]).then(async results => {
+        const failed = results.find(result => result.status === 'rejected')
+        if (!failed) return scopes
+        await disposeMountedServers(scopes)
+        throw failed.reason
+      })
+      entry = { version, users: 0, ready, unavailable, controller, compositionReady }
       mounted.set(preset, entry)
     }
     const active = entry!
@@ -1213,7 +1216,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     }
     active.users++
     agent.ctx.effect(() => release, 'mcp-manager.agent')
-    // 外部发现只负责补充工具，不能阻塞原生 Session 创建和普通对话。
+    // 普通外部发现继续后台执行；平台组合决定首请求可选的业务入口。
     void (async () => {
       try {
         await active.ready
@@ -1234,5 +1237,13 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
         if (!active.controller.signal.aborted) warn('MCP 工具装载未完成', error)
       }
     })()
+    if (active.compositionReady) {
+      const timer = new AbortController()
+      try {
+        await Promise.race([active.compositionReady.catch(() => {}), delay(5000, undefined, {
+          signal: AbortSignal.any([active.controller.signal, timer.signal, ...(signal ? [signal] : [])]),
+        }).catch(() => {})])
+      } finally { timer.abort() }
+    }
   }, { prepend: true })
 }
