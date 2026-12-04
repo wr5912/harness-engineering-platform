@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pnpmInstalledLockMatches } from '../build-env.mts'
 import type { Check } from './types.mts'
 
 export const mcpDependencyCheck: Check = {
@@ -50,7 +51,7 @@ function frozenPnpmFindings(root: string, path: string, parse: (value: string) =
   const effective = join(store, 'lock.yaml')
   if (!existsSync(effective)) return [{ path, message: '缺少 pnpm 安装锁，请先按仓库锁离线安装' }]
   const lock = readFileSync(source, 'utf8')
-  if (readFileSync(effective, 'utf8') !== lock) return [{ path, message: 'pnpm 已安装依赖与仓库锁不一致' }]
+  if (!pnpmInstalledLockMatches(lock, readFileSync(effective, 'utf8'), parse)) return [{ path, message: 'pnpm 已安装依赖与仓库锁不一致' }]
   const packages = new Set(Object.keys(parse(lock).packages ?? {}))
   return readdirSync(store, { withFileTypes: true }).flatMap(entry => {
     const name = /^(@?[^@]+)@/.exec(entry.name)?.[1].replace('+', '/')

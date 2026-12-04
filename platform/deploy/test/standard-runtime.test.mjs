@@ -207,8 +207,14 @@ test('C-DEP-04 拒绝当前锁以外的包与被替换的实际安装锁', t => 
     write(join(root, path, 'node_modules/.pnpm/sample@1.0.0/node_modules/sample/package.json'), '{"name":"sample","version":"1.0.0"}')
   }
   symlinkSync(new URL('../../plugin/node_modules/yaml', import.meta.url), join(root, 'platform/plugin/node_modules/yaml'), 'dir')
-  assert.deepEqual(pnpmLockCheck.run({ root }), [])
   const web = join(root, 'runtime/adapters/dsh-web/node_modules/.pnpm')
+  write(join(root, 'runtime/adapters/dsh-web/pnpm-lock.yaml'), lock + 'patchedDependencies:\n  sample@1.0.0: { hash: patch123, path: patches/sample.patch }\n')
+  const installed = lock + 'patchedDependencies:\n  sample@1.0.0: patch123\n'
+  write(join(web, 'lock.yaml'), installed)
+  assert.deepEqual(pnpmLockCheck.run({ root }), [])
+  write(join(web, 'lock.yaml'), installed.replace('patch123', 'invalid'))
+  assert.match(pnpmLockCheck.run({ root })[0].message, /与仓库锁不一致/)
+  write(join(web, 'lock.yaml'), installed)
   write(join(web, 'sample@0.9.0/node_modules/sample/package.json'), '{"name":"sample","version":"0.9.0"}')
   assert.match(pnpmLockCheck.run({ root })[0].message, /包 sample@0\.9\.0/)
   write(join(web, 'lock.yaml'), 'packages: {}\n')

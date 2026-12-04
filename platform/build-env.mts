@@ -179,13 +179,10 @@ export async function prepareNativePnpm(programRoot: string, environment: NodeJS
   return installPrivatePnpm(root, version, environment)
 }
 
-function matchesInstalledLock(directory: string, require: NodeJS.Require): boolean {
-  const wanted = readFileSync(join(directory, 'pnpm-lock.yaml'))
-  const installed = readFileSync(join(directory, 'node_modules/.pnpm/lock.yaml'))
-  if (wanted.equals(installed)) return true
-  const { load } = require('js-yaml')
-  const expected = load(wanted.toString('utf8'))
-  const actual = load(installed.toString('utf8'))
+export function pnpmInstalledLockMatches(wanted: string, installed: string, parse: (source: string) => any): boolean {
+  if (wanted === installed) return true
+  const expected = parse(wanted)
+  const actual = parse(installed)
   // pnpm 的虚拟存储用补丁哈希代替仓库锁中带相对路径的记录。
   for (const [name, patch] of Object.entries<{ hash?: string; path?: string } | string>(expected.patchedDependencies ?? {})) {
     if (typeof patch === 'object' && typeof patch?.hash === 'string' && typeof patch.path === 'string'
@@ -198,7 +195,8 @@ function dependenciesReady(root: string): boolean {
   const directory = join(root, 'platform/plugin'), manifest = join(directory, 'package.json')
   try {
     const require = createRequire(manifest), pkg = JSON.parse(readFileSync(manifest, 'utf8'))
-    if (!matchesInstalledLock(directory, require)) return false
+    if (!pnpmInstalledLockMatches(readFileSync(join(directory, 'pnpm-lock.yaml'), 'utf8'),
+      readFileSync(join(directory, 'node_modules/.pnpm/lock.yaml'), 'utf8'), source => require('js-yaml').load(source))) return false
     for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies })) {
       if (!existsSync(join(directory, 'node_modules', name))) return false
       try { if (!existsSync(require.resolve(name))) return false } catch { if (!existsSync(require.resolve(`${name}/package.json`))) return false }
