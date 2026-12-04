@@ -1,9 +1,11 @@
 import { workspaceLocalPath } from '../../paths.mts'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { expectedImage, inspectImage, inspectImageArchive, verifyStandaloneImageInfo, type ImageInfo } from '../image.mts'
-import { run, safeRelative } from '../fsutil.mts'
-import { selectedRuntimeImage } from '../runtime-image.mts'
+import { expectedImage, inspectImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from '../image.mts'
+import { safeRelative } from '../fsutil.mts'
+import { selectedRuntimeImage, type RuntimeImageRecord } from '../runtime-image.mts'
+import { readRuntimeRole, runtimeRoleLabel } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
+import type { Arch } from '../manifest.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { runtimeDependencies } from './dependencies.mts'
@@ -33,67 +35,54 @@ export function inspectAgentResources(input: AgentPackageInput, identity?: Retur
   } catch (error) { issues.push({ code: 'resources_missing', message: error instanceof Error ? error.message : '运行资源检查失败' }) }
   return { directory, manifest, issues }
 }
-export interface PrepareAgentInput extends AgentPackageInput { localImageId?: string }
-export class AgentRuntimeUnavailable extends Error {}
+function platformDefault(dataRoot: string, requested?: Arch): RuntimeImageRecord & { arch: Arch } {
+  const selected = selectedRuntimeImage(dataRoot)
+  if (!selected) throw new Error('平台尚未设置默认标准 Runtime 镜像，请先在标准 Runtime 镜像管理中选择默认镜像。')
+  if (!/^sha256:[a-f0-9]{64}$/.test(selected.id)) throw new Error('平台默认标准 Runtime 镜像的 ID 无效，请重新登记。')
+  const arch = selected.arch
+  if (arch !== 'amd64' && arch !== 'arm64') throw new Error('平台默认标准 Runtime 镜像的架构无效，请重新登记。')
+  if (requested && requested !== arch) throw new Error(`独立包架构须与平台默认标准 Runtime 一致（${arch}），请求为 ${requested}。`)
+  return { ...selected, arch }
+}
 
-export function selectAgentRuntime(input: PrepareAgentInput) {
-  if (input.imageArchive && input.localImageId) throw new Error('独立包须指定单一镜像来源')
+export function platformAgentArch(dataRoot: string, requested?: Arch): Arch {
+  return platformDefault(dataRoot, requested).arch
+}
+
+export function selectAgentRuntime(input: AgentPackageInput): { archive?: string; image: ImageInfo; expected: ReturnType<typeof expectedImage> } {
+  const selected = platformDefault(input.assetRoot, input.arch)
+  if (input.expectedImageId && selected.id !== input.expectedImageId) throw new Error('平台默认标准 Runtime 镜像已更换，请重新检查安装包。')
+  const requireStandalone = (role?: string) => {
+    if (readRuntimeRole(role) === 'managed') throw new Error('平台默认标准 Runtime 为 managed，缺少独立启动能力。请先将同架构、支持独立运行的标准 Runtime 设为默认。')
+  }
+  requireStandalone(selected.role)
   const expected = expectedImage(input.programRoot, input.arch)
-  const issues: string[] = []
-  const validate = (image: ImageInfo, id?: string) => {
-    const problems = verifyStandaloneImageInfo(image, { id, arch: input.arch, fingerprint: expected.fingerprint })
+  const validate = (image: ImageInfo) => {
+    const problems = verifyImageInfo(image, { id: selected.id, arch: input.arch, fingerprint: expected.fingerprint })
     if (problems.length) throw new Error(problems.join('；'))
+    requireStandalone(image.labels?.[runtimeRoleLabel])
     return image
   }
-  const unavailable = () => new AgentRuntimeUnavailable(
-    `${input.mode === 'offline' ? '离线准备' : '独立包准备'}缺少兼容的 standalone Runtime：目标 linux/${input.arch}，期望指纹 ${expected.fingerprint}；${issues.join('；') || '未找到匹配的归档或本地镜像'}。请通过 --image-archive 提供同架构归档，或先运行 agent-prepare --mode online。`)
-  if (input.imageArchive) {
-    const archive = resolve(input.imageArchive)
-    try { return { archive, image: validate(inspectImageArchive(archive, expected.tag, input.arch)), expected } }
-    catch (error) { issues.push(`指定归档：${(error as Error).message}`); throw unavailable() }
-  }
-  if (input.localImageId) {
-    try { return { image: validate(inspectImage(input.localImageId), input.localImageId), expected } }
-    catch (error) { issues.push(`指定镜像：${(error as Error).message}`); throw unavailable() }
-  }
+  const fromArchive = (archive: string) => ({
+    archive, image: validate(inspectImageArchive(archive, selected.tag ?? expected.tag, input.arch)), expected,
+  })
+  if (input.imageArchive) return fromArchive(resolve(input.imageArchive))
+
   const { directory, manifest } = inspectAgentResources(input, expected)
   const archives = new Set([join(directory, 'images/dsh-runtime.tar')])
+  const issues: string[] = []
   if (manifest?.image?.archive) {
     try { archives.add(join(directory, safeRelative(manifest.image.archive))) }
     catch (error) { issues.push(`资源清单：${(error as Error).message}`) }
   }
   for (const archive of archives) {
     if (!existsSync(archive)) continue
-    try { return { archive, image: validate(inspectImageArchive(archive, expected.tag, input.arch)), expected } }
+    try { return fromArchive(archive) }
     catch (error) { issues.push(`已有归档：${(error as Error).message}`) }
   }
-  const selected = selectedRuntimeImage(input.assetRoot)
-  const local = selected?.arch === input.arch && selected.role !== 'managed' ? selected : undefined
-  const candidates = new Set([local?.id, local?.tag, expected.tag, manifest?.image?.id, manifest?.image?.tag])
-  for (const candidate of candidates) {
-    if (!candidate) continue
-    let image: ImageInfo
-    try { image = inspectImage(candidate) }
-    catch {
-      if (candidate === local?.id) issues.push(`当前默认登记 ${candidate} 在本地不可用`)
-      continue
-    }
-    try { return { image: validate(image), expected } }
-    catch (error) { issues.push(`本地镜像 ${candidate}：${(error as Error).message}`) }
-  }
-  // 相同构建合同可用其他 tag 导入，仍按实际 Image ID、角色与平台核验。
-  let cachedIds: string[] = []
-  try {
-    cachedIds = run('docker', ['image', 'ls', '--filter', `label=org.harness-engineering-platform.dsh.image-build-fingerprint=${expected.fingerprint}`,
-      '--no-trunc', '--format', '{{.ID}}']).trim().split('\n').sort()
-  } catch { /* 保留已核对的归档与默认镜像诊断。 */ }
-  for (const id of new Set(cachedIds)) {
-    if (!/^sha256:[a-f0-9]{64}$/.test(id) || candidates.has(id)) continue
-    try { return { image: validate(inspectImage(id), id), expected } }
-    catch (error) { issues.push(`本地镜像 ${id}：${(error as Error).message}`) }
-  }
-  if (!issues.length && selected?.role === 'managed') issues.push('当前默认镜像用途为 managed')
-  throw unavailable()
+  try { return { image: validate(inspectImage(selected.id)), expected } }
+  catch (error) { issues.push(`本地镜像：${(error as Error).message}`) }
+  throw new Error(`平台默认标准 Runtime 镜像 ${selected.id}（linux/${input.arch}）不可用于导出。${issues.join('；')}。请恢复该镜像，或通过 --image-archive 提供同一镜像的归档。`)
 }
 
 export async function saveAgentRuntimeImage(image: ImageInfo, expectedTag: string, archive: string, hooks: AgentPackageHooks) {
@@ -106,7 +95,7 @@ export async function saveAgentRuntimeImage(image: ImageInfo, expectedTag: strin
 }
 
 /** 目标机预装 Docker；准备机只归档已含全部依赖的共享标准镜像。 */
-export async function prepareAgentResources(input: PrepareAgentInput, hooks: AgentPackageHooks = {}, selected?: ReturnType<typeof selectAgentRuntime>): Promise<{ resourcesDir: string; manifest: AgentResourceManifest }> {
+export async function prepareAgentResources(input: AgentPackageInput, hooks: AgentPackageHooks = {}, selected?: ReturnType<typeof selectAgentRuntime>): Promise<{ resourcesDir: string; manifest: AgentResourceManifest }> {
   hooks.signal?.throwIfAborted()
   const target = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
   if (existsSync(target) && (lstatSync(target).isSymbolicLink() || !lstatSync(target).isDirectory())) throw new Error('运行资源目标必须是普通目录')

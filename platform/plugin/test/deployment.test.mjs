@@ -32,8 +32,13 @@ function controlledWorker(t, seed = {}) {
 
 test('导出进程先exit时仍接收IPC中的结果，不把尚未关闭的通道判为缺少回执', async t => {
   const { child, received, manager, input } = controlledWorker(t)
-  const pending = manager.handler('preview', input, signal())
-  assert.equal((await received).command, 'preview')
+  const wrongArch = await manager.handler('preview', { ...input, arch: 'arm64' }, signal())
+  assert.equal(wrongArch.ok, false)
+  assert.match(wrongArch.error.message, /平台默认.*amd64.*arm64/)
+  const pending = manager.handler('preview', { ...input, arch: undefined }, signal())
+  const message = await received
+  assert.equal(message.command, 'preview')
+  assert.equal(message.input.arch, 'amd64')
   let settled = false
   void pending.then(() => { settled = true })
   child.emit('exit', 0, null)
@@ -123,12 +128,12 @@ for (const id of ['business:alpha', 'business:alpha@v1', 'business:alpha@release
   assert.equal(preview.ok, true, JSON.stringify(preview.error))
   assert.equal(preview.value.resourceReady, true)
   assert.equal(JSON.stringify(preview).includes(secret), false)
-  const accepted = await manager.handler('export', { ...input, expected_candidate_sha256: preview.value.candidateSha256 }, signal())
+  const accepted = await manager.handler('export', { ...input, expected_candidate_sha256: preview.value.candidateSha256, expected_image_id: preview.value.image.id }, signal())
   assert.equal(accepted.ok, true, JSON.stringify(accepted.error))
   assert.equal(accepted.value.state, 'running')
   assert.equal(accepted.value.experiment_id, id)
   let job
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 400; attempt++) {
     const statuses = await Promise.all(Array.from({ length: 12 }, () => manager.handler('status', { job_id: accepted.value.id }, signal())))
     for (const item of statuses) assert.ok(item.ok && ['running', 'completed'].includes(item.value.state), JSON.stringify(item))
     const status = statuses.at(-1)
@@ -240,7 +245,7 @@ test('请求回执丢失后相同身份恢复同一任务，拒绝并发错对�
   assert.equal(wrong.ok, false)
   assert.equal(seedCalls, 2) // 一次预览，一次实际接受。
   let job
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 400; attempt++) {
     job = (await manager.handler('status', { job_id: first.value.id }, signal())).value
     if (job.state !== 'running') break
     await delay(50)

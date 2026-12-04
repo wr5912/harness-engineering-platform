@@ -9,22 +9,22 @@ import { selectedRuntimeImage } from './runtime-image.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/platform-entry.ts'
 import { readRuntimeRole, runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
-/** 已存在的目录链接可能指向同一份资源，沿用其真实布局判断目录交换边界。 */
 function physicalPath(path: string): string {
   if (existsSync(path)) return realpathSync(path)
   return join(physicalPath(dirname(path)), basename(path))
 }
 
-function standaloneResourcesDir(configured: string, assets: string, archive: string): string {
-  const within = (directory: string, file: string) => directory === file || isSubpath(directory, file)
-  const physicalAssets = physicalPath(assets), physicalArchive = physicalPath(archive)
-  for (const candidate of new Set([configured, `${configured}-standalone`, `${assets}-standalone`])) {
-    const physical = physicalPath(candidate)
-    if (!within(candidate, archive) && !within(physical, physicalArchive) &&
-        !within(candidate, assets) && !within(assets, candidate) &&
-        !within(physical, physicalAssets) && !within(physicalAssets, physical)) return candidate
+export function assertAgentResourceLayout({ agent, platform }: ReturnType<typeof releasePlan>) {
+  // 独立准备以目录为单位交换资源，平台目录与自定义归档必须留在交换范围外。
+  const dir = physicalPath(agent.resourcesDir), assets = physicalPath(platform.assetsDir)
+  if (dir === assets || isSubpath(dir, assets) || isSubpath(assets, dir)) {
+    throw new Error('agent.resourcesDir 与平台 assetsDir 重叠，请配置独立资源目录。')
   }
-  throw new Error('请将 agent.resourcesDir 配置为独立目录，避开平台 assetsDir 与镜像归档')
+  const canonicalArchive = join(agent.resourcesDir, 'images/dsh-runtime.tar')
+  const archive = physicalPath(platform.imageArchive)
+  if (platform.imageArchive !== canonicalArchive && (archive === dir || isSubpath(dir, archive))) {
+    throw new Error('平台镜像归档位于独立资源目录中，请使用 images/dsh-runtime.tar 或移到独立资源目录之外。')
+  }
 }
 
 /** 部署控制面只保存引用；沿用原生模型、接入和 HOME 配置，不复制连接值。 */
@@ -71,9 +71,7 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
     catch (error) { warnings.push(`归档镜像来源信息无法读取：${error instanceof Error ? error.message : error}`) }
   }
   if (image) warnings.push(...verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }))
-  const managed = observedRole === 'managed'
-  const agent = { mode, resourcesDir: managed ? standaloneResourcesDir(resourcesDir, platform.assetsDir, platform.imageArchive) : resourcesDir,
-    imageArchive: managed ? undefined : platform.imageArchive, ...(platformUrl === undefined ? {} : { platformUrl }) }
+  const agent = { mode, resourcesDir, imageArchive: platform.imageArchive, ...(platformUrl === undefined ? {} : { platformUrl }) }
   let runtimeSha256: string | undefined
   try { runtimeSha256 = sha256File(dshSourceLockPath(programRoot)) }
   catch (error) { warnings.push(`Runtime 来源摘要无法读取：${error instanceof Error ? error.message : error}`) }

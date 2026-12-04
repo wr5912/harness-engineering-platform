@@ -81,11 +81,11 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, ro
 }
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
-export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}, dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined) {
+export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}, dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined, imageId?: string) {
   if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对所选业务智能体依赖')
   const agentSource = source?.startsWith('business:') ? source : undefined
   const selected = selectedRuntimeImage(dataRoot)
-  const role = !agentSource && selected?.arch === arch ? selected.role ?? 'standalone' : 'standalone'
+  const role = !imageId && !agentSource && selected?.arch === arch ? selected.role ?? 'standalone' : 'standalone'
   const expected = expectedImage(programRoot, arch, process.env, role)
   if (existsSync(archive)) {
     try {
@@ -93,22 +93,27 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
       if (agentSource) assertStandaloneRuntimeRole(archived.labels)
       const archivedRole = readRuntimeRole(archived.labels?.[runtimeRoleLabel])
       const archivedExpected = archivedRole === role ? expected : expectedImage(programRoot, arch, process.env, archivedRole)
-      const problems = verifyImageInfo(archived, { arch, fingerprint: archivedExpected.fingerprint })
+      const problems = verifyImageInfo(archived, { id: imageId, arch, fingerprint: archivedExpected.fingerprint })
       if (!problems.length) {
-        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive }, agentSource)
+        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive, id: imageId, role: imageId ? role : undefined }, agentSource)
         return archived
       }
+      if (imageId) throw new Error(problems.join('；'))
       for (const problem of problems) preparationWarning(problem, hooks)
     } catch (error) { throw new Error(`现有标准镜像未通过严格校验，请重新准备：${error instanceof Error ? error.message : error}`) }
   }
-  const image = await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, role, source }, hooks)
-  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: image.id, role }, agentSource)
+  const image = imageId ? inspectImage(imageId) : await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, role, source }, hooks)
+  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id, role }, agentSource)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
   const partial = `${archive}.${randomUUID()}.partial`
   try {
     const reference = image.repoTags?.find(tag => tag === expected.tag) ?? image.repoTags?.[0] ?? image.id
     await agentCommand('docker', ['save', '-o', partial, reference], { signal: hooks.signal })
+    if (imageId) {
+      const problems = verifyImageInfo(inspectImageArchive(partial, reference, arch), { id: imageId, arch, fingerprint: expected.fingerprint })
+      if (problems.length) throw new Error(problems.join('；'))
+    }
     renameSync(partial, archive)
   } finally { rmSync(partial, { force: true }) }
   return image
@@ -190,9 +195,9 @@ export function collectPython(python: string, target: string): { version: string
 }
 
 /** 标准镜像的业务依赖也是宿主编译的类型来源，不能用 DSH 自身依赖替代。 */
-export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string }, hooks: AgentPackageHooks = {}) {
+export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string; imageId?: string }, hooks: AgentPackageHooks = {}) {
   const archive = input.imageArchive ?? workspaceLocalPath(input.programRoot, 'runtime-images', input.arch, 'dsh-runtime.tar')
-  let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot)
+  let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot, input.imageId)
   const target = input.target ?? dirname(standardNodeModulesRoot(input.programRoot, input.arch))
   const marker = JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] })
   if (existsSync(join(target, 'image.json')) && readFileSync(join(target, 'image.json'), 'utf8') === marker && existsSync(join(target, 'node_modules'))) return { root: target, nodeModules: join(target, 'node_modules') }
@@ -353,7 +358,7 @@ export function replacePlatformResources(assetsDir: string, staging: string): vo
 }
 
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
-export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string }, hooks: AgentPackageHooks = {}) {
+export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string; imageId?: string }, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
   const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const nativePnpm = input.arch === hostArch ? await prepareNativePnpm(programRoot) : undefined
@@ -363,15 +368,15 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
       assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
       assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
-      assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive })
+      assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive, id: input.imageId })
       return
     }
     throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
   const buildPnpm = process.env.HEP_PNPM || nativePnpm
   const python = await selectRuntimePython(programRoot, input.arch, input.python, hooks)
-  let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot)
-  const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot }, hooks)
+  let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot, input.imageId)
+  const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot, imageId: input.imageId }, hooks)
   const requirements = join(programRoot, 'platform/mcp/lfx/requirements.txt')
   const home = managerHome(dataRoot), profile = 'profiles/harness-platform'
   const packageFiles = [...programDependencyContracts, 'pnpm-workspace.yaml', '.npmrc']

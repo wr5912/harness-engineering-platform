@@ -159,7 +159,7 @@ test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据�
 
 test('本架构平台资源离线缺原生锁定 pnpm 时在 Docker 前停止', async t => {
   const f = fixture(t)
-  const envPatch = { HEP_OFFLINE: '1', HEP_PNPM: '', COREPACK_HOME: join(f.root, 'empty-corepack') }
+  const envPatch = { HEP_OFFLINE: '1', HEP_PNPM: '', COREPACK_HOME: join(f.root, 'empty-corepack'), PATH: join(f.root, 'audit-bin') }
   const previous = Object.fromEntries(Object.keys(envPatch).map(name => [name, process.env[name]]))
   Object.assign(process.env, envPatch)
   t.after(() => {
@@ -254,6 +254,7 @@ test('部署解释器尊重已有选择，版本和资源摘要差异只提醒�
 
 test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复用仍执行断网检查', async t => {
   const f = fixture(t)
+  rmSync(join(f.data, '.local/runtime-images/registry.json'))
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
   const configuration = join(f.data, 'config/deployment.yaml')
   const yaml = `schemaVersion: 1\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`
@@ -342,7 +343,7 @@ function releaseFixture(t, arch, role) {
   return { ...f, assets, invoke, run }
 }
 
-test('统一准备 all 分开保留 managed 归档和 standalone 独立资源，重跑只验收已归档镜像', t => {
+test('统一准备要求平台与独立包共享默认镜像，拒绝 managed 默认和另一 ID 的归档', t => {
   // 模拟目标架构的离线平台资产已经准备，依然通过正常 CLI 和 Docker 契约进行校验。
   const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
   const f = releaseFixture(t, arch, 'managed'), platformArchive = join(f.resources, 'images/dsh-runtime.tar')
@@ -386,25 +387,41 @@ else if (args[0] === 'save' && args.at(-1) === ${JSON.stringify(tags.standalone)
 else process.exit(91);
 `, 0o755)
 
-  const plan = f.run('release-plan'), resources = `${f.resources}-standalone`
+  const plan = f.run('release-plan')
   assert.equal(plan.image.role, 'managed')
-  assert.deepEqual(plan.agent, { mode: 'offline', resourcesDir: resources })
-  assert.equal(f.run('release-prepare', '--kind', 'all', '--agent-id', 'alpha').agent.resourcesDir, resources)
+  assert.deepEqual(plan.agent, { mode: 'offline', resourcesDir: f.resources, imageArchive: platformArchive })
+  for (const kind of ['agent', 'all']) {
+    const refused = f.invoke('release-prepare', '--kind', kind, '--agent-id', 'alpha')
+    assert.equal(refused.status, 1, refused.stderr)
+    assert.match(refused.stderr, /默认标准 Runtime 为 managed.*设为默认/)
+  }
   assert.equal(sha256File(platformArchive), digest)
-  assert.ok(existsSync(join(f.assets, 'node/.fixture')))
-  const manifest = JSON.parse(readFileSync(join(resources, 'resources.json'), 'utf8'))
+  assert.equal(existsSync(f.trace), false)
+
+  const registry = join(f.data, '.local/runtime-images/registry.json')
+  const state = JSON.parse(readFileSync(registry, 'utf8'))
+  write(registry, JSON.stringify({ ...state, selected: { id: standalone.id, arch, role: 'standalone', tag: tags.standalone } }))
+  const conflicting = f.invoke('release-prepare', '--kind', 'all', '--agent-id', 'alpha')
+  assert.equal(conflicting.status, 1, conflicting.stderr)
+  assert.match(conflicting.stderr, /镜像 ID 不符/)
+  assert.equal(sha256File(platformArchive), digest)
+  assert.equal(existsSync(f.trace), false)
+
+  write(platformArchive, readFileSync(standaloneArchive))
+  const prepared = f.run('release-prepare', '--kind', 'all', '--agent-id', 'alpha')
+  const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
+  assert.equal(prepared.image.id, standalone.id)
   assert.equal(manifest.image.id, standalone.id)
-  assert.equal(sha256File(join(resources, manifest.image.archive)), sha256File(standaloneArchive))
-  assert.equal(f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha').image.id, managed.id)
+  assert.equal(sha256File(platformArchive), sha256File(standaloneArchive))
+  assert.ok(existsSync(join(f.assets, 'node/.fixture')))
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
-  assert.equal(calls.filter(args => args[0] === 'save').length, 1)
-  assert.equal(calls.filter(args => args[0] === 'run' && args.includes(standalone.id)).length, 2)
+  assert.ok(calls.every(args => !['save', 'build', 'pull'].includes(args[0])))
 
   rmSync(join(f.assets, 'program/platform/plugin/node_modules/.pnpm/lock.yaml'))
   const incomplete = f.invoke('release-prepare', '--kind', 'platform')
   assert.equal(incomplete.status, 1, incomplete.stderr)
   assert.match(incomplete.stderr, /离线程序依赖与冻结源码不一致.*node_modules\/\.pnpm\/lock.yaml/)
-  assert.equal(sha256File(platformArchive), digest)
+  assert.equal(sha256File(platformArchive), sha256File(standaloneArchive))
   assert.ok(existsSync(join(f.assets, 'node/.fixture')))
 })
 

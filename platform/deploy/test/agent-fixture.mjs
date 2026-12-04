@@ -83,6 +83,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   writeChecksums(hostResources, hostFiles)
   const resourceManifest = { schemaVersion: 1, arch, createdAt: '2026-10-29T00:00:00Z', image: { tag, id: `sha256:${imageId}`, arch, fingerprint, archive: 'images/dsh-runtime.tar' }, docker: { files: collectEntries(join(resources, 'docker')) }, dependencies: [] }
   write(join(resources, 'resources.json'), JSON.stringify(resourceManifest))
+  write(join(data, '.local/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', previousByInstance: {}, selected: { ...resourceManifest.image, role } }))
   write(join(program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: {} }))
   catalog({ program })
   const beforePath = process.env.PATH, bin = join(root, 'audit-bin'), trace = join(root, 'audit-calls.jsonl')

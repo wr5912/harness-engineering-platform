@@ -6,6 +6,27 @@ import { command, fixture, write } from './agent-fixture.mjs'
 import { defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources, selectAgentRuntime } from '../agent/prepare.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
+import { spawnSync } from 'node:child_process'
+
+test('在线独立准备拦截异架构和不同 ID 的归档，缺少平台默认时不触发替代构建', async t => {
+  const f = fixture(t), registry = join(f.data, '.local/runtime-images/registry.json')
+  const state = JSON.parse(readFileSync(registry, 'utf8'))
+  const cli = new URL('../cli.mts', import.meta.url)
+  const args = ['agent-prepare', '--program-root', f.program, '--data-root', f.data, '--agent-id', 'alpha', '--source', f.id]
+  const wrongArch = spawnSync(process.execPath, [cli.pathname, ...args, '--arch', 'arm64'], { encoding: 'utf8' })
+  assert.equal(wrongArch.status, 1)
+  assert.match(wrongArch.stderr, /平台默认.*amd64.*arm64/)
+
+  write(registry, JSON.stringify({ ...state, selected: { ...state.selected, id: `sha256:${'0'.repeat(64)}` } }))
+  await assert.rejects(prepareAgentResources({ ...f.input, expectedImageId: state.selected.id }), /默认标准 Runtime 镜像已更换/)
+  await assert.rejects(prepareAgentResources({ ...f.input, imageArchive: join(f.resources, state.selected.archive) }), /镜像 ID 不符/)
+
+  rmSync(registry)
+  const noDefault = spawnSync(process.execPath, [cli.pathname, ...args], { encoding: 'utf8' })
+  assert.equal(noDefault.status, 1)
+  assert.match(noDefault.stderr, /尚未设置默认标准 Runtime 镜像/)
+  assert.equal(existsSync(f.trace), false)
+})
 
 test('Web 插件复用原生客户端 React，服务端与其他必需依赖仍须准备', t => {
   const f = fixture(t), manifest = join(f.candidate, 'dsh/managed/web-plugin/package.json')
@@ -18,7 +39,7 @@ test('Web 插件复用原生客户端 React，服务端与其他必需依赖仍�
   assert.deepEqual(inspectAgentSnapshot(f.input).dependencies[0].dependencies, ['react'])
 })
 
-test('目标架构资源可由另一架构的已准备镜像与Docker归档导入，不依赖目标宿主工具链', async t => {
+test('默认标准 Runtime 的 ARM64 归档可用于独立准备', async t => {
   const f = fixture(t, 'arm64'), target = join(f.root, 'imported-arm64'), stages = []
   const result = await prepareAgentResources({ ...f.input, resourcesDir: target,
     imageArchive: join(f.resources, 'images/dsh-runtime.tar'), dockerAssetsDir: join(f.resources, 'docker') }, { onProgress: item => stages.push(item.stage) })
@@ -96,24 +117,22 @@ test('离线缺少兼容 Runtime 时在构建和写入前硬失败', async t => 
   const before = process.env.PATH
   process.env.PATH = `${bin}:${before}`
   t.after(() => { process.env.PATH = before })
-  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, mode: 'offline' }, { offline: true }), /离线准备缺少兼容的 standalone Runtime/)
+  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, mode: 'offline' }, { offline: true }), /平台默认标准 Runtime 镜像.*不可用于导出/)
   assert.equal(existsSync(join(target, 'resources.json')), false)
   assert.equal(existsSync(join(target, 'images/dsh-runtime.tar')), false)
   assert.equal(readdirSync(f.root).some(name => name.startsWith('.prepare-')), false)
 })
 
-test('离线可按构建指纹找到其他 tag 的兼容本地镜像', t => {
+test('本地默认镜像仅按不可变 ID 查找，允许本地标签变化', t => {
   const f = fixture(t), docker = join(f.root, 'audit-bin/docker'), target = join(f.root, 'new-resources')
   const { image } = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
   const tag = 'local/runtime:retagged'
   const script = readFileSync(docker, 'utf8')
-    .replace("if (args[0] === 'image' && args[1] === 'inspect')", `if (args[0] === 'image' && args[1] === 'ls') {
-  if (!args.includes(${JSON.stringify('label=org.harness-engineering-platform.dsh.image-build-fingerprint=' + image.fingerprint)})) process.exit(91)
-  console.log(${JSON.stringify(image.id)})
-} else if (args[0] === 'image' && args[1] === 'inspect' && args[2] === ${JSON.stringify(image.id)})`)
+    .replace("args[1] === 'inspect'", `args[1] === 'inspect' && args[2] === ${JSON.stringify(image.id)}`)
     .replace(JSON.stringify(image.tag), JSON.stringify(tag))
   write(docker, script, 0o755)
   const result = selectAgentRuntime({ ...f.input, resourcesDir: target, mode: 'offline' })
+  assert.deepEqual(readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse), [['image', 'inspect', image.id]])
   assert.equal(result.image.id, image.id)
   assert.deepEqual(result.image.repoTags, [tag])
   assert.equal(result.archive, undefined)
@@ -169,7 +188,7 @@ for (const [label, metadata] of [['未生成', undefined], ['JSON 损坏', '{inv
 test('只有损坏实际归档时报告原始归档错误并保留现场，不伪造资源清单', async t => {
   const f = fixture(t), target = join(f.root, 'broken-archive'), archive = join(target, 'images/dsh-runtime.tar')
   write(archive, 'this is not a Docker archive')
-  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target }), /tar|archive|归档/i)
+  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, imageArchive: archive }), /tar|archive|归档/i)
   assert.equal(readFileSync(archive, 'utf8'), 'this is not a Docker archive')
   assert.equal(existsSync(join(target, 'resources.json')), false)
   assert.ok(readdirSync(f.root).every(name => !name.startsWith('.prepare-') && !name.includes('.previous-')))

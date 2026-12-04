@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 const require = createRequire(import.meta.url)
 const source = (await build({ entryPoints: [new URL('../src/deployment/client.tsx', import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react', 'react/jsx-runtime'] })).outputFiles[0].text
 
-test('缺少兼容运行资源时阻断导出，资源就绪后提交当前来源和预览摘要', async () => {
+test('独立导出显示平台架构，资源就绪后提交预览的资产摘要和镜像 ID', async () => {
   const states = [], calls = [], storage = new Map()
   let cursor = 0, tree
   const react = { ...require('react'), useEffect() {},
@@ -25,6 +25,7 @@ test('缺少兼容运行资源时阻断导出，资源就绪后提交当前来�
   const props = { active: true, target: { agent_id: 'alpha', experiment_id: 'business:alpha', label: 'Alpha' }, onClose() {},
     rpc: { async call(_channel, endpoint, input) { calls.push({ endpoint, input }); return { ok: true, value: endpoint.endsWith('/preview')
       ? { arch: 'arm64', candidateSha256: 'a'.repeat(64), resourceReady: resourcesReady, files: [],
+        image: resourcesReady ? { id: 'sha256:' + 'b'.repeat(64), archiveAvailable: true } : undefined,
         issues: resourcesReady ? [] : [{ code: 'resources_missing', message: '缺少对应镜像归档' }] }
       : { id: input.request_id, state: 'completed' } } } } }
   const render = () => { cursor = 0; tree = module.exports.DeploymentDialog(props) }
@@ -35,6 +36,8 @@ test('缺少兼容运行资源时阻断导出，资源就绪后提交当前来�
   assert.equal(button('生成安装包').props.disabled, true, '尚未选择当前来源时先读取预览')
   await button('检查安装包').props.onClick()
   await new Promise(resolve => setImmediate(resolve)); render()
+  assert.equal(calls[0].input.arch, undefined)
+  assert.ok(text(tree).includes('Linux / arm64（平台默认）'))
   assert.equal(button('生成安装包').props.disabled, true)
   assert.ok(text(tree).includes('缺少对应镜像归档'))
   assert.ok(button('查看运行资源准备步骤'))
@@ -49,6 +52,7 @@ test('缺少兼容运行资源时阻断导出，资源就绪后提交当前来�
   assert.equal(submitted.input.experiment_id, 'business:alpha')
   assert.equal(submitted.input.arch, 'arm64')
   assert.equal(submitted.input.expected_candidate_sha256, 'a'.repeat(64))
+  assert.equal(submitted.input.expected_image_id, 'sha256:' + 'b'.repeat(64))
   render()
   assert.ok(nodes(tree).some(node => node.type === 'code' && text(node) === '~/standalone/alpha'))
 })

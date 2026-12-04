@@ -49,7 +49,7 @@ function validateOptions(command: string, options: Options): void {
     'agent-runtime-update': ['prefix', 'program-root'],
     'agent-cleanup': ['prefix'],
     'agent-preview': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'prefix'],
-    'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'target-platform-url', 'expected-candidate-sha256', 'evidence-dir'],
+    'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'target-platform-url', 'expected-candidate-sha256', 'expected-image-id', 'evidence-dir'],
     'agent-prepare': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive'],
     'agent-artifacts': ['data-root', 'source', 'mode'],
     pack: ['out', 'program-root', 'data-root', 'assets-dir', 'artifacts-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
@@ -181,7 +181,7 @@ function usage(): string {
   dsh-deploy agent-preview|agent-pack|agent-prepare [选项]
     --agent-id <智能体>          明确的业务智能体
     --source business:<ID>[@<tag>]  业务仓当前 Harness 或固定 Git tag
-    --arch amd64|arm64          目标架构，默认本机架构
+    --arch amd64|arm64          独立包须与平台默认标准 Runtime 架构一致，省略时沿用平台默认
     --mode online|offline      部署方式，默认 online
     --resources-dir <目录>      目标运行资源，默认 .local/deploy-assets/<arch>
     --program-root <目录>       程序根，默认当前仓库
@@ -191,10 +191,11 @@ function usage(): string {
     --seed-file <FILE>          agent-pack 连接与凭据种子；不传时保留原生资产配置和工作区环境
     --target-platform-url <URL>  agent-pack 使用目标平台发布入口；异站凭据在目标端配置
     --expected-candidate-sha256 <摘要>  agent-pack 核对先前预览的实际资产
+    --expected-image-id <ID>    agent-pack 核对先前确认的平台默认镜像 ID
     --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./dsh-dev up --replace 生效
     --update-assets             与 --prefix 合用，改为更新同版本 Harness 资产及投影；现场冲突停止，保留备份、连接、HOME 和镜像
-    --image-archive <tar>       为 agent-prepare 或 agent-pack 指定兼容 standalone 镜像归档
-    agent-prepare --mode online 可显式构建缺失的运行资源；agent-pack 使用已有资源。
+    --image-archive <tar>       为 agent-prepare 或 agent-pack 提供平台默认标准 Runtime 的归档
+    打包及准备复用平台默认标准 Runtime 镜像。
 
   dsh-deploy agent-artifacts --source business:<ID> --mode publish|prepare [--data-root <目录>]
     按业务制品组校验字节。publish 写数据工作区的制品库，prepare 在业务检出恢复原路径。
@@ -466,18 +467,24 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (!agentId || !source?.startsWith('business:')) throw new Error('独立包需要 --agent-id 和 --source business:<智能体ID>[@<Git tag>]')
       const mode = text(options, 'mode', 'online')
       if (mode !== 'online' && mode !== 'offline') throw new Error('--mode 只能是 online 或 offline')
+      const assetRoot = resolve(text(options, 'data-root', defaultAssetRoot())!)
+      const requestedArch = text(options, 'arch')
+      const prefix = command === 'agent-preview' ? text(options, 'prefix') : undefined
+      const arch = requestedArch === undefined ? undefined : archOf(requestedArch)
+      const { platformAgentArch, prepareAgentResources, selectAgentRuntime } = await import('./agent/prepare.mts')
       const input = {
-        programRoot: resolve(text(options, 'program-root', REPO)!), assetRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
-        agentId, experimentId: source, arch: archOf(text(options, 'arch')), mode,
+        programRoot: resolve(text(options, 'program-root', REPO)!), assetRoot,
+        agentId, experimentId: source, arch: prefix ? archOf(arch) : platformAgentArch(assetRoot, arch), mode,
         resourcesDir: text(options, 'resources-dir'), out: text(options, 'out'), expectedCandidateSha256: text(options, 'expected-candidate-sha256'),
+        expectedImageId: text(options, 'expected-image-id'),
         evidenceDir: text(options, 'evidence-dir'), imageArchive: text(options, 'image-archive'),
       }
       const offline = mode === 'offline' || process.env.HEP_OFFLINE === '1'
+      const runtime = command === 'agent-prepare' ? selectAgentRuntime(input) : undefined
       if (command !== 'agent-pack' && !offline) await prepareBuildEnvironment(command, input.programRoot)
       if (command === 'agent-preview') {
         const { previewAgentPackage } = await import('./agent/pack.mts')
         const preview = previewAgentPackage(input)
-        const prefix = text(options, 'prefix')
         if (flag(options, 'update-assets')) {
           if (!prefix) throw new Error('--update-assets 需要 --prefix')
           const { inspectAgentSnapshot } = await import('./agent/snapshot.mts')
@@ -499,17 +506,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const hooks = { signal: controller.signal, offline, onProgress: (value: any) => console.error(JSON.stringify({ type: 'agent-deployment-progress', ...value })) }
       try {
         if (command === 'agent-prepare') {
-          const { AgentRuntimeUnavailable, prepareAgentResources, selectAgentRuntime } = await import('./agent/prepare.mts')
-          let selected
-          try { selected = selectAgentRuntime(input) }
-          catch (error) {
-            if (offline || input.imageArchive || !(error instanceof AgentRuntimeUnavailable)) throw error
-            const { prepareLocalRuntimeImage } = await import('./prepare.mts')
-            const image = await prepareLocalRuntimeImage({ programRoot: input.programRoot, dataRoot: input.assetRoot,
-              arch: input.arch, role: 'standalone', source }, hooks)
-            selected = selectAgentRuntime({ ...input, localImageId: image.id })
-          }
-          const result = await prepareAgentResources(input, hooks, selected)
+          const result = await prepareAgentResources(input, hooks, runtime)
           const { prepareDockerResources } = await import('./docker-resources.mts')
           const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
           await prepareDockerResources(input.arch, hostResources, hooks)
@@ -552,7 +549,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (command === 'release-prepare' && !['platform', 'agent', 'all'].includes(kind!)) throw new Error('--kind 只能是 platform、agent 或 all')
       if (command === 'release-prepare' && kind !== 'platform' && !agentId) throw new Error('独立包需要 --agent-id')
       await prepareBuildEnvironment(command, programRoot)
-      const { releasePlan } = await import('./release-config.mts')
+      const { assertAgentResourceLayout, releasePlan } = await import('./release-config.mts')
       if (command === 'release-prepare') {
         const { businessAgentsRoot } = await import('../plugin/src/workspace.ts')
         const { readBusinessAssetContract, verifyBusinessAssetCatalog } = await import('../plugin/src/agents/business-asset-contract.ts')
@@ -567,41 +564,28 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           verifyFrozenCompositionSources(dataRoot)
         }
         const plan = releasePlan(programRoot, dataRoot, environment)
-        const { prepareRuntimeImage, preparePlatformResources, prepareLocalRuntimeImage, prepareBrowserTools } = await import('./prepare.mts')
+        if (kind !== 'platform') assertAgentResourceLayout(plan)
+        const { prepareRuntimeImage, preparePlatformResources, prepareBrowserTools } = await import('./prepare.mts')
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
         process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
         try {
           const hooks = { signal: controller.signal, offline: process.env.HEP_OFFLINE === '1', onProgress: (value: any) => console.error(value.message) }
-          const { imageArchive: sharedArchive, ...agent } = plan.agent
-          if (kind !== 'agent' || sharedArchive) await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, kind === 'agent' ? `business:${agentId}` : undefined, hooks, dataRoot)
-          if (kind !== 'agent') {
-            await prepareBrowserTools(programRoot, plan.arch, hooks)
-            await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
-          }
+          let imageId: string | undefined
           if (kind !== 'platform') {
-            const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
-            const source = `business:${agentId}`
-            const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: source, ...agent }
-            const resources = inspectAgentResources(input)
-            for (const warning of resources.issues) console.error(`agent-prepare warning: ${warning.message}`)
-            const image = resources.manifest?.image
-            if (resources.issues.length || !image?.archive) {
-              if (sharedArchive) await prepareAgentResources({ ...input, imageArchive: sharedArchive }, hooks)
-              else {
-                const standalone = await prepareLocalRuntimeImage({ programRoot, dataRoot, arch: plan.arch, role: 'standalone', source }, hooks)
-                await prepareAgentResources({ ...input, localImageId: standalone.id }, hooks)
-              }
-            } else {
-              const { prepareSelectedBusinessBuilds } = await import('./business-build.mts')
-              await prepareSelectedBusinessBuilds(dataRoot, source, hooks)
-              if (!sharedArchive) {
-                const { assertStandardRuntimeImage } = await import('./standard-runtime.mts')
-                assertStandardRuntimeImage(programRoot, dataRoot, plan.arch, { archive: join(resources.directory, image.archive), id: image.id, role: 'standalone' }, source)
-              }
-            }
+            const { prepareAgentResources } = await import('./agent/prepare.mts')
+            const { imageArchive, ...agent } = plan.agent
+            const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: `business:${agentId}`, ...agent,
+              imageArchive: existsSync(imageArchive) ? imageArchive : undefined }
+            const prepared = await prepareAgentResources(input, hooks)
+            imageId = prepared.manifest.image.id
             const { prepareDockerResources } = await import('./docker-resources.mts')
             const hostResources = workspaceLocalPath(programRoot, 'docker-resources', plan.arch)
             await prepareDockerResources(plan.arch, hostResources, hooks)
+          }
+          if (kind !== 'agent') {
+            await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, undefined, hooks, dataRoot, imageId)
+            await prepareBrowserTools(programRoot, plan.arch, hooks)
+            await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch, imageId }, hooks)
           }
         } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
       }

@@ -9,13 +9,15 @@ import { z } from 'zod'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { programRoot, workspaceIdentity, workspaceLocalPath } from '../workspace.ts'
 import { BUSINESS_AGENT_ID, readBusinessIdentity } from '../business-identity.ts'
+import { platformAgentArch } from '../../../deploy/agent/prepare.mts'
 
 type State = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 type Job = { id: string, agent_id: string, experiment_id: string, arch: string, mode: string, state: State, created_at: string, updated_at: string, progress?: unknown, error?: string, size?: number, sha256?: string, archive?: string, request_sha256?: string }
 const selection = z.object({
   agent_id: z.string().regex(BUSINESS_AGENT_ID), experiment_id: z.string().max(512),
-  arch: z.enum(['amd64', 'arm64']).default(process.arch === 'arm64' ? 'arm64' : 'amd64'),
+  arch: z.enum(['amd64', 'arm64']).optional(),
   mode: z.enum(['online', 'offline']).default('online'), expected_candidate_sha256: z.string().optional(),
+  expected_image_id: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
   request_id: z.string().uuid().optional(),
   knowledge_sources: z.array(z.object({ url: z.url(), path: z.string().min(1) }).strict()).max(100).optional(),
 }).strict().refine(value => readBusinessIdentity(value.experiment_id)?.id === value.agent_id,
@@ -81,9 +83,9 @@ export function createDeployments(assetRoot: string, services: DeploymentService
       if (signal.aborted) abort()
     })
   }
-  function inputOf(value: z.infer<typeof selection>, seed: Record<string, any>, out: string) {
+  function inputOf(value: z.infer<typeof selection>, arch: 'amd64' | 'arm64', seed: Record<string, any>, out: string) {
     const program = programRoot()
-    return { programRoot: program, assetRoot, agentId: value.agent_id, experimentId: value.experiment_id, arch: value.arch, mode: value.mode, expectedCandidateSha256: value.expected_candidate_sha256, knowledgeSources: value.knowledge_sources, out, seed }
+    return { programRoot: program, assetRoot, agentId: value.agent_id, experimentId: value.experiment_id, arch, mode: value.mode, expectedCandidateSha256: value.expected_candidate_sha256, expectedImageId: value.expected_image_id, knowledgeSources: value.knowledge_sources, out, seed }
   }
   const publicJob = (job: Job) => ({ ...job, archive: undefined, ...(job.state === 'completed' ? { filename: job.archive ? basename(job.archive) : undefined, download: `api/harness-platform/agent-deployments/download?job_id=${job.id}` } : {}) })
   const requestDigest = (selected: z.infer<typeof selection>) => createHash('sha256').update(JSON.stringify({ ...selected, request_id: undefined })).digest('hex')
@@ -94,15 +96,16 @@ export function createDeployments(assetRoot: string, services: DeploymentService
       if (previous.request_sha256 !== requestHash) throw new Error('本次导出身份已用于另一组选项，请重新检查后发起新导出')
       return publicJob(previous)
     }
+    const arch = platformAgentArch(assetRoot, selected.arch)
     const { seed } = await services.seed(selected, signal)
     const controller = new AbortController(), now = new Date().toISOString()
-    const job: Job = { id, request_sha256: requestHash, agent_id: selected.agent_id, experiment_id: selected.experiment_id, arch: selected.arch, mode: selected.mode, state: 'running', created_at: now, updated_at: now }
+    const job: Job = { id, request_sha256: requestHash, agent_id: selected.agent_id, experiment_id: selected.experiment_id, arch, mode: selected.mode, state: 'running', created_at: now, updated_at: now }
     const entry: { controller: AbortController; job: Job; completion?: Promise<void> } = { controller, job }
     active.set(id, entry)
     try { await save(job) } catch (error) { active.delete(id); throw error }
     // 请求结束不取消已接受的导出；用户通过明确的取消操作终止。
     let progressWrite = Promise.resolve()
-    const task = execute('pack', inputOf(selected, seed, join(root, id)), controller.signal, progress => {
+    const task = execute('pack', inputOf(selected, arch, seed, join(root, id)), controller.signal, progress => {
       job.progress = typeof progress === 'string' ? safe(progress, seed) : { ...(progress && typeof progress === 'object' ? progress : {}), message: safe((progress as any)?.message, seed) }; job.updated_at = new Date().toISOString()
       progressWrite = progressWrite.then(() => save({ ...job })).catch(() => {})
     }).then(async result => {
@@ -137,15 +140,21 @@ export function createDeployments(assetRoot: string, services: DeploymentService
         return { ok: true, value: publicJob(job) }
       }
       if (action !== 'preview' && action !== 'export') throw new Error('未知的安装包操作')
-      const selected = selection.parse(payload)
+      let selected = selection.parse(payload)
       if (action === 'preview') {
+        const arch = platformAgentArch(assetRoot, selected.arch)
         const { seed, notices = [] } = await services.seed(selected, signal)
-        const preview = await execute('preview', inputOf(selected, seed, root), signal)
+        const preview = await execute('preview', inputOf(selected, arch, seed, root), signal)
         const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
         return { ok: true, value: { ...preview, notices, hostArch } }
       }
       if (!selected.expected_candidate_sha256) console.warn('导出未提供预览摘要；继续使用当前已保存资产')
       const id = selected.request_id ?? randomUUID()
+      if (!selected.arch) {
+        const previous = existsSync(statePath(id)) ? await load(id) : undefined
+        const arch = previous?.arch ?? platformAgentArch(assetRoot)
+        selected = selection.parse({ ...selected, arch })
+      }
       const hash = requestDigest(selected)
       let request = accepting.get(id)
       if (request && request.hash !== hash) throw new Error('本次导出身份已用于另一组选项，请重新检查后发起新导出')

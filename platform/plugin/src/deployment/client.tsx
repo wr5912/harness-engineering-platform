@@ -8,7 +8,7 @@ type Result = { ok: true; value: any } | { ok: false; error: { message: string }
 const stateLabels: Record<string, string> = { submitting: '正在确认导出请求', running: '正在生成安装包', completed: '安装包已生成', failed: '安装包生成失败', cancelled: '导出已取消', interrupted: '导出已中断' }
 export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<PlatformPageProps, 'rpc'> & { active: boolean; target: Target; jobId?: string; onClose(): void }) {
   const dialog = useRef<HTMLDialogElement>(null), generation = useRef(0)
-  const [arch, setArch] = useState('auto'), [mode, setMode] = useState('online')
+  const [mode, setMode] = useState('online')
   const [preview, setPreview] = useState<any>(null), [job, setJob] = useState<any>(null)
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [cancelling, setCancelling] = useState(false)
   const [submission, setSubmission] = useState<any>(null), [resourcesHelp, setResourcesHelp] = useState(false)
@@ -34,7 +34,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
       if (typeof record?.id === 'string') {
         setSubmission(record.input ?? null)
         setJob({ id: record.id, state: 'submitting', agent_id: target.agent_id, experiment_id: target.experiment_id })
-        void call('status', { job_id: record.id }).then(value => { if (generation.current === token && value.agent_id === target.agent_id && value.experiment_id === target.experiment_id) { setJob(value); setArch(value.arch); setMode(value.mode) } })
+        void call('status', { job_id: record.id }).then(value => { if (generation.current === token && value.agent_id === target.agent_id && value.experiment_id === target.experiment_id) { setJob(value); setMode(value.mode) } })
           .catch(() => { if (generation.current === token) setError('导出状态暂时不可读，已保留本次请求。请等待恢复，或重新确认同一次导出。') })
       }
     }
@@ -55,7 +55,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
   async function check() {
     const token = generation.current
     setBusy(true); setError(''); setPreview(null)
-    try { const value = await call('preview', { agent_id: target.agent_id, experiment_id: target.experiment_id, ...(arch === 'auto' ? {} : { arch }), mode }); if (generation.current === token) { setPreview(value); if (arch === 'auto') setArch(value.arch) } }
+    try { const value = await call('preview', { agent_id: target.agent_id, experiment_id: target.experiment_id, mode }); if (generation.current === token) setPreview(value) }
     catch (error) { if (generation.current === token) setError((error as Error).message) }
     finally { if (generation.current === token) setBusy(false) }
   }
@@ -82,7 +82,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
     id[6] = (id[6] & 15) | 64; id[8] = (id[8] & 63) | 128
     const hex = [...id].map(value => value.toString(16).padStart(2, '0')).join('')
     const request_id = `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`
-    background('deployment/client/submit', () => submit({ request_id, agent_id: target.agent_id, experiment_id: target.experiment_id, arch, mode, expected_candidate_sha256: preview.candidateSha256,
+    background('deployment/client/submit', () => submit({ request_id, agent_id: target.agent_id, experiment_id: target.experiment_id, arch: preview.arch, mode, expected_candidate_sha256: preview.candidateSha256, expected_image_id: preview.image?.id,
       knowledge_sources: Object.entries(knowledgeSources).filter(([, path]) => path).map(([url, path]) => ({ url, path })) }))
   }
   async function cancel() {
@@ -101,16 +101,16 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
       <p className="agent-muted">打包当前版本已保存的资产，安装后使用原生 DSH 界面运行。默认携带现有模型、MCP 配置和凭据，可在目标环境重新配置。</p>
       {!job ? <>
         <div className="agent-deployment-grid">
-          <label className="agent-field">目标架构<select value={arch} disabled={busy} onChange={event => { setArch(event.target.value); setPreview(null) }}><option value="auto">与当前平台相同</option><option value="amd64">AMD64 · x86_64</option><option value="arm64">ARM64 · aarch64</option></select></label>
+          <div className="agent-field"><span>目标架构</span><span>{preview?.arch ? `Linux / ${preview.arch}（平台默认）` : '与平台默认标准 Runtime 相同'}</span></div>
           <label className="agent-field">部署网络<select value={mode} disabled={busy} onChange={event => { setMode(event.target.value); setPreview(null) }}><option value="online">在线部署</option><option value="offline">离线部署</option></select></label>
         </div>
         <p className="agent-muted">{mode === 'offline' ? '保留本地知识，并归档可读取的必需静态参考。目标内网的模型和 MCP 服务仍需可达。' : '包含运行依赖和已有本地知识，允许使用外部模型、MCP 及在线参考。'}</p>
         {busy && <LoadingIndicator label="检查安装包" />}
-        {preview && <section aria-label="导出检查结果"><dl className="harness-fields"><div><dt>资产文件</dt><dd>{preview.files?.length ?? preview.fileCount ?? '已核对'}</dd></div><div><dt>运行资源</dt><dd>{preview.resourceReady ? preview.image?.archiveAvailable ? '兼容归档可用' : '兼容本地镜像可用' : '需要准备对应架构资源'}</dd></div></dl>
+        {preview && <section aria-label="导出检查结果"><dl className="harness-fields"><div><dt>资产文件</dt><dd>{preview.files?.length ?? preview.fileCount ?? '已核对'}</dd></div><div><dt>运行资源</dt><dd>{preview.resourceReady ? preview.image?.archiveAvailable ? '平台默认镜像归档可用' : '平台默认本地镜像可用' : '运行资源待准备'}</dd></div></dl>
           {issues.length > 0 && <ul className="agent-deployment-issues">{issues.map((issue: any, index: number) => <li key={index}>{issue.message ?? String(issue)}</li>)}</ul>}
           {!ready && <>
             <button type="button" onClick={() => setResourcesHelp(!resourcesHelp)}>查看运行资源准备步骤</button>
-            {resourcesHelp && <section aria-label="运行资源准备步骤"><p>在联网准备机上使用相同程序与数据版本，先激活工作区环境。</p><pre className="harness-asset-content">{`source ./tools/hep-env.sh --inherit\n./harness-engineering-platform/platform/dsh-deploy agent-prepare --agent-id ${target.agent_id} --source ${target.experiment_id} --arch ${preview.arch} --mode online`}</pre><p>将程序目录内的 .local/deploy-assets/{preview.arch}/ 和 .local/docker-resources/{preview.arch}/ 带到当前平台，再点击“检查安装包”。已有兼容归档可通过 --image-archive 提供。</p></section>}
+            {resourcesHelp && <section aria-label="运行资源准备步骤"><p>先在平台选择同架构、支持独立运行的默认标准 Runtime，再激活工作区环境。</p><pre className="harness-asset-content">{`source ./tools/hep-env.sh --inherit\n./harness-engineering-platform/platform/dsh-deploy agent-prepare --agent-id ${target.agent_id} --source ${target.experiment_id} --mode online`}</pre><p>可通过 --image-archive 提供同一镜像 ID 的归档。准备完成后重新点击“检查安装包”。</p></section>}
           </>}
           {preview.notices?.map((notice: string) => <p key={notice} className="agent-muted">{notice}</p>)}
           {mode === 'offline' && preview.knowledge?.references?.some((ref: any) => ref.kind === 'document') && <>

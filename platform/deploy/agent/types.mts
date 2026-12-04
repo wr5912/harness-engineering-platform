@@ -22,6 +22,7 @@ export interface AgentPackageInput {
   evidenceDir?: string
   resourcesDir?: string
   imageArchive?: string
+  expectedImageId?: string
   expectedCandidateSha256?: string
   knowledgeSources?: Array<{ url: string; path: string }>
   seed?: AgentSeed
