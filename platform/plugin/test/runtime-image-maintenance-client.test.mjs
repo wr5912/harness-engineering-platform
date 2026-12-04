@@ -27,7 +27,7 @@ function component({ respond, onImported, active = true, images = [imageA, image
   vm.runInNewContext(source, { module, exports: module.exports, require: name => name === 'react' ? react : require(name) })
   let imported = 0
   const props = { active, images, async call(action, input) { calls.push({ action, input }); return respond?.(action, input) },
-    async onImported() { imported++; await onImported?.() } }
+    async onImagesChanged() { imported++; await onImported?.() } }
   function render() {
     let count = 0
     do { if (++count > 20) throw new Error('render loop'); cursor = 0; effects = []; changed = false
@@ -52,8 +52,43 @@ function component({ respond, onImported, active = true, images = [imageA, image
   function fill(name, value) { field(name).props.onChange({ target: { value } }); render() }
   render()
   return { calls, nodes, text, render, settle, button, field, fill, get imported() { return imported },
-    setActive(value) { props.active = value; render() }, unmount() { cleanups.forEach(cleanup => cleanup?.()) } }
+    setActive(value) { props.active = value; render() }, setImages(value) { props.images = value; render() },
+    unmount() { cleanups.forEach(cleanup => cleanup?.()) } }
 }
+
+test('服务器镜像登记按完整 ID 提交，按需获取证据并在成功后刷新', async () => {
+  const candidate = { ...imageA, fingerprint: imageA.id, standard: false }
+  const standard = { ...imageB, standard: true }
+  const proofLabel = '服务器构建证据绝对路径'
+  const ui = component({ images: [candidate, standard], respond: (_action, input) => ({
+    image: { ...candidate, standard: Boolean(input.evidence), warnings: input.evidence ? [] : ['镜像构建指纹不符'] },
+    needs_evidence: !input.evidence,
+  }) })
+  assert.equal(ui.field(proofLabel), undefined)
+  ui.fill('服务器镜像', standard.id)
+  assert.match(ui.text(), /已通过标准 Runtime 校验/)
+  assert.equal(ui.button('校验并登记'), undefined)
+  ui.fill('服务器镜像', candidate.id)
+  ui.button('校验并登记').props.onClick(); await ui.settle()
+  assert.equal(ui.imported, 0)
+  assert.match(ui.text(), /镜像构建指纹不符/)
+  ui.fill(proofLabel, 'build.json')
+  assert.equal(ui.button('校验并登记').props.disabled, true)
+  ui.fill(proofLabel, '/srv/runtime/build.json')
+  ui.button('校验并登记').props.onClick(); await ui.settle()
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [
+    { action: 'runtime-images/register', input: { image: candidate.id } },
+    { action: 'runtime-images/register', input: { image: candidate.id, evidence: '/srv/runtime/build.json' } },
+  ])
+  assert.equal(ui.imported, 1)
+  assert.match(ui.text(), /已登记为标准 Runtime/)
+  ui.setImages([standard])
+  assert.equal(ui.field('服务器镜像').props.value, '')
+  assert.match(ui.text(), /所选镜像已不在服务器列表中/)
+  assert.equal(ui.button('校验并登记'), undefined)
+  ui.setImages([candidate, standard])
+  assert.equal(ui.field('服务器镜像').props.value, '')
+})
 
 test('导入明确读取服务器文件，拒绝相对路径且不显示浏览器上传控件', async () => {
   const ui = component()
@@ -104,13 +139,13 @@ test('使用情况按实际 Image ID 查询，展示实例、空结果和 warnin
   const ui = component({ respond: (_action, input) => ({ image_id: input.image_id,
     instances: input.image_id === imageB.id ? [{ name: 'temporary-instance', image_tag: imageB.tag }] : [],
     warnings: ['只统计当前实例登记'] }) })
-  ui.fill('查询镜像使用情况', imageB.id)
+  ui.fill('服务器镜像', imageB.id)
   ui.button('查询使用情况').props.onClick(); await ui.settle()
   assert.equal(ui.calls[0].action, 'runtime-images/usage')
   assert.equal(ui.calls[0].input.image_id, imageB.id)
   assert.match(ui.text(), /temporary-instance/)
   assert.match(ui.text(), /只统计当前实例登记/)
-  ui.fill('查询镜像使用情况', imageA.id)
+  ui.fill('服务器镜像', imageA.id)
   ui.button('查询使用情况').props.onClick(); await ui.settle()
   assert.match(ui.text(), /没有实例登记使用该镜像/)
   assert.doesNotMatch(ui.text(), /temporary-instance/)
@@ -163,6 +198,7 @@ test('执行清理只传已经展示的immutable候选，保留结果并刷新�
 test('详情和校验读取实际ID，展示真实元数据、来源和校验结果', async () => {
   const ui = component({ respond: () => ({ image: { ...imageA, size: 123456, created: '2026-11-16T01:00:00Z', standard: true,
     source: { kind: 'build-evidence', commit: 'abc', scope: 'technical-fixture' }, warnings: ['验证提示'] } }) })
+  ui.fill('服务器镜像', imageA.id)
   for (const name of ['读取镜像详情', '校验所选镜像']) { ui.button(name).props.onClick(); await ui.settle() }
   assert.deepEqual(ui.calls.map(call => call.action), ['runtime-images/inspect', 'runtime-images/validate'])
   assert.ok(ui.calls.every(call => call.input.image === imageA.id))

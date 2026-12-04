@@ -72,6 +72,7 @@ function validateOptions(command: string, options: Options): void {
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
     'runtime-image-inspect': ['program-root', 'data-root', 'environment', 'arch', 'image'],
     'runtime-image-validate': ['program-root', 'data-root', 'environment', 'arch', 'image', 'evidence'],
+    'runtime-image-register': ['program-root', 'data-root', 'environment', 'arch', 'image', 'evidence'],
     'runtime-image-import': ['program-root', 'data-root', 'environment', 'arch', 'archive', 'evidence'],
     'runtime-image-select': ['program-root', 'data-root', 'environment', 'arch', 'image', 'evidence'],
     'runtime-image-sync': ['program-root', 'data-root', 'environment'],
@@ -359,11 +360,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const program = resolve(text(options, 'program-root', REPO)!), dataRoot = resolve(text(options, 'data-root', defaultAssetRoot())!), environment = text(options, 'environment', 'lab')!
       const arch = text(options, 'arch') ? archOf(text(options, 'arch')) : (process.arch === 'arm64' ? 'arm64' : 'amd64') as Arch
       const image = text(options, 'image')
-      const { runtimeImageReadiness, listRuntimeImages, inspectRuntimeImage, importRuntimeImage, selectRuntimeImage, synchronizeRuntimeImageReferences, runtimeImageUsage, updateRuntimeInstance, rollbackRuntimeInstance, pruneRuntimeImages } = await import('./runtime-image.mts')
+      const { runtimeImageReadiness, listRuntimeImages, inspectRuntimeImage, registerRuntimeImage, importRuntimeImage, selectRuntimeImage, synchronizeRuntimeImageReferences, runtimeImageUsage, updateRuntimeInstance, rollbackRuntimeInstance, pruneRuntimeImages } = await import('./runtime-image.mts')
       let result: unknown
       if (command === 'runtime-image-readiness') result = await runtimeImageReadiness(program, dataRoot)
       else if (command === 'runtime-image-list') result = listRuntimeImages(program, dataRoot, environment, arch)
       else if (command === 'runtime-image-inspect' || command === 'runtime-image-validate') { if (!image) throw new Error(`${command} 需要 --image`); result = inspectRuntimeImage(program, dataRoot, image, environment, arch, text(options, 'evidence')) }
+      else if (command === 'runtime-image-register') result = registerRuntimeImage(program, dataRoot, image ?? '', environment, arch, text(options, 'evidence'))
       else if (command === 'runtime-image-import') { const archive = text(options, 'archive'); if (!archive) throw new Error('runtime-image-import 需要 --archive'); result = importRuntimeImage(program, dataRoot, archive, environment, arch, text(options, 'evidence')) }
       else if (command === 'runtime-image-select') { if (!image) throw new Error('runtime-image-select 需要 --image'); result = selectRuntimeImage(program, dataRoot, image, environment, arch, text(options, 'evidence')) }
       else if (command === 'runtime-image-sync') result = synchronizeRuntimeImageReferences(program, dataRoot, environment)

@@ -98,6 +98,49 @@ test('镜像目录保留实际架构、完整大小/时间和未验证镜像诊�
   assert.equal(report.selected, null)
 })
 
+test('登记服务器上的镜像只写来源证据，使用完整 ID 并在刷新后可选', t => {
+  const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint), metadata('b', undefined)])
+  f.state({ selected: { id: id('a') }, previousByInstance: { example: { id: id('a') } } })
+  const before = readFileSync(f.registry, 'utf8')
+  const evidence = join(f.root, 'build.json')
+  const args = ['--image', id('b'), '--arch', 'amd64']
+  const register = (...extra) => f.call('runtime-image-register', [...args, ...extra])
+  const proof = join(f.root, '.local/runtime-images/proofs', 'b'.repeat(64) + '.json')
+  const build = { build_status: 'pass', platform: 'linux/amd64', image_build_fingerprint: id('b'),
+    source_commit: '1'.repeat(40), source_tree: '2'.repeat(40), image_input_digests: { Dockerfile: id('b') } }
+  const missing = register()
+  assert.equal(missing.image.standard, false)
+  assert.equal(missing.needs_evidence, true)
+  writeFileSync(evidence, JSON.stringify({ ...build, local_image_id: id('a') }))
+  assert.equal(register('--evidence', evidence).image.standard, false)
+  assert.equal(existsSync(proof), false)
+  writeFileSync(evidence, JSON.stringify({ ...build, local_image_id: id('b') }))
+  assert.equal(register('--evidence', evidence).image.standard, true)
+  assert.equal(register().image.standard, true)
+  assert.equal(JSON.parse(readFileSync(proof, 'utf8')).id, id('b'))
+  assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).items.find(image => image.id === id('b')).standard, true)
+  assert.equal(readFileSync(f.registry, 'utf8'), before)
+  assert.ok(f.calls().every(args => args[0] === 'image' && ['inspect', 'ls'].includes(args[1])))
+})
+
+test('登记拒绝短 ID、已消失镜像、通用镜像和错误架构，来源写入失败不得报告成功', t => {
+  const other = metadata('b', 'postgres:fixture')
+  other.Config.Labels = {}
+  const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint), other, metadata('c', 'runtime:other', id('c'), 'arm64')])
+  const register = image => f.call('runtime-image-register', ['--image', image, '--arch', 'amd64'])
+  assert.throws(() => register(identity.tag), /完整 Image ID/)
+  assert.throws(() => register(id('d')), /重新读取镜像列表/)
+  for (const char of ['b', 'c']) {
+    const result = register(id(char))
+    assert.equal(result.image.standard, false)
+    assert.equal(result.needs_evidence, false)
+    assert.ok(result.image.warnings.length > 0)
+  }
+  f.state({})
+  writeFileSync(join(f.root, '.local/runtime-images/proofs'), 'blocked')
+  assert.throws(() => register(id('a')), /Runtime 来源记录未保存/)
+})
+
 test('默认登记的镜像字节缺失时显示不可用，即使同名 tag 指向其他镜像', t => {
   const f = fixture(t, [metadata('b', identity.tag, identity.fingerprint)])
   f.state({ selected: { id: id('a'), tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint } })

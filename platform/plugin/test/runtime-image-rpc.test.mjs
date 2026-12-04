@@ -32,6 +32,15 @@ test('Runtime RPC 以异步 CLI 执行，保留环境/来源证据参数且不�
   assert.deepEqual(result.value.args.slice(-4), ['--image', 'sha256:target', '--evidence', '/srv/build.json'])
 })
 
+test('Runtime 登记经独立写操作传递完整 ID 和服务器证据路径', async t => {
+  const { handler } = await fixture(t)
+  const id = `sha256:${'a'.repeat(64)}`
+  const result = await handler('runtime-images/register', { image: id, evidence: '/srv/build.json' }, new AbortController().signal)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.ok(result.value.args.includes('runtime-image-register'))
+  assert.deepEqual(result.value.args.slice(-4), ['--image', id, '--evidence', '/srv/build.json'])
+})
+
 test('Runtime 就绪检查使用当前工作区，调用方不能覆盖镜像选择', async t => {
   const { root, handler } = await fixture(t)
   const result = await handler('runtime-images/readiness',

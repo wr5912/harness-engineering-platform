@@ -1,7 +1,7 @@
 import { defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
 import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { expectedImage, inspectImage, loadImageArchive, verifyImageInfo, verifyStandaloneImageInfo, type ImageInfo } from './image.mts'
@@ -59,10 +59,15 @@ function atomicFile(target: string, bytes: string | Buffer, replace: boolean): v
     else try { linkSync(temporary, target) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
   } finally { rmSync(temporary, { force: true }) }
 }
-function saveProof(dataRoot: string, proof: RuntimeImageRecord, replace = true): void {
-  if (!/^sha256:[a-f0-9]{64}$/.test(proof.id)) { console.warn('Runtime proof 镜像 ID 无效，保留实际镜像选择，不写入来源记录'); return }
-  try { atomicFile(join(proofDirectory(dataRoot), `${proof.id.slice(7)}.json`), JSON.stringify(proof, null, 2) + '\n', replace) }
-  catch (error) { console.warn(`Runtime 来源记录未保存，继续使用实际镜像：${error instanceof Error ? error.message : error}`) }
+function saveProof(dataRoot: string, proof: RuntimeImageRecord, replace = true, requireSavedProof = false): void {
+  try {
+    if (!/^sha256:[a-f0-9]{64}$/.test(proof.id)) throw new Error('镜像 ID 无效')
+    atomicFile(join(proofDirectory(dataRoot), `${proof.id.slice(7)}.json`), JSON.stringify(proof, null, 2) + '\n', replace)
+  } catch (error) {
+    const message = `Runtime 来源记录未保存：${error instanceof Error ? error.message : error}`
+    if (requireSavedProof) throw new Error(message)
+    console.warn(message)
+  }
 }
 function readProofs(dataRoot: string, legacy: Record<string, RuntimeImageRecord> = {}): Record<string, RuntimeImageRecord> {
   const directory = proofDirectory(dataRoot), migrated = join(directory, '.registry-migrated')
@@ -206,7 +211,7 @@ function verification(info: ImageInfo, identity: { tag: string; fingerprint: str
   const warnings = runtimeImageWarnings(info, identity, arch)
   return { warnings, source: warnings.length ? undefined : identity.source }
 }
-function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arch: Arch, environment: string, evidenceFile?: string): RuntimeImageRecord {
+function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arch: Arch, environment: string, evidenceFile?: string, requireSavedProof = false): RuntimeImageRecord {
   const state = readState(dataRoot, environment)
   const identity = expected(programRoot, arch, info.labels?.[runtimeRoleLabel] === 'managed' ? 'managed' : undefined)
   let source: RuntimeImageRecord['source']
@@ -220,13 +225,13 @@ function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arc
         || evidence.platform !== `linux/${info.arch}` || !/^[a-f0-9]{40}$/.test(evidence.source_commit ?? '')
         || !/^[a-f0-9]{40}$/.test(evidence.source_tree ?? '') || !Object.keys(evidence.image_input_digests ?? {}).length
         || Object.values(evidence.image_input_digests ?? {}).some(value => typeof value !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value))) {
-        warnings.push('构建证据与镜像 ID、架构、指纹或来源不匹配；继续使用实际镜像')
-      } else {
-        source = { kind: 'build-evidence', commit: evidence.source_commit, tree: evidence.source_tree, repository: evidence.source_repository, version: evidence.dsh_cli_version, scope: evidence.scope, evidence_sha256: createHash('sha256').update(bytes).digest('hex') }
-        atomicFile(workspaceLocalPath(resolve(dataRoot), 'runtime-images/evidence', `${source.evidence_sha256}.json`), bytes, false)
+        throw new Error('构建证据与镜像 ID、架构、指纹或来源不匹配')
       }
+      const digest = createHash('sha256').update(bytes).digest('hex')
+      atomicFile(workspaceLocalPath(resolve(dataRoot), 'runtime-images/evidence', `${digest}.json`), bytes, false)
+      source = { kind: 'build-evidence', commit: evidence.source_commit, tree: evidence.source_tree, repository: evidence.source_repository, version: evidence.dsh_cli_version, scope: evidence.scope, evidence_sha256: digest }
     } catch (error) {
-      warnings.push(`构建证据无法读取：${error instanceof Error ? error.message : error}；继续使用实际镜像`)
+      warnings.push(`构建证据处理失败：${error instanceof Error ? error.message : error}`)
     }
     warnings.push(...verifyImageInfo(info, { arch, fingerprint }))
     if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) warnings.push('标准 Runtime 构建指纹缺失或无效')
@@ -236,8 +241,30 @@ function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arc
     source = checked.source
   }
   const result = { ...record(info, arch, fingerprint), source, warnings }
-  if (source) saveProof(dataRoot, result)
+  if (source && !warnings.length) saveProof(dataRoot, result, true, requireSavedProof)
   return result
+}
+
+/** 只登记 Docker 中已有的镜像。默认选择和实例引用由各自入口维护。 */
+export function registerRuntimeImage(programRoot: string, dataRoot: string, imageId: string, environment: string, arch: Arch, evidenceFile?: string) {
+  if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('登记需要完整 Image ID（sha256: 加 64 位十六进制）')
+  if (evidenceFile && !isAbsolute(evidenceFile)) throw new Error('请填写服务器上的构建证据绝对路径')
+  let info: ImageInfo
+  try { info = inspectImage(imageId) }
+  catch (error) { throw new Error(`无法读取所选镜像，请重新读取镜像列表。${error instanceof Error ? error.message : error}`) }
+
+  const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
+  const warnings = verifyImageInfo(info, { id: imageId, arch })
+  const role = info.labels?.[runtimeRoleLabel]
+  if (role && role !== 'managed' && role !== 'standalone') warnings.push(`镜像 Runtime 角色无效：${role}`)
+  if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) warnings.push('标准 Runtime 构建指纹缺失或无效')
+  if (warnings.length) {
+    return { schemaVersion: 1, environment, image: { ...record(info, arch, fingerprint), warnings, standard: false }, needs_evidence: false }
+  }
+
+  const retained = retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile, true)
+  const standard = Boolean(retained.source && !retained.warnings?.length)
+  return { schemaVersion: 1, environment, image: { ...retained, standard }, needs_evidence: !standard }
 }
 export function importRuntimeImage(programRoot: string, dataRoot: string, archive: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {
   // 先按归档自己的 immutable 身份导入，随后按当前合同或显式来源证据验证，不改源码锁。

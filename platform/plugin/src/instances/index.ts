@@ -214,15 +214,16 @@ async function runtimeImageAction(assetRoot: string, endpoint: string, payload: 
   const input = payloadObject(payload)
   const environment = input.environment === undefined ? 'lab' : runtimeImageText(input.environment, 'environment')
   const arch = runtimeImageArch(input.arch), program = resolve(programRoot())
-  const known = ['readiness', 'list', 'inspect', 'validate', 'import', 'select', 'usage', 'prune', 'update-instance', 'rollback']
+  const known = ['readiness', 'list', 'inspect', 'validate', 'register', 'import', 'select', 'usage', 'prune', 'update-instance', 'rollback']
   if (!known.includes(endpoint)) throw new Error('未知 Runtime 镜像操作')
   const args = [join(program, 'platform/deploy/cli.mts'), `runtime-image-${endpoint}`, '--data-root', resolve(assetRoot)]
   if (!['readiness', 'usage'].includes(endpoint)) args.push('--environment', environment)
   if (!['usage', 'prune'].includes(endpoint)) args.push('--program-root', program)
   if (!['readiness', 'usage', 'prune', 'rollback'].includes(endpoint)) args.push('--arch', arch)
-  if (['inspect', 'validate', 'select'].includes(endpoint)) args.push('--image', runtimeImageText(input.image, 'image'))
+  if (['inspect', 'validate', 'register', 'select'].includes(endpoint)) args.push('--image', runtimeImageText(input.image, 'image'))
   if (endpoint === 'import') args.push('--archive', resolve(runtimeImageText(input.archive, 'archive')))
   if (['import', 'validate', 'select'].includes(endpoint) && input.evidence !== undefined) args.push('--evidence', resolve(runtimeImageText(input.evidence, 'evidence')))
+  if (endpoint === 'register' && input.evidence !== undefined) args.push('--evidence', runtimeImageText(input.evidence, 'evidence'))
   if (endpoint === 'usage') args.push('--image-id', runtimeImageText(input.image_id, 'image_id'))
   if (endpoint === 'update-instance') {
     args.push('--instance', assertName(input.instance), '--image-id', runtimeImageText(input.image_id, 'image_id'),
