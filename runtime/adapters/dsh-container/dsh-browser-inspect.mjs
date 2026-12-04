@@ -6,6 +6,10 @@ import { chromium } from 'playwright'
 
 const MAX_SNAPSHOT = 12000
 let stage = 'input'
+function setStage(value) {
+  stage = value
+  process.stderr.write(`hep-browser-stage: ${value}\n`)
+}
 const locatorKinds = new Set(['role', 'label', 'text', 'placeholder', 'test_id'])
 const actionKinds = new Set(['click', 'fill', 'press', 'wait_for'])
 const screenshotScopes = new Set(['viewport', 'full_page', 'element'])
@@ -129,14 +133,14 @@ async function inspect(value) {
     if (value.auth_cookie) await context.addCookies([{ ...value.auth_cookie, httpOnly: true, sameSite: 'Strict', secure: target.protocol === 'https:' }])
     // DOM 网络快照会保存 Cookie 等请求头；可读快照单独写入 snapshot.txt。
     await context.tracing.start({ screenshots: true, snapshots: false, sources: false })
-    stage = 'navigation'
+    setStage('navigation')
     await page.goto(value.target_url, { waitUntil: 'domcontentloaded', timeout: value.timeout_ms })
     assertSameOrigin(page, origin)
     if (value.auth_cookie) {
       if (new URL(page.url()).pathname !== target.pathname) throw new Error('平台登录态未生效，页面未进入指定入口')
       await page.locator('.harness-platform').waitFor({ state: 'visible', timeout: value.timeout_ms })
     }
-    stage = 'action'
+    setStage('action')
     for (const item of value.actions) {
       if (item.action === 'wait_for') {
         const scope = await frameScope(page, item, value.timeout_ms)
@@ -149,9 +153,10 @@ async function inspect(value) {
       }
       assertSameOrigin(page, origin)
     }
-    stage = 'screenshot'
+    setStage('screenshot')
     if (value.screenshot.scope === 'element') await (await locator(page, value.screenshot.locator, value.timeout_ms)).screenshot({ path: join(evidence, screenshotFile), timeout: value.timeout_ms })
     else await page.screenshot({ path: join(evidence, screenshotFile), fullPage: value.screenshot.scope === 'full_page', timeout: value.timeout_ms })
+    setStage('evidence')
     const text = await snapshot(page)
     await writeFile(join(evidence, actionsFile), JSON.stringify(value.actions.map(item => item.action === 'fill' ? { ...item, value: '<已填入>' } : item), null, 2))
     await writeFile(join(evidence, snapshotFile), text)

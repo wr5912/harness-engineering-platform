@@ -79,7 +79,7 @@ const fields: MapValue = {
 type Hint = [actions: string, input: string, note?: string]
 // 这里是模型的逐操作用法索引，不是第二套业务校验器；完整语义仍由原接口处理。
 const hints: Record<AssistantDomain, Hint[]> = {
-  browser: [['inspect', 'target actions screenshot timeout_ms', '检查已登记的平台页面或业务实例；仅使用角色、标签、文本、占位符或 test id 定位器。locator 与 wait_for 可用 frame_title 精确选择 iframe；重名时必须显式提供 0 起的 frame_index（0–99），省略时要求唯一，不自动取首尾。结果包含快照、操作记录、截图和失败阶段，截图进入原生图片上下文；不接受 CSS、JS 或 evaluate。']],
+  browser: [['inspect', 'target actions screenshot timeout_ms', '检查已登记的平台页面或业务实例；仅使用角色、标签、文本、占位符或 test id 定位器。locator 与 wait_for 可用 frame_title 精确选择 iframe；重名时必须显式提供 0 起的 frame_index（0–99），省略时要求唯一，不自动取首尾。timeout_ms 是一次核验的总时限，默认 30 秒。页面动作结果未知时先只读验证业务状态。结果包含快照、操作记录、截图和失败阶段，截图进入原生图片上下文；不接受 CSS、JS 或 evaluate。']],
   instances: [
     ['list', ''], ['detail url', 'name'], ['logs', 'name tail', '按目标实例读取日志尾部，管理工具默认 40 行。已有状态回执足够时直接使用状态回执；排障需要更多行时显式指定 tail（1–500）。'],
     ['preview run', 'name operation source port allow_missing_env business_control access_mode identity_mode workspace_mode model_selection apply_source_mcp', 'operation=create/start/stop/restart/reload/delete；reload 只重载运行中实例，内部先预览并绑定资产和运行代次摘要，保留 HOME、会话、端口、模型和网关身份，核验实际加载回执；批量逐项返回结果，不自动重放失败或未知写请求；创建必须传明确的 business:<agent-id> 来源；需要固定版本时使用 business:<agent-id>@<Git tag或commit>，旧 experiment: 来源直接拒绝。创建业务实例默认且必须经过统一网关，默认 access_mode=anonymous、identity_mode=development；可明确选择 authenticated 或 published。需要开发或写入项目副本时传 workspace_mode=workspace-write；先核对返回的 workspace_capability，若来源没有 project_workspace.path，停止并创建新的开发来源，不得反复调用 eval/start 或切换会话沙箱代替实例挂载。网关不可用时说明原因并修复配置，禁止省略参数或传 false 改为直连。独立研究评测使用 agents/eval 入口，不用业务实例创建接口绕过网关。用户要求最新或当前工作树时使用 source=business:<agent-id>，先用 business/detail 读取实际业务目录和可选 Git tags；只有用户选择固定版本时才加 @tag 或 @commit。对既有实例显式选择 source 会重新解析该选择；省略 source 则沿用已登记版本。直接调用 run 即可由平台内部预览并核对模型、业务来源摘要、工作区能力与访问设置，按 DSH 原生权限执行；无需另调 preview 或额外索取确认。业务实例创建后用 instances/url 取统一网关入口，不要把容器直连端口当作业务链接。'],
@@ -225,7 +225,7 @@ export function assistantActionContract(domain: AssistantDomain, action: string)
           { type: 'object', additionalProperties: false, required: ['scope'], properties: { scope: { const: 'full_page' } } },
           { type: 'object', additionalProperties: false, required: ['scope', 'locator'], properties: { scope: { const: 'element' }, locator: { $ref: '#/$defs/locator' } } },
         ] },
-        timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000 },
+        timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000, description: '入口解析、镜像校验、登录和页面检查共享总时限。超时后诊断清理另设 5 秒时限。' },
       },
       $defs: { locator: { type: 'object', additionalProperties: false, required: ['kind', 'value'], dependentRequired: { frame_index: ['frame_title'] }, properties: {
         kind: { type: 'string', enum: ['role', 'label', 'text', 'placeholder', 'test_id'] }, value: { type: 'string', minLength: 1, maxLength: 240 }, name: { type: 'string', maxLength: 240 }, exact: { type: 'boolean' },
