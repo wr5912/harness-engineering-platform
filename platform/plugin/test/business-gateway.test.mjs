@@ -148,12 +148,17 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const rpc = async (id, endpoint, request) => { const path = `/api/${endpoint}`; return fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers(id, path) }, body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: endpoint, payload: { args: { request } } }) }) }
   return { ctx, control, fixture, headers, rpc, context, secret, coordinator, gateway, workspacePath, workspaceRows, workspaceRegistry, registrationConnections, toolGuards, agents, trustCalls, riskCalls: riskProvider.calls, delayTrust: (id, delay) => trustDelays.set(id, delay), revoke: id => revokedSubjects.add(id) }
 }
-test('原生 Fetch 首页与业务 Connection 共用简化响应合同，版本随原生页面输出', async t => {
-  const { ctx, workspacePath, headers } = await setup(t, { sharedDevelopment: true })
+test('认证开发实例的原生 Fetch 首页在拒绝和放行时都报告实际接入版本', async t => {
+  const { ctx, workspacePath, headers } = await setup(t, { development: true, noSecret: true })
   const index = join(workspacePath, 'index.html')
   writeFileSync(index, '<html><head></head><body>业务对话</body></html>')
   await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-host-frontend-static'), { distIndex: index })
-  const response = await fetch(`http://127.0.0.1:${ctx.webServer.port}/`, { headers: headers('shared', '/', 'GET') })
+  const url = `http://127.0.0.1:${ctx.webServer.port}/`
+  const denied = await fetch(url)
+  assert.equal(denied.status, 403)
+  assert.equal(await denied.text(), '业务访问被拒绝')
+  assert.equal(denied.headers.get(BUSINESS_TRANSPORT_HEADER), BUSINESS_TRANSPORT_VERSION)
+  const response = await fetch(url, { headers: headers('A', '/', 'GET') })
   assert.equal(response.status, 200)
   assert.match(await response.text(), new RegExp(`<meta name="${BUSINESS_TRANSPORT_HEADER}" content="${BUSINESS_TRANSPORT_VERSION}">`))
 })
