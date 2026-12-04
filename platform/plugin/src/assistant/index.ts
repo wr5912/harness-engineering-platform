@@ -186,10 +186,45 @@ function wireValue(value: any) {
 }
 const compactMcpActions = new Set(['saveCompositionDraft', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'bindCompositionDrafts', 'seedThreatCompositions', 'dryRunComposition'])
 
+const pickFields = (item: any, keys: string[]) => Object.fromEntries(keys.filter(key => item?.[key] !== undefined).map(key => [key, item[key]]))
+
+function instanceModelReceipt(item: any) {
+  const command = item?.value
+  if (!item?.ok || !Array.isArray(command?.json_objects)) return item
+  const actual = command.value?.name === item.name ? command.value
+    : command.json_objects.findLast((entry: any) => entry?.name === item.name) ?? command.value
+  const status = actual?.asset_status
+  const verification = pickFields(actual, ['name', 'agent_id', 'operation', 'source_id', 'source_ref', 'port', 'base_url', 'profile', 'target_preset', 'session_preset',
+    'dsh_running', 'listener_verified', 'image_verified', 'replaced', 'stopped', 'containers_removed', 'deleted', 'registration_deleted',
+    'home_deleted', 'home_volume', 'home_preserved', 'retention_verified', 'plan_digest'])
+  if (actual?.stop) verification.stop = pickFields(actual.stop, ['stopped', 'containers_removed', 'home_preserved'])
+  if (actual?.model_policy) verification.model_policy = {
+    ...pickFields(actual.model_policy, ['source', 'sha256', 'enforced']),
+    default: actual.model_policy.default == null ? actual.model_policy.default
+      : pickFields(actual.model_policy.default, ['provider', 'model', 'reasoningEffort']),
+  }
+  if (status) verification.asset_status = {
+    ...pickFields(status, ['status', 'current_digest', 'generation_digest']),
+    ...(status.loaded ? { loaded: pickFields(status.loaded, ['digest', 'verification', 'verified_at']) } : {}),
+  }
+  return { ...item, value: {
+    value: verification,
+    ...pickFields(command, ['workspace_capability']),
+    model_projection: '原始命令输出保留在平台操作记录。按 name 用 detail 核对状态和实际资产，必要时用 logs；业务入口用 url。缺失字段表示未在本回执核验。',
+  } }
+}
+
 /** 完整冻结差异留在持久操作记录；模型按清单与摘要核对，不重复接收编译产物正文。 */
 function modelToolValue(domain: Domain, action: string, value: any) {
+  if (domain === 'instances' && ['run', 'batch'].includes(action) && value?.result?.ok) {
+    const result = value.result
+    const projected = action === 'batch' && Array.isArray(result.value?.receipts)
+      ? { ...result.value, receipts: result.value.receipts.map(instanceModelReceipt) }
+      : instanceModelReceipt(result.value)
+    return { ...value, result: { ...result, value: projected } }
+  }
   if (domain === 'mcp' && (action === 'list' || compactMcpActions.has(action))) {
-    const pick = (item: any, keys: string[]) => Object.fromEntries(keys.filter(key => item?.[key] !== undefined).map(key => [key, item[key]]))
+    const pick = pickFields
     const configuration = (item: any) => pick(item, ['toolName', 'title', 'description', 'connectionId', 'kind', 'engine', 'workflow', 'publishedAt'])
     const compact = (item: any): any => {
       if (!item || typeof item !== 'object') return item
@@ -417,6 +452,8 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       }
       if (domain === 'mcp' && action === 'list') action = 'catalogPage'
       if (domain === 'mcp' && compactMcpActions.has(action)) input = { ...input, receipt: 'compact' }
+      if (domain === 'instances' && action === 'logs' && input.tail === undefined) input = { ...input, tail: 40 }
+      if (domain === 'agents' && action === 'runs/show' && [undefined, null, ''].includes(input.case_id)) action = 'runs/summary'
       return await platform(`${domain}/${action}`, input, signal, peer ?? managementPeer)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

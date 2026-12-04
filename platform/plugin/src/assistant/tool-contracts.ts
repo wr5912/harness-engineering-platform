@@ -48,6 +48,7 @@ const fields: MapValue = {
   model_roles: { ...object, description: 'hybrid 必填 {language,decision}；每项 provider/model/reasoning_effort，decision 另需 checkpoint_sha256/state_constructor_sha256/calibration_sha256。使用 generation_contract。' },
   decision_training: { ...object, description: '中算力真实训练回执 {path,sha256}；按 generation_contract.decision_training 回收数据、日志与工件。缺失时不认定训练完成或具备 end 条件。' },
   port: { type: 'integer' }, tail: { type: 'integer' }, cursor: { type: 'integer' }, limit: { type: 'integer' },
+  case_cursor: { type: 'integer', minimum: 0 },
   arguments: { ...object, description: '使用 test 或 sources/components 返回的真实工具 inputSchema，不猜测参数。' },
   input: { ...object, description: '业务工具输入，使用当前工具目录返回的 inputSchema。' },
   plan: object, selection: { type: 'object', required: ['id', 'version'], properties: { id: string, version: { type: 'string', enum: ['draft', 'published'] }, versionId: string }, description: '编排来源 {id,version:draft/published}；固定历史版本使用 {id,version:published,versionId:实际版本ID}，身份来自当前目录。' },
@@ -80,7 +81,7 @@ type Hint = [actions: string, input: string, note?: string]
 const hints: Record<AssistantDomain, Hint[]> = {
   browser: [['inspect', 'target actions screenshot timeout_ms', '检查已登记的平台页面或业务实例；仅使用角色、标签、文本、占位符或 test id 定位器。locator 与 wait_for 可用 frame_title 精确选择 iframe；重名时必须显式提供 0 起的 frame_index（0–99），省略时要求唯一，不自动取首尾。结果包含快照、操作记录、截图和失败阶段，截图进入原生图片上下文；不接受 CSS、JS 或 evaluate。']],
   instances: [
-    ['list', ''], ['detail url', 'name'], ['logs', 'name tail'],
+    ['list', ''], ['detail url', 'name'], ['logs', 'name tail', '按目标实例读取日志尾部，管理工具默认 40 行。已有状态回执足够时直接使用状态回执；排障需要更多行时显式指定 tail（1–500）。'],
     ['preview run', 'name operation source port allow_missing_env business_control access_mode identity_mode workspace_mode model_selection apply_source_mcp', 'operation=create/start/stop/restart/reload/delete；reload 只重载运行中实例，内部先预览并绑定资产和运行代次摘要，保留 HOME、会话、端口、模型和网关身份，核验实际加载回执；批量逐项返回结果，不自动重放失败或未知写请求；创建必须传明确的 business:<agent-id> 来源；需要固定版本时使用 business:<agent-id>@<Git tag或commit>，旧 experiment: 来源直接拒绝。创建业务实例默认且必须经过统一网关，默认 access_mode=anonymous、identity_mode=development；可明确选择 authenticated 或 published。需要开发或写入项目副本时传 workspace_mode=workspace-write；先核对返回的 workspace_capability，若来源没有 project_workspace.path，停止并创建新的开发来源，不得反复调用 eval/start 或切换会话沙箱代替实例挂载。网关不可用时说明原因并修复配置，禁止省略参数或传 false 改为直连。独立研究评测使用 agents/eval 入口，不用业务实例创建接口绕过网关。用户要求最新或当前工作树时使用 source=business:<agent-id>，先用 business/detail 读取实际业务目录和可选 Git tags；只有用户选择固定版本时才加 @tag 或 @commit。对既有实例显式选择 source 会重新解析该选择；省略 source 则沿用已登记版本。直接调用 run 即可由平台内部预览并核对模型、业务来源摘要、工作区能力与访问设置，按 DSH 原生权限执行；无需另调 preview 或额外索取确认。业务实例创建后用 instances/url 取统一网关入口，不要把容器直连端口当作业务链接。'],
     ['batch-preview batch', 'items', 'items 为多个与 run 相同的操作对象；逐项核对结果，部分失败不能称为全部完成。'],
     ['runtime-images/list', 'environment arch', '列出本机 Docker 镜像并标记标准 Runtime、架构、构建指纹和校验 warning；只读，不改变镜像或实例。'],
@@ -159,7 +160,8 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['eval/batch-start', 'requests', '先逐项preview取得不同的run_id，每项固定source_ref和原参数，再启动1–8个独立Run；整批核对预留，按序创建，失败即停止未开始项。返回runs、failed和not_started；已创建Run不回滚。断线只逐项status查询，不自动重发整批；失败或未开始项须重新preview。'],
     ['eval/status eval/cancel', 'run_id', '使用预览及启动返回的同一Run ID。status也查询尚未启动或正在创建的预留；cancel可撤销未消费预留。旧job_id输入仅兼容查询原运行或取消原对象，不创建新评测。'], ['runs/index', 'agent_id experiment_id'],
     ['runs/delete', 'run_ids', '永久删除指定评测的结果、报告和证据，仅允许已结束且进程已退出的 Run；逐条返回 deleted 与 failed，部分失败只重试失败项。删除前核对用户指定的记录及范围。结果未知时先 runs/index 查询，不自动重放。'],
-    ['runs/show', 'run_id case_id'], ['runs/report runs/files', 'run_id'], ['runs/read-file', 'run_id path'],
+    ['runs/show', 'run_id case_id case_cursor', '只传 run_id 时返回冻结来源、判定计数和最多 20 条用例索引；需要更多候选时，以 next_case_cursor 续页。已知 case_id 时直接读取该用例的冻结口径和证据。'],
+    ['runs/report runs/files', 'run_id'], ['runs/read-file', 'run_id path'],
     ['runs/evidence', 'run_id case_id filename'], ['runs/compare', 'left right case_id'], ['runs/trace', 'run_id path source_sha256 cursor limit session_log'],
     ['decision/preview decision/update', 'experiment_id content expected_sha256 status outcome expected_change_sha256', 'expected_sha256 原样使用 detail.decision.sha256；缺文件为 null，已有空文件仍为实际摘要。修改 status/outcome 时还须 detail 返回的 change 摘要；status=active/completed，outcome=adopt/continue/reject/inconclusive。'],
     ['features/read-source', 'experiment_id ref', '先省略 ref 获取来源文件，再逐个读取。'],

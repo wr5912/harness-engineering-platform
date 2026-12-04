@@ -809,9 +809,12 @@ def compare_views(left: dict, right: dict) -> dict:
     return json.loads(completed.stdout)
 
 
-def run_index_facts(run_dir: Path, manifest: dict) -> dict:
+def run_index_facts(run_dir: Path, manifest: dict, *, case_cursor: int | None = None) -> dict:
     """从本 Run 的冻结用例与结果生成列表摘要，不读取当前用例或轨迹。"""
     facts = {"title": None, "case_scope": None, "case_counts": None, "effective_verdict": None}
+    page_by_id = {}
+    if case_cursor is not None:
+        facts.update(cases=[], next_case_cursor=None, frozen_case_contracts=None, uncovered_case_count=None)
     summary_path = run_dir / "summary.json"
     try:
         summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() and not summary_path.is_symlink() else None
@@ -836,6 +839,8 @@ def run_index_facts(run_dir: Path, manifest: dict) -> dict:
     if not isinstance(inputs, dict):
         return facts
     assert_frozen_run_identity(manifest, inputs)
+    if case_cursor is not None:
+        facts.update(source_ref=inputs.get("source_ref"), evaluation_sha256=inputs.get("evaluation_sha256"))
     if "review_contract" in inputs:
         valid_summary = isinstance(summary, dict) and summary.get("schema_version") == "4.0" \
             and summary.get("run_id") == manifest.get("run_id")
@@ -855,10 +860,25 @@ def run_index_facts(run_dir: Path, manifest: dict) -> dict:
         if not isinstance(raw_ids, list):
             return facts
         case_ids = list(dict.fromkeys(item for item in raw_ids if isinstance(item, str)))
+    catalog = inputs.get("case_catalog")
+    if case_cursor is not None:
+        next_cursor = case_cursor + 20
+        page_ids = case_ids[case_cursor:next_cursor]
+        titles = {item["case_id"]: item.get("title") for item in selected if item["case_id"] in page_ids}
+        page_by_id = {case_id: {"case_id": case_id, "verdict": None} for case_id in page_ids}
+        for case_id, row in page_by_id.items():
+            title = titles.get(case_id)
+            if isinstance(title, str):
+                row["title"] = title[:60]
+        uncovered = ({item["case_id"] for item in catalog
+                      if isinstance(item, dict) and isinstance(item.get("case_id"), str)}.difference(case_ids)
+                     if isinstance(catalog, list) else None)
+        facts.update(cases=list(page_by_id.values()), frozen_case_contracts=isinstance(frozen, list),
+                     next_case_cursor=next_cursor if next_cursor < len(case_ids) else None,
+                     uncovered_case_count=len(uncovered) if uncovered is not None else None)
     if not case_ids:
         return facts
     facts["case_scope"] = f"{len(case_ids)} 项已选用例"
-    catalog = inputs.get("case_catalog")
     scene_by_id = {item["case_id"]: item.get("scene") for item in catalog
                    if isinstance(item, dict) and isinstance(item.get("case_id"), str) and isinstance(item.get("scene"), str)} if isinstance(catalog, list) else {}
     scenes = {scene_by_id.get(case_id) for case_id in case_ids}
@@ -899,6 +919,8 @@ def run_index_facts(run_dir: Path, manifest: dict) -> dict:
         observed = reviewed if reviewed in VERDICTS else ("pending" if not verdicts or any(verdict not in VERDICTS for verdict in verdicts)
                    else verdicts[0] if all(verdict == verdicts[0] for verdict in verdicts) else "mixed")
         counts[observed] += 1
+        if case_id in page_by_id:
+            page_by_id[case_id]["verdict"] = observed
     facts["case_counts"] = {"total": len(case_ids), **counts}
     return facts
 
@@ -960,6 +982,19 @@ def command_overview(repo: Path) -> None:
 
 def command_show(repo: Path, args: argparse.Namespace) -> None:
     print(json.dumps(run_view(repo, args.run, args.case), ensure_ascii=False, indent=2))
+
+
+def command_summary(repo: Path, args: argparse.Namespace) -> None:
+    if args.case_cursor < 0:
+        raise ValueError("--case-cursor 必须是非负整数")
+    run_dir, manifest = load_run_manifest(repo, args.run)
+    facts = run_index_facts(run_dir, manifest, case_cursor=args.case_cursor)
+    result = {key: manifest.get(key) for key in ("run_id", "status", "source_id", "agent_id", "created_at", "finished_at")}
+    result.update({key: facts.get(key) for key in ("source_ref", "evaluation_sha256", "case_counts", "effective_verdict", "review_status", "cases",
+                                                   "next_case_cursor", "frozen_case_contracts", "uncovered_case_count")})
+    result["run_path"] = run_dir.relative_to(repo).as_posix()
+    result["model_projection"] = "空判定、计数或覆盖信息表示未知。按 run_id 和 case_id 读取冻结口径及原证据。"
+    print(json.dumps(result, ensure_ascii=False))
 
 
 def command_compare(repo: Path, args: argparse.Namespace) -> None:
@@ -1387,6 +1422,9 @@ def main() -> None:
     show_parser = commands.add_parser("show", help="查看 Run 的冻结口径、结果和证据")
     show_parser.add_argument("--run", required=True)
     show_parser.add_argument("--case", help="只查看一个已选 Case")
+    summary_parser = commands.add_parser("summary", help="分页查看 Run 的冻结用例索引和汇总判定")
+    summary_parser.add_argument("--run", required=True)
+    summary_parser.add_argument("--case-cursor", type=int, default=0)
     compare_parser = commands.add_parser("compare", help="并列比较两个 Run 的共同 Case")
     compare_parser.add_argument("--left", required=True)
     compare_parser.add_argument("--right", required=True)
@@ -1410,6 +1448,8 @@ def main() -> None:
             command_overview(repo)
         elif args.command == "show":
             command_show(repo, args)
+        elif args.command == "summary":
+            command_summary(repo, args)
         else:
             command_compare(repo, args)
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:

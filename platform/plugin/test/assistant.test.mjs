@@ -218,6 +218,88 @@ test('已注册管理工具发送分区查询、按 ID 读取及写入紧凑回�
   ])
 })
 
+test('实例回执压缩重复的 CLI 输出并保留命令验证事实和完整操作记录', async t => {
+  const log = '重复日志与启动诊断'.repeat(2000)
+  const loaded = { digest: 'sha256:loaded', verification: 'runtime-observer' }
+  const model = { provider: 'registered', model: 'active-model' }
+  const actual = { name: 'isolated', agent_id: 'test-agent', port: 3199,
+    dsh_running: true, listener_verified: true, base_url: 'http://localhost:3199/',
+    model_policy: { sha256: 'model-policy-digest', default: model, extra: log },
+    asset_status: { status: 'current', current_digest: loaded.digest, loaded, debug: log } }
+  const hint = { hint: log }
+  const command = { value: hint, json_objects: [actual, hint], stdout: log, stderr: log,
+    workspace_capability: { workspace_mode: 'workspace-write', permission_mode: 'workspace-write' } }
+  const receipt = { name: 'isolated', operation: 'start', ok: true, requested_source_id: 'business:test-agent', value: command }
+  const f = fixture(t, endpoint => endpoint === 'instances/run' ? { ok: true, value: receipt } : undefined)
+  const id = (await f.rpc('session', {})).value.session_id
+  const result = await f.execute(id, 'instances', 'run', { name: 'isolated', operation: 'start' })
+  const output = f.tools.get('platform_instances').output
+  const args = { action: 'run' }
+  const rendered = output.render(args, result)[0].text
+  const compact = JSON.parse(rendered)
+  t.diagnostic(`实例启动回执 ${Buffer.byteLength(JSON.stringify(result))} → ${Buffer.byteLength(rendered)} B`)
+  assert.ok(Buffer.byteLength(rendered) < 1500)
+  assert.equal(compact.proposal_id, result.proposal_id)
+  assert.equal(compact.state, 'completed')
+  assert.equal(compact.result.value.requested_source_id, 'business:test-agent')
+  assert.deepEqual(compact.result.value.value.value, {
+    name: 'isolated', agent_id: 'test-agent', port: 3199, dsh_running: true, listener_verified: true,
+    base_url: actual.base_url, model_policy: { sha256: 'model-policy-digest', default: model },
+    asset_status: { status: 'current', current_digest: loaded.digest, loaded },
+  })
+  assert.equal(compact.result.value.value.workspace_capability.workspace_mode, 'workspace-write')
+  assert.equal(compact.result.value.value.stdout, undefined)
+  assert.deepEqual(output.presentationMeta(args, result).result, compact.result)
+  assert.equal((await f.operation(id)).result.value.value.stdout, log)
+})
+
+test('实例批量模型回执保留失败、未知、未派发与保留 HOME 的核验结果', t => {
+  const f = fixture(t)
+  const log = 'CLI detail '.repeat(7000)
+  const actual = { name: 'first', stopped: true, home_preserved: true, containers_removed: true }
+  const failed = { name: 'second', operation: 'stop', ok: false, status: 'unknown', error: { code: 'operation_failed', message: '未核验' } }
+  const undispatched = { ...failed, name: 'third', status: 'not_dispatched', error: { code: 'operation_failed', message: '前项结果未知，本项未派发' } }
+  const receipts = [{ name: 'first', operation: 'stop', ok: true,
+    value: { value: actual, json_objects: [actual], stdout: log, stderr: log } }, failed, undispatched]
+  const result = { kind: 'platform-operation', domain: 'instances', action: 'batch', state: 'failed', proposal_id: 'operation',
+    result: { ok: true, value: { ok: false, partial_success: true, receipts } } }
+  const output = f.tools.get('platform_instances').output
+  const rendered = output.render({ action: 'batch' }, result)[0].text
+  assert.ok(Buffer.byteLength(rendered) < 1500)
+  const compact = JSON.parse(rendered)
+  assert.equal(compact.state, 'failed')
+  assert.equal(compact.result.value.partial_success, true)
+  assert.deepEqual(compact.result.value.receipts.slice(1), [failed, undispatched])
+  assert.deepEqual(compact.result.value.receipts[0].value.value, actual)
+  const rejected = { ok: false, error: { code: 'operation_failed', message: '未执行' } }
+  assert.deepEqual(JSON.parse(output.render({ action: 'run' }, rejected)[0].text), rejected)
+})
+
+test('管理助手实例日志默认只取短尾，显式行数和平台读取保留', async t => {
+  const f = fixture(t)
+  const id = (await f.rpc('session', {})).value.session_id
+  await f.execute(id, 'instances', 'logs', { name: 'isolated' })
+  await f.execute(id, 'instances', 'logs', { name: 'isolated', tail: 100 })
+  assert.deepEqual(f.calls.filter(item => item.endpoint === 'instances/logs').map(item => item.input), [
+    { name: 'isolated', tail: 40 },
+    { name: 'isolated', tail: 100 },
+  ])
+})
+
+test('管理助手 Run 概览走分页摘要，已知 Case 直接读原证据', async t => {
+  const f = fixture(t)
+  const id = (await f.rpc('session', {})).value.session_id
+  const run_id = 'run-11111111-1111-4111-8111-111111111111'
+  await f.execute(id, 'agents', 'runs/show', { run_id })
+  await f.execute(id, 'agents', 'runs/show', { run_id, case_cursor: 20 })
+  await f.execute(id, 'agents', 'runs/show', { run_id, case_id: 'U-CASE-021' })
+  assert.deepEqual(f.calls.filter(call => call.endpoint.startsWith('agents/runs/')), [
+    { endpoint: 'agents/runs/summary', input: { run_id } },
+    { endpoint: 'agents/runs/summary', input: { run_id, case_cursor: 20 } },
+    { endpoint: 'agents/runs/show', input: { run_id, case_id: 'U-CASE-021' } },
+  ])
+})
+
 test('业务访问配置保存保留严格输入，不附加 confirmed 字段', async t => {
   const input = { revision: 'r1', enabled: true, agents: [], operations: [] }
   const f = fixture(t, (endpoint, request) => {
