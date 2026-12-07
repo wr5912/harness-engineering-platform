@@ -157,6 +157,17 @@ def test_new_instance_uses_selected_identity_and_existing_instance_retains_its_i
     }
 
 
+def test_standalone_fixture_uses_its_frozen_tag_with_a_managed_workspace_default(dev):
+    selected_state(dev, {"id": OLD_ID, "tag": "example:managed", "arch": "amd64", "fingerprint": OLD_FINGERPRINT})
+    args = SimpleNamespace(mcp_fixture="/fixture.json", image_tag="example:standalone", image_fingerprint=NEW_FINGERPRINT,
+                           image_platform="linux/amd64")
+    contract = {"image": {"local_image_tag": args.image_tag, "build_fingerprint": NEW_FINGERPRINT, "platform": "linux/amd64"}}
+    requested = dev.runtime_image_request(contract, dev.launch_image_override(args, None))
+    assert requested["reference"] == args.image_tag and requested["id"] is None
+    assert requested["fingerprint"] == NEW_FINGERPRINT and not requested["workspace_default"]
+    assert dev.selected_runtime_image()["image_id"] == OLD_ID
+
+
 def test_invalid_selection_is_warning_and_does_not_block_source_default(dev, capsys):
     path = selected_state(dev, {"id": NEW_ID, "tag": "hep_standard_image:new", "arch": "unknown",
                                 "fingerprint": NEW_FINGERPRINT})

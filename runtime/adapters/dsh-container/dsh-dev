@@ -4032,6 +4032,9 @@ def launch_image_override(args: argparse.Namespace, current: tuple[Path, dict] |
         "build_fingerprint": getattr(args, "image_fingerprint", None),
         "platform": getattr(args, "image_platform", None),
     }.items() if value}
+    # 新建的独立 Mock 评测从其冻结来源选镜像。工作区托管默认值可能只有另一个角色的 ID。
+    if current is None and getattr(args, "mcp_fixture", None):
+        return explicit
     selected = selected_runtime_image(current)
     if explicit.get("image_id") and explicit["image_id"] != selected.get("image_id"):
         selected.pop("workspace_default", None)

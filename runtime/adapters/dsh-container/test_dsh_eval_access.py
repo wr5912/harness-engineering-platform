@@ -284,6 +284,23 @@ class TestEvaluationAccess:
                 assert command[command.index('--business-identity-mode') + 1] == 'development'
                 assert command[command.index('--business-access-mode') + 1] == 'anonymous'
 
+    @pytest.mark.parametrize('pinned_id', [None, 'sha256:' + '2' * 64])
+    def test_fixture_start_forwards_frozen_role_image(self, pinned_id):
+        image = {'local_image_tag': 'example:standalone', 'build_fingerprint': 'sha256:' + '1' * 64,
+                 'platform': 'linux/amd64'}
+        if pinned_id:
+            image['image_id'] = pinned_id
+        with mock.patch.object(evaluation, 'checked_process', side_effect=evaluation.EvaluationError('stop')) as child:
+            with pytest.raises(evaluation.EvaluationError, match='stop'):
+                evaluation.start_instance('business:fixture', 'probe', mcp_fixture='/fixture.json', frozen_image=image)
+        command = child.call_args.args[0]
+        assert command[command.index('--image-tag') + 1] == image['local_image_tag']
+        assert command[command.index('--image-fingerprint') + 1] == image['build_fingerprint']
+        assert command[command.index('--image-platform') + 1] == image['platform']
+        assert ('--image-id' in command) == bool(pinned_id)
+        if pinned_id:
+            assert command[command.index('--image-id') + 1] == pinned_id
+
     @pytest.mark.parametrize(('stderr', 'stage'), [
         (b'dsh-dev startup stage: prepare\ndsh-dev startup stage: host-startup-lock\nAUTH_HEADER=synthetic-secret',
          '等待宿主机启动锁'),

@@ -359,7 +359,8 @@ def dsh_dev_command() -> list[str]:
 
 
 def start_instance(source: str, name: str, model_policy_path: str | None = None,
-                   source_ref: str | None = None, mcp_fixture: str | None = None) -> dict:
+                   source_ref: str | None = None, mcp_fixture: str | None = None,
+                   frozen_image: dict | None = None) -> dict:
     command = [*dsh_dev_command(), "up", "--source", source, "--mode", "eval", "--name", name]
     if os.environ.get("DSH_EVAL_DSH_DEV") is None:
         command.extend(("--startup-progress", "--evaluation-startup"))
@@ -372,6 +373,11 @@ def start_instance(source: str, name: str, model_policy_path: str | None = None,
         command.extend(("--source-ref", source_ref))
     if mcp_fixture:
         command.extend(("--mcp-fixture", mcp_fixture))
+    if frozen_image:
+        for key, option in (("local_image_tag", "--image-tag"), ("image_id", "--image-id"),
+                            ("build_fingerprint", "--image-fingerprint"), ("platform", "--image-platform")):
+            if frozen_image.get(key):
+                command.extend((option, frozen_image[key]))
     completed = checked_process(
         command,
         label="启动 DSH 评测实例", timeout=EVALUATION_STARTUP_WORK_SECONDS, env=instance_workspace_environment(REPO),
@@ -998,6 +1004,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
                 runtime_options = {"source_ref": args.source_ref} if getattr(args, "source_ref", None) else {}
                 if locked_inputs.get("mcp_fixture"):
                     runtime_options["mcp_fixture"] = str(run_dir / "evidence/mcp-fixture.json")
+                    runtime_options["frozen_image"] = locked_inputs["runtime_image"]
                 image_identity = start_instance(args.source, instance_name, getattr(args, "model_policy", None), **runtime_options)
                 start_confirmed = True
             else:
