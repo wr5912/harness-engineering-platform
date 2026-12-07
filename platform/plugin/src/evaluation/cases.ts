@@ -1,25 +1,23 @@
 import { runtimeSource } from '../agents/business-source.ts'
 import { suggestCaseId, validateCaseIds } from './case-ids.ts'
 import { VERSION_ID } from '../version-id.ts'
-import { businessAgentPath, businessAgentsRoot, programRoot } from '../workspace.ts'
+import { businessAgentPath, businessAgentsRoot } from '../workspace.ts'
 import { assertVersionIdentity } from '../agents/version-source.ts'
 import { createHash } from 'node:crypto'
-import { execFile } from 'node:child_process'
-import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { AssetOperationError } from '../tasks/asset-error.ts'
+import { parseEvaluationDocument } from './document-parser.ts'
+export { parseEvaluationDocument } from './document-parser.ts'
+import { lstat, readFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
 import { load as loadYaml } from 'js-yaml'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 
 type JsonMap = Record<string, unknown>
-const execute = promisify(execFile)
 const EXPERIMENT_ID = VERSION_ID
 const AGENT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const CASE_ID = /^U-[A-Z0-9]+(?:-[A-Z0-9]+)*$/
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const FEEDBACK_ID = /^feedback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const CONTRACT = 'runtime/research/evaluation_contract.py'
 
 /** 编辑可见正文时保留用例来源和已声明的工具回执要求。 */
 export function caseMetadata(block: string): string[] {
@@ -37,13 +35,6 @@ export function caseBlockRange(content: string, caseId: string, parsed: { ranges
   return { start: offsets[range.start_line] ?? content.length, end: offsets[range.end_line] ?? content.length }
 }
 
-interface ParsedEvaluation {
-  scene_ranges: { scene: string; end_line: number }[]
-  ranges: Record<string, { start_line: number; end_line: number }>
-  case_ids: string[]
-  cases: Record<string, { case_id: string; title: string; inputs: string[]; expected_behavior: string }>
-  catalog: { case_id: string; scene: string; fast: boolean }[]
-}
 export interface RunCaseSource {
   run_id?: string
   manifest: { agent_id?: string; experiment_id?: string; status?: string }
@@ -76,24 +67,6 @@ async function noLinks(root: string, path: string) {
     cursor = join(cursor, part)
     if ((await lstat(cursor)).isSymbolicLink()) throw new CaseError('path_rejected', '用例来源不得包含符号链接')
   }
-}
-
-/** 原文和新增草稿均调用当前研究合同，不维护另一套 Case 解析规则。 */
-export async function parseEvaluationDocument(root: string, content: string, signal?: AbortSignal): Promise<ParsedEvaluation> {
-  cancelled(signal)
-  const temp = await mkdtemp(join(tmpdir(), 'harness-case-contract-'))
-  const file = join(temp, 'evaluation.md')
-  try {
-    await writeFile(file, content)
-    const code = 'import json,sys\nfrom pathlib import Path\nsys.path.insert(0,sys.argv[1])\nfrom evaluation_contract import load_evaluation\nprint(json.dumps(load_evaluation(Path(sys.argv[2]), include_ranges=True),ensure_ascii=False))'
-    const { stdout } = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', code, join(programRoot(), CONTRACT, '..'), file], { cwd: root, signal, timeout: 15000, maxBuffer: 10 * 1024 * 1024 })
-    return JSON.parse(stdout)
-  } catch (error) {
-    cancelled(signal)
-    const reason = (error as { stderr?: string }).stderr?.trim().split('\n').at(-1)
-    // 诊断只取合同错误末行；不把输入正文和 Python 参数写入错误回执。
-    throw new CaseError('invalid_request', reason?.startsWith('ValueError:') ? reason.slice('ValueError:'.length).trim() : 'evaluation.md 合同解析失败')
-  } finally { await rm(temp, { recursive: true, force: true }) }
 }
 
 async function documentFor(root: string, body: JsonMap, signal?: AbortSignal) {
@@ -311,7 +284,7 @@ export function createCaseManagementHandler(assetRoot: string, services: CaseMan
       await services.applyEvaluation(value.document.experimentId, value.content, value.document.sha256, signal)
       return { ok: true, value: { ...result, written: true } }
     } catch (error) {
-      if (!(error instanceof CaseError)) throw error
+      if (!(error instanceof CaseError) && !(error instanceof AssetOperationError)) throw error
       return { ok: false, error: { code: error.code, message: error.message, details: {} } }
     }
   }

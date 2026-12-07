@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '../mcp/manager.ts'
 import type {} from '../plugins/context.ts'
+import type { PlatformComputeVariants } from '../plugins/compute-variants.ts'
 import { createAssistant } from '../assistant/index.ts'
 import { compactAssistantHistory } from '../assistant/history-cache.ts'
 import { createBrowserInspector } from '../assistant/browser.ts'
@@ -11,14 +12,20 @@ import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-
 import { background, type PlatformModules } from './service.ts'
 
 export const name = 'hep-assistant-tools'
-export const inject = ['hepModules', 'platformContext', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'sessionProjectionCache', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
+export const inject = ['platformWeb', 'platformContext', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'sessionProjectionCache', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
 
 export function apply(ctx: Context) {
-  const modules: PlatformModules = ctx.hepModules
+  const modules: PlatformModules = ctx.platformWeb
   const { notify } = modules
   const { dataRoot: assetRoot } = ctx.platformContext
   const services = ctx as any
+  let computeVariants: PlatformComputeVariants | undefined
+  ctx.inject(['platformComputeVariants'], child => child.effect(() => {
+    computeVariants = child.platformComputeVariants
+    return () => { computeVariants = undefined }
+  }))
   const assistant = createAssistant(assetRoot, modules.dispatch, {
+    computeVariants: (peer, signal) => computeVariants?.forManagement(peer, signal),
     controller: services.sessionController,
     observeSession: (id, signal) => services.sessionQuery.observeSession(id, { signal, projectionMode: 'none' }),
     readDocument: createDocumentReader(assetRoot, services),

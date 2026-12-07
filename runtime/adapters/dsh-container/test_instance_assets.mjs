@@ -95,6 +95,28 @@ test('实例固定镜像独立于当前默认镜像，实际切换镜像才改�
   assert.notEqual(source().configuration_digest, before.configuration_digest)
 })
 
+test('受控与反馈插件按实例实际装载的包固定清单和摘要，普通实例不受包变更影响', t => {
+  const { put, root, contract, manifest, source } = fixture(t)
+  delete contract.harness_runtime
+  delete manifest.model_policy
+  manifest.adapter_root = import.meta.dirname
+  manifest.business_control = { launch_config_file: put('launch.json', JSON.stringify({ pluginRoot: join(root, 'plugin') })) }
+  for (const file of ['business/package.json', 'business/runtime.js', 'lib/business-runtime.js',
+    'business/control/package.json', 'business/control/dist/core.js', 'business/control/dist/runtime.js',
+    'business/feedback/package.json', 'business/feedback/dist/client.js', 'business/feedback/dist/runtime.js']) put('plugin/' + file)
+  const ordinary = source().digest
+  const patch = (packages) => packages.map(name => '    name: /opt/harness-platform/business/' + name + '/dist/runtime.js').join('\n')
+  put('business.patch.yml', patch(['feedback', 'control']))
+  const files = () => appliedFiles(contract, manifest, root).filter(file => file.path.includes('/opt/harness-platform/business/'))
+  const installed = files()
+  assert.ok(installed.some(file => file.path.endsWith('/feedback/dist/client.js')))
+  assert.ok(installed.some(file => file.path.endsWith('/control/dist/core.js')))
+  put('plugin/business/feedback/dist/client.js', '反馈客户端第二版')
+  assert.notDeepEqual(files(), installed)
+  rmSync(join(root, 'business.patch.yml'))
+  assert.equal(source().digest, ordinary)
+})
+
 test('复用评测实例要求来源、角色、模型和真实装载一致', t => {
   const { root, put, contract, manifest, source } = fixture(t)
   Object.assign(contract, { source_id: manifest.source_id, agent_id: 'demo', preset_id: 'demo' })

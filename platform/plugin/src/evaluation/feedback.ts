@@ -316,7 +316,7 @@ function caseInputDigest(record: FeedbackRecord, draft?: JsonMap): string {
 }
 
 /** 管理入口读取已核验反馈、推进人工复核和处理反馈删除。 */
-export function createFeedbackHandler(assetRoot: string, repository: FeedbackStore | undefined = defaultFeedbackStore(assetRoot),
+export function createFeedbackHandler(assetRoot: string, repository: FeedbackStore | null | undefined = defaultFeedbackStore(assetRoot),
   cases?: ConnectionRpcHandler, amend?: AmendCase): ConnectionRpcHandler {
   return async (endpoint, payload, signal, peer) => {
     try {
@@ -515,7 +515,7 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
 
 /** 只由网关使用已解析实例的 Runtime 响应调用，实例和来源由网关填充。 */
 export async function receiveNativeFeedback(assetRoot: string, binding: InstanceBinding, sourceId: string, request: FeedbackSelectionRequest,
-  packet: FeedbackSelection & { item?: NativeFeedbackItem }, repository = defaultFeedbackStore(assetRoot)) {
+  packet: FeedbackSelection & { item?: NativeFeedbackItem }, repository: FeedbackStore | null | undefined = defaultFeedbackStore(assetRoot)) {
   if (!repository) throw new FeedbackCaptureError(503, '评测反馈存储尚未就绪')
   if (!packet?.item || packet.item.version !== request.native_version || packet.item.messageId !== request.message_id
     || packet.selection_sha256 !== request.expected_selection_sha256 || !digest.test(packet.tool_evidence_digest)

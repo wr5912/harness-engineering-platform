@@ -4,7 +4,6 @@ export const BUSINESS_TRANSPORT_VERSION = '3'
 export const BUSINESS_TRANSPORT_HEADER = 'x-harness-business-transport-version'
 export const BUSINESS_PROVIDER_REVISION_HEADER = 'x-harness-provider-binding-revision'
 export const BUSINESS_RUNTIME_STATE_DIRECTORY = 'business-control-state'
-export const businessFeedbackPath = '/api/business-control/evaluation-feedback'
 /** 无需附加操作控制的共享或开发实例沿用原生权限。 */
 export function isUnrestrictedBusinessAccess(mode: { accessMode?: string; identityMode?: string; providerBindings?: InstanceProviderBindings }): boolean {
   return (mode.accessMode === 'anonymous' || mode.identityMode === 'development')
@@ -106,7 +105,7 @@ export interface ExternalAccessDecision {
   decision: 'allow' | 'deny' | 'confirm'; policyVersion: string; reason: string; expiresAt: string
 }
 export interface AuthorizationReceipt {
-  source: 'third-party' | 'manual-fallback' | 'manual'; decision: 'allow' | 'deny' | 'confirm'
+  source: 'third-party' | 'local-provider' | 'manual-fallback' | 'manual'; decision: 'allow' | 'deny' | 'confirm'
   policyVersion?: string; reason?: string; expiresAt?: string; provider?: string
 }
 export interface AccessAuthorizationPlugin { decide(request: AuthorizationRequest, signal: AbortSignal): Promise<ExternalAccessDecision> }
@@ -117,7 +116,34 @@ export interface BusinessOperation {
   serverId: string; operationId: string; kind: OperationKind; target: string; method: string
   args?: unknown; schemaDigest?: string; resources?: readonly ResourceRef[]
 }
-export interface ProviderConfig { endpoint: string; timeoutMs?: number; testRunId?: string }
+export interface LocalProviderSettings {
+  audience?: string
+  subjects?: { id: string; credentialRef: string; credentialVersion: string }[]
+  stages?: string[]
+  highRiskOperations?: string[]
+  lowRiskOperations?: string[]
+  contentSignals?: { stage: 'input' | 'report'; contains: string; level: 'low' | 'high' }[]
+  rules?: { serverId: string; operationId: string; decision: ToolPolicyEffect }[]
+  defaultDecision?: 'deny' | 'confirm'
+}
+export interface ProviderConfig {
+  endpoint?: string
+  settings?: LocalProviderSettings
+  providerPluginId?: string
+  implementationVersion?: string
+  timeoutMs?: number
+  testRunId?: string
+}
+export function httpControlEndpoint(config: ProviderConfig): string {
+  if (!config.endpoint) throw new Error('所选 HTTP 控制服务缺少地址')
+  return config.endpoint
+}
+export function controlProviderSource(config: ProviderConfig): string {
+  return config.providerPluginId?.endsWith('-local') ? [config.providerPluginId, config.implementationVersion, config.settings?.audience ?? ''].join(':') : httpControlEndpoint(config)
+}
+export function controlIdentityIssuer(config: ProviderConfig): string {
+  return config.providerPluginId?.endsWith('-local') ? controlProviderSource(config) : new URL(httpControlEndpoint(config)).origin
+}
 /** 统一网关登记的可复用服务。实例只保存引用，不复制地址或凭据。 */
 export interface GatewayProviderRegistration extends ProviderConfig {
   id: string; kind: BusinessProviderKind; name?: string; description?: string; scope?: string[]

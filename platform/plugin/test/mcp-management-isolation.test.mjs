@@ -13,7 +13,7 @@ import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createAssistant } from '../src/assistant/index.ts'
 import { managementSkills } from '../src/assistant/business-assets.ts'
-import { writeMcpFixture } from '../../testkit/mcp.mts'
+import { useFileMcpRegistries, writeMcpFixture } from '../../testkit/mcp.mts'
 
 const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
@@ -22,6 +22,7 @@ const [{ ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }] = a
 ].map(name => import(pathToFileURL(sdkRequire.resolve(name)).href)))
 
 test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具', { timeout: 8000 }, async t => {
+  useFileMcpRegistries(t)
   const root = mkdtempSync(join(tmpdir(), 'mcp-management-isolation-'))
   const previousRoot = process.env.HARNESS_ASSET_ROOT
   const previousEntry = process.env.HARNESS_DSH_ENTRY
@@ -62,6 +63,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
 
   const ctx = new Context(), agents = new Map(), scopes = [], platformCalls = [], preset = {}
   const services = ctx.plugin({ name: 'mcp-management-test-services', apply(inner) {
+    inner.provide('platformContext', {dataRoot:root})
     inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
     inner.provide('connection', { requestRejection: () => undefined })
     new SessionStore(inner)
@@ -70,8 +72,8 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
   } })
   await services
-  const manager = await import('../lib/platform-mcp-manager.js')
-  const loaded = ctx.plugin({ name: 'mcp-management-test-manager', inject: ['webServer', 'connection', 'tools'], apply(inner) {
+  const manager = await import('../lib/mcp.js')
+  const loaded = ctx.plugin({ name: 'mcp-management-test-manager', inject: ['webServer', 'connection', 'tools', 'platformContext'], apply(inner) {
     manager.apply(inner, { servers: { get: () => [offlineServer] }, groups: { get: () => [] },
       sharedToken: { get: () => 'a'.repeat(64) } })
   } })

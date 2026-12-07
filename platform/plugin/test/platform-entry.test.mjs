@@ -73,11 +73,14 @@ for (const enabled of [true, false]) test(`业务控制${enabled ? '开启' : '�
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled, agents: [], gateway: {
     host: '127.0.0.1', port, publicOrigin: `http://127.0.0.1:${port}`, instances: [],
   } }))
-  await applyBusinessGateway(ctx, root)
+  const routes = await applyBusinessGateway(ctx, root)
+  assert.deepEqual(routes.readRoutes(), [])
+  await assert.rejects(routes.resolveTarget('unknown', 'unknown'), /没有登记/)
   const response = await fetch(`http://127.0.0.1:${port}/`)
   assert.equal(response.status, 200)
   assert.match(await response.text(), /业务|智能体/)
   await ctx.fiber.dispose()
+  assert.throws(() => routes.readRoutes(), { name: 'AbortError' })
   await assert.rejects(fetch(`http://127.0.0.1:${port}/`))
 })
 

@@ -14,7 +14,8 @@ import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { registerShell } from '../lib/index.js'
-import * as businessModule from '../lib/hep-business-control.js'
+import * as assetsModule from '../lib/assets.js'
+import * as contextModule from '../lib/context.js'
 
 test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生 RPC 载体注册且可卸载', { timeout: 10_000 }, async t => {
   const root = new Context()
@@ -96,7 +97,8 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   } })
   await loaded
   assert.equal(loaded.state, 2)
-  const mountedModule = root.plugin(businessModule)
+  await root.plugin(contextModule)
+  const mountedModule = root.plugin(assetsModule)
   await mountedModule
   assert.equal(mountedModule.state, 2)
   const url = `http://127.0.0.1:${root.webServer.port}/harness-platform/inventory`
@@ -141,7 +143,7 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
     }).then(response => { assert.equal(response.status, 200); return response.json() })
     for (const endpoint of ['business/list', 'business/detail', 'business/read']) await rpc(endpoint)
     // 已完成的读取若排入失效通知，会先到达，或与此帧合并并携带额外领域。
-    root.hepModules.notify(['mcp'], ['rpc-read-barrier'])
+    root.platformWeb.notify(['mcp'], ['rpc-read-barrier'])
     assert.deepEqual(await readFrame(), { revision: initial.revision + 2, domains: ['mcp'], ids: ['rpc-read-barrier'] },
       '业务资产读取不触发失效通知')
     await rpc('business/save')

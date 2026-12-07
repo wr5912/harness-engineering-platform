@@ -29,6 +29,6 @@ test('业务 Patch 关闭原生预设选择和目录选择流，保留 DSH 工�
     assert.ok(profileIds.has(id), `锁定版 DSH Profile 缺少 ${id}`)
     assert.ok(!disabled.has(id), `${id} 须保留原生 Workspace/Session 路径`)
   }
-  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
+  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
   assert.ok(runtime.inject.includes('workspaceRegistry'))
 })

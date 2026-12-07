@@ -43,7 +43,7 @@ async function reportPreparedRuntime(status: number, flags: ReadonlySet<string>,
   if (status !== 0 || flags.has('--build-only') || flags.has('--use-prebuilt')) return status
   const runtime = await readInstanceRuntime(dataRoot)
   const nextStep = runtime.state === 'missing'
-    ? ' 在程序仓运行 ./platform/hep image build --runtime-role managed，或在实例页面导入已有镜像，然后设为默认。'
+    ? ' 在程序仓运行 ./platform/hep image build --runtime-role standalone，或在实例页面导入已有镜像，然后设为默认。'
     : ''
   console.log(instanceRuntimeSummary(runtime) + nextStep)
   return status

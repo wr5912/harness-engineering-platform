@@ -11,11 +11,11 @@
 - id: directory-picker
   disabled: true
 - insert:
-    - id: platform-branding
-      name: ./lib/branding-config.js
+    - id: hep-branding
+      name: '@harness-engineering-platform/harness-platform/branding'
       disabled: false
-    - id: platform-database-browser
-      name: ./lib/platform-database-browser.js
+    - id: hep-database-browser
+      name: '@harness-engineering-platform/harness-platform/database-browser'
       disabled: false
     - id: platform-directory-picker
       name: '@deepseek-ai/dsh-host-directory-picker-browse'

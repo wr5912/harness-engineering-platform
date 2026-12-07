@@ -157,7 +157,10 @@ export function createPlatformHandler(assetRoot: string, domains: Partial<Record
     const prefix = DOMAIN_PREFIXES.find(value => endpoint.startsWith(value))
     if (!prefix) return failure('not_found', '未知的平台操作')
     const action = endpoint.slice(prefix.length)
-    const route = prefix === 'agents/' && isEvaluationAction(action) ? 'evaluation'
+    if (prefix === 'agents/' && action.startsWith('sdk/')) return call('sdk', action.slice(4), payload, signal, peer)
+    if (prefix === 'agents/' && action.startsWith('deployment/')) return call('delivery', action.slice(11), payload, signal, peer)
+    const route = prefix === 'agents/' && action.startsWith('feedback/') ? 'feedback'
+      : prefix === 'agents/' && isEvaluationAction(action) ? 'evaluation'
       : prefix === 'mcp/' && action.startsWith('control/') ? 'control' : prefix.slice(0, -1) as PlatformRoute
     const result = await call(route, action, payload, signal, peer)
     const omitInstances = endpoint === 'agents/detail' && payload !== null && typeof payload === 'object'

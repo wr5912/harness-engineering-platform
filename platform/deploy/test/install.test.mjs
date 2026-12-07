@@ -220,15 +220,47 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
   assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
   assert.equal(readFileSync(join(dataRoot, 'config/user.json'), 'utf8'), '{"value":"user-edited"}')
   write(join(path, 'install/install.sh'), readFileSync(new URL('../install.sh', import.meta.url)), true)
-  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
+  const account = join(root, 'test account with spaces')
+  mkdirSync(account)
+  // 子进程只模拟操作系统账户主目录，ZIP 安装器和部署 CLI 使用真实实现。
+  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { createRequire, syncBuiltinESMExports } from 'node:module'
+const os = createRequire(import.meta.url)('node:os'), userInfo = os.userInfo
+os.userInfo = (...args) => ({ ...userInfo(...args), homedir: ${JSON.stringify(account)} })
+syncBuiltinESMExports()
+const { main } = await import(${JSON.stringify(new URL('../cli.mts', import.meta.url).href)})
+process.exitCode = await main()
+`)
+  const origin = 'https://example.invalid/edited-zip-fixture.git'
+  const repositories = []
+  for (const [name, relative] of [['control', '.'], ['program', bundlePaths.program], ['data', bundlePaths.data],
+    ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]) {
+    const source = join(root, 'edited-zip-source', name)
+    write(join(source, 'README.md'), 'ZIP fixture ' + name)
+    const git = (...args) => run('git', ['-C', source, ...args])
+    git('init', '-b', 'main')
+    git('config', 'user.name', 'fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    git('remote', 'add', 'origin', origin)
+    git('add', 'README.md')
+    git('commit', '-m', '固定 ZIP 安装测试仓库')
+    const snapshot = snapshotRepository(source, join(path, relative), join(path, bundlePaths.repositories, name + '.bundle'))
+    rmSync(join(path, relative, '.git'), { recursive: true })
+    if (name === 'data') recorded.data.commit = snapshot.commit
+    else if (name !== 'program') repositories.push({ name, path: relative, source, ...snapshot })
+  }
+  const gitPath = run('which', ['git']).trim()
+  write(join(path, 'install/offline/git/git'), `#!/bin/sh\nexec ${quote(gitPath)} "$@"\n`, true)
+  Object.assign(recorded.source, { programOrigin: origin, dataOrigin: origin })
+  recorded.workspace = { sourceRoot: path, repositories }
+  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
   const media = join(root, 'edited ZIP media with spaces'), archive = join(media, 'user edited platform.zip')
   mkdirSync(media)
   zipCreate(path, archive)
   write(archive + '.sha256', `${'0'.repeat(64)}  user edited platform.zip\n`)
   writeZipInstaller(media, 'platform')
-  const zippedPrefix = join(root, 'installed from edited ZIP with spaces')
+  const zippedPrefix = join(account, 'hep-lab', bundlePaths.program), zippedData = join(account, 'hep-lab', bundlePaths.data)
   const executed = spawnSync('bash', [join(media, 'install.sh'), '--archive', archive, '--prefix', zippedPrefix,
-    '--data-root', zippedPrefix + '-data', '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
+    '--data-root', zippedData, '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
   assert.equal(executed.status, 0, executed.stderr)
   assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'user-edited' })
   assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
@@ -515,9 +547,10 @@ assert len([path for path in assets.iterdir() if path.suffix in (".wasm", ".data
 if os.environ.get("HEP_TEST_MANAGER_TASK_COPY_CONFLICT"):
     (root / ".local").mkdir()
 `)
-  const outputs = ['lib/index.js', 'lib/context.js','lib/persistence-postgres.js', 'lib/client.js', 'lib/platform-mcp-manager.js', 'lib/hep-gateway.js', 'lib/hep-business-control.js',
-    'lib/hep-evaluation.js', 'lib/hep-assistant-tools.js', 'lib/platform-database-browser.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
-    'business/runtime.js', 'business/mcp-manager.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']
+  const outputs = ['lib/index.js', 'lib/context.js', 'lib/assets.js', 'lib/instances.js', 'lib/delivery.js', 'lib/sdk.js', 'lib/feedback.js','lib/persistence-postgres.js','lib/compute-variants.js', 'lib/engineering.js', 'lib/client.js', 'lib/mcp.js', 'lib/gateway.js', 'lib/business-control.js', 'lib/identity-local.js', 'lib/assessment-local.js', 'lib/policy-local.js', 'lib/identity-http.js', 'lib/assessment-http.js', 'lib/policy-http.js',
+    'lib/evaluation.js', 'lib/assistant-tools.js', 'lib/branding.js', 'lib/database-browser.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
+    'business/runtime.js', 'business/mcp-manager.js',
+  'business/host/package.json', 'business/host/dist/runtime.js', 'business/feedback/package.json', 'business/feedback/dist/runtime.js', 'business/feedback/dist/client.js', 'business/control/package.json', 'business/control/dist/runtime.js', 'business/control/dist/dsh-adapter.js', 'business/control/dist/contracts.js', 'business/control/dist/core.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']
   const standalone = 'runtime/adapters/dsh-container/standalone-deps/'
   const lock = 'lockfileVersion: 9\n'
   write(join(program, 'runtime/adapters/dsh-web/package.json'), '{}')

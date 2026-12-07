@@ -1,3 +1,4 @@
+import { publishedMcpServices } from './fixtures/published-mcp.mjs'
 import { bindPlatformEntry } from '../src/platform-entry.ts'
 import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
@@ -23,13 +24,13 @@ async function sourceManager(t) {
   symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
   const { managerSources } = await import('../build.mjs')
   const output = join(directory, 'bundle', 'manager.mjs')
-  await build({ stdin: { contents: "export * from './src/mcp/manager.ts'; export { apply as applyPlatform } from './src/mcp/platform-manager.ts'; export { BusinessConnection } from './src/business-control/runtime.ts'; export { platformSourceUrl } from './src/business-control/group-link.ts'; export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
+  await build({ stdin: { contents: "export * from './src/mcp/manager.ts'; export { apply as applyPlatform } from './src/mcp/platform-manager.ts'; export { BusinessConnection } from '../../packages/business-host/src/runtime.ts'; export { platformSourceUrl } from './src/business-control/group-link.ts'; export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
     resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
     bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
     define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-module') } })
   return import(pathToFileURL(output).href)
 }
-import { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
+import { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control-core.js'
 import { resolveBusinessInstance } from '../lib/business-gateway.js'
 import { McpConfigStore, mcpRuntimeCatalogPath } from '../src/mcp/store.ts'
 import { businessAgentPath, workspaceConfigPath, workspaceIdentity } from '../src/workspace.ts'
@@ -53,8 +54,7 @@ async function platformProxy(t, apply, observe = () => {}) {
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
-  const context = { get: () => undefined, effect: create => create(), on() {}, provide(name, value) { this[name] = value },
-    platformPersistence: { mcpContracts: () => undefined },
+  const context = { ...publishedMcpServices(process.env.HARNESS_ASSET_ROOT), effect: create => create(), on() {}, provide(name, value) { this[name] = value },
     webServer: { publicPath: path => `/hep${path}`, register: route => { routes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
     connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
   apply(context, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })

@@ -32,7 +32,8 @@ test('链接发布目录中的扩展编译使用一致的真实程序和数据�
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
     write(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
-for(const file of ['lib/index.js','lib/context.js','lib/persistence-postgres.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/context.js', 'lib/assets.js', 'lib/instances.js', 'lib/delivery.js', 'lib/sdk.js', 'lib/feedback.js','lib/persistence-postgres.js','lib/compute-variants.js','lib/engineering.js','lib/client.js','lib/mcp.js','lib/gateway.js','lib/business-control.js','lib/identity-local.js','lib/assessment-local.js','lib/policy-local.js','lib/identity-http.js','lib/assessment-http.js','lib/policy-http.js','lib/evaluation.js','lib/assistant-tools.js','lib/branding.js', 'lib/database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js',
+  'business/host/package.json', 'business/host/dist/runtime.js', 'business/feedback/package.json', 'business/feedback/dist/runtime.js', 'business/feedback/dist/client.js', 'business/control/package.json', 'business/control/dist/runtime.js', 'business/control/dist/dsh-adapter.js', 'business/control/dist/contracts.js', 'business/control/dist/core.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const path=new URL(file,import.meta.url);mkdirSync(dirname(path.pathname),{recursive:true});writeFileSync(path,'built');
 }`)
     write(join(data, 'workspace.json'), JSON.stringify({ extensions: [{ id: 'example' }] }))
@@ -199,12 +200,18 @@ test('部署核对检查唯一绑定的原生工作区，不要求首次使用�
     assert.equal((await check(['bound'], { bound: { path: dataRoot } })).status, 'mismatch')
     const profile = join(dataRoot, '.local/platform-home/profiles/harness-platform/harness-platform.patch.yml')
     mkdirSync(join(profile, '..'), { recursive: true })
-    const profileCheck = async skills => {
-      writeFileSync(profile, `customSkillDirs: [${JSON.stringify(skills)}]\n`)
+    const skills = join(dataRoot, '.local/platform-home/skills/task')
+    mkdirSync(skills, { recursive: true })
+    writeFileSync(join(skills, 'SKILL.md'), '# 代表任务')
+    const profileCheck = async text => {
+      writeFileSync(profile, text)
       return (await verifyDeployment({ prefix: join(root, 'program'), dataRoot })).checks.find(check => check.id === 'profile-skills')
     }
-    assert.equal((await profileCheck(join(dataRoot, '.local/platform-home/skills'))).status, 'ok')
-    assert.equal((await profileCheck(join(dataRoot, 'skills'))).status, 'mismatch')
+    assert.equal((await profileCheck('- id: skill-filesystem\n  disabled: false\n')).status, 'ok')
+    assert.equal((await profileCheck('- id: skill-filesystem\n  config: {includeDefaultRoots: false}\n')).status, 'mismatch')
+    assert.equal((await profileCheck('- id: skill-filesystem\n  config: false\n')).status, 'mismatch')
+    assert.equal((await profileCheck('- id: example\n  config: {note: {id: skill-filesystem, config: {includeDefaultRoots: false}}}\n')).status, 'ok')
+    assert.equal((await profileCheck('- id: preset-standard\n  config: {plugins: [{name: "@deepseek-ai/dsh-skill-filesystem", config: {customSkillDirs: ["/extra"]}}]}\n')).status, 'mismatch')
   } finally { close() }
 })
 
@@ -448,7 +455,8 @@ if (existsSync(join(dirname(asset),'bundle.asset.json'))) {
  if(lfxDigest(loadLfxBundle(root,config.workflow,config))!==config.flowDigest)throw new Error('构建前未准备冻结源制品');
 }
 const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
-for(const file of ['lib/index.js','lib/context.js','lib/persistence-postgres.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/context.js', 'lib/assets.js', 'lib/instances.js', 'lib/delivery.js', 'lib/sdk.js', 'lib/feedback.js','lib/persistence-postgres.js','lib/compute-variants.js','lib/engineering.js','lib/client.js','lib/mcp.js','lib/gateway.js','lib/business-control.js','lib/identity-local.js','lib/assessment-local.js','lib/policy-local.js','lib/identity-http.js','lib/assessment-http.js','lib/policy-http.js','lib/evaluation.js','lib/assistant-tools.js','lib/branding.js', 'lib/database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js',
+  'business/host/package.json', 'business/host/dist/runtime.js', 'business/feedback/package.json', 'business/feedback/dist/runtime.js', 'business/feedback/dist/client.js', 'business/control/package.json', 'business/control/dist/runtime.js', 'business/control/dist/dsh-adapter.js', 'business/control/dist/contracts.js', 'business/control/dist/core.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
 }
 const advance=${JSON.stringify(join(program, '.local/advance-source'))};

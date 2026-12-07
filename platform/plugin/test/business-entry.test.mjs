@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { getBusinessControl } from '../lib/business-control.js'
+import { getBusinessControl } from '../lib/business-control-core.js'
 import { startBusinessGateway } from '../lib/business-gateway.js'
 import { checkBusinessGatewayEntry } from '../src/business-control/entry.ts'
 import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../src/business-control/contracts.ts'

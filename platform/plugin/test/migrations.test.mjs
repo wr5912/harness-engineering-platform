@@ -11,7 +11,7 @@ import { transportCandidates } from '../../repository-remotes.mjs'
 import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
-const built = mkdtempSync(join(tmpdir(), 'migration-source-module-'))
+const built = mkdtempSync(new URL('../../.migration-source-module-', import.meta.url))
 await build({ stdin: { contents: "export { inspectMigrationSource,readMigrationSource } from './src/agents/migrations-source.ts';export { createAgentsHandler } from './src/agents/index.ts'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile: join(built, 'sources.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
 const { inspectMigrationSource, readMigrationSource, createAgentsHandler } = await import(`file://${join(built, 'sources.mjs')}`)
 test.after(() => rmSync(built, { recursive: true, force: true }))

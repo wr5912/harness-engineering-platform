@@ -3876,7 +3876,8 @@ class TestBindHomeMigration:
                 "evaluation_patch": "/opt/dsh-adapter/evaluation-registry.patch.yml", "required_env_names": [],
                 "image": {"local_image_tag": IMAGE_TAG}, "business_control": {"config_file": "/tmp/business.json"},
             }
-            def project_business(_contract, _name, _port, compose):
+            def project_business(_contract, _name, _port, compose, *, materialize):
+                assert materialize
                 return {"compose": compose, "patch": "{}", "localModelRoutes": {}, "registration": {}}
             with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(os, "chown") as chown, \
                  mock.patch.object(dev, "render_business_instance", side_effect=project_business):

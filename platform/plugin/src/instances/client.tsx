@@ -212,7 +212,7 @@ function businessVersionLabel(source: string, sourceRef?: string) {
 }
 
 type ProviderKind = 'authentication' | 'identityTrust' | 'riskAssessment' | 'accessAuthorization'
-interface ProviderRegistrationOption { id: string; kind: ProviderKind; name?: string; description?: string; endpoint?: string; endpointHidden?: boolean }
+interface ProviderRegistrationOption { available?: boolean; providerPluginId?: string; version?: string; stages?: string[]; id: string; kind: ProviderKind; name?: string; description?: string; endpoint?: string; endpointHidden?: boolean }
 
 interface OperationPreview {
   name: string
@@ -1400,7 +1400,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             const login = kind === 'authentication' || kind === 'identityTrust'
             if (login && form.access_mode === 'anonymous') return null
             return <label className="instance-field" key={kind}>{providerKindLabels[kind]}<select aria-label={providerKindLabels[kind]} value={form.provider_bindings[kind] ?? ''} onChange={event => updateForm({ ...form, provider_bindings: { ...form.provider_bindings, [kind]: event.target.value || undefined } })}>
-              <option value="">{login ? '使用网关默认' : '不绑定'}</option>{options.map(item => <option key={item.id} value={item.id}>{item.name || item.id}{item.description ? ` · ${item.description}` : ''}</option>)}
+              <option value="">{login ? '使用网关默认' : '不绑定'}</option>{options.map(item => <option key={item.id} value={item.id} disabled={item.available === false}>{item.name || item.id}{item.available === false ? ' · 实现未装载' : item.providerPluginId ? ' · ' + item.providerPluginId + '@' + item.version : ''}{item.description ? ` · ${item.description}` : ''}</option>)}
             </select>{!options.length && <span className="instance-field-hint">网关尚未登记此类服务。</span>}</label>
           })}
         </div></details>

@@ -135,8 +135,10 @@ test('助手模块启动后能从原生冷会话重建历史缓存', async t => 
   assert.equal(cached(), undefined)
 
   const degraded = []
+  let assistantRpc
   await ctx.plugin({ name: 'assistant-history-test-ports', apply(ctx) {
-    ctx.provide('hepModules', { assetRoot, notify() {}, register() {}, degraded(...issue) { degraded.push(issue) } })
+    ctx.provide('platformContext', { dataRoot: assetRoot })
+    ctx.provide('platformWeb', { assetRoot, notify() {}, register(_ctx, route, handler) { if (route === 'assistant') assistantRpc = handler }, degraded(...issue) { degraded.push(issue) } })
     for (const name of ['sessionController', 'sessionQuery', 'skills', 'attachments', 'fs']) ctx.provide(name, {})
     ctx.provide('tools', { register() {} })
     ctx.provide('agents', new Map())
@@ -146,6 +148,9 @@ test('助手模块启动后能从原生冷会话重建历史缓存', async t => 
     assert.deepEqual(degraded, [])
     assert.ok(cached()?.values.harnessPlatformAssistant)
   }, { timeout: 1500 })
+  const unavailable = await assistantRpc('variant-generation/status', { request_id: 'request' }, AbortSignal.timeout(500), {principal:{kind:'owner'}})
+  assert.equal(unavailable.error.code, 'compute_variants_unavailable')
+  assert.match(unavailable.error.message, /hep-compute-variants/)
   assert.equal(ctx.sessions.get(prepared.id), undefined)
   assert.equal((await ctx.sessionPersistence.stat(prepared.id)).revision, rows[0].revision)
 })

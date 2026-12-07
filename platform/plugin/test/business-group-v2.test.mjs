@@ -1,3 +1,4 @@
+import { publishedMcpServices } from './fixtures/published-mcp.mjs'
 import { bindPlatformEntry } from '../src/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
@@ -8,7 +9,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
+import { getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control-core.js'
 import { businessAssertionHeaders, businessRpcDigest, resolveBusinessInstance, signBusinessAssertion, verifyBusinessAssertion } from '../lib/business-gateway.js'
 import { useFileMcpRegistries, writeMcpFixture } from '../../testkit/mcp.mts'
 import { runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
@@ -75,7 +76,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     rmSync(root, { recursive: true, force: true }) })
   // 先完成原生 SDK 的同步冷装载，避免阻塞事件循环后复用已过期的 HTTP 连接。
   const nativeMcp = createRequire(runtimeRequire('@deepseek-ai/dsh-mcp-client').resolve('@deepseek-ai/dsh-mcp-client'))('@modelcontextprotocol/client')
-  const { apply } = await import('../lib/platform-mcp-manager.js')
+  const { apply } = await import('../lib/mcp.js')
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
   const secret = randomBytes(48), secretFile = join(root, 'business.secret')
@@ -116,8 +117,8 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   }
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   const routes = []
-  const context = { webServer: { publicPath: path => `/hep${path}`, register: route => { routes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
-    connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, effect: create => create(), on() {}, get: () => undefined,
+  const context = { ...publishedMcpServices(root), webServer: { publicPath: path => `/hep${path}`, register: route => { routes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
+    connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, effect: create => create(), on() {},
     provide(name, value) { this[name] = value } }
   const servers = [{ id: 'source', serverName: 'display-source', enabled: true, specUrl: `${sourceOrigin}/openapi.json`,
     tools: { mode: 'all', names: [] } }, { id: 'unreachable', enabled: true, url: 'http://127.0.0.1:1/mcp',
@@ -236,7 +237,9 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   const resourceAlias = `source__resource_echo_${createHash('sha256').update('r\0' + sourceOrigin + '/echo').digest('hex').slice(0, 12)}`
   assert.equal((await throughRuntime.callTool({ name: resourceAlias, arguments: {},
     _meta: { 'io.deepseek.dsh/mcp-group-target': { digest: targetDigest } } })).content[0].text, '{"reached":true}')
-  assert.deepEqual(startupTools._meta['io.deepseek.dsh/mcp-group-discovery'], { unavailable: ['unreachable'] })
+  const missing = startupTools._meta['io.deepseek.dsh/mcp-group-discovery'].unavailable
+  assert.equal(missing.length, 1)
+  assert.match(missing[0], /^unreachable: stage=\w+ state=\w+ observed_at=/)
   await assert.rejects(startupOnly.listResources())
   const bearerOnly = await connect(new StreamableHTTPClientTransport(url,
     { requestInit: { headers: { Authorization: `Bearer ${token}` } } }))
@@ -286,13 +289,14 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     assert.notEqual(result.isError, true)
     assert.equal(result.content[0].text, '{"reached":true}')
   }
-  const unsignedHeaders = { ...businessAssertionHeaders({ binding, context: business }), Authorization: `Bearer ${token}`,
+  const routing = { agentId: binding.agentId, instanceId: binding.instanceId, sessionId: business.scope.sessionId }
+  const unsignedHeaders = { ...businessAssertionHeaders({ binding, routing }), Authorization: `Bearer ${token}`,
     'content-type': 'application/json', accept: 'application/json, text/event-stream' }
   const devRequest = headers => fetch(url, { method: 'POST', headers, body })
   assert.notEqual((await devRequest(unsignedHeaders)).status, 401)
   assert.equal((await (await devRequest({ ...unsignedHeaders, Authorization: 'Bearer wrong' })).json()).stage, 'token')
   for (const key of ['workspaceId', 'runtimeGeneration', 'sourceDigest']) {
-    const response = await devRequest({ ...unsignedHeaders, ...businessAssertionHeaders({ binding: { ...binding, [key]: 'wrong' }, context: business }) })
+    const response = await devRequest({ ...unsignedHeaders, ...businessAssertionHeaders({ binding: { ...binding, [key]: 'wrong' }, routing }) })
     assert.equal(response.status, 200, '开发模式只使用当前路由和共享 Bearer，不因旧绑定元数据拒绝')
     await response.text()
   }

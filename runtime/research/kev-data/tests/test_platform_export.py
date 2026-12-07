@@ -547,7 +547,7 @@ class TestBridge:
             "training": {"calibration_folds": 2}}
         request_path = self.root / "synthetic-request.json"
         request_path.write_text(json.dumps(request), encoding="utf-8")
-        planner = Path(os.environ["HARNESS_MANAGER_DSH_HOME"]) / ".agents/skills/kev-training/scripts/training_plan.py"
+        planner = Path(os.environ["HARNESS_MANAGER_DSH_HOME"]) / "skills/kev-training/scripts/training_plan.py"
         command = [sys.executable, str(planner), "prepare", "--request", str(request_path), "--out"]
         handoff = self.root / "handoff"
         prepared = subprocess.run(command + [str(handoff)], capture_output=True, text=True)

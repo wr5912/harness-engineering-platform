@@ -11,8 +11,6 @@ import logo from '../assets/harness-logo.svg'
 import { bindPlatformEntry, finishPlatformBootstrap, type PlatformStartup } from './platform-entry.ts'
 import { bindConversationWorkspace, relocateManagementSession } from './conversation-workspace.ts'
 import { createPlatformModules } from './modules/service.ts'
-import { databaseRpc } from './database/rpc.ts'
-import type {} from './database/config.ts'
 import type {} from './branding-config.ts'
 
 export { createInventoryHandler, createPlatformHandler, inventory } from './platform-rpc.ts'
@@ -21,20 +19,19 @@ export { background } from './modules/service.ts'
 // 使用启动器核对过的全局 Runtime；开发依赖只提供类型和隔离测试环境。
 const WebApp: typeof NativeWebApp = await runtimeModule('@deepseek-ai/dsh-web-app')
 
-export const name = 'harness-platform'
+export const name = 'hep-web'
 export const inject = ['connection', 'webServer', 'platformBranding', 'credentials', 'workspaceRegistry', 'workspaceController', 'sessionController', 'settingsController', 'workingDirectory']
 export const Config = WebApp.Config
 export type Config = NativeWebApp.Config
 
-export function registerShell(ctx: Context, assetRoot: string, startup: PlatformStartup, databaseEnabled = () => false) {
+export function registerShell(ctx: Context, assetRoot: string, startup: PlatformStartup) {
   bindPlatformEntry(assetRoot, startup.publicUrl ?? startup.fallback, startup.host)
   // 原生 Connection 提供方可没有 webServer 注入。仅给注册子上下文绑定载体。
   const registrationContext = ctx.extend({ webServer: ctx.webServer })
   const events = createPlatformEvents(assetRoot)
   events.register(registrationContext)
   const modules = createPlatformModules(ctx, assetRoot, startup, events.notify)
-  ctx.provide('hepModules', modules)
-  modules.register(ctx, 'database', databaseRpc(ctx, databaseEnabled))
+  ctx.provide('platformWeb', modules)
   registrationContext.connection.rpc.handle(CHANNEL, modules.dispatch)
   for (const path of ['/healthz', '/readyz']) {
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler(req, res) {
@@ -68,15 +65,8 @@ export async function apply(ctx: Context, config: Config) {
     .replace('</head>', `${icon}</head>`)))
   const fallback = new URL(ctx.webServer.publicPath('/'), ctx.webServer.getOrigin()).href
   const startup = { publicUrl: config.publicUrl, host: ctx.webServer.host, fallback }
-  const publicUrl = config.publicUrl ?? fallback
-  let databaseEnabled: (() => boolean) | undefined
-  ctx.inject(['platformDatabaseBrowserEnabled'], child => {
-    child.effect(() => {
-      databaseEnabled = child.platformDatabaseBrowserEnabled
-      return () => { databaseEnabled = undefined }
-    })
+  registerShell(ctx, assetRoot, startup)
+  ctx.inject(['webApp'], child => {
+    finishPlatformBootstrap(assetRoot, child.webApp.getAdvertisedUrl())
   })
-  registerShell(ctx, assetRoot, startup, () => databaseEnabled?.() === true)
-  await WebApp.apply(ctx, { ...config, publicUrl })
-  finishPlatformBootstrap(assetRoot, publicUrl)
 }

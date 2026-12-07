@@ -260,7 +260,7 @@ test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原�
   const patch = join(profile, 'cordis.patch.yml'), manager = join(target.dataRoot, 'mcp/manager.json')
   const catalog = join(target.dataRoot, 'mcp/.local/runtime/manager.json')
   const priorCatalog = '{"prior":"projection"}\n', remaining = '- id: existing-plugin\n  config: {enabled: true}\n'
-  const plugin = 'file://' + join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/platform-mcp-manager.js')
+  const plugin = 'file://' + join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp.js')
   const original = `- id: mcp-session-manager\n  name: "${plugin}"\n  config:\n    servers: []\n    groups: []\n    sharedToken: '${'a'.repeat(64)}'\n${remaining}`
   mkdirSync(profile, { recursive: true })
   mkdirSync(join(target.dataRoot, 'mcp/.local/runtime'), { recursive: true })

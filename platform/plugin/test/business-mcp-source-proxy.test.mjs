@@ -13,6 +13,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node'
 import { setEnvironment } from '../../env/config.mts'
 import { writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
 import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../testkit/mcp.mts'
+import { publishedMcpServices } from './fixtures/published-mcp.mjs'
 import { bindPlatformEntry } from '../src/platform-entry.ts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -29,7 +30,7 @@ async function sourceManager(t) {
     "export { apply as applyPlatform } from './src/mcp/platform-manager.ts'",
     "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from './src/business-control/core.ts'",
     "export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
-    "export { BusinessConnection } from './src/business-control/runtime.ts'",
+    "export { BusinessConnection } from '../../packages/business-host/src/runtime.ts'",
     "export { platformSourceUrl } from './src/business-control/group-link.ts'",
     "export { McpConfigStore, readMcpSharedToken } from './src/mcp/store.ts'",
   ].join('\n'), resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
@@ -162,7 +163,7 @@ async function fixture(t, options = {}) {
     } }, connection: { requestRejection: () => undefined, admit: request => ({ peer: {
       principal: { kind: request.headers['x-test-role'] === 'visitor' ? 'user' : 'owner' },
     } }) }, effect: create => create(), on() {}, provide(name, value) { this[name] = value } })
-  const platform = context()
+  const platform = { ...context(), ...publishedMcpServices(root) }
   manager.applyPlatform(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => token } })
   const connection = Object.assign(Object.create(manager.BusinessConnection.prototype), { businessConfig: { assetRoot: root, binding }, control })
   const runtime = { binding, sourceUrl: id => manager.platformSourceUrl(root, id),
@@ -220,7 +221,7 @@ test('原生来源出口保留 raw 工具名、来源选择、绝对资源 URI �
   assert.equal(f.runtime.sourceUrl('source'), `${f.platformOrigin}/hep/mcp/servers/source/v2`)
   assert.throws(() => f.manager.platformSourceUrl(f.root, '../source'), /服务 ID 无效/)
   const tools = (await client.listTools()).tools
-  assert.deepEqual(tools.map(tool => tool.name), ['preview_action', 'get_task', 'list_assets'])
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_task', 'list_assets', 'preview_action'])
   assert.ok(tools.every(tool => !tool.name.startsWith('mcp__') && !tool.name.includes('source__')))
   assert.equal((await client.listResources()).resources[0].uri, `${f.sourceOrigin}/assets`)
   const template = (await client.listResourceTemplates()).resourceTemplates.find(item => item.name === 'get_task')

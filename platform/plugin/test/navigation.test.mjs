@@ -355,7 +355,7 @@ test('MCP 页头连接测试排在接入服务之后，配置及组合目录就�
   await new Promise(setImmediate); ui.render()
   const manager = () => ui.nodes().find(node => node.type?.name === 'Manager')
   const actions = ui.nodes().find(node => node.props?.className === 'harness-mcp-heading-actions')
-  assert.equal(ui.text(actions), '＋ 接入服务')
+  assert.equal(ui.text(actions), '显示旅程测试配置＋ 接入服务')
   const container = {}
   actions.ref(container); ui.render()
   assert.equal(manager().props.connectionTestTarget, container, 'Portal 在接入按钮之后追加全局连接测试')

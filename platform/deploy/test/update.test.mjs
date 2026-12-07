@@ -234,7 +234,7 @@ test('指定客户端制品时核对原摘要并在有会话时只热更新客�
 })
 
 test('MCP 管理插件定向热更新校验原制品摘要，失败时重新装载原制品', async t => {
-  const f = fixture(t, { target: 'platform-mcp-manager.js', failVerify: true })
+  const f = fixture(t, { target: 'mcp.js', failVerify: true })
   const preparedArtifact = { scope: 'mcp-manager', path: f.live, baseSha256: '0'.repeat(64) }
   const options = { ...f.options, preparedArtifact }
   await assert.rejects(updatePlatform(options, f.services), /运行中的 MCP 管理插件摘要与预期不符/)
@@ -271,7 +271,7 @@ test('业务 Runtime 制品预览校验宿主原摘要，应用只写所选制�
   assert.deepEqual(report.artifact, { target: 'platform/plugin/lib/business-runtime.js', baseSha256: f.artifact.baseSha256, candidateSha256: f.sha('new-code') })
   assert.equal(existsSync(join(f.programRoot, '.local/platform-updates')), false)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, [])
-  const otherPaths = ['index.js', 'platform-mcp-manager.js', 'mcp-manager.js', 'composition-source-index.json'].map(name => join(f.live, '..', name))
+  const otherPaths = ['index.js', 'mcp.js', 'mcp-manager.js', 'composition-source-index.json'].map(name => join(f.live, '..', name))
   for (const path of otherPaths) writeFileSync(path, 'preserve-shared-mcp')
   const applied = await updatePlatform(f.options, f.services)
   assert.equal(applied.status, 'applied'); assert.equal(applied.activation, 'next-instance-reload'); assert.equal(applied.activityChecked, false)

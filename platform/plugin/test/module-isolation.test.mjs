@@ -41,8 +41,25 @@ async function createShell(t, extensions) {
     apply(ctx) { registerShell(ctx, assetRoot, { fallback: new URL('/hep/', root.webServer.getOrigin()).href }) },
   }
   await root.loader.create({ id: 'web-runtime', name: 'cordis:shell' })
+  await root.plugin(await import('../lib/database-browser.js'), { databaseBrowserEnabled: false })
   return { root, url: root.webServer.getOrigin(), assetRoot }
 }
+
+test('公开 platformWeb 路由按作用域唯一，卸载后由下一提供方接管', async t => {
+  const { root } = await createShell(t)
+  const web = root.platformWeb
+  const first = await root.plugin({ apply() {} })
+  const second = await root.plugin({ apply() {} })
+  const handler = async () => ({ ok: true, value: 'first' })
+  web.register(first.ctx, 'evaluation', handler)
+  assert.throws(() => web.register(second.ctx, 'evaluation', async () => ({ ok: true, value: 'second' })), /平台路由已登记/)
+  const call = () => web.dispatch('agents/runs/list', {}, new AbortController().signal, root.connection.browserPeer)
+  assert.equal((await call()).value, 'first')
+  await first.dispose()
+  web.register(second.ctx, 'evaluation', async () => ({ ok: true, value: 'second' }))
+  assert.equal((await call()).value, 'second')
+  await second.dispose()
+})
 
 test('数据库接口在关闭时拒绝已登录浏览器请求，并要求平台浏览器 Peer', async t => {
   const { root, url } = await createShell(t)
@@ -57,7 +74,7 @@ test('数据库接口在关闭时拒绝已登录浏览器请求，并要求平�
     })
     assert.equal(response.status, 200)
     assert.equal((await response.json()).result.error.code, 'database_disabled')
-    const invocation = await root.hepModules.dispatch(endpoint, payload, new AbortController().signal)
+    const invocation = await root.platformWeb.dispatch(endpoint, payload, new AbortController().signal)
     assert.equal(invocation.error.code, 'forbidden')
   }
 })
@@ -88,7 +105,7 @@ for (const [id, entryId] of Object.entries(platformModuleEntries)) {
     })
     assert.equal(inventory.status, 200)
     assert.equal((await inventory.json()).result.value.root, assetRoot)
-    const home = await root.hepModules.dispatch('home', {}, new AbortController().signal, root.connection.browserPeer)
+    const home = await root.platformWeb.dispatch('home', {}, new AbortController().signal, root.connection.browserPeer)
     assert.equal(home.ok, true)
     assert.equal(home.value.instances.ok, false)
   })
@@ -109,7 +126,7 @@ test('工作区扩展状态使用声明名称和原生装载结果，独立于�
   await root.loader.create({ id: 'fixture-disabled', name: 'cordis:fail', disabled: true })
   await root.loader.create({ id: 'unrelated-native-plugin', name: 'cordis:ok' })
   await root.loader.await()
-  const rpc = () => root.hepModules.dispatch('modules', {}, new AbortController().signal, root.connection.browserPeer)
+  const rpc = () => root.platformWeb.dispatch('modules', {}, new AbortController().signal, root.connection.browserPeer)
   const result = await rpc()
   assert.equal(result.ok, true)
   const rows = result.value
@@ -144,7 +161,7 @@ test('异步事件 reject 后进程仍响应，只有任务所属模块的状态
   const { root, url } = await createShell(t)
   let work
   root.loader.builtins.assistant = {
-    inject: ['hepModules'], apply(ctx) {
+    inject: ['platformWeb'], apply(ctx) {
       ctx.on('fixture/async', () => { work = background(ctx, 'assistant', '异步事件夹具', async () => { throw new Error('fixture') }) })
     },
   }
@@ -190,7 +207,7 @@ test('编排进度证据盘 ENOSPC 时平台继续响应并可恢复末次回执
   assert.equal(statfsSync(evidenceRoot).bavail, 0)
   await writeFailed.promise
   assert.equal((await fetch(url + '/healthz')).status, 200)
-  const inventory = await root.hepModules.dispatch('inventory', {}, new AbortController().signal, root.connection.browserPeer)
+  const inventory = await root.platformWeb.dispatch('inventory', {}, new AbortController().signal, root.connection.browserPeer)
   assert.equal(inventory.ok, true)
   assert.equal(inventory.value.root, assetRoot)
   assert.equal(store.inspect(accepted.run_id).status, 'running')

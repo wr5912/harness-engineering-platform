@@ -21,7 +21,7 @@ function fixture(t, { empty = false } = {}) {
   const ctx = new Context()
   new SkillRegistry(ctx, {})
   let provider
-  ctx.skills.registerProvider(control => provider = new FileSystemSkillProvider(ctx, control, { includeDefaultRoots: false, customSkillDirs: [join(home, 'skills')], watch: false }))
+  ctx.skills.registerProvider(control => provider = new FileSystemSkillProvider(ctx, control, { dshHome: home, agentsHome: join(home, 'shared-agents'), watch: false }))
   const writeSkill = (name, body = `真实技能 ${name}`) => {
     const path = join(home, 'skills', name, 'SKILL.md')
     mkdirSync(dirname(path), { recursive: true })

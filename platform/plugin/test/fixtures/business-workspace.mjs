@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { candidateDigest } from '../../src/tasks/files.ts'
@@ -18,7 +18,11 @@ export function isolateBusinessEnvironment(test) {
     home = mkdtempSync(join(tmpdir(), 'business-test-home-'))
     process.env.HOME = home
     process.env.XDG_CONFIG_HOME = join(home, '.config')
-    process.env.HARNESS_PROGRAM_ROOT = program
+    // 运行源码与本次测试共用，安装配置和 PostgreSQL 登记只能来自测试私有根。
+    const privateProgram = join(home, 'program')
+    mkdirSync(privateProgram)
+    for (const entry of ['platform', 'runtime']) symlinkSync(join(program, entry), join(privateProgram, entry), 'dir')
+    process.env.HARNESS_PROGRAM_ROOT = privateProgram
   })
   test.afterEach(() => {
     rmSync(home, { recursive: true, force: true })

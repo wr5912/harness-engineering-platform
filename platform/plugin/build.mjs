@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { assertBusinessMcpBoundary } from './business-boundary.mts'
+import { buildBusinessHost } from '../../packages/business-host/build.mjs'
+import { buildBusinessControl } from '../../packages/business-control/build.mjs'
+import { buildBusinessFeedback } from '../../packages/business-feedback/build.mjs'
 import { mcpImplementationFiles } from './src/mcp/implementation-files.mts'
 
 import { buildRuntimeBundles, buildRuntimeWeb, managerSources, nativeMcpOptions, writeStandaloneBundles } from './build-runtime.mts'
@@ -66,13 +69,28 @@ const platformBuild = await build({
   entryPoints: {
     index: 'src/index.ts',
     context: 'src/plugins/context.ts',
+    instances: 'src/plugins/instances.ts',
+    delivery: 'src/plugins/delivery.ts',
+    sdk: 'src/plugins/sdk.ts',
+    assets: 'src/plugins/assets.ts',
+    feedback: 'src/plugins/feedback.ts',
+    'compute-variants': 'src/plugins/compute-variants.ts',
+    engineering: 'src/plugins/engineering.ts',
     'persistence-postgres': 'src/plugins/persistence-postgres.ts',
-    'hep-gateway': 'src/modules/gateway.ts',
-    'hep-business-control': 'src/modules/business.ts',
-    'hep-evaluation': 'src/modules/evaluation.ts',
-    'hep-assistant-tools': 'src/modules/assistant.ts',
-    'platform-mcp-manager': 'src/mcp/platform-manager.ts',
-    'platform-database-browser': 'src/database/config.ts',
+    'gateway': 'src/modules/gateway.ts',
+    'business-control': 'src/modules/business.ts',
+    'business-control-core': 'src/business-control/core.ts',
+    'identity-local': 'src/plugins/identity-local.ts',
+    'assessment-local': 'src/plugins/assessment-local.ts',
+    'policy-local': 'src/plugins/policy-local.ts',
+    'identity-http': 'src/plugins/identity-http.ts',
+    'assessment-http': 'src/plugins/assessment-http.ts',
+    'policy-http': 'src/plugins/policy-http.ts',
+    'evaluation': 'src/modules/evaluation.ts',
+    'assistant-tools': 'src/modules/assistant.ts',
+    mcp: 'src/mcp/platform-manager.ts',
+    branding: 'src/branding-config.ts',
+    'database-browser': 'src/database/config.ts',
   },
   outdir: 'lib',
   bundle: true,
@@ -93,14 +111,10 @@ await writeFile(outputPath('lib/composition-source-index.json'), JSON.stringify(
     path: relative(resolve('../..'), resolve(path)), sha256: createHash('sha256').update(await readFile(path)).digest('hex'),
   }))) }, null, 2) + '\n')
 if (managementOnly) { await buildClient(); return }
-await build({ entryPoints: ['src/branding-config.ts'], outfile: 'lib/branding-config.js', bundle: true,
-  platform: 'node', target: 'node20', format: 'esm', packages: 'external', legalComments: 'none' })
 await buildRuntimeBundles(resolve(outputDirectory), 'standalone')
 await build({ entryPoints: ['src/agent-access/connector.ts'], outfile: 'lib/agent-access-connector.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 await build({ entryPoints: ['src/business-control/index.ts'], outfile: 'lib/business-gateway.js', bundle: true,
-  platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
-await build({ entryPoints: ['src/business-control/core.ts'], outfile: 'lib/business-control.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 await build({ entryPoints: ['src/models/runtime.ts'], outfile: 'lib/model-runtime.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
@@ -133,15 +147,9 @@ if (stageDirectory) for (const file of ['runtime.js', 'mcp-manager.js']) {
   const path = join(outputDirectory, 'business', file)
   await writeFile(path, (await readFile(path, 'utf8')).replaceAll('../lib/', '../'))
 }
-const feedbackPackage = '@harness-engineering-platform/business-feedback'
-await build({ entryPoints: ['business/feedback/index.ts'], outfile: 'business/feedback/index.mjs', bundle: false,
-  platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })
-if (stageDirectory) await writeFile(outputPath('business/feedback/package.json'), await readFile(new URL('./business/feedback/package.json', import.meta.url)))
-await build({ entryPoints: ['src/business-control/feedback-client.tsx'], outfile: 'business/feedback/client.js', bundle: true,
-  platform: 'browser', target: 'es2022', format: 'cjs', legalComments: 'none', external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(feedbackPackage)},factory:(require)=>{const module={exports:{}};const exports=module.exports;` },
-  footer: { js: 'return module.exports;}});' },
-})
+await buildBusinessHost(resolve(outputPath('business/host')), esbuild)
+await buildBusinessControl(resolve(outputPath('business/control')))
+await buildBusinessFeedback(resolve(outputPath('business/feedback')), esbuild)
 await buildClient()
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

@@ -9,7 +9,7 @@ import type { PlatformStartup } from '../platform-entry.ts'
 import type { PlatformDomain } from '../realtime/client.ts'
 import { platformModuleEntries, platformModuleLabels, type ModuleStatus, type PlatformModuleId, type PlatformModuleState } from './state.ts'
 
-export type PlatformRoute = 'agents' | 'assistant' | 'control' | 'database' | 'evaluation' | 'instances' | 'mcp' | 'models'
+export type PlatformRoute = 'agents' | 'assistant' | 'control' | 'database' | 'delivery' | 'sdk' | 'evaluation' | 'feedback' | 'instances' | 'mcp' | 'models'
 
 // 与锁定 Cordis 的启动审计相同。FiberState 是 const enum，运行时不导出。
 const FIBER_FAILED = 3 as FiberState.FAILED
@@ -27,7 +27,7 @@ export interface PlatformModules {
 }
 
 declare module '@deepseek-ai/cordis' {
-  interface Context { hepModules: PlatformModules }
+  interface Context { platformWeb: PlatformModules }
 }
 
 type WorkspaceExtension = { id?: unknown; displayName?: unknown; statusId?: unknown }
@@ -121,6 +121,7 @@ export function createPlatformModules(ctx: Context, assetRoot: string, startup: 
     assetRoot, startup, notify, snapshot,
     dispatch: createPlatformHandler(assetRoot, domains, { snapshot }),
     register(owner, route, handler) {
+      if (domains[route]) throw new Error(`平台路由已登记：${route}`)
       owner.effect(() => {
         domains[route] = handler
         return () => { if (domains[route] === handler) delete domains[route] }
@@ -135,7 +136,7 @@ export function createPlatformModules(ctx: Context, assetRoot: string, startup: 
 
 export function background(ctx: Context, id: PlatformModuleId, name: string, fn: () => unknown | Promise<unknown>, signal?: AbortSignal): Promise<void> {
   return runBackground(name, fn, { signal, onError(type) {
-    ctx.hepModules.degraded(id, `${name}失败，请查看平台日志`)
+    ctx.platformWeb.degraded(id, `${name}失败，请查看平台日志`)
     ctx.logger('hep-background').warn('%s / %s: %s', id, name, type)
   } })
 }

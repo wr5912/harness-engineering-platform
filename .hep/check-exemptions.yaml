@@ -133,7 +133,7 @@
   expires: '2026-12-15'
 
 - id: C-REV-01
-  path: platform/plugin/src/business-control/runtime.ts
+  path: packages/business-host/src/runtime.ts
   reason: 业务网关运行模块由独立构建入口装载。暂保留现有启动、来源及权限链路，后续一起核对静态入口识别和复杂度。
   expires: '2026-12-09'
 

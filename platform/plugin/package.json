@@ -11,10 +11,31 @@
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./gateway": "./lib/gateway.js",
+    "./evaluation": "./lib/evaluation.js",
+    "./assistant-tools": "./lib/assistant-tools.js",
+    "./feedback": "./lib/feedback.js",
+    "./instances": "./lib/instances.js",
+    "./delivery": "./lib/delivery.js",
+    "./sdk": "./lib/sdk.js",
+    "./assets": "./lib/assets.js",
     "./context": "./lib/context.js",
+    "./compute-variants": "./lib/compute-variants.js",
+    "./engineering": "./lib/engineering.js",
     "./persistence-postgres": "./lib/persistence-postgres.js",
+    "./branding": "./lib/branding.js",
+    "./database-browser": "./lib/database-browser.js",
     "./client": "./lib/client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./mcp": "./lib/mcp.js",
+    "./business-control": "./lib/business-control.js",
+    "./identity-local": "./lib/identity-local.js",
+    "./assessment-local": "./lib/assessment-local.js",
+    "./policy-local": "./lib/policy-local.js",
+    "./identity-http": "./lib/identity-http.js",
+    "./assessment-http": "./lib/assessment-http.js",
+    "./policy-http": "./lib/policy-http.js",
+    "./offline-knowledge": "./lib/standalone-knowledge.js"
   },
   "dsh": {
     "bundle": {

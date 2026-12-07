@@ -17,6 +17,7 @@ import { defaultProgramRoot } from '../../../platform/paths.mts'
 import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
 import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../platform/plugin/src/mcp/store.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
+import { bindRuntimeBundle, runtimeBundleRoot } from './runtime-bundle.mts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations } from './managed-mcp-seed.mts'
 import { managedProjectionExcluded, managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
 import { resourceAddressIdentity } from '../../../plugins/mcp-manager/resource-address.ts'
@@ -152,12 +153,13 @@ export interface BusinessRenderInput {
   identityMode?: 'development' | 'published'
   accessMode?: 'anonymous' | 'authenticated'
   providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
-  feedbackMode?: boolean
+  feedbackMode?: boolean; runtimeBundle?: string; materializeRuntimeBundle?: boolean; expectedRuntimeBundle?: string
   port: number; compose: string; profileManifest: string; basePath: string; presetId?: string; workspacePath?: string; runtimeSettings?: string; managedPatch?: string
   sourcePaths?: { managed: string }
 }
 
 interface BusinessTarget {
+  runtimeBundle?: string
   agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
   startupModes?: { identity_mode: 'development' | 'published'; access_mode: 'anonymous' | 'authenticated' }
 }
@@ -216,8 +218,9 @@ export function readBusinessLaunchConfig(file: string, target?: BusinessTarget):
   if (['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) throw new Error('bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址')
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
   if (!isAbsolute(pluginRoot) || !existsSync(pluginRoot) || !statSync(pluginRoot).isDirectory() || realpathSync(pluginRoot) !== pluginRoot) throw new Error('业务插件根路径无效')
-  for (const file of ['lib/business-runtime.js', 'business/package.json', 'business/runtime.js']) {
-    if (!existsSync(join(pluginRoot, file)) || !statSync(join(pluginRoot, file)).isFile()) throw new Error('业务 Runtime 插件尚未构建')
+  const host = target?.runtimeBundle && target.runtimeBundle !== 'current' ? runtimeBundleRoot(config.assetRoot, target.runtimeBundle) : pluginRoot
+  for (const file of ['business/host/package.json', 'business/host/dist/runtime.js']) {
+    if (!statSync(join(host, file), { throwIfNoEntry: false })?.isFile()) throw new Error('业务 Runtime 插件尚未构建')
   }
   return { ...config, pluginRoot }
 }
@@ -258,7 +261,7 @@ export function rebindBusinessRuntime(config: BusinessLaunchConfig, input: Busin
   const compose = yaml.load(input.compose) as { services?: { dsh?: { volumes?: Array<{ target?: string }> } } }
   const patch = yaml.load(input.patch, { schema: patchSchema })
   const volumes = compose?.services?.dsh?.volumes
-  const runtime = Array.isArray(patch) ? patch.flatMap(row => Array.isArray(row?.insert) ? row.insert : []).filter(row => row?.id === 'business-runtime') : []
+  const runtime = Array.isArray(patch) ? patch.flatMap(row => Array.isArray(row?.insert) ? row.insert : []).filter(row => ['hep-business-runtime', 'business-runtime'].includes(row?.id)) : []
   const settings = runtime[0]?.config
   if (!Array.isArray(volumes) || runtime.length !== 1 || settings?.binding?.agentId !== input.agentId
     || settings?.binding?.instanceId !== input.name || settings?.binding?.runtimeGeneration !== input.previousGeneration
@@ -289,7 +292,18 @@ function validateSigningKey(config: BusinessLaunchConfig): void {
   if (!statSync(path).isFile() || statSync(path).size < 32) throw new Error('业务数据根或共享密钥文件无效')
 }
 
-/** 只返回生成内容；实例目录由原启动器在 preflight 成功后写入。 */
+function readManager(path?: string) {
+  if (!path || !existsSync(path)) return undefined
+  const entries = yaml.load(readFileSync(path, 'utf8'), { schema: patchSchema }) ?? []
+  if (!Array.isArray(entries) || entries.some(item => item?.insert !== undefined && !Array.isArray(item.insert))) throw new Error('业务来源 MCP 配置种子无效')
+  const managers: any[] = managedMcpDeclarations(entries)
+  if (managers.length > 1 || managers.length === 1 && !isReplaceableMcpDeclaration(managers[0])) {
+    throw new Error('业务来源 MCP manager 声明冲突或配置无效')
+  }
+  return managers[0]
+}
+
+/** 预览只计算装配；启动时在实例登记前固定所选包。 */
 export function renderBusinessInstance(config: BusinessLaunchConfig, input: BusinessRenderInput) {
   if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(input.name) || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(input.agentId)
     || !input.sourceDigest || !input.workspaceId
@@ -302,16 +316,6 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const compose = yaml.load(input.compose)
   const service = compose?.services?.dsh
   if (!service || service.network_mode !== 'host') throw new Error('业务 Compose 缺少受控 dsh 网络入口')
-  const readManager = (path?: string) => {
-    if (!path || !existsSync(path)) return undefined
-    const entries = yaml.load(readFileSync(path, 'utf8'), { schema: patchSchema }) ?? []
-    if (!Array.isArray(entries) || entries.some(item => item?.insert !== undefined && !Array.isArray(item.insert))) throw new Error('业务来源 MCP 配置种子无效')
-    const managers: any[] = managedMcpDeclarations(entries)
-    if (managers.length > 1 || managers.length === 1 && !isReplaceableMcpDeclaration(managers[0])) {
-      throw new Error('业务来源 MCP manager 声明冲突或配置无效')
-    }
-    return managers[0]
-  }
   // HOME 可能只有原生个性化设置。没有运行时覆写的 MCP 声明继续从固定来源装配。
   const sourceManager = readManager(join(dirname(input.profileManifest), 'web-profile.seed.patch.yml'))
   const manager = readManager(input.runtimeSettings) ?? sourceManager
@@ -357,10 +361,6 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     groups,
   }
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
-  if (input.feedbackMode && !existsSync(join(pluginRoot, 'business/feedback/client.js'))) throw new Error('评测反馈客户端尚未构建')
-  if (manager) for (const file of ['lib/mcp-manager.js', 'business/mcp-manager.js']) {
-    if (!existsSync(join(pluginRoot, file)) || !statSync(join(pluginRoot, file)).isFile()) throw new Error('业务 MCP manager 插件尚未构建')
-  }
   const capabilities = readLocalCapabilities(input.sourcePaths?.managed ?? dirname(input.profileManifest))
   const runtimeGeneration = input.runtimeGeneration ?? randomUUID()
   const businessBasePath = `/agents/${input.agentId}/instances/${input.name}/`
@@ -369,6 +369,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     coordinatorOrigin: config.coordinatorOrigin, basePath: businessBasePath,
     workspacePath: input.workspacePath ?? '/work/harness/workspace', presetId: input.presetId ?? input.agentId,
     localTools: capabilities.localTools,
+    ...(!unrestricted || modes.accessMode === 'authenticated' ? { toolControl: true } : {}),
     ...(input.feedbackMode ? { feedbackMode: true } : {}),
     ...(modes.providerBindings !== undefined ? { providerBindingRevision: runtimeGeneration } : {}),
     ...(postgresInstanceRegistry(defaultProgramRoot()) || modes.providerBindings !== undefined ? { access: {
@@ -401,7 +402,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     ...connectionPatches,
     { id: 'web-runtime', config: { publicUrl: new URL(businessBasePath, config.coordinatorOrigin).href } },
     ...(manager ? [{ id: manager.id, disabled: true }] : []),
-    ...createBusinessRuntimePatch(runtimeConfig, `${containerPlugin}/business/runtime.js`,
+    ...createBusinessRuntimePatch(runtimeConfig, `${containerPlugin}/business/host/dist/runtime.js`,
       manager ? `${containerPlugin}/business/mcp-manager.js` : undefined, managerConfig),
   ]
   delete service.network_mode
@@ -437,8 +438,11 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     || (usesMcp && projected && (!lstatSync(dirname(projection)).isDirectory() || !lstatSync(projection).isFile()))) {
     throw new Error('业务 Runtime 配置或 MCP 运行投影尚未准备；请运行平台 prepare')
   }
+  const bundle = bindRuntimeBundle(config.assetRoot, pluginRoot, {
+    control: runtimeConfig.toolControl === true || input.feedbackMode === true, feedback: input.feedbackMode === true, mcp: Boolean(manager),
+  }, input.runtimeBundle, input.materializeRuntimeBundle === true, input.expectedRuntimeBundle)
   service.volumes.push(
-    { type: 'bind', source: pluginRoot, target: containerPlugin, read_only: true },
+    { type: 'bind', source: bundle.root, target: containerPlugin, read_only: true, bind: { create_host_path: false } },
     ...configMounts,
     { type: 'bind', source: dirname(platformEntryProjectionPath(config.assetRoot)),
       target: dirname(platformEntryProjectionPath(containerAssets)), read_only: true, bind: { create_host_path: false } },
@@ -448,7 +452,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     { type: 'bind', source: '${DSH_BUSINESS_PATCH_HOST:?业务控制 Patch 由启动器注入}', target: containerPatch, read_only: true },
   )
   return { compose: yaml.dump(compose, { lineWidth: -1, noRefs: true }), patch: yaml.dump(patch, { lineWidth: -1, noRefs: true, schema: patchSchema }),
-    registration: { runtime_generation: runtimeGeneration, source_digest: input.sourceDigest,
+    registration: { runtime_generation: runtimeGeneration, runtime_bundle: bundle.sha256, source_digest: input.sourceDigest,
       access_mode: modes.accessMode, identity_mode: modes.identityMode,
       ...(input.feedbackMode ? { feedback_mode: true } : {}),
       ...(input.providerBindings ?? modes.providerBindings ? { provider_bindings: input.providerBindings ?? modes.providerBindings } : {}),
@@ -557,9 +561,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef, input.sourcePath) : undefined
     const digest = input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
     if (input?.compose && input?.sourcePaths && digest !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
+    const plannedBundle = input?.previewRuntimeBundle ? bindRuntimeBundle(config.assetRoot, config.pluginRoot!, {
+      control: !isUnrestrictedBusinessAccess(modes) || modes.accessMode === 'authenticated' || input.feedbackMode === true,
+      feedback: input.feedbackMode === true,
+      mcp: Boolean(readManager(input.runtimeSettings) ?? readManager(join(dirname(input.profileManifest), 'web-profile.seed.patch.yml'))),
+    }, input.runtimeBundle) : undefined
     console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : {
       valid: true, assetRoot: config.assetRoot, pluginRoot: config.pluginRoot, ...modes,
-      ...(digest ? { sourceDigest: digest } : {}),
+      ...(digest ? { sourceDigest: digest } : {}), ...(plannedBundle ? { runtimeBundleSha256: plannedBundle.sha256 } : {}),
     }))
   } catch (error) {
     const known = new Set([
@@ -568,7 +577,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       '业务数据根或共享密钥文件无效', '业务访问配置尚未启用', '协调器必须使用不含路径和凭据的 HTTP 来源地址',
       '业务实例身份模式无效',
       '评测反馈模式仅用于开发调试实例',
-      '评测反馈客户端尚未构建',
+      '实例 Runtime 包与预览不一致，请重新预览', '已固定的实例 Runtime 包丢失或摘要改变', '实例 Runtime 包文件或摘要不符',
       '业务实例访问方式无效',
       '业务实例提供方绑定无效', '提供方绑定或配置与预览不一致，请重新预览；本次未执行',
       '实例现有启动合同与登记不一致',

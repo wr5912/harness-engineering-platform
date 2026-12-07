@@ -5,7 +5,7 @@ import { DECISION_EXTRACTION_CONTRACT } from '../evaluation/decision-dataset-con
 
 export type AssistantDomain = 'agents' | 'instances' | 'mcp' | 'browser'
 type MapValue = Record<string, any>
-const migrationActions = ['migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/apply', 'migrations/status', 'migrations/resolve', 'assets/build-preview', 'assets/build', 'assets/dependencies/prepare']
+const migrationActions = ['engineering/inspect-migration', 'engineering/read-migration', 'engineering/prepare-migration', 'engineering/apply-migration', 'engineering/prepare-fusion', 'engineering/apply-fusion', 'engineering/prepare-improvement', 'engineering/status', 'migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/apply', 'migrations/status', 'migrations/resolve', 'assets/build-preview', 'assets/build', 'assets/dependencies/prepare']
 export const feedbackEvidenceActions = ['feedback/candidate-preview', 'feedback/selected-trace'] as const
 export const feedbackReadActions = ['feedback/list', ...feedbackEvidenceActions] as const
 export const assistantActions: Record<AssistantDomain, readonly string[]> = {
@@ -143,6 +143,14 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['compute-variants/finalize', 'request_id expected_candidate_sha256', '仅限用户已从平台发起生成的当前请求。使用刚核对的 64 位变体资产摘要，校验依赖与构建，固定到本地业务 Git 并自动登记。同一请求可回读和续做。'],
     ['business/detail', 'agent_id source', '读取 business-agents 的 Harness 路径、提交、文件和 Git tags。agent_id 读取当前工作树。读取固定父版本时传 source=business:<agent-id>@<tag或commit>，核对返回的 source_id 与实际提交。'],
     ['business/read', 'agent_id source path', '按 business/detail 的 files 读取原生 Harness 文件。当前工作树使用 agent_id，固定版本使用与详情一致的 source=business:<agent-id>@<tag或commit>。'],
+    ['engineering/inspect-migration', 'source', '固定已选来源的快照，读取逐文件清单及摘要。'],
+    ['engineering/read-migration', 'source_id fingerprint path', '按此前实际清点的来源标识与指纹读取文件。'],
+    ['engineering/prepare-migration', 'operation_id target donor fingerprint files', 'donor、fingerprint 取原迁入检查回执，files 每项为 donor_path 和 path。'],
+    ['engineering/apply-migration', 'operation_id expected_plan_sha256', '按原迁入计划对业务仓进行条件写入并回读。'],
+    ['engineering/prepare-fusion', 'operation_id target donor files', 'target 使用业务工作树；donor 使用固定 Git 来源；files 每项声明 donor_path 和 path。准备后保存原计划摘要。'],
+    ['engineering/apply-fusion', 'operation_id expected_plan_sha256', '使用准备阶段原编号与摘要；实际读取和条件写入由业务资产域核验。'],
+    ['engineering/prepare-improvement', 'operation_id target feedback_id goal', '从实际反馈记录固定业务来源与改进目标；回归与结案另用正式入口。'],
+    ['engineering/status', 'operation_id', '重新读取原工程意图、计划摘要和实际阶段。'],
     ['migrations/inspect', 'source', 'source 为来源描述对象：本地目录、Git 仓库、归档或文本材料。固定来源后仅清点，不执行来源脚本；本地/归档用path，Git用url/ref，文本用text/filename；沿返回的 source_id 和 fingerprint 读取。模型绑定先读取 platform_agents context 的 model_catalog，使用实际业务 provider/model 与 reasoning 档位，不读取内部运行配置猜测。'],
     ['migrations/read', 'source_id fingerprint path offset limit', '使用 inspect 返回的真实来源身份和路径；文本按回执继续读取，二进制仅返回摘要等元信息。'],
     ['migrations/preview', 'source_id fingerprint target files mapping case_ids evaluation_cases model_bindings project_workspace role_instructions uncovered scope_limitations', '先完整清点关键引用，再提交目标与完整资产修改。target.kind=new-agent 或 new-version；既有 Agent 使用明确的可继承 EXP 和固定 Git 来源。case_ids 引用已有代表 Case，evaluation_cases 追加新 Case，两者合并验证。uncovered 只列待实现的关键来源行为；未做原框架A/B、固定来源样例未使用的框架能力放 scope_limitations，框架包被DSH替代等非目标资产用 omitted、required:false准确标明。files 使用正文或固定 source_path；返回固定目标和 operation_id、preview_sha256，不表示已迁移完成。'],

@@ -28,11 +28,16 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
   } catch (error) {
     throw new Error(`打包端编译程序快照失败：${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
-  for (const file of ['platform/plugin/lib/index.js', 'platform/plugin/lib/context.js', 'platform/plugin/lib/persistence-postgres.js', 'platform/plugin/lib/client.js', 'platform/plugin/lib/platform-mcp-manager.js',
-    'platform/plugin/lib/hep-gateway.js', 'platform/plugin/lib/hep-business-control.js',
-    'platform/plugin/lib/hep-evaluation.js', 'platform/plugin/lib/hep-assistant-tools.js', 'platform/plugin/lib/platform-database-browser.js',
+  for (const file of ['platform/plugin/lib/index.js', 'platform/plugin/lib/context.js', 'platform/plugin/lib/assets.js', 'platform/plugin/lib/instances.js', 'platform/plugin/lib/delivery.js', 'platform/plugin/lib/sdk.js', 'platform/plugin/lib/feedback.js', 'platform/plugin/lib/persistence-postgres.js', 'platform/plugin/lib/compute-variants.js', 'platform/plugin/lib/engineering.js', 'platform/plugin/lib/client.js', 'platform/plugin/lib/mcp.js',
+    'platform/plugin/lib/gateway.js', 'platform/plugin/lib/business-control.js', 'platform/plugin/lib/identity-local.js', 'platform/plugin/lib/assessment-local.js', 'platform/plugin/lib/policy-local.js', 'platform/plugin/lib/identity-http.js', 'platform/plugin/lib/assessment-http.js', 'platform/plugin/lib/policy-http.js',
+    'platform/plugin/lib/evaluation.js', 'platform/plugin/lib/assistant-tools.js', 'platform/plugin/lib/branding.js', 'platform/plugin/lib/database-browser.js',
     'platform/plugin/lib/native-mcp/index.mjs', 'platform/plugin/lib/native-mcp/client.js', 'platform/plugin/lib/native-mcp/package.json',
     'platform/plugin/business/runtime.js', 'platform/plugin/business/mcp-manager.js',
+    'platform/plugin/business/host/package.json', 'platform/plugin/business/host/dist/runtime.js',
+    'platform/plugin/business/feedback/package.json', 'platform/plugin/business/feedback/dist/runtime.js',
+    'platform/plugin/business/feedback/dist/client.js', 'platform/plugin/business/control/package.json',
+    'platform/plugin/business/control/dist/runtime.js', 'platform/plugin/business/control/dist/dsh-adapter.js',
+    'platform/plugin/business/control/dist/contracts.js', 'platform/plugin/business/control/dist/core.js',
     'runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
     if (!existsSync(join(programRoot, file))) throw new Error(`打包端构建未生成运行制品：${file}`)
   }

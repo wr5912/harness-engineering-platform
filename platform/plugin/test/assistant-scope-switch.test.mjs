@@ -15,7 +15,7 @@ import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { build } from 'esbuild'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { registerShell } from '../lib/index.js'
-import * as assistantModule from '../lib/hep-assistant-tools.js'
+import * as assistantModule from '../lib/assistant-tools.js'
 import * as platformContext from '../lib/context.js'
 import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
@@ -88,7 +88,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
     new SystemPrompt(inner, {})
     new SkillRegistry(inner, {})
     inner.skills.registerProvider(control => skillProvider = new FileSystemSkillProvider(inner, control, {
-      includeDefaultRoots: false, customSkillDirs: [join(home, 'skills'), extensionSkills], watch: false,
+      dshHome: home, agentsHome: join(home, 'shared-agents'), watch: false,
     }))
     new ToolRuntime(inner)
     const toolPipeline = new ToolExecutionPipeline(inner)
@@ -159,8 +159,8 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   await mountedModule
   assert.equal(mountedModule.state, 2)
   // 该夹具以真实的编排处理器替代原生 MCP 服务，仍走外壳的模块分派。
-  await ctx.plugin({ inject: ['hepModules', 'platformMcp'], apply(inner) {
-    inner.hepModules.register(inner, 'mcp', inner.platformMcp.compositionHandler)
+  await ctx.plugin({ inject: ['platformWeb', 'platformMcp'], apply(inner) {
+    inner.platformWeb.register(inner, 'mcp', inner.platformMcp.compositionHandler)
   } })
   const rpc = async (method, payload) => {
     const response = await fetch(`http://127.0.0.1:${ctx.webServer.port}/harness-platform/assistant/${method}`, {

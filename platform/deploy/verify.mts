@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { inspectDataRoot } from './data.mts'
 import { managedState, ownsPort, platformAddressFromEnvironment } from '../lifecycle.mts'
+import { checkManagerSkillProfile } from '../env/manager-profile.mts'
 import { loadEnvironment } from '../env/config.mts'
 import { managerWorkspaceRoot, workspaceIdentity } from '../plugin/src/workspace.ts'
 import { sha256File, type Manifest } from './manifest.mts'
@@ -102,13 +103,13 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
   if (!existsSync(profile)) {
     checks.push({ id: 'profile', status: 'missing', detail: profile })
   } else {
-    const patch = readFileSync(profile, 'utf8')
-    const expected = join(home, 'skills')
-    checks.push({
-      id: 'profile-skills',
-      status: patch.includes(expected) ? 'ok' : 'mismatch',
-      detail: patch.includes(expected) ? expected : `Profile 未包含 ${expected}`,
-    })
+    try {
+      checkManagerSkillProfile(home)
+      if (!data.skills) throw new Error(`管理 HOME 缺少原生 Skill 包：${join(home, 'skills')}`)
+      checks.push({ id: 'profile-skills', status: 'ok', detail: `${data.skills} 个原生 Skill 包，配置保留默认发现根` })
+    } catch (error) {
+      checks.push({ id: 'profile-skills', status: 'mismatch', detail: error instanceof Error ? error.message : String(error) })
+    }
   }
   const storage = join(home, 'storages', 'workspace.json')
   if (!existsSync(storage)) {

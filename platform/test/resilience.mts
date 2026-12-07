@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
+import { nativeRetryScenarioTimeoutMs } from './resilience-program.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const modules = 'platform/plugin/test/module-isolation.test.mjs'
@@ -17,7 +18,7 @@ const cases = {
   'mcp-upstream': { command: () => testCommand('platform/plugin/test/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分') },
   'optional-plugin': { command: () => testCommand('platform/test/resilience-plugins.test.mts'), timeout: 780_000 },
   'model-429': { command: () => testCommand('platform/plugin/test/resilience-native.test.mjs'),
-    env: { HEP_RESILIENCE_NATIVE: '1' } },
+    timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' } },
   'supervisor-restart': { command: () => testCommand('platform/test/resilience-supervisor.test.mts'), timeout: 370_000 },
   'evidence-disk': {
     command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',

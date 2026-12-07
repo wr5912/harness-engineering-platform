@@ -30,7 +30,7 @@ const operationKinds = ['read', 'write', 'resource', 'publish']
 
 function editableUrl(value: unknown, provider = false): string {
   const input = text(value, provider ? '提供方地址' : '执行目标')
-  if (!provider && isPlatformGroupTarget(input)) return input
+  if (!provider && (isPlatformGroupTarget(input) || /^dsh-tool:[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(input))) return input
   let url: URL
   try { url = new URL(input) } catch { return fail('invalid_request', '请填写有效的 HTTP(S) 地址') }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
@@ -44,12 +44,13 @@ function publicUrl(value: string, provider = false): string {
 }
 export interface BusinessProviderView {
   configured: boolean; endpoint: string; endpointHidden: boolean; timeoutMs?: number; testRunId?: string
-  mode: 'test-mock' | 'external-provider' | 'unconfigured'
+  mode: 'test-mock' | 'external-provider' | 'unconfigured' | 'local-provider'
 }
 function providerView(value?: ProviderConfig, kind?: 'riskAssessment'): BusinessProviderView {
-  const endpoint = value ? publicUrl(value.endpoint, true) : ''
+  if (value?.providerPluginId?.endsWith('-local')) return { configured: true, endpoint: '', endpointHidden: false, mode: 'local-provider' }
+  const endpoint = value?.endpoint ? publicUrl(value.endpoint, true) : ''
   let mock = kind === 'riskAssessment' && !!value?.testRunId
-  try { mock ||= new URL(value!.endpoint).pathname.startsWith('/api/v1/control/') } catch { /* 未配置不产生已验证事实。 */ }
+  try { mock ||= !!value?.endpoint && new URL(value.endpoint).pathname.startsWith('/api/v1/control/') } catch { /* 未配置不产生已验证事实。 */ }
   return { configured: !!value, endpoint, endpointHidden: !!value && !endpoint,
     ...(value?.timeoutMs !== undefined ? { timeoutMs: value.timeoutMs } : {}), ...(kind === 'riskAssessment' && value?.testRunId ? { testRunId: value.testRunId } : {}),
     mode: !value ? 'unconfigured' : mock ? 'test-mock' : 'external-provider' }
@@ -78,22 +79,32 @@ function stringList(value: unknown, label: string, maximum = 256): string[] {
   return [...new Set(value.map(item => item.trim()))]
 }
 
-function editProviderRegistration(value: unknown, config: BusinessAccessConfig, effective: BusinessAccessConfig): BusinessAccessConfig['gateway'] {
+type CheckProvider = (kind: BusinessProviderKind, value: ProviderConfig) => void
+function editProviderRegistration(value: unknown, config: BusinessAccessConfig, effective: BusinessAccessConfig, checkProvider?: CheckProvider): BusinessAccessConfig['gateway'] {
   const input = object(value)
-  if (Object.keys(input).some(key => !['id', 'kind', 'name', 'description', 'scope', 'endpoint', 'timeoutMs'].includes(key))) return fail('invalid_request', '服务登记包含未知字段')
+  if (Object.keys(input).some(key => !['id', 'kind', 'name', 'description', 'scope', 'endpoint', 'timeoutMs', 'providerPluginId', 'implementationVersion', 'settings'].includes(key))) return fail('invalid_request', '服务登记包含未知字段')
   const id = text(input.id, '服务标识')
   const gateway = config.gateway as { providerRegistrations?: GatewayProviderRegistration[] } | undefined
   if (!gateway) return fail('invalid_request', '请先初始化统一网关')
   const entries = gateway.providerRegistrations ?? []
   const previous = entries.find(entry => entry.id === id)
-  const provider = providerPatch({ endpoint: input.endpoint, timeoutMs: input.timeoutMs }, previous)!
+  const providerPluginId = input.providerPluginId ?? previous?.providerPluginId
+  const implementationVersion = input.implementationVersion ?? previous?.implementationVersion
+  const local = typeof providerPluginId === 'string' && providerPluginId.endsWith('-local')
+  if (local && (input.endpoint !== undefined || input.timeoutMs !== undefined)) return fail('invalid_request', '内置服务不接受 HTTP 地址与超时')
+  if (!local && input.settings !== undefined) return fail('invalid_request', 'HTTP 服务不接受内置规则')
+  const provider = local ? { settings: input.settings ?? previous?.settings } : providerPatch({ endpoint: input.endpoint, timeoutMs: input.timeoutMs }, providerPluginId === previous?.providerPluginId ? previous : undefined)!
   const kind = input.kind ?? previous?.kind
-  const registration = { ...provider, id, kind,
+  const registration = { ...provider, id, kind, ...(providerPluginId ? { providerPluginId, implementationVersion } : {}),
     ...(input.name !== undefined ? { name: text(input.name, '服务名称') } : {}),
     ...(input.description !== undefined ? { description: text(input.description, '服务说明') } : {}),
     ...(input.scope !== undefined ? { scope: stringList(input.scope, '适用范围') } : {}) }
   const next = previous ? entries.map(entry => entry.id === id ? registration : entry) : [...entries, registration]
-  try { validateProviderRegistrations(next) }
+  try {
+    validateProviderRegistrations(next)
+    const selected = next.find(entry => entry.id === id)!
+    checkProvider?.(selected.kind, selected)
+  }
   catch (error) { return fail('invalid_request', (error as Error).message) }
   const instances = (effective.gateway as { instances?: Array<{ providerBindings?: InstanceProviderBindings }> } | undefined)?.instances ?? []
   for (const { providerBindings } of instances) {
@@ -115,6 +126,7 @@ function operationRules(value: unknown, previous: OperationRule[] = []): Operati
     seen.add(id)
     const target = input.targetHidden === true && !input.target && old ? old.target : editableUrl(input.target)
     const method = text(input.method, '操作方法').toUpperCase()
+    if (target.startsWith('dsh-tool:') && (serverId !== 'dsh-native' || target !== 'dsh-tool:' + operationId || method !== 'TOOLS/CALL')) return fail('invalid_request', '原生工具操作需要同名注册目标和 TOOLS/CALL 方法')
     if (!businessOperationMethods.includes(method)) return fail('invalid_request', '操作方法无效')
     if (input.confirmation !== undefined && typeof input.confirmation !== 'boolean') return fail('invalid_request', '必要确认必须为布尔值')
     const privateFields = Object.fromEntries(Object.entries(old ?? {}).filter(([key]) => !['serverId', 'operationId', 'kind', 'target', 'method', 'schemaDigest', 'confirmation', 'queryParameters'].includes(key)))
@@ -158,7 +170,7 @@ export interface BusinessControlConfiguration {
   providers: { authentication: boolean; identityTrust: boolean; riskAssessment: boolean; accessAuthorization: boolean }
   operationCount: number
   authentication: BusinessProviderView; identityTrust: BusinessProviderView; riskAssessment: BusinessProviderView & { requiredKinds: string[] }; accessAuthorization: BusinessProviderView
-  providerRegistrations: Array<{ id: string; kind: BusinessProviderKind; name?: string; description?: string; scope?: string[]; endpoint: string; endpointHidden: boolean; timeoutMs?: number }>
+  providerRegistrations: Array<Omit<GatewayProviderRegistration, 'endpoint'> & { endpoint: string; endpointHidden: boolean }>
   detection: { inputMarkers: string[]; operationMarkers: string[]; reportMarkers: string[] }
   operations: Array<OperationRule & { targetHidden?: boolean }>
 }
@@ -175,8 +187,7 @@ export interface BusinessControlManagementStatus {
 }
 
 /** GUI 和管理助手只调用这一份管理入口；Peer 必须来自真实 Connection admission。 */
-export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHandler {
-  const control = getBusinessControl(assetRoot)
+export function createBusinessControlHandler(assetRoot: string, control = getBusinessControl(assetRoot), checkProvider?: CheckProvider): ConnectionRpcHandler {
   const path = join(assetRoot, 'config', 'business-access.json')
   function readConfiguration(): { config: BusinessAccessConfig; revision: string } {
     const raw = existsSync(path) ? readFileSync(path, 'utf8') : ''
@@ -204,7 +215,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
     })
     const providerRegistrations = ((config.gateway as { providerRegistrations?: GatewayProviderRegistration[] } | undefined)?.providerRegistrations ?? []).map(item => {
       const view = providerView(item, item.kind === 'riskAssessment' ? 'riskAssessment' : undefined)
-      return { id: item.id, kind: item.kind, ...(item.name ? { name: item.name } : {}), ...(item.description ? { description: item.description } : {}), ...(item.scope ? { scope: [...item.scope] } : {}), endpoint: view.endpoint, endpointHidden: view.endpointHidden, ...(item.timeoutMs !== undefined ? { timeoutMs: item.timeoutMs } : {}) }
+      return { id: item.id, kind: item.kind, ...(item.providerPluginId ? { providerPluginId: item.providerPluginId, implementationVersion: item.implementationVersion, settings: item.settings } : {}), ...(item.name ? { name: item.name } : {}), ...(item.description ? { description: item.description } : {}), ...(item.scope ? { scope: [...item.scope] } : {}), endpoint: view.endpoint, endpointHidden: view.endpointHidden, ...(item.timeoutMs !== undefined ? { timeoutMs: item.timeoutMs } : {}) }
     })
     return { ...status, events: status.events.map(event => ({ ...event, ...(event.authorization ? { authorization: { ...event.authorization, ...(event.authorization.provider ? { provider: 'external-provider' } : {}) } } : {}) })), instances, revision,
       sessionTrustFacts: control.sessionTrustFacts(),
@@ -242,7 +253,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
       const previousText = existsSync(path) ? readFileSync(path, 'utf8') : undefined
       const effective = control.config()
       const config: BusinessAccessConfig = registrationOnly
-        ? { ...current.config, gateway: editProviderRegistration(request.registration, current.config, effective) }
+        ? { ...current.config, gateway: editProviderRegistration(request.registration, current.config, effective, checkProvider) }
         : { ...current.config, enabled: request.enabled as boolean, agents: agentRules(request.agents) }
       for (const key of ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'] as const) if (request[key] !== undefined) {
         const value = providerPatch(request[key], current.config[key])

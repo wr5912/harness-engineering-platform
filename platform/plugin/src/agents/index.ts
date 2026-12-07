@@ -1,5 +1,8 @@
+import type { PlatformAssets } from '../plugins/assets.ts'
+import { createAssetOperations } from './asset-operations.ts'
+import { createEngineeringOperations, type PlatformEngineering } from '../plugins/engineering.ts'
 import { isEvaluationAction } from '../protocol.ts'
-import { validateCaseIds, type CaseCatalog } from '../evaluation/case-ids.ts'
+import { parseEvaluationDocument } from '../evaluation/document-parser.ts'
 import { documentOperation } from './document-operations.ts'
 import { retiredResearchAction } from './action-status.ts'
 import { execFile, spawnSync } from 'node:child_process'
@@ -42,11 +45,11 @@ import { discoverTaskCapabilities, type CapabilityOptions } from '../tasks/capab
 import { candidateFiles, dataPath } from '../tasks/files.ts'
 import { previewTaskAssembly, applyTaskAssembly, type TaskAssemblyInput } from '../tasks/assembly.ts'
 import { validateMcpFixture } from '../../../../runtime/adapters/dsh-container/mcp-fixture.mts'
-import { businessListAsync, businessSource, businessDetailAsync, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource, businessAgentIdentities } from './business-source.ts'
+import { businessListAsync, businessSource, businessDetailAsync, businessEdit, businessIdentity, runtimeSource, businessAgentIdentities } from './business-source.ts'
 import { businessVariantList, registerBusinessVariant, renameBusinessVariant, type BusinessVariant } from './business-variants.ts'
 import { businessVariantPath, verifyVariantAssets } from './variant-generation.ts'
 import { businessIdentityPath } from '../business-identity.ts'
-import { inspectLegacy, readResearchReference } from './research.ts'
+import { inspectLegacy } from './research.ts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
 type JsonMap = Record<string, unknown>
@@ -58,7 +61,6 @@ const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9
 const AGENT_ID = /^[a-z0-9][a-z0-9-]*$/
 const DSH_EVAL = 'runtime/adapters/dsh-container/dsh-eval'
 const RUN_RECORD = 'runtime/adapters/dsh-container/run_record.py'
-const EVALUATION_CONTRACT = 'runtime/research/evaluation_contract.py'
 class RpcError extends Error {
   constructor(readonly code: string, message: string, readonly details: JsonMap = {}) {
     super(message)
@@ -250,7 +252,7 @@ async function loadEvaluation(root: string, agentId: string, signal?: AbortSigna
   assertNoSymlinkPath(source.repository_root, path)
   const content = readText(path)
   // 原文、摘要及解析共享同一个快照，避免读取期间保存造成口径错配。
-  const parsed = await parseJsonCommandAsync(root, ['-c', evaluationPreviewCode(root)], 'evaluation.md 合同解析失败', signal, content)
+  const parsed = await parseEvaluationDocument(root, content, signal)
   return { path: `${source.source_path ?? `agents/${agentId}`}/evaluation.md`, content, sha256: sha256(content), parsed, cases: casesFromEvaluation(parsed) }
 }
 
@@ -310,34 +312,6 @@ function assertNoSymlinkPath(root: string, target: string) {
   }
 }
 
-function evaluationPreviewCode(root: string) {
-  return [
-    'import json, sys, tempfile',
-    'from pathlib import Path',
-    `sys.path.insert(0, ${JSON.stringify(join(programRoot(), dirname(EVALUATION_CONTRACT)))})`,
-    'from evaluation_contract import load_evaluation',
-    'with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as handle:',
-    '    handle.write(sys.stdin.read())',
-    '    name = handle.name',
-    'try:',
-    '    print(json.dumps(load_evaluation(Path(name), include_ranges=True), ensure_ascii=False))',
-    'finally:',
-    '    Path(name).unlink(missing_ok=True)',
-  ].join('\n')
-}
-
-function loadEvaluationPreview(root: string, content: string) {
-  const run = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', evaluationPreviewCode(root)], { cwd: root, env: programEnvironment(root), input: content, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 })
-  if (run.status !== 0) throw new RpcError('invalid_request', 'evaluation.md 合同无效', { stderr: redact(run.stderr) })
-  return JSON.parse(run.stdout) as JsonMap
-}
-
-function validateEvaluationEdit(root: string, before: string | null, after: string) {
-  const parsed = loadEvaluationPreview(root, after)
-  try { validateCaseIds(before ? loadEvaluationPreview(root, before).catalog as CaseCatalog : [], parsed.catalog as CaseCatalog) }
-  catch (error) { throw new RpcError('invalid_request', (error as Error).message) }
-}
-
 async function cases(root: string, payload: JsonMap, signal?: AbortSignal) {
   const agentId = agentIdField(payload)
   const selector = optionalString(payload, 'experiment_id')
@@ -389,7 +363,7 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal, 
     ...inputs.flatMap((input, turn) => [`**用户输入${inputs.length > 1 ? ` ${turn + 1}` : ''}**`, '',
       ...input.split('\n').map(line => `> ${line}`), '']), '**预期**', '', ...expectedBehavior.split('\n')].join(newline)
   const content = evaluation.content.slice(0, start) + body + tail + evaluation.content.slice(end)
-  const parsed = loadEvaluationPreview(root, content)
+  const parsed = await parseEvaluationDocument(root, content, signal)
   const selected = (parsed.cases as Record<string, JsonMap>)[caseId]
   const row = (parsed.catalog as JsonMap[]).find(item => item.case_id === caseId)
   if (!selected || selected.title !== title || JSON.stringify(selected.inputs) !== JSON.stringify(inputs) || selected.expected_behavior !== expectedBehavior ||
@@ -620,9 +594,10 @@ async function readRunEvidence(root: string, payload: JsonMap, signal?: AbortSig
 type AgentsHandler = (...args: [...Parameters<ConnectionRpcHandler>, internalSource?: 'feedback-review']) => ReturnType<ConnectionRpcHandler>
 
 export function createAgentsHandler(assetRoot: string, onChange?: () => void, capabilityOptions: CapabilityOptions = {},
-  modelPolicy?: EvalModelPolicyProvider, deployment?: ConnectionRpcHandler, scope: 'all' | 'business' | 'evaluation' = 'all'): AgentsHandler {
+  modelPolicy?: EvalModelPolicyProvider, deployment?: ConnectionRpcHandler, scope: 'all' | 'business' | 'evaluation' = 'all',
+  registeredAssets?: () => PlatformAssets | undefined, registeredEngineering?: () => PlatformEngineering | undefined): AgentsHandler {
   const root = rootOf(assetRoot)
-  const sdk = createSdkHandler(root, { modelPolicy, onChange })
+  const sdk = scope === 'all' ? createSdkHandler(root, { modelPolicy, onChange }) : undefined
   const staging = scope !== 'business' && evaluationEnabled() ? evaluationStaging(root) : undefined
   const jobs = scope !== 'business' ? createEvaluationJobs(root, {
     command: (payload, runId, inputsSha256) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId, inputsSha256),
@@ -664,21 +639,42 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         throw new RpcError('forbidden', privateEvaluationMessage)
       }
       const body = payload === undefined ? {} : requireObject(payload)
+      const assets = () => {
+        if (!registeredAssets) return createAssetOperations(() => root, signal)
+        const service = registeredAssets()
+        if (!service) throw new RpcError('unavailable', '业务资产服务尚未装载')
+        return service.forManagement(peer, signal)
+      }
+      function engineering() {
+        if (!registeredEngineering) return createEngineeringOperations(root, assets, signal, { build: assetBuild })
+        const service = registeredEngineering()
+        if (!service) throw new RpcError('unavailable', '工程服务 hep-engineering 尚未装载')
+        return service.forManagement(peer, signal)
+      }
+      if (endpoint.startsWith('engineering/')) {
+        const service = engineering()
+        switch (endpoint.slice('engineering/'.length)) {
+          case 'inspect-migration': return ok(await service.inspectMigration(body))
+          case 'read-migration': return ok(service.readMigration(body))
+          case 'prepare-migration': return ok(await service.prepareMigration(body))
+          case 'apply-migration': return ok(await service.applyMigration(body))
+          case 'prepare-fusion': return ok(await service.prepareFusion(body))
+          case 'apply-fusion': return ok(await service.applyFusion(body))
+          case 'prepare-improvement': return ok(await service.prepareImprovement(body))
+          case 'status': return ok(await service.readEngineeringOperation(body.operation_id))
+          default: throw new RpcError('not_found', '未知工程操作')
+        }
+      }
       if (retiredResearchAction(endpoint)) {
         throw new RpcError('retired', '研究版本已停用；请在 business-agents 维护 Harness，通过 Git tag 管理版本')
       }
       if (endpoint.startsWith('edit/')) {
         const selector = optionalString(body, 'source_id') ?? optionalString(body, 'experiment_id') ?? ''
         if (!selector.startsWith('business:')) throw new RpcError('retired', '请选择 business-agents 中的 Harness 资产')
-        if (endpoint === 'edit/read') return ok(businessAsset(root, selector, stringField(body, 'path')))
+        if (endpoint === 'edit/read') return ok(assets().inspectFile(selector, stringField(body, 'path')))
         if (endpoint === 'edit/preview' || endpoint === 'edit/apply') {
-          if (Array.isArray(body.edits)) for (const edit of body.edits as JsonMap[]) {
-            if (typeof edit.path === 'string' && /(?:^|\/)evaluation\.md$/.test(edit.path) && typeof edit.content === 'string') {
-              const source = businessSource(root, selector)
-              validateEvaluationEdit(root, readText(dataPath(source.repository_root, `${source.asset_root}/evaluation.md`)), edit.content)
-            }
-          }
-          const result = await businessEdit(root, selector, body.edits as JsonMap[], endpoint === 'edit/preview', signal)
+          const operations = assets()
+          const result = await (endpoint === 'edit/preview' ? operations.previewChanges : operations.applyChanges)(selector, body.edits as JsonMap[])
           if (endpoint === 'edit/apply') onChange?.()
           return ok(result)
         }
@@ -686,20 +682,19 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
       if (endpoint === 'assets/build') runtimeSource(root, stringField(body, 'experiment_id'))
       if (endpoint.startsWith('documents/') && endpoint !== 'documents/read') return ok(documentOperation(root, endpoint.slice('documents/'.length), body))
       if (endpoint === 'assets/build-preview' || endpoint === 'assets/build') {
-        const result = await assetBuild(endpoint === 'assets/build-preview' ? 'preview' : 'build', body, signal)
-        return result.ok ? ok(result.value) : failure(new RpcError(result.error.code, result.error.message))
+        return ok(await (endpoint === 'assets/build-preview' ? engineering().previewBuild(body) : engineering().applyBuild(body)))
       }
       if (endpoint === 'assets/dependencies/prepare') {
         const result = await assetDependencies(body, signal)
         return result.ok ? ok(result.value) : failure(new RpcError(result.error.code, result.error.message))
       }
-      if (endpoint.startsWith('sdk/')) return await sdk(endpoint.slice(4), body, signal, peer)
+      if (sdk && endpoint.startsWith('sdk/')) return await sdk(endpoint.slice(4), body, signal, peer)
       if (endpoint.startsWith('datasets/')) return ok(await datasets(endpoint, body, signal))
       if (endpoint.startsWith('training-servers/')) return trainingServers(endpoint.slice('training-servers/'.length), body, signal, peer)
       switch (endpoint) {
-        case 'business/list': return ok(await businessListAsync(root, signal))
-        case 'business/detail': return ok(await businessDetailAsync(root, optionalString(body, 'source') ?? agentIdField(body), signal))
-        case 'business/read': return ok(businessRead(root, optionalString(body, 'source') ?? agentIdField(body), stringField(body, 'path')))
+        case 'business/list': return ok(await assets().listAgents())
+        case 'business/detail': return ok(await assets().readAgent(optionalString(body, 'source') ?? agentIdField(body)))
+        case 'business/read': return ok(assets().readFile(optionalString(body, 'source') ?? agentIdField(body), stringField(body, 'path')))
         case 'compute-variants/list': return ok(businessVariantList(root, signal))
         case 'compute-variants/resolve': return ok(businessVariantPath(root, body))
         case 'compute-variants/register': {
@@ -712,7 +707,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
           onChange?.()
           return ok(value)
         }
-        case 'research/read-reference': return ok(readResearchReference(root, body.topic))
+        case 'research/read-reference': return ok(assets().describeKnowledge(body.topic))
         case 'legacy/inspect': return ok(await inspectLegacy(root, body.path, signal))
         case 'tasks/capabilities': return ok(await discoverTaskCapabilities(root, { ...capabilityOptions, signal, agent_id: optionalString(body, 'agent_id'), source: optionalString(body, 'source'), server_id: optionalString(body, 'server_id') }))
         case 'tasks/assembly-preview': return ok(await previewTaskAssembly(root, body as unknown as TaskAssemblyInput))

@@ -25,43 +25,34 @@ PLATFORM = Path(__file__).resolve().parent
 VERSION = "0.2.2-rc.2"
 
 
-def test_native_manager_presets_only_scope_filesystem_discovery(tmp_path):
+def test_native_manager_profile_preserves_preset_discovery(tmp_path):
     import yaml
 
     native = os.environ.get("HEP_DSH") or shutil.which("dsh")
     launcher = runpy.run_path(str(PLATFORM / "dsh-platform-internal.py"))
     if not native or launcher["packaged_dsh_version"](native) != VERSION:
         pytest.skip(f"需要原生 DSH {VERSION} 及其内置 Preset")
-
     profile = tmp_path / "profiles" / "harness-platform"
     profile.mkdir(parents=True)
     (profile / "package.json").write_text(json.dumps({"dsh": {"profile": {"bundles": [
         "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
     ]}}}))
     (profile / "cordis.yml").write_text("[]\n")
-    user_patch = profile / "cordis.patch.yml"
-    user_patch.write_text("- id: ui-theme\n  config: {theme: dark}\n")
     overlay = profile / "harness-platform.patch.yml"
-    overlay.write_text("- id: skill-filesystem\n  disabled: false\n  config: {includeDefaultRoots: false}\n")
+    template = (PLATFORM / "profile/cordis.patch.yml").read_text()
+    overlay.write_text("- id: skill-filesystem" + template.split("- id: skill-filesystem", 1)[1])
 
-    def native_config():
-        result = subprocess.run([native, "--profile", "harness-platform", "--patch", str(overlay), "--dump-config"],
+    def rows(*args):
+        result = subprocess.run([native, "--profile", "harness-platform", *args, "--dump-config"],
                                 env={**os.environ, "DSH_HOME": str(tmp_path)}, capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stderr
-        return yaml.load(result.stdout, Loader=yaml.BaseLoader)
+        return {row["id"]: row for row in yaml.load(result.stdout, Loader=yaml.BaseLoader)}
 
-    expected = native_config()
-    for row in expected:
-        if row["id"] in {"preset-standard", "preset-ptc", "preset-cordis"}:
-            filesystem = next(plugin for plugin in row["config"]["plugins"] if plugin["id"] == "skill-filesystem")
-            filesystem.setdefault("config", {})["includeDefaultRoots"] = "false"
-    launcher["apply_manager_preset_skill_scope"](tmp_path, native)
-    assert native_config() == expected
-    assert user_patch.read_text() == "- id: ui-theme\n  config: {theme: dark}\n"
-    assert overlay.stat().st_mode & 0o777 == 0o600
-    before = overlay.stat()
-    launcher["apply_manager_preset_skill_scope"](tmp_path, native)
-    assert overlay.stat().st_mtime_ns == before.st_mtime_ns
+    expected, actual = rows(), rows("--patch", str(overlay))
+    for name in ("preset-standard", "preset-ptc", "preset-cordis"):
+        assert actual[name] == expected[name]
+    assert "includeDefaultRoots" not in overlay.read_text()
+    assert "customSkillDirs" not in overlay.read_text()
 
 
 class TestPlatformLauncher:
@@ -77,6 +68,9 @@ class TestPlatformLauncher:
         ))
         self.plugin = self.repo / "platform" / "plugin"
         self.plugin.mkdir(parents=True)
+        parser = self.repo / "node_modules/js-yaml"
+        parser.parent.mkdir()
+        parser.symlink_to((PLATFORM / "plugin/node_modules/js-yaml").resolve(), target_is_directory=True)
         shutil.copytree(PLATFORM / "plugin/assets", self.plugin / "assets")
         shutil.copytree(PLATFORM / "plugin/src", self.plugin / "src")
         manager = self.repo / "plugins/mcp-manager"
@@ -179,7 +173,7 @@ if sys.argv[1:] == ["run", "build"]:
     pathlib.Path("lib").mkdir(exist_ok=True)
     pathlib.Path("lib/index.js").write_text("export function apply() {}\n")
     pathlib.Path("lib/mcp-manager.js").write_text("export function apply() {}\n")
-    pathlib.Path("lib/platform-mcp-manager.js").write_text("export function apply() {}\n")
+    pathlib.Path("lib/mcp.js").write_text("export function apply() {}\n")
     pathlib.Path("lib/client.js").write_text("export function apply() {}\n")
     web = pathlib.Path("../../runtime/adapters/dsh-web/lib")
     web.mkdir(parents=True, exist_ok=True)
@@ -339,7 +333,32 @@ entry.chmod(0o755)
         return {str(path.relative_to(self.root)): (path.stat().st_mtime_ns, path.read_bytes())
                 for path in self.root.rglob("*") if path.is_file()}
 
-    def test_prepare_from_any_cwd_renders_absolute_plugin_and_preserves_home(self):
+    def test_prepare_migrates_native_setting_names_preserving_user_values_and_unrelated_plugins(self):
+        self.prepare()
+        patch = self.profile / "cordis.patch.yml"
+        original = (
+            "# 站点配置\n- id: 'platform-branding' # 本地品牌\n  config: {branding: {name: 自定义名称}}\n"
+            "- id: platform-database-browser\n  name: ./lib/platform-database-browser.js\n"
+            "  config: {databaseBrowserEnabled: true}\n"
+            "- id: platform-branding\n  name: unrelated-plugin\n  disabled: true\n"
+        )
+        expected = original.replace("'platform-branding'", "'hep-branding'").replace(
+            "id: platform-database-browser", "id: hep-database-browser"
+        ).replace("./lib/platform-database-browser.js", '"@harness-engineering-platform/harness-platform/database-browser"')
+        patch.write_text(original)
+        self.prepare()
+        assert patch.read_text() == expected
+        before = patch.stat().st_mtime_ns
+        self.prepare()
+        assert patch.stat().st_mtime_ns == before
+        conflicting = original + "- id: hep-branding\n  disabled: true\n"
+        patch.write_text(conflicting)
+        rejected = self.run_cli("prepare")
+        assert rejected.returncode != 0
+        assert "同时声明" in rejected.stderr
+        assert patch.read_text() == conflicting
+
+    def test_prepare_from_any_cwd_resolves_public_plugins_and_preserves_home(self):
         session = self.home / "sessions" / "keep-session"
         session.parent.mkdir(parents=True)
         session.write_text("retained")
@@ -355,12 +374,13 @@ entry.chmod(0o755)
         assert (bundle.resolve()) == (self.plugin)
         assert (manifest["dsh"]["profile"]["patchReload"]) == ("startup")
         patch = (self.profile / "harness-platform.patch.yml").read_text()
-        assert (json.dumps(str(self.plugin / "lib" / "index.js"))) in (patch)
+        assert re.search(r"""name: ['"]@harness-engineering-platform/harness-platform['"]""", patch)
+        assert str(self.plugin / "lib") not in patch
         assert ("{{HARNESS_PLATFORM_PLUGIN}}") not in (patch)
         assert "- id: hep-workspace-files\n" not in patch, "隐藏文件开关复用原生文件搜索栏"
         assert "- id: workspace-files\n" not in patch, "不能替换原生 workspaceFiles 远程服务"
         assert "{{HARNESS_WORKSPACE_FILES}}" not in patch
-        assert (json.dumps(str(self.home / "skills"))) in (patch)
+        assert (json.dumps(str(self.home / "skills"))) not in (patch)
         assert (json.dumps(str(self.assets / "skills"))) not in (patch)
         assert ("management-skills") not in (patch)
         assert (str(self.repo / "platform/skills")) not in (patch)
@@ -368,10 +388,12 @@ entry.chmod(0o755)
         assert (json.dumps(str(self.web / "lib/platform-webserver.mjs"))) in (patch)
         assert ("{{HARNESS_PLATFORM_WEBSERVER}}") not in (patch)
         assert ("inject: [webStartup]") in (patch)
-        web_runtime = patch.split("- id: web-runtime", 1)[1].split("- id:", 1)[0]
+        assert "inject: [webStartup, platformWeb]" in patch.split("- id: web-runtime", 1)[1].split("- id:", 1)[0]
+        web_runtime = patch.split("- id: hep-web", 1)[1].split("- id:", 1)[0]
         assert "inject: [webStartup]" in web_runtime
         assert "publicUrl: !!js ctx.webStartup.publicUrl" in web_runtime
-        assert ("- id: skill-filesystem\n  disabled: false\n  config:\n    includeDefaultRoots: false\n") in (patch)
+        assert "- id: skill-filesystem\n  disabled: false\n" in patch
+        assert "includeDefaultRoots" not in patch and "customSkillDirs" not in patch
         assert ((self.profile / "cordis.patch.yml").read_text()) == ("[]\n")
         assert self.mcp_store() == {"schemaVersion": 2, "servers": [], "groups": [], "publicationAuth": {"bearerToken": ""}}
         self.prepare()
@@ -391,7 +413,7 @@ entry.chmod(0o755)
         patch = rendered.read_text()
         assert ("fetchProvider: harness-offline-knowledge") in (patch)
         assert (json.dumps(str(archive))) in (patch)
-        assert (json.dumps(str(self.plugin / "lib/standalone-knowledge.js"))) in (patch)
+        assert (json.dumps("@harness-engineering-platform/harness-platform/offline-knowledge")) in (patch)
         assert (native.read_text()) == ("- id: retained-user-plugin\n  disabled: true\n")
 
     @pytest.mark.parametrize('case_index_1', range(2))
@@ -507,7 +529,7 @@ entry.chmod(0o755)
     def test_versioned_profile_start_accepts_unmaterialized_lock_records(self, case_index_1):
         self.configure_versioned_manager_home()
         (self.plugin / 'lib').mkdir()
-        for name in ('index.js', 'client.js', 'mcp-manager.js', 'platform-mcp-manager.js'):
+        for name in ('index.js', 'client.js', 'mcp-manager.js', 'mcp.js'):
             (self.plugin / 'lib' / name).write_text('export {}\n', encoding='utf-8')
         (self.web / 'lib').mkdir(parents=True)
         (self.web / 'lib/platform-webserver.mjs').write_text('export {}\n', encoding='utf-8')
@@ -748,7 +770,8 @@ entry.chmod(0o755)
         assert "fixture-private-value" not in (recovered / "mcp/.local/runtime/manager.json").read_text()
         assert ((recovered_profile / "node_modules/@harness-engineering-platform/harness-platform").resolve()) == (replacement / "platform/plugin")
         patch = (recovered_profile / "harness-platform.patch.yml").read_text()
-        assert (str(recovered / ".local/platform-home/skills")) in (patch)
+        assert "customSkillDirs" not in patch
+        assert str(recovered / ".local/platform-home/skills") not in patch
         assert (json.dumps(str(recovered / "skills"))) not in (patch)
         assert ("management-skills") not in (patch)
         assert not ((recovered / ".local/build-cache/management-skills").exists())
@@ -1207,7 +1230,7 @@ entry.chmod(0o755)
         namespace = self.load_launcher()
         with mock.patch.object(os, "fsync", side_effect=finish_staging):
             with pytest.raises(namespace["PlatformError"], match="在迁移期间发生修改"):
-                namespace["migrate_native_model_key_references"](self.profile)
+                namespace["migrate_native_profile_references"](self.profile)
         assert patch.read_bytes() == concurrent
         assert stat.S_IMODE(patch.stat().st_mode) == (0o600 if change_mode else 0o640)
         assert not lock.exists()

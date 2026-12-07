@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
 export const offlinePrepareTimeoutMs = 150_000
+export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + 90_000
 
 export function prepareResilienceProgram(program: string, sourceRoot = source) {
   function project(directory: string, copy: string[], child?: string) {

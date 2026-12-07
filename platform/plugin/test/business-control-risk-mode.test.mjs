@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 import { overrideProgramRoot } from '../../testkit/index.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'business-risk-mode-build-'))
-await build({ stdin: { contents: "export * from './src/business-control/management.ts'; export * from './src/business-control/core.ts'; export * from './src/business-control/reports.ts'; export { registerBusinessInboxChecks } from './src/business-control/runtime.ts'; export { managedDispatch } from './src/mcp/control.ts'", resolveDir: process.cwd(), loader: 'ts' }, outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
+await build({ stdin: { contents: "export * from './src/business-control/management.ts'; export * from './src/business-control/core.ts'; export * from './src/business-control/reports.ts'; export { registerBusinessInboxChecks } from '../../packages/business-host/src/runtime.ts'; export { managedDispatch } from './src/mcp/control.ts'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
 const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch } = await import(`file://${join(buildRoot, 'control.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }

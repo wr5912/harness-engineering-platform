@@ -1,10 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
-import { DEFAULT_BRANDING, type Branding } from './branding-defaults.ts'
+import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type Branding } from './branding-defaults.ts'
 
 const { default: z } = await runtimeModule('@deepseek-ai/schemastery')
 
-export const name = 'platform-branding'
+export const name = BRANDING_NAMESPACE
 export const Config = z.object({
   branding: z.object({
     name: z.string().pattern(/\S/).default(DEFAULT_BRANDING.name).volatile(),

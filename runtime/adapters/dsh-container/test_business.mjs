@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -22,7 +22,16 @@ function fixture(t) {
   t.after(overrideProgramRoot(root))
   const pluginRoot = join(root, 'plugin'), assetRoot = join(root, 'data'), managed = join(root, 'managed')
   mkdirSync(join(pluginRoot, 'lib'), { recursive: true }); mkdirSync(join(assetRoot, 'config'), { recursive: true }); mkdirSync(managed)
-  mkdirSync(join(pluginRoot, 'business'))
+  mkdirSync(join(pluginRoot, 'business/host/dist'), { recursive: true })
+  writeFileSync(join(pluginRoot, 'business/host/package.json'), '{}')
+  writeFileSync(join(pluginRoot, 'business/host/dist/runtime.js'), '')
+  for (const name of ['control', 'feedback']) {
+    mkdirSync(join(pluginRoot, 'business', name, 'dist'), { recursive: true })
+    writeFileSync(join(pluginRoot, 'business', name, 'package.json'), '{}')
+    for (const file of name === 'control' ? ['core', 'runtime', 'dsh-adapter', 'contracts'] : ['client', 'runtime']) {
+      writeFileSync(join(pluginRoot, 'business', name, 'dist', file + '.js'), '')
+    }
+  }
   writeFileSync(join(pluginRoot, 'lib/business-runtime.js'), ''); writeFileSync(join(pluginRoot, 'lib/mcp-manager.js'), '')
   for (const name of ['package.json', 'runtime.js', 'mcp-manager.js']) writeFileSync(join(pluginRoot, 'business', name), name === 'package.json' ? '{}' : '')
   writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true }))
@@ -36,7 +45,7 @@ function fixture(t) {
   writeFileSync(join(managed, 'web-profile.package.json'), '{}')
   writeFileSync(join(managed, 'web-profile.seed.patch.yml'), yaml.dump([{ insert: [{ id: 'mcp-session-manager', name: 'file:///opt/dsh-managed/mcp-manager/index.mjs',
     config: { servers: [{ id: 'soc', url: 'http://host.docker.internal:53101/mcp' }], groups: [] } }] }]))
-  const input = { name: 'business-test', agentId: 'soc', workspaceId: 'workspace-test', sourceDigest: 'sha256:fixed', runtimeGeneration: 'generation-test',
+  const input = { name: 'business-test', agentId: 'soc', workspaceId: 'workspace-test', sourceDigest: 'sha256:' + 'f'.repeat(64), runtimeGeneration: 'generation-test',
     port: 53191, profileManifest: join(managed, 'web-profile.package.json'), basePath: '/assistant/',
     compose: yaml.dump({ services: { 'home-init': { network_mode: 'none' }, dsh: { image: 'standard-image', network_mode: 'host',
       command: ['--patch', 'managed.patch.yml', '--no-open', '--host', '127.0.0.1', '--port', '53191'], environment: [], volumes: [] } } }) }
@@ -73,6 +82,28 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   assert.ok(!result.files.includes(credential) && !result.directories.includes(dirname(credential)))
   assert.equal(statSync(join(root, 'config/unrelated.json')).mode & 0o777, 0o640)
   assert.throws(() => prepareRuntimeConfiguration(root, join(root, 'missing.json'), uid, gid, false), /missing.json.*目标用户.*ENOENT/)
+})
+
+test('已登记的业务插件跨平台更新保持原内容，显式切换和回退使用指定摘要', t => {
+  const f = fixture(t)
+  const render = options => renderBusinessInstance(f.config, { ...f.input, ...options })
+  const mount = result => yaml.load(result.compose).services.dsh.volumes.find(volume => volume.target === '/opt/harness-platform').source
+  const first = render({})
+  const original = first.registration.runtime_bundle
+  assert.equal(existsSync(mount(first)), false)
+  render({ materializeRuntimeBundle: true, expectedRuntimeBundle: original })
+  const relative = 'business/host/dist/runtime.js'
+  const old = readFileSync(join(mount(first), relative), 'utf8')
+  writeFileSync(join(f.config.pluginRoot, relative), 'export const revision = 2')
+  assert.equal(render({ runtimeBundle: original }).registration.runtime_bundle, original)
+  assert.equal(readFileSync(join(mount(first), relative), 'utf8'), old)
+  assert.throws(() => render({ runtimeBundle: 'current', expectedRuntimeBundle: original }), /与预览不一致/)
+  const second = render({ runtimeBundle: 'current', materializeRuntimeBundle: true })
+  assert.notEqual(second.registration.runtime_bundle, original)
+  assert.equal(readFileSync(join(mount(second), relative), 'utf8'), 'export const revision = 2')
+  assert.equal(mount(render({ runtimeBundle: original })), mount(first))
+  writeFileSync(join(mount(first), relative), 'changed')
+  assert.throws(() => render({ runtimeBundle: original }), /丢失或摘要改变/)
 })
 
 test('显式同步来源 MCP 只替换服务连接，预览不写入，过期设置拒绝覆盖', t => {
@@ -118,7 +149,7 @@ test('存量绑定可切换签名通道，保留 Compose 和受控 Patch 的其�
   const original = renderBusinessInstance(config, target)
   const rebindInput = { ...target, compose: original.compose, patch: original.patch, previousGeneration: input.runtimeGeneration, generation: 'updated', providerBindings: { accessAuthorization: 'mock-policy' } }
   const changed = rebindBusinessRuntime(config, rebindInput)
-  const findRuntime = patch => yaml.load(patch).flatMap(row => row.insert ?? []).find(row => row.id === 'business-runtime').config
+  const findRuntime = patch => yaml.load(patch).flatMap(row => row.insert ?? []).find(row => row.id === 'hep-business-runtime').config
   const configOf = findRuntime(changed.patch)
   assert.deepEqual(configOf.binding, { ...original.runtimeConfig.binding, runtimeGeneration: 'updated' })
   assert.equal(configOf.providerBindingRevision, 'updated')
@@ -211,7 +242,7 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   ] } }))
   const config = readBusinessLaunchConfig(f.file, f.input)
   const rendered = renderBusinessInstance(config, f.input), compose = yaml.load(rendered.compose), patch = yaml.load(rendered.patch)
-  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
+  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
   assert.equal(runtime.config.sharedSecretFile, undefined)
   assert.ok(!compose.services.dsh.volumes.some(item => item.target === '/opt/harness-business/shared-secret'))
   assert.equal(rendered.registration.identity_mode, identityMode, '保持实际发布状态')
@@ -236,7 +267,7 @@ test('开发实例两种访问方式均无需签名文件和挂载，混合登�
     const config = readBusinessLaunchConfig(f.file, f.input)
     const rendered = renderBusinessInstance(config, f.input), compose = yaml.load(rendered.compose), patch = yaml.load(rendered.patch)
     assert.ok(!compose.services.dsh.volumes.some(item => item.target === '/opt/harness-business/shared-secret'))
-    const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
+    const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
     assert.equal(runtime.config.sharedSecretFile, undefined)
     assert.throws(() => readBusinessLaunchConfig(f.file, { agentId: 'soc', name: 'published' }), /sharedSecretFile/)
     instances[0].identityMode = 'unexpected'
@@ -335,7 +366,7 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
   assert.deepEqual(rendered.runtimeConfig.access, { accessMode: 'anonymous', identityMode: 'development',
     providerBindings: record.business_control.provider_bindings })
   const volumes = yaml.load(rendered.compose).services.dsh.volumes
-  assert.ok(volumes.some(volume => volume.source === plugin && volume.target === '/opt/harness-platform' && volume.read_only))
+  assert.ok(volumes.some(volume => volume.source === join(data, '.local/artifacts/managed-runtime', rendered.registration.runtime_bundle) && volume.target === '/opt/harness-platform' && volume.read_only))
   assert.ok(volumes.some(volume => volume.source === dirname(platformEntryProjectionPath(data)) && volume.read_only))
   const entry = `http://172.16.138.228:53106${basePath}`
   assert.deepEqual(run(['--register', data, name]), { url: entry })
@@ -436,8 +467,8 @@ test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保�
   const manager = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-mcp-manager')
   assert.deepEqual(manager.config.servers[0], { id: 'soc', tools: { mode: 'all', names: [] } })
   assert.deepEqual(manager.inject, ['businessRuntime'])
-  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
-  assert.equal(runtime.name, '/opt/harness-platform/business/runtime.js')
+  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
+  assert.equal(runtime.name, '/opt/harness-platform/business/host/dist/runtime.js')
   assert.equal(manager.name, '/opt/harness-platform/business/mcp-manager.js')
   assert.equal(runtime.config.stateRoot, '/var/lib/dsh/business-control-state')
   assert.equal(runtime.config.assetRoot, '/opt/harness-business-assets')
@@ -542,7 +573,7 @@ test('开发来源无 MCP seed 或 manager 时沿用 DSH 原生来源装载', t 
     const result = renderBusinessInstance(readBusinessLaunchConfig(f.file), f.input)
     const compose = yaml.load(result.compose), patch = yaml.load(result.patch)
     assert.ok(compose.services.dsh.command.includes('managed.patch.yml'))
-    assert.ok(patch.flatMap(item => item.insert ?? []).some(item => item.id === 'business-runtime'))
+    assert.ok(patch.flatMap(item => item.insert ?? []).some(item => item.id === 'hep-business-runtime'))
     assert.ok(!patch.some(item => item.id === 'mcp-session-manager' || item.id === 'mcp-manager'))
     assert.ok(!patch.flatMap(item => item.insert ?? []).some(item => item.id === 'business-mcp-manager'))
     assert.ok(!compose.services.dsh.volumes.some(item => item.source === dirname(mcpRuntimeCatalogPath(f.config.assetRoot))))
@@ -605,7 +636,7 @@ runtime_capabilities:
 `)
   const before = businessSourceDigest({ managed: f.managed })
   const rendered = renderBusinessInstance(f.config, { ...f.input, sourcePaths: { managed: f.managed } })
-  const runtime = yaml.load(rendered.patch).flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
+  const runtime = yaml.load(rendered.patch).flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
   assert.deepEqual(runtime.config.localTools, ['skill', 'analyze_threat_incident', 'analyze_pending_threat_incidents', 'delegate_threat_analysis', 'delegate_fault_analysis'])
   assert.deepEqual(rendered.localModelRoutes, [{ provider: 'threat-analysis-automation', model: 'scheduled-batch' }, { provider: 'threat-analysis-delivery', model: 'fixed-summary' },
     { provider: 'security-operation-delivery', model: 'fixed-operation-result' }])

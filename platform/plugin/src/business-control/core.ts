@@ -1,3 +1,5 @@
+import { controlConfigurationDigest } from './provider-evidence.ts'
+import type { ProviderCheck, ProviderCheckResult } from './transport.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -11,7 +13,9 @@ import type {
   ReplicaBatch, ReplicaObservation, ReplicaSynchronization, ResourceRef, Restriction, RiskFact, SessionBinding, SessionTrustFact, ToolPolicyEffect, ToolPolicyWhen, AuthorizationReceipt, ExternalAccessDecision, BusinessProviderKind, GatewayProviderRegistration, InstanceProviderBindings,
 } from './contracts.js'
 import { isPermissionAuditEvent, isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies } from './contracts.js'
-import { HttpAuthenticationProvider, HttpIdentityTrustProvider, HttpRiskAssessmentProvider, HttpAccessAuthorizationProvider } from './providers.js'
+import { runtimeHttpAdapters } from './providers.js'
+import { httpProviderIds, type ControlAdapters, type ControlAdapterResolver } from './provider-registry.ts'
+import { controlProviderSource, controlIdentityIssuer, type ProviderConfig } from './contracts.ts'
 import { resolveBusinessSecretFile } from './secret-file.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 import { REPLICA_BATCH_BYTES } from './replica.ts'
@@ -75,6 +79,7 @@ export function configureBusinessControlStateRoot(assetRoot: string, stateRoot: 
   shared.stateRoots.set(root, selected)
   return getBusinessControl(root)
 }
+const providerDecision = (source: AuthorizationReceipt['source'] | undefined) => source === 'third-party' || source === 'local-provider'
 const noSignal = () => new AbortController().signal
 const iso = () => new Date().toISOString()
 const error = (code: string, status = 403, message?: string): never => {
@@ -192,6 +197,31 @@ export class BusinessControl {
   private authorityVersion = -1
   private readonly persistedSessions = new Map<string, string>()
 
+  private runtimeProviders?: ControlAdapterResolver
+  attachRuntimeProviders(providers: ControlAdapterResolver) {
+    if (this.runtimeProviders) throw new Error('业务运行时控制连接已装载')
+    this.runtimeProviders = providers
+    return () => { if (this.runtimeProviders === providers) this.runtimeProviders = undefined }
+  }
+  private hostProviders?: ControlAdapterResolver
+  private hostedProviders = false
+  attachProviders(registry: ControlAdapterResolver) {
+    if (this.hostProviders && this.hostProviders !== registry) throw new Error('当前工作区已绑定控制提供方目录')
+    this.hostedProviders = true
+    this.hostProviders = registry
+    return () => { if (this.hostProviders === registry) this.hostProviders = undefined }
+  }
+  private provider<K extends BusinessProviderKind>(kind: K, config: ProviderConfig): ControlAdapters[K] {
+    if (this.hostProviders) {
+      try { return this.hostProviders.resolve(kind, config) }
+      catch { return error('provider_unavailable', 503, '当前绑定的控制提供方不可用') }
+    }
+    if (this.hostedProviders) return error('provider_unavailable', 503, '业务控制提供方目录已卸载')
+    if (this.runtimeProviders && config.providerPluginId) return this.runtimeProviders.resolve(kind, config)
+    if (config.providerPluginId && config.providerPluginId !== httpProviderIds[kind]
+      || config.implementationVersion && config.implementationVersion !== '1.0.0') throw new Error('当前运行形态未装载所选控制提供方版本')
+    return runtimeHttpAdapters[kind](config)
+  }
   constructor(readonly assetRoot: string, stateRoot?: string) {
     this.postgresAuthority = !stateRoot && postgresBusinessControl(programRoot())
     this.isolatedState = Boolean(stateRoot)
@@ -529,7 +559,7 @@ export class BusinessControl {
         || (event.sourceDigest !== undefined && event.sourceDigest !== binding.sourceDigest)
         || (event.scope && Object.entries(event.scope).some(([key, value]) => !['workspaceId', 'agentId', 'subjectId', 'instanceId', 'runtimeGeneration', 'sessionId', 'serverId'].includes(key)
           || typeof value !== 'string' || value.length > 500 || key !== 'serverId' && value !== (key === 'subjectId' ? event.subjectId : key === 'sessionId' ? event.sessionId : binding[key as keyof InstanceBinding])))
-        || (event.authorization && (!['third-party', 'manual-fallback', 'manual'].includes(event.authorization.source)
+        || (event.authorization && (!['third-party', 'local-provider', 'manual-fallback', 'manual'].includes(event.authorization.source)
           || !['allow', 'deny', 'confirm'].includes(event.authorization.decision)
           || Object.keys(event.authorization).some(key => !['source', 'decision', 'policyVersion', 'reason', 'expiresAt', 'provider'].includes(key))
           || [event.authorization.policyVersion, event.authorization.reason, event.authorization.expiresAt, event.authorization.provider].some(value => value !== undefined && (typeof value !== 'string' || value.length > 1500))
@@ -599,9 +629,9 @@ export class BusinessControl {
     const config = this.config(binding)
     if (expectedRevision && expectedRevision !== digest([config.authentication, config.identityTrust])) return error('authentication_session_changed', 401)
     if (!config.enabled || !config.authentication || !config.identityTrust) return error('authentication_unavailable', 503)
-    const authenticated = await new HttpAuthenticationProvider(config.authentication).authenticate(input, signal)
+    const authenticated = await this.provider('authentication', config.authentication).authenticate(input, signal)
     if (authenticated.kind !== 'authenticated') return error(authenticated.reason, authenticated.kind === 'unavailable' ? 503 : 401)
-    const trust = await new HttpIdentityTrustProvider(config.identityTrust).resolve(authenticated.evidence, signal)
+    const trust = await this.provider('identityTrust', config.identityTrust).resolve(authenticated.evidence, signal)
     if (trust.kind !== 'trusted') return error(trust.reason, trust.kind === 'unknown' ? 503 : 401)
     return { subject: trust.subject, evidence: authenticated.evidence, expiresAt: trust.expiresAt }
   }
@@ -791,7 +821,7 @@ export class BusinessControl {
     if (!this.available) return error('authorization_unavailable', 503)
     const anonymous = this.isSharedContext(context)
     if (!anonymous && (!config.authentication || !config.identityTrust || !context.identity)) return error('identity_unavailable', 503)
-    if (!anonymous && context.identity!.evidence.issuer !== new URL(config.authentication!.endpoint).origin) return error('identity_source_changed', 401)
+    if (!anonymous && context.identity!.evidence.issuer !== controlIdentityIssuer(config.authentication!)) return error('identity_source_changed', 401)
     this.acceptContext(context)
     if (!this.isDevelopmentContext(context)) this.checkLease(context)
     if (config.gateway) this.observedManagedGateway = true
@@ -851,7 +881,7 @@ export class BusinessControl {
     this.operationRule(context, operation)
   }
   private authorizationRiskFacts(context: BusinessContext, operation: BusinessOperation): RiskFact[] {
-    if (!this.config().riskAssessment) return []
+    if (!this.config(context.scope).riskAssessment) return []
     const contentDigest = this.executionAuthorization.getStore()?.contentDigest ?? digest(operation.kind === 'publish' ? reportInspectionInput(operation.args) : operation.args ?? null)
     return this.effectiveRiskFacts().filter(fact => !retiredLocalRiskFact(fact) && future(fact.expiresAt)
       && (!fact.contentDigest || fact.contentDigest === contentDigest)
@@ -948,10 +978,10 @@ export class BusinessControl {
     return Object.keys(result).length ? result : undefined
   }
   private toolPolicyDecision(context: BusinessContext, operation: BusinessOperation, fact?: RiskFact): { effect: ToolPolicyEffect; reason: string } {
-    const config = this.config(), selected = this.toolPolicy(context, operation)
+    const config = this.config(context.scope), selected = this.toolPolicy(context, operation)
     if (!selected) return { effect: 'allow', reason: '按基础工具权限执行' }
     const contentDigest = this.executionAuthorization.getStore()?.contentDigest
-    const applicable = this.authorizationRiskFacts(context, operation).filter(value => value.source === config.riskAssessment?.endpoint && value.operationBinding)
+    const applicable = this.authorizationRiskFacts(context, operation).filter(value => value.source === (config.riskAssessment && controlProviderSource(config.riskAssessment)) && value.operationBinding)
     const candidates = [...applicable.filter(value => contentDigest && value.contentDigest === contentDigest),
       ...(fact && applicable.some(value => value.id === fact!.id) ? [fact] : []), ...applicable]
       .filter((value, index, values) => values.findIndex(item => item.id === value.id) === index)
@@ -981,7 +1011,7 @@ export class BusinessControl {
     if (!config.riskAssessment) return error('risk_provider_unavailable', 503)
     let fact: RiskFact
     const requestedOperation = operationBinding ?? (contentDigest ? this.executionAuthorization.getStore()?.operation : undefined)
-    try { fact = await new HttpRiskAssessmentProvider(config.riskAssessment).assess({ context, action,
+    try { fact = await this.provider('riskAssessment', config.riskAssessment).assess({ context, action,
       resources: context.scope.sessionId ? [{ kind: 'session', id: context.scope.sessionId }] : [{ kind: 'agent', id: context.scope.agentId }], validatedArgs: args, operationBinding,
       conditionRequest: requestedOperation ? this.requestedToolConditions(context, requestedOperation) ?? (config.accessAuthorization || contentDigest ? {} : undefined) : undefined }, signal) }
     catch { return error('risk_provider_unavailable', 503) }
@@ -1013,6 +1043,36 @@ export class BusinessControl {
       }
     }
   }
+  /** 当前实例只可使用自身已登记的能力，调用端不能另选提供方或版本。 */
+  async checkRuntimeProvider(binding: InstanceBinding, context: BusinessContext | undefined, check: ProviderCheck,
+    revision: string | undefined, signal: AbortSignal): Promise<ProviderCheckResult> {
+    if (!['identityTrust', 'riskAssessment', 'accessAuthorization'].includes(check?.kind)) return error('provider_request_invalid', 400)
+    const config = this.config(binding)[check.kind]
+    if (!config?.providerPluginId || controlConfigurationDigest(check.kind, config) !== revision) return error('provider_binding_changed', 409)
+    if (check.kind === 'identityTrust') {
+      const value = await this.provider(check.kind, config).resolve(check.evidence, signal)
+      return { kind: check.kind, value }
+    }
+    if (!context || context.sourceDigest !== binding.sourceDigest || (['workspaceId', 'agentId', 'instanceId', 'runtimeGeneration'] as const)
+      .some(key => context.scope[key] !== binding[key])) return error('provider_scope_mismatch', 403)
+    await this.revalidateIdentity(context, signal)
+    this.assert(context, 'agent:access', [{ kind: 'agent', id: binding.agentId }])
+    if (check.kind === 'riskAssessment') {
+      const value = await this.provider(check.kind, config).assess({ ...check.input, context }, signal)
+      this.updateRisk(value)
+      return { kind: check.kind, value }
+    }
+    const request = { ...check.input, context }
+    const assessment = this.config(binding).riskAssessment
+    if (assessment?.providerPluginId) {
+      const current = this.authorizationRiskFacts(context, request.operation)
+        .filter(fact => fact.source === controlProviderSource(assessment))
+      const verified = current.filter(item => request.risk.facts.some(fact => item.id === fact.id && item.version === fact.version
+        && digest(item.operationBinding ?? null) === digest(fact.operationBinding ?? null) && this.riskMeaning(item) === this.riskMeaning(fact)))
+      request.risk = { enabled: true, status: verified.length && verified.length === request.risk.facts.length ? 'assessed' : 'unknown', facts: verified }
+    }
+    return { kind: check.kind, value: await this.provider(check.kind, config).decide(request, signal) }
+  }
   async revalidateIdentity(context: BusinessContext, signal = noSignal()): Promise<void> {
     if (this.isAnonymousInstance(context.scope)) { this.acceptContext(context); return }
     if (!this.enabled()) return error('business_disabled', 503)
@@ -1021,8 +1081,8 @@ export class BusinessControl {
     const config = this.config(context.scope)
     if (this.isSharedContext(context)) { this.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }]); return }
     if (!config.authentication || !config.identityTrust || !context.identity) return error('identity_unavailable', 503)
-    if (context.identity.evidence.issuer !== new URL(config.authentication.endpoint).origin) return error('identity_source_changed', 401)
-    const trust = await new HttpIdentityTrustProvider(config.identityTrust).resolve(context.identity.evidence, signal)
+    if (context.identity.evidence.issuer !== controlIdentityIssuer(config.authentication)) return error('identity_source_changed', 401)
+    const trust = await this.provider('identityTrust', config.identityTrust).resolve(context.identity.evidence, signal)
     if (trust.kind !== 'trusted' || trust.subject.id !== context.subject.id || trust.subject.identitySource !== context.subject.identitySource) {
       return error(trust.kind === 'unknown' ? 'identity_unavailable' : 'identity_invalid', trust.kind === 'unknown' ? 503 : 401)
     }
@@ -1031,16 +1091,16 @@ export class BusinessControl {
     const owner = this.executionAuthorization.getStore()
     for (const value of this.active.values()) {
       if (this.isUnrestrictedContext(value.context)) continue
-      this.executionAuthorization.run({ external: value.authorizationSource === 'third-party', riskUnavailable: !value.conditionFact, contentDigest: value.contentDigest }, () => {
+      this.executionAuthorization.run({ external: providerDecision(value.authorizationSource), riskUnavailable: !value.conditionFact, contentDigest: value.contentDigest }, () => {
         try {
           this.assert(value.context, value.operation.kind, value.operation.resources, value.operation.args, value.operation); this.operationRule(value.context, value.operation)
-          if (value.authorizationSource !== 'third-party') {
+          if (!providerDecision(value.authorizationSource)) {
             const fact = value.conditionFact && (this.effectiveRiskFacts().find(fact => fact.id === value.conditionFact!.id) ?? value.conditionFact)
             const decision = this.toolPolicyDecision(value.context, value.operation, fact)
             if (decision.effect === 'deny' || decision.effect === 'confirm' && (!value.confirmed || value.policyVersion !== digest(this.config()))) throw new Error('工具权限条件已变化')
           }
           if (value.policyVersion !== digest(this.config())) throw new Error('访问策略配置已变化')
-          if (!(owner?.refreshingRisk && this.active.get(owner.id!) === value) && value.authorizationSource === 'third-party' && value.authorizationRiskDigest !== digest(this.authorizationRiskFacts(value.context, value.operation))) throw new Error('外部决策的风险依据已变化')
+          if (!(owner?.refreshingRisk && this.active.get(owner.id!) === value) && providerDecision(value.authorizationSource) && value.authorizationRiskDigest !== digest(this.authorizationRiskFacts(value.context, value.operation))) throw new Error('外部决策的风险依据已变化')
         } catch { value.controller.abort(new BusinessControlError('permission_revoked', '当前操作许可已撤回')) }
       })
     }
@@ -1100,18 +1160,19 @@ export class BusinessControl {
         if (config.accessAuthorization) {
           try {
             const facts = this.authorizationRiskFacts(scoped, operation), riskDigest = digest(facts)
-            const grant = await new HttpAccessAuthorizationProvider(config.accessAuthorization).decide({ context: scoped, operation,
+            const grant = await this.provider('accessAuthorization', config.accessAuthorization).decide({ context: scoped, operation,
               risk: { enabled: !!config.riskAssessment, status: !config.riskAssessment ? 'disabled' : execution.riskUnavailable ? 'unavailable'
                 : !facts.length ? 'unavailable' : (execution.lastRiskStatus ?? conditionFact?.status) === 'assessed' ? 'assessed' : 'unknown', facts: config.riskAssessment ? facts : [] } }, executionSignal)
             if (riskDigest !== digest(this.authorizationRiskFacts(scoped, operation)) || configVersion !== digest(this.config()) || operationDigest !== digest(operation)) return error('authorization_changed', 403, '外部决策等待期间的风险、策略或操作已变化，请重新请求')
             execution.external = true; execution.pendingRiskAuthorization = false; execution.grant = grant; execution.configVersion = configVersion; execution.operationDigest = operationDigest; execution.riskDigest = riskDigest
             let provider: string | undefined
-            try { provider = new URL(config.accessAuthorization.endpoint).origin } catch { /* 无效地址走手动兜底。 */ }
-            receipt = { source: 'third-party', decision: grant.decision, policyVersion: grant.policyVersion,
+            try { provider = controlIdentityIssuer(config.accessAuthorization) } catch { /* 无效地址走手动兜底。 */ }
+            receipt = { source: config.accessAuthorization.providerPluginId?.endsWith('-local') ? 'local-provider' : 'third-party', decision: grant.decision, policyVersion: grant.policyVersion,
               reason: grant.reason, expiresAt: grant.expiresAt, ...(provider ? { provider } : {}) }
             return { effect: grant.decision, reason: grant.reason }
           } catch (cause) {
             if (executionSignal.aborted || cause instanceof BusinessControlError && cause.code === 'authorization_changed') throw cause
+            if (config.accessAuthorization.providerPluginId) return error('provider_unavailable', 503, '已绑定的策略服务无法完成当前决定')
             execution.external = false; execution.pendingRiskAuthorization = false; execution.grant = undefined
             receipt = { source: 'manual-fallback', decision: 'deny', policyVersion: configVersion,
               reason: '访问控制服务未提供有效决定，按手动兜底策略执行' }

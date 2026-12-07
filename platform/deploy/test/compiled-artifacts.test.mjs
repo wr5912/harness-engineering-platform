@@ -31,8 +31,9 @@ test('工作区扩展可声明数据根内入口，未声明时继续使用平�
 test('打包端从冻结源码生成插件和扩展，记录相对输出且不携带准备机依赖链接', async t => {
   const f = fixture(t)
   f.write(join(f.program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';import {dirname} from 'node:path';
-for(const file of ['lib/index.js','lib/context.js','lib/persistence-postgres.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js',
- 'lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','business/runtime.js','business/mcp-manager.js',
+for(const file of ['lib/index.js','lib/context.js', 'lib/assets.js', 'lib/instances.js', 'lib/delivery.js', 'lib/sdk.js', 'lib/feedback.js','lib/persistence-postgres.js','lib/compute-variants.js', 'lib/engineering.js','lib/client.js','lib/mcp.js','lib/gateway.js','lib/business-control.js', 'lib/identity-local.js', 'lib/assessment-local.js', 'lib/policy-local.js', 'lib/identity-http.js', 'lib/assessment-http.js', 'lib/policy-http.js',
+ 'lib/evaluation.js','lib/assistant-tools.js','lib/branding.js', 'lib/database-browser.js','business/runtime.js','business/mcp-manager.js',
+  'business/host/package.json', 'business/host/dist/runtime.js', 'business/feedback/package.json', 'business/feedback/dist/runtime.js', 'business/feedback/dist/client.js', 'business/control/package.json', 'business/control/dist/runtime.js', 'business/control/dist/dsh-adapter.js', 'business/control/dist/contracts.js', 'business/control/dist/core.js',
  'lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json',
  '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']){const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export {};\\n')}`)
   mkdirSync(join(f.program, 'platform/plugin/node_modules'))

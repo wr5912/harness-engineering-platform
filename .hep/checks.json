@@ -19,6 +19,7 @@
     "C-ISO-02",
     "C-DOC-01",
     "C-DOC-03",
+    "C-DOC-04",
     "C-EXT-01",
     "C-EXT-02",
     "C-EXT-03",
@@ -41,6 +42,7 @@
   "test_suites": {
     "test-unit": [
       "platform/store/test/migration-rule.test.mts",
+      "platform/check/plugin-catalog.test.mts",
       "platform/test/task-files.test.mts",
       "platform/mcp/security-operations/src/diagnostic-atoms.test.mjs",
       "platform/mcp/security-operations/src/reports/conclusion.test.mjs",

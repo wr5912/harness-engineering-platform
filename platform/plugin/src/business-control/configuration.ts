@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { BusinessGatewayConfig } from './gateway.ts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
+import { validateLocalControl } from './local-providers.ts'
+import { httpProviderIds } from './provider-registry.ts'
 import type { BusinessProviderKind, GatewayProviderRegistration, InstanceProviderBindings } from './contracts.ts'
 
 const providerKinds: BusinessProviderKind[] = ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization']
@@ -14,12 +16,24 @@ export function validateProviderRegistrations(value: unknown): asserts value is 
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('业务网关提供方登记无效')
     const row = item as Record<string, unknown>
     if (typeof row.id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.id) || ids.has(row.id)
-      || !providerKinds.includes(row.kind as BusinessProviderKind) || typeof row.endpoint !== 'string' || !row.endpoint) throw new Error('业务网关提供方登记无效')
+      || !providerKinds.includes(row.kind as BusinessProviderKind)) throw new Error('业务网关提供方登记无效')
     ids.add(row.id)
-    try {
-      const endpoint = new URL(row.endpoint)
-      if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error()
-    } catch { throw new Error('业务网关提供方地址必须是无凭据的 HTTP(S) 地址') }
+    const kind = row.kind as BusinessProviderKind
+    if ((row.providerPluginId === undefined) !== (row.implementationVersion === undefined)
+      || row.providerPluginId !== undefined && (typeof row.providerPluginId !== 'string' || !/^hep-[a-z][a-z0-9-]*$/.test(row.providerPluginId)
+        || typeof row.implementationVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(row.implementationVersion))) throw new Error('业务网关提供方实现版本无效')
+    const reserved = Object.values(httpProviderIds).flatMap(id => [id, id.replace('-http', '-local')])
+    if (typeof row.providerPluginId === 'string' && reserved.includes(row.providerPluginId) && row.providerPluginId !== httpProviderIds[kind]
+      && row.providerPluginId !== httpProviderIds[kind].replace('-http', '-local')) throw new Error('控制提供方与业务类型不匹配')
+    if (row.providerPluginId === httpProviderIds[kind].replace('-http', '-local')) {
+      validateLocalControl(kind, item)
+    } else {
+      if (typeof row.endpoint !== 'string' || !row.endpoint || row.settings !== undefined) throw new Error('业务网关提供方登记无效')
+      try {
+        const endpoint = new URL(row.endpoint)
+        if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error()
+      } catch { throw new Error('业务网关提供方地址必须是无凭据的 HTTP(S) 地址') }
+    }
     if (row.timeoutMs !== undefined && (!Number.isSafeInteger(row.timeoutMs) || (row.timeoutMs as number) < 1 || (row.timeoutMs as number) > 60000)) throw new Error('业务网关提供方超时无效')
     if (row.scope !== undefined && (!Array.isArray(row.scope) || row.scope.some(scope => typeof scope !== 'string' || !scope.trim()))) throw new Error('业务网关提供方适用范围无效')
   }
@@ -40,7 +54,7 @@ export function businessProviderBindingDigest(bindings: InstanceProviderBindings
   const entries = providerKinds.map(kind => {
     const id = bindings[kind]
     const provider = id && registrations?.find(item => item.id === id)
-    return [kind, id, provider && { endpoint: provider.endpoint, timeoutMs: provider.timeoutMs, scope: provider.scope, testRunId: provider.testRunId }]
+    return [kind, id, provider && { providerPluginId: provider.providerPluginId, implementationVersion: provider.implementationVersion, settings: provider.settings, endpoint: provider.endpoint, timeoutMs: provider.timeoutMs, scope: provider.scope, testRunId: provider.testRunId }]
   })
   return 'sha256:' + createHash('sha256').update(JSON.stringify(entries)).digest('hex')
 }

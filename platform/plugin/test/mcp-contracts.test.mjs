@@ -573,7 +573,7 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   const { acceptContract, assertContract } = contractTools(store)
   let route
   registerMcpRoutes({
-    hepModules: { assetRoot: data, notify() {}, register(_ctx, channel, handler) { assert.equal(channel, 'mcp'); route = handler } },
+    platformWeb: { assetRoot: data, notify() {}, register(_ctx, channel, handler) { assert.equal(channel, 'mcp'); route = handler } },
     platformMcp: { compositionHandler, acceptContract: (id, digest, signal) => acceptContract(() => id === openapi.id ? openapi : undefined, digest, signal) },
     connection: { fetch: { register() {} } }, extend() { return this }, on() {},
   })
@@ -760,11 +760,12 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
   const persistence = createPlatformPersistence(() => ({ dataRoot: data, programRoot: program }))
   try {
     await ctx.plugin({ name: 'fixture-mcp-management-services', apply(inner) {
+      inner.provide('platformContext', { dataRoot: data })
       inner.provide('platformPersistence', persistence.service)
       inner.provide('agents', {})
       inner.provide('webServer', { register: () => () => {} })
       inner.provide('connection', { fetch: { register: () => {} }, requestRejection: () => undefined })
-      inner.provide('hepModules', { assetRoot: data, notify(domains) {
+      inner.provide('platformWeb', { assetRoot: data, notify(domains) {
         // 保存处理器会发出另一个界面通知。这里只等待真实探测通知。
         if (domains.length === 1 && domains[0] === 'mcp') probes.emit('observed')
       }, register(_ctx, channel, handler) { if (channel === 'mcp') route = handler } })

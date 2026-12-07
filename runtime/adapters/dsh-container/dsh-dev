@@ -1815,7 +1815,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
     )
     business = None
     if contract.get("business_control"):
-        business = render_business_instance(contract, name, port, rendered)
+        business = render_business_instance(contract, name, port, rendered, materialize=True)
         rendered = business["compose"]
     policy = contract.get("model_policy") or (analysis_model_policy(contract["agent_id"]) if analysis_workspace else
         _model_policy({"agent_id": contract["agent_id"], "allowed": [], "default": None}, contract["agent_id"],
@@ -2355,7 +2355,13 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         recorded_modes = previous_modes if any(key in recorded_business for key in previous_modes) else None
         # 停止实例不在网关路由投影中，显式空绑定也必须从实例登记恢复。
         launch_bindings = recorded_business.get("provider_bindings", provider_bindings)
+        runtime_bundle = getattr(args, "business_runtime_bundle", None) or recorded_business.get("runtime_bundle")
+        feedback_mode = feedback_mode or recorded_business.get("feedback_mode") is True
         launch = business_helper(business_file, {"name": args.name, "agentId": contract["agent_id"],
+                                               "previewRuntimeBundle": True, "feedbackMode": bool(feedback_mode),
+                                               "profileManifest": contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")),
+                                               "runtimeSettings": str(home / "profiles/web/cordis.patch.yml"),
+                                               **({"runtimeBundle": runtime_bundle} if runtime_bundle else {}),
                                                **({"identityMode": identity_mode} if identity_mode else {}),
                                                **({"accessMode": access_mode} if access_mode else {}),
                                                **({"startupModes": recorded_modes} if recorded_modes else {}),
@@ -2368,7 +2374,6 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
             fail("业务启动配置的数据根必须与当前 --repo 一致")
         development = identity_mode == "development" if identity_mode else launch.get("development")
         anonymous = access_mode == "anonymous" if access_mode else launch.get("accessMode") == "anonymous"
-        feedback_mode = feedback_mode or (current is not None and current[1]["business_control"].get("feedback_mode") is True)
         if feedback_mode and not development:
             fail("评测反馈模式仅用于开发调试实例")
         if current and not launch.get("registered") and not recorded_modes:
@@ -2380,6 +2385,8 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
             fail("只有无需认证的实例可以复用保留的 HOME；需要认证的实例需要新的独立 HOME")
         contract["business_control"] = {
             "config_file": str(Path(business_file).resolve()), "source_digest": launch["sourceDigest"],
+            **({"runtime_bundle": runtime_bundle} if runtime_bundle else {}),
+            **({"expected_runtime_bundle": launch["runtimeBundleSha256"]} if launch.get("runtimeBundleSha256") else {}),
             "runtime_generation": (current[1]["business_control"]["runtime_generation"] if current else secrets.token_hex(16)),
             "identity_mode": "development" if launch.get("development") else "published",
             "access_mode": launch["accessMode"],
@@ -2566,7 +2573,7 @@ def business_helper(config_file: str, payload: dict) -> dict:
     return business_command([str(Path(config_file).resolve())], payload)
 
 
-def render_business_instance(contract: dict, name: str, port: int, compose: str) -> dict:
+def render_business_instance(contract: dict, name: str, port: int, compose: str, *, materialize: bool = False) -> dict:
     config = contract["business_control"]
     return business_helper(config["config_file"], {
         "name": name, "agentId": contract["agent_id"], "workspaceId": workspace_id(REPO),
@@ -2575,6 +2582,9 @@ def render_business_instance(contract: dict, name: str, port: int, compose: str)
         **({"providerBindings": config["provider_bindings"]} if config.get("provider_bindings") is not None else {}),
         **({"expectedProviderConfigSha256": config["expected_provider_config_sha256"]} if config.get("expected_provider_config_sha256") else {}),
         **({"feedbackMode": True} if config.get("feedback_mode") else {}),
+        **({"runtimeBundle": config["runtime_bundle"]} if config.get("runtime_bundle") else {}),
+        **({"materializeRuntimeBundle": True} if materialize else {}),
+        **({"expectedRuntimeBundle": config["expected_runtime_bundle"]} if config.get("expected_runtime_bundle") else {}),
         "sourceDigest": config["source_digest"], "runtimeGeneration": config["runtime_generation"],
         "managedPatch": str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed")),
         "port": port, "compose": compose, "profileManifest": contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")),
@@ -4072,7 +4082,7 @@ def confirm_launch_plan(args: argparse.Namespace, contract: dict, current: tuple
     saved = current[1] if current else {}
     business = contract.get("business_control") or {}
     binding = {field: business.get(field) for field in ("source_digest", "access_mode", "identity_mode", "feedback_mode",
-                                                      "provider_bindings", "provider_config_sha256")}
+                                                      "provider_bindings", "provider_config_sha256", "expected_runtime_bundle")}
     observed = saved.get("asset_load") or {}
     image = contract["image"]
     plan = {
@@ -5728,6 +5738,8 @@ def main() -> None:
                     help="新建网关实例按服务 ID 选择提供方；省略表示不绑定提供方")
     up.add_argument("--expected-provider-config-sha256", metavar="SHA256",
                     help="核对创建预览中所选提供方的配置摘要")
+    up.add_argument("--business-runtime-bundle", metavar="SHA256|current",
+                    help="选择已固定的业务插件组合；current 显式绑定当前制品，默认沿用既有实例的摘要")
     up.add_argument("--feedback-mode", action="store_true",
                     help="为开发调试实例启用原生消息评分的评测反馈投影")
     up.add_argument("--workspace-mode", choices=("read-only", "workspace-write"),

@@ -1,7 +1,7 @@
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
 
 export const CHANNEL = '/harness-platform'
-export const DATABASE_BROWSER_NAMESPACE = 'platform-database-browser'
+export const DATABASE_BROWSER_NAMESPACE = 'hep-database-browser'
 
 // 服务端模块处理去掉前缀后的 endpoint，页面使用同一个原生认证 RPC。
 export const DOMAIN_PREFIXES = ['agents/', 'instances/', 'mcp/', 'models/', 'assistant/', 'database/'] as const

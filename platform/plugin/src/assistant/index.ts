@@ -22,13 +22,15 @@ import type { DocumentReader } from './documents.ts'
 import { collectDecisionReviewInput } from './decision-review-input.ts'
 import { assistantModelCatalog } from './model-catalog.ts'
 import type { BrowserInspector } from './browser.ts'
-import { finalizeVariantGeneration, prepareVariantGeneration, recoverVariantRegistration, variantGenerationInput, variantGenerationStatus, variantRecoveryStatus } from '../agents/variant-generation.ts'
+import { variantGenerationInput } from '../agents/variant-generation.ts'
+import { createComputeVariants, type ComputeVariants } from '../plugins/compute-variants.ts'
 import { readBusinessIdentity } from '../business-identity.ts'
 
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
 const actions = assistantActions
 export interface AssistantServices {
+  computeVariants?: (peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) => ComputeVariants | undefined
   controller: {
     create(request: any): Promise<any>
     prompt(request: any, signal: AbortSignal): Promise<any>
@@ -58,7 +60,7 @@ for (const action of ['compute-variants/list', 'compute-variants/resolve', 'comp
 readActions.add('cases/renumber-preview')
 readActions.add('cases/reorder-preview')
 readActions.add('versions/migration-plan')
-for (const action of ['migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/status', 'assets/build-preview']) readActions.add(action)
+for (const action of ['engineering/read-migration','engineering/status','migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/status', 'assets/build-preview']) readActions.add(action)
 const recordType = 'plugin:harness-platform/assistant'
 const projectionKey = 'harnessPlatformAssistant'
 
@@ -307,7 +309,7 @@ function object(value: unknown): MapValue {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请求必须是对象')
   return value as MapValue
 }
-function result(ok: boolean, value: any) { return ok ? { ok: true, value: redactAssistant(value) } : { ok: false, error: { code: 'assistant_operation_failed', message: redactAssistant(value instanceof Error ? value.message : String(value)), details: {} } } }
+function result(ok: boolean, value: any) { return ok ? { ok: true, value: redactAssistant(value) } : { ok: false, error: { code: value?.code === 'compute_variants_unavailable' ? value.code : 'assistant_operation_failed', message: redactAssistant(value instanceof Error ? value.message : String(value)), details: {} } } }
 
 function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
   const value = preview?.value
@@ -403,6 +405,12 @@ function assertNoCredentials(domain: Domain, action: string, input: MapValue) {
 }
 
 export function createAssistant(root: string, platform: ConnectionRpcHandler, services: AssistantServices) {
+  const standaloneCompute = services.computeVariants ? undefined : createComputeVariants(root)
+  function compute(peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) {
+    const current = services.computeVariants ? services.computeVariants(peer, signal) : standaloneCompute
+    if (!current) throw Object.assign(new Error('算力变体服务当前不可用，请核对 hep-compute-variants 的装载状态。'), { code: 'compute_variants_unavailable' })
+    return current
+  }
   const busy = new Set<string>()
   const operationLocks = new Map<string, Promise<unknown>>()
   const projectionRegistration = services.projections.register(assistantProjection)
@@ -750,8 +758,8 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       if (endpoint === 'configuration') return result(true, await assistantConfiguration(root, services.skills, object(body.context ?? {}), undefined, signal)) as any
       if (endpoint === 'variant-generation/status' || endpoint === 'variant-generation/recover') {
         if (peer?.principal.kind !== 'owner' || body.session_id !== undefined) throw new Error('恢复变体生成请求需要平台管理身份和原请求编号')
-        if (endpoint === 'variant-generation/status') return result(true, variantRecoveryStatus(root, body)) as any
-        const recovered = await recoverVariantRegistration(root, body, signal)
+        if (endpoint === 'variant-generation/status') return result(true, compute(peer, signal).recoveryStatus(body)) as any
+        const recovered = await compute(peer, signal).recoverRegistration(body, signal)
         services.notify(['agents', 'catalog'])
         return result(true, recovered) as any
       }
@@ -798,7 +806,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
                 throw new Error('代表 Run 未完成或与固定父版及资产摘要不一致')
               }
             }
-            const prepared = prepareVariantGeneration(root, generation, id)
+            const prepared = compute(peer, signal).prepareGeneration(generation, id)
             context = { ...requested, request_id: requestId, variant_request_id: prepared.request_id, variant_id: prepared.variant_id,
               variant_source_id: prepared.working_source_id, variant_source_path: prepared.source_path, parent_source_id: prepared.parent_source_id }
           }
@@ -948,7 +956,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
         if (domain === 'agents' && args.action.startsWith('compute-variants/') && input.human_confirmed !== undefined) throw new Error('人员复核只能在算力变体界面由用户完成，助手不得提供 human_confirmed')
         if (domain === 'agents' && args.action === 'compute-variants/rename' && ['decision', 'variant_kind', 'end_confirmed', 'outcome', 'compute_variant_decision'].some(key => input[key] !== undefined)) throw new Error('变体改名只允许修改 variant_name，不能更改研究结论或 end 状态')
         if (domain === 'agents' && args.action === 'compute-variants/status') {
-          const value = variantGenerationStatus(root, input.request_id, id)
+          const value = compute(managementPeer, exec.signal).generationStatus(input.request_id, id)
           return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'completed', result: { ok: true, value } })
         }
         const variantTask = state.task_context.workflow === 'compute-variants' ? state.task_context : undefined
@@ -957,12 +965,12 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
         }
         if (domain === 'agents' && args.action === 'compute-variants/finalize') {
           if (!variantTask?.variant_request_id || input.request_id !== variantTask.variant_request_id) throw new Error('请使用当前已授权的生成请求')
-          const value = await finalizeVariantGeneration(root, input, id, exec.signal)
+          const value = await compute(managementPeer, exec.signal).finalizeGeneration(input, id, exec.signal)
           services.notify(['agents', 'catalog', 'assistant'], [id])
           return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'completed', result: { ok: true, value } })
         }
         if (domain === 'agents' && variantTask?.variant_request_id && ['edit/apply', 'assets/build', 'assets/dependencies/prepare'].includes(args.action)) {
-          const target = variantGenerationStatus(root, variantTask.variant_request_id, id)
+          const target = compute(managementPeer, exec.signal).generationStatus(variantTask.variant_request_id, id)
           const source = args.action === 'edit/apply' ? input.source_id ?? input.experiment_id : input.experiment_id
           if (target.status !== 'draft' || source !== target.working_source_id
             || [input.source_id, input.experiment_id].some(value => value !== undefined && value !== target.working_source_id)) {

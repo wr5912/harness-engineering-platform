@@ -42,7 +42,7 @@ def prepared_platform(tmp_path, monkeypatch):
     monkeypatch.setattr(platform, "synchronize_runtime_image_references", lambda _home: events.append("references"))
 
     def artifacts():
-        for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js"):
+        for name in ("index.js", "client.js", "mcp-manager.js", "mcp.js"):
             target = plugin / "lib" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("export {};\n")

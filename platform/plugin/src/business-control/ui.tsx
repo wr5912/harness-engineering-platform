@@ -7,6 +7,7 @@ import { CHANNEL, type PlatformNavigation, type PlatformPageProps } from '../pro
 import type { PlatformUpdates } from '../realtime/client.ts'
 import { agentAccessActions, businessOperationMethods, isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies, type AgentAccessRule, type AgentToolPolicy, type BusinessProviderKind, type InstanceProviderBindings } from './contracts.ts'
 import type { BusinessControlManagementStatus, BusinessProviderView } from './management.ts'
+import { httpProviderIds } from './provider-registry.ts'
 import { GatewayChart, currentRiskFacts, unrestrictedSynchronized, identityBucket, riskBucket, type GatewayBucket } from './overview.tsx'
 import { ToolPolicyEditor, editableToolPolicy, policyInputError, policyRangeWarnings, effectLabels, toolKinds, toolRuleSummary } from './tool-policy-editor.tsx'
 import { businessControlStyle } from './style.ts'
@@ -84,9 +85,13 @@ function ProviderDirectory({ status, busy, save, rpc }: { status: BusinessContro
   save(payload: unknown): Promise<{ ok: boolean; message: string }>; rpc: PlatformPageProps['rpc'] }) {
   const [selected, setSelected] = useState('')
   const [message, setMessage] = useState('')
+  const [kind, setKind] = useState<BusinessProviderKind>('authentication')
+  const [local, setLocal] = useState(false)
   const request = useRef(0)
   const entries = status.configuration.providerRegistrations ?? []
   const entry = entries.find(item => item.id === selected)
+  const localSettings = entry?.settings ?? (kind === 'riskAssessment' ? { stages: ['operation'], highRiskOperations: [], lowRiskOperations: [] }
+    : kind === 'accessAuthorization' ? { defaultDecision: 'deny', rules: [] } : { audience: '', subjects: [] })
   return <form key={entry?.id ?? 'new'} className="harness-gateway-provider-fields" aria-label="实例提供方目录" onSubmit={event => {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
@@ -96,23 +101,34 @@ function ProviderDirectory({ status, busy, save, rpc }: { status: BusinessContro
     const timeout = String(form.get('timeout') ?? '').trim()
     setMessage('')
     const attempt = ++request.current
+    let settings: unknown
+    if (local) {
+      try { settings = JSON.parse(String(form.get('settings'))) }
+      catch { setMessage('内置规则需要填写有效的 JSON 对象。'); return }
+    }
     background('business-control/provider-directory/save', async () => {
-      const result = await save({ revision: status.revision, registration: { id, kind: form.get('kind'),
-        ...(name ? { name } : {}), ...(endpoint ? { endpoint } : {}), timeoutMs: timeout ? Number(timeout) : null } })
+      const result = await save({ revision: status.revision, registration: { id, kind, ...(name ? { name } : {}),
+        providerPluginId: local ? httpProviderIds[kind].replace('-http', '-local') : httpProviderIds[kind], implementationVersion: '1.0.0',
+        ...(local ? { settings } : { ...(endpoint ? { endpoint } : {}), timeoutMs: timeout ? Number(timeout) : null }) } })
       if (attempt !== request.current) return
       setMessage(result.message)
       if (result.ok) setSelected(id)
     })
   }}>
-    <label>服务<select aria-label="已登记服务" value={selected} disabled={busy} onChange={event => { request.current++; setSelected(event.target.value); setMessage('') }}>
+    <label>服务<select aria-label="已登记服务" value={selected} disabled={busy} onChange={event => {
+      request.current++
+      const next = entries.find(item => item.id === event.target.value)
+      setSelected(event.target.value); setKind(next?.kind ?? 'authentication'); setLocal(!!next?.providerPluginId?.endsWith('-local')); setMessage('')
+    }}>
       <option value="">登记新服务</option>{entries.map(item => <option key={item.id} value={item.id}>{item.name || item.id} · {providerKindLabels[item.kind]}</option>)}
     </select></label>
     <label>服务标识<input name="id" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" defaultValue={entry?.id} readOnly={!!entry} /></label>
-    <label>类型<select name="kind" defaultValue={entry?.kind ?? 'authentication'}>{Object.entries(providerKindLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    <label>类型<select name="kind" value={kind} onChange={event => setKind(event.target.value as BusinessProviderKind)}>{Object.entries(providerKindLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
     <label>名称<input name="name" defaultValue={entry?.name} maxLength={500} /></label>
-    <label>服务地址<input name="endpoint" type="url" defaultValue={entry?.endpoint} required={!entry?.endpointHidden} /></label>
-    <label>超时（毫秒）<input name="timeout" type="number" min={1} max={60000} defaultValue={entry?.timeoutMs} /></label>
-    <div className="harness-gateway-provider-footer"><button type="button" disabled={busy || !entry?.endpoint} onClick={() => background('business-control/provider-directory/probe', async () => {
+    <label>服务实现<select value={local ? 'local' : 'http'} onChange={event => setLocal(event.target.value === 'local')}><option value="http">HTTP 服务</option><option value="local">内置服务</option></select></label>
+    {local ? <label>内置规则（JSON）<textarea key={kind} name="settings" required rows={7} defaultValue={JSON.stringify(localSettings, null, 2)} /></label> : <><label>服务地址<input name="endpoint" type="url" defaultValue={entry?.endpoint} required={!entry?.endpointHidden} /></label>
+    <label>超时（毫秒）<input name="timeout" type="number" min={1} max={60000} defaultValue={entry?.timeoutMs} /></label></>}
+    <div className="harness-gateway-provider-footer"><button type="button" disabled={busy || local || !entry?.endpoint} onClick={() => background('business-control/provider-directory/probe', async () => {
       const attempt = ++request.current
       try {
         const result = await rpc.call(CHANNEL, 'mcp/control/probeProvider', { kind: entry!.kind, endpoint: entry!.endpoint, timeoutMs: entry!.timeoutMs })

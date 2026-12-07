@@ -1,3 +1,6 @@
+import { authorizationBinding } from './provider-evidence.ts'
+import type { ControlAdapterFactory, ControlAdapters, ControlProvider } from './provider-registry.ts'
+import { httpControlEndpoint } from './contracts.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type {
   AccessRequest, AuthenticationInput, UserAuthenticationPlugin, AuthenticationResult, IdentityEvidence,
@@ -7,7 +10,7 @@ import type {
 
 /** 控制接口不经过业务执行器，避免访问决策递归请求自身。 */
 async function post(config: ProviderConfig, body: unknown, signal: AbortSignal): Promise<any> {
-  const url = new URL(config.endpoint)
+  const url = new URL(httpControlEndpoint(config))
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('控制提供方必须使用 HTTP 或 HTTPS')
   const response = await fetch(url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -46,7 +49,7 @@ export class HttpAuthenticationProvider implements UserAuthenticationPlugin {
         return { kind: 'invalid', reason: 'credential_invalid' }
       }
       return { kind: 'authenticated', evidence: {
-        issuer: new URL(this.config.endpoint).origin, externalSubject: result.subjectId, method: 'bearer',
+        issuer: new URL(httpControlEndpoint(this.config)).origin, externalSubject: result.subjectId, method: 'bearer',
         verifiedAt: new Date().toISOString(), expiresAt: result.expiresAt, credentialRef: result.credentialId,
       } }
     } catch { return { kind: 'unavailable', reason: 'authentication_unavailable' } }
@@ -107,7 +110,7 @@ export class HttpRiskAssessmentProvider implements RiskAssessmentPlugin {
       runtimeGeneration: request.context.scope.runtimeGeneration,
       ...(result.scope.sessionId ? { sessionId: result.scope.sessionId } : {}),
       ...(result.scope.serverId ? { serverId: result.scope.serverId } : {}) }
-    const source = this.config.endpoint
+    const source = httpControlEndpoint(this.config)
     return {
       id: `risk-${createHash('sha256').update(JSON.stringify(binding ? [source, scope, binding] : [source, scope])).digest('hex').slice(0, 24)}`,
       version: result.version, scope, source, status: result.level === 'unknown' ? 'unknown' : 'assessed',
@@ -126,13 +129,8 @@ export class HttpAccessAuthorizationProvider implements AccessAuthorizationPlugi
   constructor(private config: ProviderConfig) {}
   async decide(request: AuthorizationRequest, signal: AbortSignal): Promise<ExternalAccessDecision> {
     const { context } = request
-    const scope = { ...context.scope, subjectId: context.subject.id, serverId: request.operation.serverId }
-    const operation = { serverId: request.operation.serverId, operationId: request.operation.operationId,
-      kind: request.operation.kind, target: request.operation.target, method: request.operation.method,
-      ...(request.operation.schemaDigest !== undefined ? { schemaDigest: request.operation.schemaDigest } : {}) }
-    const input = request.operation.args ?? null, resources = request.operation.resources ?? []
+    const { scope, operation, input, resources, binding } = authorizationBinding(request)
     const requestId = randomUUID()
-    const binding = createHash('sha256').update(JSON.stringify([context.subject, scope, context.sourceDigest, operation, input, resources])).digest('hex')
     // 跨提供方只传公开来源；内部事实与其绑定摘要继续使用原值。
     const risk = { ...request.risk, facts: request.risk.facts.map(fact => {
       let source = '第三方风险评估'
@@ -149,5 +147,23 @@ export class HttpAccessAuthorizationProvider implements AccessAuthorizationPlugi
     }
     return { protocolVersion: 1, requestId, binding, decision: result.decision, policyVersion: result.policyVersion,
       reason: result.reason, expiresAt: result.expiresAt }
+  }
+}
+
+/** 非平台宿主（如独立 Runtime）按既有 HTTP 配置直接装配。 */
+export const runtimeHttpAdapters: { [K in keyof ControlAdapters]: ControlAdapterFactory<K> } = {
+  authentication: (config: ProviderConfig) => new HttpAuthenticationProvider(config),
+  identityTrust: (config: ProviderConfig) => new HttpIdentityTrustProvider(config),
+  riskAssessment: (config: ProviderConfig) => new HttpRiskAssessmentProvider(config),
+  accessAuthorization: (config: ProviderConfig) => new HttpAccessAuthorizationProvider(config),
+}
+
+export function httpControlProvider<K extends keyof ControlAdapters>(providerId: string, kind: K, stages: ControlProvider<K>['stages']): ControlProvider<K> {
+  return { providerId, version: '1.0.0', modes: ['web', 'sdk', 'external'], stages,
+    configuration(config) {
+      const url = new URL(httpControlEndpoint(config))
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search) throw new Error('HTTP 控制服务地址无效')
+    },
+    create: runtimeHttpAdapters[kind],
   }
 }

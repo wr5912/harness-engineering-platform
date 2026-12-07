@@ -45,9 +45,11 @@ export type UpdateReport = {
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const sha = (path: string) => existsSync(path) ? hash(readFileSync(path)) : null
-const scopedFiles = { client: 'client.js', 'mcp-manager': 'platform-mcp-manager.js', 'business-runtime': 'business-runtime.js' } as const
+const scopedFiles = { client: 'client.js', 'mcp-manager': 'mcp.js', 'business-runtime': 'business-runtime.js' } as const
 function scopedTarget(options: UpdateOptions) {
   const scope = options.clientOnly ? 'client' : options.preparedArtifact?.scope
+  const hostModule = join(options.programRoot, 'platform/plugin/business/host/dist/runtime.js')
+  if (scope === 'business-runtime' && existsSync(hostModule)) return hostModule
   return scope && scope !== 'security-operations-extension' ? join(options.programRoot, 'platform/plugin/lib', scopedFiles[scope]) : undefined
 }
 function businessRuntimeSha(path: string) {
@@ -72,6 +74,10 @@ function sourceSnapshot(options: UpdateOptions) {
   if (options.preparedArtifact) return sha(options.preparedArtifact.path)
   const roots = ['platform/plugin/src', 'platform/plugin/assets', 'platform/plugin/business', 'platform/mcp/lfx', 'platform/extensions', 'plugins/mcp-manager', 'runtime/adapters/dsh-web/src', 'platform/profile']
   const selected = roots.flatMap(path => files(join(options.programRoot, path)))
+  for (const name of ['business-host', 'business-control', 'business-feedback']) {
+    const directory = join(options.programRoot, 'packages', name)
+    selected.push(...files(join(directory, 'src')), ...files(join(directory, 'package.json')), ...files(join(directory, 'build.mjs')))
+  }
   selected.push(join(options.programRoot, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs'), join(options.programRoot, 'platform/plugin/build-runtime.mts'))
   for (const folder of ['platform/plugin', 'runtime/adapters/dsh-web']) for (const name of ['package.json', 'pnpm-lock.yaml', 'build.mjs']) selected.push(join(options.programRoot, folder, name))
   for (const name of ['platform/dsh-platform-internal.py', 'platform/dsh-platform', 'platform/lifecycle.mts', 'platform/deploy/update.mts']) selected.push(join(options.programRoot, name))
@@ -355,7 +361,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
     const path = relative(output, file)
     const target = path.startsWith('dsh-web/') ? join(options.programRoot, 'runtime/adapters/dsh-web/lib', path.slice(8))
       : path.startsWith('business/') ? join(options.programRoot, 'platform/plugin/business', path.slice(9)) : join(options.programRoot, 'platform/plugin/lib', path)
-    if (path.startsWith('business/')) writeFileSync(file, readFileSync(file, 'utf8').replaceAll("'../", "'../lib/").replaceAll('"../', '"../lib/'))
+    if (['business/runtime.js', 'business/mcp-manager.js'].includes(path)) writeFileSync(file, readFileSync(file, 'utf8').replaceAll("'../", "'../lib/").replaceAll('"../', '"../lib/'))
     if (path === 'composition-source-index.json') {
       const value = json(file)
       value.artifacts = value.artifacts.map((artifact: { path: string; sha256: string }) => {

@@ -1,6 +1,7 @@
 // 平台 MCP 管理独占 OpenAPI 接入、上游 HTTPS 调用和组合编排执行器。
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '../plugins/persistence-postgres.ts'
+import type {} from '../plugins/context.ts'
 import { performance } from 'node:perf_hooks'
 import * as manager from 'harness-mcp-platform-gateway'
 import { loadOpenApi } from 'harness-mcp-manager-openapi'
@@ -27,13 +28,14 @@ function toolError(value: unknown): ContractError | undefined {
   if (result.isError || typeof result.status === 'number' && result.status >= 400) return classifyContractError(result, 'tool_error').error
 }
 
-export const { name, validateConfiguration } = manager
-export const inject = [...manager.inject, 'platformPersistence']
+export const name = 'hep-mcp'
+export const { validateConfiguration } = manager
+export const inject = [...manager.inject, 'platformContext']
 export { registerMcpRoutes } from '../modules/mcp-routes.ts'
 // 数据工作区维护可写配置，不向原生 Settings 暴露 Config。
 export function apply(ctx: Context, config: ManagerConfig) {
-  const dataRoot = process.env.HARNESS_ASSET_ROOT
-  const contracts = ctx.platformPersistence.mcpContracts()
+  const dataRoot = ctx.platformContext.dataRoot
+  const contracts = ctx.get('platformPersistence')?.mcpContracts()
   let monitor: ReturnType<typeof startMcpContractMonitor> | undefined
   const observeInvocation = contracts ? async <T>(serverId: string, operationId: string, dispatch: () => Promise<T>) => {
     const started = performance.now()
@@ -52,7 +54,8 @@ export function apply(ctx: Context, config: ManagerConfig) {
     }
   } : undefined
   applyManager(ctx, config, {
-    manager,
+    assetRoot: dataRoot, manager,
+    control: () => ctx.get('platformBusinessControl')?.management,
     compositionProviders: dataRoot ? createCompositionProviderRegistry(workspaceIdentity(dataRoot).id) : undefined,
     mcpLocalTransport: { ownsAddress: ownsLocalAddressAsync, fetch: serverFetch },
     ...contractTools(contracts),
@@ -81,17 +84,17 @@ export function apply(ctx: Context, config: ManagerConfig) {
       return saveMcpRegistry(dataRoot, file, revision, value)
     },
   })
-  ctx.inject?.(['hepModules', 'platformMcp'], child => {
+  ctx.inject?.(['platformWeb', 'platformMcp'], child => {
     try {
       registerMcpRoutes(child)
       if (dataRoot && contracts) child.effect(() => {
-        monitor = startMcpContractMonitor(dataRoot, contracts, () => child.hepModules.notify(['mcp']),
+        monitor = startMcpContractMonitor(dataRoot, contracts, () => child.platformWeb.notify(['mcp']),
           () => child.logger('harness-platform').warn('MCP 合同探测未能写入数据服务'))
         return () => { monitor?.stop(); monitor = undefined }
       })
     }
     catch {
-      child.hepModules.degraded('mcp', 'MCP 管理接口注册失败，请查看平台日志')
+      child.platformWeb.degraded('mcp', 'MCP 管理接口注册失败，请查看平台日志')
       child.logger('harness-platform').warn('MCP 管理接口注册失败')
     }
   })

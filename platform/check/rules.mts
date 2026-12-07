@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, reso
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
+import { pluginCatalogCheck } from './plugin-catalog.mts'
 import { docRules } from './doc-rules.mts'
 import { sourceAssertionsCheck } from './source-assertions.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
@@ -328,6 +329,7 @@ export const rules: Check[] = [
   ...externalChecks,
   ...assetContractRules,
   businessCouplingCheck,
+  pluginCatalogCheck,
   mcpDependencyCheck,
   peerDependencyCheck,
   runtimeDependencyScopeCheck,

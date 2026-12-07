@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, resolve, join } from 'node:path'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { createRequire } from 'node:module'
 
 const plugin = resolve(import.meta.dirname, '..'), root = resolve(plugin, '../..')
 const watched = ['platform/plugin/lib/index.js', 'platform/plugin/lib/client.js', 'platform/plugin/business/runtime.js',
@@ -19,7 +20,7 @@ test('隔离构建不覆盖平台、业务薄入口或原生 Web 的已装载制
   symlinkSync(root, linkedRoot, 'dir')
   execFileSync(process.execPath, [join(linkedRoot, 'platform/plugin/build.mjs'), '--out-dir', directory], { cwd: plugin, stdio: 'pipe' })
   assert.deepEqual(snapshot(), before)
-  for (const file of ['index.js', 'client.js', 'platform-database-browser.js', 'agent-access-connector.js', 'dsh-web/index.mjs']) assert.ok(existsSync(join(directory, file)), file)
+  for (const file of ['index.js', 'client.js', 'branding.js', 'database-browser.js', 'agent-access-connector.js', 'dsh-web/index.mjs']) assert.ok(existsSync(join(directory, file)), file)
   for (const file of ['business/runtime.js', 'business/mcp-manager.js']) {
     const content = readFileSync(join(directory, file), 'utf8')
     const reference = /from\s+["']([^"']+)["']/.exec(content)?.[1]
@@ -48,7 +49,11 @@ test('客户端更新的构建入口只暂存管理客户端', t => {
     window: { __ModuleLoader__: { load: entry => registered.push(entry) } },
   })
   assert.equal(registered.length, 1)
-  assert.equal(typeof registered[0].factory, 'function')
+  assert.equal(registered[0].id, '@harness-engineering-platform/harness-platform')
+  const require = createRequire(import.meta.url)
+  const exported = registered[0].factory(id => id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : require(id))
+  assert.equal(exported.name, 'hep-platform-client')
+  assert.equal(typeof exported.apply, 'function')
   assert.deepEqual(snapshot(), before)
 })
 
@@ -59,8 +64,8 @@ test('管理平台更新保留完整的服务端共享构建图，仅暂存管�
   execFileSync(process.execPath, ['build.mjs', '--out-dir', directory, '--management-only'], { cwd: plugin, stdio: 'pipe' })
   const index = JSON.parse(readFileSync(join(directory, 'composition-source-index.json'), 'utf8'))
   const server = index.artifacts.map(artifact => basename(artifact.path))
-  for (const entry of ['index.js', 'context.js', 'persistence-postgres.js', 'hep-gateway.js', 'hep-business-control.js', 'hep-evaluation.js', 'hep-assistant-tools.js',
-    'platform-mcp-manager.js', 'platform-database-browser.js']) assert.ok(server.includes(entry), entry)
+  for (const entry of ['index.js', 'context.js', 'assets.js', 'instances.js', 'delivery.js', 'sdk.js', 'feedback.js', 'persistence-postgres.js', 'gateway.js', 'business-control.js', 'evaluation.js', 'assistant-tools.js',
+    'mcp.js', 'branding.js', 'database-browser.js']) assert.ok(server.includes(entry), entry)
   assert.ok(server.some(file => file.startsWith('chunk-')))
   assert.deepEqual(readdirSync(directory).sort(), [...server, 'client.js', 'composition-source-index.json'].sort())
   for (const { path, sha256 } of index.artifacts) {

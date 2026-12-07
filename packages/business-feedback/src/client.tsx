@@ -1,17 +1,16 @@
-import { useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  FeedbackDialogInjected, FeedbackDialogProps, FeedbackDialogState, FeedbackDialogTarget, MessageFeedbackInjected,
+  FeedbackDialogInjected, FeedbackDialogProps, FeedbackDialogTarget, MessageFeedbackActionProps, MessageFeedbackInjected,
 } from '@deepseek-ai/dsh-client-ui-message-feedback/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots'
-import { businessFeedbackPath } from './contracts.ts'
-import type { FeedbackResolution, FeedbackSelection, FeedbackSelectionRequest } from './native-feedback.ts'
+import { businessFeedbackPath } from './path.ts'
+import type { FeedbackResolution, FeedbackSelection, FeedbackSelectionRequest } from './evidence.ts'
 
 export const name = 'hep-business-feedback-client'
 export const inject = ['slots', 'feedbackUi']
@@ -25,7 +24,6 @@ type DialogProps = FeedbackDialogProps & {
   currentFeedback: MessageFeedbackInjected['current']
 }
 type Form = {
-  target: MessageTarget
   count: number
   resolution: FeedbackResolution | ''
   settings?: boolean
@@ -33,7 +31,8 @@ type Form = {
   preview?: FeedbackSelection
   error?: string
 }
-type HeldDraft = { view: FeedbackDialogState; submission?: Submission; confirmation?: FeedbackSelection; error?: string }
+type HeldDraft = { submission?: Submission; confirmation?: FeedbackSelection; error?: string; editSelection?: boolean }
+type Committed = { target: MessageTarget; version: string }
 
 const overlaySlot = 'conversation.input.overlay'
 const actionsSlot = 'conversation.chat.assistant-actions'
@@ -48,28 +47,11 @@ async function capture<T>(body: Target & Partial<FeedbackSelectionRequest>, sign
     body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   const value = await response.json().catch(() => null)
-  if (!response.ok || !value) {
+  if (!response.ok) {
     throw Object.assign(new Error(value?.error ?? '无法保存或读取评测反馈'), { status: response.status })
   }
+  if (!value) throw new Error('未收到可读取的评测反馈回执')
   return value as T
-}
-
-/** 通过原生无障碍标识定位当前表单，只在详情输入框后挂载自身的控件。 */
-function useModalField(target: MessageTarget | undefined, title: string, detail: string) {
-  const [mount, setMount] = useState<HTMLElement | null>(null)
-  useLayoutEffect(() => {
-    if (!target) return
-    const fields = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
-      .filter(dialog => dialog.getAttribute('aria-label') === title)
-      .flatMap(dialog => Array.from(dialog.querySelectorAll('textarea')))
-      .filter(field => field.getAttribute('aria-label') === detail)
-    if (fields.length !== 1) return
-    const host = document.createElement('div')
-    fields[0]!.after(host)
-    setMount(host)
-    return () => { host.remove() }
-  }, [target, title, detail])
-  return mount?.isConnected ? mount : null
 }
 
 function RoundPreview({ preview }: { preview: FeedbackSelection }) {
@@ -82,30 +64,28 @@ function RoundPreview({ preview }: { preview: FeedbackSelection }) {
   </ol>
 }
 
-function useRoundDraft(sessionId: SessionId, target: MessageTarget | undefined) {
-  const [edited, setEdited] = useState<Form | null>(null)
+function useRoundDraft(sessionId: SessionId, target: MessageTarget) {
+  const [form, setForm] = useState<Form>({ count: 1, resolution: '' })
   const reading = useRef<AbortController | null>(null)
-  const form = target && (edited?.target === target ? edited : { target, count: 1, resolution: '' } satisfies Form)
-  useLayoutEffect(() => () => reading.current?.abort(), [target])
+  useLayoutEffect(() => () => reading.current?.abort(), [])
 
   function update(patch: Partial<Form>) {
-    if (!form) return
     if (patch.count !== undefined) {
       reading.current?.abort()
       patch = { ...patch, reading: false, preview: undefined, error: undefined }
     }
-    setEdited(previous => ({ ...(previous?.target === target ? previous : form), ...patch }))
+    setForm(previous => ({ ...previous, ...patch }))
   }
 
   async function flipPreview() {
-    if (!form || !validCount(form.count)) return
+    if (!validCount(form.count)) return
     reading.current?.abort()
     if (form.reading || form.preview) { update({ reading: false, preview: undefined }); return }
     const controller = new AbortController()
     reading.current = controller
     update({ reading: true, error: undefined })
     try {
-      const preview = await capture<FeedbackSelection>({ session_id: sessionId, message_id: form.target.messageId,
+      const preview = await capture<FeedbackSelection>({ session_id: sessionId, message_id: target.messageId,
         turn_count: form.count }, controller.signal)
       if (!controller.signal.aborted) update({ preview })
     } catch (cause) {
@@ -151,94 +131,132 @@ function EvaluationFields({ form, held, update, flipPreview, retry }: {
   </>
 }
 
-async function storeSubmission(view: FeedbackDialogState, submission: Submission): Promise<HeldDraft | null> {
+async function storeSubmission(submission: Submission): Promise<HeldDraft | null> {
   const { session_id, message_id, turn_count } = submission
   const address = { session_id, message_id, turn_count }
   let expected = submission.expected_selection_sha256
   try {
     expected ??= (await capture<FeedbackSelection>(address)).selection_sha256
-    await capture({ ...submission, expected_selection_sha256: expected })
+    const receipt = await capture<{ status: string; feedback_id: string; native_version: string }>({ ...submission, expected_selection_sha256: expected })
+    if (!['received', 'duplicate'].includes(receipt.status) || !receipt.feedback_id || receipt.native_version !== submission.native_version) {
+      throw new Error('回执未确认本次评分版本，请核对后重试。')
+    }
     return null
   } catch (cause) {
     const { status, message } = cause as Error & { status?: number }
     const pending = { ...submission, expected_selection_sha256: expected }
+    if (status === 422) return { error: message, editSelection: true }
     if (status === 409 && expected) {
       const current = await capture<FeedbackSelection>(address).catch(() => undefined)
-      if (!current) return { view, submission: pending, error: '原生评价已保存。暂时无法核对所选轮次，请重试。' }
+      if (!current) return { submission: pending, error: '原生评价已保存。暂时无法核对所选轮次，请重试。' }
       if (current.selection_sha256 !== expected) return {
-        view, confirmation: current, submission: { ...pending, expected_selection_sha256: current.selection_sha256 },
+        confirmation: current, submission: { ...pending, expected_selection_sha256: current.selection_sha256 },
         error: '原生评价已保存。所选轮次已变化，请核对当前内容后确认。',
       }
     }
     const retryable = status === undefined || status >= 500 || status === 429 || status === 408
-    return { view, ...(retryable ? { submission: pending } : {}), error: '原生评价已保存，评测反馈保存失败。' + message }
+    return { ...(retryable ? { submission: pending } : {}), error: '原生评价已保存，评测反馈保存失败。' + message }
   }
 }
 
-function EvaluationDialog({ NativeDialog, ...props }: DialogProps & { NativeDialog: ComponentType<FeedbackDialogProps> }) {
-  const native = props.useDialog(snapshot => snapshot)
+function FeedbackPanel({ sessionId, committed, close, saved }: {
+  sessionId: SessionId
+  committed: Committed
+  close: () => void
+  saved: () => void
+}) {
+  const { form, update, flipPreview, cancelRead } = useRoundDraft(sessionId, committed.target)
   const [held, setHeld] = useState<HeldDraft | null>(null)
-  const operation = useRef<{ dismissed: boolean } | null>(null)
-  const view = held?.view ?? native
-  const target = view.target?.kind === 'message' ? view.target : undefined
-  const { form, update, flipPreview, cancelRead } = useRoundDraft(props.sessionId, target)
-  const mount = useModalField(target, props.t('dialog.title'), props.t('dialog.detail'))
+  const active = useRef(false)
+  const present = useRef(false)
+  useLayoutEffect(() => { present.current = true; return () => { present.current = false } }, [])
 
-  async function retry() {
-    if (!held?.submission || operation.current) return
-    const attempt = { dismissed: false }
-    operation.current = attempt
-    setHeld({ view: held.view })
-    try {
-      const result = await storeSubmission(held.view, held.submission)
-      if (!attempt.dismissed) setHeld(result)
-    } finally { operation.current = null }
-  }
-
-  async function submit() {
-    if (!form || !mount) return props.submit()
-    if (operation.current || held) return
+  async function save() {
+    if (active.current || (held && !held.submission)) return
     if (!validCount(form.count)) { update({ error: '最近轮数须为 1 至 20 的整数' }); return }
-    const attempt = { dismissed: false }
-    operation.current = attempt
+    active.current = true
     cancelRead()
     update({ reading: false, error: undefined })
-    setHeld({ view: native })
-    const address = { session_id: props.sessionId, message_id: form.target.messageId, turn_count: form.count }
-    let result: HeldDraft | null = null
-    try {
-      const previousVersion = props.currentFeedback(form.target.messageId)?.version
-      await props.submit()
-      const after = props.nativeState.getSnapshot()
-      if (after.failure !== null || after.toast === native.toast) return
-      const item = props.currentFeedback(form.target.messageId)
-      if (!item || item.version === previousVersion || item.rating !== form.target.rating) {
-        result = { view: native, error: '原生评价已保存，评测反馈未能核对本次评分版本。' }
-        return
-      }
-      result = await storeSubmission(native, { ...address, native_version: item.version,
-        expected_selection_sha256: form.preview?.selection_sha256, ...(form.resolution ? { user_resolution: form.resolution } : {}) })
-    } catch (cause) {
-      if (!attempt.dismissed) update({ error: (cause as Error).message })
-    } finally {
-      operation.current = null
-      if (!attempt.dismissed) setHeld(result)
+    const submission = held?.submission ?? {
+      session_id: sessionId, message_id: committed.target.messageId, native_version: committed.version,
+      turn_count: form.count, expected_selection_sha256: form.preview?.selection_sha256,
+      ...(form.resolution ? { user_resolution: form.resolution } : {}),
     }
+    setHeld({})
+    try {
+      const result = await storeSubmission(submission)
+      if (!present.current) return
+      if (result?.editSelection) { setHeld(null); update({ error: result.error }); return }
+      if (result) setHeld(result)
+      else saved()
+    } finally { active.current = false }
   }
 
-  function dismiss() {
-    if (operation.current) operation.current.dismissed = true
-    setHeld(null)
-    props.dismiss()
+  return <Modal open title="评测反馈" closeLabel="关闭评测反馈" onClose={close} description="原生评价已保存。请选择要随评测反馈保存的交互轮次。"
+    footer={!held && <Button variant="primary" disabled={!validCount(form.count) || form.reading}
+      onClick={() => { save().catch(cause => update({ error: (cause as Error).message })) }}>保存评测反馈</Button>}>
+    <EvaluationFields form={form} held={held} retry={save} flipPreview={flipPreview} update={update} />
+    {held && !held.error && <p role="status">正在保存评测反馈</p>}
+  </Modal>
+}
+
+function EvaluationDialog({ NativeDialog, ...props }: DialogProps & { NativeDialog: ComponentType<FeedbackDialogProps> }) {
+  const [committed, setCommitted] = useState<Committed | null>(null)
+  const [notice, setNotice] = useState('')
+  const operation = useRef<object | null>(null)
+  useLayoutEffect(() => () => { operation.current = null }, [props.sessionId])
+
+  async function submit() {
+    const initial = props.nativeState.getSnapshot()
+    const target = initial.target
+    if (target?.kind !== 'message') return props.submit()
+    if (operation.current || initial.submitting) return
+    const attempt = {}
+    operation.current = attempt
+    const previous = props.currentFeedback(target.messageId)?.version
+    try {
+      await props.submit()
+      if (operation.current !== attempt) return
+      const current = props.nativeState.getSnapshot()
+      if (current.target || current.failure !== null || current.toast === initial.toast) return
+      const item = props.currentFeedback(target.messageId)
+      if (item && item.version !== previous && item.rating === target.rating) {
+        setNotice('')
+        setCommitted({ target, version: item.version })
+      } else setNotice('原生评价已保存，无法核对本次评分版本。')
+    } finally { if (operation.current === attempt) operation.current = null }
   }
 
-  const display = held ? { ...held.view, failure: null, toast: 0, submitting: true } : native
   return <>
-    <NativeDialog {...props} useDialog={selector => selector(display)} submit={submit} dismiss={dismiss}
-      t={held?.error ? (key, values) => key === 'submitting'
-        ? (held.submission ? '评测反馈待保存' : '评测反馈未保存') : props.t(key, values) : props.t} />
-    {mount && form && createPortal(<EvaluationFields form={form} held={held} retry={retry} flipPreview={flipPreview}
-      update={update} />, mount)}
+    <NativeDialog {...props} submit={submit} dismiss={() => { operation.current = null; props.dismiss() }} />
+    {committed && <FeedbackPanel key={committed.version} sessionId={props.sessionId} committed={committed}
+      close={() => setCommitted(null)} saved={() => { setCommitted(null); setNotice('评测反馈已保存') }} />}
+    {notice && <Toast text={notice} onDone={() => setNotice('')} />}
+  </>
+}
+
+function SavedRatingAction(props: MessageFeedbackActionProps & { sessionId: SessionId }) {
+  const allowed = props.useAccess('messageFeedback/put')
+  const rating = props.useFeedback(view => view.items.get(props.messageId))
+  const [opened, setOpened] = useState<Committed | null>(null)
+  const [saved, setSaved] = useState(false)
+  const seeded = useRef(false)
+  const { ensure } = props
+  useEffect(() => {
+    if (!allowed || seeded.current) return
+    seeded.current = true
+    ensure().catch(() => { seeded.current = false })
+  }, [allowed, ensure])
+  if (!allowed || !rating) return null
+  const open = () => {
+    setSaved(false)
+    setOpened({ target: { kind: 'message', messageId: props.messageId, rating: rating.rating }, version: rating.version })
+  }
+  return <>
+    <Button size="sm" variant="ghost" onClick={open}>评测反馈</Button>
+    {opened && <FeedbackPanel key={opened.version} sessionId={props.sessionId} committed={opened}
+      close={() => setOpened(null)} saved={() => { setOpened(null); setSaved(true) }} />}
+    {saved && <Toast text="评测反馈已保存" onDone={() => setSaved(false)} />}
   </>
 }
 
@@ -270,12 +288,16 @@ export function apply(ctx: Context) {
             const original = injectDialog(sessionId)
             return { ...original, sessionId, nativeState: original.hooks.dialog, currentFeedback: injectActions(sessionId).current }
           },
-        }, (props: DialogProps) => <EvaluationDialog {...props} NativeDialog={NativeDialog} />)
-        active = { dialog, actions, dispose }
+        }, (props: DialogProps) => <EvaluationDialog key={props.sessionId} {...props} NativeDialog={NativeDialog} />)
+        const disposeAction = ctx.slots.register({
+          name: actionsSlot, id: 'hep-evaluation-feedback', order: (actions.options.order ?? 0) + 1, locale: 'feedback',
+          inject: sessionId => ({ ...injectActions(sessionId), sessionId }),
+        }, SavedRatingAction)
+        active = { dialog, actions, dispose: () => { disposeAction(); dispose() } }
       })
     }
     const dispose = [ctx.slots.subscribe(overlaySlot, refresh), ctx.slots.subscribe(actionsSlot, refresh)]
     refresh()
     return () => { stopped = true; dispose.forEach(stop => stop()); active?.dispose() }
-  }, '装配原生反馈弹窗的评测控件')
+  }, '按原生评分版本打开评测反馈面板')
 }

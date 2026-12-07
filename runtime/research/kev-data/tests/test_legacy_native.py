@@ -43,7 +43,7 @@ def original_id(row):
 
 
 def training_planner():
-    path = Path(os.environ["HARNESS_MANAGER_DSH_HOME"]) / ".agents/skills/kev-training/scripts/training_plan.py"
+    path = Path(os.environ["HARNESS_MANAGER_DSH_HOME"]) / "skills/kev-training/scripts/training_plan.py"
     spec = importlib.util.spec_from_file_location("_synthetic_legacy_training_plan", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -19,9 +19,10 @@ const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
 const plugin = await import('../lib/index.js')
 const platformContext = await import('../lib/context.js')
 const platformPersistence = await import('../lib/persistence-postgres.js')
-const evaluation = await import('../lib/hep-evaluation.js')
-const business = await import('../lib/hep-business-control.js')
-const { registerMcpRoutes } = await import('../lib/platform-mcp-manager.js')
+const domainPlugins = await Promise.all(['assets', 'feedback', 'instances', 'delivery', 'sdk'].map(id => import('../lib/' + id + '.js')))
+const evaluation = await import('../lib/evaluation.js')
+const business = await import('../lib/business-control.js')
+const { registerMcpRoutes } = await import('../lib/mcp.js')
 const { WorkingDirectoryService } = await runtimeModule('@deepseek-ai/dsh-working-directory')
 const { default: WebServer } = await import('../../../runtime/adapters/dsh-web/lib/platform-webserver.mjs')
 
@@ -111,7 +112,10 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   const loaded = root.plugin(plugin, { openBrowser: false, printUrl: false, surfaceContext: false })
   await loaded
   assert.equal(loaded.state, 2)
-  for (const module of [platformContext, platformPersistence, evaluation, business, { inject: ['hepModules', 'platformMcp', 'connection', 'webServer'], apply: registerMcpRoutes }]) {
+  await root.plugin({ inject: ['platformWeb', 'webServer'], apply(ctx) {
+    return WebApp.apply(ctx, { openBrowser: false, printUrl: false, surfaceContext: false, publicUrl: base + '/' })
+  } })
+  for (const module of [platformContext, platformPersistence, evaluation, business, ...domainPlugins, { inject: ['platformWeb', 'platformMcp', 'connection', 'webServer'], apply: registerMcpRoutes }]) {
     const mounted = root.plugin(module)
     await mounted
     assert.equal(mounted.state, 2)

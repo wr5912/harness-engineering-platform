@@ -7,27 +7,50 @@ import { recentRuns } from '../dashboard.ts'
 import { failure } from '../rpc-failure.ts'
 import { managedRpc } from './rpc.ts'
 import { platformModelProjection } from './model-projection.ts'
-import { createFeedbackHandler } from '../evaluation/feedback.ts'
+import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { isPrivateEvaluationWorkspace, privateEvaluationMessage } from '../evaluation/evaluation-asset.ts'
 
 export { recentRuns } from '../dashboard.ts'
 export const name = 'hep-evaluation'
-export const inject = ['hepModules', 'platformContext', 'platformPersistence', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm']
+export const inject = ['platformWeb', 'platformContext', 'platformPersistence', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm']
+
+const feedbackCaseActions = new Set(['cases/list', 'cases/read', 'cases/create-context', 'cases/create-preview', 'cases/create'])
+type FeedbackAmendment = Parameters<typeof updateCaseFromFeedback>
+export interface PlatformEvaluation {
+  request: ConnectionRpcHandler
+  feedbackCases: ConnectionRpcHandler
+  amendFeedbackCase(payload: FeedbackAmendment[1], proof: FeedbackAmendment[2], signal: AbortSignal,
+    peer: Parameters<ConnectionRpcHandler>[3]): ReturnType<typeof updateCaseFromFeedback>
+}
+declare module '@deepseek-ai/cordis' { interface Context { platformEvaluation: PlatformEvaluation } }
 
 export function apply(ctx: Context) {
-  const modules = ctx.hepModules
+  const modules = ctx.platformWeb
   const { notify } = modules
   const { dataRoot: assetRoot } = ctx.platformContext
   const { recent } = ctx.platformPersistence.evaluation
   const evaluate = createAgentsHandler(assetRoot, () => notify(['agents', 'catalog']), {}, platformModelProjection(ctx, assetRoot), undefined, 'evaluation')
   const manageEvaluation = managedRpc(assetRoot, notify, 'agents', evaluate)
-  const feedback = managedRpc(assetRoot, notify, 'agents', createFeedbackHandler(assetRoot, undefined,
-    (endpoint, payload, signal, peer) => evaluate(endpoint, payload, signal, peer, 'feedback-review'),
-    (payload, source, signal) => updateCaseFromFeedback(assetRoot, payload, source, signal)))
+  const feedbackCases: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
+    if (peer?.principal.kind !== 'owner' || !feedbackCaseActions.has(endpoint)) return failure('forbidden', '反馈用例操作需要管理身份和已知动作')
+    return evaluate(endpoint, payload, signal, peer, 'feedback-review')
+  }
+  const lifetime = new AbortController()
+  ctx.effect(() => () => lifetime.abort())
+  const service: PlatformEvaluation = {
+    request: (endpoint, payload, signal, peer) => manageEvaluation(endpoint, payload, AbortSignal.any([signal, lifetime.signal]), peer),
+    feedbackCases: (endpoint, payload, signal, peer) => feedbackCases(endpoint, payload, AbortSignal.any([signal, lifetime.signal]), peer),
+    async amendFeedbackCase(payload, proof, signal, peer) {
+      if (peer?.principal.kind !== 'owner' || isPrivateEvaluationWorkspace(assetRoot)) return failure('forbidden', '当前身份或工作区无法修改反馈用例')
+      const active = AbortSignal.any([signal, lifetime.signal])
+      if (active.aborted) return failure('aborted', '评测服务已卸载或操作已取消')
+      return updateCaseFromFeedback(assetRoot, payload, proof, active)
+    },
+  }
+  ctx.provide('platformEvaluation', service)
   modules.register(ctx, 'evaluation', async (endpoint, payload, signal, peer) => {
     if (isPrivateEvaluationWorkspace(assetRoot)) return failure('forbidden', privateEvaluationMessage)
-    if (endpoint.startsWith('feedback/')) return feedback(endpoint, payload, signal, peer)
-    if (endpoint !== 'recent') return manageEvaluation(endpoint, payload, signal, peer)
+    if (endpoint !== 'recent') return service.request(endpoint, payload, signal, peer)
     const agentIds = (payload as { agentIds?: unknown })?.agentIds
     if (!Array.isArray(agentIds) || agentIds.some(id => typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))) {
       return failure('invalid_request', '最近 Run 查询要求合法的智能体标识')

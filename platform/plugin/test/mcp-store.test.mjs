@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { connectionIssue, assertConnectionReady } from '../../../plugins/mcp-manager/connection.ts'
 
 process.env.HARNESS_DSH_ENTRY ??= new URL('../package.json', import.meta.url).pathname
-const { validateConfiguration } = await import('../lib/platform-mcp-manager.js')
+const { validateConfiguration } = await import('../lib/mcp.js')
 test.beforeEach(useFileMcpRegistries)
 
 function fixture(t) {
@@ -273,9 +273,9 @@ test('平台 MCP 入口不暴露原生 Settings 配置，业务入口保留自�
   const previous = process.env.HARNESS_DSH_ENTRY
   process.env.HARNESS_DSH_ENTRY ??= new URL('../package.json', import.meta.url).pathname
   try {
-    const platform = await import('../lib/platform-mcp-manager.js')
+    const platform = await import('../lib/mcp.js')
     const business = await import('../lib/mcp-manager.js')
-    assert.equal(platform.name, 'mcp-session-manager')
+    assert.equal(platform.name, 'hep-mcp')
     assert.ok(platform.inject.includes('webServer') && platform.inject.includes('connection'))
     assert.equal(typeof platform.apply, 'function')
     assert.equal(platform.Config, undefined)

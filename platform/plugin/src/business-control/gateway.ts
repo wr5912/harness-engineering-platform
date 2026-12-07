@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { background } from '../background.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
@@ -7,9 +8,9 @@ import { resolveGatewayInstance, type BusinessGatewayInstance, type RegisteredBu
 import { createAgentAccessHandler } from '../agent-access/index.ts'
 import { createExternalAccessHandler } from '../instances/external/index.ts'
 import { limitedText } from '../../../../plugins/mcp-manager/limits.ts'
-import { receiveNativeFeedback } from '../evaluation/feedback.ts'
+import type { PlatformFeedback } from '../plugins/feedback.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, type FeedbackSelection, type NativeFeedbackItem } from './native-feedback.ts'
-import { businessFeedbackPath } from './contracts.ts'
+import { businessFeedbackPath } from '../../../../packages/business-feedback/src/path.ts'
 import { runningPlatformEntry } from '../platform-entry.ts'
 import { BUSINESS_REQUEST_ID_HEADER, businessSessionAction, logBusinessProxyFailure, logBusinessSessionFailure } from './request-diagnostics.ts'
 import { nativeScheduleAuthorityStore } from './authority.ts'
@@ -106,18 +107,23 @@ function renderInstanceChoice(agentId: string, instances: BusinessGatewayInstanc
   const links = instances.map(value => `<li><a href="/agents/${escapeHtml(agentId)}/instances/${escapeHtml(value.instanceId)}/">${escapeHtml(value.instanceId)}</a>${value.sourceId ? ` · ${escapeHtml(value.sourceId)}` : ''}</li>`).join('')
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>选择业务实例</title><style>body{max-width:720px;margin:5vh auto;padding:24px;font:16px/1.6 system-ui;background:Canvas;color:CanvasText}li{padding:8px 0;overflow-wrap:anywhere}a{color:LinkText}</style></head><body><h1>${escapeHtml(agentId)}</h1><p>请选择要进入的业务实例。不同版本的历史会话分别保存在各自实例中。</p>${links ? `<ul>${links}</ul>` : '<p>当前没有可进入的实例。</p>'}${unavailableCount ? `<p role="status">${unavailableCount} 个已登记实例无法核对，请在平台实例管理检查来源与状态。</p>` : ''}<p><a href="/">返回统一网关</a></p></body></html>`
 }
-export interface BusinessGatewayHandle { server: Server; origin: string; close(): Promise<void> }
+export interface GatewayRoutes {
+  readRoutes(): BusinessGatewayInstance[]
+  resolveTarget(agentId: string, instanceId: string): Promise<RegisteredBusinessInstance>
+}
+export interface BusinessGatewayHandle { server: Server; origin: string; routes: GatewayRoutes; close(): Promise<void> }
 
 /** 独立监听只代理已登记 Agent；httpxy 承担 HTTP/WS 协议转发。 */
 export async function startBusinessGateway(assetRoot: string, config: BusinessGatewayConfig,
-  onUnexpected?: (type: string) => void): Promise<BusinessGatewayHandle> {
+  onUnexpected?: (type: string) => void, feedback?: () => PlatformFeedback['receive'] | undefined, control = getBusinessControl(assetRoot)): Promise<BusinessGatewayHandle> {
   if (config.instances.some(item => !/^[a-z][a-z0-9-]*$/.test(item.agentId) || !/^[a-z][a-z0-9-]*$/.test(item.instanceId)
     || item.accessMode !== undefined && !['authenticated', 'anonymous'].includes(item.accessMode))) throw new Error('业务 Agent、实例名称或访问方式无效')
-  const control = getBusinessControl(assetRoot)
   const origin = new URL(config.publicOrigin)
   const proxyOrigin = config.proxyOrigin ? new URL(config.proxyOrigin) : undefined
   for (const value of [origin, proxyOrigin]) if (value && (!['http:', 'https:'].includes(value.protocol) || value.pathname !== '/' || value.search || value.hash || value.username || value.password)) throw new Error('业务公开来源必须是独立 origin')
+  const lifetime = new AbortController()
   const currentInstances = (): BusinessGatewayInstance[] => {
+    lifetime.signal.throwIfAborted()
     const access = control.config(), current = access.gateway as Partial<BusinessGatewayConfig> | undefined
     if (!current) throw new Error('业务网关登记已移除')
     if (current.publicOrigin !== config.publicOrigin || current.proxyOrigin !== config.proxyOrigin || current.sharedSecretFile !== config.sharedSecretFile
@@ -134,6 +140,16 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     }
     return current.instances
   }
+  function registeredRoute(agentId: string, instanceId: string) {
+    const route = currentInstances().find(item => item.agentId === agentId && item.instanceId === instanceId)
+    if (!route) throw new Error('业务入口没有登记该实例')
+    return route
+  }
+  async function resolveSelected(route: BusinessGatewayInstance) {
+    const target = await resolveGatewayInstance(assetRoot, route)
+    if (!isDeepStrictEqual(route, registeredRoute(route.agentId, route.instanceId))) throw new Error('业务路由已变更，请重新读取')
+    return target
+  }
   const currentManagementUrl = () => runningPlatformEntry(assetRoot)
   const { createProxyServer } = await import('httpxy')
   const proxy = createProxyServer({ xfwd: false, ws: true })
@@ -144,7 +160,6 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   const sessionBase = (selected?: BusinessGatewayInstance) => selected && namedLogin(selected) ? `/agents/${selected.agentId}/instances/${selected.instanceId}/` : '/'
   const sessionCookie = (base: string) => base === '/' ? 'harness-business' : 'harness-business-instance'
   const browserSessionId = (req: IncomingMessage, selected?: BusinessGatewayInstance) => cookieValue(req, sessionCookie(sessionBase(selected)))
-  const lifetime = new AbortController()
   background('装载业务控制权限投影', () => control.refreshAuthority(), { signal: lifetime.signal })
   const credentialForIdentity = (req: IncomingMessage, selected?: BusinessGatewayInstance): { headers: Record<string, string | undefined>; revision?: string } => {
     if (req.headers.authorization) return { headers: businessRequestHeaders(req) }
@@ -184,7 +199,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     if (!selected) throw new Error('业务实例未开放')
     const externalOrigin = selected.accessMode === 'anonymous' ? requestOrigin(req) ?? origin : assertOrigin(req)
     if (trace) trace.stage = 'gateway-instance'
-    const instance = await resolveGatewayInstance(assetRoot, selected)
+    const instance = await resolveSelected(selected)
     const route = match[3] || '/'
     if (route === businessFeedbackPath) assertOrigin(req)
     if (!allowedBusinessPath(route, req.method || 'GET', transport)) throw new Error('业务路径未开放')
@@ -240,7 +255,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         for (const selected of instances) {
           if (selected.accessMode === 'anonymous') {
             try {
-              const instance = await resolveGatewayInstance(assetRoot, selected)
+              const instance = await resolveSelected(selected)
               control.registerInstance(instance.binding)
               anonymousInstances.push(selected)
             } catch { unavailableCount++ }
@@ -251,7 +266,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
             if (selected.identityMode !== 'development' && (!rule?.enabled || !rule.subjects.includes(identity.subject.id)
               || !rule.actions.includes('*') && !rule.actions.includes('agent:access'))) continue
             let instance: RegisteredBusinessInstance
-            try { instance = await resolveGatewayInstance(assetRoot, selected) }
+            try { instance = await resolveSelected(selected) }
             catch { unavailableCount++; continue }
             resolvedInstances.push(selected)
             try {
@@ -317,7 +332,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         for (const selected of candidates) {
           if (selected.accessMode === 'anonymous') {
             try {
-              const instance = await resolveGatewayInstance(assetRoot, selected)
+              const instance = await resolveSelected(selected)
               control.registerInstance(instance.binding)
               available.push(selected)
             } catch { unavailableCount++ }
@@ -327,7 +342,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
           if (!identity || selected.identityMode !== 'development' && (!rule?.enabled || !rule.subjects.includes(identity.subject.id)
             || !rule.actions.includes('*') && !rule.actions.includes('agent:access'))) continue
           let instance: RegisteredBusinessInstance
-          try { instance = await resolveGatewayInstance(assetRoot, selected) }
+          try { instance = await resolveSelected(selected) }
           catch { unavailableCount++; continue }
           try {
             control.registerInstance(instance.binding)
@@ -345,12 +360,17 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         const instanceId = req.url.slice('/control/'.length)
         const selected = currentInstances().find(item => item.instanceId === instanceId)
         if (!selected) throw new Error('业务实例未登记')
-        const instance = await resolveGatewayInstance(assetRoot, selected); control.registerInstance(instance.binding)
+        const instance = await resolveSelected(selected); control.registerInstance(instance.binding)
         const unrestricted = control.isUnrestrictedInstance(instance.binding)
         if (unrestricted) requireBusinessToken(req.headers.authorization, assetRoot)
         const body = await readControlRequest(req)
         const assertion = unrestricted ? readBusinessAssertionValue(body, instance.binding)
           : verifyBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), body, 'POST', req.url, instance.binding, controlNonces)
+        if (assertion.providerCheck !== undefined) {
+          const result = await control.checkRuntimeProvider(instance.binding, assertion.context, assertion.providerCheck, assertion.providerRevision, lifetime.signal)
+          const reply = { ...assertionFor(instance), requestDigest: assertion.nonce, providerResult: result }
+          return json(res, 200, unrestricted ? reply : signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
+        }
         if (assertion.scheduleAdmission !== undefined) {
           const scheduleAdmitted = await admitNativeSchedule(assetRoot, control, instance.binding, assertion.context, assertion.scheduleAdmission, lifetime.signal)
           const reply = { ...assertionFor(instance), requestDigest: assertion.nonce, scheduleAdmitted }
@@ -399,7 +419,9 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         const packet = await limitedText(answer, 512 * 1024).then(value => JSON.parse(value) as FeedbackSelection & { item?: NativeFeedbackItem })
           .catch(() => { throw new FeedbackCaptureError(503, '实例反馈回执无效或超出大小限制') })
         if (!request.native_version) return json(res, 200, packet)
-        const receipt = await receiveNativeFeedback(assetRoot, instance.binding, instance.feedbackSourceId, request, packet)
+        const receive = feedback?.()
+        if (!receive) throw new FeedbackCaptureError(503, '平台反馈服务尚未就绪')
+        const receipt = await receive(instance.binding, instance.feedbackSourceId, request, packet)
         return json(res, 200, { status: receipt.status, feedback_id: receipt.feedback.id, native_version: receipt.feedback.native_version })
       }
       try {
@@ -456,5 +478,5 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     try { proxy.close() } catch { /* 保留监听失败的原因。 */ }
     throw error
   }
-  return { server, origin: origin.origin, async close() { externalAccess.close(); lifetime.abort(); sessions.clear(); for (const socket of connections) socket.destroy(); await proxy.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
+  return { server, origin: origin.origin, routes: { readRoutes: () => structuredClone(currentInstances()), resolveTarget: async (agentId, instanceId) => resolveSelected(registeredRoute(agentId, instanceId)) }, async close() { externalAccess.close(); lifetime.abort(); sessions.clear(); for (const socket of connections) socket.destroy(); await proxy.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
 }

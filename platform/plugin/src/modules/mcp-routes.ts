@@ -7,7 +7,7 @@ import { McpContractConflict } from '../../../store/mcp-contracts.mts'
 import { managedRpc } from './rpc.ts'
 
 export function registerMcpRoutes(ctx: Context) {
-  const modules = ctx.hepModules
+  const modules = ctx.platformWeb
   const { assetRoot } = modules
   const manager = ctx.platformMcp
   const mcp = manager.compositionHandler ?? createManagedMcpHandler(assetRoot, () => manager.servers.get())

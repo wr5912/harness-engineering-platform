@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 
 const repo = new URL('../../../', import.meta.url).pathname
 const plugin = new URL('../', import.meta.url).pathname
-const temporaryBuild = mkdtempSync(join(tmpdir(), 'agent-assets-build-'))
+const temporaryBuild = mkdtempSync(new URL('../../.agent-assets-build-', import.meta.url))
 for (const entry of ['fixed-asset', 'index']) await build({ entryPoints: [join(plugin, `src/agents/${entry}.ts`)], outfile: join(temporaryBuild, `${entry}.mjs`), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
 const { readFixedAsset } = await import(`file://${temporaryBuild}/fixed-asset.mjs`)
 const { createAgentsHandler } = await import(`file://${temporaryBuild}/index.mjs`)

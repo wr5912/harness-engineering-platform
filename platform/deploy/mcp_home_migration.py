@@ -12,7 +12,7 @@ class McpHomeMigrationError(ValueError):
 def check_native_mcp_plugin_identity(profile, source, row, fields):
     import yaml
 
-    target = profile / "node_modules/@harness-engineering-platform/harness-platform/lib/platform-mcp-manager.js"
+    target = profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp.js"
     # DSH 使用 Node 的 pathToFileURL；包名中的 @ 保持原样。
     expected = "file://" + quote(str(target.absolute()), safe="/:@!$&'()*+,;=")
     field = fields.get("name")
@@ -26,7 +26,7 @@ def check_native_mcp_plugin_identity(profile, source, row, fields):
     uri = urlparse(field.value)
     previous = Path(unquote(uri.path))
     if (uri.scheme != "file" or uri.netloc or not previous.is_absolute()
-            or previous.name not in ("mcp-manager.js", "platform-mcp-manager.js")
+            or previous.name not in ("mcp-manager.js", "platform-mcp-manager.js", "mcp.js")
             or not str(previous).endswith(suffix + previous.name)):
         raise McpHomeMigrationError("原生 MCP 插件身份不属于已知平台 bundle；保留原配置，请核对其来源。")
     if previous.exists() and previous.resolve().parent != target.resolve().parent:

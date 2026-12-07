@@ -1,9 +1,12 @@
+import { createFeedbackStore } from './feedback.mts'
 import { evaluationDatabase } from './evaluation-registration.mts'
 import { recentEvaluationRuns } from './evaluation.mts'
 import { checkInstanceDatabase, listInstances } from './instances.mts'
 import { createMcpContractStore } from './mcp-contracts.mts'
 import { createReadPool } from './read-pool.mts'
 import { databaseUrlFile } from './store.mts'
+import { trainingRequestRepository } from './compute-training.mts'
+import { engineeringRepository } from './engineering.mts'
 
 type WorkspaceScope = { dataRoot: string; programRoot: string }
 
@@ -36,6 +39,29 @@ export function createPlatformPersistence(scope: () => WorkspaceScope) {
         const { dataRoot, programRoot } = currentScope()
         return checkInstanceDatabase(dataRoot, requiredConnection(databaseUrlFile(programRoot)), pool.use)
       },
+    },
+    feedback() {
+      const { dataRoot, programRoot } = currentScope()
+      const file = evaluationDatabase(programRoot)
+      if (!file) return undefined
+      return createFeedbackStore(dataRoot, file, (credential, action) => {
+        currentScope()
+        return pool.use(credential, action)
+      })
+    },
+    engineeringOperations() {
+      const { dataRoot, programRoot } = currentScope()
+      return engineeringRepository(dataRoot, requiredConnection(databaseUrlFile(programRoot)), (file, query) => {
+        currentScope()
+        return pool.use(file, query)
+      })
+    },
+    trainingRequests() {
+      const { dataRoot, programRoot } = currentScope()
+      return trainingRequestRepository(dataRoot, requiredConnection(databaseUrlFile(programRoot)), (file, query) => {
+        currentScope()
+        return pool.use(file, query)
+      })
     },
     mcpContracts() {
       const { dataRoot, programRoot } = currentScope()

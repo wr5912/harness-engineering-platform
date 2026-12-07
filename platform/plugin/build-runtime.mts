@@ -66,7 +66,7 @@ export const managerSources: Plugin = {
 }
 
 const pluginDirectory = fileURLToPath(new URL('./', import.meta.url))
-const managedEntries: [artifact: string, source: string][] = [['mcp-manager.js', 'src/mcp/manager.ts'], ['business-runtime.js', 'src/business-control/runtime.ts']]
+const managedEntries: [artifact: string, source: string][] = [['mcp-manager.js', 'src/mcp/manager.ts'], ['business-runtime.js', '../../packages/business-host/src/runtime.ts']]
 const boundaryOptions = { bundle: true, metafile: true, platform: 'node', target: 'node24', format: 'esm',
   legalComments: 'none', plugins: [managerSources] } satisfies BuildOptions
 const standaloneOptions = { ...boundaryOptions, absWorkingDir: pluginDirectory, entryPoints: {

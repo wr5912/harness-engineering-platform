@@ -36,7 +36,7 @@ import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } f
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
 import { DeploymentNotifications } from './deployment/notifications.tsx'
 
-export const name = 'harness-platform-client'
+export const name = 'hep-platform-client'
 export const inject = ['connection', 'remote', 'remote.fileReferences', 'slots', 'layout', 'workspaces', 'uiWorkspace', 'uiSession', 'sessions', 'conversation', 'sidebarRight', 'theme', 'configForms']
 type ThemeScheme = 'light' | 'dark'
 type ThemeControls = { getScheme: () => ThemeScheme; setScheme: (scheme: ThemeScheme) => void; subscribe: (listener: () => void) => () => void }

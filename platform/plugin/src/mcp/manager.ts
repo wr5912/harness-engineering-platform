@@ -100,6 +100,8 @@ declare module '@deepseek-ai/cordis' {
 }
 /** 平台入口注入服务器能力；业务入口的依赖图不包含 OpenAPI 或编排执行器。 */
 export interface PlatformMcpServices {
+  assetRoot?: string
+  control?: () => ConnectionRpcHandler | undefined
   manager: typeof manager
   compositionProviders?: CompositionProviderRegistry
   mcpLocalTransport?: McpLocalTransport
@@ -122,7 +124,7 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
 }
 
 export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platform?: PlatformMcpServices) {
-  const assetRoot = process.env.HARNESS_ASSET_ROOT
+  const assetRoot = platform?.assetRoot ?? process.env.HARNESS_ASSET_ROOT
   if (!assetRoot) throw new Error('未设置 HARNESS_ASSET_ROOT')
   const businessRuntime = (ctx as any).get('businessRuntime')
   const mcpManager = platform?.manager ?? manager
@@ -212,7 +214,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       if (!current || fingerprint(current) !== expected) throw new Error('报告依赖连接或工具范围已变化')
     } }
   }))
-  const controlHandler = createBusinessControlHandler(assetRoot)
+  const nativeControl = platform ? undefined : createBusinessControlHandler(assetRoot)
   mcpManager.apply(ctx, { ...config, platformClient, autoMountServers: Boolean(businessRuntime),
     platformMcpObserver: (diagnostic: McpHttpDiagnostic) =>
       ctx.logger('harness-platform').info('MCP 链路 %s', JSON.stringify(diagnostic)),
@@ -409,7 +411,11 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
         if (ops.some(operation => operation.path?.[0] === 'servers')) platform?.configurationChanged?.()
         return { ...saved, publicUrl }
       } } : {}),
-    control: (endpoint, payload, signal) => controlHandler(endpoint, payload, signal, ctx.connection.browserPeer),
+    control: (endpoint, payload, signal) => {
+      const handler = platform ? platform.control?.() : nativeControl
+      if (!handler) return Promise.resolve({ ok: false, error: { code: 'unavailable', message: '业务控制服务尚未装载' } })
+      return handler(endpoint, payload, signal, ctx.connection.browserPeer)
+    },
     currentGroup: (id, version) => (ctx as any).mcpSessionManager.currentGroup(id, version), dispatch: (request, signal) => {
     if (!dispatch) throw new Error('MCP 管理服务尚未就绪')
     return dispatch(request, signal)

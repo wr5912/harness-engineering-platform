@@ -24,7 +24,6 @@ PROFILE_NAME = "harness-platform"
 PROFILE_FILES = ("package.json", "cordis.patch.yml", "pnpm-workspace.yaml")
 PROFILE_PNPM_CONFIG = ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs")
 PLATFORM_PATCH = "harness-platform.patch.yml"
-MANAGER_PRESET_PATCH_SECTION = "\n# 平台管理 Preset 的 Skill 目录\n"
 PLATFORM_BUNDLE_LINK = "@harness-engineering-platform/harness-platform"
 PROFILE_MIGRATION_OWNER = ".hep-native-pnpm-migration.json"
 WEB = REPO / "runtime" / "adapters" / "dsh-web"
@@ -220,10 +219,9 @@ def runtime_environment(home, applied=None):
 
 def native_home_environment(home, applied=None):
     environment = runtime_environment(home, applied)
-    skill_dirs = [platform_home() / "skills"]
     extensions = [{"id": item["id"], "name": str(extension_output(item, path_only=True) / "plugin.js"),
                    "disabled": False} for item in workspace_extensions()] if applied is None else applied["extensions"]
-    environment["HARNESS_MANAGER_SKILL_DIRS"] = json.dumps([str(path) for path in skill_dirs])
+    environment.setdefault("DSH_AGENTS_HOME", str(workspace_local_path(home, "shared-agents")))
     environment["HARNESS_MANAGER_EXTENSIONS"] = json.dumps(extensions)
     environment.pop("HARNESS_DATA_EXTENSION_GENERATION", None)
     if applied and applied.get("dataExtensionGeneration"):
@@ -301,7 +299,6 @@ def runtime_dsh(home, applied_preflight=False):
 
 
 def rendered_profile(extension_outputs=None, include_extensions=True):
-    skill_dirs = [platform_home() / "skills"]
     result = {}
     for name in PROFILE_FILES:
         path = REPO / "platform" / "profile" / name
@@ -311,11 +308,7 @@ def rendered_profile(extension_outputs=None, include_extensions=True):
             raise PlatformError(f"缺少平台 Profile 模板：{path}") from exc
         # JSON 字符串同样是合法 YAML 标量，可保留空格、引号等路径字符。
         runtime_name = PLATFORM_PATCH if name == "cordis.patch.yml" else name
-        source = re.sub(r"\{\{HARNESS_PLATFORM_ARTIFACT:([a-z0-9-]+\.js)\}\}",
-                        lambda match: json.dumps(str(PLUGIN / "lib" / match[1])), source)
         result[runtime_name] = source.replace(
-            "{{HARNESS_PLATFORM_SKILL_DIRS}}", json.dumps([str(path) for path in skill_dirs])
-        ).replace(
             "{{HARNESS_PLATFORM_WEBSERVER}}", json.dumps(str(WEB / "lib" / "platform-webserver.mjs"))
         )
     for extension in workspace_extensions():
@@ -329,64 +322,11 @@ def rendered_profile(extension_outputs=None, include_extensions=True):
     if knowledge_index.is_file():
         result[PLATFORM_PATCH] += (
             "\n- insert:\n    - id: harness-offline-knowledge\n      name: "
-            + json.dumps(str(PLUGIN / "lib/standalone-knowledge.js"))
+            + json.dumps("@harness-engineering-platform/harness-platform/offline-knowledge")
             + "\n      config:\n        indexPath: " + json.dumps(str(knowledge_index))
             + "\n- id: web\n  config:\n    fetchProvider: harness-offline-knowledge\n"
         )
     return result
-
-
-def apply_manager_preset_skill_scope(home, executable):
-    """从实际 DSH Profile 生成作用于管理 Preset 的原生 Patch。"""
-    if not packaged_dsh_version(executable):
-        return
-    profile = home / "profiles" / PROFILE_NAME
-    overlay = profile / PLATFORM_PATCH
-    if not overlay.is_file():
-        return  # 缺少生成的 Profile 由原生启动入口报告。
-    script = """
-import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-const [entry, home, profileDir] = process.argv.slice(1);
-const anchor = join(dirname(dirname(entry)), 'package.json');
-const require = createRequire(anchor);
-const bootName = '@deepseek-ai/dsh-app-boot';
-const { composeEntries, loadOptionalPatches, loadProfileDirectory, renderConfigDump } = require(bootName);
-const { entryListSchema: schema } = require('@deepseek-ai/cordis-plugin-include');
-const { dump, load } = createRequire(require.resolve(bootName))('js-yaml');
-const profile = loadProfileDirectory('hep', profileDir, anchor);
-const layers = [...profile.layers, { label: 'profile', patches: profile.patches },
-  { label: 'home', patches: loadOptionalPatches('hep', join(home, 'cordis.patch.yml')) ?? [] }];
-const configPath = join(profileDir, 'cordis.yml');
-const rows = existsSync(configPath)
-  ? load(renderConfigDump('hep', configPath, layers.map(layer => ({ ...layer, label: layer.label ?? layer.packageName })), () => {}), { schema })
-  : composeEntries(layers.map(layer => layer.patches), () => {});
-const patches = [];
-for (const id of ['preset-standard', 'preset-ptc', 'preset-cordis']) {
-  const row = rows.find(row => row.id === id && row.name === '@deepseek-ai/dsh-agent-preset');
-  const filesystem = row?.config?.plugins?.find(plugin => plugin.name === '@deepseek-ai/dsh-skill-filesystem');
-  if (!filesystem) continue;
-  const config = filesystem.config;
-  if (config?.includeDefaultRoots === false) continue;
-  filesystem.config = config?.__jsExpr
-    ? { __jsExpr: `({ ...(${config.__jsExpr}), includeDefaultRoots: false })` }
-    : { ...config, includeDefaultRoots: false };
-  patches.push({ id, config: row.config });
-}
-if (patches.length) process.stdout.write(dump(patches, { schema, noRefs: true }));
-"""
-    try:
-        result = subprocess.run([node_executable(), "--input-type=module", "-e", script,
-                                 str(Path(executable).resolve()), str(home), str(profile)],
-                                capture_output=True, check=True, timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        raise PlatformError("无法解析管理助手的原生 Preset；请检查已选择的 DSH 安装和 Profile。") from None
-    original = overlay.read_bytes()
-    base = original.partition(MANAGER_PRESET_PATCH_SECTION.encode())[0]
-    replacement = base + (MANAGER_PRESET_PATCH_SECTION.encode() + result.stdout if result.stdout else b"")
-    if replacement != original:
-        replace_configuration_file(overlay, original, replacement, 0o600)
 
 
 def workspace_extensions():
@@ -473,9 +413,9 @@ def link_program_asset(target, source, relative):
 
 
 def check_artifacts(applied=False, extension_outputs=None):
-    for name in ("index.js", "context.js", "persistence-postgres.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js",
-                 "hep-gateway.js", "hep-business-control.js", "hep-evaluation.js", "hep-assistant-tools.js",
-                 "platform-database-browser.js"):
+    for name in ("index.js", "context.js", "assets.js", "instances.js", "delivery.js", "sdk.js", "feedback.js", "persistence-postgres.js", "client.js", "mcp-manager.js", "mcp.js",
+                 "gateway.js", "business-control.js", "identity-local.js", "assessment-local.js", "policy-local.js", "identity-http.js", "assessment-http.js", "policy-http.js", "evaluation.js", "assistant-tools.js",
+                 "branding.js", "database-browser.js"):
         path = PLUGIN / "lib" / name
         if not path.is_file():
             print(f"警告：缺少插件构建产物：{path}。", file=sys.stderr)
@@ -762,8 +702,62 @@ def model_key_scalar_edits(source, row, config, shared):
     return edits
 
 
-def native_model_reference_edits(source):
-    """只定位旧管理 HOME 的两条模板表达式，保留原生 Patch 的其他字节。"""
+PLATFORM_SETTING_IDS = {
+    "platform-branding": ("hep-branding", "branding-config.js", "branding.js"),
+    "platform-database-browser": ("hep-database-browser", "platform-database-browser.js", "database-browser.js"),
+}
+
+
+def native_setting_id_edits(source, document, shared):
+    """修改原生编辑器保存的目标标量，保留注释、换行及其他插件的同名内容。"""
+    from yaml import MappingNode, ScalarNode
+
+    def text(node):
+        return node.value if isinstance(node, ScalarNode) and node.tag == "tag:yaml.org,2002:str" else None
+
+    def replace_scalar(node, old, new):
+        begin, end = node.start_mark.index, node.end_mark.index
+        raw = source[begin:end]
+        if node in shared or raw.count(old) != 1:
+            raise PlatformError("原生设置标识被共享或无法原样迁移，请核对 Profile。")
+        return begin, end, raw.replace(old, new)
+
+    edits = []
+    declared = {text(value) for row in document.value if isinstance(row, MappingNode)
+                for key, value in row.value if text(key) == "id"}
+    for row in document.value:
+        if not isinstance(row, MappingNode):
+            continue
+        fields = {text(key): val for key, val in row.value}
+        entry_id = text(fields.get("id"))
+        previous = next((key for key, value in PLATFORM_SETTING_IDS.items() if entry_id in (key, value[0])), None)
+        if not previous or "insert" in fields:
+            continue
+        if len(fields) != len(row.value) or row in shared:
+            raise PlatformError("原生设置条目含重复字段或共享映射，请核对 Profile。")
+        new, previous_file, next_file = PLATFORM_SETTING_IDS[previous]
+        if "name" in fields:
+            name = text(fields["name"]) or ""
+            package = "@harness-engineering-platform/harness-platform"
+            public = package + "/" + next_file[:-3]
+            known_paths = {path for filename in (previous_file, next_file)
+                           for path in ("./lib/" + filename, str(PLUGIN / "lib" / filename))}
+            if name != public:
+                if name not in known_paths and not any(name.endswith("/" + package + "/lib/" + filename)
+                                                       for filename in (previous_file, next_file)):
+                    continue
+                scalar = fields["name"]
+                replacement = public if scalar.style in ("'", '"') else json.dumps(public)
+                edits.append(replace_scalar(scalar, name, replacement))
+        if entry_id != new:
+            if new in declared:
+                raise PlatformError(f"原生设置同时声明旧标识 {previous} 和新标识 {new}，请核对原配置。")
+            edits.append(replace_scalar(fields["id"], previous, new))
+    return edits
+
+
+def native_profile_reference_edits(source):
+    """原生模型引用和平台设置命名空间共用一次受锁保护的条件写入。"""
     import yaml
 
     try:
@@ -773,11 +767,12 @@ def native_model_reference_edits(source):
     if not isinstance(document, yaml.SequenceNode):
         return []
     shared = shared_yaml_nodes(document)
-    return [edit for row, config in native_model_patch_rows(document)
-            for edit in model_key_scalar_edits(source, row, config, shared)]
+    edits = native_setting_id_edits(source, document, shared)
+    return edits + [edit for row, config in native_model_patch_rows(document)
+                    for edit in model_key_scalar_edits(source, row, config, shared)]
 
 
-def replace_native_model_patch(patch, original, replacement, snapshot):
+def replace_native_profile_patch(patch, original, replacement, snapshot):
     # 与 DSH ConfigEditor、PluginManager 共用原生 Profile 写入锁。
     lock = patch.parent / "package.json.lock"
     try:
@@ -799,7 +794,7 @@ def replace_native_model_patch(patch, original, replacement, snapshot):
                 pass
 
 
-def migrate_native_model_key_references(profile):
+def migrate_native_profile_references(profile):
     patch = profile / "cordis.patch.yml"
     if profile.is_symlink() or patch.is_symlink() or not patch.is_file():
         return
@@ -809,14 +804,14 @@ def migrate_native_model_key_references(profile):
         if not stat.S_ISREG(snapshot.st_mode):
             return
         original = handle.read()
-    if b"HEP_MANAGED_LLM_API_KEY" not in original:
+    if not any(marker in original for marker in (b"HEP_MANAGED_LLM_API_KEY", b"platform-branding", b"platform-database-browser", b"hep-branding", b"hep-database-browser")):
         return
     source = original.decode("utf-8")
-    edits = native_model_reference_edits(source)
+    edits = native_profile_reference_edits(source)
     if edits:
         for start, end, key in sorted(edits, reverse=True):
             source = source[:start] + key + source[end:]
-        replace_native_model_patch(patch, original, source.encode("utf-8"), snapshot)
+        replace_native_profile_patch(patch, original, source.encode("utf-8"), snapshot)
 
 
 def migrate_mcp_home(profile, dry_run=False):
@@ -1283,13 +1278,12 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
         user_patch.write_text("[]\n", encoding="utf-8")
     # 先核对 Profile 与 MCP 登记，再重建 bundle 链接。
     prepare_mcp_configuration(profile)
-    migrate_native_model_key_references(profile)
+    migrate_native_profile_references(profile)
     link_bundle(profile)
     if versioned or migrated:
         rendered = {PLATFORM_PATCH: rendered[PLATFORM_PATCH]}
     for name, content in rendered.items():
         (profile / name).write_text(content, encoding="utf-8")
-    apply_manager_preset_skill_scope(home, executable)
     inputs = [REPO / "runtime/adapters/dsh-container/source.lock.json",
               REPO / "platform/plugin/pnpm-lock.yaml", REPO / "platform/profile/package.json"]
     sources = {"schemaVersion": 1, "dshVersion": version, "extensions": extension_outputs,
@@ -1423,12 +1417,12 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         }, ensure_ascii=False, indent=2))
         return
     uninstall_codex_connect(home)
-    migrate_native_model_key_references(profile)
-    apply_manager_preset_skill_scope(home, executable)
+    migrate_native_profile_references(profile)
     print(f"平台地址：{public_url or f'http://{host}:{port}{base_path(boot)}'}（打开页面登录）", flush=True)
     print("平台运行中；使用 dsh-platform stop 停止，重启复用同一平台 HOME。", flush=True)
     os.chdir(boot["managerWorkspaceRoot"] if boot else manager_workspace_root())
-    os.execvpe(executable, command, {**native_home_environment(home, boot),
+    node = node_executable()
+    os.execvpe(node, [node, str(REPO / "platform/env/manager-process.mts"), *command], {**native_home_environment(home, boot),
                                   "HARNESS_DSH_ENTRY": str(Path(executable).resolve())})
 
 

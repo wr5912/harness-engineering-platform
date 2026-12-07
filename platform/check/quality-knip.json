@@ -1,5 +1,35 @@
 {
-  "entry": ["build.mjs", "build-runtime.mts", "src/index.ts", "src/client.tsx", "src/business-control/feedback-client.tsx", "src/standalone/native-mcp.ts", "src/plugins/context.ts", "src/plugins/persistence-postgres.ts", "test/**/*.test.mjs"],
-  "project": ["src/**/*.{ts,tsx}", "*.mjs"],
-  "include": ["files", "exports", "dependencies", "devDependencies"]
+  "entry": [
+    "build.mjs",
+    "build-runtime.mts",
+    "src/index.ts",
+    "src/client.tsx",
+    "src/standalone/native-mcp.ts",
+    "src/plugins/context.ts",
+    "src/plugins/persistence-postgres.ts",
+    "src/plugins/instances.ts",
+    "src/plugins/delivery.ts",
+    "src/plugins/sdk.ts",
+    "src/plugins/assets.ts",
+    "src/plugins/feedback.ts",
+    "src/plugins/compute-variants.ts",
+    "src/modules/assistant.ts",
+    "src/modules/business.ts",
+    "src/modules/evaluation.ts",
+    "src/modules/gateway.ts",
+    "src/mcp/platform-manager.ts",
+    "src/branding-config.ts",
+    "src/database/config.ts",
+    "test/**/*.test.mjs"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx}",
+    "*.mjs"
+  ],
+  "include": [
+    "files",
+    "exports",
+    "dependencies",
+    "devDependencies"
+  ]
 }

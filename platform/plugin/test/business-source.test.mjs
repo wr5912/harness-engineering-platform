@@ -50,11 +50,7 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   writeFileSync(join(experiment, 'candidate/harness.yaml'), harness.replace('main.patch.yml', 'research.patch.yml'))
   assert.throws(() => runtimeSource(data, 'experiment:EXP-test-agent-001'), /研究版本已停用/)
   assert.equal(runtimeSource(data, 'business:test-agent').patch, 'main.patch.yml')
-  const warnings = [], originalError = console.error
-  console.error = (...args) => warnings.push(args.join(' '))
-  try { assert.equal(runtimeSource(data, 'business:test-agent', commit).source_id, 'business:test-agent') }
-  finally { console.error = originalError }
-  assert.match(warnings.join('\n'), /warning.*固定提交与业务 Git tag 不一致/)
+  assert.throws(() => runtimeSource(data, 'business:test-agent', commit), /当前工作树不接受 source_ref/)
   git(['tag', 'release/v1'])
   git(['tag', '-a', 'release/annotated', '-m', 'annotated release'])
   assert.deepEqual(await businessListAsync(data), businessList(data))
@@ -65,6 +61,7 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   assert.equal(tagged.source_id, 'business:test-agent@release%2Fv1')
   assert.equal(businessRead(data, tagged.source_id, 'harness.yaml').content, harness)
   assert.equal(runtimeSource(data, tagged.source_id, commit).source_commit, commit)
+  assert.throws(() => runtimeSource(data, tagged.source_id, 'git:' + '0'.repeat(40)), /固定提交与业务 Git tag 不一致/)
   const immutable = businessAsset(data, tagged.source_id, 'harness.yaml')
   assert.equal(immutable.editable, false)
   await assert.rejects(() => businessEdit(data, tagged.source_id, [{path: 'harness.yaml', content: harness, expected_sha256: immutable.sha256}]), /只读/)
@@ -269,4 +266,36 @@ test('旧 Experiment current evaluation 来源明确拒绝', t => {
   assert.notEqual(preview.status, 0)
   assert.match(`${preview.stderr}\n${preview.stdout}`, /Experiment|experiment|business:/i)
   assert.deepEqual(workspaceSnapshot(f.root), before)
+})
+
+test('原生 H02 资产服务保留单一写入、冲突回读与卸载边界', async t => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const host = new Context()
+  t.after(() => host.fiber.dispose())
+  const root = mkdtempSync(join(tmpdir(), 'hep-assets-domain-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fixture = createBusinessRepository(root, { id: 'zz-test-assets', tag: 'before' })
+  await host.plugin(await import('../lib/context.js'))
+  const owner = await host.plugin(await import('../lib/assets.js'))
+  assert.equal(owner.state, 2)
+  const signal = new AbortController().signal
+  assert.throws(() => host.platformAssets.forManagement({ principal: { kind: 'guest' } }, signal), { code: 'forbidden' })
+  const assets = host.platformAssets.forManagement({ principal: { kind: 'owner' } }, signal)
+  const source = 'business:zz-test-assets', path = 'dsh/workspace/AGENTS.md'
+  const first = assets.readFile(source, path)
+  assert.equal(assets.diff(source + '@before', source, path).changed, false)
+  const changes = [{ path, expected_sha256: first.sha256, content: '# 业务说明\n仅对合成资产执行只读检查。\n' }]
+  const preview = await assets.previewChanges(source, changes)
+  assert.equal(preview.dry_run, true)
+  assert.equal(assets.readFile(source, path).sha256, first.sha256)
+  const results = await Promise.allSettled([assets.applyChanges(source, changes), assets.applyChanges(source, changes)])
+  assert.deepEqual(results.map(r => r.status).sort(), ['fulfilled', 'rejected'])
+  assert.equal(results.find(r => r.status === 'rejected').reason.code, 'conflict')
+  assert.equal(assets.diff(source + '@before', source, path).changed, true)
+  assert.equal(assets.readFile(source, path).sha256, preview.written[0].sha256)
+  assert.equal(assets.readFile(source + '@before', path).sha256, first.sha256)
+  await assert.rejects(() => assets.applyChanges(source + '@before', changes), { code: 'read_only' })
+  await owner.dispose()
+  assert.throws(() => assets.readFile(source, path), { code: 'unavailable' })
+  assert.equal(readFileSync(join(fixture.agent, path), 'utf8'), changes[0].content)
 })

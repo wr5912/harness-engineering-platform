@@ -23,6 +23,10 @@ const sharedInputs = [
 ]
 const roleInputs = {
   managed: [
+    'packages/business-host/src/runtime.ts',
+    'packages/business-control/src/dsh-adapter.ts',
+    'packages/business-control/src/contracts.ts',
+    'packages/business-feedback/src/path.ts',
     'platform/env/config.mts',
     'platform/env/file-lock.mts',
     'platform/store/registration.mts',

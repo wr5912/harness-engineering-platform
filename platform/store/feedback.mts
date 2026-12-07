@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { programRoot, workspaceIdentity } from '../plugin/src/workspace.ts'
 import { evaluationDatabase } from './evaluation-registration.mts'
-import { createStore, readDatabaseUrl } from './store.mts'
+import { withReadStore, type UseReadStore } from './read-pool.mts'
+import type { createStore } from './store.mts'
 import { appendAuditEvent } from './audit.mts'
 import type { FeedbackResolution, FeedbackTurn } from '../plugin/src/business-control/native-feedback.ts'
 
@@ -150,15 +151,14 @@ function conflictError(): never {
 }
 
 /** 反馈数据和纳入意图由 PostgreSQL 保存，用例文件由业务资产入口维护。 */
-export function createFeedbackStore(dataRoot: string, urlFile = evaluationDatabase(programRoot())): FeedbackStore | undefined {
+export function createFeedbackStore(dataRoot: string, urlFile = evaluationDatabase(programRoot()), useStore: UseReadStore = withReadStore): FeedbackStore | undefined {
   if (!urlFile) return undefined
   const workspace = workspaceIdentity(dataRoot)
   const columns = sql`id, idempotency_key, agent_id, source_id, source_digest, instance_id, runtime_generation, session_id, message_id,
     selected_turn_ids, rating, category, note, native_version, native_created_at, native_updated_at, turn_evidence, tool_evidence_digest,
     user_resolution, applied_case_id, case_link_kind, state, created_at, updated_at`
   async function use<T>(action: (db: Store) => Promise<T>): Promise<T> {
-    const db = createStore(readDatabaseUrl(urlFile!))
-    try { return await action(db) } finally { await db.destroy() }
+    return useStore(urlFile!, action)
   }
   async function lockFeedback(transaction: Store, id: string) {
     await assertWorkspace(transaction, workspace)

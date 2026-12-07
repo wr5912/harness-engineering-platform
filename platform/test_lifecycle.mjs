@@ -302,7 +302,7 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
       const prepared = cli('prepare', ...args)
       assert.equal(prepared.status, 0, prepared.stderr)
       assert.match(prepared.stdout, /平台准备完成\s+托管实例镜像：本机缺少标准镜像/)
-      assert.match(prepared.stdout, /image build --runtime-role managed.*导入已有镜像.*设为默认/)
+      assert.match(prepared.stdout, /image build --runtime-role standalone.*导入已有镜像.*设为默认/)
       assert.equal(prepared.stdout.match(/托管实例镜像：/g).length, 1)
     }
     for (const args of [['--build-only'], ['--business-only'], ['--offline', '--use-prebuilt']]) {

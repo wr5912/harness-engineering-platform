@@ -6,6 +6,8 @@ type RecordValue = Record<string, any>
 export interface AssetFile { path: string; sha256: string }
 export type AssetFileCache = Record<string, { stat: string; sha256: string }>
 export const digest = (value: unknown) => `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`
+/** 同一内容库供宿主绑定与实例装载证据回读；观察器只需 Node 内建模块。 */
+export const runtimeBundleDirectory = '.local/artifacts/managed-runtime'
 const ignored = /^(?:\.git|\.cache|__pycache__|sessions?|cache|attachments?|runs|evaluation\.md|(?:notes?|remarks?|备注)(?:\.md|\.txt)?)$/i
 
 /** 只读装载闭包；不读取 HOME、会话、评测或备注。路径使用容器命名，避免宿主路径成为版本身份。 */
@@ -24,6 +26,27 @@ function filesAt(host: string, target: string, files: AssetFile[], cache?: Asset
     if (cache) cache[actual] = { stat: signature, sha256 }
     files.push({ path: target, sha256 })
   } else throw new Error('装载资产不是普通文件或目录')
+}
+
+function businessRuntimeFiles(manifest: RecordValue, plugin: string, files: AssetFile[], directory?: string, cache?: AssetFileCache) {
+  const bound = manifest.business_control.runtime_bundle
+  if (bound !== undefined && (typeof bound !== 'string' || !/^[a-f0-9]{64}$/.test(bound))) throw new Error('实例登记的 Runtime 包摘要无效')
+  const business = bound ? join(manifest.asset_root, runtimeBundleDirectory, bound) : JSON.parse(readFileSync(manifest.business_control.launch_config_file, 'utf8')).pluginRoot ?? plugin
+  const patchFile = directory && join(directory, 'business.patch.yml')
+  const patch = patchFile && existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : ''
+  if (!patch.includes('/opt/harness-platform/business/host/dist/runtime.js')) {
+    for (const file of ['business/package.json', 'business/runtime.js', 'lib/business-runtime.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
+  }
+  if (patch.includes('/opt/harness-platform/business/mcp-manager.js')) {
+    for (const file of ['business/mcp-manager.js', 'lib/mcp-manager.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
+  }
+  for (const name of ['host', 'control', 'feedback']) {
+    const target = `/opt/harness-platform/business/${name}`
+    if (!patch.includes(target + '/dist/runtime.js')) continue
+    const source = join(business, 'business', name)
+    filesAt(join(source, 'package.json'), target + '/package.json', files, cache)
+    filesAt(join(source, 'dist'), target + '/dist', files, cache)
+  }
 }
 
 function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: boolean, directory?: string, cache?: AssetFileCache): AssetFile[] {
@@ -78,15 +101,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
     if (manifest.model_policy) filesAt(join(plugin, 'lib/model-runtime.js'), '/opt/harness-model-runtime/model-runtime.mjs', files, cache)
     if (manifest.native_mcp) filesAt(join(plugin, 'lib/native-mcp'), '/opt/harness-native-mcp', files, cache)
     if (contract.harness_runtime) filesAt(join(plugin, 'lib/model-binding-runtime.js'), '/opt/harness-model-runtime/model-binding-runtime.mjs', files, cache)
-    if (manifest.business_control) {
-      const saved = JSON.parse(readFileSync(manifest.business_control.launch_config_file, 'utf8'))
-      const business = saved.pluginRoot ?? plugin
-      for (const file of ['business/package.json', 'business/runtime.js', 'lib/business-runtime.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
-      if (directory && existsSync(join(directory, 'business.patch.yml'))
-        && readFileSync(join(directory, 'business.patch.yml'), 'utf8').includes('/opt/harness-platform/business/mcp-manager.js')) {
-        for (const file of ['business/mcp-manager.js', 'lib/mcp-manager.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
-      }
-    }
+    if (manifest.business_control) businessRuntimeFiles(manifest, plugin, files, directory, cache)
   }
   // 受管业务 Web 入口由实例身份派生，平台站点切换通过独立运行记录生效。
   if (manifest.sites_config_file && !manifest.business_control) filesAt(manifest.sites_config_file, '/opt/harness-config/sites.json', files, cache)
@@ -107,6 +122,7 @@ function configuration(contract: RecordValue, manifest: RecordValue) {
     trusted_host: manifest.trusted_host ?? null, web_base_path: manifest.web_base_path,
     business: manifest.business_control ? {
       runtime_generation: manifest.business_control.runtime_generation,
+      ...(manifest.business_control.runtime_bundle ? { runtime_bundle: manifest.business_control.runtime_bundle } : {}),
       access_mode: manifest.business_control.access_mode, identity_mode: manifest.business_control.identity_mode,
     } : null,
   }

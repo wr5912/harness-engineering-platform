@@ -1,4 +1,6 @@
-import { background } from '../background.ts'
+import { businessFeedbackPath } from '../../business-feedback/src/path.ts'
+import { redactText } from '../../../platform/plugin/src/redact.ts'
+import { background } from '../../../platform/plugin/src/background.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -7,30 +9,33 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { ConnectionAdmission, ConnectionIndexRequest, ConnectionIndexResponse, ConnectionTrustRequest, PeerAdmission, PeerScope } from '@deepseek-ai/dsh-client-connection'
-import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import type { ApprovalRequest, ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
-import { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, withBusinessContext, type BusinessControl } from './core.ts'
-import type { BusinessContext, BusinessOperation, InstanceBinding } from './contracts.ts'
-import { BUSINESS_PROVIDER_REVISION_HEADER, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, businessFeedbackPath } from './contracts.ts'
-import { readBusinessReport } from './reports.ts'
-import { HttpIdentityTrustProvider } from './providers.ts'
-import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionValue, businessRpcDigest, readBusinessSecret, signBusinessAssertion, verifyBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './transport.ts'
-import { replicaBatches } from './replica.ts'
-import { readMcpSharedToken } from '../mcp/store.ts'
-import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
-import { bindPlatformEntryProjection } from '../platform-entry.ts'
-import { FeedbackCaptureError, feedbackSelectionRequest, readNativeFeedback, type NativeFeedbackServices } from './native-feedback.ts'
-import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorkspaceFileActions, businessWorkspacePathError } from './workspace-files.ts'
-import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessSessionFailure } from './request-diagnostics.ts'
-import { businessRuntimeInject } from './patch.ts'
-import type { ScheduleAdmission } from '../../../store/native-schedule.mts'
-import { admitScheduledMessage, registerCreatedSchedule, registrationFor, type NativeSchedules } from './native-schedule.ts'
+import { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, withBusinessContext, type BusinessControl } from '../../../platform/plugin/src/business-control/core.ts'
+import type { BusinessContext, BusinessOperation, InstanceBinding } from '../../../platform/plugin/src/business-control/contracts.ts'
+import { BUSINESS_PROVIDER_REVISION_HEADER, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../../../platform/plugin/src/business-control/contracts.ts'
+import { readBusinessReport } from '../../../platform/plugin/src/business-control/reports.ts'
+import { createRuntimeLocalProviders } from '../../../platform/plugin/src/business-control/provider-transport.ts'
+import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionValue, businessRpcDigest, readBusinessSecret, signBusinessAssertion, verifyBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from '../../../platform/plugin/src/business-control/transport.ts'
+import { replicaBatches } from '../../../platform/plugin/src/business-control/replica.ts'
+import { readMcpSharedToken } from '../../../platform/plugin/src/mcp/store.ts'
+import { platformGroupUrl, platformSourceUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
+import { bindPlatformEntryProjection } from '../../../platform/plugin/src/platform-entry.ts'
+import type { BusinessFeedbackService } from '../../business-feedback/src/runtime.ts'
+import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorkspaceFileActions, businessWorkspacePathError } from '../../../platform/plugin/src/business-control/workspace-files.ts'
+import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessSessionFailure } from '../../../platform/plugin/src/business-control/request-diagnostics.ts'
+import { businessRuntimeInject, expectedControlBinding } from '../../../platform/plugin/src/business-control/patch.ts'
+import { digest as controlDigest } from '../../business-control/src/contracts.ts'
+import { installDispatchControl } from '../../business-control/src/dsh-adapter.ts'
+import type { BusinessControlClient } from '../../business-control/src/core.ts'
+import type { ScheduleAdmission } from '../../../platform/store/native-schedule.mts'
+import { admitScheduledMessage, registerCreatedSchedule, registrationFor, type NativeSchedules } from '../../../platform/plugin/src/business-control/native-schedule.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
-import type { BusinessRuntimeConfig } from './patch.ts'
-export { createBusinessRuntimePatch } from './patch.ts'
-export type { BusinessRuntimeConfig } from './patch.ts'
+import type { BusinessRuntimeConfig } from '../../../platform/plugin/src/business-control/patch.ts'
+export { createBusinessRuntimePatch } from '../../../platform/plugin/src/business-control/patch.ts'
+export type { BusinessRuntimeConfig } from '../../../platform/plugin/src/business-control/patch.ts'
 interface BusinessPrincipal { kind: 'harness-business'; context: BusinessContext }
 declare module '@deepseek-ai/dsh-typert-protocol' { interface PrincipalMap { 'harness-business': BusinessPrincipal } }
 const generalReads = ['session/list', 'session/search', 'session/modelCatalog', 'session/control', 'remoteAccess/follow',
@@ -67,6 +72,8 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
   constructor(ctx: Context, readonly businessConfig: BusinessRuntimeConfig, readonly control: BusinessControl) {
     // 保留实例路由上下文；无需登录时共享原生 owner Peer。
     super(ctx, [], { isAuthenticated: () => false, authenticateApi: () => undefined } as never)
+    const providers = createRuntimeLocalProviders(businessConfig, () => control.isUnrestrictedInstance(businessConfig.binding), this.businessLifetime.signal)
+    ctx.effect(() => control.attachRuntimeProviders(providers), '业务运行时提供方连接')
     control.registerInstance(businessConfig.binding)
     control.requireSnapshot(businessConfig.binding.instanceId)
     let nextSync = Date.now() + (control.isUnrestrictedInstance(businessConfig.binding) ? 5000 : 500)
@@ -306,15 +313,16 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
   }
   /** 用户信任复核独立于Agent续租；同一凭据只保留一项请求，慢用户不拖住其他连接。 */
   private refreshPeerTrust(): void {
-    const trustConfig = this.control.config().identityTrust
-    if (!trustConfig || this.disposedBusiness) return
+    if (this.disposedBusiness) return
     for (const context of this.businessPeers.values()) {
-      if (this.control.isSharedContext(context)) continue
+      if (this.control.isSharedContext(context) || !this.control.config(context.scope).identityTrust) continue
       const key = this.peerTrustKey(context)
       if (this.peerTrustChecks.has(key)) continue
       const task = (async () => {
-        const result = context.identity ? await new HttpIdentityTrustProvider(trustConfig).resolve(context.identity.evidence, AbortSignal.any([this.businessLifetime.signal, AbortSignal.timeout(1000)])) : undefined
-        if (this.disposedBusiness || (result?.kind === 'trusted' && result.subject.id === context.subject.id && result.subject.identitySource === context.subject.identitySource)) return
+        try {
+          await this.control.revalidateIdentity(context, AbortSignal.any([this.businessLifetime.signal, AbortSignal.timeout(1000)]))
+          return
+        } catch { if (this.disposedBusiness) return }
         await Promise.all([...this.businessPeers].filter(([, current]) => this.peerTrustKey(current) === key).map(async ([peer]) => { this.businessPeers.delete(peer); await peer.dispose() }))
       })().finally(() => { if (this.peerTrustChecks.get(key) === task) this.peerTrustChecks.delete(key) })
       this.peerTrustChecks.set(key, task)
@@ -475,7 +483,7 @@ export function registerBusinessInboxChecks(ctx: Context, control: BusinessContr
   })
 }
 
-export const name = 'harness-business-runtime'
+export const name = 'hep-business-runtime'
 export const inject = businessRuntimeInject
 const scheduleTools = new Set(['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_update', 'schedule_delete'])
 
@@ -529,14 +537,18 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     apiRoutes.set(path, handler)
     return () => { if (apiRoutes.get(path) === handler) apiRoutes.delete(path) }
   }
+  const readableSession = (base: BusinessContext, sessionId: string) => {
+    const context = control.sessionContext(base, sessionId)
+    control.assert(context, 'session:read', [{ kind: 'session', id: sessionId }])
+    return context
+  }
   const registerSessionApiRoute = (path: string, handler: BusinessApiHandler) => registerApiRoute(path, (req, res, base) => {
     const sessionId = new URL(req.url || '/', 'http://runtime').searchParams.get('sessionId')
     if (!sessionId) throw new Error('业务 API 缺少 Session')
-    const context = control.sessionContext(base, sessionId)
-    control.assert(context, 'session:read', [{ kind: 'session', id: sessionId }])
+    const context = readableSession(base, sessionId)
     return withBusinessContext(context, () => handler(req, res, context))
   })
-  ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }),
+  ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }), redactEvidence: redactText,
     requiresAuthentication: () => !control.isAnonymousInstance(config.binding),
     authorizeCurrentRequest: async (sessionId: string, message: Parameters<typeof admitScheduledMessage>[3], signal: AbortSignal) => {
       if (message.source?.kind === 'user') return { kind: 'direct' as const }
@@ -549,6 +561,11 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       return current ? { ...current.subject, expiresAt: current.identity?.expiresAt, shared: control.isSharedContext(current) } : undefined
     },
     registerApiRoute, registerSessionApiRoute,
+    withReadableSession: <T>(sessionId: string, read: () => T) => {
+      const base = currentBusinessContext()
+      if (!base) throw new Error('业务 API 缺少可信访问上下文')
+      return withBusinessContext(readableSession(base, sessionId), read)
+    },
     isTrustedChildSession: (parentId: string, childId: string) => trustedNativeChild(ctx, control, config.binding, parentId, childId),
     groupUrl: (id: string) => platformGroupUrl(config.assetRoot, id),
     groupFetch: (id: string, sessionId?: string) => connection.groupFetch(id, sessionId),
@@ -625,6 +642,49 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     return businessToolDeniedReason(exec, id => control.contextForSession(id), managedTools, localTools, resourceServers,
       Boolean(context && control.isUnrestrictedContext(context)))
   })
+  const binding = expectedControlBinding(config)
+  if (binding?.toolControl) {
+    function scoped(exec: { agent?: { session: { id: string } } }) {
+      const context = exec.agent && control.contextForSession(exec.agent.session.id)
+      if (!context || context.scope.workspaceId !== config.binding.workspaceId || context.scope.instanceId !== config.binding.instanceId ||
+        context.scope.runtimeGeneration !== config.binding.runtimeGeneration || context.sourceDigest !== config.binding.sourceDigest) throw new Error('control_subject_unbound')
+      control.assert(context, 'agent:access', [{kind:'agent',id:config.binding.agentId}])
+      return context
+    }
+    ctx.effect(() => installDispatchControl(ctx, {
+      binding,
+      currentClient: () => ctx.get('businessControlClient' as any) as BusinessControlClient | undefined,
+      subject(exec) {
+        const context = scoped(exec)
+        return {subject:controlDigest({ id:context.subject.id, evidence:context.identity?.evidence ?? null }), scope:context.scope.sessionId!, restrictionVersion:control.currentRestrictionVersion(),
+          expiresAt:context.identity ? Date.parse(context.identity.expiresAt) : Date.now() + binding.requestTimeoutMs}
+      },
+      async inspect(exec, signal) {
+        const context = scoped(exec)
+        await control.revalidateIdentity(context, signal)
+        signal.throwIfAborted()
+        const reason = businessToolDeniedReason(exec, id => control.contextForSession(id), managedTools, localTools, resourceServers,
+          control.isUnrestrictedContext(context))
+        if (reason) throw new Error(reason)
+      },
+      async authorize(exec, dispatch) {
+        const context = scoped(exec)
+        const current = control.config(context.scope)
+        // 平台 MCP 和资源操作由下游 MCP 入口核对真实服务、参数及版本。
+        const resource = exec.arguments && typeof exec.arguments === 'object' ? (exec.arguments as {server?: string}).server : undefined
+        if (managedTools.has(exec.name) || resource && resourceServers.has(resource) &&
+          ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(exec.name)) return dispatch(exec.signal)
+        const rule = current.operations?.find(item => item.serverId === 'dsh-native' && item.operationId === exec.name)
+        if (!rule && !current.riskAssessment && !current.accessAuthorization) return dispatch(exec.signal)
+        if (!rule) throw new Error('control_native_operation_unregistered')
+        const definition = ctx.tools.executable(exec.name, exec.agent as any, exec.toolSet as any)
+        if (!definition) throw new Error('control_tool_unavailable')
+        const operation = { serverId:'dsh-native', operationId:exec.name, kind:rule.kind, target:'dsh-tool:' + exec.name,
+          method:'TOOLS/CALL', args:exec.arguments, schemaDigest:controlDigest(definition.parameters).slice(7) }
+        return withBusinessContext(context, () => control.execute(operation, dispatch, exec.signal))
+      },
+    }))
+  }
   const approvals = createBusinessApprovalAdapter(ctx, control)
   const fetchHandler = connection.createSharedFetchHandler('/api')
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api', handler: async (req, res) => {
@@ -644,16 +704,19 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       const base = admission.context
       const requestPath = new URL(req.url || '/', 'http://runtime').pathname
       if (requestPath === businessFeedbackPath) {
-        if (config.feedbackMode !== true || !control.isDevelopmentInstance(config.binding)) throw new FeedbackCaptureError(404, '本实例未启用评测反馈模式')
-        if (req.method !== 'POST' || !req.headers['content-type']?.startsWith('application/json')) throw new FeedbackCaptureError(400, '反馈请求须使用 JSON POST')
-        const request = feedbackSelectionRequest(JSON.parse((await readBody(req)).toString('utf8')))
-        const context = control.sessionContext(base, request.session_id)
-        control.assert(context, 'session:read', [{ kind: 'session', id: request.session_id }])
-        const result = await readNativeFeedback({
-          persistence: ctx.get('sessionPersistence') as NativeFeedbackServices['persistence'],
-          feedback: ctx.get('messageFeedback') as NativeFeedbackServices['feedback'],
-        }, request, lifetime.signal)
-        await sendFetch(res, Response.json(result, { headers: { 'cache-control': 'no-store' } }))
+        const feedback = ctx.get('businessFeedback') as BusinessFeedbackService | undefined
+        let response: Response
+        if (config.feedbackMode !== true || !control.isDevelopmentInstance(config.binding)) {
+          response = Response.json({ error: '本实例未启用评测反馈模式' }, { status: 404 })
+        } else if (!feedback) {
+          response = Response.json({ error: '评测反馈取证服务未装载' }, { status: 503 })
+        } else if (req.method !== 'POST' || !req.headers['content-type']?.startsWith('application/json')) {
+          response = Response.json({ error: '反馈请求须使用 JSON POST' }, { status: 400 })
+        } else {
+          const body = await readBody(req)
+          response = await withBusinessContext(base, () => feedback.capture(body.toString('utf8'), lifetime.signal))
+        }
+        await sendFetch(res, response)
         return
       }
       const customRoute = apiRoutes.get(requestPath)
@@ -776,7 +839,6 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       await sendFetch(res, response)
     } catch (error) {
       if (res.headersSent) res.destroy()
-      else if (error instanceof FeedbackCaptureError) await sendFetch(res, Response.json({ error: error.message }, { status: error.status }))
       else {
         logBusinessSessionFailure(trace, stage, 403, error)
         res.writeHead(403, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: '业务请求被拒绝' }))

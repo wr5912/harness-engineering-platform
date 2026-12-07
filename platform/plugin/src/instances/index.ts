@@ -404,7 +404,16 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean; provider_registrations?: Array<{ id: string; kind: string; name?: string; description?: string }> }> {
+type ProviderDirectory = Pick<import('@deepseek-ai/cordis').Context['platformBusinessControl'], 'listServices' | 'resolveBindings'>
+type ProviderDirectorySource = () => ProviderDirectory | undefined
+function validateInstalledBindings(source: ProviderDirectorySource | undefined, bindings: InstanceActionRequest['provider_bindings']) {
+  if (!source || !bindings || !Object.values(bindings).some(Boolean)) return
+  const directory = source()
+  if (!directory) throw new Error('已选择控制提供方，但业务控制目录尚未装载')
+  directory.resolveBindings(bindings, 'web')
+}
+
+async function listSources(assetRoot: string, signal?: AbortSignal, directory?: ProviderDirectorySource): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean; provider_registrations?: Array<{ id: string; kind: string; name?: string; description?: string }> }> {
   const sources: RegisteredSource[] = []
   const business = businessSources(assetRoot)
   const versions = await businessVersionCatalogAsync(assetRoot, Object.keys(business.sources), signal)
@@ -434,11 +443,12 @@ async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ s
   }
   const access = await businessAccess(assetRoot).then(value => value, () => undefined)
   const businessGatewayAvailable = !!access
+  const installed = directory?.()?.listServices()
   const providerRegistrations = (access?.gateway as { providerRegistrations?: Array<{ id: string; kind: string; name?: string; description?: string }> } | undefined)?.providerRegistrations
   return { sources: sources.sort((a, b) => a.agent_id.localeCompare(b.agent_id)
       || Number(b.source_id.startsWith('business:')) - Number(a.source_id.startsWith('business:'))
       || b.experiment_id.localeCompare(a.experiment_id, 'en', { numeric: true })),
-    business_gateway_available: businessGatewayAvailable, ...(providerRegistrations ? { provider_registrations: providerRegistrations.map(({ id, kind, name, description }) => ({ id, kind, ...(name ? { name } : {}), ...(description ? { description } : {}) })) } : {}) }
+    business_gateway_available: businessGatewayAvailable, ...(providerRegistrations ? { provider_registrations: installed ?? providerRegistrations.map(({ id, kind, name, description }) => ({ id, kind, ...(name ? { name } : {}), ...(description ? { description } : {}), ...(directory ? { available: false } : {}) })) } : {}) }
 }
 
 async function manifestFor(assetRoot: string, name: string): Promise<Record<string, unknown> | null> {
@@ -975,13 +985,21 @@ function invalidItem(item: unknown, error: unknown): InstanceActionReceipt {
   }
 }
 
-export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPolicyProvider, reader?: InstanceRegistrationReader): ConnectionRpcHandler {
+export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPolicyProvider, reader?: InstanceRegistrationReader, directory?: ProviderDirectorySource): ConnectionRpcHandler {
   const external = createExternalInstancesHandler(assetRoot)
   const agentAccess = createAgentAccessManagement(assetRoot)
   const operations = createInstanceOperationStore(assetRoot, receipt => JSON.parse(redact(JSON.stringify(receipt))))
+  const preview = (request: InstanceActionRequest, signal: AbortSignal) => {
+    validateInstalledBindings(directory, request.provider_bindings)
+    return previewOne(assetRoot, request, signal, modelPolicy)
+  }
+  const execute = (request: InstanceActionRequest, signal?: AbortSignal) => {
+    validateInstalledBindings(directory, request.provider_bindings)
+    return runOne(assetRoot, request, signal, modelPolicy)
+  }
   const runWhenReady = (request: InstanceActionRequest, signal: AbortSignal) => operations.enqueue(() => {
     signal.throwIfAborted()
-    return runOne(assetRoot, request, signal, modelPolicy)
+    return execute(request, signal)
   })
   return async (endpoint, payload, signal, peer) => {
     if (endpoint.startsWith('runtime-images/')) {
@@ -1006,6 +1024,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
         if (bindings && (Object.keys(bindings).length > 4 || Object.entries(bindings).some(([kind, id]) =>
           !['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'].includes(kind)
           || id !== null && (typeof id !== 'string' || id.length > 100 || !NAME_RE.test(id))))) throw new Error('业务实例提供方绑定无效')
+        validateInstalledBindings(directory, bindings as InstanceActionRequest['provider_bindings'])
         const args = recover ? ['--recover'] : ['--bindings', JSON.stringify(bindings), ...(preview ? ['--preview'] : ['--expected', input.digest as string])]
         const result = await runDsh(assetRoot, ['provider-rebind', name, ...args], preview ? signal : undefined)
         return ok(JSON.parse(result.stdout))
@@ -1014,7 +1033,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       if (endpoint === 'start-operation') {
         const object = payloadObject(payload)
         const request = actionRequest(object)
-        return ok(operations.start(object.operation_id, request, () => runOne(assetRoot, request, undefined, modelPolicy)))
+        return ok(operations.start(object.operation_id, request, () => execute(request)))
       }
       if (endpoint === 'operation') {
         const object = payloadObject(payload)
@@ -1046,7 +1065,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
           name: row.name, agent_id: row.agent_id, state: normalizeInstanceState(row.state), provider_rebind_available: row.provider_rebind_available === true,
         })) })
       }
-      if (endpoint === 'sources') return ok(await listSources(assetRoot, signal))
+      if (endpoint === 'sources') return ok(await listSources(assetRoot, signal, directory))
       if (endpoint === 'url') {
         const name = assertName(payloadObject(payload).name)
         const manifest = await manifestFor(assetRoot, name)
@@ -1083,7 +1102,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
         if (generation !== undefined && (typeof generation !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(generation))) throw new Error('实例运行代次无效')
         return ok(await detail(assetRoot, assertName(object.name), signal, generation))
       }
-      if (endpoint === 'preview') return ok(await previewOne(assetRoot, actionRequest(payload), signal, modelPolicy))
+      if (endpoint === 'preview') return ok(await preview(actionRequest(payload), signal))
       if (endpoint === 'batch-preview') {
         const object = payloadObject(payload)
         if (!Array.isArray(object.items)) throw new Error('批量预览需要 items')
@@ -1092,7 +1111,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
           try {
             const request = actionRequest(item)
             previews.push({ name: request.name, operation: request.operation, ok: true,
-              value: await previewOne(assetRoot, request, signal, modelPolicy) })
+              value: await preview(request, signal) })
           } catch (error) {
             previews.push(invalidItem(item, error))
           }

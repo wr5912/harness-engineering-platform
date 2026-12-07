@@ -30,7 +30,7 @@ test('评测客户端随原生反馈弹窗登记和卸载，沿用该 Session �
     },
   }
   const require = createRequire(import.meta.url)
-  const bundle = new URL('../business/feedback/client.js', import.meta.url)
+  const bundle = new URL('../business/feedback/dist/client.js', import.meta.url)
   let client
   const loadModule = name => name === '@deepseek-ai/dsh-client-ui-primitives' ? {} : require(name)
   const loader = { load: ({ factory }) => { client = factory(loadModule) } }
@@ -57,7 +57,8 @@ test('评测客户端随原生反馈弹窗登记和卸载，沿用该 Session �
   assert.equal(session.nativeState, state)
   assert.equal(session.submit, nativeSubmit)
   assert.equal(session.currentFeedback, currentFeedback)
-  assert.deepEqual(rows.get(actions), [originalActions])
+  assert.ok(rows.get(actions).includes(originalActions))
+  assert.equal(rows.get(actions).find(entry => entry.options.id === 'hep-evaluation-feedback').inject('session-fixture').current, currentFeedback)
 
   remove(actions, originalActions)
   await Promise.resolve()
@@ -65,16 +66,17 @@ test('评测客户端随原生反馈弹窗登记和卸载，沿用该 Session �
   dispose()
 })
 
-test('首次取证及平台回传失败后仅重试评测反馈，原生评分只执行一次', async () => {
+test('原生提交后从独立面板保存所选轮次，取证与回传重试沿用一次评分', async () => {
   const target = { kind: 'message', messageId: 'reply-2', rating: 'negative' }
   let native = { target, category: null, text: '', submitting: false, failure: null, toast: 0 }, score, component
-  const calls = [], slots = [], effects = []
+  const calls = [], dialogState = [], panelState = [], effects = []
+  let slots = dialogState
   let cursor = 0, reads = 0, uploads = 0
   const react = {
     useState(initial) {
-      const index = cursor++
-      if (!(index in slots)) slots[index] = initial
-      return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
+      const state = slots, index = cursor++
+      if (!(index in state)) state[index] = initial
+      return [state[index], value => { state[index] = typeof value === 'function' ? value(state[index]) : value }]
     },
     useRef(initial) {
       const index = cursor++
@@ -87,18 +89,15 @@ test('首次取证及平台回传失败后仅重试评测反馈，原生评分�
       effects.push(() => { old?.dispose?.(); slots[index] = { deps, dispose: effect() } })
     },
   }
-  const field = { getAttribute: () => 'dialog.detail', after: () => {} }
-  const document = { querySelectorAll: () => [{ getAttribute: () => 'dialog.title', querySelectorAll: () => [field] }],
-    createElement: () => ({ isConnected: true, remove() {} }) }
   const require = createRequire(import.meta.url)
-  const load = name => name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node }
-    : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Button: 'button' } : require(name)
-  const bundle = new URL('../business/feedback/client.js', import.meta.url)
+  const load = name => name === 'react' ? react
+    : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Button: 'button', Modal: 'dialog', Toast: 'output' } : require(name)
+  const bundle = new URL('../business/feedback/dist/client.js', import.meta.url)
   const selectionSha = 'sha256:' + '2'.repeat(64)
   let client
   runInNewContext(readFileSync(bundle, 'utf8'), {
     window: { location: { pathname: '/agents/agent-a/instances/agent-a-dev/' }, __ModuleLoader__: { load: ({ factory }) => { client = factory(load) } } },
-    queueMicrotask, AbortSignal, document,
+    queueMicrotask, AbortSignal,
     async fetch(_url, options) {
       const body = JSON.parse(options.body)
       if (body.native_version === undefined) {
@@ -109,7 +108,7 @@ test('首次取证及平台回传失败后仅重试评测反馈，原生评分�
       calls.push('回传')
       assert.deepEqual(body, { session_id: 'session-fixture', message_id: 'reply-2', turn_count: 1, native_version: 'version-1', expected_selection_sha256: selectionSha })
       if (++uploads === 1) return Response.json({ error: '评测反馈存储暂不可用' }, { status: 503 })
-      return Response.json({ status: 'received' })
+      return Response.json({ status: 'duplicate', feedback_id: 'feedback-test', native_version: body.native_version })
     },
   })
   const props = {
@@ -122,29 +121,40 @@ test('首次取证及平台回传失败后仅重试评测反馈，原生评分�
     inject: () => id === 'feedback' ? { current: props.currentFeedback } : { hooks: { dialog: props.nativeState } } })
   client.apply({ effect: prepare => prepare(), slots: {
     entries: name => [entry(name === 'conversation.input.overlay' ? 'feedback-dialog' : 'feedback')],
-    subscribe: () => () => {}, register: (_options, render) => { component = render(props).type; return () => {} },
+    subscribe: () => () => {}, register: (options, render) => { if (options.id === 'feedback-dialog') component = render(props).type; return () => {} },
   } })
   await Promise.resolve()
-  function render() {
+  function render(state, renderComponent) {
     cursor = 0
-    const tree = component({ ...props, NativeDialog })
+    slots = state
+    const node = renderComponent()
     effects.splice(0).forEach(effect => effect())
-    return tree.props.children
+    return node
+  }
+  const renderDialog = () => render(dialogState, () => component({ ...props, NativeDialog })).props.children
+  function renderPanel() {
+    const panel = renderDialog()[1]
+    return render(panelState, () => panel.type(panel.props))
   }
   async function retry() {
-    const fields = render()[1]
-    const [, , , , , button] = fields.type(fields.props).props.children
+    const [fields] = renderPanel().props.children
+    const button = fields.type(fields.props).props.children.at(-1)
     assert.equal(button.props.children, '重试保存')
     button.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
   }
-  render()
-  await render()[0].props.submit()
+  assert.equal(renderDialog()[1], null)
+  await renderDialog()[0].props.submit()
+  assert.deepEqual(calls, ['原生评分'])
+  assert.equal(renderPanel().props.title, '评测反馈')
+  renderPanel().props.footer.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls, ['原生评分', '取证'])
   await retry()
   assert.deepEqual(calls, ['原生评分', '取证', '取证', '回传'])
   await retry()
   assert.deepEqual(calls, ['原生评分', '取证', '取证', '回传', '回传'])
+  assert.equal(renderDialog()[1], null)
 })
 
 function turn(turnNumber) {
@@ -317,7 +327,10 @@ test('读取原生反馈以持久化分支边界和当前原生版本为准', as
   version = 'version-2'
   await assert.rejects(readNativeFeedback(services, f.request, f.signal), { status: 409 })
   await assert.rejects(readNativeFeedback(services, { ...f.request, expected_selection_sha256: binding.sourceDigest }, f.signal), { status: 409 })
-  assert.equal(closed, 3)
+  await assert.rejects(readNativeFeedback({ ...services, feedback: {} }, f.request, f.signal), { status: 503 })
+  await assert.rejects(readNativeFeedback({ ...services, feedback: { list: async () => ({ ok: true, value: [] }) } }, f.request, f.signal), { status: 503 })
+  await assert.rejects(readNativeFeedback({ ...services, feedback: { list: async () => { throw new Error('暂不可用') } } }, f.request, f.signal), { status: 503 })
+  assert.equal(closed, 5)
 })
 
 test('网关可信登记填入归属，重复投影只保存一条反馈并拒绝同版本不同内容', async t => {

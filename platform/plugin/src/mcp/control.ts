@@ -45,7 +45,7 @@ export function managedDispatch(assetRoot: string): ManagedDispatch {
     const context = currentBusinessContext(), provider = control.config().riskAssessment
     // 明确配置的验收 fixture 只向同来源模拟服务附加观察标签；标签没有授权效力。
     if (!context || control.isManagement(context) || !provider?.testRunId
-      || new URL(target).origin !== new URL(provider.endpoint).origin) return {}
+      || !provider.endpoint || new URL(target).origin !== new URL(provider.endpoint).origin) return {}
     return { 'X-Test-Run-Id': provider.testRunId, 'X-Control-Subject-Id': context.subject.id }
   }
   return execute

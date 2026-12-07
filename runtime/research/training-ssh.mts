@@ -1,7 +1,7 @@
 import { workspaceLocalPath } from '../../platform/paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { chmodSync, closeSync, createReadStream, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, createReadStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer, isIP } from 'node:net'
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,8 +28,8 @@ function remotePath(root: string, path: string) {
   requireValue(result === base || result.startsWith(`${base}/`), 'REMOTE_PATH_OUTSIDE_SERVER_WORKDIR')
   return result
 }
-export function readCommandCard(file: string, workDir: string): Card {
-  const card = json(file)
+export function readCommandCard(file: string, workDir: string, bytes = readFileSync(file)): Card {
+  const card = JSON.parse(bytes.toString('utf8'))
   requireValue(plain(card) && Object.keys(card).every(key => ['cwd', 'argv', 'env', 'unset_env', 'requires'].includes(key)), 'COMMAND_CARD_FIELDS_INVALID')
   requireValue(typeof card.cwd === 'string' && Array.isArray(card.argv) && card.argv[0] && card.argv.every((value: unknown) => typeof value === 'string' && !value.includes('\0')), 'COMMAND_CARD_ARGV_INVALID')
   remotePath(workDir, card.cwd)
@@ -50,9 +50,10 @@ export function readSshCredential(assetRoot: string, reference: string): Credent
     && (value.identity_file === undefined || typeof value.identity_file === 'string' && isAbsolute(value.identity_file)), 'SSH_KEY_CREDENTIAL_INVALID')
   return value
 }
-function server(assetRoot: string, id: string) {
+function server(assetRoot: string, id: string, expected?: TrainingServer) {
   const directory = readTrainingServerDirectory(assetRoot), found = directory.servers.find(server => server.id === id)
   requireValue(found, 'TRAINING_SERVER_NOT_REGISTERED')
+  requireValue(!expected || JSON.stringify(expected) === JSON.stringify(found), 'TRAINING_SERVER_BINDING_MISMATCH')
   return { server: found, revision: directory.revision }
 }
 function transport(assetRoot: string, selected: TrainingServer): Transport {
@@ -110,14 +111,13 @@ function command(connection: Transport, script: string, follow = false): Promise
 function save(file: string, receipt: Receipt, first = false) {
   mkdirSync(dirname(resolve(file)), { recursive: true })
   receipt.updated_at = now()
-  if (first) {
-    const fd = openSync(file, 'wx', 0o600)
+  const temporary = `${file}.${randomUUID()}.tmp`
+  try {
+    const fd = openSync(temporary, 'wx', 0o600)
     try { writeFileSync(fd, JSON.stringify(receipt, null, 2) + '\n'); fsyncSync(fd) } finally { closeSync(fd) }
-  } else {
-    const temporary = `${file}.${randomUUID()}.tmp`
-    try { writeFileSync(temporary, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); renameSync(temporary, file) }
-    finally { rmSync(temporary, { force: true }) }
-  }
+    if (first) linkSync(temporary, file)
+    else renameSync(temporary, file)
+  } finally { rmSync(temporary, { force: true }) }
 }
 function loadReceipt(root: string, file: string): Receipt {
   const receipt = json(file) as Receipt, current = server(root, receipt.server_id)
@@ -130,9 +130,11 @@ export function runnerScript(card: Card, directory: string): string {
   const run = ['env', ...card.unset_env.flatMap(key => ['-u', key]), '--', ...Object.entries(card.env).map(([key, value]) => `${key}=${value}`), ...card.argv].map(shellQuote).join(' ')
   return `#!/bin/sh\numask 077\nfinish() { code=$?; printf '%s\\n' "$code" > ${shellQuote(`${directory}/exit-code.tmp`)}; mv ${shellQuote(`${directory}/exit-code.tmp`)} ${shellQuote(`${directory}/exit-code`)}; }\ntrap finish EXIT\ntrap 'exit 143' TERM HUP INT\nprintf '%s\\n' "$$" > ${shellQuote(`${directory}/pid`)}\nawk '{print $22}' "/proc/$$/stat" > ${shellQuote(`${directory}/start-time`)}\ncd ${shellQuote(card.cwd)} || exit 125\n${run} &\nchild=$!\nwait "$child"\nexit $?\n`
 }
-export function launchScript(card: Card, directory: string, cardSha: string): string {
+export function launchScript(card: Card, directory: string, cardSha: string, outputDirectory?: string): string {
   const body = Buffer.from(runnerScript(card, directory)).toString('base64')
-  return `set -eu\numask 077\nmkdir -p ${shellQuote(posix.dirname(directory))}\nmkdir ${shellQuote(directory)} || exit 73\nprintf '%s' ${shellQuote(body)} | base64 -d > ${shellQuote(`${directory}/runner.sh`)}\nprintf '%s\\n' ${shellQuote(cardSha)} > ${shellQuote(`${directory}/card-sha256`)}\nnohup setsid sh ${shellQuote(`${directory}/runner.sh`)} > ${shellQuote(`${directory}/output.log`)} 2>&1 </dev/null &\nfor attempt in 1 2 3 4 5 6 7 8 9 10; do test -s ${shellQuote(`${directory}/start-time`)} && break; sleep 0.1; done\n`
+  const claim = outputDirectory ? `mkdir -- ${shellQuote(outputDirectory)} || exit 73\nprintf '%s\\n' ${shellQuote(posix.basename(directory))} > ${shellQuote(posix.join(outputDirectory, '.hep-training-job'))}\n` : ''
+
+  return `set -eu\numask 077\nmkdir -p ${shellQuote(posix.dirname(directory))}\nmkdir ${shellQuote(directory)} || exit 73\n${claim}printf '%s' ${shellQuote(body)} | base64 -d > ${shellQuote(`${directory}/runner.sh`)}\nprintf '%s\\n' ${shellQuote(cardSha)} > ${shellQuote(`${directory}/card-sha256`)}\nnohup setsid sh ${shellQuote(`${directory}/runner.sh`)} > ${shellQuote(`${directory}/output.log`)} 2>&1 </dev/null &\nfor attempt in 1 2 3 4 5 6 7 8 9 10; do test -s ${shellQuote(`${directory}/start-time`)} && break; sleep 0.1; done\n`
 }
 /** 验证实际/proc出生时间、进程组及runner路径；不能只凭PID发送信号。 */
 export function statusScript(receipt: Pick<Receipt, 'remote' | 'card_sha256'>, cancel = false): string {
@@ -140,6 +142,7 @@ export function statusScript(receipt: Pick<Receipt, 'remote' | 'card_sha256'>, c
   return `set -u
 dir=${dir}
 if ! test -d "$dir"; then printf 'HSSH_STATE=not_found\\n'; exit 0; fi
+if ! test -s "$dir/card-sha256"; then printf 'HSSH_STATE=unknown\\n'; exit 0; fi
 if ! test "$(cat "$dir/card-sha256" 2>/dev/null)" = ${shellQuote(receipt.card_sha256!)}; then printf 'HSSH_STATE=identity_mismatch\\n'; exit 0; fi
 pid=$(cat "$dir/pid" 2>/dev/null)
 start=$(cat "$dir/start-time" 2>/dev/null)
@@ -150,11 +153,12 @@ if test -f "$dir/cancel-requested"; then
   if test -s "$dir/exit-code"; then printf 'HSSH_EXIT='; cat "$dir/exit-code"; fi
   exit 0
 fi
-if test -s "$dir/exit-code"; then printf 'HSSH_STATE=completed\\nHSSH_EXIT='; cat "$dir/exit-code"; exit 0; fi
-if ! test -r "/proc/$pid/stat"; then printf 'HSSH_STATE=unknown\\n'; exit 0; fi
+completed() { test -s "$dir/exit-code" || return 1; printf 'HSSH_STATE=completed\\nHSSH_EXIT='; cat "$dir/exit-code"; exit 0; }
+completed || :
+if ! test -r "/proc/$pid/stat"; then completed || :; printf 'HSSH_STATE=unknown\\n'; exit 0; fi
 actual=$(awk '{print $22}' "/proc/$pid/stat")
 pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
-if ! test "$actual" = "$start" || ! test "$pgid" = "$pid" || ! tr '\\000' '\\n' < "/proc/$pid/cmdline" | grep -F -x -- ${runner} >/dev/null; then printf 'HSSH_STATE=identity_mismatch\\n'; exit 0; fi
+if ! test "$actual" = "$start" || ! test "$pgid" = "$pid" || ! tr '\\000' '\\n' < "/proc/$pid/cmdline" | grep -F -x -- ${runner} >/dev/null; then completed || :; printf 'HSSH_STATE=identity_mismatch\\n'; exit 0; fi
 printf 'HSSH_PID=%s\\nHSSH_START=%s\\n' "$pid" "$start"
 ${cancel ? `touch "$dir/cancel-requested"
 /bin/kill -TERM -- "-$pid"
@@ -184,22 +188,27 @@ async function observe(connection: Transport, receipt: Receipt, cancel = false) 
   if (found.EXIT !== undefined) receipt.exit_code = Number(found.EXIT)
   return receipt
 }
-export async function executeCard(root: string, serverId: string, cardFile: string, receiptFile: string): Promise<Receipt> {
+export async function executeCard(root: string, serverId: string, cardFile: string, receiptFile: string, options: { detached?: boolean; expectedCardSha256?: string; outputDirectory?: string; jobId?: string; expectedServer?: TrainingServer } = {}): Promise<Receipt> {
   requireValue(!existsSync(receiptFile), 'EXECUTION_RECEIPT_ALREADY_EXISTS_CHECK_STATUS')
-  const selected = server(root, serverId), card = readCommandCard(cardFile, selected.server.workDir), id = randomUUID(), stamp = now()
+  const selected = server(root, serverId, options.expectedServer), bytes = readFileSync(cardFile), card = readCommandCard(cardFile, selected.server.workDir, bytes), id = options.jobId ?? randomUUID(), stamp = now()
+  requireValue(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id), 'TRAINING_JOB_ID_INVALID')
+  if (options.outputDirectory) remotePath(selected.server.workDir, options.outputDirectory)
+  const cardDigest = hash(bytes)
+  requireValue(!options.expectedCardSha256 || options.expectedCardSha256 === cardDigest, 'PREPARED_COMMAND_CHANGED')
   const receipt: Receipt = { schema_version: 1, operation: 'exec', id, server_id: serverId, server: selected.server, directory_revision: selected.revision,
-    card_sha256: hash(readFileSync(cardFile)), card_path: resolve(cardFile), status: 'preparing', created_at: stamp, updated_at: stamp,
+    card_sha256: cardDigest, card_path: resolve(cardFile), status: 'preparing', created_at: stamp, updated_at: stamp,
     remote: posix.join(selected.server.workDir, '.harness-training-ssh', id) }
   const connection = transport(root, selected.server)
-  save(receiptFile, receipt, true)
+  try { save(receiptFile, receipt, true) } catch (error) { connection.cleanup(); throw error }
   let interrupted = false, admitted = false, cancelling: Promise<unknown> | undefined
   const stop = () => { interrupted = true; if (admitted && !cancelling) cancelling = observe(connection, receipt, true).catch(() => { receipt.status = 'unknown' }) }
   process.on('SIGTERM', stop); process.on('SIGINT', stop)
   try {
-    const launched = await command(connection, launchScript(card, receipt.remote, receipt.card_sha256!))
+    const launched = await command(connection, launchScript(card, receipt.remote, receipt.card_sha256!, options.outputDirectory))
     requireValue(launched.code === 0, launched.error ?? 'SSH_LAUNCH_TRANSPORT_FAILED_CHECK_STATUS')
     await observe(connection, receipt); save(receiptFile, receipt)
     admitted = true
+    if (options.detached) return receipt
     process.stdout.write(JSON.stringify({ receipt: resolve(receiptFile), id, status: receipt.status, pid: receipt.pid ?? null }) + '\n')
     if (interrupted) stop()
     if (receipt.status === 'running' && receipt.pid) {
@@ -410,6 +419,23 @@ export async function inspectExecution(root: string, receiptFile: string, cancel
   const receipt = loadReceipt(root, receiptFile), connection = transport(root, receipt.server)
   try { await observe(connection, receipt, cancel); save(receiptFile, receipt); return receipt }
   finally { connection.cleanup() }
+}
+/** 提供方从受信的内部探针读取执行环境及产物事实，公共入口只接受领域参数。 */
+export async function inspectTrainingHost(root: string, serverId: string, probe: string, expectedServer?: TrainingServer) {
+  const selected = server(root, serverId, expectedServer), connection = transport(root, selected.server)
+  try {
+    const result = await command(connection, probe)
+    requireValue(result.code === 0, result.error ?? 'TRAINING_HOST_PROBE_FAILED')
+    return result.stdout
+  } finally { connection.cleanup() }
+}
+/** 以持久请求中的固定身份恢复观察；丢失调用方 SSH 回执时仍查询最初的远端目录。 */
+export async function inspectBoundTraining(root: string, serverId: string, id: string, cardSha: string, cancel = false, expectedServer?: TrainingServer) {
+  requireValue(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) && /^[a-f0-9]{64}$/.test(cardSha), 'TRAINING_JOB_ID_INVALID')
+  const selected = server(root, serverId, expectedServer), connection = transport(root, selected.server), time = now()
+  const receipt: Receipt = { schema_version: 1, operation: 'exec', id, server_id: serverId, server: selected.server, directory_revision: selected.revision,
+    status: 'unknown', created_at: time, updated_at: time, card_sha256: cardSha, remote: posix.join(selected.server.workDir, '.harness-training-ssh', id) }
+  try { return await observe(connection, receipt, cancel) } finally { connection.cleanup() }
 }
 async function remoteDigest(connection: Transport, file: string) {
   const response = await command(connection, `set -eu\ntest -f ${shellQuote(file)}\nsha256sum -- ${shellQuote(file)}\n`)

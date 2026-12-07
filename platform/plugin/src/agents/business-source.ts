@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
+import { closeSync, constants, openSync, existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import { tryConfigLock } from '../../../env/file-lock.mts'
 import { workspaceLocalRelativePath } from '../../../paths.mts'
 import { load } from 'js-yaml'
 import { businessAgentsRoot } from '../workspace.ts'
@@ -8,6 +9,8 @@ import { candidateDigest, candidateFiles, candidateSnapshotAsync, dataPath, atom
 import { harnessSource } from './version-source.ts'
 import { assetText } from './asset-text.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
+import { validateCaseIds } from '../evaluation/case-ids.ts'
+import { parseEvaluationDocument } from '../evaluation/document-parser.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from './business-asset-contract.ts'
 
@@ -109,8 +112,9 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
 export function runtimeSource(root: string, selector: string, commit?: string): Record<string, any> {
   if (selector.startsWith('business:')) {
     const source = businessSource(root, selector)
-    if (source.variant_id && commit && source.source_commit !== commit.replace(/^git:/, '')) throw new Error('算力变体的固定 Git 提交不一致')
-    if (commit && source.source_commit !== commit.replace(/^git:/, '')) console.error(`业务来源 warning: 固定提交与业务 Git tag 不一致，继续使用实际 tag 来源：${source.source_commit} / ${commit.replace(/^git:/, '')}`)
+    if (commit && source.source_commit !== commit.replace(/^git:/, '')) {
+      throw new Error(source.variant_id ? '算力变体的固定 Git 提交不一致' : '固定提交与业务 Git tag 不一致；当前工作树不接受 source_ref')
+    }
     return source
   }
   throw new Error('研究版本已停用，请选择 business-agents 中的智能体或 Git tag')
@@ -289,6 +293,18 @@ export function businessAsset(root: string, selector: string, path: string) {
 
 /** 同一批先核对、后写入；失败恢复原文件，不向数据仓保存 Harness 副本。 */
 export async function businessEdit(root: string, selector: string, edits: Record<string, any>[], preview = false, signal?: AbortSignal) {
+  if (preview) return editBusinessAssets(root, selector, edits, true, signal)
+  const source = businessSource(root, selector)
+  if (source.tag) throw new AssetOperationError('read_only', 'Git tag 和固定提交为只读快照，请编辑当前工作树')
+  const directory = dataPath(source.repository_root, source.asset_root)
+  const descriptor = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    if (!tryConfigLock(descriptor)) throw new AssetOperationError('conflict', '同一业务资产正在保存，请回读当前内容')
+    return await editBusinessAssets(root, selector, edits, false, signal)
+  } finally { closeSync(descriptor) }
+}
+
+async function editBusinessAssets(root: string, selector: string, edits: Record<string, any>[], preview: boolean, signal?: AbortSignal) {
   if (!Array.isArray(edits) || !edits.length) throw new AssetOperationError('invalid_request', '缺少 edits')
   const paths = new Set<string>()
   const rows = edits.map(edit => {
@@ -325,6 +341,13 @@ export async function businessEdit(root: string, selector: string, edits: Record
   for (const row of rows) {
     assetLocation(root, selector, row.original.path)
     assetLocation(root, selector, row.path)
+    if (row.rel === 'evaluation.md' && row.content !== null) {
+      const parsed = await parseEvaluationDocument(root, row.content, signal)
+      const before = row.original.rel === 'evaluation.md' ? row.before : null
+      const existing = before ? (await parseEvaluationDocument(root, before.toString('utf8'), signal)).catalog : []
+      try { validateCaseIds(existing, parsed.catalog) }
+      catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
+    }
     if (row.rel === 'harness.yaml') {
       let harness: Record<string, any>
       try { harness = load(row.content!) as Record<string, any> }
@@ -351,6 +374,12 @@ export async function businessEdit(root: string, selector: string, edits: Record
         }
         written.push(row)
         if (row.moved) rmSync(row.original.file)
+      }
+      for (const row of written) {
+        const current = existsSync(row.file) ? sha256(readFileSync(row.file)) : null
+        if (current !== (row.content === null ? null : sha256(row.content)) || row.moved && existsSync(row.original.file)) {
+          throw new AssetOperationError('conflict', '保存后回读发现变化，请核对业务仓中的实际内容')
+        }
       }
     } catch (error) {
       for (const row of written.reverse()) {
