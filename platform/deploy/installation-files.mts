@@ -101,19 +101,25 @@ export function verifiedArchive(directory: string, entry: ArchiveFile): string {
   return archive
 }
 
-function restorePlan(location: InstallationLocation, directory: string, archives: ArchiveFile[]) {
+export function verifiedRootArchives(location: InstallationLocation, directory: string, archives: ArchiveFile[]) {
   if (archives.length !== location.roots.length || new Set(archives.map(entry => entry.id)).size !== archives.length) {
     throw new Error('备份文件根清单不完整')
   }
   return location.roots.map(root => {
     const item = archives.find(entry => entry.id === root.id)
     if (!item) throw new Error(`缺少 ${root.id} 备份归档`)
+    return { root, archive: verifiedArchive(directory, item) }
+  })
+}
+
+function restorePlan(location: InstallationLocation, directory: string, archives: ArchiveFile[]) {
+  return verifiedRootArchives(location, directory, archives).map(({ root, archive }) => {
     const target = resolve(root.path)
     const existed = existsSync(target)
     if (existed && (!lstatSync(target).isDirectory() || realpathSync(target) !== target || readdirSync(target).length)) {
       throw new Error(`恢复目标须为空目录：${target}`)
     }
-    return { id: root.id, archive: verifiedArchive(directory, item), target, mode: existed ? lstatSync(target).mode & 0o777 : undefined,
+    return { id: root.id, archive, target, mode: existed ? lstatSync(target).mode & 0o777 : undefined,
       staged: '', moved: false }
   })
 }

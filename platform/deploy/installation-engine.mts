@@ -10,7 +10,7 @@ import { updateBundle } from './bundle-update.mts'
 import { readUpdateActivity } from './update.mts'
 import { readManifest, sha256File } from './manifest.mts'
 import { safeRelative } from './fsutil.mts'
-import { archiveDirectory, backupCapacity, containedBy, installedLocation, repositoryState, restoreDirectories, verifiedArchive, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
+import { archiveDirectory, backupCapacity, containedBy, installedLocation, repositoryState, restoreDirectories, verifiedArchive, verifiedRootArchives, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
 import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, verifyDockerEmpty, type DockerState } from './installation-docker.mts'
 import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostState } from './installation-host.mts'
 import { managedState } from '../lifecycle.mts'
@@ -256,7 +256,7 @@ export async function restoreInstallation(directory: string, dryRun = false) {
   directory = resolve(directory)
   const value = readBackup(directory)
   if (dryRun) {
-    for (const archive of value.files) verifiedArchive(directory, archive)
+    verifiedRootArchives(value.installation, directory, value.files)
     for (const { provider, entry } of await providerStates(value)) await provider.verify?.(value.installation, entry.state, entry.receipt, directory)
     for (const volume of value.docker.volumes) {
       if (!volume.archive) throw new Error(`命名卷 ${volume.name} 缺少备份归档`)

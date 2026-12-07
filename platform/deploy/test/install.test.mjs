@@ -144,6 +144,12 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
     assert.equal(replacement.status, 'installed')
     assert.ok(replacement.backup)
     assert.equal((await restoreInstallation(replacement.backup, true)).status, 'planned')
+    const manifestPath = join(replacement.backup, 'backup-manifest.json')
+    const backupBytes = readFileSync(manifestPath), incomplete = JSON.parse(backupBytes)
+    incomplete.files.pop()
+    writeFileSync(manifestPath, JSON.stringify(incomplete))
+    try { await assert.rejects(restoreInstallation(replacement.backup, true), /文件根清单不完整/) }
+    finally { writeFileSync(manifestPath, backupBytes) }
     assert.equal(existsSync(oldSession), false)
     assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), '新发行夹具')
     assert.equal((await uninstallInstallation(opts)).status, 'uninstalled')
