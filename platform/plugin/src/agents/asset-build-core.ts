@@ -33,7 +33,7 @@ export async function compileManagedAsset(input: { candidate: string; entry: str
   const standardLock = JSON.parse(readFileSync(join(program, 'runtime/adapters/dsh-container/standalone-deps/package.json'), 'utf8')).dependencies ?? {}
   const standardImports = new Map<string, { file: string; version: string; directory: string }>(), declarations = new Map<string, string>()
   const prepareCommand = `platform/dsh-deploy release-prepare --environment lab --kind platform --program-root ${program}`
-  const options: import('typescript').CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+  const options: import('typescript').CompilerOptions = { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, skipLibCheck: true, noEmit: true, allowImportingTsExtensions: true,
     esModuleInterop: true, resolveJsonModule: true, types: ['node'], typeRoots: [join(modules, '@types')], baseUrl: program,
     paths: { [SDK]: [runtime], ...(!input.legacyWorkflow ? { '@deepseek-ai/*': [join(modules, '@deepseek-ai/*')] } : {}) } }
