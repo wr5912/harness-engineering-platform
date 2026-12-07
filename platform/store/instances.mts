@@ -9,6 +9,7 @@ import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { createStore, readDatabaseUrl } from './store.mts'
 import { withReadStore, type UseReadStore } from './read-pool.mts'
 import { invalidateGatewayProjection, projectedRegistration, writeGatewayProjection } from './gateway-projection.mts'
+import { invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection } from '../plugin/src/business-control/authority.ts'
 import { gatewayProjectionPath, readGatewayProjection } from '../plugin/src/business-control/route-projection.ts'
 import { appendAuditEvent } from './audit.mts'
 import { backupDigest, readCutoverTarget, reject } from './cutover-evidence.mts'
@@ -346,6 +347,20 @@ export function refreshInstanceGatewayProjection(dataRoot: string, urlFile: stri
   return useInstanceDatabase(dataRoot, urlFile, projectInstanceGateway)
 }
 
+async function lockBusinessSessionProjection(db: InstanceStore, workspace: InstanceScope, generationChanged: boolean) {
+  if (!generationChanged && readBusinessAuthorityProjection(workspace.root)) return false
+  // 业务快照在 REPEATABLE READ 下持有此行的共享锁。发布新行版本可让等待中的旧快照失效，
+  // 防止它在实例事务提交后将旧会话写回文件。实例变化不改变访问限制版本号。
+  const locked = await sql`update hep.business_control_epochs e set restriction_version = e.restriction_version
+    from hep.domain_imports d where e.workspace_id = ${workspace.id} and d.workspace_id = e.workspace_id
+    and d.domain = 'business-control' and d.activated_at is not null returning e.workspace_id`.execute(db)
+  return locked.rows.length > 0
+}
+
+function runtimeGeneration(payload: InstancePayload) {
+  return (payload.business_control as { runtime_generation?: string } | undefined)?.runtime_generation ?? null
+}
+
 export async function saveInstance(dataRoot: string, urlFile: string, payload: InstancePayload, expectedGeneration?: string) {
   const name = nonempty(payload.name) ?? ''
   const result = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
@@ -354,6 +369,8 @@ export async function saveInstance(dataRoot: string, urlFile: string, payload: I
     const previous = (await sql<{ payload: InstancePayload }>`select payload from hep.instances
       where workspace_id = ${workspace.id} and name = ${row.name} and deleted_at is null`.execute(transaction)).rows[0]?.payload
     const routeChanged = JSON.stringify(projectedRegistration(previous)) !== JSON.stringify(projectedRegistration(payload))
+    const businessProjection = previous !== undefined && await lockBusinessSessionProjection(transaction, workspace,
+      runtimeGeneration(previous) !== runtimeGeneration(payload))
     if (expectedGeneration) {
       const matching = (await sql<{ id: string }>`select id from hep.instances where workspace_id = ${workspace.id}
         and name = ${row.name} and deleted_at is null and payload->>'sdk_operation_id' = ${expectedGeneration} for update`.execute(transaction)).rows[0]
@@ -376,9 +393,10 @@ export async function saveInstance(dataRoot: string, urlFile: string, payload: I
     if (!previous) await appendAuditEvent(transaction, workspace.id, { actor: 'instance-registry', action: 'create',
       objectKind: 'instance', objectId: id, outcome: 'registered', detail: { name: row.name } })
     if (routeChanged) invalidateGatewayProjection(dataRoot)
-    return { id, routeChanged }
+    if (businessProjection) invalidateBusinessAuthorityProjection(dataRoot)
+    return { id, routeChanged, businessProjection }
   }))
-  if (result.routeChanged) await refreshAfterMutation(dataRoot, urlFile)
+  await refreshAfterMutation(dataRoot, urlFile, result.routeChanged, result.businessProjection)
   return { id: result.id }
 }
 
@@ -407,15 +425,22 @@ export async function confirmInstanceLifecycle(dataRoot: string, urlFile: string
   if (routeChanged) await refreshAfterMutation(dataRoot, urlFile)
 }
 
-async function refreshAfterMutation(dataRoot: string, urlFile: string) {
-  try { await refreshInstanceGatewayProjection(dataRoot, urlFile) }
-  catch (error) { throw new Error('实例登记事务已提交，网关路由投影仍不可用，请核对实例登记后重新生成投影', { cause: error }) }
+async function refreshAfterMutation(dataRoot: string, urlFile: string, routeChanged = true, businessProjection = false) {
+  const tasks: Array<{ name: string; work: Promise<unknown> }> = []
+  if (routeChanged) tasks.push({ name: '网关路由', work: refreshInstanceGatewayProjection(dataRoot, urlFile) })
+  if (businessProjection) tasks.push({ name: '业务会话',
+    work: import('./business-control.mts').then(module => module.refreshBusinessProjection(dataRoot, urlFile)) })
+  const results = await Promise.allSettled(tasks.map(task => task.work))
+  const failed = results.flatMap((result, i) => result.status === 'rejected' ? [{ name: tasks[i].name, cause: result.reason }] : [])
+  if (failed.length) throw new AggregateError(failed.map(item => item.cause),
+    `实例登记事务已提交，${failed.map(item => item.name).join('、')}投影仍不可用，请核对实例登记后重新生成投影`)
 }
 
 export async function deleteInstanceRegistration(dataRoot: string, urlFile: string, name: string) {
   if (!namePattern.test(name)) throw new Error('实例名无效')
   const result = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
     await lockInstanceRoutes(transaction, workspace)
+    const businessProjection = await lockBusinessSessionProjection(transaction, workspace, true)
     const removed = await sql<RegisteredInstance>`update hep.instances set status = 'deleted', deleted_at = now(), updated_at = now()
       where workspace_id = ${workspace.id} and name = ${name} and deleted_at is null returning id, payload`.execute(transaction)
     for (const { id } of removed.rows) {
@@ -426,8 +451,9 @@ export async function deleteInstanceRegistration(dataRoot: string, urlFile: stri
     }
     const routeChanged = removed.rows.some(row => projectedRegistration(row.payload) !== null)
     if (routeChanged) invalidateGatewayProjection(dataRoot)
-    return { deleted: removed.rows.length === 1, routeChanged }
+    if (businessProjection) invalidateBusinessAuthorityProjection(dataRoot)
+    return { deleted: removed.rows.length === 1, routeChanged, businessProjection }
   }))
-  if (result.routeChanged) await refreshAfterMutation(dataRoot, urlFile)
+  await refreshAfterMutation(dataRoot, urlFile, result.routeChanged, result.businessProjection)
   return { deleted: result.deleted }
 }

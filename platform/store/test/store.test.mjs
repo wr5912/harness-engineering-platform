@@ -1,9 +1,9 @@
 import { installCatalogFixture } from '../../testkit/mcp-catalog.mts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -11,6 +11,7 @@ import { createStore, inspectStore, migrateStore, readDatabaseUrl } from '../sto
 import { backupDatabase, backupWorkspaceDatabase, restoreDatabase } from '../backup.mts'
 import { activateInstanceDatabase, confirmInstanceLifecycle, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } from '../instances.mts'
 import { readInstanceRegistration } from '../registration.mts'
+import { readBusinessAuthorityProjection } from '../../plugin/src/business-control/authority.ts'
 import { readGatewayProjection } from '../../plugin/src/business-control/route-projection.ts'
 import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, persistBusinessRestriction,
   persistBusinessSessions, planBusinessControlImport, reconcileBusinessAuthority, refreshBusinessProjection } from '../business-control.mts'
@@ -484,6 +485,77 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       { timeout: 60000 }, () => verifyInstanceCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await t.test('业务控制正式切换在事务内绑定备份和锁后的运行代次',
       { timeout: 60000 }, () => verifyBusinessControlCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
+    await t.test('实例换代和删除同步业务会话投影，缓存写失败可按原操作重试', async t => {
+      const workspace = 'workspace-session-projection', data = join(root, 'session-projection'), agent = 'fixture-agent'
+      mkdirSync(data)
+      writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
+      await sql`insert into hep.workspaces (id, root, host) values (${workspace}, ${data}, ${hostname()})`.execute(app)
+      await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
+        values (${workspace}, 'instances', ${'1'.repeat(64)}, 0, now()), (${workspace}, 'business-control', ${'2'.repeat(64)}, 0, null)`.execute(app)
+      await sql`insert into hep.business_control_epochs (workspace_id, restriction_version) values (${workspace}, 7)`.execute(app)
+      const row = (name, generation) => ({ name, asset_root: data, agent_id: agent, profile: 'sdk', route_ready: false,
+        business_control: { runtime_generation: generation, source_digest: 'sha256:' + '3'.repeat(64) } })
+      const save = (name, gen) => saveInstance(data, appFile, row(name, gen))
+      const remove = name => deleteInstanceRegistration(data, appFile, name)
+      const joinSession = async (name, gen, id) => {
+        const binding = { workspaceId: workspace, agentId: agent, instanceId: name, runtimeGeneration: gen,
+          sourceDigest: row(name, gen).business_control.source_digest, sessionId: id, subjectId: 'operator', createdAt: new Date().toISOString() }
+        await persistBusinessSessions(data, appFile, binding, [binding])
+      }
+      const cached = () => readBusinessAuthorityProjection(data)
+      await save('staged-fixture', 'one')
+      await save('staged-fixture', 'two')
+      assert.equal((await remove('staged-fixture')).deleted, true)
+      assert.equal(cached(), undefined)
+      await sql`update hep.domain_imports set activated_at = now(), external_access_imported = true,
+        external_management_imported = true, external_audit_imported = true where workspace_id = ${workspace}
+        and domain = 'business-control'`.execute(app)
+
+      const assertCache = async ids => {
+        assert.deepEqual(cached().sessions.map(s => s.sessionId), ids)
+        assert.equal(cached().restrictionVersion, 7)
+        assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
+      }
+      const rename = fs.renameSync, destination = join(data, '.local/cache/business-control.cache.json')
+      async function writeFailure(operation) {
+        const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+          if (to === destination) throw new Error('合成投影写入失败')
+          return rename(from, to)
+        })
+        syncBuiltinESMExports()
+        try { await assert.rejects(operation, /事务已提交.*业务会话投影/) }
+        finally { fault.mock.restore(); syncBuiltinESMExports() }
+        assert.equal(cached(), undefined)
+      }
+
+      await save('stable-fixture', 'one')
+      await save('changing-fixture', 'one')
+      await joinSession('stable-fixture', 'one', 'stable')
+      await joinSession('changing-fixture', 'one', 'old')
+      await refreshBusinessProjection(data, appFile)
+      await assertCache(['old', 'stable'])
+      await writeFailure(() => save('changing-fixture', 'two'))
+      await assert.rejects(joinSession('changing-fixture', 'one', 'stale'), /运行代次/)
+      await save('changing-fixture', 'two')
+      await assertCache(['stable'])
+      await joinSession('changing-fixture', 'two', 'new')
+      await refreshBusinessProjection(data, appFile)
+      await assertCache(['new', 'stable'])
+      await assert.rejects(app.transaction().setIsolationLevel('repeatable read').execute(async old => {
+        await sql`select restriction_version from hep.business_control_epochs where workspace_id = ${workspace}`.execute(old)
+        await save('changing-fixture', 'three')
+        // 与业务快照使用同一行级锁；较早的快照此时不能再发布旧会话。
+        await sql`select restriction_version from hep.business_control_epochs where workspace_id = ${workspace} for share`.execute(old)
+      }), { code: '40001' })
+      await assertCache(['stable'])
+      await joinSession('changing-fixture', 'three', 'last')
+      await refreshBusinessProjection(data, appFile)
+      await writeFailure(() => remove('changing-fixture'))
+      assert.equal((await remove('changing-fixture')).deleted, false)
+      await assertCache(['stable'])
+      assert.deepEqual((await sql`select session_id from hep.business_sessions s join hep.instances i on i.id = s.instance_id
+        where i.workspace_id = ${workspace} order by session_id`.execute(app)).rows.map(s => s.session_id), ['last', 'new', 'old', 'stable'])
+    })
     await app.destroy()
     app = undefined
     await t.test('已验证运行端观察按原事件保存审计，断库保持重试和身份隔离',
