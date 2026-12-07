@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { request as httpRequest } from 'node:http'
 import test from 'node:test'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 // 固定 Runtime 的 CJS 和 ESM 包共享依赖，顺序装载避免同一依赖并行初始化。
 const { Context, Service } = await import('@deepseek-ai/cordis')
@@ -14,6 +17,8 @@ const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-pro
 const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
 const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
 const plugin = await import('../lib/index.js')
+const platformContext = await import('../lib/context.js')
+const platformPersistence = await import('../lib/persistence-postgres.js')
 const evaluation = await import('../lib/hep-evaluation.js')
 const business = await import('../lib/hep-business-control.js')
 const { registerMcpRoutes } = await import('../lib/platform-mcp-manager.js')
@@ -106,7 +111,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   const loaded = root.plugin(plugin, { openBrowser: false, printUrl: false, surfaceContext: false })
   await loaded
   assert.equal(loaded.state, 2)
-  for (const module of [evaluation, business, { inject: ['hepModules', 'platformMcp', 'connection', 'webServer'], apply: registerMcpRoutes }]) {
+  for (const module of [platformContext, platformPersistence, evaluation, business, { inject: ['hepModules', 'platformMcp', 'connection', 'webServer'], apply: registerMcpRoutes }]) {
     const mounted = root.plugin(module)
     await mounted
     assert.equal(mounted.state, 2)

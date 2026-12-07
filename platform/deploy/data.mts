@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { managerHome } from '../manager-home.mts'
 
 export interface DataRootCheck {
   workspaceId?: string
@@ -8,7 +9,7 @@ export interface DataRootCheck {
 }
 
 function countSkills(root: string): number {
-  const directory = join(root, '.agents', 'skills')
+  const directory = join(managerHome(root), 'skills')
   if (!existsSync(directory) || !statSync(directory).isDirectory()) return 0
   return readdirSync(directory).filter(name => existsSync(join(directory, name, 'SKILL.md'))).length
 }

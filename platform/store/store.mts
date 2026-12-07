@@ -50,19 +50,6 @@ export function createStore(connectionString: string, reusable = false): Store {
   return new Kysely({ dialect: new PostgresDialect({ pool }) })
 }
 
-const readStores = new Map<string, { connectionString: string; db: Store }>()
-
-/** 高频只读入口共用连接池，凭据更换后下一次读取使用新连接。 */
-export function sharedReadStore(file: string): Store {
-  const connectionString = readDatabaseUrl(file)
-  const previous = readStores.get(file)
-  if (previous?.connectionString === connectionString) return previous.db
-  const db = createStore(connectionString, true)
-  readStores.set(file, { connectionString, db })
-  if (previous) void previous.db.destroy().catch(() => { /* 替换后的连接池无需复用。 */ })
-  return db
-}
-
 function migrations() {
   return readdirSync(migrationsDir).filter(file => /^\d{4}_[a-z0-9_]+\.sql$/.test(file)).sort().map(file => {
     const source = readFileSync(new URL(file, migrationsDir), 'utf8')
@@ -80,6 +67,11 @@ export async function inspectStoreSchema(db: Store, expected = migrations()): Pr
   const actual = await installedRevisions(db)
   const ready = actual.length === expected.length && actual.every((item, i) => item.name === expected[i].name && item.sha256 === expected[i].sha256)
   return { state: ready ? 'ready' : 'schema_mismatch', expected: expected.map(item => item.name), applied: actual.map(item => item.name) }
+}
+
+export function createStoreSchemaInspector() {
+  const expected = migrations()
+  return (db: Store) => inspectStoreSchema(db, expected)
 }
 
 export async function inspectStore(file = databaseUrlFile()): Promise<StoreStatus> {

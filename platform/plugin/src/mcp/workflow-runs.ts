@@ -259,6 +259,7 @@ export function workflowRuns(root: string) {
       versionId: value.version.versionId, workflow: value.version.workflow, toolName: value.version.toolName,
       implementationDigest: value.version.implementationDigest, digest: value.version.digest,
       contractDigest: value.version.contractDigest, flowDigest: value.version.flowDigest,
+      provider: value.version.provider, providers: value.version.providers,
       sourceDigest: value.version.sourceDigest, gitCommit: value.version.gitCommit, gitDirty: value.version.gitDirty,
       programCommit: value.version.programCommit, programDirty: value.version.programDirty,
     } : value.version

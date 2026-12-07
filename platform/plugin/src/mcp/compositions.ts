@@ -9,13 +9,25 @@ export { COMPOSITION_SERVICE_ID } from './connections.ts'
 export type { ThreatBindings, ThreatStage } from './extension.ts'
 
 export type CompositionStep = { id: string; compositionId: string; versionId: string; inputMap: Record<string, unknown>; when?: 'always' | 'five_source' | 'claimed' | 'completed' }
+export type CompositionProviderReference = { namespace: string; id: string; version: string; sourceDigest: string }
 export type CompositionConfig = {
   toolName: string; title: string; description: string; connectionId: string; flow?: 'soc-asset-alerts'; alertsConnectionId?: string
   kind?: 'threat-stage' | 'composite' | 'workflow'; stage?: ThreatStage; bindings?: ThreatBindings; steps?: CompositionStep[]
   workflow?: string; connections?: Record<string, string>; options?: Record<string, any>
   implementation?: string
+  provider?: CompositionProviderReference
   engine?: 'lfx'; flowDigest?: string
   readonly?: boolean
+}
+
+export function compositionProviderReference(value: unknown): CompositionProviderReference {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('组合提供方标识无效')
+  const { namespace, id, version, sourceDigest } = value as Partial<CompositionProviderReference>
+  if (typeof namespace !== 'string' || !/^[a-z][a-z0-9.-]{0,79}$/.test(namespace)
+    || typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,79}$/.test(id)
+    || typeof version !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9.+:-]{0,127}$/.test(version)
+    || typeof sourceDigest !== 'string' || !/^[0-9a-f]{64}$/.test(sourceDigest)) throw new Error('组合提供方标识无效')
+  return { namespace, id, version, sourceDigest }
 }
 export type LegacyCompositionContract = { contract: CompositionContract; contractDigest: string; sourceDigest: string }
 export type CompositionVersion = {
@@ -51,7 +63,8 @@ export function compositionConfig(value: any): CompositionConfig {
   if (value.engine !== undefined && (value.engine !== 'lfx' || kind !== 'workflow' || !workflow)) throw new Error('LFX 需要代码工作流身份')
   if (value.flowDigest !== undefined && (value.engine !== 'lfx' || !/^[0-9a-f]{64}$/.test(value.flowDigest))) throw new Error('LFX 发布摘要无效')
   if (value.readonly !== undefined && (!workflow || typeof value.readonly !== 'boolean')) throw new Error('工作流只读声明无效')
-  const base = { toolName, title: title.trim(), description, connectionId, ...(value.readonly === undefined ? {} : { readonly: value.readonly }), ...(value.implementation ? { implementation: value.implementation } : {}), ...(workflow ? { workflow, ...(value.connections ? { connections: value.connections } : {}), ...(value.options ? { options: value.options } : {}) } : {}) }
+  if (value.provider !== undefined && !workflow && kind !== 'threat-stage' && !flow) throw new Error('编排没有可绑定的提供方能力')
+  const base = { toolName, title: title.trim(), description, connectionId, ...(value.readonly === undefined ? {} : { readonly: value.readonly }), ...(value.implementation ? { implementation: value.implementation } : {}), ...(workflow ? { workflow, ...(value.connections ? { connections: value.connections } : {}), ...(value.options ? { options: value.options } : {}) } : {}), ...(value.provider !== undefined ? { provider: compositionProviderReference(value.provider) } : {}) }
   if (kind === 'workflow') return { ...base, kind, ...(value.engine ? { engine: value.engine, ...(value.flowDigest ? { flowDigest: value.flowDigest } : {}) } : {}) }
   if (kind === 'threat-stage') {
     if (!['collect', 'infer', 'writeback', 'report'].includes(stage)) throw new Error('威胁分析阶段无效')

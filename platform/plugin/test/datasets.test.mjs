@@ -40,7 +40,7 @@ function fixture(experimentId = 'business:alpha') {
   process.env.HARNESS_PROGRAM_ROOT = root
   const tag = experimentId.includes('@') ? decodeURIComponent(experimentId.split('@')[1]) : undefined
   const workspace = createBusinessRepository(root, {tag})
-  write(join(root, '.local/platform-home', '.agents/skills/decision-sample-extraction/SKILL.md'), '---\nname: decision-sample-extraction\n---\n\n从当前轨迹提取候选，保留人工复核。\n')
+  write(join(root, '.local/platform-home', 'skills/decision-sample-extraction/SKILL.md'), '---\nname: decision-sample-extraction\n---\n\n从当前轨迹提取候选，保留人工复核。\n')
   write(join(root, '.local/platform-home', 'AGENTS.md'), '平台管理助手，使用数据侧抽取方法。\n')
   write(join(root, '.local/platform-home', 'docs/harness-research/decision-samples.md'), '保持决策前材料，逐题复核，不能评价不可见答复。\n')
   const base = id => `evolution/runs/${id}`
@@ -233,7 +233,7 @@ test('预览后变更任一来源依赖，即使trace不变也拒绝apply且无�
 })
 
 test('Harness技能、AGENTS和直接方法来源在确认前固定，历史保存后不要求当前方法永久不变', async () => {
-  for (const path of ['AGENTS.md', '.agents/skills/decision-sample-extraction/SKILL.md', 'docs/harness-research/decision-samples.md']) await withFixture(async fx => {
+  for (const path of ['AGENTS.md', 'skills/decision-sample-extraction/SKILL.md', 'docs/harness-research/decision-samples.md']) await withFixture(async fx => {
     const proposed = await preview(fx, await source(fx))
     write(join(fx.root, '.local/platform-home', path), '修改后的方法。\n')
     await assert.rejects(() => apply(fx, proposed), /Harness 来源发生变化/)

@@ -65,6 +65,8 @@ const implementationDefine = { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stri
 const platformBuild = await build({
   entryPoints: {
     index: 'src/index.ts',
+    context: 'src/plugins/context.ts',
+    'persistence-postgres': 'src/plugins/persistence-postgres.ts',
     'hep-gateway': 'src/modules/gateway.ts',
     'hep-business-control': 'src/modules/business.ts',
     'hep-evaluation': 'src/modules/evaluation.ts',

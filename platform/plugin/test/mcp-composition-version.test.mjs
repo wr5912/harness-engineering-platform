@@ -59,6 +59,7 @@ async function openGroup(t, root, adapter, names) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   const context = new Context()
+  context.provide('platformPersistence', { mcpContracts: () => undefined })
   context.provide('agents', {})
   context.provide('tools', {})
   context.provide('webServer', { port: server.address().port, register: route => { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })

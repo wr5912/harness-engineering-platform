@@ -68,6 +68,14 @@ export interface FeedbackCaseDraft {
   basis: string
 }
 
+export interface FeedbackCaseInclusion {
+  caseId: string
+  kind: FeedbackCaseLink | 'created'
+  baseSha256: string | null
+  previewSha256: string
+  inputSha256: string
+}
+
 export interface FeedbackStore {
   receive(input: FeedbackRecordInput, trace?: FeedbackTraceArchive): Promise<FeedbackReceiveResult>
   get(id: string): Promise<FeedbackRecord | undefined>
@@ -78,8 +86,10 @@ export interface FeedbackStore {
   saveCaseDraft(id: string, sourceDigest: string, draft: FeedbackCaseDraft): Promise<boolean>
   markPendingReview(id: string): Promise<FeedbackRecord | undefined>
   reject(id: string): Promise<FeedbackRecord | undefined>
-  remove(id: string, checkCase: (record: FeedbackRecord) => Promise<void>): Promise<'deleted' | 'linked' | 'missing'>
-  applyCase<T extends { ok: boolean }>(id: string, caseId: string, apply: (record: FeedbackRecord) => Promise<T>, kind?: FeedbackCaseLink): Promise<T | undefined>
+  remove(id: string, checkCase: (record: FeedbackRecord) => Promise<void>): Promise<'deleted' | 'linked' | 'in-flight' | 'missing'>
+  caseInclusion(id: string, agentId: string): Promise<FeedbackCaseInclusion | undefined>
+  applyCase<T extends { ok: boolean }>(id: string, intent: FeedbackCaseInclusion,
+    apply: (record: FeedbackRecord, persist: () => Promise<boolean>) => Promise<T>): Promise<T | undefined>
 }
 
 type FeedbackRow = Omit<FeedbackRecord, 'selected_turn_ids' | 'turn_evidence' | 'created_at' | 'updated_at'> & {
@@ -87,6 +97,7 @@ type FeedbackRow = Omit<FeedbackRecord, 'selected_turn_ids' | 'turn_evidence' | 
   turn_evidence: unknown
   created_at: Date
   updated_at: Date
+  case_inclusion?: FeedbackCaseInclusion | null
 }
 
 function rowValue(row: FeedbackRow): FeedbackRecord {
@@ -138,7 +149,7 @@ function conflictError(): never {
   throw Object.assign(new Error('反馈幂等键已用于不同内容'), { code: 'feedback_idempotency_conflict' })
 }
 
-/** 反馈只进入结构化事实表，永远不改写业务仓中的 evaluation.md。 */
+/** 反馈数据和纳入意图由 PostgreSQL 保存，用例文件由业务资产入口维护。 */
 export function createFeedbackStore(dataRoot: string, urlFile = evaluationDatabase(programRoot())): FeedbackStore | undefined {
   if (!urlFile) return undefined
   const workspace = workspaceIdentity(dataRoot)
@@ -151,7 +162,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
   }
   async function lockFeedback(transaction: Store, id: string) {
     await assertWorkspace(transaction, workspace)
-    const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
+    const { rows: [row] } = await sql<FeedbackRow>`select ${columns}, case_inclusion from hep.feedback_records
       where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null for update`.execute(transaction)
     return row
   }
@@ -213,7 +224,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         await assertWorkspace(db, workspace)
         const { rows: [row] } = await sql<FeedbackRow>`update hep.feedback_records set state = 'rejected', updated_at = now()
           where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null
-            and state in ('received', 'pending-review', 'retryable', 'rejected')
+            and state in ('received', 'pending-review', 'retryable', 'rejected') and case_inclusion is null
           returning ${columns}`.execute(db)
         return row ? rowValue(row) : undefined
       })
@@ -223,6 +234,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         const row = await lockFeedback(transaction, id)
         if (!row) return 'missing'
         if (row.applied_case_id || row.state === 'accepted') return 'linked'
+        if (row.case_inclusion) return 'in-flight'
         await checkCase(rowValue(row))
         // 保留防重身份与分页位置，清除用户填写的反馈和归档证据。
         await sql`update hep.feedback_records set deleted_at = now(), updated_at = now(), category = null, note = null,
@@ -234,16 +246,55 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         return 'deleted'
       }))
     },
-    applyCase(id, caseId, apply, kind) {
-      return use(db => db.transaction().execute(async transaction => {
-        const row = await lockFeedback(transaction, id)
-        if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === caseId
-          && (row.case_link_kind ?? undefined) === kind)) return undefined
-        const result = await apply(rowValue(row))
-        if (result.ok && row.state === 'pending-review') await sql`update hep.feedback_records
-          set state = 'accepted', applied_case_id = ${caseId}, case_link_kind = ${kind ?? null}, updated_at = now()
-          where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
-        return result
+    caseInclusion(id, agentId) {
+      return use(async db => {
+        await assertWorkspace(db, workspace)
+        const { rows: [row] } = await sql<{ case_inclusion: FeedbackCaseInclusion | null }>`select case_inclusion from hep.feedback_records
+          where workspace_id = ${workspace.id} and id = ${id} and agent_id = ${agentId}
+            and state in ('pending-review', 'accepted') and deleted_at is null`.execute(db)
+        return row?.case_inclusion ?? undefined
+      })
+    },
+    applyCase(id, intent, apply) {
+      const kind = intent.kind === 'created' ? null : intent.kind
+      return use(db => db.connection().execute(async connection => {
+        await assertWorkspace(connection, workspace)
+        const { rows: [target] } = await sql<{ agent_id: string }>`select agent_id from hep.feedback_records
+          where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null`.execute(connection)
+        if (!target) return undefined
+        // 同一智能体的反馈纳入共用评测文件，按文件归属串行。文件操作在数据库事务以外执行。
+        const key = `${workspace.id}:feedback-inclusion:${target.agent_id}`
+        await sql`select pg_advisory_lock(hashtextextended(${key}, 0))`.execute(connection)
+        try {
+          const row = await connection.transaction().execute(transaction => lockFeedback(transaction, id))
+          if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === intent.caseId
+            && (row.case_link_kind ?? null) === kind)) return undefined
+          const stored = row.case_inclusion
+          if (stored && (stored.caseId !== intent.caseId || stored.kind !== intent.kind
+            || stored.previewSha256 !== intent.previewSha256 || stored.inputSha256 !== intent.inputSha256
+            || intent.baseSha256 !== stored.baseSha256 && intent.baseSha256 !== stored.previewSha256)) return undefined
+          let reserved = Boolean(stored) || row.state === 'accepted'
+          const result = await apply(rowValue(row), async () => {
+            if (!reserved) {
+              const { rows } = await sql`update hep.feedback_records set case_inclusion = ${JSON.stringify(intent)}::jsonb, updated_at = now()
+                where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null
+                  and state = 'pending-review' and case_inclusion is null returning id`.execute(connection)
+              reserved = rows.length === 1
+            }
+            return reserved
+          })
+          if (result.ok && row.state === 'pending-review') {
+            if (!reserved) return undefined
+            const { rows } = await sql`update hep.feedback_records
+              set state = 'accepted', applied_case_id = ${intent.caseId}, case_link_kind = ${kind}, updated_at = now()
+              where workspace_id = ${workspace.id} and id = ${id} and deleted_at is null
+                and state = 'pending-review' and case_inclusion is not null returning id`.execute(connection)
+            if (rows.length !== 1) return undefined
+          }
+          return result
+        } finally {
+          await sql`select pg_advisory_unlock(hashtextextended(${key}, 0))`.execute(connection)
+        }
       }))
     },
     list(filter = {}) {
@@ -289,7 +340,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         await assertWorkspace(db, workspace)
         const { rows } = await sql`update hep.feedback_records set case_draft = ${JSON.stringify(draft)}::jsonb
           where workspace_id = ${workspace.id} and id = ${id} and source_digest = ${sourceDigest} and deleted_at is null
-            and state in ('received', 'pending-review') and turn_evidence <> '[]'::jsonb
+            and state in ('received', 'pending-review') and turn_evidence <> '[]'::jsonb and case_inclusion is null
           returning id`.execute(db)
         return rows.length === 1
       })

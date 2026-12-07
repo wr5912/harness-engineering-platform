@@ -55,7 +55,8 @@ async function resolvedVersion(root: string, resolved: ResolvedView, catalog: Ca
 
 function candidateDigest(resolved: ResolvedView) {
   const { config, sourceDigest, contractDigest } = resolved
-  return config.flowDigest ?? compositionExecutionDigest({ config, sourceDigest, contractDigest })
+  if (!config.provider && config.flowDigest) return config.flowDigest
+  return compositionExecutionDigest({ config, sourceDigest, contractDigest })
 }
 
 function versionDefinition(resolved: ResolvedView, catalog: Catalog, compositionId: string,
@@ -135,6 +136,7 @@ async function listState(registry: McpRegistry, assetRoot: string, compositionsF
     draftBindingError: drafts.error,
     publishedService: publishedCompositionService(catalog, { ...catalog, compositions: compositions.filter(entry => entry.published && entry.binding) }),
     extension: registry.extension?.id ? { id: registry.extension.id, flow: Boolean(registry.extension.flow), stages: Boolean(registry.extension.threat), workflows: Object.entries(registry.extension.workflows ?? {}).map(([id, workflow]) => ({ id, inputSchema: workflow.inputSchema })) } : null,
+    providers: registry.extension?.providerSnapshot?.().list() ?? [],
     revision,
     implementation: await compositionVersion(assetRoot, undefined, registry.extension),
   }

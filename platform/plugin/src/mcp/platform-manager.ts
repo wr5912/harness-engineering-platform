@@ -1,17 +1,18 @@
 // 平台 MCP 管理独占 OpenAPI 接入、上游 HTTPS 调用和组合编排执行器。
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '../plugins/persistence-postgres.ts'
 import { performance } from 'node:perf_hooks'
 import * as manager from 'harness-mcp-platform-gateway'
 import { loadOpenApi } from 'harness-mcp-manager-openapi'
-import { workspaceConfigPath } from '../workspace.ts'
+import { workspaceConfigPath, workspaceIdentity } from '../workspace.ts'
 import { publishedCompositionService, readCompositions } from './compositions.ts'
 import { executableCatalog } from './extension.ts'
+import { createCompositionProviderRegistry } from './composition-providers.ts'
 import { inspectDraftBinding } from './draft-bindings.ts'
 import { createPublishedCompositionClient } from './index.ts'
 import { createManagedMcpHandler } from './native.ts'
 import { applyManager, type ManagerConfig } from './manager.ts'
 import { registerMcpRoutes } from '../modules/mcp-routes.ts'
-import { createMcpContractStore } from '../../../store/mcp-contracts.mts'
 import { saveMcpRegistry } from '../../../store/mcp-credentials.mts'
 import { databaseUrlFile } from '../../../store/store.mts'
 import { startMcpContractMonitor } from './contract-monitor.ts'
@@ -26,12 +27,13 @@ function toolError(value: unknown): ContractError | undefined {
   if (result.isError || typeof result.status === 'number' && result.status >= 400) return classifyContractError(result, 'tool_error').error
 }
 
-export const { name, inject, validateConfiguration } = manager
+export const { name, validateConfiguration } = manager
+export const inject = [...manager.inject, 'platformPersistence']
 export { registerMcpRoutes } from '../modules/mcp-routes.ts'
 // 数据工作区维护可写配置，不向原生 Settings 暴露 Config。
 export function apply(ctx: Context, config: ManagerConfig) {
   const dataRoot = process.env.HARNESS_ASSET_ROOT
-  const contracts = dataRoot ? createMcpContractStore(dataRoot) : undefined
+  const contracts = ctx.platformPersistence.mcpContracts()
   let monitor: ReturnType<typeof startMcpContractMonitor> | undefined
   const observeInvocation = contracts ? async <T>(serverId: string, operationId: string, dispatch: () => Promise<T>) => {
     const started = performance.now()
@@ -51,17 +53,15 @@ export function apply(ctx: Context, config: ManagerConfig) {
   } : undefined
   applyManager(ctx, config, {
     manager,
+    compositionProviders: dataRoot ? createCompositionProviderRegistry(workspaceIdentity(dataRoot).id) : undefined,
     mcpLocalTransport: { ownsAddress: ownsLocalAddressAsync, fetch: serverFetch },
     ...contractTools(contracts),
     publishedService(assetRoot, extension) {
       const { catalog, revision } = readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json'))
       const { compositions: drafts, error: draftBindingError } = inspectDraftBinding(assetRoot)
       const available = executableCatalog(catalog, extension)
-      const supported = new Set(available.compositions.map(item => item.id))
       // 虚拟服务登记只提供路由身份，冻结合同和制品可用性由真实发现入口核验。
-      const published = catalog.compositions.filter(item => item.published && (supported.has(item.id)
-        || item.published.engine === 'lfx' && Boolean(extension.lfxAdapter || extension.loadFrozenWorkflow)))
-      return { ...publishedCompositionService({ ...catalog, compositions: [...published.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }),
+      return { ...publishedCompositionService({ ...catalog, compositions: [...available.compositions.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }),
         publicationRevision: revision, draftBindingError }
     },
     compositionClient(assetRoot, servers, extension) {

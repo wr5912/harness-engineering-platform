@@ -26,17 +26,19 @@ function fixture() {
   const initial = '# 业务评测\n\n## 基础\n\n#### U-CASE-001 原用例\n\n**用户输入**\n\n> ping\n\n**预期**\n\n返回 pong。\n\n## 其他\n\n#### U-CASE-002 其他用例\n\n**用户输入**\n\n> 查询目录\n\n**预期**\n\n返回目录。\n'
   write(evaluation, initial)
   const reads = [], writes = []
+  let feedbackInclusion = false
   let source = { run_id: runId, manifest: { agent_id: 'alpha', source_id: experiment, experiment_id: experiment, status: 'completed' }, cases: [{ case_id: 'U-CASE-001', frozen: { title: '原失败输入', inputs: ['原运行输入'], expected_behavior: '旧预期不自动采纳' }, trials: [{ verdict: 'failed' }], output: ['实际失败回答绝不作为预期'] }] }
   const handler = createCaseManagementHandler(root, {
     readRun: async id => { reads.push(id); return source },
     checkFeedbackSource: async (id, agent, digest) => id === feedbackId && agent === 'alpha' && digest === feedbackDigest,
+    checkFeedbackInclusion: async () => feedbackInclusion,
     applyEvaluation: async (id, content, expected) => {
       assert.equal(id, experiment)
       assert.equal(hash(readFileSync(evaluation, 'utf8')), expected)
       writes.push({ id, content, expected }); writeFileSync(evaluation, content)
     },
   })
-  return { root, evaluation, initial, handler, reads, writes, setSource: value => { source = value } }
+  return { root, evaluation, initial, handler, reads, writes, setSource: value => { source = value }, confirmFeedback: () => { feedbackInclusion = true } }
 }
 async function call(fx, endpoint, body = {}) { return fx.handler(endpoint, { experiment_id: experiment, ...body }, new AbortController().signal) }
 async function payload(fx, changes = {}) {
@@ -73,6 +75,10 @@ test('反馈来源只写入既有用例合同，冻结差异并拒绝重复登�
   const stale = await call(fx, 'cases/create', { ...draft, title: '预览后修改的名称', expected_preview_sha256: preview.value.sha256 })
   assert.equal(stale.error.code, 'conflict')
   assert.equal(fx.writes.length, 0)
+  const unconfirmed = await call(fx, 'cases/create', { ...draft, expected_preview_sha256: preview.value.sha256 })
+  assert.equal(unconfirmed.error.code, 'conflict')
+  assert.equal(fx.writes.length, 0)
+  fx.confirmFeedback()
   const saved = await call(fx, 'cases/create', { ...draft, expected_preview_sha256: preview.value.sha256 })
   assert.equal(saved.ok, true, JSON.stringify(saved))
   const context = await call(fx, 'cases/create-context', { source_feedback_id: feedbackId })

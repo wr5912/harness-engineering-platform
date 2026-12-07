@@ -260,6 +260,27 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       assert.equal(await admission(request(300, 400, 'missed')), false)
       assert.equal(await admission(request(450, 600, 'native-before-observed-next')), true)
       assert.equal(await admission(resumed), false)
+
+      const secondTask = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e123'
+      const thirdTask = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e124'
+      for (const batchTask of [secondTask, thirdTask]) {
+        assert.equal(await admission({ kind: 'register', taskId: batchTask, revision: at(0), nextAt: at(100), promptDigest }), true)
+      }
+      const occurrence = (taskId, digest = promptDigest) => ({
+        taskId, promptDigest: digest, occurrenceAt: at(100), deliveredAt: at(110), revision: at(110), nextAt: at(300),
+      })
+      const batch = { kind: 'admit-batch', messageId: 'batch', occurrences: [occurrence(secondTask), occurrence(thirdTask)] }
+      assert.equal(await admission({ ...batch, occurrences: [occurrence(secondTask), occurrence(thirdTask, 'b'.repeat(64))] }), false)
+      assert.deepEqual((await Promise.all([admission(batch), admission(batch)])).sort(), [false, true])
+      const observed = await sql`select task_id from hep.native_schedule_occurrences where message_id = 'batch' order by task_id`.execute(app)
+      assert.deepEqual(observed.rows.map(row => row.task_id), [secondTask, thirdTask])
+      assert.equal(await admission({ ...request(230, 300, 'batch'), taskId: secondTask }), false)
+      const legacyInsert = task => sql`insert into hep.native_schedule_occurrences
+        (workspace_id, instance_id, runtime_generation, task_id, message_id, scheduled_at)
+        values (${session.workspaceId}, ${session.instanceId}, ${session.runtimeGeneration}, ${task}, 'legacy-message', ${at(300)}::timestamptz)
+        on conflict do nothing returning task_id`.execute(app)
+      assert.deepEqual((await legacyInsert(secondTask)).rows, [{ task_id: secondTask }])
+      assert.deepEqual((await legacyInsert(thirdTask)).rows, [])
     })
     await persistBusinessSessions(data, appFile, session, [{ ...session, sessionId: 'recorded-session' }])
     const activeBusiness = await loadBusinessAuthority(data, appFile)

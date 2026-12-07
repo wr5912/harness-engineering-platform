@@ -103,7 +103,7 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
     checks.push({ id: 'profile', status: 'missing', detail: profile })
   } else {
     const patch = readFileSync(profile, 'utf8')
-    const expected = join(home, '.agents', 'skills')
+    const expected = join(home, 'skills')
     checks.push({
       id: 'profile-skills',
       status: patch.includes(expected) ? 'ok' : 'mismatch',

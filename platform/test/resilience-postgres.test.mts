@@ -47,7 +47,7 @@ function writeJson(file: string, value: unknown) {
 
 function prepareWorkspace(data: string, home: string, id: string, gateway: string, modelOrigin: string) {
   const profile = join(home, 'profiles/harness-platform')
-  for (const directory of [profile, join(home, '.agents/skills'), join(data, 'config'), workspaceLocalPath(data, 'credentials'), join(data, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(data, 'config'), workspaceLocalPath(data, 'credentials'), join(data, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   copyFileSync(join(source, 'platform/profile/package.json'), join(profile, 'package.json'))

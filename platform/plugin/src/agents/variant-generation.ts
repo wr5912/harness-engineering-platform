@@ -68,6 +68,12 @@ function own(root: string, request: unknown, session: string) {
   return value
 }
 
+function recoveryRecord(root: string, request: unknown, agentId: unknown) {
+  const value = stored(root, request)
+  if (!value || value.request_id !== request || value.agent_id !== agentId) fail('not_found', '当前工作区没有该智能体的变体生成请求')
+  return value
+}
+
 function seedDraft(repository: string, target: string, parent: ReturnType<typeof businessDetail>) {
   if (existsSync(target)) {
     if (!lstatSync(target).isDirectory() || !existsSync(dataPath(target, 'harness.yaml'))) fail('conflict', '目标目录已有其他内容')
@@ -129,6 +135,19 @@ export function variantGenerationStatus(root: string, request: unknown, session:
   return output(own(root, request, session))
 }
 
+export function variantRecoveryStatus(root: string, input: Fields) {
+  return output(recoveryRecord(root, input.request_id, input.agent_id))
+}
+
+/** 恢复已固定的资产登记。草稿仍由原任务处理，其资产确认边界保持有效。 */
+export function recoverVariantRegistration(root: string, input: Fields, signal?: AbortSignal) {
+  const value = recoveryRecord(root, input.request_id, input.agent_id)
+  if (!value.asset_commit || !fixed.test(value.asset_commit) || !value.built_sha256 || !hex.test(value.built_sha256)) {
+    fail('conflict', '生成请求的资产尚未固定，请回到原生成任务')
+  }
+  return finalizeVariantGeneration(root, input, value.session_id, signal)
+}
+
 export async function verifyVariantAssets(root: string, sourceId: string, signal?: AbortSignal) {
   let detail
   try { detail = businessDetail(root, sourceId) }
@@ -182,8 +201,8 @@ export async function finalizeVariantGeneration(root: string, body: Fields, sess
     save(root, value)
     return value
   })
-  if (frozen.variant) return output(frozen)
   if (frozen.built_sha256 !== digest) fail('conflict', '固定变体摘要与生成回执不一致')
+  if (frozen.variant) return output(frozen)
   const fixedSource = businessSelector({ ...target, tag: frozen.asset_commit! })
   const verified = await verifyVariantAssets(root, fixedSource, signal)
   if (verified.digest !== 'sha256:' + digest) fail('invalid_asset', '固定变体资产与生成回执不一致')

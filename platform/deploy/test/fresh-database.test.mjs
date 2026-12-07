@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { activateFreshDatabase } from '../fresh-database.mts'
 import { loadEnvironment, setEnvironment } from '../../env/config.mts'
 import { reconcileBusinessAuthority } from '../../store/business-control.mts'
@@ -13,10 +14,16 @@ import { corePostgresImage, corePostgresPaths, corePostgresResources, initialize
 import { evaluationDatabase } from '../../store/evaluation-registration.mts'
 import { createFeedbackStore } from '../../store/feedback.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
+import { createFeedbackHandler } from '../../plugin/src/evaluation/feedback.ts'
+import { businessEdit } from '../../plugin/src/agents/business-source.ts'
+import { createBusinessRepository, isolateBusinessEnvironment } from '../../plugin/test/fixtures/business-workspace.mjs'
 
+isolateBusinessEnvironment(test)
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
+const { build } = createRequire(new URL('../../plugin/package.json', import.meta.url))('esbuild')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
 const imageAvailable = spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0
+const hash = content => createHash('sha256').update(content).digest('hex')
 
 test('离线首次安装按权威顺序激活空数据库，评测反馈可以读写', { skip: !imageAvailable, timeout: 90_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-fresh-pg-'))
@@ -82,8 +89,12 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
     assert.equal((await feedback.markPendingReview(receipt.feedback.id)).state, 'retryable')
     for (const [record, caseId] of [[older, 'U-FIXTURE-1'], [newer, 'U-FIXTURE-2']]) {
       assert.equal((await feedback.markPendingReview(record.id)).state, 'pending-review')
-      assert.deepEqual(await feedback.applyCase(record.id, caseId, async () => ({ ok: true }), 'evidence'), { ok: true })
+      const intent = { caseId, kind: 'evidence', baseSha256: 'a'.repeat(64), previewSha256: 'a'.repeat(64), inputSha256: trace.sha256 }
+      assert.deepEqual(await feedback.applyCase(record.id, intent, async (_row, persist) => ({ ok: await persist() })), { ok: true })
     }
+    // 旧版本承认的证据关联没有纳入意图，仍能按原键读回并保护。
+    await sql`update hep.feedback_records set case_inclusion = null where id = ${older.id}`.execute(db)
+    assert.equal(await feedback.caseInclusion(older.id, input.agent_id), undefined)
     const { feedback: unlinked } = await feedback.receive({ ...input, idempotency_key: 'unlinked' })
     const list = options => feedback.list({ agent_id: input.agent_id, instance_id: input.instance_id, ...options })
     assert.deepEqual((await list({ case_association: 'linked', limit: 1 })).map(row => row.id), [newer.id])
@@ -114,6 +125,90 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
     assert.equal(replay.feedback.note, undefined)
     assert.equal(replay.feedback.turn_evidence, undefined)
     assert.equal(await feedback.get(removable.id), undefined)
+
+    const { agent } = createBusinessRepository(data, { id: input.agent_id })
+    const file = join(agent, 'evaluation.md')
+    const initial = '# 业务评测\n\n## 基础\n\n#### U-FIXTURE-001 原用例\n\n**用户输入**\n\n> 核对台账\n\n**预期**\n\n返回条目数。\n'
+    writeFileSync(file, initial)
+    const { feedback: pending } = await feedback.receive({ ...input, idempotency_key: 'recover-durable-inclusion', turn_evidence: turns })
+    let writes = 0
+    let interrupt = 'before-write'
+    const caseBundle = join(root, 'cases.mjs')
+    await build({ entryPoints: [fileURLToPath(new URL('../../plugin/src/evaluation/cases.ts', import.meta.url))], outfile: caseBundle,
+      bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
+    const { createCaseManagementHandler } = await import(pathToFileURL(caseBundle).href)
+    const cases = createCaseManagementHandler(data, {
+      checkFeedbackSource: async (id, agentId, sourceDigest) => {
+        const row = await feedback.get(id)
+        return row?.agent_id === agentId && row.source_digest === sourceDigest && row.state === 'pending-review'
+      },
+      checkFeedbackInclusion: async (id, agentId, caseId, before, after) => {
+        const intent = await feedback.caseInclusion(id, agentId)
+        return intent?.kind === 'created' && intent.caseId === caseId && intent.baseSha256 === before && intent.previewSha256 === after
+      },
+      applyEvaluation: async (experiment, content, before, signal) => {
+        const committed = await feedback.caseInclusion(pending.id, input.agent_id)
+        assert.equal(committed.previewSha256, hash(content))
+        assert.equal(committed.baseSha256, before)
+        if (interrupt === 'before-write') {
+          interrupt = 'after-write'
+          throw new Error('纳入意图提交后、用例写入前断线')
+        }
+        await businessEdit(data, experiment, [{ path: 'evaluation.md', content, expected_sha256: before }], false, signal)
+        writes++
+      },
+    })
+    const handlerFor = store => createFeedbackHandler(data, store, async (...args) => {
+      const result = await cases(...args)
+      if (args[0] === 'cases/create' && result.ok && interrupt === 'after-write') {
+        interrupt = undefined
+        throw new Error('用例写入后连接中断')
+      }
+      return result
+    })
+    const invoke = (handler, endpoint, payload) => handler(endpoint, payload, new AbortController().signal, { principal: { kind: 'owner' } })
+    const first = handlerFor(feedback)
+    const context = await invoke(first, 'feedback/candidate-context', { feedback_id: pending.id })
+    assert.equal(context.ok, true, JSON.stringify(context))
+    const draft = { ...context.value.draft, title: '回查台账来源', inputs: ['核对固定示例表格'], conditions: '示例表格固定为一行。',
+      expected_behavior: '逐项核对来源。', expected_sha256: context.value.sha256 }
+    const requested = { feedback_id: pending.id, source_digest: input.source_digest, draft }
+    const preview = await invoke(first, 'feedback/candidate-preview', requested)
+    assert.equal(preview.ok, true, JSON.stringify(preview))
+    const confirm = { ...requested, confirm: true, expected_preview_sha256: preview.value.sha256 }
+    const bypass = await cases('cases/create', { ...draft, expected_behavior: '复测条件\n\n示例表格固定为一行。\n\n预期行为\n\n逐项核对来源。',
+      experiment_id: input.source_id, source_feedback_id: pending.id, source_feedback_digest: input.source_digest,
+      expected_preview_sha256: preview.value.sha256 }, new AbortController().signal)
+    assert.match(bypass.error.message, /原反馈确认/)
+    assert.equal(readFileSync(file, 'utf8'), initial)
+
+    const interruptedBeforeWrite = await invoke(first, 'feedback/candidate-apply', confirm)
+    assert.equal(interruptedBeforeWrite.error.code, 'feedback_store_failed')
+    assert.ok(await feedback.caseInclusion(pending.id, input.agent_id))
+    assert.equal(readFileSync(file, 'utf8'), initial)
+    assert.equal((await invoke(first, 'feedback/candidate-recover', { feedback_id: pending.id })).value.recovered, false)
+    const changedIntent = { ...confirm, draft: { ...confirm.draft, title: '换成另外一个草稿' } }
+    assert.equal((await invoke(first, 'feedback/candidate-apply', changedIntent)).error.code, 'conflict')
+    assert.equal(readFileSync(file, 'utf8'), initial)
+    const restarted = handlerFor(createFeedbackStore(data, database))
+    const interruptedAfterWrite = await invoke(restarted, 'feedback/candidate-apply', confirm)
+    assert.equal(interruptedAfterWrite.error.code, 'feedback_store_failed')
+    assert.equal(hash(readFileSync(file, 'utf8')), preview.value.sha256)
+    assert.equal((await feedback.get(pending.id)).state, 'pending-review')
+    assert.equal(await feedback.remove(pending.id, checkCase), 'in-flight')
+    assert.equal(await feedback.reject(pending.id), undefined)
+    const receipts = await Promise.all([invoke(first, 'feedback/candidate-apply', confirm),
+      invoke(restarted, 'feedback/candidate-recover', { feedback_id: pending.id })])
+    assert.ok(receipts.every(value => value.ok && value.value.recovered && value.value.written === false), JSON.stringify(receipts))
+    assert.equal(writes, 1)
+    const applied = await feedback.get(pending.id)
+    assert.equal(applied.state, 'accepted')
+    assert.equal(applied.applied_case_id, draft.case_id)
+    assert.equal(hash(readFileSync(file, 'utf8')), preview.value.sha256)
+    const changedFile = readFileSync(file, 'utf8').replace('返回条目数。', '返回条目数和日期。')
+    writeFileSync(file, changedFile)
+    assert.equal((await invoke(restarted, 'feedback/candidate-recover', { feedback_id: pending.id })).error.code, 'conflict')
+    assert.equal(readFileSync(file, 'utf8'), changedFile)
   } finally { await db.destroy() }
   const archives = join(data, '.local/backups/postgres')
   const [backup] = readdirSync(archives)

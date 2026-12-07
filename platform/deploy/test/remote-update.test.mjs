@@ -589,6 +589,12 @@ test('最小数据只更新管理资产；保留本地智能体及配置，不�
   const before = execFileSync('git', ['-C', minimal, 'rev-parse', 'HEAD'])
   refreshMinimalData(minimal, source)
   assert.deepEqual(execFileSync('git', ['-C', minimal, 'rev-parse', 'HEAD']), before)
+  execFileSync('git', ['-C', source, 'mv', '.agents/skills', 'skills'])
+  execFileSync('git', ['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'native skills'])
+  refreshMinimalData(minimal, source)
+  assert.equal(readFileSync(join(minimal, 'skills/test/SKILL.md'), 'utf8'), '.agents/skills/test/SKILL.md')
+  assert.equal(existsSync(join(minimal, '.agents/skills/test/SKILL.md')), false)
+  assert.equal(readFileSync(join(minimal, 'agents/local/asset'), 'utf8'), 'keep')
 })
 
 test('离线依赖增量只携带缺少的纯 JS 依赖，保留目标架构已有二进制', t => {

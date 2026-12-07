@@ -59,7 +59,7 @@ test('管理平台更新保留完整的服务端共享构建图，仅暂存管�
   execFileSync(process.execPath, ['build.mjs', '--out-dir', directory, '--management-only'], { cwd: plugin, stdio: 'pipe' })
   const index = JSON.parse(readFileSync(join(directory, 'composition-source-index.json'), 'utf8'))
   const server = index.artifacts.map(artifact => basename(artifact.path))
-  for (const entry of ['index.js', 'hep-gateway.js', 'hep-business-control.js', 'hep-evaluation.js', 'hep-assistant-tools.js',
+  for (const entry of ['index.js', 'context.js', 'persistence-postgres.js', 'hep-gateway.js', 'hep-business-control.js', 'hep-evaluation.js', 'hep-assistant-tools.js',
     'platform-mcp-manager.js', 'platform-database-browser.js']) assert.ok(server.includes(entry), entry)
   assert.ok(server.some(file => file.startsWith('chunk-')))
   assert.deepEqual(readdirSync(directory).sort(), [...server, 'client.js', 'composition-source-index.json'].sort())

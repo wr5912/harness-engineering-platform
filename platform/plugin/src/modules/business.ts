@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '../plugins/persistence-postgres.ts'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '../mcp/manager.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
@@ -15,7 +16,7 @@ import { defaultProgramRoot } from '../../../paths.mts'
 import { managedModelCredential } from '../../../env/model-credential.mts'
 
 export const name = 'hep-business-control'
-export const inject = ['hepModules', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm', 'agentDefaultModel']
+export const inject = ['hepModules', 'platformPersistence', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm', 'agentDefaultModel']
 
 export function apply(ctx: Context) {
   const modules = ctx.hepModules
@@ -69,7 +70,7 @@ export function apply(ctx: Context) {
   modules.register(ctx, 'control', managedRpc(assetRoot, notify, 'mcp', (endpoint, payload, signal, peer) =>
     control(endpoint.slice('control/'.length), payload, signal, peer)))
   modules.register(ctx, 'agents', managedRpc(assetRoot, notify, 'agents', agents))
-  modules.register(ctx, 'instances', managedRpc(assetRoot, notify, 'instances', createInstancesHandler(assetRoot, modelProjection)))
+  modules.register(ctx, 'instances', managedRpc(assetRoot, notify, 'instances', createInstancesHandler(assetRoot, modelProjection, ctx.platformPersistence.instances)))
   modules.register(ctx, 'models', managedRpc(assetRoot, notify, 'models', createModelsHandler(assetRoot, {
     modelCatalog: () => ctx.sessionController.modelCatalog(),
     settingsNamespaces: () => ctx.settingsController.describe().namespaces,

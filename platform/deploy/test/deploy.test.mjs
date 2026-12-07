@@ -32,7 +32,7 @@ test('链接发布目录中的扩展编译使用一致的真实程序和数据�
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
     write(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
-for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/context.js','lib/persistence-postgres.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const path=new URL(file,import.meta.url);mkdirSync(dirname(path.pathname),{recursive:true});writeFileSync(path,'built');
 }`)
     write(join(data, 'workspace.json'), JSON.stringify({ extensions: [{ id: 'example' }] }))
@@ -203,8 +203,8 @@ test('部署核对检查唯一绑定的原生工作区，不要求首次使用�
       writeFileSync(profile, `customSkillDirs: [${JSON.stringify(skills)}]\n`)
       return (await verifyDeployment({ prefix: join(root, 'program'), dataRoot })).checks.find(check => check.id === 'profile-skills')
     }
-    assert.equal((await profileCheck(join(dataRoot, '.local/platform-home/.agents/skills'))).status, 'ok')
-    assert.equal((await profileCheck(join(dataRoot, '.agents/skills'))).status, 'mismatch')
+    assert.equal((await profileCheck(join(dataRoot, '.local/platform-home/skills'))).status, 'ok')
+    assert.equal((await profileCheck(join(dataRoot, 'skills'))).status, 'mismatch')
   } finally { close() }
 })
 
@@ -302,6 +302,9 @@ test('真实数据工作区不要求持有管理助手的 Skill', () => {
     assert.equal(inspectDataRoot(root).skills, 0)
     mkdirSync(join(root, '.agents', 'skills', 'demo'), { recursive: true })
     writeFileSync(join(root, '.agents', 'skills', 'demo', 'SKILL.md'), '# demo\n')
+    assert.equal(inspectDataRoot(root).skills, 0)
+    mkdirSync(join(root, '.local/platform-home/skills/manage'), { recursive: true })
+    writeFileSync(join(root, '.local/platform-home/skills/manage/SKILL.md'), '# manage\n')
     const check = inspectDataRoot(root)
     assert.deepEqual(check.missing, [])
     assert.equal(check.skills, 1)
@@ -445,7 +448,7 @@ if (existsSync(join(dirname(asset),'bundle.asset.json'))) {
  if(lfxDigest(loadLfxBundle(root,config.workflow,config))!==config.flowDigest)throw new Error('构建前未准备冻结源制品');
 }
 const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
-for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/context.js','lib/persistence-postgres.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
 }
 const advance=${JSON.stringify(join(program, '.local/advance-source'))};
@@ -851,7 +854,7 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     for (const path of retained) write(join(source, path), path)
     for (const path of ['.local/build-cache/obsolete', 'mcp/.local/cache/source/obsolete', '.local/platform-service/status.json',
       'mcp/.local/runtime/manager.json', 'mcp/manager.json.lock']) write(join(source, path), 'transient')
-    for (const path of ['AGENTS.md', '.agents/skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) write(join(home, path), path)
+    for (const path of ['AGENTS.md', 'skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) write(join(home, path), path)
     write(join(home, 'profiles/harness-platform/node_modules/obsolete'), 'regenerate')
     const subscriptionsAuth = 'plugins/subscriptions/auth.json'
     write(join(home, subscriptionsAuth), 'fixture-subscription')
@@ -859,7 +862,7 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     process.env.HARNESS_ASSET_ROOT = source
     copyDataState(source, target)
     for (const path of retained) assert.equal(readFileSync(join(target, path), 'utf8'), path)
-    for (const path of ['AGENTS.md', '.agents/skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) assert.equal(readFileSync(join(target, '.local/platform-home', path), 'utf8'), path)
+    for (const path of ['AGENTS.md', 'skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) assert.equal(readFileSync(join(target, '.local/platform-home', path), 'utf8'), path)
     for (const path of ['.local/build-cache', 'mcp/.local/cache', '.local/platform-service',
       '.local/platform-home/profiles/harness-platform/node_modules', 'mcp/.local/runtime', 'mcp/manager.json.lock']) {
       assert.equal(existsSync(join(target, path)), false)

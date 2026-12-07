@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '../mcp/manager.ts'
+import type {} from '../plugins/context.ts'
 import { createAssistant } from '../assistant/index.ts'
 import { compactAssistantHistory } from '../assistant/history-cache.ts'
 import { createBrowserInspector } from '../assistant/browser.ts'
@@ -10,11 +11,12 @@ import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-
 import { background, type PlatformModules } from './service.ts'
 
 export const name = 'hep-assistant-tools'
-export const inject = ['hepModules', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'sessionProjectionCache', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
+export const inject = ['hepModules', 'platformContext', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'sessionProjectionCache', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
 
 export function apply(ctx: Context) {
   const modules: PlatformModules = ctx.hepModules
-  const { assetRoot, notify } = modules
+  const { notify } = modules
+  const { dataRoot: assetRoot } = ctx.platformContext
   const services = ctx as any
   const assistant = createAssistant(assetRoot, modules.dispatch, {
     controller: services.sessionController,

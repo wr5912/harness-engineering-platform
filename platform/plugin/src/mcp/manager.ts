@@ -13,7 +13,7 @@ import { managedDispatch, managementDispatch } from './control.ts'
 import { setBusinessReportHeaderResolver } from '../business-control/reports.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
 import { McpConfigStore, readMcpRuntimeCatalog, type McpConfigurationView } from './store.ts'
-import type { CompositionExtension } from './extension.ts'
+import type { CompositionExtension, CompositionProviderRegistry } from './extension.ts'
 import type { BusinessContext, InstanceBinding } from '../business-control/contracts.ts'
 import { withDraftInstance } from './draft-bindings.ts'
 import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, mountMcpServers } from './connections.ts'
@@ -34,6 +34,7 @@ export interface ManagerConfig {
   dispatch?: (request: any, signal?: AbortSignal) => Promise<{ status: number; value: any }>
   compositionHandler?: ConnectionRpcHandler
   compositionExtension?: CompositionExtension
+  registerCompositionProvider?: CompositionProviderRegistry['register']
   currentGroup?: (id: string, version?: 1 | 2) => { id: string; targetDigest: string } | undefined
   control?: ConnectionRpcHandler
   configuration?: () => McpConfigurationView
@@ -100,6 +101,7 @@ declare module '@deepseek-ai/cordis' {
 /** 平台入口注入服务器能力；业务入口的依赖图不包含 OpenAPI 或编排执行器。 */
 export interface PlatformMcpServices {
   manager: typeof manager
+  compositionProviders?: CompositionProviderRegistry
   mcpLocalTransport?: McpLocalTransport
   publishedService(assetRoot: string, extension: CompositionExtension): any
   compositionClient(assetRoot: string, servers: () => any[], extension: CompositionExtension): {
@@ -124,7 +126,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   if (!assetRoot) throw new Error('未设置 HARNESS_ASSET_ROOT')
   const businessRuntime = (ctx as any).get('businessRuntime')
   const mcpManager = platform?.manager ?? manager
-  const compositionExtension: CompositionExtension = {}
+  const compositionExtension: CompositionExtension = { providerSnapshot: platform?.compositionProviders?.snapshot }
   const publishedService = () => platform?.publishedService(assetRoot, compositionExtension)
   const store = new McpConfigStore(assetRoot, value => {
     if (value.servers.some(server => server.id === COMPOSITION_SERVICE_ID || server.platformComposition)) {
@@ -397,6 +399,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     servers: { get: () => withPublishedService(config.servers.get()) },
   })
   ctx.provide('platformMcp', { ...config, compositionHandler, compositionExtension,
+    registerCompositionProvider: platform?.compositionProviders?.register,
     ...(!businessRuntime ? { configuration: () => ({ ...store.view(), publicUrl: platformEntryUrl(assetRoot) }),
       acceptContract: platform?.acceptContract ? (id, digest, signal) => platform.acceptContract!(
         () => config.servers.get().find(server => server.id === id && server.enabled !== false), digest, signal) : undefined,

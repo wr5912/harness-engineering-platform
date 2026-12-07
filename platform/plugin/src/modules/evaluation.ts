@@ -1,4 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '../plugins/context.ts'
+import type {} from '../plugins/persistence-postgres.ts'
 import { createAgentsHandler, updateCaseFromFeedback } from '../agents/index.ts'
 import { createRunDownloadHandler } from '../agents/run-files.ts'
 import { recentRuns } from '../dashboard.ts'
@@ -10,11 +12,13 @@ import { isPrivateEvaluationWorkspace, privateEvaluationMessage } from '../evalu
 
 export { recentRuns } from '../dashboard.ts'
 export const name = 'hep-evaluation'
-export const inject = ['hepModules', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm']
+export const inject = ['hepModules', 'platformContext', 'platformPersistence', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm']
 
 export function apply(ctx: Context) {
   const modules = ctx.hepModules
-  const { assetRoot, notify } = modules
+  const { notify } = modules
+  const { dataRoot: assetRoot } = ctx.platformContext
+  const { recent } = ctx.platformPersistence.evaluation
   const evaluate = createAgentsHandler(assetRoot, () => notify(['agents', 'catalog']), {}, platformModelProjection(ctx, assetRoot), undefined, 'evaluation')
   const manageEvaluation = managedRpc(assetRoot, notify, 'agents', evaluate)
   const feedback = managedRpc(assetRoot, notify, 'agents', createFeedbackHandler(assetRoot, undefined,
@@ -28,7 +32,7 @@ export function apply(ctx: Context) {
     if (!Array.isArray(agentIds) || agentIds.some(id => typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))) {
       return failure('invalid_request', '最近 Run 查询要求合法的智能体标识')
     }
-    try { return { ok: true, value: await recentRuns(assetRoot, agentIds, signal) } }
+    try { return { ok: true, value: await recentRuns(assetRoot, agentIds, signal, recent) } }
     catch (error) {
       if (signal.aborted) return failure('aborted', '最近 Run 查询已取消')
       const problem = error as NodeJS.ErrnoException

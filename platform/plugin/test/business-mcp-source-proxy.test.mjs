@@ -155,6 +155,7 @@ async function fixture(t, options = {}) {
   }
   t.after(() => { control.execute = originalExecute })
   const context = runtime => ({ get: name => name === 'businessRuntime' ? runtime : undefined,
+    platformPersistence: { mcpContracts: () => undefined },
     webServer: { publicPath: path => `/hep${path}`, register: route => {
       if (!runtime) routes.push({ ...route, path: `/hep${route.path}` })
       return () => {}

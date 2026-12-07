@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path'
 import { DEFAULT_INSTANCE_START, DEFAULT_INSTANCE_END } from '../env/schema.mts'
 import { instanceStateRoot } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
-import { createStore, readDatabaseUrl, sharedReadStore } from './store.mts'
+import { createStore, readDatabaseUrl } from './store.mts'
+import { withReadStore, type UseReadStore } from './read-pool.mts'
 import { invalidateGatewayProjection, projectedRegistration, writeGatewayProjection } from './gateway-projection.mts'
 import { gatewayProjectionPath, readGatewayProjection } from '../plugin/src/business-control/route-projection.ts'
 import { appendAuditEvent } from './audit.mts'
@@ -77,11 +78,10 @@ function legacyInstances(dataRoot: string) {
       if (!file.isFile()) throw new Error('实例登记须为普通文件')
       const content = readFileSync(path)
       const row = registrationRecord(JSON.parse(content.toString('utf8')), name, workspace)
-      if (row.port !== null && row.status !== 'deleted') {
-        const existing = ports.get(row.port)
-        if (existing) throw new Error('端口与实例 ' + existing + ' 重复')
-        ports.set(row.port, name)
-      }
+      const port = row.status === 'deleted' ? null : row.port
+      const existing = port === null ? undefined : ports.get(port)
+      if (existing) throw new Error('端口与实例 ' + existing + ' 重复')
+      if (port !== null) ports.set(port, name)
       records.push(row)
       hash.update(name + '\0').update(createHash('sha256').update(content).digest()).update('\0')
     } catch (error) {
@@ -274,18 +274,20 @@ export async function activateInstanceDatabase(dataRoot: string, urlFile: string
   }
 }
 
-export async function listInstances(dataRoot: string, urlFile: string, name?: string) {
+export async function listInstances(dataRoot: string, urlFile: string, name?: string, read: UseReadStore = withReadStore) {
   if (name !== undefined && !namePattern.test(name)) throw new Error('实例名无效')
-  const db = sharedReadStore(urlFile), workspace = workspaceIdentity(dataRoot)
-  await assertInstanceAuthority(db, workspace)
-  const matchName = name === undefined ? sql`true` : sql`name = ${name}`
-  const result = await sql<RegisteredInstance>`select id, payload from hep.instances
-    where workspace_id = ${workspace.id} and deleted_at is null and ${matchName} order by name`.execute(db)
-  return result.rows
+  const workspace = workspaceIdentity(dataRoot)
+  return read(urlFile, async db => {
+    await assertInstanceAuthority(db, workspace)
+    const matchName = name === undefined ? sql`true` : sql`name = ${name}`
+    const result = await sql<RegisteredInstance>`select id, payload from hep.instances
+      where workspace_id = ${workspace.id} and deleted_at is null and ${matchName} order by name`.execute(db)
+    return result.rows
+  })
 }
 
-export function checkInstanceDatabase(dataRoot: string, urlFile: string) {
-  return assertInstanceAuthority(sharedReadStore(urlFile), workspaceIdentity(dataRoot))
+export function checkInstanceDatabase(dataRoot: string, urlFile: string, read: UseReadStore = withReadStore) {
+  return read(urlFile, db => assertInstanceAuthority(db, workspaceIdentity(dataRoot)))
 }
 
 export async function reconcileInstanceRegistrations(dataRoot: string, urlFile: string) {

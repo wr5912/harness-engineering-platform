@@ -54,6 +54,7 @@ export interface CaseManagementServices {
   applyEvaluation(experimentId: string, content: string, expectedSha256: string, signal?: AbortSignal): Promise<unknown>
   readRun(runId: string, signal?: AbortSignal): Promise<RunCaseSource>
   checkFeedbackSource?(id: string, agentId: string, sourceDigest: unknown): Promise<boolean>
+  checkFeedbackInclusion?(id: string, agentId: string, caseId: string, beforeSha256: string, afterSha256: string): Promise<boolean>
 }
 
 class CaseError extends Error {
@@ -301,7 +302,11 @@ export function createCaseManagementHandler(assetRoot: string, services: CaseMan
       const result = { case: { id: value.created.case_id, title: value.created.title, inputs: value.created.inputs, expected_behavior: value.created.expected_behavior, scene: value.row!.scene, fast: value.row!.fast, tier: value.row!.fast ? 'fast' : 'full' }, path: value.document.path, sha256: digest(value.content), diff: value.diff,
         note: '新增用例在保存后立即供后续评测选择；已启动和历史 Run 保留冻结口径。' }
       if (endpoint === 'cases/create-preview') return { ok: true, value: { ...result, before_sha256: value.document.sha256, written: false } }
-      if (body.source_feedback_id !== undefined && field(body, 'expected_preview_sha256') !== result.sha256) throw new CaseError('conflict', '反馈用例草稿或文件已变化，请重新预览差异')
+      if (body.source_feedback_id !== undefined) {
+        if (field(body, 'expected_preview_sha256') !== result.sha256) throw new CaseError('conflict', '反馈用例草稿或文件已变化，请重新预览差异')
+        if (!await services.checkFeedbackInclusion?.(field(body, 'source_feedback_id'), value.document.agentId,
+          result.case.id, value.document.sha256, result.sha256)) throw new CaseError('conflict', '请从原反馈确认纳入用例')
+      }
       cancelled(signal)
       await services.applyEvaluation(value.document.experimentId, value.content, value.document.sha256, signal)
       return { ok: true, value: { ...result, written: true } }

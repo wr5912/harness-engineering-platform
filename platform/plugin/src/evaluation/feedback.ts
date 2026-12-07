@@ -277,7 +277,8 @@ async function evidenceLink(read: () => ReturnType<ConnectionRpcHandler>, feedba
   const current = await read()
   if (!current.ok) return current
   const value = object(current.value)
-  if (feedback.state !== 'accepted' && (value.sha256 !== expectedCaseSha || expectedPreview !== undefined && value.sha256 !== expectedPreview)) {
+  if (feedback.state !== 'accepted' && value.sha256 !== expectedCaseSha
+    || expectedPreview !== undefined && value.sha256 !== expectedPreview) {
     return failure('conflict', '用例文件已变化，请重新核对关联')
   }
   return result({ ...value, case_link_kind: 'evidence', diff: '仅关联本条反馈证据，用例正文保持原样。', written: false,
@@ -298,14 +299,20 @@ function suggestedCase(value: unknown): FeedbackCaseDraft {
     inputs: inputs.map(input => redactText(input.trim())), expected_behavior: expectation, basis: text('basis', 4000) }
 }
 
+function caseContent(draft: JsonMap) {
+  const normalize = (value: unknown) => typeof value === 'string' ? value.trim().replace(/\r\n?/g, '\n') : value
+  return { title: normalize(draft.title), scene: normalize(draft.scene), fast: draft.fast,
+    inputs: Array.isArray(draft.inputs) ? draft.inputs.map(normalize) : draft.inputs,
+    ...splitFeedbackExpectation(normalize(draft.expected_behavior)) }
+}
+
 /** 只在确定现有用例与已确认草稿一致时完成中断后的回执。 */
 function sameCase(linked: JsonMap, draft: ReturnType<typeof feedbackDraft>): boolean {
-  const normalize = (value: unknown) => typeof value === 'string' ? value.trim().replace(/\r\n?/g, '\n') : value
-  const actual = splitFeedbackExpectation(normalize(linked.expected_behavior))
-  const expected = splitFeedbackExpectation(normalize(draft.expected_behavior))
-  return linked.id === draft.case_id && linked.title === normalize(draft.title) && linked.scene === normalize(draft.scene)
-    && linked.fast === draft.fast && actual.conditions === expected.conditions && actual.expected_behavior === expected.expected_behavior
-    && Array.isArray(draft.inputs) && JSON.stringify(linked.inputs) === JSON.stringify(draft.inputs.map(normalize))
+  return linked.id === draft.case_id && JSON.stringify(caseContent(linked)) === JSON.stringify(caseContent(draft))
+}
+
+function caseInputDigest(record: FeedbackRecord, draft?: JsonMap): string {
+  return traceDigest(JSON.stringify([record.source_digest, draft ? caseContent(draft) : null]))
 }
 
 /** 管理入口读取已核验反馈、推进人工复核和处理反馈删除。 */
@@ -329,8 +336,31 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
       const id = feedbackId(body)
       const context = (agentId: string) => cases!('cases/create-context',
         { experiment_id: `business:${agentId}`, source_feedback_id: id }, signal, peer)
+      const readCase = (agentId: string, caseId: string) => cases!('cases/read', { experiment_id: `business:${agentId}`, case_id: caseId }, signal, peer)
+      const recover = async (record: FeedbackRecord) => {
+        const intent = await repository.caseInclusion(id, record.agent_id)
+        if (!intent) return undefined
+        if (!cases) return failure('feedback_case_unavailable', '无法核对反馈关联的用例')
+        return await repository.applyCase(id, intent, async locked => {
+          if (intent.kind === 'evidence') return evidenceLink(() => readCase(locked.agent_id, intent.caseId), locked, intent.baseSha256, intent.previewSha256)
+          const file = await context(locked.agent_id)
+          if (!file.ok) return file
+          const value = object(file.value)
+          if (!value.linked_case && value.sha256 === intent.baseSha256 && locked.state === 'pending-review') {
+            return failure('feedback_inclusion_pending', '用例文件仍为原版本，可重新提交原纳入请求')
+          }
+          const linked = value.linked_case ? object(value.linked_case) : undefined
+          if (!linked || linked.id !== intent.caseId || value.sha256 !== intent.previewSha256 || caseInputDigest(locked, linked) !== intent.inputSha256) {
+            return failure('conflict', '当前用例或文件摘要与原纳入记录不一致')
+          }
+          return result({ case: linked, sha256: value.sha256, path: value.path, recovered: true, written: false,
+            case_link_kind: intent.kind === 'amended' ? intent.kind : undefined })
+        }) ?? failure('conflict', '反馈复核状态已变化，请重新读取')
+      }
       if (endpoint === 'feedback/delete') {
         if (body.confirm !== true) return failure('invalid_request', '请确认删除反馈')
+        const current = await repository.get(id)
+        if (current?.state === 'pending-review') await recover(current)
         const removed = await repository.remove(id, async record => {
           if (record.state === 'pending-review' || record.state === 'rejected') {
             if (!cases) throw new FeedbackError('feedback_case_unavailable', '无法核对反馈关联的用例')
@@ -340,6 +370,7 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
           }
           if (signal.aborted) throw new FeedbackError('aborted', '已取消删除反馈')
         })
+        if (removed === 'in-flight') return failure('conflict', '用例纳入尚待确认，请先恢复原纳入操作')
         return removed === 'linked' ? failure('conflict', '该反馈已关联用例，不能删除') : result({ deleted: true })
       }
       if (endpoint === 'feedback/mark-pending-review') {
@@ -368,9 +399,20 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
           ? result({ feedback_id: id, saved: true }) : failure('conflict', '反馈已处理，请刷新后核对')
       }
       if (!cases) return failure('feedback_case_unavailable', '反馈用例入口尚未就绪')
-      const read = (caseId: string) => cases('cases/read', { experiment_id: `business:${record.agent_id}`, case_id: caseId }, signal, peer)
+      const read = (caseId: string) => readCase(record.agent_id, caseId)
+      if (endpoint === 'feedback/candidate-recover') {
+        const receipt = await recover(record)
+        if (receipt?.ok || receipt && receipt.error.code !== 'feedback_inclusion_pending') return receipt
+        if (record.state === 'accepted' && record.applied_case_id) {
+          const previous = await read(record.applied_case_id)
+          if (!previous.ok) return previous
+          return result({ ...object(previous.value), recovered: true, written: false, case_link_kind: record.case_link_kind })
+        }
+        return result({ recovered: false, written: false })
+      }
       if (endpoint === 'feedback/case-options') return cases('cases/list', { agent_id: record.agent_id }, signal, peer)
       if (endpoint === 'feedback/candidate-context' || endpoint === 'feedback/reject') {
+        if (endpoint === 'feedback/reject' && record.state === 'pending-review') await recover(record)
         const file = await context(record.agent_id)
         if (!file.ok) return file
         const value = object(file.value)
@@ -414,21 +456,53 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
         }
         if (body.confirm !== true) return failure('invalid_request', '请确认预览后新增用例')
         const sha256 = requiredString(body, 'expected_preview_sha256', /^[a-f0-9]{64}$/)
-        const receipt = await repository.applyCase(id, draft.case_id, async locked => {
+        const expectedBase = draft.expected_sha256
+        if (expectedBase !== null && (typeof expectedBase !== 'string' || !/^[a-f0-9]{64}$/.test(expectedBase))) {
+          return failure('invalid_request', 'expected_sha256 格式无效')
+        }
+        const intent = { caseId: draft.case_id, kind: kind ?? 'created' as const, baseSha256: expectedBase, previewSha256: sha256,
+          inputSha256: caseInputDigest(record, kind === 'evidence' ? undefined : draft) }
+        const receipt = await repository.applyCase(id, intent, async (locked, persist) => {
           const current = feedbackDraft(body, locked)
-          if (kind === 'evidence') return evidenceLink(() => read(current.case_id), locked, current.expected_sha256, sha256)
+          const reserve = async () => {
+            if (signal.aborted) throw new FeedbackError('aborted', '已取消确认反馈纳入')
+            if (!await persist()) throw new FeedbackError('conflict', '反馈复核状态已变化，请重新读取')
+          }
+          if (kind === 'evidence') {
+            const verified = await evidenceLink(() => read(current.case_id), locked, current.expected_sha256, sha256)
+            if (!verified.ok) return verified
+            await reserve()
+            return evidenceLink(() => read(current.case_id), locked, current.expected_sha256, sha256)
+          }
+          const readBack = (value: JsonMap, applied?: JsonMap) => value.linked_case && value.sha256 === sha256
+            && sameCase(object(value.linked_case), current)
+            ? result({ ...applied, case: value.linked_case, sha256: value.sha256, path: value.path, recovered: !applied,
+              written: !!applied, case_link_kind: kind })
+            : failure('conflict', '无法核对已确认的用例与文件摘要，请恢复原纳入操作')
           const file = await context(locked.agent_id)
           if (!file.ok) return file
           const value = object(file.value)
-          if (value.linked_case) return sameCase(object(value.linked_case), current) && value.sha256 === sha256
-            ? result({ case: value.linked_case, sha256: value.sha256, path: value.path, recovered: true, written: false })
-            : failure('conflict', '该反馈已对应其他用例或内容，请核对当前文件')
+          if (value.linked_case) {
+            const verified = readBack(value)
+            if (verified.ok) await reserve()
+            return verified
+          }
           if (locked.state === 'accepted') return failure('conflict', '已确认用例的来源记录已变化，请核对当前文件')
           requireFeedbackConditions(current)
-          return kind === 'amended' ? amend!(current, { id, expectedPreview: sha256 }, signal)
-            : cases('cases/create', { ...current, expected_preview_sha256: sha256 }, signal, peer)
-        }, kind)
-        return receipt ?? failure('conflict', '反馈复核状态已变化，请重新读取')
+          const verified = kind === 'amended' ? await amend!(current, { id }, signal) : await cases('cases/create-preview', current, signal, peer)
+          if (!verified.ok) return verified
+          const freshPreview = object(verified.value)
+          if (freshPreview.sha256 !== sha256 || freshPreview.case && !sameCase(object(freshPreview.case), current)) {
+            return failure('conflict', '预览摘要或用例内容已变化，请重新预览')
+          }
+          await reserve()
+          const applied = kind === 'amended' ? await amend!(current, { id, expectedPreview: sha256 }, signal)
+            : await cases('cases/create', { ...current, expected_preview_sha256: sha256 }, signal, peer)
+          if (!applied.ok) return applied
+          const saved = await context(locked.agent_id)
+          return saved.ok ? readBack(object(saved.value), object(applied.value)) : saved
+        })
+        return receipt ?? failure('conflict', '反馈复核状态或已确认的纳入内容有变化，请核对原操作')
       }
       return failure('not_found', '未知的反馈接口')
     } catch (error) {

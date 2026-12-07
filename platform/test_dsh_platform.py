@@ -72,7 +72,9 @@ class TestPlatformLauncher:
         request.addfinalizer(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.repo = self.root / "repository with spaces"
-        shutil.copytree(PLATFORM, self.repo / "platform", ignore=shutil.ignore_patterns("plugin"))
+        shutil.copytree(PLATFORM, self.repo / "platform", ignore=shutil.ignore_patterns(
+            "plugin", ".compute-retired-build-*", "__pycache__",
+        ))
         self.plugin = self.repo / "platform" / "plugin"
         self.plugin.mkdir(parents=True)
         shutil.copytree(PLATFORM / "plugin/assets", self.plugin / "assets")
@@ -358,8 +360,8 @@ entry.chmod(0o755)
         assert "- id: hep-workspace-files\n" not in patch, "隐藏文件开关复用原生文件搜索栏"
         assert "- id: workspace-files\n" not in patch, "不能替换原生 workspaceFiles 远程服务"
         assert "{{HARNESS_WORKSPACE_FILES}}" not in patch
-        assert (json.dumps(str(self.home / ".agents/skills"))) in (patch)
-        assert (json.dumps(str(self.assets / ".agents/skills"))) not in (patch)
+        assert (json.dumps(str(self.home / "skills"))) in (patch)
+        assert (json.dumps(str(self.assets / "skills"))) not in (patch)
         assert ("management-skills") not in (patch)
         assert (str(self.repo / "platform/skills")) not in (patch)
         assert ("{{HARNESS_PLATFORM_SKILLS}}") not in (patch)
@@ -746,8 +748,8 @@ entry.chmod(0o755)
         assert "fixture-private-value" not in (recovered / "mcp/.local/runtime/manager.json").read_text()
         assert ((recovered_profile / "node_modules/@harness-engineering-platform/harness-platform").resolve()) == (replacement / "platform/plugin")
         patch = (recovered_profile / "harness-platform.patch.yml").read_text()
-        assert (str(recovered / ".local/platform-home/.agents/skills")) in (patch)
-        assert (json.dumps(str(recovered / ".agents/skills"))) not in (patch)
+        assert (str(recovered / ".local/platform-home/skills")) in (patch)
+        assert (json.dumps(str(recovered / "skills"))) not in (patch)
         assert ("management-skills") not in (patch)
         assert not ((recovered / ".local/build-cache/management-skills").exists())
         assert ((recovered / ".local/platform-home/sessions/retained-session").read_text()) == ("unchanged history")

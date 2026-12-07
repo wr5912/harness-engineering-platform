@@ -19,7 +19,7 @@ type DatasetCatalog = { datasets: Dataset[]; batch_errors: BatchError[]; catalog
 const ID = /^decision-dataset-[0-9a-f-]{36}$/
 const HASH = /^[0-9a-f]{64}$/
 const RECORD_ID = /^decision-[0-9a-f]{32}$/
-const HARNESS_PATHS = ['AGENTS.md', '.agents/skills/decision-sample-extraction/SKILL.md', 'docs/harness-research/decision-samples.md']
+const HARNESS_PATHS = ['AGENTS.md', 'skills/decision-sample-extraction/SKILL.md', 'docs/harness-research/decision-samples.md']
 const MODES = ['candidates', 'training', 'development', 'calibration', 'test']
 // 给原生工具的外层回执及专项合同投影留出空间。
 const SOURCE_PAGE_CHARACTERS = 12000

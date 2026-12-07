@@ -57,6 +57,7 @@ type Resolution = {
   root: string
   catalog: Catalog
   extension: CompositionExtension
+  providers: ReturnType<NonNullable<CompositionExtension['providerSnapshot']>> | undefined
   bindings: Map<string, ResolvedCompositionBinding>
   childContracts: Map<string, CompositionContract>
 }
@@ -67,9 +68,13 @@ export async function resolveComposition(root: string, config: CompositionConfig
   const resolved = options.candidate ? undefined : compositionBinding(config, extension)
   if (resolved && extension) return { ...resolved, config, extension, bundle: resolved.workflow?.native?.bundle }
   const bindings = new Map<string, ResolvedCompositionBinding>()
-  const snapshot = { ...extension, resolveComposition: (config: CompositionConfig) => bindings.get(compositionVersionId(config)) }
+  const providers = extension?.providerSnapshot?.()
+  const legacy = { ...extension, providerSnapshot: undefined, resolveComposition: undefined,
+    ...(extension?.workflows ? { workflows: { ...extension.workflows } } : {}),
+    ...(extension?.frozenWorkflows ? { frozenWorkflows: new Map(extension.frozenWorkflows) } : {}) }
   try {
-    const selection = await resolveSelection({ root, catalog, extension: snapshot, bindings, childContracts: new Map() }, config, new Set(), options)
+    const selection = await resolveSelection({ root, catalog, extension: legacy, providers, bindings, childContracts: new Map() }, config, new Set(), options)
+    const snapshot = { ...(selection.binding.runtime ?? legacy), resolveComposition: (value: CompositionConfig) => bindings.get(compositionVersionId(value)) }
     return { ...selection.binding, config: selection.config, bundle: selection.bundle, extension: snapshot }
   } catch (cause) {
     const detail = cause instanceof Error ? cause.message : String(cause)
@@ -79,7 +84,12 @@ export async function resolveComposition(root: string, config: CompositionConfig
 
 async function resolveSelection(state: Resolution, config: CompositionConfig, path: Set<string>,
   options: { candidate?: boolean; published?: boolean }, embedded?: LfxBundle): Promise<{ config: CompositionConfig; binding: ResolvedCompositionBinding; bundle?: LfxBundle }> {
-  const { root, catalog, extension, bindings, childContracts } = state
+  const { root, catalog, providers, bindings, childContracts } = state
+  if (config.provider && !providers) throw new Error('固定组合提供方登记表未装载')
+  const provider = providers?.select(config)
+  const extension = provider?.runtime ?? state.extension
+  const providerBinding = provider ? { provider: provider.reference, runtime: provider.runtime } : {}
+  if (options.candidate && provider && !config.provider) config = { ...config, provider: provider.reference }
   const key = compositionVersionId(config)
   if (path.has(key)) throw new Error('组合版本存在循环引用')
   if (embedded && lfxDigest(embedded) !== config.flowDigest) throw new Error(`固定子编排摘要不符：${config.toolName}`)
@@ -87,7 +97,7 @@ async function resolveSelection(state: Resolution, config: CompositionConfig, pa
   if (existing) return { config, binding: existing, bundle: existing.workflow?.native?.bundle }
   const ancestors = new Set([...path, key])
   if (config.engine !== 'lfx') {
-    const binding = legacyBinding(config, catalog, extension, options.published === true)
+    const binding = { ...legacyBinding(config, catalog, extension, options.published === true), ...providerBinding, runtime: extension }
     await resolveDependencies(state, config, ancestors)
     bindings.set(key, binding)
     return { config, binding }
@@ -104,7 +114,7 @@ async function resolveSelection(state: Resolution, config: CompositionConfig, pa
     bundle = { ...bundle, schemaVersion: 2, contract }
     config = { ...config, flowDigest: lfxDigest(bundle) }
   }
-  await resolveDependencies(state, config, ancestors, bundle)
+  await resolveDependencies(state, config, ancestors, bundle, extension)
   const sourceDigest = config.flowDigest!
   const workflow = extension.lfxAdapter
     ? resolvedLfxWorkflow(root, config, bundle, contract, declared, extension.lfxAdapter, childContracts)
@@ -112,12 +122,12 @@ async function resolveSelection(state: Resolution, config: CompositionConfig, pa
       ? await extension.loadFrozenWorkflow?.(config) ?? compositionWorkflow(config, extension)
       : undefined
   if (!workflow?.execute) throw new Error('固定 LFX 运行适配器未装载，请更新业务扩展')
-  const binding = { contract, contractDigest: compositionContractDigest(contract), sourceDigest, workflow }
+  const binding = { contract, contractDigest: compositionContractDigest(contract), sourceDigest, workflow, ...providerBinding, runtime: extension }
   bindings.set(compositionVersionId(config), binding)
   return { config, binding, bundle }
 }
 
-async function resolveDependencies(state: Resolution, config: CompositionConfig, path: Set<string>, bundle?: LfxBundle) {
+async function resolveDependencies(state: Resolution, config: CompositionConfig, path: Set<string>, bundle?: LfxBundle, inlineRuntime?: CompositionExtension) {
   const { root, catalog, childContracts } = state
   for (const step of lfxDependencies(root, config, bundle)) {
     const key = `${step.compositionId}:${step.versionId}`
@@ -126,7 +136,10 @@ async function resolveDependencies(state: Resolution, config: CompositionConfig,
     const child = versionConfig(catalog, step.compositionId, step.versionId)
     const embedded = bundle?.children[key]
     const { binding } = await resolveSelection(state, child, path, { published: true }, embedded)
-    if (embedded) childContracts.set(key, binding.contract)
+    if (embedded) {
+      if (binding.runtime !== inlineRuntime) throw new Error(`LFX 内嵌子编排须与父流程使用同一固定提供方：${step.compositionId}`)
+      childContracts.set(key, binding.contract)
+    }
   }
 }
 

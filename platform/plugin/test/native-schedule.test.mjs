@@ -54,3 +54,40 @@ test('native schedule admission uses the stored prompt and exact session deliver
   assert.equal(await invoke(single), undefined)
   assert.equal(requests.length, 3)
 })
+
+test('批量日程等待全部原生投递回执，然后按同一消息一次提交', async () => {
+  const sessionId = 'session-owned'
+  const messageId = 'native-batch'
+  const scheduledAt = '2026-12-03T01:00:00.000Z'
+  const target = { kind: 'session', sessionId }
+  const ids = ['schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122', 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e123']
+  const reminders = ids.map((id, index) => ({ schedule_id: id, occurrence_at: scheduledAt, reminder_prompt: 'Reminder ' + index }))
+  const text = '[SCHEDULE REMINDER BATCH]\nThis is a scheduled message from the user\nreminders_json: ' + JSON.stringify(reminders)
+  const message = { id: messageId, source: { kind: 'schedule' }, content: [{ type: 'text', text }] }
+  let secondViews = 0
+  let targetSessionId = 'other-session'
+  const schedule = { async view({ id }) {
+    const item = reminders.find(reminder => reminder.schedule_id === id)
+    const pending = id === ids[1] && ++secondViews === 1
+    return { id, status: 'ended', prompt: item.reminder_prompt, target, updatedAt: scheduledAt, scheduledAt,
+      lastDelivery: pending ? undefined : { messageId, targetSessionId: id === ids[1] ? targetSessionId : sessionId,
+        scheduledAt, deliveredAt: scheduledAt } }
+  } }
+  const requests = []
+  const authority = async (session, request) => {
+    assert.equal(session, sessionId)
+    requests.push(request)
+    return requests.length === 1
+  }
+  const invoke = () => admitScheduledMessage(schedule, authority, sessionId, message, AbortSignal.timeout(1500))
+  assert.equal(await invoke(), undefined)
+  assert.deepEqual(requests, [])
+  targetSessionId = sessionId
+  secondViews = 0
+  assert.equal(await invoke(), text)
+  assert.equal(secondViews, 2)
+  assert.equal(requests[0].kind, 'admit-batch')
+  assert.equal(requests[0].messageId, messageId)
+  assert.deepEqual(requests[0].occurrences.map(item => item.taskId), ids)
+  assert.equal(await invoke(), undefined)
+})

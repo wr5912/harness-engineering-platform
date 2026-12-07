@@ -1,5 +1,5 @@
 {
-  "entry": ["build.mjs", "build-runtime.mts", "src/index.ts", "src/client.tsx", "src/business-control/feedback-client.tsx", "src/standalone/native-mcp.ts", "test/**/*.test.mjs"],
+  "entry": ["build.mjs", "build-runtime.mts", "src/index.ts", "src/client.tsx", "src/business-control/feedback-client.tsx", "src/standalone/native-mcp.ts", "src/plugins/context.ts", "src/plugins/persistence-postgres.ts", "test/**/*.test.mjs"],
   "project": ["src/**/*.{ts,tsx}", "*.mjs"],
   "include": ["files", "exports", "dependencies", "devDependencies"]
 }

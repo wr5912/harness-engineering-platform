@@ -52,6 +52,10 @@ export function compositionBinding(config?: CompositionConfig, extension?: Compo
   return config && extension?.resolveComposition?.(config)
 }
 
+export function compositionRuntime(config?: CompositionConfig, extension?: CompositionExtension) {
+  return compositionBinding(config, extension)?.runtime ?? extension
+}
+
 export function compositionWorkflow(config: CompositionConfig, extension?: CompositionExtension) {
   if (!config.workflow) return undefined
   const resolved = compositionBinding(config, extension)

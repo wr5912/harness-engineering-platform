@@ -31,7 +31,7 @@ test('工作区扩展可声明数据根内入口，未声明时继续使用平�
 test('打包端从冻结源码生成插件和扩展，记录相对输出且不携带准备机依赖链接', async t => {
   const f = fixture(t)
   f.write(join(f.program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';import {dirname} from 'node:path';
-for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js',
+for(const file of ['lib/index.js','lib/context.js','lib/persistence-postgres.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js',
  'lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/platform-database-browser.js','business/runtime.js','business/mcp-manager.js',
  'lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json',
  '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']){const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export {};\\n')}`)

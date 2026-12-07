@@ -8,7 +8,8 @@ import { compareCatalog, contractDigest, type ContractCatalog, type ContractErro
 import { workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { appendAuditEvent } from './audit.mts'
-import { createStore, databaseUrlFile, readDatabaseUrl, sharedReadStore } from './store.mts'
+import { createStore, databaseUrlFile, readDatabaseUrl } from './store.mts'
+import { withReadStore, type UseReadStore } from './read-pool.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const serviceId = /^[A-Za-z0-9_-]{1,64}$/
@@ -29,16 +30,20 @@ function artifactRelative(digest: string, workspaceId?: string): string {
   return join('mcp-contracts', workspaceId ?? '', digest + '.json')
 }
 
+async function createCatalogDirectory(directory: string) {
+  try { await mkdir(directory, { mode: 0o700 }) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
+}
+
 async function artifactFile(workspace: Workspace, relative: string, create = false) {
   const local = workspaceLocalPath(workspace.root)
   const artifacts = join(local, 'artifacts')
   const target = join(artifacts, relative)
   const directories = new Set([local, artifacts, join(artifacts, 'mcp-contracts'), dirname(target)])
   for (const directory of directories) {
-    if (create) {
-      try { await mkdir(directory, { mode: 0o700 }) }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-    }
+    if (create) await createCatalogDirectory(directory)
     if (!(await lstat(directory)).isDirectory()) throw new Error('MCP 目录制品路径含非目录或符号链接')
   }
   return target
@@ -92,7 +97,7 @@ function displayUrl(value: string): string {
   return url.origin + url.pathname
 }
 
-export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFile()) {
+export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFile(), read: UseReadStore = withReadStore) {
   if (!urlFile) return undefined
   const workspace = workspaceIdentity(dataRoot)
   async function use<T>(run: (db: ReturnType<typeof createStore>) => Promise<T>): Promise<T> {
@@ -128,12 +133,12 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
     },
     async status(ids: string[]) {
       if (!ids.length) return new Map<string, ContractStatus>()
-      const { rows } = await sql<(ContractRow & { service_key: string })>`
+      const { rows } = await read(urlFile, db => sql<(ContractRow & { service_key: string })>`
         select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest,
           (select probe.stage from hep.contract_probes probe where probe.service_id = service.id and probe.at = service.observed_at
             and probe.stage != 'tool' limit 1) as stage
         from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
-        where ${currentWorkspace} and service_key = any(${ids}::text[])`.execute(sharedReadStore(urlFile))
+        where ${currentWorkspace} and service_key = any(${ids}::text[])`.execute(db))
       return new Map(rows.flatMap(row => {
         const status = statusOf(row)
         return status ? [[row.service_key, status] as const] : []
@@ -141,16 +146,16 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
     },
     async catalogs(ids: string[]) {
       if (!ids.length) return new Map<string, ContractCatalog>()
-      const { rows } = await sql<{ service_key: string; lkg_tools_digest: string }>`
+      const { rows } = await read(urlFile, db => sql<{ service_key: string; lkg_tools_digest: string }>`
         select service_key, lkg_tools_digest from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
-        where ${currentWorkspace} and service_key = any(${ids}::text[]) and lkg_tools_digest is not null`.execute(sharedReadStore(urlFile))
+        where ${currentWorkspace} and service_key = any(${ids}::text[]) and lkg_tools_digest is not null`.execute(db))
       return new Map(await Promise.all(rows.map(async row =>
         [row.service_key, await readCatalog(workspace, row.lkg_tools_digest)] as const)))
     },
     async retainedCatalog(serverId: string, digest: string) {
       if (!serviceId.test(serverId) || !digestPattern.test(digest)) return
-      const { rows } = await sql`select service.id from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
-        where ${currentWorkspace} and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(sharedReadStore(urlFile))
+      const { rows } = await read(urlFile, db => sql`select service.id from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+        where ${currentWorkspace} and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(db))
       if (rows.length) return readCatalog(workspace, digest)
     },
     async accept(service: ContractService, observation: ContractObservation, expected: string, actor: string): Promise<ContractStatus> {

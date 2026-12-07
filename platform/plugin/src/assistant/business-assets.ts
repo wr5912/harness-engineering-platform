@@ -15,7 +15,7 @@ export interface NativeSkills {
 }
 export const managementSkills = ['workspace-management', 'task-builder', 'agent-maintenance', 'agent-migration', 'mcp-composition', 'compute-variant-research', 'decision-sample-extraction', 'harness-evolution', 'harness-experiment-fusion', 'evaluation-review', 'research-eval', 'legacy-asset-intake', 'reviewing-agent-skills', 'user-facing-output'] as const
 const coreSkills = ['workspace-management', 'user-facing-output']
-const managementSkillRoot = (root: string) => join(managerHome(root), '.agents/skills')
+const managementSkillRoot = (root: string) => join(managerHome(root), 'skills')
 const digest = (content: string | Uint8Array) => createHash('sha256').update(content).digest('hex')
 
 /** 引导入口已并入工作区管理；只规范当前上下文，不改写历史 Session 事件。 */
@@ -43,9 +43,9 @@ export async function managementSkill(root: string, skills: NativeSkills, name: 
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error('技能名称无效')
   const home = managerHome(root)
   const expected = realWorkspaceFile(home, join(managementSkillRoot(root), name, 'SKILL.md'))
-  const skillRoot = join(realpathSync(home), '.agents/skills')
+  const skillRoot = join(realpathSync(home), 'skills')
   const withinSkills = relative(skillRoot, expected)
-  if (withinSkills === '..' || withinSkills.startsWith(`..${sep}`) || resolve(skillRoot, withinSkills) !== expected) throw new Error('技能不在管理助手 HOME .agents/skills 中')
+  if (withinSkills === '..' || withinSkills.startsWith(`..${sep}`) || resolve(skillRoot, withinSkills) !== expected) throw new Error('技能不在管理助手 HOME skills 中')
   const skill = await skills.get(name, { cwd: managerWorkspaceRoot(root), scope, signal })
   if (!skill?.path || realWorkspaceFile(home, skill.path) !== expected || !skill.content?.trim() || skill.name !== name || skill.invocation?.modelInvocable === false) throw new Error(`技能 ${name} 未从管理助手 HOME 装载`)
   return { ...skill, path: expected, sha256: digest(readFileSync(expected)) }
@@ -65,7 +65,7 @@ export async function assistantConfiguration(root: string, skills: NativeSkills,
   const requestedReady = assets.some(item => item.name === requested && item.ready)
   const ready = coreMissing.length === 0 && requestedReady
   const message = coreMissing.length ? `当前工作区未配置平台管理助手，缺少或无法装载：${coreMissing.join('、')}。请配置平台管理助手 DSH HOME。`
-    : !requestedReady ? `当前工作区未配置此任务所需的技能：${requested}。请恢复管理助手 HOME 中对应的 .agents/skills 资产。` : ''
+    : !requestedReady ? `当前工作区未配置此任务所需的技能：${requested}。请恢复管理助手 HOME 中对应的 skills 资产。` : ''
   return { ready, core_ready: coreMissing.length === 0, missing, requested_skill: requested, message, assets,
     tasks: Object.fromEntries(managementSkills.map(name => [name, coreMissing.length === 0 && !missing.includes(name)])) }
 }

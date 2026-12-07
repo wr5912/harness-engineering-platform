@@ -11,6 +11,8 @@
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./context": "./lib/context.js",
+    "./persistence-postgres": "./lib/persistence-postgres.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },

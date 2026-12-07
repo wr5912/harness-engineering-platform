@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
-import { compositionAssetInput, compositionBinding, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionStageInput, compositionWorkflow } from './definition.ts'
+import { compositionAssetInput, compositionBinding, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionRuntime, compositionStageInput, compositionWorkflow } from './definition.ts'
 import { compositionConfig, compositionVersionId, findCompositionVersion, readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
 import type { ThreatRuntime, CompositionExtension, CompositionExecutionContext, GraphExecution } from './extension.ts'
 import type { ModelAttempt } from '../evaluation/model-attempts.ts'
@@ -191,20 +191,31 @@ type ContractCatalogs = ReadonlyMap<string, ContractCatalog>
 function compositionImplementation(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry,
   contractCatalogs?: ContractCatalogs) {
   const sourceDigest = sourceDigestOf()
+  const provider = compositionBinding(config, extension)?.provider
+  const runtime = compositionRuntime(config, extension)
   const normalized = config ? compositionConfig(config) : undefined
   if (normalized) delete normalized.implementation
   const definition = { ...compositionDefinition, ...normalized, readonly: compositionReadonly(config), inputSchema: compositionInputSchema(config, extension), outputSchema: compositionOutputSchema(config, extension),
     upstream: config?.kind ? { kind: config.kind, ...(config.kind === 'composite' ? { steps: config.steps } : { stage: config.stage, bindings: config.bindings }) } : { kind: 'openapi', steps: config?.flow ? [] : compositionSteps(config) } }
   const dependencies = dependencyDefinitions(config, catalog)
-  const workflowSources = (value: any): any => {
+  const providers: { path: string[]; reference: NonNullable<typeof provider> }[] = []
+  const workflowSources = (value: any, path: string[] = []): any => {
     if (!value) return value
     const workflow = compositionWorkflow(value, extension)
+    const childProvider = compositionBinding(value, extension)?.provider
+    if (childProvider) providers.push({ path, reference: childProvider })
+    const bundle = workflow?.native?.bundle
+    const children = bundle && catalog ? lfxDependencies('', value, bundle).map(step => workflowSources(
+      versionConfig(catalog, step.compositionId, step.versionId), [...path, `${step.compositionId}:${step.versionId}`]))
+      : value.dependencies?.map((child: any) => workflowSources(child.definition, [...path, `${child.compositionId}:${child.versionId}`]))
     return { workflow: value.workflow, sourceDigest: value.engine === 'lfx' ? workflow?.native?.digest(value) : workflow?.sourceDigest,
-      children: value.dependencies?.map((child: any) => workflowSources(child.definition)) }
+      ...(childProvider ? { provider: childProvider } : {}), children }
   }
-  const businessExtension = extension?.id ? {
-    id: extension.id, sourceDigest: config?.workflow ? workflowSources(dependencies) : extension.sourceDigest ?? 'unknown',
-    ...(config?.workflow && extension.sourceDigest ? { adapterDigest: extension.sourceDigest } : {}),
+  const workflowSourceTree = workflowSources(dependencies)
+  const businessExtension = runtime?.id ? {
+    id: runtime.id, sourceDigest: config?.workflow ? workflowSourceTree : runtime.sourceDigest ?? 'unknown',
+    ...(config?.workflow && runtime.sourceDigest ? { adapterDigest: runtime.sourceDigest } : {}),
+    ...(provider ? { provider } : {}),
   } : undefined
   const contracts = registry && contractCatalogs?.size ? [...contractReferences(registry, dependencies)]
     .sort(([left], [right]) => left.localeCompare(right))
@@ -215,10 +226,12 @@ function compositionImplementation(config?: CompositionConfig, extension?: Compo
         .map(({ name, fixed, fields }) => ({ name, fixed, fields }))
       return [{ id, tools }]
     }) : []
-  const implementationDigest = createHash('sha256').update(canonical({ sourceDigest, businessExtension, definition, dependencies: dependencyIdentity(dependencies),
+  const implementationDigest = createHash('sha256').update(canonical({ sourceDigest, businessExtension, definition, dependencies: dependencyIdentity(dependencies), ...(providers.length ? { providers } : {}),
     connections: connectionIdentities(dependencies, registry), ...(contracts.length ? { contracts } : {}) })).digest('hex')
   const contractDigest = compositionBinding(config, extension)?.contractDigest
   return { sourceDigest, businessExtension, digest: implementationDigest, implementationDigest, definition,
+    ...(provider ? { provider } : {}),
+    ...(providers.length ? { providers } : {}),
     ...(contractDigest ? { contractDigest } : {}),
     ...(config?.flowDigest ? { flowDigest: config.flowDigest } : {}),
     ...(config ? { versionId: compositionVersionId(config) } : {}) }
@@ -282,15 +295,16 @@ export function compositionInput(input: Record<string, any>, config?: Compositio
   }
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['asset', 'limit'].includes(key))) throw new Error('组合输入仅接受 asset 和 limit')
   const asset = inputString(input.asset, 'asset')
-  if (config?.flow) compositionAssetInput(extension).validateAsset(asset)
+  if (config?.flow) compositionAssetInput(compositionRuntime(config, extension)).validateAsset(asset)
   const normalized = { asset, limit: inputLimit(input.limit) }
   return resolved ? validateCompositionValue(resolved.contract, 'input', normalized) : normalized
 }
 
 function compositionSteps(config?: CompositionConfig, extension?: CompositionExtension) {
   if (config?.flow) {
-    if (!extension?.flow) throw new Error('业务组合扩展尚未装载')
-    return extension.flow.steps(config)
+    const flow = compositionRuntime(config, extension)?.flow
+    if (!flow) throw new Error('业务组合扩展尚未装载')
+    return flow.steps(config)
   }
   return [
     { step: 'asset', title: '查询资产', connectionId: config?.connectionId, operationId: 'get_asset', input: { asset: '$input.asset' }, output: 'asset' },
@@ -408,7 +422,7 @@ export async function dryRunComposition(registry: McpRegistry, config: Compositi
         for (const step of child.steps ?? []) check(resolved.compositions.find(entry => entry.id === step.compositionId)!.versions!.find(version => version.versionId === step.versionId)!.config)
       } else if (child.kind === 'workflow') return
       else if (child.kind === 'threat-stage') {
-        if (!registry.threat) throw new Error('业务组合扩展尚未装载')
+        if (!(compositionRuntime(child, registry.extension)?.threat ?? registry.threat)) throw new Error('业务组合扩展尚未装载')
         for (const id of [child.bindings!.socConnectionId, child.bindings!.reportConnectionId]) if (!registry.openapi.has(id) && !registry.mcp.has(id)) throw new Error(`未注册组合依赖连接：${id}`)
       } else for (const step of compositionSteps(child, registry.extension)) if (!registry.openapi.has(step.connectionId!)) throw new Error(`未注册组合依赖连接：${step.connectionId}`)
     }
@@ -455,6 +469,8 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
     config = resolved.config
     registry = { ...registry, extension: resolved.extension }
   }
+  const runtime = compositionRuntime(config, registry.extension)
+  if (runtime) registry = { ...registry, extension: { ...runtime, resolveComposition: registry.extension?.resolveComposition } }
   const version = checkedVersion ?? await compositionVersion(assetRoot, config, registry.extension, resolvedCatalog, registry)
   const attempts: ModelAttempt[] = []
   const inheritedRecorder = execution?.recordAttempt
@@ -574,10 +590,11 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
   if (config.kind) {
     const runSignal = nested && signal ? signal : signal ? AbortSignal.any([signal, AbortSignal.timeout(36 * 60_000)]) : AbortSignal.timeout(36 * 60_000)
     if (config.kind === 'threat-stage') {
-      if (!registry.threat) throw new Error('威胁分析运行器尚未装载')
+      const threat = runtime?.threat ?? registry.threat
+      if (!threat) throw new Error('威胁分析运行器尚未装载')
       const cleanup = nested && (config.stage === 'writeback' || config.stage === 'report')
       let state: typeof ThreatStageState.State
-      try { state = await threatStageGraph(config, args => registry.threat!.execute(config.stage!, config.bindings!, args, cleanup ? AbortSignal.timeout(120_000) : runSignal, runContext), registry.extension).invoke({ input: validated }) }
+      try { state = await threatStageGraph(config, args => threat.execute(config.stage!, config.bindings!, args, cleanup ? AbortSignal.timeout(120_000) : runSignal, runContext), registry.extension).invoke({ input: validated }) }
       catch (error) {
         if (nested) throw error
         if (!attempts.length) throw error

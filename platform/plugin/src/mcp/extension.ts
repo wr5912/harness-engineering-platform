@@ -21,7 +21,7 @@ export interface ThreatRuntime {
   artifact(runId: string, artifactId: string): Promise<{ filename: string; contentType: string; body: string }>
 }
 
-import type { Catalog, CompositionConfig } from './compositions.ts'
+import type { Catalog, CompositionConfig, CompositionProviderReference } from './compositions.ts'
 import { compositionWorkflow } from './definition.ts'
 import type { Soc } from './action-api.ts'
 import type { CompositionContract } from './composition-contract.ts'
@@ -80,6 +80,20 @@ export type ResolvedCompositionBinding = {
   contractDigest: string
   sourceDigest: string
   workflow?: CompositionWorkflow
+  provider?: CompositionProviderReference
+  runtime?: CompositionExtension
+}
+export type CompositionProviderSelection = { reference: CompositionProviderReference; runtime: CompositionExtension }
+export type CompositionProviderRegistration = CompositionProviderReference & {
+  contractVersion: number; ownerId: string; lfxWorkflows?: readonly string[]; runtime: CompositionExtension
+}
+export interface CompositionProviderRegistry {
+  register(registration: CompositionProviderRegistration): () => void
+  snapshot(): CompositionProviderSnapshot
+}
+type CompositionProviderSnapshot = {
+  list(): (CompositionProviderReference & { scope: string; ownerId: string; ownerGeneration: number; registrationId: number; contractVersion: number; workflows: string[]; lfxWorkflows: string[] })[]
+  select(config: CompositionConfig): CompositionProviderSelection | undefined
 }
 /** DSH 原生插件登记实际业务运行器；平台不从工作区自动执行源码。 */
 export type CompositionExtension = {
@@ -96,25 +110,31 @@ export type CompositionExtension = {
   lfxAdapter?: Soc
   frozenWorkflows?: ReadonlyMap<string, CompositionWorkflow>
   loadFrozenWorkflow?(config: CompositionConfig): Promise<CompositionWorkflow | undefined>
+  providerSnapshot?: () => CompositionProviderSnapshot
   /** 平台为本次解析生成，调用进入队列后随运行保留。 */
   resolveComposition?: (config: CompositionConfig) => ResolvedCompositionBinding | undefined
 }
 
 /** 目录仍可编辑；工具发现只暴露当前已装载实现能够执行的发布项。 */
 export function executableCatalog(catalog: Catalog, extension?: CompositionExtension): Catalog {
+  const providers = extension?.providerSnapshot?.()
   const available = (config: CompositionConfig, path = new Set<string>()): boolean => {
-    const workflow = compositionWorkflow(config, extension)
-    if (config.engine === 'lfx' && config.flowDigest && extension?.lfxAdapter) return true
+    let runtime = extension
+    try { runtime = providers?.select(config)?.runtime ?? extension }
+    catch { return false }
+    if (config.provider && !providers) return false
+    const workflow = compositionWorkflow(config, runtime)
+    if (config.engine === 'lfx' && config.flowDigest && (runtime?.lfxAdapter || runtime?.loadFrozenWorkflow)) return true
     if (config.workflow && !workflow) return false
     if (config.kind === 'workflow') return Boolean(workflow?.execute)
-    if (config.kind === 'threat-stage') return Boolean(extension?.threat)
+    if (config.kind === 'threat-stage') return Boolean(runtime?.threat)
     if (config.kind === 'composite') return (config.steps ?? []).every(step => {
       const key = `${step.compositionId}:${step.versionId}`
       if (path.has(key)) return false
       const child = catalog.compositions.find(entry => entry.id === step.compositionId)?.versions?.find(version => version.versionId === step.versionId)?.config
       return Boolean(child && available(child, new Set([...path, key])))
     })
-    return !config.flow || Boolean(extension?.flow)
+    return !config.flow || Boolean(runtime?.flow)
   }
   return { ...catalog, compositions: catalog.compositions.filter(entry => entry.published && available(entry.published)) }
 }

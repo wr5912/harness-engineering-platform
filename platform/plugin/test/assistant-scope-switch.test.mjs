@@ -16,6 +16,10 @@ import { build } from 'esbuild'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { registerShell } from '../lib/index.js'
 import * as assistantModule from '../lib/hep-assistant-tools.js'
+import * as platformContext from '../lib/context.js'
+import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
@@ -48,11 +52,11 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   mkdirSync(home, { recursive: true })
   writeFileSync(join(home, 'AGENTS.md'), '管理当前测试数据工作区。')
   for (const name of ['workspace-management', 'user-facing-output', 'compute-variant-research', 'task-builder', 'kev-training']) {
-    const directory = join(home, '.agents/skills', name)
+    const directory = join(home, 'skills', name)
     mkdirSync(directory, { recursive: true })
     writeFileSync(join(directory, 'SKILL.md'), `---\nname: ${name}\ndescription: 作用域切换测试技能\n---\n仅办理本测试的管理任务。`)
   }
-  const extensionSkills = join(home, '.agents/skills')
+  const extensionSkills = join(home, 'skills')
   mkdirSync(join(extensionSkills, 'basic-data'), { recursive: true })
   writeFileSync(join(extensionSkills, 'basic-data/SKILL.md'), '---\nname: basic-data\ndescription: 声明扩展业务技能\n---\n读取基础模拟数据。')
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-scope-switch', extensions: [{ id: 'basic', path: 'extensions/basic' }] }))
@@ -84,7 +88,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
     new SystemPrompt(inner, {})
     new SkillRegistry(inner, {})
     inner.skills.registerProvider(control => skillProvider = new FileSystemSkillProvider(inner, control, {
-      includeDefaultRoots: false, customSkillDirs: [join(home, '.agents/skills'), extensionSkills], watch: false,
+      includeDefaultRoots: false, customSkillDirs: [join(home, 'skills'), extensionSkills], watch: false,
     }))
     new ToolRuntime(inner)
     const toolPipeline = new ToolExecutionPipeline(inner)
@@ -146,10 +150,11 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
     })
   } })
   loaded = ctx.plugin({ name: 'platform-shell-fixture', inject: ['connection', 'webServer'], apply(inner) {
-    registerShell(inner, assetRoot, { fallback: inner.webServer.getOrigin() })
+    registerShell(inner, assetRoot, { fallback: new URL('/hep/', inner.webServer.getOrigin()).href })
   } })
   await loaded
   assert.equal(loaded.state, 2)
+  await ctx.plugin(platformContext)
   const mountedModule = ctx.plugin(assistantModule)
   await mountedModule
   assert.equal(mountedModule.state, 2)

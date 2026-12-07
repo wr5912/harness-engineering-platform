@@ -12,6 +12,7 @@ import { build } from 'esbuild'
 import { compareCatalog, mcpContract } from '../../mcp/contracts.mts'
 import { importAudit, planAuditImport, reconcileAudit } from '../../store/audit.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
+import { createPlatformPersistence } from '../../store/persistence.mts'
 import { migrateMcpRegistry, planMcpRegistryImport, refreshMcpRegistry } from '../../store/mcp-credentials.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { setEnvironment } from '../../env/config.mts'
@@ -756,8 +757,10 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
   let route
   process.env.HEP_ROOT = program
   process.env.HARNESS_ASSET_ROOT = data
+  const persistence = createPlatformPersistence(() => ({ dataRoot: data, programRoot: program }))
   try {
     await ctx.plugin({ name: 'fixture-mcp-management-services', apply(inner) {
+      inner.provide('platformPersistence', persistence.service)
       inner.provide('agents', {})
       inner.provide('webServer', { register: () => () => {} })
       inner.provide('connection', { fetch: { register: () => {} }, requestRejection: () => undefined })
@@ -788,6 +791,7 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
     assert.equal(await readFile(configPath, 'utf8'), seededConfig, '原文件不承担凭据保存')
   } finally {
     await ctx.fiber.dispose()
+    await persistence.close()
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value

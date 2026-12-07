@@ -5,7 +5,7 @@ import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import type { PlatformPageProps } from '../protocol.ts'
 import { background } from '../background.ts'
 import { withUiRequestTimeout } from '../ui-request.ts'
-import type { FeedbackCaseDraft, FeedbackCaseLink, FeedbackRecord } from '../../../store/feedback.mts'
+import type { FeedbackCaseDraft, FeedbackCaseLink } from '../../../store/feedback.mts'
 import { currentCaseId, placeholderCaseId } from './case-ids.ts'
 
 type Draft = { case_id: string; title: string; scene: string; inputs: string[]; expected_behavior: string; fast: boolean; conditions?: string; basis?: string }
@@ -79,15 +79,10 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, sour
     setLoading(true); setError(''); setMessage(''); setPreview(null)
     try {
       if (verifyWrite && sourceFeedback) {
-        const { items } = await withUiRequestTimeout(call('feedback/list', { agent_id: agentId, feedback_id: sourceFeedback }), '核对反馈保存记录') as { items: FeedbackRecord[] }
+        const value = await withUiRequestTimeout(call('feedback/candidate-recover', { feedback_id: sourceFeedback }), '核对反馈保存记录') as CreatedCaseDocument
         if (id !== request.current) return
-        const linked = items.find(item => item.id === sourceFeedback)
-        const caseId = linked?.applied_case_id
-        if (caseId) {
-          const value = await withUiRequestTimeout(call('cases/read', { experiment_id: experimentId, case_id: caseId }), '核对已写入的用例') as CreatedCaseDocument
-          if (id !== request.current) return
-          if (value.case.id !== caseId) throw new Error('回读用例与反馈关联不一致')
-          await saved({ ...value, recovered: true, case_link_kind: linked?.case_link_kind })
+        if (value.recovered) {
+          await saved(value)
           return
         }
       }

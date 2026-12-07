@@ -19,6 +19,10 @@
       config:
         openBrowser: false
         publicUrl: !!js ctx.webStartup.publicUrl
+    - id: hep-context
+      name: {{HARNESS_PLATFORM_ARTIFACT:context.js}}
+    - id: hep-persistence-postgres
+      name: {{HARNESS_PLATFORM_ARTIFACT:persistence-postgres.js}}
     - id: hep-gateway
       name: {{HARNESS_PLATFORM_ARTIFACT:hep-gateway.js}}
     - id: mcp-session-manager

@@ -54,6 +54,7 @@ async function platformProxy(t, apply, observe = () => {}) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   const context = { get: () => undefined, effect: create => create(), on() {}, provide(name, value) { this[name] = value },
+    platformPersistence: { mcpContracts: () => undefined },
     webServer: { publicPath: path => `/hep${path}`, register: route => { routes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
     connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
   apply(context, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })

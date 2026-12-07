@@ -639,8 +639,13 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
       const record = await createFeedbackStore(root)?.get(id)
       return !!record?.turn_evidence?.length && record.agent_id === agentId && record.source_digest === sourceDigest && record.state === 'pending-review'
     },
-    applyEvaluation: async (id, content, hash) => {
-      return ok(await businessEdit(root, id, [{ path: 'evaluation.md', content, expected_sha256: hash }]))
+    checkFeedbackInclusion: async (id, agentId, caseId, beforeSha256, afterSha256) => {
+      const intent = await createFeedbackStore(root)?.caseInclusion(id, agentId)
+      return intent?.kind === 'created' && intent.caseId === caseId
+        && intent.baseSha256 === beforeSha256 && intent.previewSha256 === afterSha256
+    },
+    applyEvaluation: async (id, content, hash, signal) => {
+      return ok(await businessEdit(root, id, [{ path: 'evaluation.md', content, expected_sha256: hash }], false, signal))
     },
     readRun: async (runId, signal) => {
       const result = await runRecord(root, 'show', { run_id: runId }, signal)

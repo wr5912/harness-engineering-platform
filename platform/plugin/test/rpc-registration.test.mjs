@@ -76,6 +76,10 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
     ctx.provide('sessions', {})
     ctx.provide('settingsController', {})
     ctx.provide('agentDefaultModel', {})
+    ctx.provide('platformPersistence', { instances: {
+      check() { assert.fail('注册测试不读取 PostgreSQL') },
+      list() { assert.fail('注册测试不读取 PostgreSQL') },
+    } })
     ctx.provide('credentials', {})
     ctx.provide('llm', { listConfigurableProviders: () => [] })
     ctx.provide('agents', { get: () => undefined })
@@ -88,7 +92,7 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   } })
   // 此项只验证注册方 Fiber；完整登录入口由 native-auth 与真实全局 DSH 验证。
   const loaded = root.plugin({ name: 'platform-shell-fixture', inject: ['connection', 'webServer'], apply(inner) {
-    registerShell(inner, assetRoot, { fallback: inner.webServer.getOrigin() })
+    registerShell(inner, assetRoot, { fallback: new URL('/hep/', inner.webServer.getOrigin()).href })
   } })
   await loaded
   assert.equal(loaded.state, 2)

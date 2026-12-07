@@ -11,7 +11,8 @@ import { appendAuditEvent } from './audit.mts'
 import { backupDigest, readCutoverTarget, reject } from './cutover-evidence.mts'
 import { evaluationPath, evaluationSource, parseEvaluationDecision, readEvaluationRun, readEvaluationRunFiles, regularDigest, runIdPattern, shaPattern,
   type EvaluationDecision, type EvaluationJson, type EvaluationRun, type RunArtifact } from './evaluation-source.mts'
-import { createStore, readDatabaseUrl, sharedReadStore } from './store.mts'
+import { createStore, readDatabaseUrl } from './store.mts'
+import { withReadStore, type UseReadStore } from './read-pool.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 type Store = ReturnType<typeof createStore>
@@ -78,6 +79,13 @@ async function verifiedArtifact(workspace: Workspace, row: { rel_path: string; s
   return path
 }
 
+async function linkArtifact(source: string, destination: string) {
+  try { await link(source, destination) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
+}
+
 async function storeArtifact(db: Store, workspace: Workspace, file: RunArtifact) {
   const relative = artifactRelative(workspace, file.sha256)
   const path = workspaceLocalPath(workspace.root, 'artifacts', relative)
@@ -91,7 +99,7 @@ async function storeArtifact(db: Store, workspace: Workspace, file: RunArtifact)
       await copyFile(file.absolute, temp, constants.COPYFILE_EXCL)
       await chmod(temp, 0o400)
       if (regularDigest(temp).sha256 !== file.sha256) throw new Error('评测证据在存储时变化')
-      try { await link(temp, path) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+      await linkArtifact(temp, path)
       await verifiedArtifact(workspace, { rel_path: relative, ...file })
     } finally { await rm(temp, { force: true }) }
   }
@@ -390,17 +398,18 @@ export async function evaluationInventory(dataRoot: string, file: string) {
 export type RecentEvaluationRun = { id: string; agent_id: string; experiment_id: string; status: string | null;
   created_at: string | null; finished_at: string | null; effective_verdict: string | null }
 
-export async function recentEvaluationRuns(dataRoot: string, file: string, agents: string[], limit: number) {
+export async function recentEvaluationRuns(dataRoot: string, file: string, agents: string[], limit: number, read: UseReadStore = withReadStore) {
   const workspace = workspaceIdentity(dataRoot)
-  const db = sharedReadStore(file)
-  await assertActive(db, workspace)
-  return (await sql<RecentEvaluationRun>`select run_key as id, agent_id, manifest->>'source_id' as experiment_id, status,
+  return read(file, async db => {
+    await assertActive(db, workspace)
+    return (await sql<RecentEvaluationRun>`select run_key as id, agent_id, manifest->>'source_id' as experiment_id, status,
     manifest->>'created_at' as created_at, manifest->>'finished_at' as finished_at,
     case when status = 'completed' then coalesce(summary->>'effective_verdict',
       summary->>'machine_overall_verdict', summary->>'overall_verdict') end as effective_verdict
     from hep.runs where workspace_id = ${workspace.id} and agent_id = any(${agents}::text[])
     order by coalesce(manifest->>'created_at', '') collate "C" desc, array_position(${agents}::text[], agent_id),
       (manifest->>'source_id') collate "C", run_key collate "C" limit ${limit}`.execute(db)).rows
+  })
 }
 
 export async function readEvaluationArtifact(dataRoot: string, row: EvaluationArtifactRow, maxBytes?: number, signal?: AbortSignal) {

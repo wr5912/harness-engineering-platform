@@ -50,6 +50,7 @@
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/soc-discovery-errors.test.mjs"
     ],
     "test-composition-contract": [
+      "platform/plugin/test/mcp-composition-providers.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/asset-alerts.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/evaluation-source.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",

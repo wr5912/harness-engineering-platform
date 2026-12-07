@@ -220,7 +220,7 @@ def runtime_environment(home, applied=None):
 
 def native_home_environment(home, applied=None):
     environment = runtime_environment(home, applied)
-    skill_dirs = [platform_home() / ".agents/skills"]
+    skill_dirs = [platform_home() / "skills"]
     extensions = [{"id": item["id"], "name": str(extension_output(item, path_only=True) / "plugin.js"),
                    "disabled": False} for item in workspace_extensions()] if applied is None else applied["extensions"]
     environment["HARNESS_MANAGER_SKILL_DIRS"] = json.dumps([str(path) for path in skill_dirs])
@@ -301,7 +301,7 @@ def runtime_dsh(home, applied_preflight=False):
 
 
 def rendered_profile(extension_outputs=None, include_extensions=True):
-    skill_dirs = [platform_home() / ".agents/skills"]
+    skill_dirs = [platform_home() / "skills"]
     result = {}
     for name in PROFILE_FILES:
         path = REPO / "platform" / "profile" / name
@@ -473,7 +473,7 @@ def link_program_asset(target, source, relative):
 
 
 def check_artifacts(applied=False, extension_outputs=None):
-    for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js",
+    for name in ("index.js", "context.js", "persistence-postgres.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js",
                  "hep-gateway.js", "hep-business-control.js", "hep-evaluation.js", "hep-assistant-tools.js",
                  "platform-database-browser.js"):
         path = PLUGIN / "lib" / name

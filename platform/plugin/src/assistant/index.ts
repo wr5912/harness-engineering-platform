@@ -22,7 +22,7 @@ import type { DocumentReader } from './documents.ts'
 import { collectDecisionReviewInput } from './decision-review-input.ts'
 import { assistantModelCatalog } from './model-catalog.ts'
 import type { BrowserInspector } from './browser.ts'
-import { finalizeVariantGeneration, prepareVariantGeneration, variantGenerationInput, variantGenerationStatus } from '../agents/variant-generation.ts'
+import { finalizeVariantGeneration, prepareVariantGeneration, recoverVariantRegistration, variantGenerationInput, variantGenerationStatus, variantRecoveryStatus } from '../agents/variant-generation.ts'
 import { readBusinessIdentity } from '../business-identity.ts'
 
 type MapValue = Record<string, any>
@@ -741,13 +741,20 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     await record(id, { kind: 'repository', repository })
     return { session_id: id, repository }
   }
-  const handler: ConnectionRpcHandler = async (endpoint, payload, signal) => {
+  const handler: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
     try {
       const body = object(payload ?? {})
       if (body.cwd !== undefined || body.workspace_id !== undefined) throw new Error('请使用已登记 repository_id，不接受客户端 cwd 或 workspace_id')
       if (endpoint === 'repositories') return result(true, listRepositories(root)) as any
       if (endpoint === 'prepare-session') return result(true, await prepareSession(body.repository_id)) as any
       if (endpoint === 'configuration') return result(true, await assistantConfiguration(root, services.skills, object(body.context ?? {}), undefined, signal)) as any
+      if (endpoint === 'variant-generation/status' || endpoint === 'variant-generation/recover') {
+        if (peer?.principal.kind !== 'owner' || body.session_id !== undefined) throw new Error('恢复变体生成请求需要平台管理身份和原请求编号')
+        if (endpoint === 'variant-generation/status') return result(true, variantRecoveryStatus(root, body)) as any
+        const recovered = await recoverVariantRegistration(root, body, signal)
+        services.notify(['agents', 'catalog'])
+        return result(true, recovered) as any
+      }
       if (endpoint === 'session') {
         let id = typeof body.session_id === 'string' ? body.session_id : ''
         let taskContext: MapValue = {}

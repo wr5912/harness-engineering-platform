@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createPlatformHandler } from '../lib/index.js'
+import { createPlatformContext } from '../lib/context.js'
 import { apply as applyEvaluation } from '../lib/hep-evaluation.js'
 import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
@@ -92,7 +93,9 @@ test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录
     mcp: async () => ({ ok: true, value: { connections: [] } }),
   }
   applyEvaluation({
-    hepModules: { assetRoot: root, notify() {}, register(_owner, route, handler) { domains[route] = handler } },
+    platformContext: createPlatformContext(root),
+    platformPersistence: { evaluation: { recent() { assert.fail('文件评测不使用 PostgreSQL') } } },
+    hepModules: { notify() {}, register(_owner, route, handler) { domains[route] = handler } },
     extend: () => ({ connection: { fetch: { register() {} } } }),
   })
   const handler = createPlatformHandler(root, domains)

@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { load as loadYaml } from 'js-yaml'
 import { runIdPattern } from '../../store/evaluation-manifest.mts'
 import type { RecentEvaluationRun } from '../../store/evaluation.mts'
+import type { PlatformPersistence } from '../../store/persistence.mts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './evaluation/run-identity.ts'
 import { evaluationRunOwner } from './evaluation/run-owner.ts'
 import { readRunVerdict } from './evaluation/run-verdict.ts'
@@ -87,18 +88,23 @@ async function stagedRuns(directory: string, order: Map<string, number>, signal:
   return rows
 }
 
-export async function recentRuns(root: string, agentIds: string[], signal: AbortSignal): Promise<RecentEvaluationRun[]> {
+export async function recentRuns(root: string, agentIds: string[], signal: AbortSignal,
+  readSealed?: PlatformPersistence['evaluation']['recent']): Promise<RecentEvaluationRun[]> {
   const agents = [...new Set(agentIds)]
   if (!agents.length) return []
   const order = new Map(agents.map((id, index) => [id, index]))
   const owner = await evaluationRunOwner()
   if (!owner) return fileRuns(root, order, signal)
   const staged = await stagedRuns(owner.staging(root), order, signal)
-  const url = pathToFileURL(join(owner.program, 'platform/store/evaluation.mts')).href
-  const store: typeof import('../../store/evaluation.mts') = await import(url)
-  const sealed = await store.recentEvaluationRuns(root, owner.database, agents, recentLimit)
+  const sealed = readSealed ? await readSealed(agents, recentLimit) : await readArchivedRuns(root, owner, agents)
   signal.throwIfAborted()
   const rows = new Map(staged.map(run => [run.id, run]))
   for (const run of sealed) rows.set(run.id, { ...run, effective_verdict: verdicts.has(run.effective_verdict ?? '') ? run.effective_verdict : null })
   return latest([...rows.values()], order)
+}
+
+async function readArchivedRuns(root: string, owner: NonNullable<Awaited<ReturnType<typeof evaluationRunOwner>>>, agents: string[]) {
+  const url = pathToFileURL(join(owner.program, 'platform/store/evaluation.mts')).href
+  const store: typeof import('../../store/evaluation.mts') = await import(url)
+  return store.recentEvaluationRuns(root, owner.database, agents, recentLimit)
 }

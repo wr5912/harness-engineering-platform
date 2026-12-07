@@ -39,7 +39,7 @@
 
 ## 分支与开发工作流
 
-【判断】新建分支使用 `<feat|fix|docs|refactor|test|chore>/<PLATFORM|AGENT>-<topic>`，对象按主要任务，主题用小写 kebab-case，已知业务对象时包含 Agent ID。平台用 [dsh-platform-development](.agents/skills/dsh-platform-development/SKILL.md)，业务 Harness 用[管理助手 workspace-management](https://github.com/wr5912/platform-manager-dsh-home/blob/main/.agents/skills/workspace-management/SKILL.md)。不追溯重命名其他分支，跨对象按实际影响验证。
+【判断】新建分支使用 `<feat|fix|docs|refactor|test|chore>/<PLATFORM|AGENT>-<topic>`，对象按主要任务，主题用小写 kebab-case，已知业务对象时包含 Agent ID。平台用 [dsh-platform-development](.agents/skills/dsh-platform-development/SKILL.md)，业务 Harness 用[管理助手 workspace-management](https://github.com/wr5912/platform-manager-dsh-home/blob/main/skills/workspace-management/SKILL.md)。不追溯重命名其他分支，跨对象按实际影响验证。
 
 【判断】提交前逐仓核对暂存范围、实际验证以及直接消费者。标题写动作与对象，正文交代原因、影响和验证。按用户授权推送各自 `main` 后核对远端 SHA；无相关变化时只核对状态。C-COMMIT-01。
 

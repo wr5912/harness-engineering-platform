@@ -21,6 +21,7 @@
 
 | 原路径 | 内容 | 查看命令 |
 |---|---|---|
+| <a id="evidence-mcp-openapi-https-20261117"></a>`docs/acceptance-reports/mcp-openapi-https-20261117.md` | 2026-11-17 HTTPS Swagger/OpenAPI 接入专项验收。原始报告、日志与截图见[证据归档索引](evidence-archive-index.json)中的 `platform/plugin/test/evidence/mcp-openapi-https-20261117/`。 | `git show 5678ef090564b76a9448acc627fd06f4152872a1:docs/acceptance-reports/mcp-openapi-https-20261117.md` |
 | <a id="archived-21b297b629d9"></a>`docs/DSH-Harness研究管理CLI设计方案.md` | DSH-Harness研究管理CLI设计方案 | `git show "docs-archive-2026-11:docs/DSH-Harness研究管理CLI设计方案.md"` |
 | <a id="archived-45b30b409506"></a>`docs/DSH容器开发启动器设计方案.md` | DSH容器开发启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH容器开发启动器设计方案.md"` |
 | <a id="archived-a7d82849a060"></a>`docs/DSH开发与评测启动器设计方案.md` | DSH开发与评测启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH开发与评测启动器设计方案.md"` |

@@ -87,7 +87,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   })
   prepareResilienceProgram(privateProgram)
 
-  for (const directory of [profile, join(home, '.agents/skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   copyFileSync(join(program, 'platform/profile/package.json'), join(profile, 'package.json'))

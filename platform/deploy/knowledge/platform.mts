@@ -10,7 +10,8 @@ import { bundlePaths } from '../bundle-layout.mts'
 /** 完整平台只收集冻结快照中的管理身份与已声明扩展，不另扫业务 Candidate。 */
 export function managementKnowledgeRoots(dataRoot: string, homeRoot?: string): KnowledgeRoot[] {
   const root = homeRoot ?? managerHome(resolve(dataRoot))
-  const include = ['AGENTS.md', '.agents/skills', 'docs'].filter(path => existsSync(join(root, path)))
+  const skills = existsSync(join(root, 'skills')) ? 'skills' : '.agents/skills'
+  const include = ['AGENTS.md', skills, 'docs'].filter(path => existsSync(join(root, path)))
   return include.length ? [{ root, label: 'management', include }] : []
 }
 

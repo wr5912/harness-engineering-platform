@@ -5,6 +5,10 @@ import { loadEnvironment } from '../env/config.mts'
 import { instanceStateRoot } from '../paths.mts'
 
 type Registration = Record<string, any>
+export type InstanceRegistrationReader = {
+  list(name?: string): Promise<Registration[]>
+  check(): Promise<void>
+}
 const instanceName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 export function postgresInstanceRegistry(programRoot: string): boolean {
@@ -44,8 +48,8 @@ export async function readInstanceRegistration(programRoot: string, dataRoot: st
   return legacyRegistration(instanceStateRoot(dataRoot), name)
 }
 
-export async function listInstanceRegistrations(programRoot: string, dataRoot: string): Promise<Registration[]> {
-  if (postgresInstanceRegistry(programRoot)) return query(programRoot, dataRoot)
+export async function listInstanceRegistrations(programRoot: string, dataRoot: string, reader?: InstanceRegistrationReader): Promise<Registration[]> {
+  if (postgresInstanceRegistry(programRoot)) return reader ? reader.list() : query(programRoot, dataRoot)
   const root = instanceStateRoot(dataRoot)
   const names = await readdir(root, { withFileTypes: true }).catch(error => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
@@ -65,9 +69,10 @@ export async function savePostgresInstanceRegistration(programRoot: string, data
   return registry.saveInstance(dataRoot, url, record)
 }
 
-export async function checkInstanceRegistrationAvailable(programRoot: string, dataRoot: string) {
+export async function checkInstanceRegistrationAvailable(programRoot: string, dataRoot: string, reader?: InstanceRegistrationReader) {
   if (!postgresInstanceRegistry(programRoot)) return
   try {
+    if (reader) return await reader.check()
     const { url, registry } = await postgresRegistry(programRoot)
     await registry.checkInstanceDatabase(dataRoot, url)
   } catch (error) {

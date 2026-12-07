@@ -95,7 +95,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   })
   prepareResilienceProgram(privateProgram, process.env.HARNESS_PROGRAM_ROOT || undefined)
 
-  for (const directory of [profile, join(home, '.agents/skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   const httpPort = await randomPort()

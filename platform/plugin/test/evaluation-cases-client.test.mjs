@@ -76,7 +76,7 @@ test('从 Run 转用例保留来源，预期为空且多轮输入可编辑', asy
   } finally { ui.cleanup() }
 })
 
-test('反馈加入用例回执中断后只回读已保存关联，不重发写入', async () => {
+test('反馈加入用例回执中断后恢复原纳入回执，不重发写入', async () => {
   const feedback = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f', caseId = 'U-MOCK-001'
   const caseDocument = { case: { id: caseId, title: '核对模拟台账' }, sha256: 'saved', path: 'agents/alpha/evaluation.md' }
   const ui = dialog(undefined, async (endpoint, payload) => {
@@ -84,10 +84,9 @@ test('反馈加入用例回执中断后只回读已保存关联，不重发写�
       candidate: { source_digest: 'fixture' }, draft: { case_id: '', title: '', scene: '台账', inputs: ['核对模拟数据'], expected_behavior: '', fast: false } } }
     if (endpoint.endsWith('candidate-preview')) return { ok: true, value: { sha256: 'planned', diff: '+ 提炼预期' } }
     if (endpoint.endsWith('candidate-apply')) throw new Error('连接中断')
-    if (endpoint.endsWith('feedback/list')) return { ok: true, value: { items: [{ id: feedback, applied_case_id: caseId }] } }
-    if (endpoint.endsWith('cases/read')) {
-      assert.equal(payload.experiment_id, 'business:alpha'); assert.equal(payload.case_id, caseId)
-      return { ok: true, value: caseDocument }
+    if (endpoint.endsWith('candidate-recover')) {
+      assert.equal(payload.feedback_id, feedback)
+      return { ok: true, value: { ...caseDocument, recovered: true, written: false } }
     }
   }, { inline: true, sourceFeedback: feedback, experimentId: 'business:alpha' })
   try {

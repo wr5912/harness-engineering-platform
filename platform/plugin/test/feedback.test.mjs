@@ -166,6 +166,7 @@ function fixture(t, cases, amend) {
   const rows = new Map()
   const drafts = new Map()
   const archives = new Map()
+  const intents = new Map()
   const store = {
     async receive(input, archive) {
       const previous = rows.get(input.idempotency_key)
@@ -185,6 +186,7 @@ function fixture(t, cases, amend) {
       const row = await this.get(id)
       if (!row) return 'missing'
       if (row.applied_case_id) return 'linked'
+      if (intents.has(id)) return 'in-flight'
       await checkCase(row)
       rows.delete(row.idempotency_key)
       drafts.delete(id)
@@ -193,10 +195,15 @@ function fixture(t, cases, amend) {
     },
     async trace(id) { return archives.get(id) },
     async markPendingReview(id) { const row = await this.get(id); if (row?.state === 'received') row.state = 'pending-review'; return row },
-    async applyCase(id, caseId, callback, linkKind) {
+    async caseInclusion(id) { return intents.get(id) },
+    async applyCase(id, intent, callback) {
       const row = await this.get(id)
+      const { caseId, kind } = intent
+      const linkKind = kind === 'created' ? undefined : kind
       if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === caseId && row.case_link_kind === linkKind)) return undefined
-      const receipt = await callback(row)
+      const prior = intents.get(id)
+      if (prior && JSON.stringify({ ...prior, baseSha256: intent.baseSha256 }) !== JSON.stringify(intent)) return undefined
+      const receipt = await callback(row, async () => { intents.set(id, prior ?? intent); return true })
       if (receipt.ok) Object.assign(row, { state: 'accepted', applied_case_id: caseId, case_link_kind: linkKind })
       return receipt
     },
@@ -435,9 +442,13 @@ test('已有用例证据关联只读正文，陈旧预览需复核且重复关�
 test('反馈用例确认时需要复测条件，应用后断线重试回读同一用例', async t => {
   const sha256 = 'b'.repeat(64), path = 'agents/agent-a/evaluation.md'
   const expected = '复测条件\n\n示例表格固定为一行。\n\n预期行为\n\n逐项核对记录。'
-  let linked, creates = 0
+  let linked, creates = 0, failReadback = false
   const f = fixture(t, async (endpoint, data) => {
     assert.equal(data.experiment_id, sourceId)
+    if (endpoint === 'cases/create-context' && failReadback) {
+      failReadback = false
+      return { ok: false, error: { code: 'aborted', message: '响应中断' } }
+    }
     if (endpoint === 'cases/create-context') return { ok: true, value: { agent_id: binding.agentId, path, sha256, linked_case: linked,
       draft: { case_id: 'U-DEMO-001', scene: '演示', title: '', inputs: [''], expected_behavior: '', fast: false } } }
     assert.equal(data.expected_behavior, expected)
@@ -446,6 +457,7 @@ test('反馈用例确认时需要复测条件，应用后断线重试回读同�
     assert.equal(data.expected_preview_sha256, sha256)
     creates++
     linked = { id: data.case_id, title: data.title, scene: data.scene, inputs: data.inputs, expected_behavior: data.expected_behavior, fast: data.fast, tier: 'full' }
+    failReadback = true
     return { ok: true, value: { case: linked, sha256, path, written: true } }
   })
   const { feedback } = await f.capture()
@@ -463,8 +475,13 @@ test('反馈用例确认时需要复测条件，应用后断线重试回读同�
   assert.equal((await f.call('feedback/candidate-preview', body)).ok, true)
   assert.equal((await f.call('feedback/candidate-apply', body)).error.code, 'invalid_request')
   const accepted = { ...body, confirm: true, expected_preview_sha256: sha256 }
-  assert.equal((await f.call('feedback/candidate-apply', accepted)).value.written, true)
+  assert.equal((await f.call('feedback/candidate-apply', accepted)).error.code, 'aborted')
+  assert.equal(feedback.state, 'pending-review')
+  assert.equal((await f.call('feedback/delete', { ...request, confirm: true })).error.code, 'conflict')
+  const changed = { ...accepted, draft: { ...accepted.draft, title: '另一份草稿' } }
+  assert.equal((await f.call('feedback/candidate-apply', changed)).error.code, 'conflict')
   assert.equal((await f.call('feedback/candidate-apply', accepted)).value.recovered, true)
+  assert.equal(feedback.state, 'accepted')
   const legacy = { ...accepted, draft: { ...accepted.draft, conditions: undefined, expected_behavior: expected } }
   assert.equal((await f.call('feedback/candidate-apply', legacy)).value.recovered, true)
   linked.expected_behavior = `复测条件\n\n${expected}`
@@ -514,10 +531,11 @@ test('反馈补充已有用例回填已有复测条件并共同预览、确认',
     return { ok: true, value: { agent_id: binding.agentId, sha256, linked_case: linked } }
   }, async (data, source) => {
     assert.equal(data.expected_behavior, '复测条件\n\n台账固定为一行。\n\n预期行为\n\n说明条目数和来源。')
-    if (!source.expectedPreview) return { ok: true, value: { sha256, written: false } }
+    const proposed = { ...existing, expected_behavior: data.expected_behavior }
+    if (!source.expectedPreview) return { ok: true, value: { case: proposed, sha256, written: false } }
     assert.equal(source.expectedPreview, sha256)
     updates++
-    linked = { ...existing, expected_behavior: data.expected_behavior }
+    linked = proposed
     return { ok: true, value: { case: linked, sha256, written: true } }
   })
   const { feedback } = await f.capture()
@@ -530,6 +548,9 @@ test('反馈补充已有用例回填已有复测条件并共同预览、确认',
   const without = { ...body, draft: { ...body.draft, conditions: undefined } }
   assert.equal((await f.call('feedback/candidate-preview', without)).error.code, 'invalid_request')
   assert.equal((await f.call('feedback/candidate-preview', body)).value.written, false)
+  const moved = { ...body, draft: { ...body.draft, scene: '其他场景' }, confirm: true, expected_preview_sha256: sha256 }
+  assert.equal((await f.call('feedback/candidate-apply', moved)).error.code, 'conflict')
+  assert.equal(updates, 0)
   assert.equal((await f.call('feedback/candidate-apply', { ...body, confirm: true, expected_preview_sha256: sha256 })).value.written, true)
   assert.equal((await f.call('feedback/candidate-apply', { ...body, confirm: true, expected_preview_sha256: sha256 })).value.recovered, true)
   assert.equal(updates, 1)

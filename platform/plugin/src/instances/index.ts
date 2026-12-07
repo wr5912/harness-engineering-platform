@@ -21,7 +21,7 @@ import { createExternalInstancesHandler } from './external/index.ts'
 import { createAgentAccessManagement } from '../agent-access/index.ts'
 import type { Arch } from '../../../deploy/manifest.mts'
 import { instanceModelSelection } from '../models/business-default.ts'
-import { checkInstanceRegistrationAvailable, listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
+import { checkInstanceRegistrationAvailable, listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration, type InstanceRegistrationReader } from '../../../store/registration.mts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 import type { InstanceProviderBindings, BusinessProviderKind } from '../business-control/contracts.ts'
 
@@ -975,7 +975,7 @@ function invalidItem(item: unknown, error: unknown): InstanceActionReceipt {
   }
 }
 
-export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPolicyProvider): ConnectionRpcHandler {
+export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPolicyProvider, reader?: InstanceRegistrationReader): ConnectionRpcHandler {
   const external = createExternalInstancesHandler(assetRoot)
   const agentAccess = createAgentAccessManagement(assetRoot)
   const operations = createInstanceOperationStore(assetRoot, receipt => JSON.parse(redact(JSON.stringify(receipt))))
@@ -996,7 +996,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       if (providerRebindEndpoints.has(endpoint)) {
         const context = currentBusinessContext()
         if (context ? !getBusinessControl(assetRoot).isManagement(context) : peer?.principal.kind !== 'owner') return failure('forbidden', '提供方改绑要求管理身份')
-        await checkInstanceRegistrationAvailable(programRoot(), assetRoot)
+        await checkInstanceRegistrationAvailable(programRoot(), assetRoot, reader)
         const input = payloadObject(payload)
         const name = assertName(input.name)
         const preview = endpoint === 'provider-rebind/preview'
@@ -1010,7 +1010,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
         const result = await runDsh(assetRoot, ['provider-rebind', name, ...args], preview ? signal : undefined)
         return ok(JSON.parse(result.stdout))
       }
-      if (instanceDatabaseEndpoints.has(endpoint)) await checkInstanceRegistrationAvailable(programRoot(), assetRoot)
+      if (instanceDatabaseEndpoints.has(endpoint)) await checkInstanceRegistrationAvailable(programRoot(), assetRoot, reader)
       if (endpoint === 'start-operation') {
         const object = payloadObject(payload)
         const request = actionRequest(object)
@@ -1027,7 +1027,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       if (endpoint === 'list') return ok(await listInstances(assetRoot, signal))
       if (endpoint === 'overview' && postgresInstanceRegistry(programRoot())) {
         try {
-          const registrations = await listInstanceRegistrations(programRoot(), assetRoot)
+          const registrations = await listInstanceRegistrations(programRoot(), assetRoot, reader)
           if (signal.aborted) return failure('aborted', '实例操作已取消')
           if (!registrations.length) return ok({ instances: [] })
         } catch (error) {

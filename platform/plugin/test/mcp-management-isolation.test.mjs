@@ -51,8 +51,8 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
   mkdirSync(join(root, 'config'), { recursive: true })
   writeFileSync(join(root, 'AGENTS.md'), '管理当前测试数据工作区。')
   for (const name of managementSkills) {
-    const path = join(root, '.agents/skills', name, 'SKILL.md')
-    mkdirSync(join(root, '.agents/skills', name), { recursive: true })
+    const path = join(root, 'skills', name, 'SKILL.md')
+    mkdirSync(join(root, 'skills', name), { recursive: true })
     writeFileSync(path, `---\nname: ${name}\ndescription: 管理测试技能\n---\n办理测试工作区的管理任务。`)
   }
   const source = `http://127.0.0.1:${external.address().port}/mcp`
@@ -94,7 +94,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
   }
   const skills = { async get(name, options) {
     assert.equal(options.cwd, root)
-    const path = join(root, '.agents/skills', name, 'SKILL.md')
+    const path = join(root, 'skills', name, 'SKILL.md')
     return { name, path, content: readFileSync(path, 'utf8'), invocation: { modelInvocable: true } }
   } }
   const assistant = createAssistant(root, async (endpoint, input) => {

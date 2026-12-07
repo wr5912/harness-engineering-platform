@@ -304,7 +304,10 @@ export function exportHistory(root: string, common?: string) {
 /** 最小包只刷新管理身份、技能和参考资料，不导入完整仓库的业务资产或历史。 */
 export function refreshMinimalData(root: string, source: string) {
   const commit = head(source)
-  for (const path of ['AGENTS.md', '.agents/skills', 'docs']) {
+  const skills = git(source, 'ls-tree', commit, '--', 'skills').length ? 'skills' : '.agents/skills'
+  const obsolete = skills === 'skills' ? '.agents/skills' : 'skills'
+  git(root, 'rm', '-r', '--ignore-unmatch', '--', obsolete)
+  for (const path of ['AGENTS.md', skills, 'docs']) {
     rmSync(join(root, path), { recursive: true, force: true })
     const archive = git(source, 'archive', commit, '--', path)
     run('tar', ['-xf', '-', '-C', root], undefined, archive)
