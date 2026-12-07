@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'business-control-test-build-'))
 const entry = new URL('../src/business-control/core.ts', import.meta.url).pathname
@@ -14,6 +15,7 @@ await Promise.all(['core.mjs', 'second.mjs'].map(name => build({ entryPoints: [e
 const { BusinessControl, getBusinessControl, withBusinessContext, currentBusinessContext, matchesOperationTarget, configureBusinessControlStateRoot, sharedInstanceIdentity } = await import(`file://${join(buildRoot, 'core.mjs')}`)
 const second = await import(`file://${join(buildRoot, 'second.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
+test.after(overrideProgramRoot(buildRoot))
 
 const deadline = () => new Date(Date.now() + 60000).toISOString()
 const binding = { workspaceId: 'workspace-test', agentId: 'soc', instanceId: 'shared-runtime', runtimeGeneration: 'generation-1', sourceDigest: 'sha256:' + 'a'.repeat(64) }

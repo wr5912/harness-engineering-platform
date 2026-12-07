@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 const compiled = mkdtempSync(join(tmpdir(), 'external-access-build-'))
 await build({ stdin: { contents: "export * from './src/business-control/core.ts';export * from './src/business-control/reports.ts'", resolveDir: process.cwd(), loader: 'ts' }, outfile: join(compiled, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
 const { BusinessControl, getBusinessControl, withBusinessContext, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver } = await import(`file://${join(compiled, 'control.mjs')}`)
 test.after(() => rmSync(compiled, { recursive: true, force: true }))
+test.after(overrideProgramRoot(compiled))
 const future = (ms = 60000) => new Date(Date.now() + ms).toISOString()
 const binding = { workspaceId: 'workspace', agentId: 'soc', instanceId: 'access-runtime', runtimeGeneration: 'generation-1', sourceDigest: 'sha256:' + 'b'.repeat(64) }
 async function fixture(t) {

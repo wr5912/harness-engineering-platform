@@ -19,6 +19,25 @@ export interface ControlProvider<K extends BusinessProviderKind> {
 export interface ControlAdapterResolver {
   resolve<K extends BusinessProviderKind>(kind: K, config: ProviderConfig): ControlAdapters[K]
 }
+type BoundAdapters = {
+  [K in BusinessProviderKind]: (adapter: ControlAdapters[K], active: () => boolean) => ControlAdapters[K]
+}
+
+function scopedCall<Input, Result>(active: () => boolean, call: (input: Input, signal: AbortSignal) => Promise<Result>) {
+  return async (input: Input, signal: AbortSignal) => {
+    if (!active()) throw new Error('控制提供方已卸载，请重新解析当前绑定')
+    signal.throwIfAborted()
+    return call(input, signal)
+  }
+}
+
+const boundAdapters: BoundAdapters = {
+  authentication: (adapter, active) => ({ authenticate: scopedCall(active, adapter.authenticate.bind(adapter)) }),
+  identityTrust: (adapter, active) => ({ resolve: scopedCall(active, adapter.resolve.bind(adapter)) }),
+  riskAssessment: (adapter, active) => ({ assess: scopedCall(active, adapter.assess.bind(adapter)) }),
+  accessAuthorization: (adapter, active) => ({ decide: scopedCall(active, adapter.decide.bind(adapter)) }),
+}
+
 export const httpProviderIds = { authentication: 'hep-identity-http', identityTrust: 'hep-identity-http', riskAssessment: 'hep-assessment-http', accessAuthorization: 'hep-policy-http' } as const
 
 /** 旧登记的 endpoint 明确表示 HTTP；已指定实现的登记必须按原版本解析。 */
@@ -50,11 +69,13 @@ export function createControlProviderRegistry(host: Context) {
     registerPolicyProvider: (owner: Context, provider: ControlProvider<'accessAuthorization'>) => register(owner, 'accessAuthorization', provider),
     listProviders: () => [...entries].map(([key, value]) => ({ key, providerId: value.providerId, version: value.version, modes: [...value.modes], stages: [...value.stages] })),
     resolve<K extends BusinessProviderKind>(kind: K, config: ProviderConfig): ControlAdapters[K] {
-      const provider = entries.get(providerKey(kind, config))
+      const key = providerKey(kind, config)
+      const provider = entries.get(key)
       if (!provider) throw new Error('所选控制提供方或指定版本尚未装载')
       provider.configuration(config)
       // key 上的 kind 与登记时工厂的返回类型相同。
-      return provider.create(config) as ControlAdapters[K]
+      const adapter = provider.create(config) as ControlAdapters[K]
+      return boundAdapters[kind](adapter, () => entries.get(key) === provider)
     },
   }
 }

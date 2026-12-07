@@ -64,10 +64,33 @@ test('真实 Cordis 装配 H04 及六个可分别卸载的控制实现，按所�
   assert.throws(()=>service.resolve('accessAuthorization',{...policy,implementationVersion:'2.0.0'}),/尚未装载/)
   const old=service.resolve('riskAssessment',assessment)
   await handles[1].dispose()
-  assert.equal((await old.assess(access,signal)).level,'low')
+  await assert.rejects(old.assess(access,signal), /提供方已卸载/)
   assert.throws(()=>service.resolve('riskAssessment',assessment),/尚未装载/)
   assert.ok(service.resolve('accessAuthorization',policy))
   await root.plugin(modules[1]);assert.equal((await service.resolve('riskAssessment',assessment).assess(access,signal)).level,'low')
+  await assert.rejects(old.assess(access,signal), /提供方已卸载/)
+  assert.throws(() => service.resolve('riskAssessment', {
+    ...assessment, settings: { ...assessment.settings, stages: ['output'] },
+  }), /无效/)
+  let complete
+  const pending = new Promise(resolve => { complete = resolve })
+  const received = []
+  const independent = root.plugin({ name: 'scoped-assessment-lifecycle', apply(owner) {
+    service.registerAssessmentProvider(owner, {
+      providerId: 'hep-test-assessment', version: '1.0.0', stages: ['operation'], modes: ['web'],
+      configuration() {}, create: () => ({ async assess(request) { received.push(request); return pending } }),
+    })
+  } })
+  await independent
+  const delayed = service.resolve('riskAssessment', { providerPluginId: 'hep-test-assessment', implementationVersion: '1.0.0' })
+  const inFlight = delayed.assess(access, signal)
+  await independent.dispose()
+  await assert.rejects(delayed.assess(access, signal), /提供方已卸载/)
+  assert.equal(received.length, 1)
+  complete(low)
+  assert.equal(await inFlight, low)
+  assert.equal((await service.resolve('riskAssessment', assessment).assess(access, signal)).level, 'low')
+
   const reg={id:'assessment',kind:'riskAssessment',...assessment}, bindings={riskAssessment:'assessment'}
   assert.notEqual(businessProviderBindingDigest(bindings,[reg]),businessProviderBindingDigest(bindings,[{...reg,settings:{...reg.settings, highRiskOperations:[]}}]))
   assert.throws(()=>validateProviderRegistrations([{...identity,id:'identity',kind:'authentication',settings:{...identity.settings,subjects:[{...identity.settings.subjects[0],credentialRef:'DEEPSEEK_API_KEY'}]}}]),/凭据引用无效/)
