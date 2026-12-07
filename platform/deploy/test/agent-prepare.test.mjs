@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'nod
 import { join } from 'node:path'
 import test from 'node:test'
 import { command, fixture, write } from './agent-fixture.mjs'
-import { defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources, selectAgentRuntime } from '../agent/prepare.mts'
+import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources, selectAgentRuntime } from '../agent/prepare.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { spawnSync } from 'node:child_process'
@@ -137,6 +137,29 @@ test('本地默认镜像仅按不可变 ID 查找，允许本地标签变化', t
   assert.deepEqual(result.image.repoTags, [tag])
   assert.equal(result.archive, undefined)
   assert.equal(existsSync(target), false)
+})
+
+test('托管默认下独立交付按当前源码身份预览，拒绝错误角色、指纹和过期镜像 ID', t => {
+  const f = fixture(t, 'amd64', 'business:alpha', { role: 'standalone' })
+  const registry = join(f.data, '.local/runtime-images/registry.json')
+  const state = JSON.parse(readFileSync(registry, 'utf8'))
+  const standalone = state.selected
+  const managed = { ...standalone, id: 'sha256:' + 'b'.repeat(64), role: 'managed' }
+  write(registry, JSON.stringify({ ...state, selected: managed }))
+  const lookup = { ...f.input, resourcesDir: join(f.root, 'no-archive') }
+  const preview = previewAgentPackage(lookup)
+  assert.equal(preview.image.id, standalone.id)
+  assert.equal(preview.image.role, 'standalone')
+  assert.equal(preview.resourceReady, true)
+  assert.deepEqual(preview.issues, [])
+  assert.equal(selectAgentRuntime(f.input).archive, join(f.resources, 'images/dsh-runtime.tar'))
+  assert.doesNotThrow(() => assertAgentRuntimeStillSelected(lookup, standalone.id))
+  assert.throws(() => assertAgentRuntimeStillSelected(lookup, managed.id), /镜像已更换/)
+  assert.throws(() => selectAgentRuntime({ ...lookup, expectedImageId: managed.id }), /镜像 ID 不符/)
+  const script = join(f.program, 'runtime/adapters/dsh-container/image-identity.mts')
+  write(script, `console.log(JSON.stringify(${JSON.stringify({ tag: standalone.tag, fingerprint: 'sha256:' + 'c'.repeat(64) })}))\n`)
+  assert.throws(() => selectAgentRuntime(lookup), /镜像构建指纹不符/)
+  assert.equal(JSON.parse(readFileSync(registry, 'utf8')).selected.id, managed.id)
 })
 
 test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前版本依赖', t => {

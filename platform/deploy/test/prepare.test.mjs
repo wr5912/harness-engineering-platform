@@ -349,7 +349,7 @@ function releaseFixture(t, arch, role) {
   return { ...f, invoke, run }
 }
 
-test('准备命令共享平台默认镜像，拒绝 managed 默认和另一 ID 的归档', t => {
+test('发布准备核对显式归档的独立角色及默认独立镜像的实际 ID', t => {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const f = releaseFixture(t, arch, 'managed'), platformArchive = join(f.resources, 'images/dsh-runtime.tar')
   const fingerprints = { managed: 'sha256:' + 'f'.repeat(64), standalone: 'sha256:' + 'a'.repeat(64) }
@@ -385,7 +385,7 @@ else process.exit(91);
   for (const kind of ['agent', 'all']) {
     const refused = f.invoke('release-prepare', '--kind', kind, '--agent-id', 'alpha')
     assert.equal(refused.status, 1, refused.stderr)
-    assert.match(refused.stderr, /默认标准 Runtime 为 managed.*设为默认/)
+    assert.match(refused.stderr, /独立交付要求带有 standalone 角色的镜像/)
   }
   assert.equal(sha256File(platformArchive), digest)
   assert.equal(existsSync(f.trace), false)

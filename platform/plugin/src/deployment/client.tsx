@@ -106,7 +106,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
         </div>
         <p className="agent-muted">{mode === 'offline' ? '保留本地知识，并归档可读取的必需静态参考。目标内网的模型和 MCP 服务仍需可达。' : '包含运行依赖和已有本地知识，允许使用外部模型、MCP 及在线参考。'}</p>
         {busy && <LoadingIndicator label="检查安装包" />}
-        {preview && <section aria-label="导出检查结果"><dl className="harness-fields"><div><dt>资产文件</dt><dd>{preview.files?.length ?? preview.fileCount ?? '已核对'}</dd></div><div><dt>运行资源</dt><dd>{preview.resourceReady ? preview.image?.archiveAvailable ? '平台默认镜像归档可用' : '平台默认本地镜像可用' : '运行资源待准备'}</dd></div></dl>
+        {preview && <section aria-label="导出检查结果"><dl className="harness-fields"><div><dt>资产文件</dt><dd>{preview.files?.length ?? preview.fileCount ?? '已核对'}</dd></div><div><dt>运行资源</dt><dd>{preview.resourceReady ? preview.image?.archiveAvailable ? '独立运行镜像归档可用' : '本地独立运行镜像可用' : '运行资源待准备'}</dd></div></dl>
           {issues.length > 0 && <ul className="agent-deployment-issues">{issues.map((issue: any, index: number) => <li key={index}>{issue.message ?? String(issue)}</li>)}</ul>}
           {!ready && <>
             <button type="button" onClick={() => setResourcesHelp(!resourcesHelp)}>查看运行资源准备步骤</button>

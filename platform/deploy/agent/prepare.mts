@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from '../image.mts'
 import { safeRelative } from '../fsutil.mts'
 import { nativeRuntimeArch, selectedRuntimeImage, type RuntimeImageRecord } from '../runtime-image.mts'
-import { readRuntimeRole, runtimeRoleLabel } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
+import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 import type { Arch } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { agentCommand } from './process.mts'
@@ -49,27 +49,36 @@ export function platformAgentArch(dataRoot: string, requested?: Arch): Arch {
 }
 
 export function assertAgentRuntimeStillSelected(input: AgentPackageInput, imageId: string) {
-  if (platformDefault(input.assetRoot, input.arch).id !== imageId) throw new Error('平台默认标准 Runtime 镜像已更换，请重新检查安装包。')
+  const selected = platformDefault(input.assetRoot, input.arch)
+  const current = selected.role === 'managed' ? selectAgentRuntime(input).image.id : selected.id
+  if (current !== imageId) throw new Error('独立交付 Runtime 镜像已更换，请重新检查安装包。')
+}
+
+function standaloneTarget(input: AgentPackageInput) {
+  const selected = platformDefault(input.assetRoot, input.arch)
+  if (readRuntimeRole(selected.role) === 'managed') {
+    // 同架构托管默认下，独立交付只接受带有对应角色和当前源码指纹的现成镜像。
+    const expected = expectedImage(input.programRoot, input.arch, process.env, 'standalone')
+    return { reference: expected.tag, tag: expected.tag, id: input.expectedImageId, expected, requireCurrent: true }
+  }
+  if (input.expectedImageId && selected.id !== input.expectedImageId) throw new Error('平台默认标准 Runtime 镜像已更换，请重新检查安装包。')
+  let expected: ReturnType<typeof expectedImage> | undefined
+  try { expected = expectedImage(input.programRoot, input.arch) } catch { /* 已选独立镜像按不可变 ID 复用。 */ }
+  return { reference: selected.id, tag: selected.tag, id: selected.id, expected, requireCurrent: false }
 }
 
 export function selectAgentRuntime(input: AgentPackageInput): { archive?: string; image: ImageInfo; tag: string; warnings: string[] } {
-  const selected = platformDefault(input.assetRoot, input.arch)
-  if (input.expectedImageId && selected.id !== input.expectedImageId) throw new Error('平台默认标准 Runtime 镜像已更换，请重新检查安装包。')
-  const requireStandalone = (role?: string) => {
-    if (readRuntimeRole(role) === 'managed') throw new Error('平台默认标准 Runtime 为 managed，缺少独立启动能力。请先将同架构、支持独立运行的标准 Runtime 设为默认。')
-  }
-  requireStandalone(selected.role)
-  let expected: ReturnType<typeof expectedImage> | undefined
-  try { expected = expectedImage(input.programRoot, input.arch) } catch { /* 来源信息仅用于诊断。 */ }
+  const { reference, tag, id, expected, requireCurrent } = standaloneTarget(input)
   const validate = (image: ImageInfo) => {
-    const problems = verifyImageInfo(image, { id: selected.id, arch: input.arch })
+    if (requireCurrent && image.labels?.[runtimeRoleLabel] !== 'standalone') throw new Error('独立交付要求带有 standalone 角色的镜像。')
+    const problems = verifyImageInfo(image, { id, arch: input.arch, fingerprint: requireCurrent ? expected?.fingerprint : undefined })
     if (problems.length) throw new Error(problems.join('；'))
-    requireStandalone(image.labels?.[runtimeRoleLabel])
-    return { image, tag: image.repoTags?.find(tag => tag === selected.tag) ?? image.repoTags?.[0] ?? image.id,
+    assertStandaloneRuntimeRole(image.labels)
+    return { image, tag: image.repoTags?.find(item => item === tag) ?? image.repoTags?.[0] ?? image.id,
       warnings: verifyImageInfo(image, { fingerprint: expected?.fingerprint }) }
   }
   const fromArchive = (archive: string) => ({
-    archive, ...validate(inspectImageArchive(archive, selected.tag ?? '', input.arch)),
+    archive, ...validate(inspectImageArchive(archive, tag ?? '', input.arch)),
   })
   if (input.imageArchive) return fromArchive(resolve(input.imageArchive))
 
@@ -85,9 +94,10 @@ export function selectAgentRuntime(input: AgentPackageInput): { archive?: string
     try { return fromArchive(archive) }
     catch (error) { issues.push(`已有归档：${(error as Error).message}`) }
   }
-  try { return validate(inspectImage(selected.id)) }
+  try { return validate(inspectImage(reference)) }
   catch (error) { issues.push(`本地镜像：${(error as Error).message}`) }
-  throw new Error(`平台默认标准 Runtime 镜像 ${selected.id}（linux/${input.arch}）不可用于导出。${issues.join('；')}。请恢复该镜像，或通过 --image-archive 提供同一镜像的归档。`)
+  const target = requireCurrent ? 'standalone 标准 Runtime 镜像' : '平台默认标准 Runtime 镜像'
+  throw new Error(`${target} ${id ?? reference}（linux/${input.arch}）不可用于导出。${issues.join('；')}。请恢复镜像或通过 --image-archive 提供相同来源的归档。`)
 }
 
 export async function saveAgentRuntimeImage(imageId: string, archive: string, hooks: AgentPackageHooks) {
