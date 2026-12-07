@@ -15,6 +15,7 @@ import { mcpImplementationFiles } from '../src/mcp/implementation-files.mts'
 import { publishCompositionVersion, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
 import { compositionContractDigest } from '../src/mcp/composition-contract.ts'
 import { lfxDigest } from '../src/mcp/lfx-assets.ts'
+import * as platformContext from '../src/plugins/context.ts'
 import { temporaryDirectory } from '../../testkit/index.mts'
 import { useFileMcpRegistries, writeMcpFixture } from '../../testkit/mcp.mts'
 
@@ -59,6 +60,8 @@ async function openGroup(t, root, adapter, names) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   const context = new Context()
+  const workspaceFiber = await context.plugin(platformContext)
+  t.after(() => workspaceFiber.dispose())
   context.provide('platformPersistence', { mcpContracts: () => undefined })
   context.provide('agents', {})
   context.provide('tools', {})
