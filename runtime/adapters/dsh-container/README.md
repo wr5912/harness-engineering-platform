@@ -1,36 +1,33 @@
 # DSH 容器薄适配层
 
-宿主执行前先运行 `source platform/tool-env.sh`，再使用 `"$HEP_NODE"`、`"$HEP_PYTHON"` 和
-`"$HEP_PNPM"`；下面示例中的宿主解释器均来自这组已校验路径，容器内 `node` 保持镜像入口语义。
+从五仓工作区根运行 `source ./tools/hep-env.sh --inherit`，再进入程序仓执行下列命令。宿主解释器和数据根沿用这次装载的配置。
 
-本目录固定官方 DeepSeek Harness（DSH）源码构建身份和卷装载方式；不开发、不复制 DSH Runtime 源码到本仓库，也不把宿主机 Codex 项目协作配置交给 DSH。`source.lock.json` 是全仓唯一的当前 DSH 版本声明；各 Experiment 的 `change.yaml` 声明版本身份，`candidate/harness.yaml` 声明装载资产，平台按版本目录发现可选 Candidate。
+本目录维护官方 DeepSeek Harness（DSH）的构建锁、容器入口和卷装载方式。`source.lock.json` 固定 DSH 版本。业务仓 `agents/<id>/harness.yaml` 声明可装载资产，来源选择器 `business:<id>@<commit>` 固定业务提交。
 
 ## 程序目录与数据工作区
 
-命令在程序仓库执行，业务资产和记录位于独立的数据工作区，默认 `~/harness-engineering-platform-data`。`HARNESS_ASSET_ROOT` 可显式选择数据工作区；`HARNESS_PROGRAM_ROOT` 由程序位置确定，平台启动器会显式传入。来源解析、评测和实例命令也支持 `--repo <数据根>`；`dsh-dev` 的该参数放在子命令之前。
+程序仓提供适配器，业务仓维护 Harness 和评测用例，数据工作区登记来源、用户配置、运行状态和产物。实例、业务控制及评测各自按照当前工作区实际激活的数据域读取。来源解析和实例命令接受 `--repo <数据根>`，实例命令将此参数放在子命令之前。归属和切换约定见 [ADR-0001](../../../docs/adr/0001-data-ownership.md)。
 
 ```bash
-source platform/tool-env.sh
-"$HEP_PYTHON" runtime/adapters/dsh-container/source_contract.py --source business:security-operations-expert@<business-commit>
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev --repo "$HARNESS_ASSET_ROOT" ps --all
+cd harness-engineering-platform
+platform/hep instance --repo "$HARNESS_ASSET_ROOT" ps --all
 ```
 
-程序保留 `source.lock.json`、运行适配器与校验 Skill；数据工作区保留 `workspace.json`、`config/`、`agents/` 和 `evolution/`。当前装载不依赖全局来源表；固定历史提交的恢复只兼容该提交自身的旧声明，具体合同见[版本身份与装载声明](../../../docs/platform-design/03_存储架构与数据契约.md#版本身份与装载声明)。校验器从程序侧读取规范与实现，不要求把程序文档复制到数据仓库。评测工具使用 Python 3.10 或更新版本，TypeScript 入口需要 Node.js 24.9 或更新版本；检查 PATH 时应同时核对这两个版本。
+在业务仓登记或更新 Harness 时遵循[业务资产合同](../../../docs/adr/0006-business-asset-contract.md)。评测运行器当前使用 Python，原生实例执行、存储和模型投影中的 TypeScript 入口使用工作区配置的 Node.js。
 
 标准 Runtime 镜像不内置代理，也不继承宿主构建代理。需要代理时在实例 `compose.yaml` 同目录的 `.env` 中配置 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`（兼容小写），重建容器后生效。host 网络可使用 `http://127.0.0.1:7897`；平台业务实例默认使用 bridge 网络，连接宿主代理应使用 `http://host.docker.internal:7897`，并确保代理监听地址对容器可达。内网模型和 MCP 地址应加入 `NO_PROXY`。
 
 ## SDK 无界面调用
 
-新建时使用 `dsh-dev init <agent-id> --profile sdk`；省略该选项仍创建 Web 版本。SDK 版本通过官方 TypeScript SDK 启动同一标准容器内的 DSH 子进程，保留独立 HOME，不发布业务 HTTP 端口。
+在业务仓的 `agents/<id>/harness.yaml` 中设置 `loadable_assets.profile: sdk`，并提交该版本的工作区、Preset 与托管 Patch。标准容器以官方 TypeScript SDK 通过 stdio 启动 DSH 子进程，使用实例自己的 HOME。SDK Profile 的业务入口是标准输入输出。
 
 ```bash
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev init sdk-example --profile sdk
-# input.json：{"input":"你是谁？请用一句中文回答。"}；可选 session_id 表示显式恢复。
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev sdk-run \
-  --source business:<agent-id>@<business-commit> --instance sdk-example-dev --input-file ./input.json
+# sdk_source 取已登记的 business:<agent-id>@<业务提交>。
+printf '%s\n' '{"input":"请回复本次测试编号 19607。"}' > input.json
+platform/hep instance sdk-run --source "$sdk_source" --instance zz-test-sdk-example --input-file ./input.json
 ```
 
-平台使用当前模型投影和专用凭据运行调试；命令行可用 `--model-policy` 接收同一非秘密投影。调用示例和接入说明保存在版本 Candidate 的 `sdk/`。运行时生成官方依赖链接与配置，不安装另一份 DSH。新会话装载该版本的主 Preset，恢复时核对历史 Preset；有子智能体的任务等待后代及根会话后续回合完成。
+显式恢复时在输入中提供原 `session_id`。平台把所选模型和公开路由写入模型投影，运行凭据按引用传递。版本自带的 SDK 接入文档和示例位于业务仓 `agents/<id>/sdk/`。新会话装载版本的主 Preset，恢复时校验原有绑定。含子智能体的任务等待根会话最终回合。
 
 每个 SDK 实例同时执行一个任务。正常退出记录“执行完成”，不以端口监听作为成功条件；停止使用 `dsh-dev stop <实例名>`，关闭本次应用及 SDK Runtime，HOME 和 Session 保留。官方 SDK 没有逐轮取消；超时和连接中断不自动重放输入。Web 评测路径仍按其现有合同执行，SDK 调试回执不替代业务 Evaluation。
 
@@ -41,7 +38,7 @@ MCP 平台功能与业务 Runtime 的职责、源码入口和依赖方向遵循[
 
 业务插件在 `dsh/managed/<插件>/package.json` 声明 `"hep": { "required": false }` 后可独立降级，省略时按必要插件处理。缺少标准镜像依赖时，启动器在本实例的 Cordis Patch 投影中停用相应插件。Web 实例从原生 Loader 回执读取可选插件装载失败，在实例详情显示「插件不可用」。必要依赖预检失败时保留原实例，必要插件确认装载失败时停止新容器并保留 HOME。
 
-`source.lock.json` 锁定官方仓库提交、Git tree、`pnpm-lock.yaml` 摘要、包管理器版本和 Node 基础镜像 OCI index digest；当前锁定 `v0.2.2-rc.2`，Web 组合原生包含 Schedule 服务和任务界面。所有 Experiment 共用这份锁。宿主来源解析将 Linux `x86_64`/`amd64` 映射为 `linux/amd64`，将 Linux `aarch64`/`arm64` 映射为 `linux/arm64`，其他系统或架构明确拒绝。构建指纹和本地镜像标签包含解析出的平台，因此同一锁定源码在两种架构上的镜像身份不同，不能混用。宿主来源解析脚本不进入 Runtime 镜像，因此不参与镜像构建指纹。`build-image.sh` 新建临时源码工作树，在宿主侧核对提交、tree 和锁摘要后用 BuildKit named context 构建。官方构建脚本支持显式 `DSH_CLIENT_COMMIT_HASH`；构建器不依赖 named context 是否携带 `.git`，只安装本地 C 编译及 musl 工具，最终镜像不保留这些构建工具或 `.git`。本仓库没有 DSH 源码副本。
+`source.lock.json` 锁定官方仓库提交、Git tree、`pnpm-lock.yaml` 摘要、包管理器版本和 Node 基础镜像 OCI index digest；当前锁定 `v0.2.2-rc.2`，Web 组合原生包含 Schedule 服务和任务界面。各业务版本共用程序仓的 DSH 锁。宿主来源解析将 Linux `x86_64`/`amd64` 映射为 `linux/amd64`，将 Linux `aarch64`/`arm64` 映射为 `linux/arm64`，其他系统或架构明确拒绝。构建指纹和本地镜像标签包含解析出的平台，因此同一锁定源码在两种架构上的镜像身份不同，不能混用。宿主来源解析脚本不进入 Runtime 镜像，因此不参与镜像构建指纹。`build-image.sh` 新建临时源码工作树，在宿主侧核对提交、tree 和锁摘要后用 BuildKit named context 构建。官方构建脚本支持显式 `DSH_CLIENT_COMMIT_HASH`；构建器不依赖 named context 是否携带 `.git`，只安装本地 C 编译及 musl 工具，最终镜像不保留这些构建工具或 `.git`。本仓库没有 DSH 源码副本。
 
 ```bash
 platform/hep image build --arch amd64 --runtime-role managed
@@ -68,7 +65,7 @@ platform/hep image verify-tools --arch amd64 --json
 
 `verify-tools` 在断网、只读容器中使用 Chromium 渲染固定中文页面。Docker 构建网络无法访问软件源时，`build-tools` 接受 `--build-network host`，仅作用于镜像构建阶段。
 
-成功构建后脚本根据 `source.lock.json` 和镜像构建输入计算 `image_build_fingerprint`，并把它写入 OCI label；同时打印实际本地 Image ID，并向本 Experiment 的 `evaluation/evidence/dsh-image-build-<UTC>-<PID>.json` 写入只追加的本地构建证据。也可以指定 `--evidence-output FILE`。`source.lock.json` 仅锁构建输入，不填写未取得的 Registry digest；本地标签可重指向，运行前会同时核对标签、Image ID、构建指纹和平台，不能把标签当作不可变身份。
+成功构建后脚本根据 `source.lock.json` 和镜像构建输入计算 `image_build_fingerprint`，并把它写入 OCI label；同时打印实际本地 Image ID，并向数据工作区本地目录的 `image-build/dsh-image-build-<UTC>-<PID>.json` 写入只追加的本地构建证据。也可以指定 `--evidence-output FILE`。`source.lock.json` 仅锁构建输入，不填写未取得的 Registry digest；本地标签可重指向，运行前会同时核对标签、Image ID、构建指纹和平台，不能把标签当作不可变身份。
 
 托管与独立安装的 Web、SDK 启动器使用不可变 Image ID 在隔离容器中读取 DSH CLI 版本。实际版本必须精确匹配 `source.lock.json` 的 `cli_version`，才能启动实例或重建容器。
 
@@ -87,29 +84,29 @@ platform/hep image verify-tools --arch amd64 --json
 | `/var/lib/dsh` | `<数据根>/.local/instances/<name>/dsh-home` | 运行状态可写 |
 | `/opt/harness-config/sites.json` | `<数据根>/config/sites.json` | 只读 |
 
-声明迁移运行配置的来源会额外挂载只读 Candidate 和只读 Preset 投影；`project_workspace` 在实例状态目录生成独立持久可写副本，作为 `/work/project` 的业务 cwd。角色正文仍从只读 Candidate 引用。同来源重启保留项目编辑；跨来源复用持久项目时核对来源回执。模型绑定、角色指令和依赖准备合同统一见[外部智能体迁移](../../../docs/platform-design/02_系统架构与部署设计.md#外部智能体迁移)。
+声明迁移运行配置的来源会额外挂载只读业务 Harness 和只读 Preset 投影；`project_workspace` 在实例状态目录生成独立持久可写副本，作为 `/work/project` 的业务 cwd。角色正文仍从只读业务 Harness 引用。同来源重启保留项目编辑；跨来源复用持久项目时核对来源回执。模型绑定、角色指令和依赖准备合同统一见[外部智能体迁移](../../../docs/platform-design/02_系统架构与部署设计.md#外部智能体迁移)。
 
 评测实例不挂载 `evaluation.md` 或其他判分材料；`verify-load.mjs` 与 `test_home_submounts.mjs` 对此做负向断言。Harness 修改由宿主开发会话完成，容器只负责装载和评测。
 
 Managed 插件从自身目录向上解析 Node 依赖。主容器在 `/opt/node_modules` 只读复用标准镜像的 CLI 与 `standalone-deps/package-lock.json` 锁定的扩展依赖；启动检查、Web 和 SDK 使用同一依赖集合。依赖卷与镜像指纹绑定，不安装另一份 DSH。插件自己的 `node_modules/` 仍优先使用。所有业务智能体的运行依赖必须进入标准镜像依赖锁，不能留待离线目标机安装。每次构建、准备或打包标准镜像时，均扫描完整业务仓的全部 Harness、运行脚本和平台注入的业务模块，核对依赖声明与锁文件；复用缓存镜像和已有归档也执行同一检查。随后使用实际目标架构镜像，在 `--network none`、`--pull never` 的容器内检查包版本、模块导入、Node 依赖树及 Python 依赖；任何缺失、冲突或导入失败均中止，不提供跳过开关。平台包和智能体包附带 `runtime-dependencies.validation.json` 校验回执。`dsh-dev` 在停止旧实例前核对显式运行依赖，完整导入和插件激活仍由实际装载核验。
 
-`node_modules/` 已被 Git 忽略，不得把 AMD64 主机的依赖复制到 ARM64 主机。`dsh-voice-hub` 的 `pinyin-pro`、`sherpa-onnx-node` 等运行依赖由对应架构的标准镜像提供，无需在 Candidate 安装；语音功能仍需核对原生模块装载和浏览器交互。显式使用 `dsh-dev up --plugin-node-modules PATH` 时，该只读目录替代默认 `/opt/node_modules` 投影，须同时提供插件所需的共享依赖。
+`node_modules/` 已被 Git 忽略，不得把 AMD64 主机的依赖复制到 ARM64 主机。`dsh-voice-hub` 的 `pinyin-pro`、`sherpa-onnx-node` 等运行依赖由对应架构的标准镜像提供，无需在 业务 Harness 安装；语音功能仍需核对原生模块装载和浏览器交互。显式使用 `dsh-dev up --plugin-node-modules PATH` 时，该只读目录替代默认 `/opt/node_modules` 投影，须同时提供插件所需的共享依赖。
 
-`locked-user.patch.yml` 只读覆盖 HOME 级用户 Patch；Web Profile 的 `cordis.patch.yml` 留在实例 HOME 卷中，由 DSH Web 保存当前实例的设置（新版 DSH 的设置写入要求对该文件原子替换）。真正 **0 字节**的 `locked-global.AGENTS.md` 和只含注释的 `locked-bootstrap.env` 分别只读覆盖全局 Agent instructions 与 Boot 环境文件。模型/MCP Endpoint 和凭据只能由调用环境或 Runtime 受控凭据提供，不能由 Candidate 工作区改变。复用实例时须把 Web Profile 设置视为运行状态，而非 Candidate 资产；评估前核对其摘要或使用新实例。
+`locked-user.patch.yml` 只读覆盖 HOME 级用户 Patch；Web Profile 的 `cordis.patch.yml` 留在实例 HOME 卷中，由 DSH Web 保存当前实例的设置（新版 DSH 的设置写入要求对该文件原子替换）。真正 **0 字节**的 `locked-global.AGENTS.md` 和只含注释的 `locked-bootstrap.env` 分别只读覆盖全局 Agent instructions 与 Boot 环境文件。模型/MCP Endpoint 和凭据只能由调用环境或 Runtime 受控凭据提供，不能由 业务 Harness 工作区改变。复用实例时须把 Web Profile 设置视为运行状态，而非 业务 Harness 资产；评估前核对其摘要或使用新实例。
 
-`dsh-dev` 在来源 Managed Patch 和访问设置之后装载 [`runtime-model.patch.yml`](runtime-model.patch.yml)，再装载实例启动时生成的 `model.patch.yml`。数据根 `config/business-model-default.json` 的 schema 1.2 只保存业务智能体统一默认模型；业务可选范围由平台当前 DSH 模型目录中已配置、可路由且非账号登录的模型派生。平台创建或重启实例时，`--model-policy` 投影该范围、所选模型与公开连接配置，并绑定统一默认配置的修订摘要。新实例预选统一默认模型，也可单独选择其他业务可用模型；现有实例继续使用登记的默认模型，未登记默认模型的旧实例须先显式选择。旧 schema 1.0/1.1 只供迁移显示，确认并保存统一默认后才用于新实例。没有平台投影的 `dsh-dev` 直连启动只能使用统一默认模型，且须由当前来源 Patch 或适配器 Patch 明确提供对应模型连接；否则使用平台实例管理或提供当前 `--model-policy`。`dsh-eval` 的普通预检遵循相同判定；运行前核对所选业务 Harness、用例与运行配置，其他版本的草案不阻塞评测。历史资产通过 `assets/read-fixed` 按固定 Git 来源查阅，已有 Run 报告通过 `runs/report` 查阅。新建与编辑草稿使用 `--dry-run --source-check` 只核对来源及 Case，输出的 `preflight_scope` 明确标识未核对模型策略。已用平台策略启动的实例重启仍须提供当前策略。平台投影以所选模型的凭据引用替代来源声明中的模型连接变量要求，来源声明的 MCP 环境要求继续生效。同一业务实例的所有 Session（包括评测 Judge Session）的模型请求均由只读挂载的运行插件按 provider/model 校验；独立归因实例使用自己的模型路由。修改统一默认或实例默认后，实例须重启并核对 `instance.json.model_policy` 才算应用；新 Session 核对默认值。投影不修改 Candidate、已有 Session 或历史 Run，API Key 仅按引用从运行环境传入，不写入 Patch、Compose 或日志。
+`dsh-dev` 在来源 Managed Patch 和访问设置之后装载 [`runtime-model.patch.yml`](runtime-model.patch.yml)，再装载实例启动时生成的 `model.patch.yml`。数据根 `config/business-model-default.json` 的 schema 1.2 只保存业务智能体统一默认模型；业务可选范围由平台当前 DSH 模型目录中已配置、可路由且非账号登录的模型派生。平台创建或重启实例时，`--model-policy` 投影该范围、所选模型与公开连接配置，并绑定统一默认配置的修订摘要。新实例预选统一默认模型，也可单独选择其他业务可用模型；现有实例继续使用登记的默认模型，未登记默认模型的旧实例须先显式选择。旧 schema 1.0/1.1 只供迁移显示，确认并保存统一默认后才用于新实例。没有平台投影的 `dsh-dev` 直连启动只能使用统一默认模型，且须由当前来源 Patch 或适配器 Patch 明确提供对应模型连接；否则使用平台实例管理或提供当前 `--model-policy`。`dsh-eval` 的普通预检遵循相同判定；运行前核对所选业务 Harness、用例与运行配置，其他版本的草案不阻塞评测。历史资产通过 `assets/read-fixed` 按固定 Git 来源查阅，已有 Run 报告通过 `runs/report` 查阅。新建与编辑草稿使用 `--dry-run --source-check` 只核对来源及 Case，输出的 `preflight_scope` 明确标识未核对模型策略。已用平台策略启动的实例重启仍须提供当前策略。平台投影以所选模型的凭据引用替代来源声明中的模型连接变量要求，来源声明的 MCP 环境要求继续生效。同一业务实例的所有 Session（包括评测 Judge Session）的模型请求均由只读挂载的运行插件按 provider/model 校验；独立归因实例使用自己的模型路由。修改统一默认或实例默认后，实例须重启并核对 `instance.json.model_policy` 才算应用；新 Session 核对默认值。投影不修改 业务 Harness、已有 Session 或历史 Run，API Key 仅按引用从运行环境传入，不写入 Patch、Compose 或日志。
 
 发布包不安装或装载 `dsh-codex-connect`。升级准备阶段清理旧管理 HOME 中该插件的登记、安装文件和专有认证状态，并保留其他插件、模型配置和会话；平台启动不再调用该插件的浏览器来源登记。原生 DSH Codex 能力按其自身依赖保留。
 
 从源码工作区启动时，独立 Git 工作树中的管理助手 HOME 由原生 Profile 管理。平台准备和启动保留该 Profile 声明的 Codex Connect 及其本机 OAuth 状态。
 
-Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 锁定，避免从可写 HOME 装载私有 Plugin。选择旧 `@deepseek-ai/dsh-experimental-schedule-bundle` 的固定 Candidate 在实例目录生成只读兼容 manifest；投影移除已退役的 bundle 引用，由受控适配 Patch 提前补回原生 `tool-schedule`，保持旧 bundle 的根工具集合，并为目标自定义 Preset 补齐 `time-context`。不重复 Schedule 服务和任务界面；原 Guard 继续隐藏子 Agent 的任务工具，原生工具继续拒绝被委派调用。原 manifest 及其摘要记录在实例投影的 `origin.json`，原 Candidate 不变。Web Profile 的初始 MCP seed 始终从原 manifest 同目录读取。已有 HOME 中的 manifest 仅在字节匹配原来源时迁移；不匹配时拒绝覆盖。其他来源仍使用默认 Web Profile。旧版 DSH 使用共享 fallback 卷中的安装链接；新版 DSH 使用原生模块解析，两种路径均须解析到镜像内 `/opt/dsh/`。Runtime 安装 fallback 卷名包含当前镜像构建指纹，升级使用新派生卷并保留旧卷用于回退；它不属于业务 HOME。旧 HOME 中被 deny-layer 隐藏的本地模块不会自动删除。
+Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 锁定，避免从可写 HOME 装载私有 Plugin。选择旧 `@deepseek-ai/dsh-experimental-schedule-bundle` 的固定 业务 Harness 在实例目录生成只读兼容 manifest；投影移除已退役的 bundle 引用，由受控适配 Patch 提前补回原生 `tool-schedule`，保持旧 bundle 的根工具集合，并为目标自定义 Preset 补齐 `time-context`。不重复 Schedule 服务和任务界面；原 Guard 继续隐藏子 Agent 的任务工具，原生工具继续拒绝被委派调用。原 manifest 及其摘要记录在实例投影的 `origin.json`，原业务 Harness 不变。Web Profile 的初始 MCP seed 始终从原 manifest 同目录读取。已有 HOME 中的 manifest 仅在字节匹配原来源时迁移；不匹配时拒绝覆盖。其他来源仍使用默认 Web Profile。旧版 DSH 使用共享 fallback 卷中的安装链接；新版 DSH 使用原生模块解析，两种路径均须解析到镜像内 `/opt/dsh/`。Runtime 安装 fallback 卷名包含当前镜像构建指纹，升级使用新派生卷并保留旧卷用于回退；它不属于业务 HOME。旧 HOME 中被 deny-layer 隐藏的本地模块不会自动删除。
 
 同一旧 Profile 的 Managed Patch 若仍声明 `persona`、`toolFilter` 前台委派，启动器只替换运行投影中的模块入口，原提示词与工具名单不变。适配器通过原生 include Patch 覆盖子角色 Persona，复用原 Preset 的 Guard 与确认器，在最终 Agent 层应用原白名单；前台桥使用公开 `startActivation(delivery: caller)` 等待结果、取消与清理，保留旧 `foreground` 回执，避免子结果重复通知。原文件与投影摘要记录在 `managed-origin.json`。当前兼容范围仅为已固定的 `spawn`、`enableRunInBackground: false`、`backgroundMode: one-shot` 配置，其他退役配置明确失败。
 
-旧 Persona 的 `{{cwd}}` 由公共适配插件映射到原生 `workingDirectory.get(agent.session)`，反映当前已提交工作目录，不修改 Candidate 模板。
+旧 Persona 的 `{{cwd}}` 由公共适配插件映射到原生 `workingDirectory.get(agent.session)`，反映当前已提交工作目录，不修改 业务 Harness 模板。
 
-托管和独立 Web 实例使用同一个 Node.js 命令生成器启动原生 `web` Profile，并叠加各自声明的 Patch。锁定官方 Loader 在本 Node 镜像的无 internal-loader 路径会从 `/opt/dsh/vendor/loader` 相对查找 bare package，因此仅主 `dsh` 服务使用精确向量 `node --expose-internals /opt/dsh/apps/cli/lib/bin.js`；`home-init` 与装载探针保持普通 `node`。隔离、无 Candidate Managed Patch 的官方 base+web 技术预检可运行至少 15 秒；这不表示 Candidate 业务启动、MCP 或模型连接通过。
+托管和独立 Web 实例使用同一个 Node.js 命令生成器启动原生 `web` Profile，并叠加各自声明的 Patch。锁定官方 Loader 在本 Node 镜像的无 internal-loader 路径会从 `/opt/dsh/vendor/loader` 相对查找 bare package，因此仅主 `dsh` 服务使用精确向量 `node --expose-internals /opt/dsh/apps/cli/lib/bin.js`；`home-init` 与装载探针保持普通 `node`。隔离、无 业务 Harness Managed Patch 的官方 base+web 技术预检可运行至少 15 秒；这不表示 业务 Harness 业务启动、MCP 或模型连接通过。
 
 `--expose-internals` 让同一主进程中已加载的 JavaScript Plugin 可访问 Node `internal/*`，不是安全控制。改变 DSH 官方提交、Node 镜像/版本、Bundle 或候选 JS Plugin 时，必须重新审查该旗标与模块解析；若官方 Loader 修复，应移除旗标并重做容器验收。
 
@@ -119,11 +116,11 @@ Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 
 docker compose -f runtime/adapters/dsh-container/verification.compose.yaml config --quiet
 ```
 
-直接运行 Compose 用于模板和装载检查。启动托管业务实例应使用 `dsh-dev up --source`，由它从选定版本的 `candidate/harness.yaml` 解析 Patch、三棵卷及可透传环境变量，并从 `source.lock.json` 解析标准镜像，为每个实例使用独立 HOME。MCP 缺失凭据不阻塞实例启动。Compose 的变量覆盖不是独立的来源授权接口，不能仅靠替换路径后宣称完成另一 Agent 的装载验收。
+直接运行 Compose 用于模板和装载检查。启动托管业务实例应使用 `dsh-dev up --source`，由它从选定业务提交的 `agents/<id>/harness.yaml` 解析 Patch、三棵卷及可透传环境变量，并从 `source.lock.json` 解析标准镜像，为每个实例使用独立 HOME。MCP 缺失凭据不阻塞实例启动。Compose 的变量覆盖不是独立的来源授权接口，不能仅靠替换路径后宣称完成另一 Agent 的装载验收。
 
 实际 Agent 需要模型与 MCP 端点时，由调用环境提供相应配置。环境变量按名称传入，本适配器不读取或展开凭据值到 Compose。平台和实例凭据可以来自版本化配置或运行环境。不得把 `docker compose config` 的完整展开结果、启动 Token URL 或原始日志作为公开研究证据。MCP 连接或凭据缺失仅影响对应工具，实例仍可启动和处理其他交互；工具调用时报告实际依赖缺口。
 
-`DSH_PERMISSION_MODE=read-only` 是官方 base Profile 的新 Session 进程后备预设；Web 中持久化的 General Settings 仍可能影响后续 Session，因此不能只凭该变量推断实际状态。三棵 Candidate 资产同时使用 Docker `read_only` bind mount。比较变更前后行为时，应在宿主核对 Git diff 和资产摘要，再用新的评测容器与 Session 重建加载。
+`DSH_PERMISSION_MODE=read-only` 是官方 base Profile 的新 Session 进程后备预设；Web 中持久化的 General Settings 仍可能影响后续 Session，因此不能只凭该变量推断实际状态。三棵 业务 Harness 资产同时使用 Docker `read_only` bind mount。比较变更前后行为时，应在宿主核对 Git diff 和资产摘要，再用新的评测容器与 Session 重建加载。
 
 官方 Web 默认只绑定容器内 `127.0.0.1`，基础 Compose 不发布宿主端口。需要浏览器访问时使用 `dsh-dev` 生成的本地 host-network 实例；容器启动或配置展开仍不能替代 `PA-08` 的实际 Web 交互。
 
@@ -143,12 +140,12 @@ bash runtime/adapters/dsh-container/build-image.sh --build-network host
 
 换源不放松校验：APT 仍由 `debian-archive-keyring` 校验 Release/InRelease 签名与 `Valid-Until`，依赖仍按 `pnpm-lock.yaml` 的完整性摘要校验。实际使用的源写入该次构建证据。
 
-在目标主机用当前 Agent 的 active Experiment ID 查询平台并构建一次标准镜像；同一主机的其他 Agent 共用它。原生部署时，`uname -m` 与 Docker server 的 Architecture 应对应同一种架构。构建后核对 Image ID、平台和构建指纹，再启动实例：
+在目标主机用固定的业务来源选择器 查询平台并构建一次标准镜像；同一主机的其他 Agent 共用它。原生部署时，`uname -m` 与 Docker server 的 Architecture 应对应同一种架构。构建后核对 Image ID、平台和构建指纹，再启动实例：
 
 ```bash
 "$HEP_PYTHON" runtime/adapters/dsh-container/source_contract.py \
-  --source business:<agent-id>@<business-commit> --field image.platform
-bash runtime/adapters/dsh-container/build-image.sh --source <experiment-id>
+  --source "$business_source" --field image.platform
+bash runtime/adapters/dsh-container/build-image.sh --source "$business_source"
 hep_image_tag="$(python3 runtime/adapters/dsh-container/source_contract.py \
   --source business:<agent-id>@<business-commit> --field image.local_image_tag)"
 docker image inspect "$hep_image_tag" --format \
@@ -178,7 +175,7 @@ docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
 
 ## 评测实例与本地装载核验
 
-`hep instance` 的托管入口使用 Python 3.10+ 处理来源、平台登记与实例状态。受控 Compose 渲染、Web 启动与镜像切换重建、SDK 进程、任务工作区初始化和 Compose 调用使用与独立包 `dsh-dev` 共用的 Node.js 实现。新实例只支持 `--mode eval`（内部模式 `verification`）：`session_preset` 与 `target_preset` 都来自所选来源，注册工作区固定为 `/work/harness/workspace`，三棵 Candidate 资产全部只读，且不挂载判分材料。
+`hep instance` 的托管入口使用 Python 3.10+ 处理来源、平台登记与实例状态。受控 Compose 渲染、Web 启动与镜像切换重建、SDK 进程、任务工作区初始化和 Compose 调用使用与独立包 `dsh-dev` 共用的 Node.js 实现。新实例只支持 `--mode eval`（内部模式 `verification`）：`session_preset` 与 `target_preset` 都来自所选来源，注册工作区固定为 `/work/harness/workspace`，三棵 业务 Harness 资产全部只读，且不挂载判分材料。
 
 目标 Preset 由业务仓 `agents/<id>/harness.yaml` 的 `loadable_assets.preset_id` 与可选 `preset_file` 指定，适配层不内联业务 Agent 名。Harness 在业务仓创建或修改，以当前工作树或 Git tag 选择来源，再启动评测实例观察结果。
 
@@ -214,7 +211,7 @@ platform/hep instance stop security-operations-expert-eval
 
 ## 受管评测
 
-`dsh-eval` 从 business-agents 的 Agent `evaluation.md` 读取业务 Case 的名称、用户输入和预期，并复用 `dsh-dev` 与 `run_record.py` 完成一次可封存评测。新 Run 的 `inputs.lock.json` 分别记录 `program_origin`（程序提交与 dirty 状态）、业务 Harness/评测来源提交及 `asset_origin`（数据提交、dirty 状态、workspace ID 与 Candidate 摘要）；既有 `git_version` 继续表示资产来源。历史 Run 不重写，摘要与 dirty 标记本身不等于可还原的源文件包。默认执行器通过 DSH Runtime Session API 运行业务 Case；显式选择 `browser` 时，才使用镜像中已有的 Playwright 依赖做 UI 冒烟：
+`dsh-eval` 从 business-agents 的 Agent `evaluation.md` 读取业务 Case 的名称、用户输入和预期，并复用 `dsh-dev` 与 `run_record.py` 完成一次可封存评测。新 Run 的 `inputs.lock.json` 分别记录 `program_origin`（程序提交与 dirty 状态）、业务 Harness/评测来源提交及 `asset_origin`（数据提交、dirty 状态、workspace ID 与 业务 Harness 摘要）；既有 `git_version` 继续表示资产来源。历史 Run 不重写，摘要与 dirty 标记本身不等于可还原的源文件包。默认执行器通过 DSH Runtime Session API 运行业务 Case；显式选择 `browser` 时，才使用镜像中已有的 Playwright 依赖做 UI 冒烟：
 
 来源、编辑、评测、Run 查询和实例操作使用统一入口。资产输入的 `experiment_id` 字段承载 `business:<id>` 选择器；Git tag 只读，编辑当前工作树时先读文件摘要，再预览和应用。以下 JSON 文件分别保存对应动作的输入。
 
@@ -234,7 +231,7 @@ platform/hep instance up --source business:security-operations-expert --mode eva
 
 `source.json` 使用 `{"source":"business:security-operations-expert"}`；`asset.json` 使用 `{"experiment_id":"business:security-operations-expert","path":"dsh/workspace/AGENTS.md"}`。`edits.json` 在同一 `experiment_id` 下提供 `edits` 数组，每项包含 `path`、`edit/read` 返回的 `expected_sha256` 和新 `content`；预览与应用使用同一输入。`agent.json` 使用 `{"agent_id":"security-operations-expert"}`，`run.json` 使用 `{"run_id":"<run-id>"}`，`comparison.json` 使用 `{"left":"<baseline-run-id>","right":"<candidate-run-id>"}`。Run 详情显示冻结口径、当前口径、已注册工具和实际调用，实例 `ps` 核对实际装载状态。`--review ai|none` 直接传给评测入口；API 通道的 `full` 默认 `ai`，其他选择默认 `none`。浏览器通道仅支持 `none`。真实业务判断仍需核对原始回答及工具记录。
 
-研究者可用 `run_record.py index --agent <agent-id>` 列出 Experiment 与 Run，使用 `show --run <run-id> [--case <case-id>]` 对照当前与冻结 Case、结果和证据，使用 `compare --left <run-id> --right <run-id> [--case <case-id>]` 查看共同 Case 的观察差异及归因限制。三个查询命令只读取现有文件。`dsh-eval --compare-to <run-id>` 或 `run_record.py init --compare-to <run-id>` 将已封存的同 Agent Run 锁入新 Run；封存时在新报告中生成“与之前版本的对比”，旧 Run 保持不变。不同模型仍可做观察性对照；`comparable` 只表示存在共同 Case 的两侧结果，`causal_comparable` 表示记录的条件未见差异，两者都不证明 Harness 单独造成效果变化。需核对冻结 Case、实际路由、镜像、执行器和 Git 来源，硬件与资源未测时报告为“未记录”。`dsh-eval --model <id>` 只锁定预期模型标识，不切换 Runtime 模型。`--model-policy <绝对路径>` 将非秘密模型策略用于预检和实例启动，连接凭据仍由运行环境提供；同时指定 `--model` 时，模型 ID 必须与策略默认值一致。
+研究者可用 `run_record.py index --agent <agent-id>` 读取业务来源与 Run 索引，使用 `show --run <run-id> [--case <case-id>]` 对照当前与冻结 Case、结果和证据，使用 `compare --left <run-id> --right <run-id> [--case <case-id>]` 查看共同 Case 的观察差异及归因限制。管理界面的 Run 读取按评测域的实际后端查询。文件态的命令用于对应的历史输入。`dsh-eval --compare-to <run-id>` 或 `run_record.py init --compare-to <run-id>` 将已封存的同 Agent Run 锁入新 Run；封存时在新报告中生成“与之前版本的对比”，旧 Run 保持不变。不同模型仍可做观察性对照；`comparable` 只表示存在共同 Case 的两侧结果，`causal_comparable` 表示记录的条件未见差异，两者都不证明 Harness 单独造成效果变化。需核对冻结 Case、实际路由、镜像、执行器和 Git 来源，硬件与资源未测时报告为“未记录”。`dsh-eval --model <id>` 只锁定预期模型标识，不切换 Runtime 模型。`--model-policy <绝对路径>` 将非秘密模型策略用于预检和实例启动，连接凭据仍由运行环境提供；同时指定 `--model` 时，模型 ID 必须与策略默认值一致。
 
 ```bash
 "$HEP_PYTHON" runtime/adapters/dsh-container/dsh-eval \
@@ -250,29 +247,29 @@ platform/hep instance up --source business:security-operations-expert --mode eva
   --compare-to <baseline-run-id>
 ```
 
-默认 `--mode fast` 执行标记了 `**评估档位：** \`fast\`` 的业务 Case；`--mode full` 执行全部 Case。没有 fast 标记时默认档位明确报错。`--case` 可重复并支持大小写敏感的 shell 风格通配符，一旦出现就覆盖 `--mode`；结果按 `evaluation.md` 顺序去重，为避免 shell 提前展开应给通配符加引号。`--dry-run` 输出请求档位、实际选择方式和 Case 列表。这里的 `--mode` 是评测范围，和 `dsh-dev --mode eval` 的容器运行模式不同。非 `--dry-run` 执行会先校验仓库和 Experiment，默认创建独立评测实例。指定 `--instance-name <实例名>` 时复用来源与实际装载一致的既有实例，核对及恢复边界见[评测运行合同](../../../docs/platform-design/04_核心业务闭环与服务接口.md#评测运行身份与恢复)。每个 Case 使用新的目标 Session，多轮输入在该 Session 内依次发送；API 和浏览器执行器都导出回答及同一 Session 的工具事件。API 通道用独立的无工具评审 Session 对照输入、预期、回答和工具证据给出语义结论；浏览器通道只检查页面、会话身份、消息发送及回答显示，业务结论保持 `inconclusive`。
+默认 `--mode fast` 执行标记了 `**评估档位：** \`fast\`` 的业务 Case；`--mode full` 执行全部 Case。没有 fast 标记时默认档位明确报错。`--case` 可重复并支持大小写敏感的 shell 风格通配符，一旦出现就覆盖 `--mode`；结果按 `evaluation.md` 顺序去重，为避免 shell 提前展开应给通配符加引号。`--dry-run` 输出请求档位、实际选择方式和 Case 列表。这里的 `--mode` 是评测范围，和 `dsh-dev --mode eval` 的容器运行模式不同。非 `--dry-run` 执行会先校验仓库与所选业务来源，默认创建独立评测实例。指定 `--instance-name <实例名>` 时复用来源与实际装载一致的既有实例，核对及恢复边界见[评测运行合同](../../../docs/platform-design/04_核心业务闭环与服务接口.md#评测运行身份与恢复)。每个 Case 使用新的目标 Session，多轮输入在该 Session 内依次发送；API 和浏览器执行器都导出回答及同一 Session 的工具事件。API 通道用独立的无工具评审 Session 对照输入、预期、回答和工具证据给出语义结论；浏览器通道只检查页面、会话身份、消息发送及回答显示，业务结论保持 `inconclusive`。
 
 API 与浏览器执行器每次发送输入后，按官方 SDK `session/wait` 的相同原生语义等待根 Agent、正在推进的后代任务及回报唤起的根回合稳定，再导出最终快照。同一输入的回答取其最终根回合；等待受 Case 时限和取消信号约束，未完成时保留已取得的部分轨迹。
 
 API 等待或导出失败后，通过原生 `session/cancel` 取消该次提示对应的业务、评分或复核 Session，保留原始失败及取消接受回执；取消未获确认时明确记录，不停止共享实例或其他会话。
 
-启用 AI 复核后，适配层在逐 Case 评审后，再启动使用 `scenario-analysis` Preset 的独立 DSH 实例，只把当前 Run 以只读方式挂载到 `/work/evaluation-run`；被测 Candidate 的 workspace、Preset、managed patch、MCP、Skill 和 delegate 均不进入评审实例。新 Run 的 `review_contract` 冻结既有评测模型策略及明确路由，评审不依赖被测智能体是否调用模型；平台只同步非秘密模型连接和凭据引用，不装载业务 Harness 的运行投影。路由缺失、不可连接或实际请求不匹配时，按对应复核任务报告失败。
+启用 AI 复核后，适配层在逐 Case 评审后，再启动使用 `scenario-analysis` Preset 的独立 DSH 实例，只把当前 Run 以只读方式挂载到 `/work/evaluation-run`；被测业务 Harness 的 workspace、Preset、managed patch、MCP、Skill 和 delegate 均不进入评审实例。新 Run 的 `review_contract` 冻结既有评测模型策略及明确路由，评审不依赖被测智能体是否调用模型；平台只同步非秘密模型连接和凭据引用，不装载业务 Harness 的运行投影。路由缺失、不可连接或实际请求不匹配时，按对应复核任务报告失败。
 
 新合同将业务效果与源码诊断分开执行。每个已选场景使用独立效果 Session，完整读取冻结 Case、输入、预期、回答、工具和运行证据。效果输入投影保留来源身份、摘要和运行边界，绑定原始锁文件，源码正文不进入该投影。另用一个全 Run 的源码诊断 Session 审读锁定 Harness；完整原锁和资产 SHA-256 清单保留。两项复核分别记录状态、原因、Session 和阅读范围：源码未读齐为未完成，不能给出全源码通过，也不覆盖已完成的效果结论。无 `review_contract` 的历史 Run 保持原复核口径。
 
-为避开 `read` 的行数、单行和字节上限，适配层在 Run 内生成带原文件路径、字节数和 SHA-256 的 JSON/JSONL 语义无损材料分片，并对重复的大型工具结果按内容摘要引用；效果输入投影另行注明省略源码的范围，不冒称完整锁文件副本。原文件仍是事实源，报告也只引用原文件。执行器核对每次工具调用与原生回执的关联，对两项任务分别验证必读分片的逐行覆盖。read 的原生参数错误只有在同一文件后续成功重读时才允许恢复；失败尝试保留在轨迹与阅读记录中，不计覆盖。其他工具错误、未恢复的读取、漏读或路由漂移使对应任务未完成。缺口可以同时引用支持 Case 与反例 Case 的原始证据；空 `tools.jsonl` 是“未调用工具”的有效证据，其他材料证据必须非空。评测适配层负责装载 `evaluation-judge` 与 `scenario-analysis`。管理助手从独立 HOME 的 `skills/research-eval/` 读取研究方法。技术装载、合同和工具链检查由运行前的项目与 Experiment 校验承担，不是业务 Case。认证 URL 只经进程标准输入交给执行器，不写入 Run 或普通输出；无论成功、失败或中断都清理本次执行；独立评测实例尝试停止，指定的既有实例保持运行，仅清理本次 Case 的会话。
+为避开 `read` 的行数、单行和字节上限，适配层在 Run 内生成带原文件路径、字节数和 SHA-256 的 JSON/JSONL 语义无损材料分片，并对重复的大型工具结果按内容摘要引用；效果输入投影另行注明省略源码的范围，不冒称完整锁文件副本。原文件仍是事实源，报告也只引用原文件。执行器核对每次工具调用与原生回执的关联，对两项任务分别验证必读分片的逐行覆盖。read 的原生参数错误只有在同一文件后续成功重读时才允许恢复；失败尝试保留在轨迹与阅读记录中，不计覆盖。其他工具错误、未恢复的读取、漏读或路由漂移使对应任务未完成。缺口可以同时引用支持 Case 与反例 Case 的原始证据；空 `tools.jsonl` 是“未调用工具”的有效证据，其他材料证据必须非空。评测适配层负责装载 `evaluation-judge` 与 `scenario-analysis`。管理助手从独立 HOME 的 `skills/research-eval/` 读取研究方法。技术装载、合同和工具链检查由运行前的项目与业务资产合同校验承担。认证 URL 只经进程标准输入交给执行器，不写入 Run 或普通输出；无论成功、失败或中断都清理本次执行；独立评测实例尝试停止，指定的既有实例保持运行，仅清理本次 Case 的会话。
 
-评测可选 `--source-ref git:<40位提交>`，从同一提交读取 Candidate、角色绑定与 Case；固定文件物化到数据根 `.local/evaluation-sources/`，Run 仍写入原 Experiment，不覆盖当前工作树。`--mcp-fixture <JSON文件>` 仅为本次被测 Runtime 提供明确的 Mock 连接映射：`{schema_version:1,mode:"mock",connections:[{server_id,original_url,url,enabled?}]}`。映射必须匹配来源中的原地址，保留工具名称与选择范围，不携带原目标凭据。平台 `eval/preview`、`eval/start` 对应参数为 `source_ref` 和 `mcp_fixture` 对象。Run 保存映射原字节、SHA-256 和源／目标地址；比较必须使用相同映射摘要，报告明确标记 Mock 环境。省略参数时继续使用当前来源和连接。
+评测可选 `--source-ref git:<40位提交>`，从同一提交读取业务 Harness、角色绑定与 Case；固定业务文件按 Git 提交物化到当前数据工作区。启用评测数据库时，Run 在 evaluation-staging 暂存并按原编号封存。文件模式使用 `evolution/runs/`。`--mcp-fixture <JSON文件>` 仅为本次被测 Runtime 提供明确的 Mock 连接映射：`{schema_version:1,mode:"mock",connections:[{server_id,original_url,url,enabled?}]}`。映射必须匹配来源中的原地址，保留工具名称与选择范围，不携带原目标凭据。平台 `eval/preview`、`eval/start` 对应参数为 `source_ref` 和 `mcp_fixture` 对象。Run 保存映射原字节、SHA-256 和源／目标地址；比较必须使用相同映射摘要，报告明确标记 Mock 环境。省略参数时继续使用当前来源和连接。
 
 `dsh-eval --run-id run-<UUIDv4>` 将预分配编号传给 Run 初始化；省略时仍自动生成。平台使用方式及创建失败、旧数据和恢复边界统一见[评测运行合同](../../../docs/platform-design/04_核心业务闭环与服务接口.md#评测运行身份与恢复)。
 
-已声明 `role-tool-matrix.yaml` 的新 Run 将原字节保存在 `evidence/managed/role-tool-matrix.yaml`，由 `inputs.lock.json.managed_role_snapshot` 指向；SHA-256 与大小沿用 `harness_trees.managed.files` 的同一条记录。复核和模型用量核算共用该冻结注册声明；注册位置不能证明没有推理，实际调用标记与供应商用量按执行证据核算，证据不足或相互矛盾时保留未知。历史 Run 只接受与原锁摘要一致的已有审读原文，不从当前 Candidate 回填。
+已声明 `role-tool-matrix.yaml` 的新 Run 将原字节保存在 `evidence/managed/role-tool-matrix.yaml`，由 `inputs.lock.json.managed_role_snapshot` 指向；SHA-256 与大小沿用 `harness_trees.managed.files` 的同一条记录。复核和模型用量核算共用该冻结注册声明；注册位置不能证明没有推理，实际调用标记与供应商用量按执行证据核算，证据不足或相互矛盾时保留未知。历史 Run 只接受与原锁摘要一致的已有审读原文，不从当前业务 Harness 回填。
 
 新 Run 的 `harness_review` 锁定源码与生成制品的审读分类。只有受控构建回执完整记录 TypeScript 检查及实际打包输入（`source_inputs_version: 1`），并与当前源码、共享 SDK、编译器、平台依赖锁、已准备业务依赖和实际 ESM 摘要一致时，生成制品才以摘要和构建身份进入材料；对应业务源码与共享 SDK 源码仍完整必读。无法核验、手写或陈旧制品继续全文审读，凭据文件不进入源码投影。旧 Run 沿用其原始锁定合同和既定必读材料，不按当前构建回执重新分类。
 
 API 通道退出码 `0` 表示锁定 Case 均得到 `passed`；`1` 表示运行已完整封存但至少一个语义结论为 `failed` 或 `inconclusive`。浏览器通道在所选 Case 均完成 UI 冒烟时返回 `0`，业务 `verdict` 仍为 `inconclusive`。退出码 `2` 表示参数、环境或执行基础设施失败。基础设施失败导致未执行的 Case 记为 `execution_status=error`；中断后未开始的 Case 记为 `execution_status=skipped`，两者的 `verdict` 均为 `inconclusive`。每次封存保留 `summary.json`、逐项事实 `results.jsonl`、完整场景目录与选择方式，以及只读的 `analysis.json` 和 `report.md`。报告按场景展示去重 Case 的覆盖、失败、无法判定和未执行数；源码诊断只给出可证伪假设，不改变 Case 原判定。新合同启用 AI 复核时，业务证据复核不完整会使 `review_status` 为 `failed`，Run 失败封存；源码诊断未完成单独记录，不触发业务复核失败。未启用时只生成确定性场景覆盖，不启动额外复核 Session。非 `--dry-run` 的 stdout 只输出一个不含凭据的 JSON，字段为 `run_id`、`experiment_id`、`executor`、`verdict`、`cases`、`review_status`、`reviewed_cases`、`summary`、`report`、`instance_owned`、`instance_stopped`、`cleanup_complete` 和 `cancelled`。
 
-**普通研究实例手工打开 Web 时，先选定 Candidate 工作区。** 容器的 `working_dir` 只是进程工作目录，不等于 DSH 已登记的工作区。API 执行器使用 DSH 原生 `workspace/create` 登记；普通实例在浏览器中选择 `/work/harness/workspace` 的步骤如下：
+**普通研究实例手工打开 Web 时，先选定 业务 Harness 工作区。** 容器的 `working_dir` 只是进程工作目录，不等于 DSH 已登记的工作区。API 执行器使用 DSH 原生 `workspace/create` 登记；普通实例在浏览器中选择 `/work/harness/workspace` 的步骤如下：
 
 1. 在 Web 界面点击“选择工作区”；
 2. 在“选择工作区目录”对话框点“编辑路径”，粘贴 `/work/harness/workspace`（或从“主目录”逐级进入）；
@@ -325,7 +322,7 @@ bash runtime/adapters/dsh-container/verify-load.sh verification
 bash runtime/adapters/dsh-container/verify-load.sh verification --source 'business:<agent-id>@<tag-or-commit>'
 ```
 
-适配层脚本不烘焙进镜像：`prepare-verification-home.mjs`、`verify-load.mjs`、`tree-digest.mjs` 由 Compose 只读挂载到 `/opt/dsh-adapter`。脚本先比对宿主与容器脚本 SHA-256，再比对三棵 Candidate 资产树，并断言 `/work/reference` 与未声明的 `/work/eval-input` 不存在；同时核对挂载模式、HOME 卷、受控 Patch、零字节全局指令、注释 `.env`、module deny-layer、镜像内模块解析与 DSH 配置标识。它只证明挂载身份、模块解析和配置组合，不证明 Plugin 激活、MCP 连接、模型行为或 Research Release 复现。
+适配层脚本不烘焙进镜像：`prepare-verification-home.mjs`、`verify-load.mjs`、`tree-digest.mjs` 由 Compose 只读挂载到 `/opt/dsh-adapter`。脚本先比对宿主与容器脚本 SHA-256，再比对三棵 业务 Harness 资产树，并断言 `/work/reference` 与未声明的 `/work/eval-input` 不存在；同时核对挂载模式、HOME 卷、受控 Patch、零字节全局指令、注释 `.env`、module deny-layer、镜像内模块解析与 DSH 配置标识。它只证明挂载身份、模块解析和配置组合，不证明 Plugin 激活、MCP 连接、模型行为或 Research Release 复现。
 
 取得一棵精确资产树摘要时，使用 `mutation-receipt.py digest <路径>`。
 
@@ -333,4 +330,4 @@ bash runtime/adapters/dsh-container/verify-load.sh verification --source 'busine
 
 整套源码研究快照（`snapshots/research/`）的创建与复核已退役；当前运行只接受 business-agents 的固定来源和发布清单。
 
-未来若实现 `release:<id>`，启动器应直接装载具体、不可变的 Research Release，并核对清单摘要与实际 DSH 身份。当前没有 Research Release，也没有对应解析入口，不能把 Candidate 装载写成 Release 复现完成。
+未来若实现 `release:<id>`，启动器应直接装载具体、不可变的 Research Release，并核对清单摘要与实际 DSH 身份。当前没有 Research Release，也没有对应解析入口，不能把 业务 Harness 装载写成 Release 复现完成。
