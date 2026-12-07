@@ -42,6 +42,24 @@ async function run({ propose, budget, signal = AbortSignal.timeout(180_000) }) {
   return { soc, workflow, result, progress }
 }
 
+function assertReportArtifacts(workflow, result) {
+  const artifacts = workflow.artifacts(result)
+  assert.deepEqual(artifacts.map(item => item.id), ['report', 'details', 'chat'])
+  const [report, details, chat] = artifacts
+  const record = JSON.parse(details.body)
+  assert.equal(record.run_id, 'run-lfx-fixture')
+  assert.equal(record.unified_conclusion.rootCause.statusCode, result.unified_conclusion.rootCause.statusCode)
+  for (const { body } of [report, chat]) {
+    assert.match(body, /<section\b[^>]*\bid="overview-section"/u)
+    const data = body.match(/<script id="fault-presentation-data" type="application\/json">([\s\S]*?)<\/script>/u)
+    assert.ok(data, '报告须携带本次 Run 的结论')
+    const view = JSON.parse(data[1]).report
+    assert.equal(view.run_id, record.run_id)
+    assert.equal(view.unified_conclusion.rootCause.statusCode, record.unified_conclusion.rootCause.statusCode)
+  }
+  assert.ok(Buffer.byteLength(chat.body) <= 256 * 1024)
+}
+
 test('真实LFX：7轮事实→提议成功继续→stop/report，facts/receipts与HTML/details保留', async () => {
   let proposed = 0
   const { soc, workflow, result } = await run({ propose: async () => {
@@ -56,10 +74,7 @@ test('真实LFX：7轮事实→提议成功继续→stop/report，facts/receipts
   assert.ok(Object.values(result.raw_receipts ?? {}).length >= 7, '来源回执必须保留')
   assert.equal(result.conclusion, 'inconclusive')
   assert.notEqual(result.unified_conclusion.rootCause.statusCode, 'CONFIRMED')
-  const artifacts = workflow.artifacts(result)
-  assert.deepEqual(artifacts.map(a => a.id), ['report', 'details'])
-  assert.ok(artifacts[0].body.includes('首屏结论'))
-  assert.equal(JSON.parse(artifacts[1].body).run_id, 'run-lfx-fixture')
+  assertReportArtifacts(workflow, result)
 })
 
 test('真实LFX：忽略abort的慢模型在独立预算内收口，stop/report仍产出', async () => {
@@ -67,9 +82,7 @@ test('真实LFX：忽略abort的慢模型在独立预算内收口，stop/report�
   assert.match(String(result.stop_reason), /独立预算 60ms/)
   assert.ok(Array.isArray(result.items) && result.items.length >= 1, '已追加事实必须保留')
   assert.notEqual(result.unified_conclusion.rootCause.statusCode, 'CONFIRMED')
-  const artifacts = workflow.artifacts(result)
-  assert.deepEqual(artifacts.map(a => a.id), ['report', 'details'])
-  assert.ok(artifacts[0].body.includes('首屏结论'))
+  assertReportArtifacts(workflow, result)
 })
 
 test('真实LFX：等待组件期间取消工作流，流式连接及时结束', async () => {

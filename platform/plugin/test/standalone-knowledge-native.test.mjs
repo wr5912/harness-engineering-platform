@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
 import * as OfflineKnowledge from '../src/standalone-knowledge/index.ts'
 import { generateProfile } from '../src/standalone/bootstrap.ts'
+import { writeStandaloneConfig } from '../src/standalone/config.ts'
 import { collectKnowledge } from '../../deploy/knowledge/index.mts'
 import { managementKnowledgeRoots } from '../../deploy/knowledge/platform.mts'
 import { installationClosure, projectRuntimePackages } from '../../../runtime/adapters/dsh-container/runtime-packages.mjs'
@@ -92,7 +93,12 @@ async function generatedWebConfig(fixture, offlineKnowledge) {
   projectRuntimePackages(join(home, 'profiles/node_modules'), installationClosure(cli, dirname(dirname(dirname(cli)))))
   // 模拟既有业务配置；离线投影必须在其后明确覆盖原生 base 默认的 http。
   await writeFile(join(root, 'assets/managed/one.patch.yml'), '- id: web\n  config:\n    fetchProvider: http\n')
-  generateProfile({ agentId: 'one', experimentId: 'EXP-one-001', presetId: 'one', profilePatch: 'one.patch.yml', modelPatch: [], mcp: { servers: [], groups: [], sharedToken: 'a'.repeat(64) }, ...(offlineKnowledge ? { offlineKnowledge: { indexPath: join(fixture.businessOut, 'index.json') } } : {}) }, home, root)
+  const config = writeStandaloneConfig({
+    agentId: 'one', experimentId: 'EXP-one-001', presetId: 'one', profilePatch: 'one.patch.yml', modelPatch: [],
+    mcp: { servers: [], groups: [], sharedToken: 'a'.repeat(64) },
+    ...(offlineKnowledge ? { offlineKnowledge: { indexPath: join(fixture.businessOut, 'index.json') } } : {}),
+  }, home)
+  generateProfile(config, home, root)
   const patch = load(await readFile(join(home, 'standalone/runtime.patch.yml'), 'utf8'), { schema })
   return Object.assign({}, baseWebConfig, ...rows(patch).filter(entry => entry.id === 'web').map(entry => entry.config))
 }
