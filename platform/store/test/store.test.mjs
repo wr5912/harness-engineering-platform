@@ -100,6 +100,18 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     writeFileSync(appFile, `postgresql://hep_fixture:test-app-local-only@127.0.0.1:${port}/postgres\n`, { mode: 0o600 })
     assert.equal((await inspectStore(appFile)).state, 'ready')
     app = createStore(readDatabaseUrl(appFile))
+    await t.test('已借出的连接在查询间断开，当前调用失败并可从池中重新取得连接', async () => {
+      let disconnectedPid
+      await app.connection().execute(async connection => {
+        const { rows: [backend] } = await sql`select pg_backend_pid() as pid`.execute(connection)
+        disconnectedPid = backend.pid
+        const { rows: [result] } = await sql`select pg_terminate_backend(${backend.pid}, 3000) as stopped`.execute(admin)
+        assert.equal(result.stopped, true)
+        await assert.rejects(sql`select 1`.execute(connection))
+      })
+      const { rows: [replacement] } = await sql`select pg_backend_pid() as pid`.execute(app)
+      assert.notEqual(replacement.pid, disconnectedPid)
+    })
     await sql`insert into hep.workspaces (id, root, host) values ('workspace-1', '/fixture/data', 'fixture-host')`.execute(app)
     const provision = id => sql`insert into hep.instances (id, workspace_id, name, agent_id, port, mode, status)
       values (${id}, 'workspace-1', ${id}, 'demo-agent', 19501, 'managed', 'creating')`.execute(app)

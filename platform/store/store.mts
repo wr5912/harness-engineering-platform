@@ -54,6 +54,9 @@ export function createStore(connectionString: string, reusable = false): Store {
     allowExitOnIdle: reusable,
     statement_timeout: 30000, application_name: 'hep',
   })
+  // 业务代码可能在已借出的连接上等待文件操作。此时 pg 会单独发出 error，
+  // 随后的查询仍会被拒绝，pg-pool 在归还时淘汰已断开的连接。
+  pool.on('connect', (client: NodeJS.EventEmitter) => client.on('error', () => {}))
   pool.on('error', () => { /* 已断开的空闲连接由 pg 淘汰，下一次操作重新连接。 */ })
   return new Kysely({ dialect: new PostgresDialect({ pool }) })
 }
