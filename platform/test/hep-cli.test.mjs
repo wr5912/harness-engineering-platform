@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
+import { addUnregisteredCatalogFixture, installCatalogFixture } from '../testkit/mcp-catalog.mts'
 import { tmpdir } from 'node:os'
 
 const platform = new URL('../', import.meta.url).pathname
@@ -65,21 +66,23 @@ test('unknown hep command has a machine-readable error', () => {
   assert.equal(value.error.code, 'unknown_command')
 })
 
+function catalogCommand(program) {
+  return (args, cwd = project) => spawnSync(process.execPath, [join(platform, 'hep.mts'), ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, HEP_ROOT: program },
+  })
+}
+
 test('数据 doctor 报告未登记的 MCP 组合并传播请求标识', t => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'hep-cli-doctor-'))
   t.after(() => rmSync(dataRoot, { recursive: true, force: true }))
   mkdirSync(join(dataRoot, 'mcp'))
   writeFileSync(join(dataRoot, 'mcp/manager.json'), '{"schemaVersion":2}')
-  const script = join(dataRoot, 'mcp/validate_catalog.py')
-  const write = (compositions) => writeFileSync(script, `print(${JSON.stringify(JSON.stringify({
-    compositions, registered_count: 1, published_count: 1, draft_count: 0,
-    unregistered_count: compositions.length, valid: true,
-  }))})\n`)
+  const call = catalogCommand(dataRoot)
   const args = ['data', 'doctor', '--data-root', dataRoot, '--request-id', 'doctor-check', '--json']
-  write([])
-  const pass = run(hep, args)
+  installCatalogFixture(dataRoot)
+  const pass = call(args)
   assert.equal(pass.status, 0, pass.stderr)
-  const relative = run(hep, ['data', 'doctor', '--data-root', basename(dataRoot), '--request-id', 'doctor-check', '--json'], dirname(dataRoot))
+  const relative = call(['data', 'doctor', '--data-root', basename(dataRoot), '--request-id', 'doctor-check', '--json'], dirname(dataRoot))
   assert.equal(relative.status, 0, relative.stderr || relative.stdout)
   assert.deepEqual(JSON.parse(relative.stdout), JSON.parse(pass.stdout))
   const { domains, orphans } = JSON.parse(pass.stdout).value
@@ -91,8 +94,8 @@ test('数据 doctor 报告未登记的 MCP 组合并传播请求标识', t => {
     mcp: { authority: 'filesystem', status: 'pending' },
     audit: { authority: 'unverified', status: 'unconfigured' },
   })
-  write([{ id: 'fixture-unregistered', status: 'unregistered' }])
-  const fail = run(hep, args)
+  addUnregisteredCatalogFixture(dataRoot, 'fixture-unregistered')
+  const fail = call(args)
   assert.equal(fail.status, 1, fail.stderr)
   const report = JSON.parse(fail.stdout)
   assert.equal(report.request_id, 'doctor-check')
@@ -104,17 +107,18 @@ test('hep mcp exposes read-only catalog and composition receipts', t => {
   t.after(() => rmSync(dataRoot, { recursive: true, force: true }))
   mkdirSync(join(dataRoot, 'mcp'))
   writeFileSync(join(dataRoot, 'mcp/manager.json'), JSON.stringify({ servers: [{ id: 'fixture-service' }], groups: [{ id: 'fixture-group' }] }))
-  writeFileSync(join(dataRoot, 'mcp/validate_catalog.py'), `print('{"registered_count":1,"compositions":[{"id":"fixture-composition"}]}')\n`)
-  const catalog = run(hep, ['mcp', 'catalog', '--data-root', dataRoot, '--json'])
+  installCatalogFixture(dataRoot, ['fixture-composition'])
+  const call = catalogCommand(dataRoot)
+  const catalog = call(['mcp', 'catalog', '--data-root', dataRoot, '--json'])
   assert.equal(catalog.status, 0, catalog.stderr)
   const catalogValue = JSON.parse(catalog.stdout)
   assert.equal(catalogValue.status, 'succeeded')
   assert.equal(catalogValue.value.registered_count, 1)
   assert.deepEqual(catalogValue.value.manager.server_ids, ['fixture-service'])
-  const relative = run(hep, ['mcp', 'catalog', '--data-root', basename(dataRoot), '--json'], dirname(dataRoot))
+  const relative = call(['mcp', 'catalog', '--data-root', basename(dataRoot), '--json'], dirname(dataRoot))
   assert.equal(relative.status, 0, relative.stderr || relative.stdout)
   assert.deepEqual(JSON.parse(relative.stdout), catalogValue)
-  const shown = run(hep, ['mcp', 'show', '--data-root', dataRoot, '--id', 'fixture-composition', '--json'])
+  const shown = call(['mcp', 'show', '--data-root', dataRoot, '--id', 'fixture-composition', '--json'])
   assert.equal(shown.status, 0, shown.stderr)
   const shownValue = JSON.parse(shown.stdout)
   assert.equal(shownValue.value.composition.id, 'fixture-composition')

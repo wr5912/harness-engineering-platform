@@ -1,3 +1,4 @@
+import { installCatalogFixture } from '../../testkit/mcp-catalog.mts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -295,7 +296,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + appFile] })
     mkdirSync(join(data, 'mcp'))
     writeFileSync(join(data, 'mcp', 'manager.json'), '{"schemaVersion":2,"servers":[],"groups":[]}')
-    writeFileSync(join(data, 'mcp', 'validate_catalog.py'), 'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
+    installCatalogFixture(data)
     const pendingAudit = dataCommand('reconcile', 'audit')
     assert.equal(pendingAudit.status, 1)
     assert.equal(pendingAudit.json?.status, 'not_imported', pendingAudit.stderr)

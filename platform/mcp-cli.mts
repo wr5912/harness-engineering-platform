@@ -92,11 +92,11 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     return result.status ?? 1
   }
   if (!['catalog', 'validate', 'show', 'doctor'].includes(command)) throw Object.assign(new Error(`未知 MCP 命令：${command}`), { code: 'unknown_command' })
-  const script = join(root, 'mcp/validate_catalog.py')
+  const script = join(root, 'mcp/validate-catalog.mts')
   if (!existsSync(script) || !existsSync(join(root, 'mcp/manager.json'))) {
     throw Object.assign(new Error('MCP 清单校验器或 manager.json 不存在，请先准备数据根'), { code: 'mcp_catalog_missing' })
   }
-  const result = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || 'python3', [script, '--json'], {
+  const result = spawnSync(process.execPath, [script, '--json'], {
     cwd: root, encoding: 'utf8',
   })
   let manifest: any

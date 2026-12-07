@@ -1,3 +1,4 @@
+import { installCatalogFixture } from '../../testkit/mcp-catalog.mts'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -355,8 +356,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     await refreshInstanceGatewayProjection(editable.data, appFile)
     mkdirSync(join(editable.data, 'mcp'))
     writeFileSync(join(editable.data, 'mcp/manager.json'), '{"schemaVersion":2,"servers":[],"groups":[]}')
-    writeFileSync(join(editable.data, 'mcp/validate_catalog.py'),
-      'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
+    installCatalogFixture(editable.data)
     const dataCommand = async (...args) => {
       const command = [fileURLToPath(new URL('../../hep.mts', import.meta.url)), 'data', ...args, '--data-root', editable.data, '--json']
       try {

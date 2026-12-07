@@ -1,3 +1,4 @@
+import { installCatalogFixture } from '../../testkit/mcp-catalog.mts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFile, spawnSync } from 'node:child_process'
@@ -377,9 +378,9 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   assert.equal(execute('eval', 'export-decision', 'not-recorded').status, 1)
   await mkdir(join(data, 'mcp'))
   await writeFile(join(data, 'mcp/manager.json'), '{}')
-  await writeFile(join(data, 'mcp/validate_catalog.py'), 'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
+  installCatalogFixture(data)
   const doctor = () => spawnSync(process.execPath, [join(program, 'platform/hep.mts'), 'data', 'doctor', '--data-root', data, '--json'],
-    { cwd: data, env: { ...process.env, ...env, HEP_PYTHON: '/usr/bin/python3.10' }, encoding: 'utf8', timeout: 20000 })
+    { cwd: data, env: { ...process.env, ...env, HEP_PYTHON: join(installed, 'unavailable-python') }, encoding: 'utf8', timeout: 20000 })
   const healthy = doctor()
   assert.equal(healthy.status, 0, healthy.stderr || healthy.stdout)
   assert.equal(JSON.parse(healthy.stdout).value.evaluation.active, true)

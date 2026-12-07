@@ -1,3 +1,4 @@
+import { installCatalogFixture } from '../../testkit/mcp-catalog.mts'
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -307,10 +308,10 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
       /PostgreSQL MCP 凭据记录格式无效/.test(error.message) && !error.message.includes(rotatedKey))
     await sql`update hep.mcp_credentials set value = ${old.value} where service_id = ${serviceKey} and kind = 'connection'`.execute(db)
   } finally { await db.destroy() }
-  await writeFile(join(data, 'mcp/validate_catalog.py'), 'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
+  installCatalogFixture(data)
   const doctor = spawnSync(process.execPath,
     [join(program, 'platform/hep.mts'), 'data', 'doctor', '--data-root', data, '--json'], {
-      cwd: program, env: { ...process.env, ...env, HEP_PYTHON: '/usr/bin/python3.10' }, encoding: 'utf8', timeout: 20000,
+      cwd: program, env: { ...process.env, ...env, HEP_PYTHON: join(installed, 'unavailable-python') }, encoding: 'utf8', timeout: 20000,
     })
   assert.equal(doctor.status, 0, doctor.stderr || doctor.stdout)
   assert.equal(JSON.parse(doctor.stdout).value.mcp.services, 2)
