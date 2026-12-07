@@ -2,7 +2,7 @@ import { workspaceLocalPath } from '../../../paths.mts'
 import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-registration.mts'
 import { businessAgentsRoot, instanceStateRoot, workspaceConfigPath, workspaceIdentity } from '../workspace.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, readdirSync, unwatchFile, watch, watchFile } from 'node:fs'
+import { existsSync, readdirSync, statSync, watch } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
@@ -65,27 +65,42 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
         && matches(entry.name, filename) && (entry.isDirectory() || (entry.isFile() && sourceFile(entry.name))))
     } catch { return [] }
   }
-  function observePolling(directory: string, domains: PlatformDomain[], filename?: string | string[]) {
-    const listing = () => entries(directory, filename).map(entry => entry.name).sort().join('\n')
+  function metadata(path: string) {
+    try { return statSync(path, { bigint: true, throwIfNoEntry: false }) }
+    catch { return undefined }
+  }
+  function observeSnapshot(path: string, read: () => string, changed: () => void) {
+    // start 返回前固定基线；首次异步 stat 若晚于写入，不能把刚出现的 Run 当成旧状态。
+    let previous = read()
+    const timer = setInterval(() => {
+      const current = read()
+      if (current === previous) return
+      previous = current
+      changed()
+    }, 1000)
+    timer.unref()
+    watchers.set(path, { close: () => clearInterval(timer) })
+  }
+  function observePolling(directory: string, domains: PlatformDomain[], filename?: string | string[], runRoots = false) {
+    if (disposed) return
+    const selected = () => entries(directory, filename).filter(entry => !runRoots || (entry.isDirectory() && RUN_DIRECTORY.test(entry.name)))
     if (!watchers.has(directory)) {
-      let previous = listing()
-      const changed = (current: import('node:fs').Stats, before: import('node:fs').Stats) => {
-        const next = listing()
-        if (next !== previous || current.ino !== before.ino) {
-          previous = next; notify(domains)
-          if (!rescan) rescan = setTimeout(() => { rescan = undefined; scan() }, 80)
-        }
-      }
-      watchFile(directory, { interval: 1000, persistent: false }, changed)
-      watchers.set(directory, { close: () => unwatchFile(directory, changed) })
+      observeSnapshot(directory, () => {
+        const stat = metadata(directory)
+        return JSON.stringify([stat?.dev.toString(), stat?.ino.toString(), selected().map(entry => entry.name).sort()])
+      }, () => {
+        notify(domains)
+        if (!rescan) rescan = setTimeout(() => { rescan = undefined; scan() }, 80)
+      })
     }
-    for (const entry of entries(directory, filename)) {
+    for (const entry of selected()) {
       if (!entry.isFile()) continue
       const file = join(directory, entry.name)
       if (watchers.has(file)) continue
-      const changed = () => notify(domains)
-      watchFile(file, { interval: 1000, persistent: false }, changed)
-      watchers.set(file, { close: () => unwatchFile(file, changed) })
+      observeSnapshot(file, () => {
+        const stat = metadata(file)
+        return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : ''
+      }, () => notify(domains))
     }
   }
   function observe(directory: string, domains: PlatformDomain[], recursive: boolean, filename?: string | string[]) {
@@ -125,7 +140,7 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
   /** 观察目录增删及列表依赖的低频事实，支持先建目录后写清单的 CLI Run。 */
   function observeRunRoots(directory: string, domains: PlatformDomain[]) {
     if (!existsSync(directory)) return
-    if (pollingDirectories.has(directory)) observePolling(directory, domains)
+    if (pollingDirectories.has(directory)) observePolling(directory, domains, undefined, true)
     else if (!watchers.has(directory)) try {
       const watcher = watch(directory, (kind, name) => {
         if (kind !== 'rename') return
@@ -136,13 +151,13 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
       })
       watcher.on('error', () => {
         watcher.close(); watchers.delete(directory); pollingDirectories.add(directory)
-        observePolling(directory, domains); notify(domains)
+        observePolling(directory, domains, undefined, true); notify(domains)
       })
       watchers.set(directory, watcher)
     } catch {
       // 文件监听额度不足时只比较 runs 目录的直接项，不进入 run 内部。
       pollingDirectories.add(directory)
-      observePolling(directory, domains)
+      observePolling(directory, domains, undefined, true)
     }
     for (const entry of entries(directory)) {
       if (entry.isDirectory() && RUN_DIRECTORY.test(entry.name)) {

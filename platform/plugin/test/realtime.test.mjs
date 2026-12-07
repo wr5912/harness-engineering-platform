@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs'
+import fs, { mkdtempSync, mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -15,12 +16,13 @@ isolateBusinessEnvironment(test)
 const encoder = new TextEncoder()
 const frame = (revision, domains, ids = []) => `data: ${JSON.stringify({ revision, domains, ids })}\n\n`
 
-async function until(check) {
-  for (let attempt = 0; attempt < 200; attempt++) {
+async function until(check, timeoutMs = 250) {
+  const deadline = performance.now() + timeoutMs
+  while (performance.now() < deadline) {
     if (check()) return
-    await delay(1)
+    await delay(5)
   }
-  assert.fail('事件流未完成预期的状态转换')
+  assert.ok(check(), '事件流未完成预期的状态转换')
 }
 
 function connection() {
@@ -216,21 +218,58 @@ for (const postgres of [false, true]) test(`Run 在${postgres ? '数据库暂存
   const unsubscribe = events.subscribe(() => { count++ })
   events.start()
   t.after(() => { unsubscribe(); events.dispose(); rmSync(root, { recursive: true, force: true }) })
+  // 监听额度用尽时每秒核对一次，再合并通知；负向检查也须跨过完整的观察窗口。
+  const fileEventTimeout = 3000
   const run = join(runs, 'run-11111111-1111-4111-8111-111111111111')
   mkdirSync(join(run, 'evidence/U-1'), { recursive: true })
-  await until(() => count === 1)
+  await until(() => count === 1, fileEventTimeout)
   await delay(150)
   count = 0
   writeFileSync(join(run, 'evidence/U-1/checks.json'), '{}')
   writeFileSync(join(run, 'evidence/U-1/trace.jsonl'), '{}')
-  await delay(600)
+  await delay(1300)
   assert.equal(count, 0, 'Run 内部证据写入不得触发 agents/catalog 失效')
   for (const file of ['run.yaml', 'summary.json', 'inputs.lock.json', 'analysis.json']) {
     writeFileSync(join(run, file), '{}')
-    await until(() => count > 0)
+    await until(() => count > 0, fileEventTimeout)
     await delay(150)
     count = 0
   }
   mkdirSync(join(runs, 'run-22222222-2222-4222-8222-222222222222'))
-  await until(() => count === 1)
+  await until(() => count === 1, fileEventTimeout)
+})
+
+test('轮询启动时创建的首个 Run 应通知一次，释放后不再发送', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'realtime-first-poll-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const runs = join(root, 'evolution/runs')
+  mkdirSync(runs, { recursive: true })
+  const watch = fs.watch, watchFile = fs.watchFile
+  let exhausted = false, installFirstStat
+  const native = t.mock.method(fs, 'watch', (path, ...args) => {
+    if (path !== runs) return watch(path, ...args)
+    exhausted = true
+    throw Object.assign(new Error('inotify fixture'), { code: 'ENOSPC' })
+  })
+  const delayed = t.mock.method(fs, 'watchFile', (path, ...args) => {
+    if (path !== runs) return watchFile(path, ...args)
+    installFirstStat = () => watchFile(path, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { native.mock.restore(); delayed.mock.restore(); syncBuiltinESMExports() })
+  const events = createPlatformEvents(root, { docker: false, minIntervalMs: 100 })
+  t.after(events.dispose)
+  const seen = []
+  events.subscribe(event => seen.push(event.domains))
+  events.start()
+  assert.equal(exhausted, true)
+  mkdirSync(join(runs, 'run-11111111-1111-4111-8111-111111111111'))
+  // 复现原生 stat 只在上述写入后取得第一份样本的顺序。
+  installFirstStat?.()
+  await until(() => seen.length === 1, 3000)
+  assert.deepEqual(new Set(seen[0]), new Set(['catalog', 'agents']))
+  events.dispose()
+  mkdirSync(join(runs, 'run-22222222-2222-4222-8222-222222222222'))
+  await delay(1300)
+  assert.equal(seen.length, 1)
 })
