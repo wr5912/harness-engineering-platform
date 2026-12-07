@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { encode, McpConfigStore, mcpConfigurationSchemaVersion } from './plugin/src/mcp/store.ts'
 import { mcpRegistryEnabled, readMcpAuthorityProjection } from './store/mcp-credentials-projection.mts'
 import { assertNativeMcpProfileMigrated } from './deploy/native-mcp-profile.mts'
-import { writeMigrationFile } from './deploy/mcp-schema-migration.mts'
+import { writeMigrationFile } from './migration-file.mts'
 import layout from './deploy/mcp-migration-layout.json' with { type: 'json' }
 
 const state = (path: string) => lstatSync(path, { throwIfNoEntry: false })

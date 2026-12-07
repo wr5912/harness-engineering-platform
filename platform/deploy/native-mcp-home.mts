@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { managerHome } from '../manager-home.mts'
 import { workspaceLocalPath } from '../paths.mts'
 import { convertNativeMcpProfile } from './native-mcp-profile.mts'
-import { writeMigrationFile } from './mcp-schema-migration.mts'
+import { writeMigrationFile } from '../migration-file.mts'
 import layout from './mcp-migration-layout.json' with {type: 'json'}
 
 type Options = { programRoot: string; dataRoot: string; dryRun?: boolean }

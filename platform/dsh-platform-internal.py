@@ -527,18 +527,10 @@ def prepare_mcp_configuration(profile):
         raise PlatformError(result.stderr.strip() or "MCP 单文件配置准备失败。")
 
 
-def configuration_file_signature(info):
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def replace_configuration_file(path, original, replacement, mode, *, expected=None):
+def replace_configuration_file(path, original, replacement, mode):
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
-            if expected is not None:
-                staged = os.fstat(handle.fileno())
-                if (staged.st_uid, staged.st_gid) != (expected.st_uid, expected.st_gid):
-                    os.fchown(handle.fileno(), expected.st_uid, expected.st_gid)
             os.fchmod(handle.fileno(), mode)
             handle.write(replacement)
             handle.flush()
@@ -549,196 +541,18 @@ def replace_configuration_file(path, original, replacement, mode, *, expected=No
             except FileExistsError:
                 raise PlatformError("配置在迁移期间发生修改；保留并行写入。") from None
         else:
-            signature = configuration_file_signature(expected) if expected is not None else None
-            if (path.is_symlink() or signature is not None and configuration_file_signature(path.lstat()) != signature
-                    or path.read_bytes() != original
-                    or signature is not None and configuration_file_signature(path.lstat()) != signature):
+            if path.is_symlink() or path.read_bytes() != original:
                 raise PlatformError("配置在迁移期间发生修改；保留并行写入。")
             os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
 
-def shared_yaml_nodes(document):
-    """PyYAML 的别名复用节点；修改共享值会改动其他设置。"""
-    from yaml import MappingNode, SequenceNode
-
-    seen = set()
-    shared = set()
-
-    def visit(node):
-        if node in seen:
-            shared.add(node)
-            return
-        seen.add(node)
-        if isinstance(node, MappingNode):
-            for key, value in node.value:
-                visit(key)
-                visit(value)
-        elif isinstance(node, SequenceNode):
-            for child in node.value:
-                visit(child)
-
-    visit(document)
-    return shared
-
-
-def native_model_patch_rows(document):
-    from yaml import MappingNode, ScalarNode
-
-    def literal(node):
-        return node.value if isinstance(node, ScalarNode) and node.tag == "tag:yaml.org,2002:str" else None
-
-    for row in document.value:
-        if not isinstance(row, MappingNode):
-            continue
-        fields = {key.value: value for key, value in row.value if isinstance(key, ScalarNode)}
-        if len(fields) != len(row.value) or "insert" in fields:
-            continue
-        if literal(fields.get("id")) != "llm-pi-ai":
-            continue
-        if "name" in fields and literal(fields["name"]) != "@deepseek-ai/dsh-llm-pi-ai":
-            continue
-        yield row, fields.get("config")
-
-
-def model_key_scalar_edits(source, row, config, shared):
-    from yaml import MappingNode, ScalarNode
-
-    def lookup(node, name):
-        if not isinstance(node, MappingNode):
-            return None
-        matches = [value for key, value in node.value if isinstance(key, ScalarNode) and key.value == name]
-        return matches[0] if len(matches) == 1 else None
-
-    providers = lookup(config, "providers")
-    edits = []
-    for provider, key in (("local-qwen", "LOCAL_LLM_API_KEY"), ("xiaomi-token-plan-cn", "XIAOMI_TOKEN_PLAN_CN_API_KEY")):
-        entry = lookup(providers, provider)
-        value = lookup(entry, "apiKeyEnv")
-        if not isinstance(value, ScalarNode) or value.tag != "tag:yaml.org,2002:js":
-            continue
-        if any(node in shared for node in (row, config, providers, entry, value)):
-            continue
-        expression = (f"process.env.HEP_LLM_API_KEY_PROVIDER === '{provider}' && process.env.HEP_LLM_API_KEY_FILE "
-                      f"? 'HEP_MANAGED_LLM_API_KEY' : '{key}'")
-        start, end = value.start_mark.index, value.end_mark.index
-        scalar = source[start:end]
-        if value.value == expression and scalar.startswith("!!js ") and scalar[5:].lstrip().startswith(('"', "'")):
-            edits.append((start, end, key))
-    return edits
-
-
-PLATFORM_SETTING_IDS = {
-    "platform-branding": ("hep-branding", "branding-config.js", "branding.js"),
-    "platform-database-browser": ("hep-database-browser", "platform-database-browser.js", "database-browser.js"),
-}
-
-
-def native_setting_id_edits(source, document, shared):
-    """修改原生编辑器保存的目标标量，保留注释、换行及其他插件的同名内容。"""
-    from yaml import MappingNode, ScalarNode
-
-    def text(node):
-        return node.value if isinstance(node, ScalarNode) and node.tag == "tag:yaml.org,2002:str" else None
-
-    def replace_scalar(node, old, new):
-        begin, end = node.start_mark.index, node.end_mark.index
-        raw = source[begin:end]
-        if node in shared or raw.count(old) != 1:
-            raise PlatformError("原生设置标识被共享或无法原样迁移，请核对 Profile。")
-        return begin, end, raw.replace(old, new)
-
-    edits = []
-    declared = {text(value) for row in document.value if isinstance(row, MappingNode)
-                for key, value in row.value if text(key) == "id"}
-    for row in document.value:
-        if not isinstance(row, MappingNode):
-            continue
-        fields = {text(key): val for key, val in row.value}
-        entry_id = text(fields.get("id"))
-        previous = next((key for key, value in PLATFORM_SETTING_IDS.items() if entry_id in (key, value[0])), None)
-        if not previous or "insert" in fields:
-            continue
-        if len(fields) != len(row.value) or row in shared:
-            raise PlatformError("原生设置条目含重复字段或共享映射，请核对 Profile。")
-        new, previous_file, next_file = PLATFORM_SETTING_IDS[previous]
-        if "name" in fields:
-            name = text(fields["name"]) or ""
-            package = "@harness-engineering-platform/harness-platform"
-            public = package + "/" + next_file[:-3]
-            known_paths = {path for filename in (previous_file, next_file)
-                           for path in ("./lib/" + filename, str(PLUGIN / "lib" / filename))}
-            if name != public:
-                if name not in known_paths and not any(name.endswith("/" + package + "/lib/" + filename)
-                                                       for filename in (previous_file, next_file)):
-                    continue
-                scalar = fields["name"]
-                replacement = public if scalar.style in ("'", '"') else json.dumps(public)
-                edits.append(replace_scalar(scalar, name, replacement))
-        if entry_id != new:
-            if new in declared:
-                raise PlatformError(f"原生设置同时声明旧标识 {previous} 和新标识 {new}，请核对原配置。")
-            edits.append(replace_scalar(fields["id"], previous, new))
-    return edits
-
-
-def native_profile_reference_edits(source):
-    """原生模型引用和平台设置命名空间共用一次受锁保护的条件写入。"""
-    import yaml
-
-    try:
-        document = yaml.compose(source, Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
-        raise PlatformError("原生 Profile Patch YAML 格式无效；保留原配置。") from None
-    if not isinstance(document, yaml.SequenceNode):
-        return []
-    shared = shared_yaml_nodes(document)
-    edits = native_setting_id_edits(source, document, shared)
-    return edits + [edit for row, config in native_model_patch_rows(document)
-                    for edit in model_key_scalar_edits(source, row, config, shared)]
-
-
-def replace_native_profile_patch(patch, original, replacement, snapshot):
-    # 与 DSH ConfigEditor、PluginManager 共用原生 Profile 写入锁。
-    lock = patch.parent / "package.json.lock"
-    try:
-        descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise PlatformError("原生 Profile 正在写入；保留原配置，请稍后重试。") from None
-    with os.fdopen(descriptor, "w", encoding="ascii") as handle:
-        owner = os.fstat(handle.fileno())
-        try:
-            os.fchmod(handle.fileno(), 0o600)
-            handle.write(f"{os.getpid()}\n")
-            handle.flush()
-            replace_configuration_file(patch, original, replacement, stat.S_IMODE(snapshot.st_mode), expected=snapshot)
-        finally:
-            try:
-                if os.path.samestat(lock.lstat(), owner):
-                    lock.unlink(missing_ok=True)
-            except FileNotFoundError:
-                pass
-
-
 def migrate_native_profile_references(profile):
-    patch = profile / "cordis.patch.yml"
-    if profile.is_symlink() or patch.is_symlink() or not patch.is_file():
-        return
-    descriptor = os.open(patch, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as handle:
-        snapshot = os.fstat(handle.fileno())
-        if not stat.S_ISREG(snapshot.st_mode):
-            return
-        original = handle.read()
-    if not any(marker in original for marker in (b"HEP_MANAGED_LLM_API_KEY", b"platform-branding", b"platform-database-browser", b"hep-branding", b"hep-database-browser")):
-        return
-    source = original.decode("utf-8")
-    edits = native_profile_reference_edits(source)
-    if edits:
-        for start, end, key in sorted(edits, reverse=True):
-            source = source[:start] + key + source[end:]
-        replace_native_profile_patch(patch, original, source.encode("utf-8"), snapshot)
+    result = subprocess.run([node_executable(), str(REPO / "platform/native-profile-references.mts"), str(profile)],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise PlatformError(result.stderr.strip() or "原生 Profile 引用迁移失败。")
 
 
 def link_bundle(profile):

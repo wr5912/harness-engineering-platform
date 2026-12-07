@@ -1,6 +1,7 @@
+import { writeMigrationFile } from '../migration-file.mts'
 import { workspaceLocalPath } from '../paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, fchmodSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { decode, encode, McpConfigStore, mcpRuntimeCatalogPath, type McpConfiguration } from '../plugin/src/mcp/store.ts'
 import { checkMcpGroupShape, checkMcpServerShape, isRecord, mcpServerFields, onlyFields } from '../plugin/src/mcp/configuration-shape.ts'
@@ -153,17 +154,6 @@ function same(left: Artifact | undefined, right: Artifact) {
   if (!left) return false
   return 'bytes' in left && 'bytes' in right ? left.bytes.equals(right.bytes)
     : 'target' in left && 'target' in right && left.target === right.target
-}
-
-export function writeMigrationFile(path: string, payload: string | Buffer, mode = 0o600, create = false, beforePublish?: () => void) {
-  const temporary = path + '.' + randomUUID() + '.tmp'
-  const fd = openSync(temporary, 'wx', mode)
-  try {
-    try { fchmodSync(fd, mode); writeFileSync(fd, payload); fsyncSync(fd) } finally { closeSync(fd) }
-    beforePublish?.()
-    if (create) linkSync(temporary, path)
-    else renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
 }
 
 function managerPayload(plan: Plan): Buffer {

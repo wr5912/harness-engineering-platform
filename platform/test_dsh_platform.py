@@ -1179,22 +1179,30 @@ entry.chmod(0o755)
         patch.write_bytes(original)
         patch.chmod(0o640)
         concurrent = original if change_mode else original + b"# parallel user edit\n"
-        real_fsync = os.fsync
         lock = self.profile / "package.json.lock"
-
-        def finish_staging(descriptor):
-            assert lock.read_text(encoding="ascii") == f"{os.getpid()}\n"
-            assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-            real_fsync(descriptor)
-            if change_mode:
-                patch.chmod(0o600)
-            else:
-                patch.write_bytes(concurrent)
-
-        namespace = self.load_launcher()
-        with mock.patch.object(os, "fsync", side_effect=finish_staging):
-            with pytest.raises(namespace["PlatformError"], match="在迁移期间发生修改"):
-                namespace["migrate_native_profile_references"](self.profile)
+        # 在真实 Node 子进程落盘之后、条件发布之前重现另一写入者。
+        preload = self.root / "concurrent-profile-writer.mjs"
+        preload.write_text(r"""
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { join } from 'node:path'
+const sync = fs.fsyncSync
+fs.fsyncSync = fd => {
+  sync(fd)
+  const profile = process.argv[2], patch = join(profile, 'cordis.patch.yml')
+  const lock = join(profile, 'package.json.lock')
+  assert.equal(fs.readFileSync(lock, 'utf8'), process.pid + '\n')
+  assert.equal(fs.statSync(lock).mode & 0o777, 0o600)
+  if (process.argv[3] === 'mode') fs.chmodSync(patch, 0o600)
+  else fs.appendFileSync(patch, '# parallel user edit\n')
+}
+syncBuiltinESMExports()
+""", encoding="utf-8")
+        result = subprocess.run([str(self.bin / "node"), "--import", preload.as_uri(),
+                                 str(self.repo / "platform/native-profile-references.mts"), str(self.profile),
+                                 "mode" if change_mode else "content"], capture_output=True, text=True)
+        assert result.returncode != 0 and "在迁移期间发生修改" in result.stderr, result.stderr
         assert patch.read_bytes() == concurrent
         assert stat.S_IMODE(patch.stat().st_mode) == (0o600 if change_mode else 0o640)
         assert not lock.exists()
