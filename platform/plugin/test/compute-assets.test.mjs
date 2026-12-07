@@ -6,13 +6,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { createAgentsHandler } from '../src/agents/index.ts'
+import { sha256 } from '../src/tasks/files.ts'
 import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
-const built = mkdtempSync(join(tmpdir(), 'business-assets-module-'))
-await build({ stdin: { contents: "export { createAgentsHandler } from './src/agents/index.ts'; export { sha256 } from './src/tasks/files.ts'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile: join(built, 'module.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-const { createAgentsHandler, sha256 } = await import(`file://${join(built, 'module.mjs')}`)
-test.after(() => rmSync(built, { recursive: true, force: true }))
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'business-assets-'))
