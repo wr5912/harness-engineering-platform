@@ -77,7 +77,10 @@ test('迁移后的 MCP 根扩展可直接启动，旧组合目录仍能读取且
   const f = fixture(t)
   await initializeWorkspace({ action: 'new', root: f.root })
   const workspace = JSON.parse(readFileSync(join(f.root, 'workspace.json')))
-  workspace.extensions = [{ id: 'security-operations-compositions', path: 'mcp' }]
+  const entry = 'mcp/extensions/ledger/build.mjs'
+  mkdirSync(dirname(join(f.root, entry)), { recursive: true })
+  writeFileSync(join(f.root, entry), '// 数据仓声明的组合编排扩展入口\n')
+  workspace.extensions = [{ id: 'ledger-compositions', path: 'mcp', entry }]
   writeFileSync(join(f.root, 'workspace.json'), JSON.stringify(workspace))
   assert.equal((await inspectWorkspace(f.root)).ready, true)
   rmSync(join(f.root, 'mcp/compositions.json'))
@@ -187,6 +190,7 @@ test('克隆的扩展必须先盘点再确认，预览后源码变化阻止装�
   process.env.HARNESS_PROGRAM_ROOT = join(f.directory, 'program')
   const entry = join(process.env.HARNESS_PROGRAM_ROOT, 'platform/extensions/basic/build.mjs')
   mkdirSync(dirname(entry), { recursive: true })
+  writeFileSync(join(dirname(entry), '../entries.json'), '{}\n')
   writeFileSync(entry, '// 平台中的扩展构建入口\n')
   t.after(() => { if (oldProgram === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = oldProgram })
   t.after(() => { if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome })
