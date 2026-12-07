@@ -2921,7 +2921,7 @@ def prepare_load_expectation(name: str, contract: dict) -> dict:
 
 def assert_reload_source(contract: dict) -> None:
     previous = contract.get("reload_manifest")
-    if previous and asset_command("source", asset_contract(previous), previous, directory=None)["digest"] != contract["reload_source_digest"]:
+    if previous and asset_command("source", asset_contract(previous), previous, includeRuntimeConfiguration=False)["digest"] != contract["reload_source_digest"]:
         fail("重载期间来源已变化，加载结果尚未核验；请重新预览")
 
 
@@ -4172,7 +4172,8 @@ def _command_up(args: argparse.Namespace, contract: dict,
     prepare_runtime_configuration(contract, current)
     if hasattr(args, "reload_manifest"):
         assert_reload_cas(args)
-        contract["reload_source_digest"] = asset_command("source", asset_contract(args.reload_manifest), args.reload_manifest, directory=None)["digest"]
+        contract["reload_source_digest"] = asset_command("source", asset_contract(args.reload_manifest), args.reload_manifest,
+                                                        includeRuntimeConfiguration=False)["digest"]
         record_reload_attempt(args.name, "running", "正在重载；连接中断后请核对实际回执，不自动重试")
     with apply_native_mcp_home(args, current) as apply_mcp_home:
         replaced = migrate_existing_instance(args, contract, current)

@@ -117,6 +117,30 @@ test('受控与反馈插件按实例实际装载的包固定清单和摘要，�
   assert.equal(source().digest, ordinary)
 })
 
+test('重载来源核对沿用当前受管组件，生成配置重写不掩盖组件字节变化', t => {
+  const { put, root, contract, manifest, source } = fixture(t)
+  delete contract.harness_runtime
+  delete manifest.model_policy
+  const bundle = 'a'.repeat(64)
+  Object.assign(manifest, { adapter_root: import.meta.dirname, asset_root: root, business_control: { runtime_bundle: bundle } })
+  const host = `.local/artifacts/managed-runtime/${bundle}/business/host`
+  put(host + '/package.json', '{}')
+  put(host + '/dist/runtime.js', 'export const version = 1')
+  const patch = '- name: /opt/harness-platform/business/host/dist/runtime.js\n'
+  put('business.patch.yml', patch)
+  const before = source()
+  const reloadSource = () => sourceAssets(contract, manifest, root, undefined, false)
+  const fixed = reloadSource()
+  assert.ok(fixed.files.some(file => file.path === '/opt/harness-platform/business/host/dist/runtime.js'))
+  assert.ok(fixed.files.every(file => !file.path.endsWith('/business.patch.yml')))
+  put('business.patch.yml', patch + '  config: { runtimeGeneration: changed }\n')
+  put('model.patch.yml', '# 新的运行配置\n')
+  assert.notEqual(source().digest, before.digest)
+  assert.deepEqual(reloadSource(), fixed)
+  put(host + '/dist/runtime.js', 'export const version = 2')
+  assert.notEqual(reloadSource().digest, fixed.digest)
+})
+
 test('复用评测实例要求来源、角色、模型和真实装载一致', t => {
   const { root, put, contract, manifest, source } = fixture(t)
   Object.assign(contract, { source_id: manifest.source_id, agent_id: 'demo', preset_id: 'demo' })

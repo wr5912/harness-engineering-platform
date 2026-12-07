@@ -138,9 +138,10 @@ function runtimeConfiguration(directory?: string, cache?: AssetFileCache): Asset
   return files
 }
 
-export function sourceAssets(contract: RecordValue, manifest: RecordValue, directory?: string, cache?: AssetFileCache) {
+export function sourceAssets(contract: RecordValue, manifest: RecordValue, directory?: string, cache?: AssetFileCache, includeRuntimeConfiguration = true) {
   if (manifest.profile === 'sdk' || manifest.mounts?.analysis_workspace) throw new Error('此实例没有可重载的 Web Harness 装载闭包')
-  const files = [...runtimeFiles(contract, manifest, false, directory, cache), ...runtimeConfiguration(directory, cache)]
+  const files = runtimeFiles(contract, manifest, false, directory, cache)
+  if (includeRuntimeConfiguration) files.push(...runtimeConfiguration(directory, cache))
   return { digest: digest({ configuration: configuration(contract, manifest), files }), files, configuration_digest: digest(configuration(contract, manifest)) }
 }
 

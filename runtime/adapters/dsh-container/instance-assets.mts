@@ -15,7 +15,7 @@ function inspectAssets(input: any, operation: string) {
   }
   const value = operation === 'evaluation' ? evaluationInstance(input.contract, input.manifest, input.generation, input.directory, input.model)
     : operation === 'applied' ? appliedFiles(input.contract, input.manifest, input.directory)
-    : operation === 'source' ? sourceAssets(input.contract, input.manifest, input.directory)
+    : operation === 'source' ? sourceAssets(input.contract, input.manifest, input.directory, undefined, input.includeRuntimeConfiguration !== false)
     : assetStatus(input.contract, input.manifest, input.generation, input.state, input.directory, cachePath ? cache : undefined)
   if (operation === 'status' && cachePath) {
     try {
