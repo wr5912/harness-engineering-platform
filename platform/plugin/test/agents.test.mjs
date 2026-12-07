@@ -112,7 +112,7 @@ function fixture({ actualProgram = false } = {}) {
     'platform/plugin/src/agents/asset-text.ts', 'platform/plugin/src/agents/asset-syntax.ts',
     'platform/plugin/src/tasks/files.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/tasks/llm-key.ts', 'platform/plugin/src/tasks/asset-error.ts',
     'platform/paths.mts', 'platform/paths-cli.mts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/models/harness-runtime.ts', 'platform/plugin/src/version-id.ts',
-    'runtime/adapters/dsh-container/workspace_paths.py', 'runtime/adapters/dsh-container/scenario_analysis.py',
+    'runtime/adapters/dsh-container/workspace_paths.py', 'runtime/adapters/dsh-container/scenario_analysis.py', 'runtime/adapters/dsh-container/instance_startup.py',
     'runtime/adapters/dsh-container/run_record.py', 'runtime/adapters/dsh-container/evaluation_asset.py',
     'runtime/adapters/dsh-container/mutation-receipt.py',
     'runtime/adapters/dsh-container/mcp-fixture.mts', 'runtime/adapters/dsh-container/instance-assets.mts',
@@ -1461,6 +1461,35 @@ for (const legacy of [false, true]) test(`Run evidence reads ${legacy ? 'legacy 
   } finally {
     await rm(fx.root, { recursive: true, force: true })
   }
+})
+
+test('Run 单例证据只读冻结范围和指定文件，拒绝不一致身份及越界目录', async () => {
+  const { createAgentsHandler } = await loadServer(), { root } = fixture()
+  const handler = createAgentsHandler(root)
+  const runId = 'run-11111111-1111-4111-8111-111111111111'
+  const base = join(root, 'evolution/runs', runId)
+  const manifest = 'run_id: ' + runId + '\nsource_id: business:test-agent\nagent_id: test-agent\nstatus: running\n'
+  write(join(base, 'run.yaml'), manifest)
+  const payload = { run_id: runId, case_id: 'U-FIX-001', filename: 'checks.json' }
+  const read = (change = {}) => rpc(handler, 'runs/evidence', { ...payload, ...change })
+  const lock = value => write(join(base, 'inputs.lock.json'), JSON.stringify(value))
+  lock({ evaluation_cases: [{ case_id: payload.case_id }] })
+  write(join(base, 'evidence', payload.case_id, 'checks.json'), '{"ok":true}')
+  write(join(base, 'evidence', payload.case_id, 'response.json'), '不完整的其他证据')
+  write(join(base, 'results.jsonl'), '尚未写完的独立结果')
+  assert.equal(JSON.parse((await read()).content).ok, true)
+  await assert.rejects(read({ case_id: 'U-OTHER-002' }), /run_read_failed/)
+  lock({ run_id: '其他 Run', evaluation_cases: [{ case_id: payload.case_id }] })
+  await assert.rejects(read(), /run_read_failed/)
+  lock({ evaluation_selection: { case_ids: ['nested/case'] } })
+  await assert.rejects(read({ case_id: 'nested/case' }), /path_rejected/)
+  const revision = 'a'.repeat(40)
+  write(join(base, 'run.yaml'), manifest.replace('business:test-agent', 'business:test-agent/variants/VAR-sample@' + revision))
+  lock({ evaluation_cases: [{ case_id: payload.case_id }] })
+  await assert.rejects(read(), /run_read_failed/)
+  lock({ variant_id: 'VAR-sample', source_ref: 'git:' + revision, source_path: 'agents/test-agent/variants/VAR-sample',
+    evaluation_cases: [{ case_id: payload.case_id }] })
+  assert.equal(JSON.parse((await read()).content).ok, true)
 })
 
 test('Run 读取不阻塞服务，取消和失败返回明确错误', async t => {

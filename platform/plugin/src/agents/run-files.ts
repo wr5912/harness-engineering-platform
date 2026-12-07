@@ -248,9 +248,20 @@ export async function listRunFiles(root: string, runId: string, signal?: AbortSi
     ...(await runStatus(location)), coverage: await coverage(location, files, signal) }
 }
 
-export async function previewRunFile(root: string, runId: string, path: string, signal?: AbortSignal) {
+export async function openRunFiles(root: string, runId: string, signal?: AbortSignal) {
   const location = await locateRun(root, runId, signal)
-  const file = await readLocalFile(location, path, signal)
+  return {
+    path: location.path, pending: Boolean(location.pending),
+    read: async (path: string) => (await optionalRunFile(location, path, signal))?.data,
+    preview: async (path: string) => previewFile(await readLocalFile(location, path, signal)),
+  }
+}
+
+export async function previewRunFile(root: string, runId: string, path: string, signal?: AbortSignal) {
+  return (await openRunFiles(root, runId, signal)).preview(path)
+}
+
+function previewFile(file: { data: Buffer; path: string }) {
   const text = decodeText(file.data)
   if (text === null) throw new RunFileError('file_not_text', '二进制文件请下载查看')
   const redacted = Buffer.from(redactRunText(text))

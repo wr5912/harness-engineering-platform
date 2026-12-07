@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import { RunFileError, evaluationRunOwner, readRunReport, listRunFiles, previewRunFile } from './run-files.ts'
 import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-registration.mts'
+import { readCaseEvidence } from './run-record.ts'
 import { readRunTrace } from '../evaluation/trace.ts'
 import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
 import { createEvaluationJobs, EvaluationJobError, redactKnownValues } from '../evaluation/jobs.ts'
@@ -579,18 +580,6 @@ function assertRunFiles(root: string, runId: string) {
   visit(path)
 }
 
-async function readRunEvidence(root: string, payload: JsonMap, signal?: AbortSignal) {
-  const filename = stringField(payload, 'filename')
-  const caseId = stringField(payload, 'case_id')
-  const view = await runRecord(root, 'show', payload, signal)
-  if (!view.ok) return view
-  const cases = view.value.cases as JsonMap[]
-  const selected = cases.find(item => item.case_id === caseId)
-  const entry = (selected?.raw_evidence as Record<string, { path: string; present: boolean }> | undefined)?.[filename]
-  if (!entry?.present) throw new RpcError('not_found', '该 Run/Case 没有此轨迹或证据文件')
-  return ok(await previewRunFile(root, stringField(payload, 'run_id'), entry.path, signal))
-}
-
 type AgentsHandler = (...args: [...Parameters<ConnectionRpcHandler>, internalSource?: 'feedback-review']) => ReturnType<ConnectionRpcHandler>
 
 export function createAgentsHandler(assetRoot: string, onChange?: () => void, capabilityOptions: CapabilityOptions = {},
@@ -755,7 +744,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'runs/overview': return await runRecord(root, 'overview', body, signal)
         case 'runs/show': return await runRecord(root, 'show', body, signal)
         case 'runs/summary': return await runRecord(root, 'summary', body, signal)
-        case 'runs/evidence': return await readRunEvidence(root, body, signal)
+        case 'runs/evidence': return ok(await readCaseEvidence(root, stringField(body, 'run_id'), stringField(body, 'case_id'), stringField(body, 'filename'), signal))
         case 'runs/report': return ok(await readRunReport(root, stringField(body, 'run_id'), signal))
         case 'runs/files': return ok(await listRunFiles(root, stringField(body, 'run_id'), signal))
         case 'runs/read-file': return ok(await previewRunFile(root, stringField(body, 'run_id'), stringField(body, 'path'), signal))
