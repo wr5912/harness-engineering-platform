@@ -197,10 +197,14 @@ export class McpConfigStore {
     }
     return this.readView()
   }
-  prepareRuntimeCatalog(): void {
-    this.withLock(() => {
-      this.writeRuntimeCatalog(this.view().value)
-    })
+  prepareRuntimeCatalog(): void
+  prepareRuntimeCatalog(prepare: (publish: () => void) => Promise<void>): Promise<void>
+  prepareRuntimeCatalog(prepare?: (publish: () => void) => Promise<void>): void | Promise<void> {
+    const publish = () => this.writeRuntimeCatalog(this.view().value)
+    if (!prepare) return this.withLock(publish)
+    // 首次建档、数据库读取、发布及失败恢复共用管理接口的写锁。
+    const release = this.acquireLock(join(this.assetRoot, 'mcp', 'manager.json.lock'))
+    return Promise.resolve().then(() => prepare(publish)).finally(release)
   }
   private writeRuntimeCatalog(value: McpConfiguration, commit?: () => void): void {
     const path = mcpRuntimeCatalogPath(this.assetRoot)
@@ -260,8 +264,7 @@ export class McpConfigStore {
     try { unlinkSync(mcpAuthorityProjectionPath(this.assetRoot)) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   }
-  private acquireLock() {
-    const lockFile = this.lockFile
+  private acquireLock(lockFile = this.lockFile) {
     let lock: number
     try { lock = openSync(lockFile, 'wx', 0o600) }
     catch (error) {

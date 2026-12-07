@@ -68,9 +68,10 @@ class TestPlatformLauncher:
         ))
         self.plugin = self.repo / "platform" / "plugin"
         self.plugin.mkdir(parents=True)
-        parser = self.repo / "node_modules/js-yaml"
-        parser.parent.mkdir()
-        parser.symlink_to((PLATFORM / "plugin/node_modules/js-yaml").resolve(), target_is_directory=True)
+        parsers = self.repo / "node_modules"
+        parsers.mkdir()
+        for package in ("js-yaml", "yaml"):
+            (parsers / package).symlink_to((PLATFORM / "plugin/node_modules" / package).resolve(), target_is_directory=True)
         shutil.copytree(PLATFORM / "plugin/assets", self.plugin / "assets")
         shutil.copytree(PLATFORM / "plugin/src", self.plugin / "src")
         manager = self.repo / "plugins/mcp-manager"
@@ -1047,9 +1048,14 @@ entry.chmod(0o755)
             namespace = self.load_launcher()
             with mock.patch.dict(os.environ, self.env, clear=True):
                 assert (namespace["bootstrap_state"]()["ready"])
-            with pytest.raises(namespace["PlatformError"]) as error:
-                namespace["check_mcp_patch_owner"](self.profile / "cordis.patch.yml")
-            assert ("Python 依赖 PyYAML") in (str(error.value))
+                self.profile.mkdir(parents=True, exist_ok=True)
+                patch = self.profile / "cordis.patch.yml"
+                patch.write_text("- id: mcp-session-manager\n")
+                with pytest.raises(namespace["PlatformError"], match="hep mcp migrate"):
+                    namespace["prepare_mcp_configuration"](self.profile)
+                patch.write_text("[]\n")
+                namespace["prepare_mcp_configuration"](self.profile)
+                assert self.mcp_store()["schemaVersion"] == 2
 
     @staticmethod
     def legacy_model_key_reference(provider, key):

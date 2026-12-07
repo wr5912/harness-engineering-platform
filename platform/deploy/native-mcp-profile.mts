@@ -63,14 +63,22 @@ function canonicalConfig(config: unknown) {
   return canonical
 }
 
-/** 仅读取旧管理行，保留相邻插件的注释、换行及原生 YAML 标签。 */
-export function convertNativeMcpProfile(source: string, profile: string) {
+function nativeMcpRows(source: string) {
   const doc = parseDocument(source, { uniqueKeys: false, prettyErrors: false, logLevel: 'silent' })
   if (doc.errors.length) throw Error('原生 MCP Patch YAML 格式无效')
-  if (!doc.contents) return
-  if (!isSeq(doc.contents)) throw Error('原生 MCP Patch 必须是 YAML 列表')
-  const rows = doc.contents.items.flatMap(row => isMap(row) && row.items.some(pair =>
+  if (doc.contents && !isSeq(doc.contents)) throw Error('原生 MCP Patch 必须是 YAML 列表')
+  const rows = (doc.contents?.items ?? []).flatMap(row => isMap(row) && row.items.some(pair =>
     isScalar(pair.key) && pair.key.value === 'id' && isScalar(pair.value) && pair.value.value === legacyId) ? [row] : [])
+  return { doc, rows }
+}
+
+export function assertNativeMcpProfileMigrated(source: string) {
+  if (nativeMcpRows(source).rows.length) throw Error('原生 Patch 仍含 MCP 配置；请先运行 hep mcp migrate。')
+}
+
+/** 仅读取旧管理行，保留相邻插件的注释、换行及原生 YAML 标签。 */
+export function convertNativeMcpProfile(source: string, profile: string) {
+  const { doc, rows } = nativeMcpRows(source)
   if (!rows.length) return
   if (rows.length > 1) throw Error('原生 MCP Patch 含多个 MCP 配置节点')
   const row = rows[0]!

@@ -76,6 +76,27 @@ test('新工作区尚无分组时也自动准备 Token，不生成外部服务�
   assert.deepEqual(store.view().value.servers[0].headers, [])
 })
 
+test('启动准备在异步读取期间持有同一配置锁，成功和失败均释放', async t => {
+  const { root, store } = fixture(t)
+  const other = new McpConfigStore(root, () => {})
+  const original = other.view()
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+  const pending = store.prepareRuntimeCatalog(async publish => {
+    entered.resolve()
+    await resume.promise
+    publish()
+  })
+  await entered.promise
+  try {
+    assert.throws(() => other.prepareRuntimeCatalog(), /配置正在保存/)
+    assert.throws(() => other.mutate([], original.revision), /配置正在保存/)
+  } finally { resume.resolve() }
+  await pending
+  await assert.rejects(store.prepareRuntimeCatalog(async () => { throw Error('模拟准备中断') }), /准备中断/)
+  other.prepareRuntimeCatalog()
+  assert.deepEqual(other.view(), original)
+})
+
 test('运行目录无法生成时保留原管理文件版本', t => {
   const { root, store } = fixture(t)
   store.prepareRuntimeCatalog()

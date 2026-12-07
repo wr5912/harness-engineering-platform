@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -6,6 +7,38 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { migrateNativeMcpHome } from '../native-mcp-home.mts'
 import { convertNativeMcpProfile } from '../native-mcp-profile.mts'
+import { isolatedWorkspace } from '../../testkit/index.mts'
+
+test('首次准备拒绝旧归属及并行写锁，投影失败后回滚并可原样重试', t => {
+  const { data, manager: profile, env } = isolatedWorkspace(t, 'native-mcp-startup-')
+  const patch = join(profile, 'cordis.patch.yml'), manager = join(data, 'mcp/manager.json')
+  const runtime = join(data, 'mcp/.local/runtime/manager.json')
+  const run = () => spawnSync(process.execPath, [new URL('../../mcp-store-prepare.mts', import.meta.url).pathname, data, profile],
+    { env: { ...process.env, ...env }, encoding: 'utf8' })
+  writeFileSync(patch, '- id: mcp-session-manager\n')
+  assert.match(run().stderr, /hep mcp migrate/)
+  assert.equal(existsSync(dirname(manager)), false)
+  writeFileSync(patch, '[]\n')
+  mkdirSync(dirname(manager))
+  writeFileSync(manager + '.lock', 'other-owner')
+  assert.match(run().stderr, /正在保存/)
+  assert.equal(readFileSync(manager + '.lock', 'utf8'), 'other-owner')
+  assert.equal(existsSync(manager), false)
+  rmSync(manager + '.lock')
+  mkdirSync(runtime, { recursive: true })
+  assert.equal(run().status, 1)
+  assert.equal(existsSync(manager), false)
+  assert.equal(existsSync(manager + '.lock'), false)
+  rmSync(runtime, { recursive: true })
+  const fresh = run()
+  assert.equal(fresh.status, 0, fresh.stderr)
+  const content = readFileSync(manager)
+  assert.equal(JSON.parse(content).schemaVersion, 2)
+  assert.equal(statSync(manager).mode & 0o777, 0o600)
+  assert.equal(JSON.parse(readFileSync(runtime)).schemaVersion, 'runtime')
+  assert.equal(run().status, 0)
+  assert.deepEqual(readFileSync(manager), content)
+})
 
 for (const existing of [false, true]) test('原生 Profile 迁移回滚保留 CRLF、权限及' + (existing ? '已有投影' : '缺省投影'), t => {
   const root = mkdtempSync(join(tmpdir(), 'native-mcp-home-'))

@@ -520,82 +520,9 @@ def uninstall_codex_connect(home):
             shutil.rmtree(entry)
 
 
-def create_mcp_json(path, value, mode):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            os.fchmod(handle.fileno(), mode)
-            json.dump(value, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        try:
-            os.link(temporary, path)  # 仅首次创建；并行写入者不会被覆盖。
-        except FileExistsError:
-            raise PlatformError("MCP 配置在迁移期间已由其他操作写入；保留原配置并重新核对。") from None
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
-
-def check_mcp_patch_owner(patch):
-    if patch.is_symlink():
-        raise PlatformError("原生 MCP Patch 是符号链接；保留原配置。")
-    try:
-        import yaml
-    except ImportError:
-        raise PlatformError("检查原生 MCP 配置需要 Python 依赖 PyYAML；请为启动器使用的 Python 安装 PyYAML 后重试。") from None
-    try:
-        document = yaml.compose(patch.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
-        raise PlatformError("原生 MCP Patch YAML 格式无效；保留原配置，请先修复。") from None
-    if document is None:
-        return
-    if not isinstance(document, yaml.SequenceNode):
-        raise PlatformError("原生 MCP Patch 必须是 YAML 列表；保留原配置，请先修复。")
-    for row in document.value:
-        if isinstance(row, yaml.MappingNode) and any(
-            isinstance(key, yaml.ScalarNode) and key.value == "id"
-            and isinstance(value, yaml.ScalarNode) and value.value == "mcp-session-manager"
-            for key, value in row.value
-        ):
-            raise PlatformError("原生 Patch 仍含 MCP 配置；请先运行 hep mcp migrate。")
-
-
-def retired_mcp_source_paths(root):
-    layout = json.loads((REPO / "platform/deploy/mcp-migration-layout.json").read_text(encoding="utf-8"))
-    return root / layout["previousManager"], [root / path for path in layout["sidecars"].values()]
-
-
 def prepare_mcp_configuration(profile):
-    root = asset_root()
-    canonical = root / "mcp/manager.json"
-    if canonical.is_symlink() or canonical.parent.is_symlink():
-        raise PlatformError("MCP 配置路径必须是实体路径。")
-    check_mcp_patch_owner(profile / "cordis.patch.yml")
-    initialized = not canonical.exists()
-    if initialized:
-        previous, sidecars = retired_mcp_source_paths(root)
-        if previous.is_symlink() or previous.parent.is_symlink():
-            raise PlatformError("MCP 配置路径必须是实体路径。")
-        if previous.exists():
-            raise PlatformError("MCP 管理文件仍在旧路径；请先运行 hep mcp migrate。")
-        if any(path.exists() or path.is_symlink() for path in sidecars):
-            raise PlatformError("仅有旧 MCP 凭据而无管理文件；请恢复旧配置后运行 hep mcp migrate。")
-        create_mcp_json(canonical, {"schemaVersion": 2, "servers": [], "groups": [],
-                                   "publicationAuth": {"bearerToken": ""}}, 0o600)
-    created = canonical.read_bytes() if initialized else None
-    try:
-        prepare_mcp_catalog(root)
-    except (PlatformError, OSError):
-        if created is not None and canonical.is_file() and not canonical.is_symlink() and canonical.read_bytes() == created:
-            canonical.unlink()
-        raise
-
-
-def prepare_mcp_catalog(root):
     result = subprocess.run([node_executable(), str(REPO / "platform/mcp-store-prepare.mts"),
-                             str(root)], capture_output=True, text=True)
+                             str(asset_root()), str(profile)], capture_output=True, text=True)
     if result.returncode != 0:
         raise PlatformError(result.stderr.strip() or "MCP 单文件配置准备失败。")
 
