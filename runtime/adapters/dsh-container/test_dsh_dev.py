@@ -40,6 +40,14 @@ _IMAGE_LOCK = _read_source_lock(ADAPTER / "source.lock.json")
 IMAGE_TAG = f"{_IMAGE_LOCK['local_image_tag']}-amd64-{image_build_fingerprint(_IMAGE_LOCK, image_platform_name='linux/amd64')[7:19]}"
 
 
+def test_asset_inspection_keeps_the_native_rejection_reason(capsys):
+    with pytest.raises(SystemExit):
+        dev.inspect_instance_assets("source", {"contract": {}, "manifest": {"profile": "sdk"}})
+    error = capsys.readouterr().err
+    assert "无法核对实例装载闭包" in error
+    assert "source：此实例没有可重载的 Web Harness 装载闭包" in error
+
+
 @pytest.mark.parametrize("rejected", [set(), {"updated"}, {"updated", "original"}])
 def test_provider_rebind_publishes_only_verified_generation_or_restores_previous(monkeypatch, tmp_path, capsys, rejected):
     target = tmp_path / "zz-test-rebind"

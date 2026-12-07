@@ -2823,7 +2823,11 @@ def inspect_instance_assets(operation: str, payload):
     result = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "instance-assets.mts"), operation],
                             input=json.dumps(payload), text=True, capture_output=True, timeout=60)
     if result.returncode:
-        fail("无法核对实例装载闭包；请检查来源和只读挂载，未认定资产已生效")
+        error_prefix = "资产装载核对失败："
+        message = redact_secrets(result.stderr).strip()
+        detail = next((line[len(error_prefix):] for line in message.splitlines() if line.startswith(error_prefix)), "")
+        suffix = f"（{operation}：{detail[:400]}）" if detail else ""
+        fail("无法核对实例装载闭包；请检查来源和只读挂载，未认定资产已生效" + suffix)
     return json.loads(result.stdout)
 
 
