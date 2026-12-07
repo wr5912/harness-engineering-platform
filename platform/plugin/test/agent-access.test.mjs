@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { importPKCS8, SignJWT } from 'jose'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 const local = join(pluginRoot, '.local/agent-access-tests'); mkdirSync(local, { recursive: true })
@@ -19,7 +20,8 @@ const { externalBindingDigest } = await import(`file://${join(compiled, 'registr
 test.after(() => rmSync(compiled, { recursive: true, force: true }))
 
 async function fixture(t) {
-  const root = mkdtempSync(join(local, 'state-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-agent-access-')
+  t.after(overrideProgramRoot(program))
   let now = Date.now(), count = 0, authorization, lastPath
   const upstream = createServer((req, res) => { count++; authorization = req.headers.authorization; lastPath = req.url; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ id: req.url, actual: true })) })
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening'); t.after(() => { upstream.closeAllConnections(); upstream.close() })

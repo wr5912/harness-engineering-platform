@@ -11,6 +11,7 @@ import test from 'node:test'
 import { build } from 'esbuild'
 import { sha256File } from '../../deploy/manifest.mts'
 import { load as loadYaml } from 'js-yaml'
+import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
 const repo = new URL('../../../', import.meta.url).pathname
 const plugin = new URL('../', import.meta.url).pathname
@@ -74,30 +75,18 @@ function copyFixtureFile(root, rel) {
   copyFileSync(join(repo, rel), target)
 }
 
-const activatedEnvironment = { ...process.env }
-let savedEnvironment
+isolateBusinessEnvironment(test)
 const fixtureRoots = new Set()
-test.beforeEach(() => {
-  savedEnvironment = { ...process.env }
-  for (const name of Object.keys(process.env)) if (/^(?:HARNESS_|HEP_|DSH_|XDG_)/.test(name) || /(?:_API_KEY|_TOKEN)$/.test(name)) delete process.env[name]
-  for (const name of ['HEP_NODE', 'HEP_PYTHON', 'HARNESS_NODE', 'HARNESS_PYTHON']) if (activatedEnvironment[name]) process.env[name] = activatedEnvironment[name]
-  const home = mkdtempSync(join(tmpdir(), 'agents-environment-'))
-  fixtureRoots.add(home)
-  process.env.HOME = home
-  process.env.XDG_CONFIG_HOME = join(home, '.config')
-})
 test.afterEach(async () => {
   for (const root of fixtureRoots) await rm(root, { recursive: true, force: true })
   fixtureRoots.clear()
-  for (const name of Object.keys(process.env)) delete process.env[name]
-  Object.assign(process.env, savedEnvironment)
 })
 
 function fixture({ actualProgram = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'agents-fixture-'))
   fixtureRoots.add(root)
   const business = join(root, 'business-agents'), agent = join(business, 'agents/test-agent')
-  process.env.HARNESS_PROGRAM_ROOT = actualProgram ? repo : root
+  if (!actualProgram) process.env.HARNESS_PROGRAM_ROOT = root
   process.env.HARNESS_ASSET_ROOT = root
   process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
   process.env.HOME = join(root, '.fixture-home')
@@ -178,6 +167,7 @@ async function assertRetired(endpoints, payload) {
     assert.deepEqual(snapshot(fx.root), before, `${endpoint} 不得写入资产或状态`)
   }
   assert.deepEqual([run(fx.root, 'git', ['status', '--porcelain']), run(fx.business, 'git', ['status', '--porcelain'])], statuses)
+  return { fx, handler }
 }
 
 async function writeFailure(target, execute) {
@@ -380,8 +370,22 @@ test("停用研究入口：027 迁移提供精确映射与摘要 CAS，只更新
   await assertRetired(["versions/migration-plan", "versions/migration-apply", "create"], { parent_experiment_id: 'business:test-agent', agent_id: 'test-agent', scenario: "027 迁移提供精确映射与摘要 CAS，只更新当前引用，固定来源及历史 Run 原文保留" })
 })
 
-test("停用研究入口：算力变体通过统一智能体路由预览和派生，原父版保持不变", async () => {
-  await assertRetired(["compute-variants/context", "compute-variants/preview", "compute-variants/create", "compute-variants/rename", "create"], { parent_experiment_id: 'business:test-agent', agent_id: 'test-agent', scenario: "算力变体通过统一智能体路由预览和派生，原父版保持不变" })
+test('退役的算力变体预览与派生拒绝写入，已登记的变体按版本摘要改名', async () => {
+  const { fx, handler } = await assertRetired(['compute-variants/context', 'compute-variants/preview', 'compute-variants/create', 'create'], { parent_experiment_id: 'business:test-agent', agent_id: 'test-agent' })
+  const id = 'VAR-test-agent-001', directory = join(fx.agent, 'variants', id)
+  write(join(directory, 'harness.yaml'), readFileSync(join(fx.agent, 'harness.yaml')))
+  run(fx.business, 'git', ['add', 'agents/test-agent/variants'])
+  run(fx.business, 'git', ['commit', '-m', '固定测试变体来源'])
+  const record = { schema_version: 1, id, agent_id: 'test-agent', variant_name: '读取资产', compute_tier: 'low',
+    source_commit: run(fx.business, 'git', ['rev-parse', 'HEAD']), parent_commit: fx.commit }
+  const file = join(directory, 'variant.json')
+  write(file, JSON.stringify(record))
+  const request = { agent_id: record.agent_id, variant_id: id, variant_name: '资产查询', expected_revision: sha256File(file) }
+  const renamed = await rpc(handler, 'compute-variants/rename', request)
+  assert.equal(renamed.revision, sha256File(file))
+  assert.equal(renamed.variant_name, request.variant_name)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...record, variant_name: request.variant_name })
+  await assert.rejects(rpc(handler, 'compute-variants/rename', request), /conflict:/)
 })
 
 test("停用研究入口：VAR与历史EXP变体禁止普通派生、融合主父版、融合附加来源和另一变体派生", async () => {
