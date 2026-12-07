@@ -1,4 +1,14 @@
 #!/bin/sh
 set -eu
-. "$(dirname -- "$0")/tool-env.sh"
+root=$(dirname -- "$0")
+scope=all
+if [ "${1:-}" = prepare ]; then
+  for arg in "$@"; do
+    if [ "$arg" = --build-only ] || [ "$arg" = --business-only ]; then scope=--node-only; fi
+  done
+fi
+load_hep_tools() {
+  . "$root/tool-env.sh"
+}
+load_hep_tools "$scope"
 exec "$HEP_NODE" "$HEP_ROOT/platform/lifecycle.mts" "$@"

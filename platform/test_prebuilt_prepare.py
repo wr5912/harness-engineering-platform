@@ -38,6 +38,7 @@ def prepared_platform(tmp_path, monkeypatch):
     })
     events = []
     monkeypatch.setattr(platform, "prepare_mcp_configuration", lambda _profile: events.append("migrate"))
+    monkeypatch.setattr(platform, "migrate_native_profile_references", lambda _profile: events.append("references-migrate"))
     monkeypatch.setattr(platform, "link_bundle", lambda _profile: events.append("link"))
     monkeypatch.setattr(platform, "synchronize_runtime_image_references", lambda _home: events.append("references"))
 
@@ -52,10 +53,14 @@ def prepared_platform(tmp_path, monkeypatch):
 
     def command(label, argv, **_options):
         events.append((label, argv))
-        if label == "插件构建":
-            artifacts()
+
+    def build_artifacts(_home, _offline):
+        events.append(("插件构建", ["platform/source-build.mts"]))
+        artifacts()
+        return []
 
     monkeypatch.setattr(platform, "build_command", command)
+    monkeypatch.setattr(platform, "build_artifacts", build_artifacts)
     return platform, repo, data, home, events, artifacts
 
 
@@ -173,22 +178,19 @@ def test_prebuilt_missing_extension_never_implicitly_rebuilds(prepared_platform,
     assert not any(isinstance(event, tuple) for event in events)
 
 
-def test_normal_prepare_builds_extension_once_and_records_actual_output(prepared_platform, monkeypatch):
+def test_normal_prepare_records_output_from_source_builder(prepared_platform, monkeypatch):
     platform, _repo, _data, home, _events, _artifacts = prepared_platform
     extension, output, record, installation = declared_extension(prepared_platform)
     installation.unlink()
     commands = []
 
-    def build(argv, **_options):
-        commands.append(argv)
-        return SimpleNamespace(stdout=str(output) + "\n")
+    def build(dsh_home, offline):
+        commands.append((dsh_home, offline))
+        return [record]
 
-    monkeypatch.setattr(platform, "subprocess", SimpleNamespace(run=build))
+    monkeypatch.setattr(platform, "build_artifacts", build)
     platform.prepare(home, offline=True)
-    assert len(commands) == 1
-    assert "--path" not in commands[0]
-    assert commands[0][1] == str(platform.extension_entry(extension))
+    assert commands == [(home, True)]
     sources = json.loads((home / "profiles" / platform.PROFILE_NAME / "harness-platform.sources.json").read_text())
     assert sources["extensions"] == [record]
     assert platform.extension_output(extension, path_only=True) == output
-    assert len(commands) == 1

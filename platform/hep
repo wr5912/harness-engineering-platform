@@ -8,6 +8,13 @@ if [ "${1:-}" = deploy ]; then
 fi
 case "${1:-}:${2:-}" in
   mcp:*|paths:*|config:*|data:*|db:*|gc:*|doctor:*|eval:record-decision|eval:export-decision|--help:*|-h:*|--version:*|-v:*|:*) . "$ROOT/tool-env.sh" --node-only ;;
+  platform:prepare)
+    hep_tool_scope=all
+    for arg in "$@"; do
+      if [[ "$arg" == --build-only || "$arg" == --business-only ]]; then hep_tool_scope=--node-only; fi
+    done
+    . "$ROOT/tool-env.sh" "$hep_tool_scope"
+    ;;
   *) . "$ROOT/tool-env.sh" ;;
 esac
 exec "$HEP_NODE" "$ROOT/hep.mts" "$@"

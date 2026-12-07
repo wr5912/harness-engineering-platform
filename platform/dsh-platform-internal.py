@@ -363,36 +363,26 @@ def extension_entry(extension):
     return REPO / entries.get(extension["id"], f"platform/extensions/{extension['id']}/build.mjs")
 
 
-def extension_output(extension, path_only=False, outputs=None):
-    if path_only:
-        if outputs is None:
-            sources = platform_home() / "profiles" / PROFILE_NAME / "harness-platform.sources.json"
-            try:
-                outputs = json.loads(sources.read_text(encoding="utf-8")).get("extensions", [])
-            except (OSError, ValueError):
-                outputs = []
-        if not isinstance(outputs, list):
-            raise PlatformError("扩展编译制品记录必须是列表；请重新准备平台。")
-        records = [item for item in outputs if isinstance(item, dict) and item.get("id") == extension["id"]]
-        if len(records) != 1 or not isinstance(records[0].get("output"), str):
-            raise PlatformError(f"扩展 {extension['id']} 缺少已构建制品记录；请运行 prepare 或重新生成完整安装包。")
-        output = (asset_root() / records[0]["output"]).resolve()
-        root = asset_root()
-        if (not any(output.is_relative_to(path) for path in (workspace_local_path(root, "build-cache"), root / "mcp/.local/build-cache"))
-                or not (output / "plugin.js").is_file()):
-            raise PlatformError(f"扩展 {extension['id']} 的编译制品不可用：{output}；请运行 prepare 或重新生成完整安装包。")
-        return output
-    command = [node_executable(), str(extension_entry(extension))]
-    try:
-        result = subprocess.run(command, env=runtime_environment(platform_home()),
-                                capture_output=True, text=True, check=True, timeout=120)
-        output = Path(result.stdout.strip()).resolve()
-        root = asset_root()
-        if not (output.is_relative_to(workspace_local_path(root, "build-cache")) or output.is_relative_to(root / "mcp/.local/build-cache")):
-            raise ValueError()
-        return output
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise PlatformError(f"扩展 {extension['id']} {'定位' if path_only else '构建'}失败；请检查对应构建入口。") from None
+def extension_output(extension, path_only=True, outputs=None):
+    if not path_only:
+        raise PlatformError("扩展构建使用 TypeScript 源码构建入口。")
+    if outputs is None:
+        sources = platform_home() / "profiles" / PROFILE_NAME / "harness-platform.sources.json"
+        try:
+            outputs = json.loads(sources.read_text(encoding="utf-8")).get("extensions", [])
+        except (OSError, ValueError):
+            outputs = []
+    if not isinstance(outputs, list):
+        raise PlatformError("扩展编译制品记录必须是列表；请重新准备平台。")
+    records = [item for item in outputs if isinstance(item, dict) and item.get("id") == extension["id"]]
+    if len(records) != 1 or not isinstance(records[0].get("output"), str):
+        raise PlatformError(f"扩展 {extension['id']} 缺少已构建制品记录；请运行 prepare 或重新生成完整安装包。")
+    output = (asset_root() / records[0]["output"]).resolve()
+    root = asset_root()
+    if (not any(output.is_relative_to(path) for path in (workspace_local_path(root, "build-cache"), root / "mcp/.local/build-cache"))
+            or not (output / "plugin.js").is_file()):
+        raise PlatformError(f"扩展 {extension['id']} 的编译制品不可用：{output}；请运行 prepare 或重新生成完整安装包。")
+    return output
 
 
 def link_program_asset(target, source, relative):
@@ -641,36 +631,14 @@ def synchronize_runtime_image_references(home):
         print(f"警告：Runtime 镜像引用登记未完成：{exc}", file=sys.stderr)
 
 
-def prepare_plugin_dependencies(offline=False):
-    pnpm = os.environ.get("HEP_PNPM") or shutil.which("pnpm")
-    if not pnpm:
-        raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
-    if not (PLUGIN / "pnpm-lock.yaml").is_file():
-        print(f"警告：缺少插件依赖锁：{PLUGIN / 'pnpm-lock.yaml'}。", file=sys.stderr)
-    if offline:
-        for directory in (PLUGIN, WEB):
-            if not (directory / "node_modules").is_dir():
-                print(f"警告：离线依赖目录不存在：{directory / 'node_modules'}；继续执行实际构建。", file=sys.stderr)
-        print("离线模式：跳过 pnpm install，使用安装包内的 node_modules。", flush=True)
-    else:
-        # Web 基址适配的依赖在构建时按需安装；失败原因必须回传到启动器，不能只留一行笼统提示。
-        print("安装插件依赖…", flush=True)
-        build_command("插件依赖安装", [pnpm, "install", "--no-frozen-lockfile"], cwd=PLUGIN)
-    return pnpm
-
-
 def build_artifacts(home, offline=False):
-    pnpm = prepare_plugin_dependencies(offline)
-    print("构建平台插件与 Web 基址适配…", flush=True)
-    build_environment = runtime_environment(home)
-    if offline:
-        # pnpm run 默认可能隐式安装；离线准备不能改写已校验的依赖。
-        build_environment["pnpm_config_verify_deps_before_run"] = "false"
-    build_command("插件构建", [pnpm, "run", "build"], cwd=PLUGIN, env=build_environment)
-    has_workspace = (asset_root() / "workspace.json").is_file()
-    outputs = [{"id": extension["id"], "output": str(extension_output(extension).relative_to(asset_root()))}
-               for extension in (workspace_extensions() if has_workspace else [])]
-    check_artifacts(applied=not has_workspace, extension_outputs=outputs)
+    command = [node_executable(), str(REPO / "platform/source-build.mts")] + (["--offline"] if offline else [])
+    environment = {**runtime_environment(home), "HEP_ROOT": str(REPO), "HEP_DATA_ROOT": str(asset_root())}
+    result = subprocess.run(command, env=environment, stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise PlatformError("源码构建未完成；平台 Profile 未更新。")
+    outputs = json.loads(result.stdout)
+    check_artifacts(applied=not (asset_root() / "workspace.json").is_file(), extension_outputs=outputs)
     return outputs
 
 

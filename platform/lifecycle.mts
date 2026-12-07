@@ -622,22 +622,26 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (businessOnly && (flags.has('--build-only') || flags.has('--use-prebuilt'))) {
       throw new ConfigurationError('--business-only 不能与其他准备模式一起使用')
     }
-    const args = ['prepare', ...(offline ? ['--offline'] : []), ...['--build-only', '--use-prebuilt'].filter(flag => flags.has(flag))]
-    let env = process.env
-    if (!flags.has('--build-only')) {
-      const usingInstalledExtensions = flags.has('--use-prebuilt') && Boolean(appliedPlatform(dataRoot))
-      if ((businessOnly || !usingInstalledExtensions) && existsSync(join(businessAgentsRoot(dataRoot), 'agents'))) {
-        const { preparePlatformBusinessBuilds } = await import('./deploy/business-build.mts')
-        await preparePlatformBusinessBuilds(dataRoot, {
-          onProgress: ({ message }) => console.error(message),
-        }, { offline, verifyOnly: flags.has('--use-prebuilt'), workingTree: true })
-      }
-      if (businessOnly) return 0
-      const { preparedNativePnpm, prepareNativePnpm } = await import('./build-env.mts')
-      const nativePnpm = preparedNativePnpm(programRoot) ?? await prepareNativePnpm(programRoot, { ...process.env, ...(offline ? { HEP_OFFLINE: '1' } : {}) })
-      if (!env.HEP_PNPM) env = { ...env, HEP_PNPM: nativePnpm }
-      args.push('--native-pnpm', nativePnpm)
+    if (flags.has('--build-only')) {
+      if (flags.has('--use-prebuilt')) throw new ConfigurationError('--use-prebuilt 和 --build-only 不能同时使用。')
+      const { buildSourceArtifacts } = await import('./source-build.mts')
+      try { buildSourceArtifacts(programRoot, dataRoot, offline) }
+      catch (error) { throw new ConfigurationError((error as Error).message) }
+      return 0
     }
+    const args = ['prepare', ...(offline ? ['--offline'] : []), ...(flags.has('--use-prebuilt') ? ['--use-prebuilt'] : [])]
+    const usingInstalledExtensions = flags.has('--use-prebuilt') && Boolean(appliedPlatform(dataRoot))
+    if ((businessOnly || !usingInstalledExtensions) && existsSync(join(businessAgentsRoot(dataRoot), 'agents'))) {
+      const { preparePlatformBusinessBuilds } = await import('./deploy/business-build.mts')
+      await preparePlatformBusinessBuilds(dataRoot, {
+        onProgress: ({ message }) => console.error(message),
+      }, { offline, verifyOnly: flags.has('--use-prebuilt'), workingTree: true })
+    }
+    if (businessOnly) return 0
+    const { preparedNativePnpm, prepareNativePnpm } = await import('./build-env.mts')
+    const nativePnpm = preparedNativePnpm(programRoot) ?? await prepareNativePnpm(programRoot, { ...process.env, ...(offline ? { HEP_OFFLINE: '1' } : {}) })
+    const env = process.env.HEP_PNPM ? process.env : { ...process.env, HEP_PNPM: nativePnpm }
+    args.push('--native-pnpm', nativePnpm)
     const result = spawnSync(python(), privateArgs(args), { stdio: 'inherit', env })
     if (result.error) throw new Error('无法执行 Python 3.10+；请检查 HARNESS_PYTHON')
     return reportPreparedRuntime(result.status ?? 1, flags, dataRoot)

@@ -195,32 +195,7 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-async function lifecycleFixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
-  const repo = join(root, 'program with spaces'), data = join(root, 'data')
-  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/build-env.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/paths-cli.mts', 'platform/env/config.mts', 'platform/env/schema.mts', 'platform/env/file-lock.mts', 'platform/env/model-credential.mts', 'platform/store/registration.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', 'runtime/adapters/dsh-container/source-lock.mts', 'runtime/adapters/dsh-container/source.lock.json', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'route-projection.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
-    const target = join(repo, file)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(new URL('../' + file, import.meta.url), target)
-  }
-  copyFileSync(new URL('./plugin/src/business-identity.ts', import.meta.url), join(repo, 'platform/plugin/src/business-identity.ts'))
-  mkdirSync(join(repo, 'platform/plugin/node_modules'), { recursive: true })
-  symlinkSync(join(import.meta.dirname, 'plugin/node_modules/zod'), join(repo, 'platform/plugin/node_modules/zod'), 'dir')
-  mkdirSync(join(data, 'config'), { recursive: true })
-  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-lifecycle-probe"}')
-  writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
-  const health = join(data, 'fixture-health.txt')
-  const runtimeTrace = join(data, 'runtime-readiness.jsonl')
-  const runtimeCheck = join(repo, 'platform/deploy/runtime-image.mts')
-  mkdirSync(dirname(runtimeCheck), { recursive: true })
-  writeFileSync(runtimeCheck, `import { appendFileSync } from 'node:fs'
-export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
-  signal.throwIfAborted()
-  appendFileSync(${JSON.stringify(runtimeTrace)}, JSON.stringify({ programRoot, dataRoot }) + '\\n')
-  if (process.env.HEP_FIXTURE_FAIL_RUNTIME) throw new Error('fixture Docker failure')
-  return { state: 'missing', message: '本机缺少标准镜像，请准备镜像后再新建实例。', reference: 'hep:fixture', target_platform: 'linux/amd64' }
-}
-`)
+function writeFixtureLauncher(repo, data, health) {
   writeFileSync(join(repo, 'platform/dsh-platform-internal.py'), `import http.server, json, os, pathlib, sys, time
 if sys.argv[1] == 'prepare':
     print('fixture: 平台准备完成')
@@ -248,6 +223,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except BrokenPipeError: pass
 http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
 `)
+}
+
+async function lifecycleFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
+  const repo = join(root, 'program with spaces'), data = join(root, 'data')
+  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/build-env.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/paths-cli.mts', 'platform/env/config.mts', 'platform/env/schema.mts', 'platform/env/file-lock.mts', 'platform/env/model-credential.mts', 'platform/store/registration.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', 'runtime/adapters/dsh-container/source-lock.mts', 'runtime/adapters/dsh-container/source.lock.json', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'route-projection.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
+    const target = join(repo, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(new URL('../' + file, import.meta.url), target)
+  }
+  copyFileSync(new URL('./plugin/src/business-identity.ts', import.meta.url), join(repo, 'platform/plugin/src/business-identity.ts'))
+  mkdirSync(join(repo, 'platform/plugin/node_modules'), { recursive: true })
+  symlinkSync(join(import.meta.dirname, 'plugin/node_modules/zod'), join(repo, 'platform/plugin/node_modules/zod'), 'dir')
+  mkdirSync(join(data, 'config'), { recursive: true })
+  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-lifecycle-probe"}')
+  writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
+  const health = join(data, 'fixture-health.txt')
+  const runtimeTrace = join(data, 'runtime-readiness.jsonl')
+  const runtimeCheck = join(repo, 'platform/deploy/runtime-image.mts')
+  mkdirSync(dirname(runtimeCheck), { recursive: true })
+  writeFileSync(runtimeCheck, `import { appendFileSync } from 'node:fs'
+export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
+  signal.throwIfAborted()
+  appendFileSync(${JSON.stringify(runtimeTrace)}, JSON.stringify({ programRoot, dataRoot }) + '\\n')
+  if (process.env.HEP_FIXTURE_FAIL_RUNTIME) throw new Error('fixture Docker failure')
+  return { state: 'missing', message: '本机缺少标准镜像，请准备镜像后再新建实例。', reference: 'hep:fixture', target_platform: 'linux/amd64' }
+}
+`)
+  writeFileSync(join(repo, 'platform/source-build.mts'), "export function buildSourceArtifacts() { console.log('fixture: TypeScript 源码构建') }\n")
+  writeFixtureLauncher(repo, data, health)
   const socket = createServer()
   await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve))
   const port = socket.address().port
@@ -310,6 +315,9 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
       assert.equal(prepared.status, 0, prepared.stderr)
       assert.doesNotMatch(prepared.stdout, /托管实例镜像/)
     }
+    const buildOnly = cliWithEnv({ HEP_PYTHON: '/missing-python', HARNESS_PYTHON: '/missing-python' }, 'prepare', '--build-only')
+    assert.equal(buildOnly.status, 0, buildOnly.stderr)
+    assert.match(buildOnly.stdout, /TypeScript 源码构建/)
     const failedPrepare = cliWithEnv({ HEP_FIXTURE_FAIL_PREPARE: '4' }, 'prepare')
     assert.equal(failedPrepare.status, 4)
     assert.doesNotMatch(failedPrepare.stdout, /托管实例镜像/)
