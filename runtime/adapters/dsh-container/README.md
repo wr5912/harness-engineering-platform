@@ -100,7 +100,7 @@ Managed 插件从自身目录向上解析 Node 依赖。主容器在 `/opt/node_
 
 从源码工作区启动时，独立 Git 工作树中的管理助手 HOME 由原生 Profile 管理。平台准备和启动保留该 Profile 声明的 Codex Connect 及其本机 OAuth 状态。
 
-Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 锁定，避免从可写 HOME 装载私有 Plugin。选择旧 `@deepseek-ai/dsh-experimental-schedule-bundle` 的固定 业务 Harness 在实例目录生成只读兼容 manifest；投影移除已退役的 bundle 引用，由受控适配 Patch 提前补回原生 `tool-schedule`，保持旧 bundle 的根工具集合，并为目标自定义 Preset 补齐 `time-context`。不重复 Schedule 服务和任务界面；原 Guard 继续隐藏子 Agent 的任务工具，原生工具继续拒绝被委派调用。原 manifest 及其摘要记录在实例投影的 `origin.json`，原业务 Harness 不变。Web Profile 的初始 MCP seed 始终从原 manifest 同目录读取。已有 HOME 中的 manifest 仅在字节匹配原来源时迁移；不匹配时拒绝覆盖。其他来源仍使用默认 Web Profile。旧版 DSH 使用共享 fallback 卷中的安装链接；新版 DSH 使用原生模块解析，两种路径均须解析到镜像内 `/opt/dsh/`。Runtime 安装 fallback 卷名包含当前镜像构建指纹，升级使用新派生卷并保留旧卷用于回退；它不属于业务 HOME。旧 HOME 中被 deny-layer 隐藏的本地模块不会自动删除。
+Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 锁定，避免从可写 HOME 装载私有 Plugin。选择旧 `@deepseek-ai/dsh-experimental-schedule-bundle` 的固定业务 Harness 在实例目录生成只读兼容 manifest；投影移除已退役的 bundle 引用，由受控适配 Patch 提前补回原生 `tool-schedule`，保持旧 bundle 的根工具集合，并为目标自定义 Preset 补齐 `time-context`。不重复 Schedule 服务和任务界面；原 Guard 继续隐藏子 Agent 的任务工具，原生工具继续拒绝被委派调用。原 manifest 及其摘要记录在实例投影的 `origin.json`，原业务 Harness 不变。Web Profile 的初始 MCP seed 始终从原 manifest 同目录读取。已有 HOME 中的 manifest 仅在字节匹配原来源时迁移；不匹配时拒绝覆盖。其他来源仍使用默认 Web Profile。旧版 DSH 使用共享 fallback 卷中的安装链接；新版 DSH 使用原生模块解析，两种路径均须解析到镜像内 `/opt/dsh/`。Runtime 安装 fallback 卷名包含当前镜像构建指纹，升级使用新派生卷并保留旧卷用于回退；它不属于业务 HOME。旧 HOME 中被 deny-layer 隐藏的本地模块不会自动删除。
 
 同一旧 Profile 的 Managed Patch 若仍声明 `persona`、`toolFilter` 前台委派，启动器只替换运行投影中的模块入口，原提示词与工具名单不变。适配器通过原生 include Patch 覆盖子角色 Persona，复用原 Preset 的 Guard 与确认器，在最终 Agent 层应用原白名单；前台桥使用公开 `startActivation(delivery: caller)` 等待结果、取消与清理，保留旧 `foreground` 回执，避免子结果重复通知。原文件与投影摘要记录在 `managed-origin.json`。当前兼容范围仅为已固定的 `spawn`、`enableRunInBackground: false`、`backgroundMode: one-shot` 配置，其他退役配置明确失败。
 
@@ -120,7 +120,7 @@ docker compose -f runtime/adapters/dsh-container/verification.compose.yaml confi
 
 实际 Agent 需要模型与 MCP 端点时，由调用环境提供相应配置。环境变量按名称传入，本适配器不读取或展开凭据值到 Compose。平台和实例凭据可以来自版本化配置或运行环境。不得把 `docker compose config` 的完整展开结果、启动 Token URL 或原始日志作为公开研究证据。MCP 连接或凭据缺失仅影响对应工具，实例仍可启动和处理其他交互；工具调用时报告实际依赖缺口。
 
-`DSH_PERMISSION_MODE=read-only` 是官方 base Profile 的新 Session 进程后备预设；Web 中持久化的 General Settings 仍可能影响后续 Session，因此不能只凭该变量推断实际状态。三棵 业务 Harness 资产同时使用 Docker `read_only` bind mount。比较变更前后行为时，应在宿主核对 Git diff 和资产摘要，再用新的评测容器与 Session 重建加载。
+`DSH_PERMISSION_MODE=read-only` 是官方 base Profile 的新 Session 进程后备预设；Web 中持久化的 General Settings 仍可能影响后续 Session，因此不能只凭该变量推断实际状态。三棵业务 Harness 资产同时使用 Docker `read_only` bind mount。比较变更前后行为时，应在宿主核对 Git diff 和资产摘要，再用新的评测容器与 Session 重建加载。
 
 官方 Web 默认只绑定容器内 `127.0.0.1`，基础 Compose 不发布宿主端口。需要浏览器访问时使用 `dsh-dev` 生成的本地 host-network 实例；容器启动或配置展开仍不能替代 `PA-08` 的实际 Web 交互。
 
@@ -175,7 +175,7 @@ docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
 
 ## 评测实例与本地装载核验
 
-`hep instance` 的托管入口使用 Python 3.10+ 处理来源、平台登记与实例状态。受控 Compose 渲染、Web 启动与镜像切换重建、SDK 进程、任务工作区初始化和 Compose 调用使用与独立包 `dsh-dev` 共用的 Node.js 实现。新实例只支持 `--mode eval`（内部模式 `verification`）：`session_preset` 与 `target_preset` 都来自所选来源，注册工作区固定为 `/work/harness/workspace`，三棵 业务 Harness 资产全部只读，且不挂载判分材料。
+`hep instance` 的托管入口使用 Python 3.10+ 处理来源、平台登记与实例状态。受控 Compose 渲染、Web 启动与镜像切换重建、SDK 进程、任务工作区初始化和 Compose 调用使用与独立包 `dsh-dev` 共用的 Node.js 实现。新实例只支持 `--mode eval`（内部模式 `verification`）：`session_preset` 与 `target_preset` 都来自所选来源，注册工作区固定为 `/work/harness/workspace`，三棵业务 Harness 资产全部只读，且不挂载判分材料。
 
 目标 Preset 由业务仓 `agents/<id>/harness.yaml` 的 `loadable_assets.preset_id` 与可选 `preset_file` 指定，适配层不内联业务 Agent 名。Harness 在业务仓创建或修改，以当前工作树或 Git tag 选择来源，再启动评测实例观察结果。
 
@@ -322,7 +322,7 @@ bash runtime/adapters/dsh-container/verify-load.sh verification
 bash runtime/adapters/dsh-container/verify-load.sh verification --source 'business:<agent-id>@<tag-or-commit>'
 ```
 
-适配层脚本不烘焙进镜像：`prepare-verification-home.mjs`、`verify-load.mjs`、`tree-digest.mjs` 由 Compose 只读挂载到 `/opt/dsh-adapter`。脚本先比对宿主与容器脚本 SHA-256，再比对三棵 业务 Harness 资产树，并断言 `/work/reference` 与未声明的 `/work/eval-input` 不存在；同时核对挂载模式、HOME 卷、受控 Patch、零字节全局指令、注释 `.env`、module deny-layer、镜像内模块解析与 DSH 配置标识。它只证明挂载身份、模块解析和配置组合，不证明 Plugin 激活、MCP 连接、模型行为或 Research Release 复现。
+适配层脚本不烘焙进镜像：`prepare-verification-home.mjs`、`verify-load.mjs`、`tree-digest.mjs` 由 Compose 只读挂载到 `/opt/dsh-adapter`。脚本先比对宿主与容器脚本 SHA-256，再比对三棵业务 Harness 资产树，并断言 `/work/reference` 与未声明的 `/work/eval-input` 不存在；同时核对挂载模式、HOME 卷、受控 Patch、零字节全局指令、注释 `.env`、module deny-layer、镜像内模块解析与 DSH 配置标识。它只证明挂载身份、模块解析和配置组合，不证明 Plugin 激活、MCP 连接、模型行为或 Research Release 复现。
 
 取得一棵精确资产树摘要时，使用 `mutation-receipt.py digest <路径>`。
 
