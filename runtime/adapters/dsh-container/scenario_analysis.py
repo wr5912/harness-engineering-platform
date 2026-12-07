@@ -931,7 +931,7 @@ def _source_batch_receipts(bundle: dict, batches: dict[str, list[dict]], selecte
 
 def _source_diagnose(run_dir: Path, rows: list[dict], inputs: dict, sources: list[str],
                      auth_url: str, image_ref: str, route: dict, timeout_seconds: int,
-                     used_sessions: set[str]) -> dict:
+                     used_sessions: set[str], *, repo: Path) -> dict:
     result = _empty_source_diagnosis("incomplete", "源码诊断尚未完成；未核实范围保持未知。")
     root = run_dir / "evidence/analysis"
     target = root / "source-diagnosis"
@@ -940,7 +940,7 @@ def _source_diagnose(run_dir: Path, rows: list[dict], inputs: dict, sources: lis
     try:
         harness = root / "harness.json"
         harness.write_text(json.dumps({"schema_version": "2.0", "source_id": inputs["source_id"],
-            "files": _locked_harness(inputs, repo=run_dir.resolve().parents[4])}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            "files": _locked_harness(inputs, repo=repo)}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         evidence_sources = ["evidence/analysis/harness.json", *sources]
         required = _write_readable_views(run_dir, {"source-diagnosis": evidence_sources})["source-diagnosis"]
         result["scope"] = [{**item, "read_ranges": [], "complete": False} for item in required]
@@ -1627,7 +1627,7 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
             harness_path.write_text(json.dumps({
                 "schema_version": "2.0" if "harness_review" in inputs else "1.0",
                 "source_id": inputs["source_id"],
-                "files": _locked_harness(inputs, repo=run_dir.resolve().parents[4]),
+                "files": _locked_harness(inputs, repo=repo),
             }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             model_route = _target_route(run_dir, list(selected.values()))
             common_sources = ["inputs.lock.json", "results.jsonl", "evidence/analysis/harness.json"]
@@ -1842,7 +1842,7 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
                     sources = list(dict.fromkeys([*common_sources, *(path for paths in case_sources.values() for path in paths)]))
                     analysis["source_diagnosis"] = _source_diagnose(
                         run_dir, rows, inputs, sources, auth_url, image_ref, model_route, timeout_seconds,
-                        effect_sessions)
+                        effect_sessions, repo=repo)
         finally:
             if up_attempted:
                 cleanup_stage = "instance-stop" if override is not None else "instance-delete"
@@ -2020,7 +2020,7 @@ def _validate_effect_projection(run_dir: Path, inputs: dict) -> None:
 
 
 def _validate_source_diagnosis(value: object, run_dir: Path, inputs: dict, used_sessions: set[str], route: dict, *,
-                               review_mode: str, skip_reason: str | None) -> None:
+                               review_mode: str, skip_reason: str | None, repo: Path | None) -> None:
     fields = {"status", "conclusion", "reason", "scope", "findings", "analysis_session", "diagnostic"}
     if not isinstance(value, dict) or set(value) != fields \
             or value["status"] not in {"completed", "incomplete", "not_requested"} \
@@ -2098,7 +2098,7 @@ def _validate_source_diagnosis(value: object, run_dir: Path, inputs: dict, used_
             raise ValueError("source-diagnosis-output-invalid")
         harness = _safe_json(run_dir / "evidence/analysis/harness.json")
         if harness.get("source_id") != inputs["source_id"] \
-                or harness.get("files") != _locked_harness(inputs, repo=run_dir.resolve().parents[4]):
+                or harness.get("files") != _locked_harness(inputs, repo=repo):
             raise ValueError("source-diagnosis-harness-mismatch")
     diagnostic = value["diagnostic"]
     if diagnostic is not None and (not isinstance(diagnostic, dict) or set(diagnostic) != {"stage", "reason", "evidence_ref"}
@@ -2109,7 +2109,7 @@ def _validate_source_diagnosis(value: object, run_dir: Path, inputs: dict, used_
         raise ValueError("source-diagnosis-not-requested-invalid")
 
 
-def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: dict) -> None:
+def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: dict, *, repo: Path | None = None) -> None:
     separated = "review_contract" in inputs
     review_mode = inputs.get("review_mode", "ai" if inputs.get("selection_mode") == "full" else "none")
     mode = _frozen_source_diagnosis_mode(inputs, review_mode)
@@ -2143,7 +2143,7 @@ def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: di
             )):
                 raise ValueError("source-diagnosis-skip-evidence-invalid")
             _validate_source_diagnosis(diagnosis, run_dir, inputs, set(), target_route,
-                                       review_mode=review_mode, skip_reason=SOURCE_DIAGNOSIS_SKIPPED_BEFORE_INPUT)
+                                       review_mode=review_mode, skip_reason=SOURCE_DIAGNOSIS_SKIPPED_BEFORE_INPUT, repo=repo)
             return
     elif any(scene.get("review_status") == "completed" for scene in value["scenes"]):
         target_route = _target_route(run_dir, inputs["evaluation_cases"])
@@ -2273,4 +2273,4 @@ def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: di
                     raise ValueError("source-diagnosis-skip-evidence-invalid")
                 skip_reason = SOURCE_DIAGNOSIS_SKIPPED_FORMAT
         _validate_source_diagnosis(diagnosis, run_dir, inputs, session_ids, target_route,
-                                   review_mode=review_mode, skip_reason=skip_reason)
+                                   review_mode=review_mode, skip_reason=skip_reason, repo=repo)

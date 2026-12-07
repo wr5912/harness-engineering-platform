@@ -1618,7 +1618,7 @@ def command_finalize(repo: Path, args: argparse.Namespace) -> None:
         analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
     else:
         analysis = analyze(run_dir, rows, inputs, status=final_status)
-    validate_analysis(analysis, run_dir, rows, inputs)
+    validate_analysis(analysis, run_dir, rows, inputs, repo=repo)
     if final_status == "completed" and inputs.get("review_mode", "ai" if inputs.get("selection_mode") == "full" else "none") == "ai" \
             and analysis.get("review_status") != "completed":
         raise ValueError("已请求 AI 复核的 Run 必须完成全部已选 Case 的证据复核后才能标记 completed")

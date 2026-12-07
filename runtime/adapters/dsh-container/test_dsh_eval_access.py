@@ -1156,7 +1156,7 @@ class TestSeparateReview:
             results.append(raw)
         return {"operation": "review", "results": results}
 
-    def review(self, *, source_error=None):
+    def review(self, *, source_error=None, repo=None):
         def run(command, **_kwargs):
             if "up" in command:
                 assert (str((self.run / "evidence/analysis/model-policy.json").resolve())) in (command)
@@ -1167,8 +1167,8 @@ class TestSeparateReview:
                 mock.patch.object(self.analysis, "_locked_harness", side_effect=source_error, return_value=self.source_files), \
                 mock.patch.object(self.analysis, "_target_route", side_effect=AssertionError("新方法不能从业务模型猜评审路由")), \
                 mock.patch.object(self.analysis, "_review_driver", side_effect=self.driver):
-            result = self.analysis.review_full(self.run, self.rows, self.inputs)
-            self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
+            result = self.analysis.review_full(self.run, self.rows, self.inputs, repo=repo)
+            self.analysis.validate_analysis(result, self.run, self.rows, self.inputs, repo=repo)
         assert ((self.run / "inputs.lock.json").read_bytes()) == (self.lock_before)
         return result
 
@@ -1514,6 +1514,19 @@ class TestSeparateReview:
         self.set_source_diagnosis("always")
         result = self.review()
         assert self.tasks == ["effect", "source"]
+        assert result["source_diagnosis"]["status"] == "completed"
+
+    def test_source_diagnosis_and_seal_read_the_explicit_data_root(self):
+        repo = self.root / "manager-workspace/harness-engineering-platform-data"
+        reads = []
+
+        def locked_harness(inputs, *, repo):
+            assert inputs is self.inputs
+            reads.append(repo)
+            return self.source_files
+
+        result = self.review(repo=repo, source_error=locked_harness)
+        assert reads == [repo, repo]
         assert result["source_diagnosis"]["status"] == "completed"
 
     def test_source_batches_cover_every_part_and_keep_independent_effect_review(self, monkeypatch):
