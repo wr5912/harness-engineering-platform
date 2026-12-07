@@ -9,9 +9,25 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { sha256File } from '../manifest.mts'
-import { readUpdateActivity, updatePlatform } from '../update.mts'
+import { activeMcpUpdateEntry, readUpdateActivity, updatePlatform } from '../update.mts'
 import { managedState, processBirth, restoreManagedProcess } from '../../lifecycle.mts'
 import { createCompositionExecutionStore } from '../../plugin/src/mcp/execution-receipts.ts'
+
+test('MCP 热更新从实际 Profile 解析 H03 的公开包入口并拒绝错误的目标或重复装载', t => {
+  const profile = mkdtempSync(join(process.cwd(), '.mcp-update-'))
+  t.after(() => rmSync(profile, {recursive: true, force: true}))
+  const pkg = join(profile, 'node_modules/@harness-engineering-platform/harness-platform')
+  mkdirSync(pkg, {recursive: true})
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({exports: {'./mcp':'./mcp.js'}}))
+  const target = join(pkg, 'mcp.js'), other = join(pkg, 'client.js')
+  writeFileSync(target, ''); writeFileSync(other, '')
+  const entry = {patchId:'hep-mcp', enabled:true, fiberPhase:'active', entryId:'native-h03', moduleName:'@harness-engineering-platform/harness-platform/mcp'}
+  assert.equal(activeMcpUpdateEntry([entry], profile, target), 'native-h03')
+  for (const rows of [[entry, entry], [{...entry, patchId:'mcp-session-manager'}], [{...entry, enabled:false}]]) {
+    assert.throws(() => activeMcpUpdateEntry(rows, profile, target), /与更新目标一致/)
+  }
+  assert.throws(() => activeMcpUpdateEntry([entry], profile, other), /与更新目标一致/)
+})
 
 function fixture(t, { target = 'index.js', initialBusy = [], afterBuildBusy = [], failBuild = false, conflict = false, failVerify = false } = {}) {
   const base = resolve('.local/deploy-update-tests'); mkdirSync(base, { recursive: true })

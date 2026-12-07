@@ -1,11 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
-import { hostname } from 'node:os'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { withReadStore, type UseReadStore } from './read-pool.mts'
-import { databaseUrlFile } from './store.mts'
+import { databaseUrlFile, registeredWorkspaceScope, sql } from './store.mts'
 
-const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 type Row = { binding_text: string; binding_sha256: string; job_id: string; admitted_at: Date | null }
 export interface TrainingRequestRepository {
   get(id: string): Promise<Row | undefined>
@@ -15,8 +12,7 @@ export interface TrainingRequestRepository {
 }
 export function trainingRequestRepository(dataRoot: string, file = databaseUrlFile(), use: UseReadStore = withReadStore): TrainingRequestRepository {
   if (!file) throw Object.assign(new Error('训练任务需要已登记的 PostgreSQL 工作区。'), { code: 'postgres_unconfigured' })
-  const workspace = workspaceIdentity(dataRoot)
-  const scope = sql`select id from hep.workspaces where id = ${workspace.id} and root = ${workspace.root} and host = ${hostname()}`
+  const scope = registeredWorkspaceScope(workspaceIdentity(dataRoot))
   const get = (id: string) => use(file, async db => (await sql<Row>`select binding_text, binding_sha256, job_id, admitted_at from hep.compute_training_requests
     where workspace_id in (${scope}) and request_id = ${id}`.execute(db)).rows[0])
   return {

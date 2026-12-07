@@ -156,44 +156,55 @@ async function readArtifact(root: string, repository: TrainingRequestRepository,
   await repository.freezeArtifact(binding.request_id, name, artifact)
   return artifact
 }
+type TrainingRow = NonNullable<Awaited<ReturnType<TrainingRequestRepository['get']>>>
+
+async function prepareRequest(root: string, options: Options, store: TrainingRequestRepository, row: TrainingRow | undefined, signal?: AbortSignal) {
+  const id = options['request-id']
+  const binding = bind(root, options), body = JSON.stringify(binding)
+  if (row) {
+    requireValue(row.binding_text === body, 'TRAINING_REQUEST_INPUT_CONFLICT')
+    return { status: 'prepared', request_id: id, binding_sha256: row.binding_sha256, reused: true }
+  }
+  const checked = await preflight(root, binding)
+  if (!checked.ready) return { status: 'blocked', missing: checked.missing }
+  signal?.throwIfAborted()
+  const saved = await store.prepare(id, body)
+  return { status: 'prepared', request_id: id, binding_sha256: saved.binding_sha256, resources: checked }
+}
+
+async function submitPrepared(root: string, dir: string, binding: Binding, store: TrainingRequestRepository, row: TrainingRow, signal?: AbortSignal) {
+  const id = binding.request_id
+  requireDigest(binding.plan); requireDigest(binding.encoding_report)
+  const checked = await preflight(root, binding)
+  if (!checked.ready && !(await store.get(id))?.admitted_at) return { status: 'blocked', missing: checked.missing }
+  signal?.throwIfAborted()
+  if (checked.ready && await store.admit(id, row.binding_sha256)) {
+    const card = limitedCard(binding), path = join(dir, 'command.json')
+    seal(path, card, 'TRAINING_COMMAND_CONFLICT')
+    try {
+      signal?.throwIfAborted()
+      await executeCard(root, binding.server.id, path, join(dir, 'execution.json'), {
+        detached: true, expectedCardSha256: digest(card), outputDirectory: binding.run_root, jobId: row.job_id, expectedServer: binding.server })
+    } catch (error) {
+      return { status: 'unknown', request_id: id, job_id: row.job_id, reason: error instanceof Error ? error.message : 'TRAINING_SUBMIT_OUTCOME_UNKNOWN' }
+    }
+  }
+}
+
 export async function trainingOperation(action: string, root: string, options: Options, repository?: TrainingRequestRepository, signal?: AbortSignal) {
   signal?.throwIfAborted()
   requireValue(['prepare', 'submit', 'status', 'cancel', 'readArtifact', 'restore'].includes(action), 'TRAINING_OPERATION_UNSUPPORTED')
   const id = options['request-id'], dir = receiptDirectory(root, id), store = repository ?? trainingRequestRepository(root)
   const row = await store.get(id)
-  if (action === 'prepare') {
-    const binding = bind(root, options), body = JSON.stringify(binding)
-    if (row) {
-      requireValue(row.binding_text === body, 'TRAINING_REQUEST_INPUT_CONFLICT')
-      return { status: 'prepared', request_id: id, binding_sha256: row.binding_sha256, reused: true }
-    }
-    const checked = await preflight(root, binding)
-    if (!checked.ready) return { status: 'blocked', missing: checked.missing }
-    signal?.throwIfAborted()
-    const saved = await store.prepare(id, body)
-    return { status: 'prepared', request_id: id, binding_sha256: saved.binding_sha256, resources: checked }
-  }
+  if (action === 'prepare') return prepareRequest(root, options, store, row, signal)
   requireValue(row, 'TRAINING_REQUEST_NOT_PREPARED')
   const binding: Binding = JSON.parse(row.binding_text)
   requireValue(digest(row.binding_text) === row.binding_sha256 && binding.request_id === id &&
     JSON.stringify(readTrainingServerDirectory(root).servers.find(s => s.id === binding.server.id)) === JSON.stringify(binding.server), 'TRAINING_SERVER_BINDING_MISMATCH')
   if (!row.admitted_at) {
     if (action !== 'submit') return { status: 'not_submitted', request_id: id, job_id: null }
-    requireDigest(binding.plan); requireDigest(binding.encoding_report)
-    const checked = await preflight(root, binding)
-    if (!checked.ready && !(await store.get(id))?.admitted_at) return { status: 'blocked', missing: checked.missing }
-    signal?.throwIfAborted()
-    if (checked.ready && await store.admit(id, row.binding_sha256)) {
-      const card = limitedCard(binding), path = join(dir, 'command.json')
-      seal(path, card, 'TRAINING_COMMAND_CONFLICT')
-      try {
-        signal?.throwIfAborted()
-        await executeCard(root, binding.server.id, path, join(dir, 'execution.json'), {
-          detached: true, expectedCardSha256: digest(card), outputDirectory: binding.run_root, jobId: row.job_id, expectedServer: binding.server })
-      } catch (error) {
-        return { status: 'unknown', request_id: id, job_id: row.job_id, reason: error instanceof Error ? error.message : 'TRAINING_SUBMIT_OUTCOME_UNKNOWN' }
-      }
-    }
+    const receipt = await submitPrepared(root, dir, binding, store, row, signal)
+    if (receipt) return receipt
   }
   signal?.throwIfAborted()
   const observed = await observe(root, binding, row.job_id, action === 'cancel')
@@ -206,21 +217,27 @@ export async function trainingOperation(action: string, root: string, options: O
   }
   return { request_id: id, ...observed }
 }
+async function main([action, ...args]: string[]) {
+  if (action === '--help') {
+    console.log('kev-training-provider.mts prepare|submit|status|cancel|readArtifact|restore --asset-root ROOT --request-id ID\nprepare 另需 --plan FILE --encoding-report FILE --server-id ID --min-vram-mib N --max-seconds N\nreadArtifact 另需 --name checkpoint内文件名')
+    return
+  }
+  const allowed = ['asset-root', 'request-id']
+  if (action === 'prepare') allowed.push('plan', 'encoding-report', 'server-id', 'max-seconds', 'min-vram-mib')
+  if (action === 'readArtifact') allowed.push('name')
+  const options: Options = {}
+  for (let i = 0; i < args.length; i += 2) {
+    const key = args[i]!.slice(2), value = args[i + 1]
+    requireValue(args[i]!.startsWith('--') && value && allowed.includes(key) && !Object.hasOwn(options, key), 'TRAINING_ARGUMENT_INVALID')
+    options[key] = value
+  }
+  requireValue(allowed.every(key => options[key]) && isAbsolute(options['asset-root']), 'TRAINING_ARGUMENT_REQUIRED')
+  const result = await trainingOperation(action!, options['asset-root'], options)
+  console.log(JSON.stringify(result))
+  if ('status' in result && ['failed', 'blocked', 'unavailable', 'unknown', 'not_found'].includes(result.status)) process.exitCode = 1
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    const [action, ...args] = process.argv.slice(2)
-    if (action === '--help') console.log('kev-training-provider.mts prepare|submit|status|cancel|readArtifact|restore --asset-root ROOT --request-id ID\nprepare 另需 --plan FILE --encoding-report FILE --server-id ID --min-vram-mib N --max-seconds N\nreadArtifact 另需 --name checkpoint内文件名')
-    else {
-      const options: Options = {}, allowed = ['asset-root', 'request-id', ...(action === 'prepare' ? ['plan', 'encoding-report', 'server-id', 'max-seconds', 'min-vram-mib'] : action === 'readArtifact' ? ['name'] : [])]
-      for (let i = 0; i < args.length; i += 2) {
-        const key = args[i]!.slice(2), value = args[i + 1]
-        requireValue(args[i]!.startsWith('--') && value && allowed.includes(key) && !Object.hasOwn(options, key), 'TRAINING_ARGUMENT_INVALID')
-        options[key] = value
-      }
-      requireValue(allowed.every(key => options[key]) && isAbsolute(options['asset-root']), 'TRAINING_ARGUMENT_REQUIRED')
-      const result = await trainingOperation(action!, options['asset-root'], options)
-      console.log(JSON.stringify(result))
-      if ('status' in result && ['failed','blocked','unavailable','unknown','not_found'].includes(result.status)) process.exitCode = 1
-    }
-  } catch (error) { console.error(JSON.stringify({ error: error instanceof Error ? error.message : 'TRAINING_PROVIDER_ERROR' })); process.exitCode = 1 }
+  try { await main(process.argv.slice(2)) }
+  catch (error) { console.error(JSON.stringify({ error: error instanceof Error ? error.message : 'TRAINING_PROVIDER_ERROR' })); process.exitCode = 1 }
 }

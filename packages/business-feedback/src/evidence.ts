@@ -108,54 +108,65 @@ function traceSlice(redactText: RedactEvidence, events: readonly SessionEvent[],
   return visible
 }
 
-/** 按原生日志的起止事件取完整轮次，继承前缀由 Session 持久化元数据提供。 */
+interface OpenTurn { turn: number; value: FeedbackTurn; start: number; anchored?: { value: FeedbackTurn; stop: number } }
+interface CompletedTurn { value: FeedbackTurn; turn: number; start: number; stop: number }
+
+function collectTurnEvent(redactText: RedactEvidence, open: OpenTurn, event: SessionEvent, index: number, target: string) {
+  switch (event.type) {
+    case 'user/message':
+      if (event.surfaceOp === 'append' && event.data.source.kind === 'user') open.value.inputs.push(summarize(redactText, event.data))
+      break
+    case 'assistant/message':
+      if (event.surfaceOp === 'append' && event.data.turn === open.turn && event.data.message.content.length) {
+        open.value.replies.push(summarize(redactText, event.data.message))
+        if (event.data.message.id === target) open.anchored = { value: structuredClone(open.value), stop: index }
+      }
+      break
+    case 'tool/call':
+      if (event.data.turn === open.turn) open.value.tools.push({ id: event.data.callId, name: event.data.name, input_sha256: digest(event.data.arguments) })
+      break
+    case 'tool/result': {
+      const call = event.data.turn === open.turn && open.value.tools.find(item => item.id === event.data.message.toolCallId)
+      if (call) Object.assign(call, { result_sha256: digest(event.data.message.content), failed: event.data.message.isError === true })
+      break
+    }
+  }
+}
+
+function selectedTurns(redactText: RedactEvidence, completed: CompletedTurn[], events: readonly SessionEvent[], target: string, count: number, archive: boolean): FeedbackSelection {
+  const turns = completed.map(item => item.value)
+  if (turns.length !== count || turns.some(item => !item.inputs.length || !item.replies.length)) throw new FeedbackCaptureError(422, '同一分支内的连续完整交互轮次不足')
+  const selection_sha256 = digest([target, turns])
+  const selection: FeedbackSelection = { turns, selection_sha256, tool_evidence_digest: digest(turns.map(item => item.tools)) }
+  if (!archive) return selection
+  const slices = completed.map(({ value, turn, start, stop }) => ({ id: value.id, events: traceSlice(redactText, events, start, stop, turn) }))
+  if (slices.every(slice => slice.events !== undefined)) {
+    const trace: FeedbackTraceSnapshot = { schema_version: 1, selection_sha256, turns: slices as FeedbackTraceSnapshot['turns'] }
+    if (Buffer.byteLength(JSON.stringify(trace)) <= maxFeedbackTraceBytes) selection.selected_trace = trace
+  }
+  return selection
+}
+
+/** 轮次必须以同一编号的结束事件闭合。选中的回复仅纳入该回复之前的事件。 */
 export function projectFeedbackSelection(redactText: RedactEvidence, events: readonly SessionEvent[], target: string, count: number, archive = false): FeedbackSelection {
-  const completed: { value: FeedbackTurn; turn: number; start: number; stop: number }[] = []
-  let open: { turn: number; value: FeedbackTurn; start: number; anchored?: { value: FeedbackTurn; stop: number } } | undefined
+  const completed: CompletedTurn[] = []
+  let open: OpenTurn | undefined
   for (const [index, event] of events.entries()) {
     if (event.type === 'turn/start') {
       open = { turn: event.data.turn, start: index, value: { id: `turn-${event.seq}`, inputs: [], replies: [], tools: [] } }
       continue
     }
     if (!open) continue
-    if (event.type === 'turn/end') {
-      const { turn, value, start, anchored } = open
-      open = undefined
-      if (turn !== event.data.turn) continue
-      completed.push({ value: anchored?.value ?? value, turn, start, stop: anchored?.stop ?? index })
-      if (completed.length > count) completed.shift()
-      if (!anchored) continue
-      const turns = completed.map(item => item.value)
-      if (turns.length !== count || turns.some(item => !item.inputs.length || !item.replies.length)) throw new FeedbackCaptureError(422, '同一分支内的连续完整交互轮次不足')
-      const selection_sha256 = digest([target, turns])
-      const selection: FeedbackSelection = { turns, selection_sha256, tool_evidence_digest: digest(turns.map(item => item.tools)) }
-      if (!archive) return selection
-      const slices = completed.map(({ value, turn, start, stop }) => ({ id: value.id, events: traceSlice(redactText, events, start, stop, turn) }))
-      if (slices.every(slice => slice.events !== undefined)) {
-        const trace: FeedbackTraceSnapshot = { schema_version: 1, selection_sha256, turns: slices as FeedbackTraceSnapshot['turns'] }
-        if (Buffer.byteLength(JSON.stringify(trace)) <= maxFeedbackTraceBytes) selection.selected_trace = trace
-      }
-      return selection
+    if (event.type !== 'turn/end') {
+      collectTurnEvent(redactText, open, event, index, target)
+      continue
     }
-    switch (event.type) {
-      case 'user/message':
-        if (event.surfaceOp === 'append' && event.data.source.kind === 'user') open.value.inputs.push(summarize(redactText, event.data))
-        break
-      case 'assistant/message':
-        if (event.surfaceOp === 'append' && event.data.turn === open.turn && event.data.message.content.length) {
-          open.value.replies.push(summarize(redactText, event.data.message))
-          if (event.data.message.id === target) open.anchored = { value: structuredClone(open.value), stop: index }
-        }
-        break
-      case 'tool/call':
-        if (event.data.turn === open.turn) open.value.tools.push({ id: event.data.callId, name: event.data.name, input_sha256: digest(event.data.arguments) })
-        break
-      case 'tool/result': {
-        const call = event.data.turn === open.turn && open.value.tools.find(item => item.id === event.data.message.toolCallId)
-        if (call) Object.assign(call, { result_sha256: digest(event.data.message.content), failed: event.data.message.isError === true })
-        break
-      }
-    }
+    const { turn, start, value, anchored } = open
+    open = undefined
+    if (turn !== event.data.turn) continue
+    completed.push({ turn, start, value: anchored?.value ?? value, stop: anchored?.stop ?? index })
+    if (completed.length > count) completed.shift()
+    if (anchored) return selectedTurns(redactText, completed, events, target, count, archive)
   }
   throw new FeedbackCaptureError(404, '本分支没有该已完成回复')
 }

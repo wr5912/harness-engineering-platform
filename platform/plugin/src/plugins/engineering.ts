@@ -39,13 +39,9 @@ async function localRepository(root: string): Promise<EngineeringRepository> {
   const { engineeringRepository } = await import(entry) as typeof import('../../../store/engineering.mts')
   return engineeringRepository(root)
 }
-export function createEngineeringOperations(root: string, access: () => AssetOperations, signal: AbortSignal, options: {
-  build?: ReturnType<typeof createAssetBuildHandler>; repository?: () => Promise<EngineeringRepository> | EngineeringRepository
-  feedback?: (id: string) => Promise<Fields>
-} = {}) {
-  const repository = options.repository ?? (() => localRepository(root))
-  const build = options.build ?? createAssetBuildHandler(root)
-  function assets() { signal.throwIfAborted(); return access() }
+type Repository = () => EngineeringRepository | Promise<EngineeringRepository>
+
+function engineeringFiles(root: string, assets: () => AssetOperations) {
   async function targetOf(selector: string) {
     const identity = readBusinessIdentity(selector, true)
     if (!identity || identity.tag) fail('invalid_request', '工程修改需要当前业务工作树')
@@ -65,18 +61,6 @@ export function createEngineeringOperations(root: string, access: () => AssetOpe
     if (!('sha256' in file) || !file.sha256) fail('conflict', '目标文件无法固定字节摘要')
     return file.sha256
   }
-  async function read(id: unknown) {
-    assets()
-    const row = await (await repository()).read(requireId(id))
-    if (!row) fail('not_found', '原工程操作不存在')
-    return view(row)
-  }
-  async function assetBuild(method: 'preview' | 'build', body: Fields) {
-    assets().resolveSource(body.experiment_id)
-    const result = await build(method, body, signal)
-    if (!result.ok) fail(result.error.code, result.error.message)
-    return result.value
-  }
   function integrationFile(kind: Integration, donor: string, fingerprint: string | undefined, path: string) {
     if (kind === 'fusion') return donorFile(donor, path)
     const snapshot = loadMigrationSource(root, donor, fingerprint)
@@ -87,22 +71,29 @@ export function createEngineeringOperations(root: string, access: () => AssetOpe
     if (sha(content) !== entry.sha256) fail('conflict', '来源字节与实际 UTF-8 文本不一致')
     return { content, sha256: entry.sha256 }
   }
+  return { targetOf, currentDigest, integrationFile }
+}
+
+function fixedDonor(root: string, assets: () => AssetOperations, body: Fields, kind: Integration) {
+  if (kind === 'migration') {
+    if (typeof body.fingerprint !== 'string') fail('invalid_request', '迁入需要原来源指纹')
+    const source = loadMigrationSource(root, body.donor, body.fingerprint)
+    return { fixed: source.source_id, fingerprint: source.fingerprint }
+  }
+  const donor = readBusinessIdentity(body.donor)
+  if (!donor?.tag) fail('invalid_request', '融合需要固定的 Git 来源')
+  const source = assets().resolveSource(body.donor)
+  if (!source.source_commit) fail('invalid_request', '来源无法解析到 Git 提交')
+  return { fixed: businessSelector({ ...donor, tag: source.source_commit }), fingerprint: undefined }
+}
+
+function integrationOperations(root: string, assets: () => AssetOperations, files: ReturnType<typeof engineeringFiles>,
+  repository: Repository, read: (id: unknown) => Promise<ReturnType<typeof view>>) {
+  const { targetOf, currentDigest, integrationFile } = files
   async function prepareIntegration(body: Fields, kind: Integration) {
     const id = requireId(body.operation_id), target = await targetOf(body.target)
     if (!Array.isArray(body.files) || !body.files.length) fail('invalid_request', '需要明确选择迁入或融合文件')
-    let fixed: string, fingerprint: string | undefined
-    if (kind === 'migration') {
-      if (typeof body.fingerprint !== 'string') fail('invalid_request', '迁入需要原来源指纹')
-      const snapshot = loadMigrationSource(root, body.donor, body.fingerprint)
-      fixed = snapshot.source_id
-      fingerprint = snapshot.fingerprint
-    } else {
-      const donor = readBusinessIdentity(body.donor)
-      if (!donor?.tag) fail('invalid_request', '融合需要固定的 Git 来源')
-      const source = assets().resolveSource(body.donor)
-      if (!source.source_commit) fail('invalid_request', '来源无法解析到 Git 提交')
-      fixed = businessSelector({ ...donor, tag: source.source_commit })
-    }
+    const { fixed, fingerprint } = fixedDonor(root, assets, body, kind)
     const existing = await (await repository()).read(id)
     if (existing) {
       const previous = view(existing), plan = previous.plan
@@ -122,6 +113,21 @@ export function createEngineeringOperations(root: string, access: () => AssetOpe
     const plan: Plan = { kind, ...(fingerprint ? { source_fingerprint: fingerprint } : {}), target: body.target, parent_commit: target.commit!, donor: fixed, changes }
     return view(await (await repository()).prepare(id, canonical(plan)))
   }
+  async function writeChanges(saved: ReturnType<typeof view>, target: string,
+    edits: Parameters<AssetOperations['applyChanges']>[1], matches: () => boolean, store: EngineeringRepository) {
+    if (saved.state === 'prepared') {
+      try { await assets().previewChanges(target, edits) }
+      catch (error) {
+        const latest = await read(saved.operation_id)
+        if (latest.state === 'prepared' || !matches()) throw error
+      }
+      await store.mark(saved.operation_id, saved.plan_sha256, 'applying')
+    }
+    if (!matches()) {
+      try { await assets().applyChanges(target, edits) }
+      catch (error) { if (!matches()) throw error }
+    }
+  }
   async function applyIntegration(body: Fields, kind: Integration) {
     const saved = await read(body.operation_id), plan = saved.plan
     if (plan.kind !== kind || saved.plan_sha256 !== body.expected_plan_sha256) fail('conflict', '原融合计划与期望摘要不一致')
@@ -138,33 +144,47 @@ export function createEngineeringOperations(root: string, access: () => AssetOpe
       if (donor.sha256 !== item.after) fail('conflict', '固定的融合来源发生变化')
       return { path: item.path, content: donor.content, expected_sha256: item.before }
     })
-    if (saved.state === 'prepared') {
-      try { await assets().previewChanges(plan.target, edits) }
-      catch (error) {
-        const latest = await read(saved.operation_id)
-        if (latest.state === 'prepared' || !matches()) throw error
-      }
-      await store.mark(saved.operation_id, saved.plan_sha256, 'applying')
-    }
-    if (!matches()) {
-      try { await assets().applyChanges(plan.target, edits) }
-      catch (error) { if (!matches()) throw error }
-    }
+    await writeChanges(saved, plan.target, edits, matches, store)
     if (!matches()) fail('conflict', '融合写入后回读摘要不一致')
     await store.mark(saved.operation_id, saved.plan_sha256, 'applied')
     return read(saved.operation_id)
   }
   return {
-    inspectMigration(body: Fields) { assets(); return inspectMigrationSource(root, body, signal) },
-    readMigration(body: Fields) { assets(); return readMigrationSource(root, body) },
-    previewBuild: (body: Fields) => assetBuild('preview', body),
-    applyBuild: (body: Fields) => assetBuild('build', body),
     prepareFusion: (body: Fields) => prepareIntegration(body, 'fusion'),
     applyFusion: (body: Fields) => applyIntegration(body, 'fusion'),
     prepareMigration: (body: Fields) => prepareIntegration(body, 'migration'),
     applyMigration: (body: Fields) => applyIntegration(body, 'migration'),
+  }
+}
+
+export function createEngineeringOperations(root: string, access: () => AssetOperations, signal: AbortSignal, options: {
+  build?: ReturnType<typeof createAssetBuildHandler>; repository?: Repository
+  feedback?: (id: string) => Promise<Fields>
+} = {}) {
+  const repository = options.repository ?? (() => localRepository(root))
+  const build = options.build ?? createAssetBuildHandler(root)
+  function assets() { signal.throwIfAborted(); return access() }
+  async function read(id: unknown) {
+    assets()
+    const row = await (await repository()).read(requireId(id))
+    if (!row) fail('not_found', '原工程操作不存在')
+    return view(row)
+  }
+  async function assetBuild(method: 'preview' | 'build', body: Fields) {
+    assets().resolveSource(body.experiment_id)
+    const result = await build(method, body, signal)
+    if (!result.ok) fail(result.error.code, result.error.message)
+    return result.value
+  }
+  const files = engineeringFiles(root, assets)
+  return {
+    inspectMigration(body: Fields) { assets(); return inspectMigrationSource(root, body, signal) },
+    readMigration(body: Fields) { assets(); return readMigrationSource(root, body) },
+    previewBuild: (body: Fields) => assetBuild('preview', body),
+    applyBuild: (body: Fields) => assetBuild('build', body),
+    ...integrationOperations(root, assets, files, repository, read),
     async prepareImprovement(body: Fields) {
-      const id = requireId(body.operation_id), target = await targetOf(body.target)
+      const id = requireId(body.operation_id), target = await files.targetOf(body.target)
       if (!options.feedback) fail('unavailable', '反馈服务当前不可用')
       if (typeof body.goal !== 'string' || !body.goal.trim() || typeof body.feedback_id !== 'string') fail('invalid_request', '改进需要具体反馈和改进目标')
       const evidence = await options.feedback(body.feedback_id), source = readBusinessIdentity(evidence.source_id)

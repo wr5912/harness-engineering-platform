@@ -1,6 +1,6 @@
 export const platformModuleEntries = {
   gateway: 'hep-gateway',
-  mcp: 'mcp-session-manager',
+  mcp: 'hep-mcp',
   business: 'hep-business-control',
   evaluation: 'hep-evaluation',
   assistant: 'hep-assistant-tools',

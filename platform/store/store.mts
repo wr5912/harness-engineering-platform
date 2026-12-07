@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { isAbsolute } from 'node:path'
+import { hostname } from 'node:os'
 import { loadEnvironment } from '../env/config.mts'
 import { defaultProgramRoot } from '../paths.mts'
 
@@ -23,6 +24,13 @@ type Store = InstanceType<typeof Kysely>
 export function databaseUrlFile(root = defaultProgramRoot()): string | undefined {
   const value = loadEnvironment({ root }).HEP_DATABASE_URL_FILE.value
   return typeof value === 'string' && value ? value : undefined
+}
+
+export { sql }
+
+/** 将领域查询限定到当前主机上登记的工作区标识和根目录。 */
+export function registeredWorkspaceScope(workspace: { id: string; root: string }) {
+  return sql`select id from hep.workspaces where id = ${workspace.id} and root = ${workspace.root} and host = ${hostname()}`
 }
 
 export function readDatabaseUrl(file: string): string {

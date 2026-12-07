@@ -19,6 +19,28 @@ export function runtimeBundleRoot(dataRoot: string, digest: string) {
   return dataPath(dataRoot, runtimeBundleDirectory + '/' + digest)
 }
 
+function publishBundle(root: string, entries: FileEntry[], sources: Map<string, string>, verify: (directory: string) => void) {
+  mkdirSync(dirname(root), { recursive: true })
+  const stage = mkdtempSync(join(dirname(root), '.stage-'))
+  try {
+    for (const entry of entries) {
+      const target = join(stage, entry.path)
+      const parents = entry.path.split('/').slice(0, -1)
+      let parent = stage
+      for (const name of parents) { parent = join(parent, name); mkdirSync(parent, { recursive: true }); chmodSync(parent, 0o755) }
+      if (entry.type === 'symlink') symlinkSync(imageModules, target)
+      else copyBusinessArtifact({ path: entry.path, inline: target, sha256: entry.sha256! }, sources.get(entry.path)!, target, 0o644)
+    }
+    chmodSync(stage, 0o755)
+    verify(stage)
+    try { renameSync(stage, root) }
+    catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      verify(root)
+    }
+  } finally { rmSync(stage, { recursive: true, force: true }) }
+}
+
 export function bindRuntimeBundle(dataRoot: string, pluginRoot: string, selection: { control: boolean; feedback: boolean; mcp: boolean },
   previous?: string, materialize = false, expected?: string) {
   const paths = Object.entries(packageFiles).flatMap(([name, files]) =>
@@ -44,26 +66,6 @@ export function bindRuntimeBundle(dataRoot: string, pluginRoot: string, selectio
     if (!lstatSync(directory).isDirectory() || verifyEntries(directory, entries).length) throw new Error('实例 Runtime 包文件或摘要不符')
   }
   if (lstatSync(root, { throwIfNoEntry: false })) verify(root)
-  else if (materialize) {
-    mkdirSync(dirname(root), { recursive: true })
-    const stage = mkdtempSync(join(dirname(root), '.stage-'))
-    try {
-      for (const entry of entries) {
-        const target = join(stage, entry.path)
-        const parents = entry.path.split('/').slice(0, -1)
-        let parent = stage
-        for (const name of parents) { parent = join(parent, name); mkdirSync(parent, { recursive: true }); chmodSync(parent, 0o755) }
-        if (entry.type === 'symlink') symlinkSync(imageModules, target)
-        else copyBusinessArtifact({ path: entry.path, inline: target, sha256: entry.sha256! }, sources.get(entry.path)!, target, 0o644)
-      }
-      chmodSync(stage, 0o755)
-      verify(stage)
-      try { renameSync(stage, root) }
-      catch (error) {
-        if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
-        verify(root)
-      }
-    } finally { rmSync(stage, { recursive: true, force: true }) }
-  }
+  else if (materialize) publishBundle(root, entries, sources, verify)
   return { sha256, root }
 }

@@ -4,6 +4,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { platformModuleEntries } from '../plugin/src/modules/state.ts'
 import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner } from '../lifecycle.mts'
 import { workspaceIdentity, instanceContainerName, workspaceLocalPath, workspaceOwnsCwd, workspaceOwnsInstance, mcpLocalPath } from '../plugin/src/workspace.ts'
 import { managerHome } from '../manager-home.mts'
@@ -189,14 +191,28 @@ async function connectUpdateRpc(options: UpdateOptions, state: ServiceState) {
   return rpc
 }
 
+/** 原生清单返回 Profile 中的模块标识，在该 Profile 中解析并核对实际更新文件。 */
+export function activeMcpUpdateEntry(rows: unknown, profile: string, target: string) {
+  const entries = Array.isArray(rows) ? rows.filter(row => row?.patchId === platformModuleEntries.mcp &&
+    row.enabled === true && row.fiberPhase === 'active' && !row.readOnlyReason) : []
+  const entry = entries.length === 1 ? entries[0] : undefined
+  if (typeof entry?.entryId === 'string' && typeof entry.moduleName === 'string') {
+    const specifier = entry.moduleName
+    const path = specifier === '@harness-engineering-platform/harness-platform/mcp'
+      ? createRequire(join(profile, 'package.json')).resolve(specifier)
+      : specifier.startsWith('file:') ? fileURLToPath(specifier) : undefined
+    if (path && realpathSync(path) === realpathSync(target)) return entry.entryId
+  }
+  throw new Error('未找到与更新目标一致的活动 MCP 管理插件')
+}
+
 async function prepareMcpManagerReload(options: UpdateOptions, inspection: UpdateInspection) {
   const rpc = await connectUpdateRpc(options, inspection.state)
   const rows = await rpc('pluginManager/listPlugins', { args: {} }, true)
-  const entry = Array.isArray(rows) && rows.find(row => row.patchId === 'mcp-session-manager' && row.enabled === true && row.fiberPhase === 'active' && !row.readOnlyReason)
-  if (!entry || typeof entry.entryId !== 'string' || typeof entry.moduleName !== 'string' || !entry.moduleName.startsWith('file:')
-    || realpathSync(fileURLToPath(entry.moduleName)) !== scopedTarget(options)) throw new Error('未找到与更新目标一致的活动 MCP 管理插件')
+  const profile = join(managerHome(options.dataRoot, inspection.environment), 'profiles/harness-platform')
+  const entryId = activeMcpUpdateEntry(rows, profile, scopedTarget(options)!)
   return async () => {
-    const result = await rpc('pluginManager/setPluginEnabled', { args: { id: entry.entryId, enabled: true } }, true)
+    const result = await rpc('pluginManager/setPluginEnabled', { args: { id: entryId, enabled: true } }, true)
     if (result?.application !== 'applied') throw new Error('DSH 未确认 MCP 管理插件热加载')
   }
 }

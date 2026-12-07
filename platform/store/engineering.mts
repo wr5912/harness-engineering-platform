@@ -1,16 +1,12 @@
 import { createHash } from 'node:crypto'
-import { createRequire } from 'node:module'
-import { hostname } from 'node:os'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { withReadStore, type UseReadStore } from './read-pool.mts'
-import { databaseUrlFile } from './store.mts'
+import { databaseUrlFile, registeredWorkspaceScope, sql } from './store.mts'
 
-const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 export type EngineeringRecord = { operation_id: string; plan_text: string; plan_sha256: string; applying_at: Date | null; applied_at: Date | null }
 export function engineeringRepository(dataRoot: string, file = databaseUrlFile(), use: UseReadStore = withReadStore) {
   if (!file) throw Object.assign(new Error('工程操作需要已登记的 PostgreSQL 工作区。'), { code: 'postgres_unconfigured' })
-  const workspace = workspaceIdentity(dataRoot)
-  const scope = sql`select id from hep.workspaces where id=${workspace.id} and root=${workspace.root} and host=${hostname()}`
+  const scope = registeredWorkspaceScope(workspaceIdentity(dataRoot))
   async function read(id: string) {
     return use(file!, async db => (await sql<EngineeringRecord>`select operation_id, plan_text, plan_sha256, applying_at, applied_at from hep.engineering_operations
       where workspace_id in (${scope}) and operation_id=${id}`.execute(db)).rows[0])
