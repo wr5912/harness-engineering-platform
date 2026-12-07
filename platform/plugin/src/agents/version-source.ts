@@ -29,6 +29,17 @@ export function instanceDesiredSource(root: string, manifest: MapValue): string 
   return `business:${id}`
 }
 
+/** 只有固定 Harness 明确选择的原生命令可接收原样业务输入。 */
+function businessEntry(value: unknown) {
+  if (value === undefined) return
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('business_entry 声明无效')
+  const entry = value as Record<string, unknown>
+  if (Object.keys(entry).length !== 3 || entry.kind !== 'native_command' || typeof entry.name !== 'string'
+    || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(entry.name) || typeof entry.definition_id !== 'string'
+    || !/^[a-z][a-z0-9-]{0,63}\/[a-z][a-z0-9-]{0,63}$/.test(entry.definition_id)) throw new Error('business_entry 原生命令标识无效')
+  return { kind: entry.kind, name: entry.name, definition_id: entry.definition_id }
+}
+
 /** 从同一 Git 提交读取历史身份、装载声明及公开环境模板。 */
 export function versionSource(root: string, id: string, commit: string): MapValue {
   if (!/^[a-f0-9]{40}$/i.test(commit)) throw new Error('旧版本须指定 40 位固定 Git 提交')
@@ -91,6 +102,7 @@ export function harnessSource(agentId: string, base: string, harness: MapValue |
   return {
     agent_id: agentId, candidate_root: `${base}/dsh`, profile: runtimeProfile,
     ...(runtime ? { harness_runtime: runtime } : {}),
+    ...(harness?.business_entry !== undefined ? { business_entry: businessEntry(harness.business_entry) } : {}),
     patch: patch.slice('dsh/managed/'.length),
     preset: assets ? relative(assets.preset_file ?? `${presetId}/agent.cordis.yml`) : relative(legacy!.preset),
     guard: assets?.guard ? relative(assets.guard) : legacy?.guard ?? null,

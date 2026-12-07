@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { judgeCase, turnsFromTrace, saveSessionTrace, saveCaseResult } from './dsh-eval-common.mjs'
+import { nativeCommandTurn, judgeCase, turnsFromTrace, saveSessionTrace, saveCaseResult } from './dsh-eval-common.mjs'
 
 const user = (id, text) => ({
   type: 'user/message',
@@ -21,6 +21,34 @@ const archive = root => ({
   trace: root.map(event => ({ session_log: 'session.jsonl', event })),
 })
 const citation = (request, index) => request.indexed_evidence.find(entry => entry.index === index)
+
+const commandEntry = { name: 'read-ledger', definition_id: 'ledger/read-only' }
+const commandInput = '只读第一页'
+const commandReceipt = { commandId: 'current-command', result: { kind: 'success', text: '已读取第一页。' } }
+const commandTrace = archive([
+  { type: 'command/run', seq: 3, data: { commandId: 'current-command', name: 'read-ledger', args: ' ' + commandInput, source: { kind: 'user' } } },
+  { type: 'command/done', seq: 8, data: { commandId: 'current-command', kind: 'success', text: commandReceipt.result.text } },
+])
+const actualCommand = nativeCommandTurn(commandTrace, commandEntry, commandInput, commandReceipt)
+assert.equal(actualCommand.response_origin, 'native-command')
+assert.equal(actualCommand.assistant_text, commandReceipt.result.text)
+assert.equal(actualCommand.route, null)
+assert.equal(actualCommand.turn, null)
+for (const mutate of [
+  a => { a.root[0].data.source.kind = 'subagent' },
+  a => { a.root[0].data.name = 'another-command' },
+  a => { a.root[0].data.args = ' ' + commandInput + '，读取全部' },
+  a => { a.root[1].data.commandId = 'previous-command' },
+  a => { a.root[1].data.text = '不同的用户答复' },
+  a => { delete a.root[0].seq },
+  a => { a.root.reverse() },
+  a => { a.root.push(a.root[1]) },
+]) {
+  const altered = structuredClone(commandTrace)
+  mutate(altered)
+  assert.throws(() => nativeCommandTurn(altered, commandEntry, commandInput, commandReceipt), /native-command-trace-mismatch/)
+}
+assert.throws(() => nativeCommandTurn(commandTrace, commandEntry, commandInput, {}), /native-command-receipt-invalid/)
 
 const multiTurnArchive = archive([
   user('u1', '执行一次常规巡检。'), header([{ name: 'inspection.run' }]),

@@ -930,6 +930,9 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
                 data = event.get("data", {})
                 if event.get("type") == "tool/call":
                     calls[data.get("callId")] = {"name": data.get("name"), "status": "no_result"}
+                elif event.get("type") == "plugin:hep-evaluation/command-tool-result":
+                    calls[data["call_id"]] = {"name": data["name"], "origin": "native-command",
+                                              "command_id": data["command_id"], "status": "error" if data["is_error"] else "ok"}
                 elif event.get("type") == "tool/result":
                     message = data.get("message", {})
                     call_id = message.get("source", {}).get("callId")
@@ -973,7 +976,7 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
             "source_id", "baseline_ref", "git_version", "evaluation_sha256",
             "executor", "model", "created_at", "compare_to_run_id", "candidate_sha256",
             "review_mode", "configured_capabilities", "dependency_env",
-            "program_origin", "asset_origin", "business_origin", "evaluation_implementation", "declared_guard", "source_ref", "source_path", "variant_id", "source_snapshot_root", "evaluation_source", "mcp_fixture",
+            "program_origin", "asset_origin", "business_origin", "evaluation_implementation", "declared_guard", "business_entry", "source_ref", "source_path", "variant_id", "source_snapshot_root", "evaluation_source", "mcp_fixture",
         )}, **({"review_contract": inputs["review_contract"]} if "review_contract" in inputs else {}),
             **({"independent_evaluation": inputs["independent_evaluation"]} if "independent_evaluation" in inputs else {}),
             **({"required_mcp_tools": inputs["required_mcp_tools"]} if "required_mcp_tools" in inputs else {}),
@@ -1365,6 +1368,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             **({"required_mcp_tools": required_mcp_tools} if required_mcp_tools else {}),
             "configured_capabilities": contract["config_markers"],
             "declared_guard": contract.get("guard"),
+            **({"business_entry": contract["business_entry"]} if "business_entry" in contract else {}),
             "evaluation_implementation": evaluation_implementation(),
             "dependency_env": {name: bool(os.environ.get(name)) for name in
                                contract["required_env_names"] + contract["optional_env_names"]},

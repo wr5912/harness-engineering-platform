@@ -1,4 +1,5 @@
 /** Web 评测复用官方 SDK 的任务树等待语义；会话、输入与任务归属由原生服务维护。 */
+import { runtimeModule } from '../dsh-web/src/resolve-runtime.ts'
 import { redactText } from '../../../platform/plugin/src/redact.ts'
 
 export const name = 'harness-evaluation-wait'
@@ -147,7 +148,40 @@ async function waitForEvaluationTools(ctx: any, sessionId: string, requiredTools
   }
 }
 
-export function apply(ctx: any): void {
+/** 只归档评测目标在唯一已打开原生命令中收到的 DSH 最终工具回执。 */
+export function observeCommandTools(ctx: any, target: string, append: (session: any, type: string, data: unknown) => unknown) {
+  type Session = { header: { agentPreset?: string } }
+  const active = new WeakMap<Session, Set<string>>()
+  const inModelTurn = new WeakSet<Session>()
+  ctx.on('session/event', (session: Session, event: {type: string; data: any}) => {
+    if (session.header.agentPreset !== target) return
+    if (event.type === 'turn/start') { inModelTurn.add(session); return }
+    if (event.type === 'turn/end') { inModelTurn.delete(session); return }
+    if (event.type === 'command/done') { active.get(session)?.delete(event.data.commandId); return }
+    if (event.type !== 'command/run' || event.data.source?.kind !== 'user' || typeof event.data.commandId !== 'string') return
+    const commands = active.get(session) ?? new Set<string>()
+    commands.add(event.data.commandId)
+    active.set(session, commands)
+  })
+  ctx.on('tools/result', (execution: any, result: any) => {
+    const session: Session | undefined = execution.agent?.session
+    if (!session || inModelTurn.has(session) || execution.parent || !Array.isArray(result.content)) return
+    const commands = active.get(session)
+    if (commands?.size !== 1) return
+    append(session, 'plugin:hep-evaluation/command-tool-result', {
+      command_id: [...commands][0], call_id: execution.callId, name: execution.name,
+      is_error: result.isError,
+      content: result.content.filter((block: any) => block.type === 'text' && typeof block.text === 'string')
+        .map((block: any) => ({ type: 'text', text: redactText(block.text) })),
+    })
+  })
+}
+
+export async function apply(ctx: any): Promise<void> {
+  if (process.env.DSH_EVAL_TARGET_PRESET) {
+    const native = await runtimeModule('@deepseek-ai/dsh-session', '/opt/dsh/apps/cli/package.json')
+    observeCommandTools(ctx, process.env.DSH_EVAL_TARGET_PRESET, native.appendPluginRecord)
+  }
   // 认证、Host、Origin 和连接策略继续由原生 connection 处理。
   ctx.connection.fetch.register({
     path: EVALUATION_WAIT_PATH, methods: ['GET'], requestBody: 'buffered',

@@ -533,6 +533,7 @@ def run_driver(
         "evidence_root": container_evidence,
         "cases": cases,
         "declared_guard": contract.get("guard"),
+        **({"business_entry": contract["business_entry"]} if "business_entry" in contract else {}),
     }
     if schedule:
         payload.update(schedule)

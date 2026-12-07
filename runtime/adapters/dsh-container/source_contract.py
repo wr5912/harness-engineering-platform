@@ -262,6 +262,7 @@ def _business_contract(
         "source_id": item["source_id"],
         "experiment_id": item["agent_id"],
         "agent_id": item["agent_id"],
+        **({"business_entry": item["business_entry"]} if "business_entry" in item else {}),
         "source_path": source_path.as_posix(),
         **({"variant_id": variant} if variant else {}),
         "candidate_root": str(root),

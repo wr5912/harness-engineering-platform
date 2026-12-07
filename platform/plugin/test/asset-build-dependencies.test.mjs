@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -380,6 +380,22 @@ test('Git tag固定依赖来源，当前dirty声明不会污染所选历史Harne
   assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'pending')
   const fixed = resolvePreparedAssetDependencies(f.data, 'business:alpha@release%2Fv1')
   assert.equal(fixed.status, 'ready', JSON.stringify(fixed)); assert.deepEqual(fixed.mounts, [])
+})
+test('模型投影只提供 Agent 和已验目录时，按固定变体核对依赖并拒绝错绑', t => {
+  const f = fixture(t), draft = 'business:alpha/variants/VAR-deps'
+  const temp = join(dirname(f.root), 'source')
+  cpSync(f.candidate, temp, { recursive: true })
+  const directory = join(f.candidate, 'variants/VAR-deps')
+  cpSync(temp, directory, { recursive: true })
+  f.git('add', '.')
+  f.git('commit', '-m', 'freeze variant dependency contract')
+  const sha = f.git('rev-parse', 'HEAD')
+  const source = businessSource(f.data, draft + '@' + sha)
+  const fixed = join(source.repository_root, source.asset_root)
+  write(f.root, `${base}/variants/VAR-deps/dsh/managed/plugin/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
+  assert.equal(resolvePreparedAssetDependencies(f.data, id, {}, fixed).status, 'ready')
+  assert.equal(resolvePreparedAssetDependencies(f.data, id, {}, directory).status, 'pending')
+  assert.equal(resolvePreparedAssetDependencies(f.data, 'business:alpha/variants/VAR-other', {}, fixed).status, 'pending')
 })
 test('构建回执只保存业务Harness，固定Git tag可检查但不能写入', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)

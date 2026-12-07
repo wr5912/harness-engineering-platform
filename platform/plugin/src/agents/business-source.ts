@@ -15,7 +15,7 @@ import { validateAssetSyntax } from './asset-syntax.ts'
 import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from './business-asset-contract.ts'
 
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, businessIdentityPath, businessSelector,
-  BUSINESS_AGENT_ID as AGENT_ID, type BusinessIdentity } from '../business-identity.ts'
+  BUSINESS_AGENT_ID as AGENT_ID, BUSINESS_VARIANT_ID, type BusinessIdentity } from '../business-identity.ts'
 export { businessIdentity } from '../business-identity.ts'
 function git(repository: string, args: string[]): string {
   const result = spawnSync('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
@@ -29,9 +29,20 @@ export function businessSourceSelector(root: string, selector: string, candidate
   if (tag !== undefined || !candidatePath) return selector
   const cacheRoot = resolve(dataPath(root, workspaceLocalRelativePath('business-sources')))
   const [commit, ...cached] = relative(cacheRoot, resolve(candidatePath)).replaceAll('\\', '/').split('/')
-  const expected = variantId ? ['_variants', id, variantId, 'agents', id] : [id, 'agents', id]
-  if (/^[a-f0-9]{40}$/.test(commit ?? '') && cached.join('/') === expected.join('/')) {
-    return businessSelector({ ...identity, tag: commit })
+  if (/^[a-f0-9]{40}$/.test(commit ?? '')) {
+    if (!variantId && cached.join('/') === `${id}/agents/${id}`) return businessSelector({ id, tag: commit })
+    const selected = cached[2]
+    if (selected && BUSINESS_VARIANT_ID.test(selected) && (!variantId || variantId === selected)
+      && cached.join('/') === `_variants/${id}/${selected}/agents/${id}`) {
+      return businessSelector({ id, variantId: selected, tag: commit })
+    }
+  }
+  // 未发布的算力版本同样必须按自身的声明计算依赖。
+  const working = relative(businessAgentsRoot(root), resolve(candidatePath)).split('/')
+  const selected = working[3]
+  if (!variantId && selected && BUSINESS_VARIANT_ID.test(selected)
+    && working.join('/') === businessIdentityPath({ id, variantId: selected })) {
+    return businessSelector({ id, variantId: selected })
   }
   return selector
 }
