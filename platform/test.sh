@@ -102,7 +102,7 @@ test_runtime() {
   if [[ "${1:-}" == --image && $# == 2 ]]; then task_runtime_image=$2
   elif [[ $# != 0 ]]; then echo '用法：test-runtime [--image ID或tag]' >&2; return 2; fi
   if [[ -z "$task_runtime_image" ]]; then
-    task_image_json=$(run_python runtime/adapters/dsh-container/source_contract.py --image-identity-for "linux/$HEP_RUNTIME_ARCH")
+    task_image_json=$(run_node runtime/adapters/dsh-container/image-identity.mts --image-identity-for "linux/$HEP_RUNTIME_ARCH")
     task_runtime_image=$(run_node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$task_image_json")
   fi
   HARNESS_TEST_DSH_IMAGE="$task_runtime_image" run_node_suite test-runtime
