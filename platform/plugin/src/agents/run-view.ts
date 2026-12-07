@@ -71,6 +71,15 @@ async function verifiedFiles({ manifest, inputs, files }: RunRecord) {
   return { ...files, read: async (name: string) => verified.has(name) ? verified.get(name) : files.read(name) }
 }
 
+async function readAnalysis(files: RunFiles, inputs: JsonMap, manifest: JsonMap) {
+  const bytes = await files.read('analysis.json'), analysis = readJson(bytes, 'analysis.json')
+  const diagnosis = analysis?.source_diagnosis ?? null
+  if (inputs.source_diagnosis_mode === 'on-failure' && diagnosis?.status === 'not_requested' && final.has(manifest.status) && (!bytes || hash(bytes) !== manifest.analysis_sha256)) {
+    invalidRun('按失败诊断 Run 的封存 analysis.json 摘要不匹配')
+  }
+  return analysis
+}
+
 async function buildView(root: string, record: RunRecord, caseId: string | undefined, signal: AbortSignal | undefined, compare: boolean) {
   const { manifest } = record, inputs: JsonMap = record.inputs ?? {}
   if (!record.inputs && readBusinessIdentity(manifest.source_id)?.variantId) invalidRun('变体 Run 缺少匹配的冻结来源记录')
@@ -87,11 +96,7 @@ async function buildView(root: string, record: RunRecord, caseId: string | undef
     if (signal?.aborted) throw error
     missing.push('当前评测无法解析，合同比较未知：' + (error as Error).message)
   }
-  const bytes = await files.read('analysis.json'), analysis = readJson(bytes, 'analysis.json')
-  const diagnosis = analysis?.source_diagnosis ?? null
-  if (inputs.source_diagnosis_mode === 'on-failure' && diagnosis?.status === 'not_requested' && final.has(manifest.status) && (!bytes || hash(bytes) !== manifest.analysis_sha256)) {
-    invalidRun('按失败诊断 Run 的封存 analysis.json 摘要不匹配')
-  }
+  const analysis = await readAnalysis(files, inputs, manifest), diagnosis = analysis?.source_diagnosis ?? null
   const summary = readJson(await files.read('summary.json'), 'summary.json'), image = readJson(await files.read('evidence/dsh-image.json'), 'evidence/dsh-image.json')
   if (!Array.isArray(inputs.evaluation_cases)) missing.push('inputs.lock.json 未冻结 Case 定义，无法判断合同是否变化')
   if (!summary) missing.push('summary.json')
