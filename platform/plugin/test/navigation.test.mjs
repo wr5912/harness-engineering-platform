@@ -104,11 +104,13 @@ const shellViews = {
   './realtime/client.ts': 'export const createPlatformUpdates = () => {}',
 }
 async function clientModule(path, exports, stubs) {
-  const source = readFileSync(new URL(path, import.meta.url), 'utf8')
-  return (await build({ stdin: { contents: source + '\n' + exports, resolveDir: new URL(path, import.meta.url).pathname.replace(/\/[^/]+$/, ''), loader: 'tsx' },
+  const url = new URL(path, import.meta.url)
+  const source = readFileSync(url, 'utf8'), resolveDir = url.pathname.replace(/\/[^/]+$/, '')
+  return (await build({ stdin: { contents: source + '\n' + exports, resolveDir, loader: 'tsx' },
     bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'], logLevel: 'silent',
     plugins: [{ name: 'isolated-child-views', setup(builder) {
-      builder.onResolve({ filter: /.*/ }, args => stubs[args.path] === undefined ? undefined : { path: args.path, namespace: 'child-view' })
+      builder.onResolve({ filter: /.*/ }, args => args.resolveDir !== resolveDir || stubs[args.path] === undefined
+        ? undefined : { path: args.path, namespace: 'child-view' })
       builder.onLoad({ filter: /.*/, namespace: 'child-view' }, args => ({ contents: stubs[args.path], loader: 'js' }))
     } }] })).outputFiles[0].text
 }

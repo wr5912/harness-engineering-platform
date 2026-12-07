@@ -96,6 +96,8 @@ test('原生handler从active业务能力发现到装配预览应用及真实文�
   const root = fixture(t), script = 'dsh/managed/local-tool.mjs'
   chmodSync(join(candidate(root, sourceId), script), 0o755)
   const output = join(root, '.local/handler.mjs')
+  mkdirSync(join(root, 'plugin'))
+  symlinkSync(join(program, 'platform/plugin/node_modules'), join(root, 'plugin', 'node_modules'), 'dir')
   await build({ entryPoints: [join(program, 'platform/plugin/src/agents/index.ts')], outfile: output,
     bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
   const { createAgentsHandler } = await import(output)
