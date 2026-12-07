@@ -1942,10 +1942,10 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   const run = 'run-11111111-1111-4111-8111-111111111111'
   let digest = 'a'.repeat(64)
   f = fixture(t, async (endpoint, input, signal) => {
-    if (endpoint === 'agents/runs/summary') {
+    if (endpoint === 'agents/runs/show') {
       assert.equal(input.run_id, run)
-      return { ok: true, value: { manifest: { agent_id: 'alpha', status: 'completed' },
-        source: { source_ref: 'git:' + fx.commit, candidate_sha256: digest } } }
+      return { ok: true, value: { run_id: run, manifest: { agent_id: 'alpha', status: 'completed' },
+        source: { source_id: 'business:alpha@' + fx.commit, source_ref: 'git:' + fx.commit, candidate_sha256: digest } } }
     }
     if (endpoint === 'agents/edit/read') return { ok: true, value: businessAsset(root, input.experiment_id, input.path) }
     if (endpoint === 'agents/edit/apply') return { ok: true, value: await businessEdit(root, input.experiment_id, input.edits, false, signal) }

@@ -24,7 +24,6 @@ import { assistantModelCatalog } from './model-catalog.ts'
 import type { BrowserInspector } from './browser.ts'
 import { variantGenerationInput } from '../agents/variant-generation.ts'
 import { createComputeVariants, type ComputeVariants } from '../plugins/compute-variants.ts'
-import { readBusinessIdentity } from '../business-identity.ts'
 
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
@@ -405,9 +404,14 @@ function assertNoCredentials(domain: Domain, action: string, input: MapValue) {
 }
 
 export function createAssistant(root: string, platform: ConnectionRpcHandler, services: AssistantServices) {
-  const standaloneCompute = services.computeVariants ? undefined : createComputeVariants(root)
   function compute(peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) {
-    const current = services.computeVariants ? services.computeVariants(peer, signal) : standaloneCompute
+    const current = services.computeVariants ? services.computeVariants(peer, signal) : createComputeVariants(root, {
+      signal, async readRun(id) {
+        const result = await platform('agents/runs/show', { run_id: id }, signal, peer)
+        if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
+        return result.value
+      },
+    })
     if (!current) throw Object.assign(new Error('算力变体服务当前不可用，请核对 hep-compute-variants 的装载状态。'), { code: 'compute_variants_unavailable' })
     return current
   }
@@ -796,17 +800,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
           let context = requested
           if (!previous && body.task && requested.workflow === 'compute-variants' && requested.generation_intent === 'implement') {
             const generation = variantGenerationInput(requested, requestId)
-            const parentRef = 'git:' + String(requested.source_commit)
-            for (const runId of generation.source_run_ids) {
-              const run = await dispatch('agents', 'runs/show', { run_id: runId }, signal)
-              const runSource = readBusinessIdentity(run.value?.source?.source_id ?? requested.source_id)
-              if (!run.ok || run.value?.manifest?.status !== 'completed' || run.value?.manifest?.agent_id !== generation.agent_id
-                || runSource?.id !== generation.agent_id || runSource.variantId
-                || run.value?.source?.source_ref !== parentRef || run.value?.source?.candidate_sha256 !== generation.parent_sha256) {
-                throw new Error('代表 Run 未完成或与固定父版及资产摘要不一致')
-              }
-            }
-            const prepared = compute(peer, signal).prepareGeneration(generation, id)
+            const prepared = await compute(peer, signal).prepareGeneration(generation, id)
             context = { ...requested, request_id: requestId, variant_request_id: prepared.request_id, variant_id: prepared.variant_id,
               variant_source_id: prepared.working_source_id, variant_source_path: prepared.source_path, parent_source_id: prepared.parent_source_id }
           }
