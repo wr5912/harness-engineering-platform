@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,9 +8,12 @@ import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures
 
 isolateBusinessEnvironment(test)
 const buildRoot = mkdtempSync(join(tmpdir(), 'sdk-create-build-'))
-await build({ stdin: { contents: "export { createAgentsHandler } from './src/agents/index.ts';export { runtimeSource } from './src/agents/business-source.ts';", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, bundle: true, outfile: join(buildRoot, 'create.mjs'), platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-const { createAgentsHandler, runtimeSource } = await import(`file://${join(buildRoot, 'create.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
+const entry = join(buildRoot, 'build', 'create.mjs')
+mkdirSync(join(buildRoot, 'plugin'))
+symlinkSync(new URL('../node_modules', import.meta.url), join(buildRoot, 'plugin', 'node_modules'), 'dir')
+await build({ stdin: { contents: "export { createAgentsHandler } from './src/agents/index.ts';export { runtimeSource } from './src/agents/business-source.ts';", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, bundle: true, outfile: entry, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
+const { createAgentsHandler, runtimeSource } = await import(entry)
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'sdk-create-fixture-'))

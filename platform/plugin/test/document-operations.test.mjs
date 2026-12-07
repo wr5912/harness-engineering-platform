@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs'
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -59,15 +60,32 @@ test('直接引用和配置消费者不得悬空，摘要、目标冲突及并�
 
 test('后项写入失败撤回先前修改，保留未涉及的文件', t => {
   const f = fixture(t)
-  f.write('occupied', '这是文件，不是目录')
+  f.write('docs/untouched.md', '保留原文')
   const original = readFileSync(join(f.root, 'README.md'), 'utf8')
+  const updated = original + '\n新增说明'
+  const target = join(f.root, 'docs/new.md')
   const prepared = f.call('prepare', { changes: [
-    { kind: 'update', path: 'README.md', content: original + '\n新增说明', expected_sha256: f.hash('README.md') },
-    { kind: 'update', path: 'occupied/new.md', content: '无法写入', expected_sha256: null },
+    { kind: 'update', path: 'README.md', content: updated, expected_sha256: f.hash('README.md') },
+    { kind: 'update', path: 'docs/new.md', content: '无法写入', expected_sha256: null },
   ] })
-  assert.throws(() => f.call('apply', prepared.apply_input))
+  const rename = fs.renameSync
+  fs.renameSync = (from, to) => {
+    if (to === target) {
+      assert.equal(readFileSync(join(f.root, 'README.md'), 'utf8'), updated)
+      throw Object.assign(new Error('测试写入失败'), { code: 'EACCES' })
+    }
+    return rename(from, to)
+  }
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => f.call('apply', prepared.apply_input), { code: 'EACCES' })
+  } finally {
+    fs.renameSync = rename
+    syncBuiltinESMExports()
+  }
   assert.equal(readFileSync(join(f.root, 'README.md'), 'utf8'), original)
-  assert.equal(readFileSync(join(f.root, 'occupied'), 'utf8'), '这是文件，不是目录')
+  assert.equal(existsSync(target), false)
+  assert.equal(readFileSync(join(f.root, 'docs/untouched.md'), 'utf8'), '保留原文')
   assert.equal(f.call('status', prepared.apply_input).state, 'recovered')
 })
 

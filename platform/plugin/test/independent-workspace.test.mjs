@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { after } from 'node:test'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -12,10 +12,12 @@ isolateBusinessEnvironment(test)
 const program = fileURLToPath(new URL('../../../', import.meta.url))
 process.env.HARNESS_PROGRAM_ROOT = program
 const built = mkdtempSync(join(tmpdir(), 'independent-workspace-build-'))
-const entry = join(built, 'agents.mjs')
+after(() => rmSync(built, { recursive: true, force: true }))
+const entry = join(built, 'build', 'agents.mjs')
+mkdirSync(join(built, 'plugin'))
+symlinkSync(join(program, 'platform/plugin/node_modules'), join(built, 'plugin', 'node_modules'), 'dir')
 await build({ entryPoints: [join(program, 'platform/plugin/src/agents/index.ts')], outfile: entry, bundle: true, platform: 'node', format: 'esm' })
 const { createAgentsHandler } = await import(pathToFileURL(entry).href)
-after(() => rmSync(built, { recursive: true, force: true }))
 
 function value(response) { assert.equal(response.ok, true, JSON.stringify(response)); return response.value }
 

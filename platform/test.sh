@@ -111,7 +111,7 @@ test_runtime() {
 test_plugin() {
   cd "$ROOT/platform/plugin"
   run_pnpm run build
-  run_node_suite "${1:-test-plugin}"
+  run_node_suite "${1:-test-plugin}" --experimental-transform-types
 }
 
 case "${1:-help}" in
