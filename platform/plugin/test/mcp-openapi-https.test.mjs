@@ -210,7 +210,7 @@ test('合同探测区分 TLS 证书、协议协商、TCP 不可达和 HTTP 授�
       for (const status of [401,403]) {
         const {error,stage} = await probeMcpContract({id:'https-auth-'+status,
           specUrl:${JSON.stringify(f.origin)}+'/auth/'+status,insecureSkipVerify:true});
-        assert.deepEqual({error,stage}, {error:'auth_failed',stage:'transport'}, String(status));
+        assert.deepEqual({error,stage}, {error:'auth_failed',stage:'specification'}, String(status));
       }
       for (const [id,loginUrl,expected] of ${JSON.stringify([
         ['login-version', tls12, 'protocol_incompatible'],

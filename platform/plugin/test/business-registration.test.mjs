@@ -4,17 +4,21 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 import { preflightGatewayRegistration, updateGatewayRegistration } from '../src/business-control/registration.ts'
 
 for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode of ['development', 'published']) test(`CLI 与平台更新${accessMode}/${identityMode}同Agent版本，保留其它实例与访问方式`, async t => {
-  const root = mkdtempSync(join(tmpdir(), 'business-registration-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'business-registration-')
+  const state = join(root, '.local/instances')
+  // CLI 使用源码依赖装载，登记和平台写入使用本次夹具的程序与数据根。
+  const cliEnv = { ...process.env, HEP_ROOT: program, HARNESS_PLATFORM_SERVICE_ROOT: program, HARNESS_INSTANCE_STATE_ROOT: state }
+  t.after(overrideProgramRoot(program))
   const digest = 'sha256:' + 'a'.repeat(64), next = 'sha256:' + 'b'.repeat(64)
   const registration = { agentId: 'example', instanceId: 'probe', sourceId: 'business:example@' + 'a'.repeat(40),
     sourceDigest: digest, accessMode, identityMode }
   const config = { schemaVersion: 1, enabled: accessMode === 'authenticated', gateway: { host: '127.0.0.1', port: 53105,
     publicOrigin: 'http://business.example:53105', instances: [{ ...registration, instanceId: 'other' }] } }
-  const directory = join(root, '.local/instances/probe'), access = join(root, 'config/business-access.json')
+  const directory = join(state, 'probe'), access = join(root, 'config/business-access.json')
   mkdirSync(directory, { recursive: true }); mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture' }))
   writeFileSync(access, JSON.stringify(config))
@@ -24,7 +28,7 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
   const save = () => writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
   save()
   const cli = (...args) => JSON.parse(execFileSync(process.execPath, ['--experimental-strip-types',
-    '../runtime/adapters/dsh-container/business.ts', '--register', root, 'probe', ...args], { cwd: new URL('../../', import.meta.url), encoding: 'utf8' }))
+    '../runtime/adapters/dsh-container/business.ts', '--register', root, 'probe', ...args], { cwd: new URL('../../', import.meta.url), env: cliEnv, encoding: 'utf8' }))
   await preflightGatewayRegistration(root, registration)
   assert.equal(cli().url, 'http://business.example:53105/agents/example/instances/probe/')
   await updateGatewayRegistration(root, registration)
