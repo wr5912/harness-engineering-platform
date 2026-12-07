@@ -653,6 +653,9 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     ctx.effect(() => installDispatchControl(ctx, {
       binding,
       currentClient: () => ctx.get('businessControlClient' as any) as BusinessControlClient | undefined,
+      reportRejectedPrecheck(stage) {
+        ctx.logger('hep-business-runtime').warn('工具受控预检拒绝（%s）', stage)
+      },
       subject(exec) {
         const context = scoped(exec)
         return {subject:controlDigest({ id:context.subject.id, evidence:context.identity?.evidence ?? null }), scope:context.scope.sessionId!, restrictionVersion:control.currentRestrictionVersion(),

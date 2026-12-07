@@ -7,12 +7,14 @@ type Tools = { executable(name: string, agent?: any, toolSet?: any): object | un
 type Scope = { tools: Tools; on(name: any, callback: (...args: any[]) => any, options?: {prepend?: boolean; global?: boolean}): () => unknown }
 type Subject = { subject: string; scope: string; restrictionVersion: number; expiresAt: number }
 type Check = { admitting?: boolean; client: BusinessControlClient; definition: object; action: TrustedAction; handle: object; status: 'ready' | 'claimed' }
+type PrecheckStage = 'listener-order' | 'binding' | 'subject' | 'identity-or-policy' | 'handle-verification'
 export interface RuntimeHost {
   readonly binding: ManagedBinding
   currentClient(): BusinessControlClient | undefined
   subject(exec: Exec): Subject
   inspect(exec: Exec, signal: AbortSignal): Promise<void>
   authorize?(exec: Exec, dispatch: (signal: AbortSignal) => Promise<unknown>): Promise<unknown>
+  reportRejectedPrecheck?(stage: PrecheckStage): void
 }
 
 /** 调用权由宿主持有，R02 卸载、超时或取消后仍在原生工具入口拒绝派发。 */
@@ -31,18 +33,27 @@ export function installDispatchControl(ctx: Scope, host: RuntimeHost) {
     return row
   }
   const pre = ctx.on('tools/pre-execute', async (exec: Exec, next) => {
+    let stage: PrecheckStage = 'listener-order'
     try {
       if (seen.has(exec.token) || !verifiedOrder) throw new Error('control_dispatch_unavailable')
       seen.add(exec.token)
+      stage = 'binding'
       const client = host.currentClient(), definition = ctx.tools.executable(exec.name, exec.agent, exec.toolSet)
       if (!client || !definition || client.readBinding().bindingDigest !== host.binding.bindingDigest) throw new Error('control_binding_unavailable')
+      stage = 'subject'
       const subject = host.subject(exec)
       const action = Object.freeze({ ...subject, bindingDigest: host.binding.bindingDigest, tool: exec.name, inputDigest: digest(exec.arguments),
         expiresAt: Math.min(subject.expiresAt, Date.now() + host.binding.requestTimeoutMs) })
+      stage = 'identity-or-policy'
       const handle = await client.checkAction(action, AbortSignal.any([exec.signal, lifetime.signal]), signal => host.inspect(exec, signal))
       rows.set(exec.token, { client, definition, action, handle, status: 'ready' })
+      stage = 'handle-verification'
       current(exec)
-    } catch { return exec.signal.aborted ? {kind:'cancel'} : {kind:'deny',reason:'业务工具本次检查未满足'} }
+    } catch {
+      if (exec.signal.aborted) return { kind: 'cancel' }
+      try { host.reportRejectedPrecheck?.(stage) } catch { /* 诊断输出失败不影响拒绝。 */ }
+      return { kind: 'deny', reason: '业务工具本次检查未满足' }
+    }
     return next()
   }, { prepend:true })
   const guard = ctx.tools.guard(exec => { try { current(exec) } catch { return '业务工具检查已失效' } })

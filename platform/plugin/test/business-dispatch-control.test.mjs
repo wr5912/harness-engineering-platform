@@ -22,7 +22,8 @@ async function fixture(t) {
   const agent = {id:'notes',session:{id:'session-a'}}, scope = createScope(ctx,agent)
   agent.ctx = scope.ctx
   t.after(async () => { await scope.dispose(); await ctx.fiber.dispose() })
-  const calls = [], state = {subject:'member-a',scope:'session-a',restrictionVersion:1,expiresAt:Date.now()+30000}
+  const calls = [], rejectedPrechecks = []
+  const state = {subject:'member-a',scope:'session-a',restrictionVersion:1,expiresAt:Date.now()+30000}
   const tool = () => ctx.tools.register({name:'note_count',description:'计算示例条数',parameters:{type:'object'},
     output:{schema:{type:'object',additionalProperties:true},render:()=>[{type:'text',text:'已计算'}]},
     execute(args) { calls.push(args); return {count:1} }})
@@ -36,12 +37,13 @@ async function fixture(t) {
   let clockBarrier
   ctx.on('tools/execute', async (_exec,next) => { if (clockBarrier) await clockBarrier(); return next() })
   const install = () => installDispatchControl(ctx,{binding,currentClient:()=>ctx.get('businessControlClient'),subject:()=>state,
+    reportRejectedPrecheck:stage=>rejectedPrechecks.push(stage),
     inspect:async(_exec,signal)=>signal.throwIfAborted()})
   const releaseHost = install()
   t.after(releaseHost)
   const pipeline = new ToolExecutionPipeline(ctx.tools.ctx)
   const input = (signal = new AbortController().signal) => ({name:'note_count',callId:'same-visible-id',arguments:{rows:[1]},agent,signal})
-  return {ctx,agent,calls,state,releaseTool,tool,mount,id,pipeline,input,
+  return {ctx,agent,calls,state,releaseTool,tool,mount,id,pipeline,input,rejectedPrechecks,
     block(handler) { clockBarrier = handler },
     execute:async() => (await ctx.tools.execute({calls:[{id:'real',name:'note_count',arguments:'{"rows":[1]}'}],agent,signal:new AbortController().signal})).results[0].result}
 }
@@ -58,6 +60,7 @@ test('R02 与独立宿主接入原生执行器，拒绝重复消费、热替换�
   const beforeUnload = await f.pipeline.prepare(f.input())
   await f.ctx.loader.remove(f.id); await f.ctx.loader.await()
   assert.equal((await f.execute()).isError,true)
+  assert.deepEqual(f.rejectedPrechecks,['binding'])
   await f.mount()
   assert.equal((await f.pipeline.dispatch(beforeUnload.exec)).result.isError,true)
   assert.equal(f.calls.length,2)
@@ -84,7 +87,9 @@ test('原生 guard 后等待期间撤权、取消、主体变化和后装派发�
   const queued = await f.pipeline.prepare(f.input())
   f.ctx.on('tools/execute', (_exec,next)=>next())
   assert.equal((await f.pipeline.dispatch(queued.exec)).result.isError,true)
-  assert.equal((await f.execute()).isError,true)
+  const rejected = await f.execute()
+  assert.equal(rejected.error.message,'业务工具本次检查未满足')
+  assert.deepEqual(f.rejectedPrechecks,['listener-order'])
   assert.deepEqual(f.calls,[])
 })
 test('独立核心拒绝篡改配置、不可无损参数和过期检查，能取消未响应的检查',async () => {
