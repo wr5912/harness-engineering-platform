@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'external-discovery-build-'))
 await Promise.all(['registry', 'discovery', 'adapters'].map(name => build({ entryPoints: [`src/instances/external/${name}.ts`], outfile: join(buildRoot, `${name}.mjs`), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })))
@@ -20,10 +21,10 @@ process.on('exit', () => rmSync(buildRoot, { recursive: true, force: true }))
 const signal = () => new AbortController().signal
 let serial = 0
 function dataRoot(t) {
-  const root = mkdtempSync(join(tmpdir(), 'external-discovery-'))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-external-discovery-')
+  t.after(overrideProgramRoot(program))
   mkdirSync(join(root, 'config')); mkdirSync(join(root, '.local/credentials/external'), { recursive: true })
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], untouched: { yes: true } }))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
   return root
 }
 function save(root, instance, agent, policy) {

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'external-build-'))
 await build({ entryPoints: ['src/instances/external/index.ts'], outfile: join(buildRoot, 'external.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
@@ -25,7 +26,9 @@ const owner = { principal: { kind: 'owner' } }, signal = () => new AbortControll
 const caller = (subjectId = 'A') => ({ subjectId, source: 'test-provider', expiresAt: new Date(Date.now() + 60000).toISOString() })
 let serial = 0
 async function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'external-instance-')); mkdirSync(join(root, 'config'))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-external-instance-')
+  t.after(overrideProgramRoot(program))
+  mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], untouched: { preserved: true } }))
   const calls = [], sessionRows = new Map()
   const upstream = createServer(async (req, res) => {
@@ -71,7 +74,7 @@ async function fixture(t) {
     if (frame.type === 'open' && frame.endpoint === 'workspace/follow') ws.send(JSON.stringify({ type: 'item', streamId: frame.streamId, value: { type: 'baseline', value: { items: [{ workspaceId: 'native-workspace', title: '原生工作区', path: '/workspace' }], archivedSessionIds: [], pinnedSessionIds: [] } } }))
   })))
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening')
-  t.after(() => { for (const ws of streams.clients) ws.terminate(); streams.close(); upstream.closeAllConnections(); upstream.close(); rmSync(root, { recursive: true, force: true }) })
+  t.after(() => { for (const ws of streams.clients) ws.terminate(); streams.close(); upstream.closeAllConnections(); upstream.close() })
   const endpoint = `http://127.0.0.1:${upstream.address().port}`, handler = external.createExternalInstancesHandler(root)
   async function rpc(action, payload = {}) { const result = await handler(action, payload, signal(), owner); if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code }); return result.value }
   const revision = () => registry.externalInstances(root).revision

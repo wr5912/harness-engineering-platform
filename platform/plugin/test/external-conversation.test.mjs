@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 
 const local = resolve('.local/external-conversation-tests'); mkdirSync(local, { recursive: true })
 const compiled = mkdtempSync(join(local, 'build-')); symlinkSync(resolve('node_modules'), join(compiled, 'node_modules'), 'dir')
@@ -16,7 +17,8 @@ const caller = (subjectId = 'A') => ({ subjectId, source: 'test-provider', expir
 const signal = () => new AbortController().signal
 
 async function fixture(t, framework = 'opencode') {
-  const root = mkdtempSync(join(local, 'state-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-external-conversation-')
+  t.after(overrideProgramRoot(program))
   mkdirSync(join(root, 'config')); writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [] }))
   const calls = [], sessions = new Map(); let mode = 'running', onRead
   function complete(id) {
