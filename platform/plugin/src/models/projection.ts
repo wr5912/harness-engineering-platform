@@ -11,7 +11,6 @@ import { resolvePreparedAssetDependencies, type PreparedAssetDependencies } from
 import { parseLocalCapabilities } from '../business-control/local-capabilities.ts'
 import { businessAgentsRoot } from '../workspace.ts'
 import { managedModelCredential, managedModelKeyRef, platformInjectedModelRef } from '../../../env/model-credential.mts'
-export { resolveHarnessRuntime } from './harness-runtime.ts'
 
 type Route = { provider: string; model: string }
 type Selection = Route & { reasoningEffort?: string }
