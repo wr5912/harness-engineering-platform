@@ -62,7 +62,7 @@ test('统一 CLI 的业务编辑、Run 查询、评测与实例调度沿用生�
   const python = execFileSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).trim()
   writeFileSync(join(bin, 'python3'), '#!/bin/sh\necho unavailable-python3 >&2\nexit 77\n', { mode: 0o755 })
   writeFileSync(join(bin, 'node'), '#!/bin/sh\necho unavailable-node >&2\nexit 78\n', { mode: 0o755 })
-  // Agent 使用真实公开 CLI 和处理器；仅用临时 Python 脚本替代 Run、模型与容器边界。
+  // 业务编辑和 Run 查询使用真实代码。临时 Python 入口记录评测、实例调用及意外的旧 Run 查询。
   writeFileSync(join(cli, 'cli.ts'), `import {appendFileSync} from 'node:fs';
 appendFileSync(process.env.INTERPRETER_TEST_LOG,JSON.stringify({script:'cli.ts',node:process.execPath,args:process.argv.slice(2)})+'\\n');
 await import(${JSON.stringify(new URL('../../../platform/plugin/src/agents/cli.ts', import.meta.url).href)});
@@ -80,7 +80,18 @@ print(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:]}))
   for (const runId of [left, right]) {
     const run = join(data, 'evolution/runs', runId)
     mkdirSync(run, { recursive: true })
-    writeFileSync(join(run, 'run.yaml'), runManifest(runId, { source: business.source, agentId: 'fixture' }))
+    const files = [
+      ['results_sha256', 'results.jsonl', ''],
+      ['summary_sha256', 'summary.json', '{}\n'],
+      ['analysis_sha256', 'analysis.json', '{}\n'],
+      ['report_sha256', 'report.md', '# 固定用例回执\n'],
+    ]
+    const digests = Object.fromEntries(files.map(([key, file, content]) => {
+      writeFileSync(join(run, file), content)
+      return [key, createHash('sha256').update(content).digest('hex')]
+    }))
+    writeFileSync(join(run, 'inputs.lock.json'), JSON.stringify({ run_id: runId, source_id: business.source, evaluation_cases: [] }))
+    writeFileSync(join(run, 'run.yaml'), runManifest(runId, { source: business.source, agentId: 'fixture', ...digests }))
   }
   const environment = { ...process.env }
   for (const key of Object.keys(environment)) {
@@ -116,16 +127,17 @@ print(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:]}))
   assert.equal(edited.content, content)
   assert.equal(edited.sha256, createHash('sha256').update(content).digest('hex'))
   run(['agent', 'runs/index'], { agent_id: 'fixture' })
-  run(['agent', 'runs/compare'], { left, right })
+  const comparison = run(['agent', 'runs/compare'], { left, right })
+  assert.equal(comparison.left_run, left)
+  assert.equal(comparison.right_run, right)
   for (const args of [
     ['eval', '--source', business.source, '--case', 'U-BASIC-001', '--review', 'ai', '--dry-run'],
     ['instance', 'ps', '--all'],
     ['instance', 'up', '--source', business.source, '--mode', 'eval', '--name', 'fixture', '--replace'],
   ]) assert.deepEqual(run(args).args, args.slice(1))
   const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(new Set(calls.map(call => call.script)), new Set(['cli.ts', 'run_record.py', 'dsh-eval', 'dsh-dev']))
+  assert.deepEqual(new Set(calls.map(call => call.script)), new Set(['cli.ts', 'dsh-eval', 'dsh-dev']))
   assert.deepEqual(new Set(calls.filter(call => call.python).map(call => call.python)), new Set([python]))
   assert.deepEqual(new Set(calls.filter(call => call.node).map(call => call.node)), new Set([process.execPath]))
   assert(calls.some(call => call.script === 'dsh-dev' && call.args[0] === 'up'))
-  assert(calls.some(call => call.script === 'run_record.py' && call.args[2] === 'compare'))
 })
