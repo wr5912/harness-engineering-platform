@@ -25,6 +25,24 @@ export function sdkCliSummary(result: any): any {
   return { ...summary, event_count: Array.isArray(events) ? events.length : 0 }
 }
 
+type SessionTrace = {
+  events: any[]
+  turns: Array<{ sessionId: string; event: any }>
+  rootSessionObserved: boolean
+  finalResponse: string
+}
+
+function recordSessionEvent(trace: SessionTrace, root: string, { sessionId, event }: { sessionId: string; event: any }) {
+  trace.events.push(event)
+  if (event?.type === 'turn/end') trace.turns.push({ sessionId, event })
+  if (sessionId !== root) return
+  trace.rootSessionObserved = true
+  if (event?.type !== 'assistant/message') return
+  const content = event.data?.message?.content
+  if (typeof content === 'string') trace.finalResponse = content
+  else if (Array.isArray(content)) trace.finalResponse = content.filter(part => part.type === 'text').map(part => part.text ?? '').join('')
+}
+
 export async function runSdk(options: SdkOptions, input: SdkInput, emit: (event: any) => void): Promise<any> {
   if (!input || typeof input.input !== 'string' || !input.input.trim() || Buffer.byteLength(input.input) > 1024 * 1024) throw new Error('SDK 输入必须为非空文本且不超过 1 MiB')
   if (input.session_id !== undefined && (typeof input.session_id !== 'string' || !input.session_id.trim() || input.session_id.length > 256)) throw new Error('SDK 会话 ID 必须为非空字符串且不超过 256 个字符')
@@ -43,44 +61,38 @@ export async function runSdk(options: SdkOptions, input: SdkInput, emit: (event:
   const stop = () => { stopping = true; void client.close() }
   process.once('SIGTERM', stop)
   process.once('SIGINT', stop)
-  const events: any[] = []
-  const turns: Array<{ sessionId: string; event: any }> = []
-  let finalResponse = ''
+  const trace: SessionTrace = { events: [], turns: [], rootSessionObserved: false, finalResponse: '' }
   try {
     client.start()
     await client.initialize({ cwd: options.cwd, provider: options.provider, model: options.model,
       ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}) })
     emit({ type: 'initialized', session_id: sessionId })
-    if (input.session_id) await client.resumeSession(sessionId)
+    if (input.session_id) {
+      await client.resumeSession(sessionId)
+      trace.rootSessionObserved = true
+    }
     const subscription = client.subscribeSessionTree(sessionId)
     const consume = (notification: any) => {
       emit({ type: 'notification', notification })
-      if (notification.method === 'session.event') {
-        const event = notification.params.event
-        events.push(event)
-        if (event?.type === 'turn/end') turns.push({ sessionId: notification.params.sessionId, event })
-        if (notification.params.sessionId === sessionId && event?.type === 'assistant/message') {
-          const content = event.data?.message?.content
-          if (typeof content === 'string') finalResponse = content
-          else if (Array.isArray(content)) finalResponse = content.filter((part: any) => part.type === 'text').map((part: any) => part.text ?? '').join('')
-        }
-      }
+      if (notification.method === 'session.event') recordSessionEvent(trace, sessionId, notification.params)
     }
     const drain = () => { for (let item = subscription.tryNext(); item; item = subscription.tryNext()) consume(item) }
     const timer = setInterval(drain, 100)
     try {
       await client.prompt(sessionId, [{ type: 'text', text: input.input }])
       await client.request('session/wait', { sessionId })
-      drain()
-    } finally { clearInterval(timer); subscription.close() }
-    if (stopping) throw new Error('SDK 执行已停止')
-    const result = { type: 'result', ...sdkRootOutcome(sessionId, turns), session_id: sessionId, final_response: finalResponse, events }
-    return result
+    } finally { clearInterval(timer); drain(); subscription.close() }
+  } catch (error) {
+    if (!stopping) throw error
   } finally {
     await client.close()
     process.removeListener('SIGTERM', stop)
     process.removeListener('SIGINT', stop)
   }
+  if (stopping) return { type: 'result', status: 'stopped', message: 'SDK 执行已停止',
+    session_id: trace.rootSessionObserved ? sessionId : null, final_response: '', events: trace.events }
+  return { type: 'result', ...sdkRootOutcome(sessionId, trace.turns), session_id: sessionId,
+    final_response: trace.finalResponse, events: trace.events }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

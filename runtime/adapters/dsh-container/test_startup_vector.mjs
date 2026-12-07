@@ -17,6 +17,7 @@ const required = {
   DSH_ADAPTER_HOST: '/tmp/placeholder/adapter',
   DSH_WEB_ADAPTER_HOST: '/tmp/placeholder/dsh-web',
   DSH_WEB_PROFILE_MANIFEST_HOST: '/tmp/placeholder/web-profile.package.json',
+  DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST: '/tmp/placeholder/runtime-web-profile.package.json',
   DSH_WEB_PROFILE_SEED_DIR_HOST: '/tmp/placeholder/profile-seed',
   DSH_MANAGED_PATCH: '/opt/dsh-managed/placeholder.patch.yml',
   DSH_EVALUATION_PATCH: '/opt/dsh-adapter/evaluation-registry.patch.yml',

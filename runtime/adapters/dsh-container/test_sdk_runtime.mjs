@@ -3,7 +3,7 @@ import test from 'node:test'
 import { apply } from './sdk-preset.mts'
 import { sdkExecutionStatus } from './sdk-instance-state.mts'
 import { sdkCliSummary, sdkRootOutcome } from './sdk-runner.mts'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -50,6 +50,8 @@ test('停止信号只有在确认容器停妥后才成为 stopped', () => {
   assert.equal(sdkExecutionStatus(true, 1, undefined, { state: 'exited', stopped: true }), 'stopped')
   assert.equal(sdkExecutionStatus(true, 1, undefined, { state: 'running', stopped: false }), 'unknown')
   assert.equal(sdkExecutionStatus(true, 1, undefined, { state: 'unknown', stopped: null }), 'unknown')
+  assert.equal(sdkExecutionStatus(false, 1, { status: 'stopped' }, { state: 'exited', stopped: true }), 'stopped')
+  assert.equal(sdkExecutionStatus(false, 1, { status: 'stopped' }, { state: 'running', stopped: false }), 'unknown')
 })
 
 test('Compose 异常退出且无 SDK 最终回执时保留 unknown', () => {
@@ -103,4 +105,42 @@ test('准备前已有取消标记时不改写旧实例登记，也不启动 Dock
     assert.equal(readFileSync(join(target, 'instance.json'), 'utf8'), old)
     assert.equal(existsSync(join(target, 'dsh-home')), false)
   } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+test('SDK worker 为模块闭包使用私有 tmpfs，历史目录保留且不参与运行', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'harness-sdk-compose-'))
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+  const adapter = join(temp, 'runtime/adapters/dsh-container')
+  mkdirSync(adapter, { recursive: true })
+  const source = fileURLToPath(new URL('.', import.meta.url))
+  copyFileSync(join(source, 'sdk-instance.mts'), join(adapter, 'sdk-instance.mts'))
+  for (const file of ['instance-compose.mts', 'instance-execution.mts', 'sdk-instance-state.mts']) {
+    symlinkSync(join(source, file), join(adapter, file))
+  }
+  symlinkSync(join(source, '../../../platform'), join(temp, 'platform'))
+  const target = join(temp, 'instance')
+  const runtime = join(target, 'sdk-runtime')
+  const legacy = join(runtime, 'node_modules', 'saved')
+  mkdirSync(join(runtime, 'node_modules'), { recursive: true })
+  writeFileSync(legacy, '历史内容')
+  writeFileSync(join(temp, 'docker'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  const launch = join(temp, 'launch.json')
+  const contract = { profile_manifest: join(source, 'verification-home-controls/sdk-profile.package.json'),
+    preset_id: 'test-sdk', workspace: temp, presets: temp, managed: temp, candidate_root: temp }
+  writeFileSync(launch, JSON.stringify({ name: 'test-sdk', project: 'sdk', target, contract, input: { input: 'text' },
+    identity: { image_id: 'sdk-test' }, manifest: {}, modelRuntime: temp, modelPatch: '[]', environmentNames: [] }))
+  const worker = spawnSync(process.execPath, [join(adapter, 'sdk-instance.mts'), launch], {
+    env: { HOME: temp, PATH: temp }, encoding: 'utf8', timeout: 10000,
+  })
+  assert.equal(worker.status, 1, worker.stderr)
+  const service = JSON.parse(readFileSync(join(target, 'compose.yaml'))).services.dsh
+  assert.ok(service.tmpfs.includes('/opt/node_modules:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000'))
+  const inputs = service.volumes.filter(volume => volume.source.startsWith(runtime))
+  assert.deepEqual(inputs.map(v => v.target).sort(), [
+    'input.json', 'model.patch.json', 'options.json', 'preset.patch.json',
+  ].map(file => '/opt/harness-sdk/' + file))
+  assert.ok(inputs.every(volume => volume.read_only && !volume.bind.create_host_path))
+  assert.equal(readFileSync(legacy, 'utf8'), '历史内容')
+  const plugins = JSON.parse(readFileSync(join(runtime, 'preset.patch.json')))[0].insert
+  assert.ok(plugins.some(plugin => plugin.id === 'legacy-prompt-variables' && plugin.name.endsWith('/runtime-compat/index.ts')))
 })

@@ -27,7 +27,7 @@ export async function observeSdkContainer(name: string, project: string, target:
 
 /** 信号和 Compose 退出码均不能替代 SDK 结果与实际容器观察。 */
 export function sdkExecutionStatus(stopping: boolean, code: number, result: any, container: SdkContainerObservation): string {
-  if (stopping) return container.stopped === true ? 'stopped' : 'unknown'
+  if (stopping || result?.status === 'stopped') return container.stopped === true ? 'stopped' : 'unknown'
   if (code === 0 && result?.status === 'completed') return 'completed'
   if (result?.status === 'failed') return 'failed'
   return 'unknown'
