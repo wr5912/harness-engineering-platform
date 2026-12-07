@@ -5,7 +5,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
 import { defaultAssetRoot, defaultUserDataRoot, workspaceLocalPath } from '../paths.mts'
 import { DEFAULT_PLATFORM_PORT } from '../env/schema.mts'
-import { resolveFullInstallationTargets } from './workspace.mts'
 
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 
@@ -410,6 +409,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         if (!['component', 'bundle', 'rollback', 'prefix', 'dry-run', 'json'].includes(key)) throw new Error(`组件更新不适用 --${key}`)
       }
       if (Boolean(bundle) === rollback) throw new Error('组件更新需指定 --bundle 或 --rollback 之一')
+      const { resolveFullInstallationTargets } = await import('./workspace.mts')
       const { prefix } = resolveFullInstallationTargets({ prefix: text(options, 'prefix') })
       const { updateComponent } = await import('./component-update.mts')
       const report = await updateComponent({ component, prefix, bundle: bundle && resolve(bundle), dryRun: flag(options, 'dry-run'), rollback })
@@ -676,6 +676,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (text(options, 'port') && !host) throw new Error('--port 需要同时指定 --host')
       if (text(options, 'gateway-port') && !host) throw new Error('--gateway-port 需要同时指定 --host')
       if (text(options, 'public-url') && !host) throw new Error('--public-url 需要同时指定 --host')
+      const { resolveFullInstallationTargets } = await import('./workspace.mts')
       const { prefix, dataRoot } = resolveFullInstallationTargets({ prefix: text(options, 'prefix'), dataRoot: text(options, 'data-root') })
       const fromPrefix = text(options, 'from-prefix'), fromDataRoot = text(options, 'from-data-root')
       if (Boolean(fromPrefix) !== Boolean(fromDataRoot) || fromPrefix && !flag(options, 'update')) {
