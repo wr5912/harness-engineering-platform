@@ -2,11 +2,14 @@
 set -eu
 root=$(dirname -- "$0")
 scope=all
-if [ "${1:-}" = prepare ]; then
-  for arg in "$@"; do
-    if [ "$arg" = --build-only ] || [ "$arg" = --business-only ]; then scope=--node-only; fi
-  done
-fi
+case "${1:-}" in
+  ''|-h|--help|status|stop|autostart) scope=--node-only ;;
+  prepare)
+    for arg in "$@"; do
+      if [ "$arg" = --build-only ] || [ "$arg" = --business-only ]; then scope=--node-only; fi
+    done
+    ;;
+esac
 load_hep_tools() {
   . "$root/tool-env.sh"
 }

@@ -7,7 +7,7 @@ if [ "${1:-}" = deploy ]; then
   exec "$ROOT/dsh-deploy" "$@"
 fi
 case "${1:-}:${2:-}" in
-  mcp:*|paths:*|config:*|data:*|db:*|gc:*|doctor:*|eval:record-decision|eval:export-decision|--help:*|-h:*|--version:*|-v:*|:*) . "$ROOT/tool-env.sh" --node-only ;;
+  mcp:*|paths:*|config:*|data:*|db:*|gc:*|doctor:*|eval:record-decision|eval:export-decision|platform:status|platform:stop|platform:autostart|--help:*|-h:*|--version:*|-v:*|:*) . "$ROOT/tool-env.sh" --node-only ;;
   platform:prepare)
     hep_tool_scope=all
     for arg in "$@"; do

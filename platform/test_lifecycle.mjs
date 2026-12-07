@@ -327,7 +327,7 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
     assert.equal(managedState(data, repo), undefined)
     assert.equal(existsSync(projection), false)
     assert.deepEqual(readRuntimeTrace(), Array(2).fill({ programRoot: repo, dataRoot: data }))
-    const stopped = cli('status', '--json')
+    const stopped = cliWithEnv({ HEP_PYTHON: '/missing-python', HARNESS_PYTHON: '/missing-python' }, 'status', '--json')
     assert.equal(stopped.status, 0, stopped.stderr)
     const statusReport = JSON.parse(stopped.stdout)
     assert.equal(statusReport.status, 'stopped')
@@ -456,7 +456,8 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
       assert.equal(state().host, '127.0.0.1')
     }
     assert.equal(cli('restart', '--public-url', publicUrl).status, 0)
-    assert.equal(cli('stop').status, 0)
+    const stoppedWithoutPython = cliWithEnv({ HEP_PYTHON: '/missing-python', HARNESS_PYTHON: '/missing-python' }, 'stop')
+    assert.equal(stoppedWithoutPython.status, 0, stoppedWithoutPython.stderr)
     assert.equal(state().status, 'stopped')
     assert.equal(existsSync(projection), false)
     assert.equal(cli('stop').status, 0)

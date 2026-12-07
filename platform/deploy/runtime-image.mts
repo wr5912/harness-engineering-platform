@@ -13,6 +13,7 @@ import { instanceStateRoot } from '../plugin/src/workspace.ts'
 import { listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration } from '../store/registration.mts'
 import { runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 import type { RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import { redactText } from '../plugin/src/redact.ts'
 
 export interface RuntimeImageRecord {
   id: string
@@ -112,22 +113,98 @@ function runtimeAdapter(dataRoot: string, command: string, args: string[], progr
 }
 
 const execute = promisify(execFile)
+const imageIdPattern = /^sha256:[a-f0-9]{64}$/
+const imageFingerprintLabel = 'org.harness-engineering-platform.dsh.image-build-fingerprint'
+
+type ReadinessSelection = { reference: string; target_platform: string; fingerprint?: string; workspaceDefault?: boolean; imageId?: string }
+
+function workspaceReadinessSelection(dataRoot: string): ReadinessSelection | undefined {
+  try {
+    // 只读探针不触发 readState 中的历史来源记录迁移。
+    const registry = JSON.parse(readFileSync(statePath(dataRoot), 'utf8')) as Partial<RuntimeImageState> | null
+    const selected = registry?.selected
+    if (!selected) return undefined
+    const imageId = typeof selected.id === 'string' && selected.id || undefined
+    const tag = typeof selected.tag === 'string' && selected.tag || undefined
+    const reference = imageId ?? tag
+    if (!reference) return undefined
+    return { reference, target_platform: `linux/${selected.arch ?? 'None'}`, fingerprint: selected.fingerprint, workspaceDefault: true, imageId }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(redactText(`Runtime 镜像默认登记不可用，沿用来源默认镜像：${(error as Error).message}`))
+  }
+}
+
+async function defaultReadinessSelection(programRoot: string, targetPlatform: string, signal: AbortSignal): Promise<ReadinessSelection> {
+  const identity = join(resolve(programRoot), 'runtime/adapters/dsh-container/image-identity.mts')
+  const { stdout } = await execute(process.execPath, [identity, '--image-identity-for', targetPlatform], { signal, maxBuffer: 128 * 1024 })
+  const { tag, fingerprint } = JSON.parse(stdout) as { tag: string; fingerprint: string }
+  if (typeof tag !== 'string' || !tag || typeof fingerprint !== 'string') throw new Error('标准 Runtime 镜像来源缺少标签或构建指纹')
+  return { reference: tag, target_platform: targetPlatform, fingerprint }
+}
+
+async function readRuntimeImage(reference: string, signal: AbortSignal): Promise<ImageInfo> {
+  if (!reference || reference.startsWith('-')) throw new Error('没有可执行的 Runtime 镜像引用；请选择或导入镜像')
+  const { stdout } = await execute('docker', ['image', 'inspect', reference, '--format', '{{json .}}'], { signal, maxBuffer: 128 * 1024 })
+  const value = JSON.parse(stdout) as { Id: string; Os?: string; Architecture?: string; Config?: { Labels?: Record<string, string> } }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Docker 返回的镜像元数据格式无效')
+  return { id: value.Id, arch: value.Architecture, os: value.Os, labels: value.Config?.Labels }
+}
+
+function readinessFailure(error: unknown, expired: boolean): RuntimeImageReadiness {
+  if (expired) return { state: 'unavailable', message: '读取默认镜像信息超时，请重试。' }
+  const failure = error as NodeJS.ErrnoException & { stderr?: string; path?: string }
+  const detail = redactText(failure.stderr?.trim() || failure.message || 'Docker 未返回具体原因')
+  if (/^(?:Error response from daemon:\s*|Error:\s*)?No such (?:image|object)(?::[^\r\n]*)?$/i.test(detail)) {
+    return { state: 'missing', message: '本机找不到新建实例所用的镜像。请导入该镜像，或选择本机已有的镜像。' }
+  }
+  if (failure.code === 'ENOENT' && failure.path === 'docker') return { state: 'unavailable', message: '未找到 Docker 命令，请检查平台服务器上的 Docker 安装。' }
+  if (failure.code === 'EACCES' || /permission denied|access denied|unauthorized|forbidden/i.test(detail)) {
+    return { state: 'unavailable', message: '没有访问 Docker 的权限，请检查平台服务账号的 Docker 权限。' }
+  }
+  if (/cannot connect|failed to connect|connection refused|error during connect|is the docker daemon running/i.test(detail)) {
+    return { state: 'unavailable', message: '无法连接 Docker 服务，请检查服务状态后重试。' }
+  }
+  return { state: 'unavailable', message: `无法读取默认镜像信息：${detail.slice(-400)}` }
+}
+
+function observeReadiness(image: ImageInfo, selection: ReadinessSelection, hostPlatform: string): RuntimeImageReadiness {
+  const platform = `${image.os ?? 'None'}/${image.arch ?? 'None'}`
+  const validId = imageIdPattern.test(image.id)
+  if (selection.workspaceDefault && (!validId || image.id !== selection.imageId)) {
+    return { state: 'unavailable', message: '平台默认 Runtime 镜像 ID 不符，请重新登记。' }
+  }
+  if (selection.workspaceDefault && platform !== hostPlatform) {
+    return { state: 'unavailable', message: `平台默认 Runtime 镜像架构不符：要求 ${hostPlatform}，实际 ${platform}。` }
+  }
+  const actualFingerprint = image.labels?.[imageFingerprintLabel]
+  const warnings: string[] = []
+  if (!validId) warnings.push(`镜像 ${selection.reference} 的 ID 格式未识别：${image.id ?? '缺失'}；继续使用实际引用。`)
+  if (selection.fingerprint && actualFingerprint !== selection.fingerprint) {
+    warnings.push(`镜像 ${selection.reference} 的构建指纹不匹配（标签 ${imageFingerprintLabel}，期望 ${selection.fingerprint}，实际 ${actualFingerprint || '缺失'}）；继续使用当前所选镜像。`)
+  }
+  if (platform !== selection.target_platform) warnings.push(`镜像 ${selection.reference} 平台记录不同（期望 ${selection.target_platform}，实际 ${platform}），继续执行。`)
+  const result: RuntimeImageReadiness = { state: 'ready', image_id: validId ? image.id : undefined }
+  if (!warnings.length) return result
+  return { ...result, state: 'warning', message: '已找到镜像，但与预期信息有差异。创建预览时会再次检查。',
+    warnings: warnings.map(warning => redactText(warning).slice(-800)) }
+}
 
 /** 用新实例的实际选择检查 Docker，只返回本次观察。 */
 export async function runtimeImageReadiness(programRoot: string, dataRoot: string, signal?: AbortSignal): Promise<RuntimeImageReadiness> {
+  const timeout = AbortSignal.timeout(5000)
+  const probe = signal ? AbortSignal.any([signal, timeout]) : timeout
+  let selection: ReadinessSelection | undefined
+  let result: RuntimeImageReadiness
   try {
-    const python = runtimePython()
-    const { stdout } = await execute(python, [join(resolve(programRoot), 'runtime/adapters/dsh-container/dsh-dev'),
-      '--repo', resolve(dataRoot), 'runtime-image-readiness'], {
-      signal, timeout: 6_000, maxBuffer: 128 * 1024,
-      env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath, HEP_PYTHON: python },
-    })
-    const readiness = JSON.parse(stdout) as RuntimeImageReadiness | null
-    if (readiness && ['ready', 'warning', 'missing', 'unavailable'].includes(readiness.state)) return readiness
-  } catch {
+    const hostPlatform = `linux/${nativeRuntimeArch()}`
+    selection = workspaceReadinessSelection(dataRoot) ?? await defaultReadinessSelection(programRoot, hostPlatform, probe)
+    result = observeReadiness(await readRuntimeImage(selection.reference, probe), selection, hostPlatform)
+  } catch (error) {
     signal?.throwIfAborted()
+    result = readinessFailure(error, timeout.aborted)
   }
-  return { state: 'unavailable', message: '暂时无法核对新建实例的 Runtime 镜像，请重新读取。' }
+  return selection ? { ...result, reference: redactText(selection.reference).slice(-512),
+    target_platform: redactText(selection.target_platform).slice(-512) } : result
 }
 
 /** prepare/安装恢复时登记当前数据根已有引用；Docker 原生 tag 是跨工作区保护的事实源。 */

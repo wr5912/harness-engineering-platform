@@ -79,7 +79,8 @@ console.log(JSON.stringify(receipt));
     const result = spawnSync(process.execPath, ['--experimental-strip-types', join(repo, 'platform/deploy/cli.mts'), command, ...programArgs, '--data-root', targetRoot, ...args], {
       cwd: repo, encoding: 'utf8', env: { ...environment, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program,
         HEP_DATA_ROOT: targetRoot, HARNESS_ASSET_ROOT: targetRoot,
-        ...(options.previous ? { HEP_PYTHON: python } : {}) },
+        ...(options.previous ? { HEP_PYTHON: python } : {}),
+        ...(options.noPython ? { HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python') } : {}) },
     })
     assert.equal(result.status, 0, result.stderr)
     return JSON.parse(result.stdout)
@@ -178,7 +179,8 @@ test('默认登记的镜像字节缺失时显示不可用，即使同名 tag 指
 })
 
 test('部署命令按新实例实际使用的默认 ID 检查镜像，不扫描目录或改写登记', t => {
-  const f = fixture(t, [metadata('b', identity.tag, identity.fingerprint)])
+  const f = fixture(t, [metadata('b', identity.tag, identity.fingerprint),
+    metadata('c', 'runtime:arm', identity.fingerprint, 'arm64')], { noPython: true })
   const selection = { id: id('a'), tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint }
   f.state({ selected: selection })
   const before = readFileSync(f.registry, 'utf8')
@@ -193,6 +195,18 @@ test('部署命令按新实例实际使用的默认 ID 检查镜像，不扫描�
   const ready = f.call('runtime-image-readiness')
   assert.equal(ready.state, 'ready')
   assert.equal(ready.image_id, id('b'))
+
+  f.state({ selected: { ...selection, id: id('c') } })
+  const mismatch = f.call('runtime-image-readiness')
+  assert.equal(mismatch.state, 'unavailable')
+  assert.match(mismatch.message, /架构不符/)
+  f.state({ selected: { ...selection, id: id('b'), fingerprint: id('a') } })
+  assert.equal(f.call('runtime-image-readiness').state, 'warning')
+  f.state({ verifiedById: { [id('b')]: { id: id('b'), source: { kind: 'build-evidence' } } } })
+  const standard = f.call('runtime-image-readiness')
+  assert.equal(standard.state, 'ready')
+  assert.equal(standard.reference, identity.tag)
+  assert.equal(existsSync(join(f.root, '.local/runtime-images/proofs')), false)
 })
 
 test('其他dataRoot无容器的默认、登记、pending和回退引用保护同宿主镜像', t => {
