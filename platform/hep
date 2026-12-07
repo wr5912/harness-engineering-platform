@@ -6,5 +6,8 @@ if [ "${1:-}" = deploy ]; then
   cd -- "$ROOT/.."
   exec "$ROOT/dsh-deploy" "$@"
 fi
-. "$ROOT/tool-env.sh"
+case "${1:-}" in
+  mcp|paths|config) . "$ROOT/tool-env.sh" --node-only ;;
+  *) . "$ROOT/tool-env.sh" ;;
+esac
 exec "$HEP_NODE" "$ROOT/hep.mts" "$@"

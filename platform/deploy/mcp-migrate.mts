@@ -1,3 +1,4 @@
+import { migrateNativeMcpHome } from './native-mcp-home.mts'
 import { workspaceLocalPath } from '../paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -186,17 +187,6 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
     if (failures.length) throw new Error(`迁移失败且恢复未完成，恢复目录：${directory}；${failures.join('；')}`, { cause: error })
     throw error
   }
-}
-
-function migrateNativeMcpHome(options: Options, environment = process.env): { status: string; paths: string[]; receipt?: string } {
-  const python = environment.HEP_PYTHON || environment.HARNESS_PYTHON || '/usr/bin/python3.10'
-  const command = [join(options.programRoot, 'platform/dsh-platform-internal.py'), 'migrate-mcp-home', ...(options.dryRun ? ['--dry-run'] : [])]
-  const result = spawnSync(python, command, { cwd: options.programRoot, encoding: 'utf8',
-    env: { ...environment, HEP_ROOT: options.programRoot, HARNESS_PROGRAM_ROOT: options.programRoot,
-      HEP_DATA_ROOT: options.dataRoot, HARNESS_ASSET_ROOT: options.dataRoot,
-      HARNESS_MANAGER_DSH_HOME: managerHome(options.dataRoot, environment) } })
-  if (result.error || result.status !== 0) throw new Error(result.stderr?.trim() || '原生 MCP HOME 迁移失败', { cause: result.error })
-  return JSON.parse(result.stdout)
 }
 
 function hasMcpHomePatch(dataRoot: string, environment = process.env) {

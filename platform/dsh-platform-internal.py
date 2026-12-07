@@ -814,114 +814,6 @@ def migrate_native_profile_references(profile):
         replace_native_profile_patch(patch, original, source.encode("utf-8"), snapshot)
 
 
-def migrate_mcp_home(profile, dry_run=False):
-    from deploy.mcp_home_migration import (
-        check_native_mcp_plugin_identity, mcp_row_removed, native_mcp_patch_row,
-        split_native_mcp_configuration,
-    )
-
-    root = asset_root()
-    patch = profile / "cordis.patch.yml"
-    if patch.is_symlink() or patch.parent.is_symlink():
-        raise PlatformError("原生 MCP Patch 路径必须为实体路径。")
-    if not patch.is_file():
-        return {"status": "unchanged", "paths": []}
-    original = patch.read_bytes()
-    source = original.decode("utf-8")
-    selected = native_mcp_patch_row(source)
-    if selected is None:
-        return {"status": "unchanged", "paths": []}
-    row, fields = selected
-    check_native_mcp_plugin_identity(profile, source, row, fields)
-    public, private = split_native_mcp_configuration(source, fields)
-    manager = root / "mcp/manager.json"
-    previous, sidecars = retired_mcp_source_paths(root)
-    existing = [manager, previous, *sidecars]
-    if any(path.exists() or path.is_symlink() for path in existing):
-        raise PlatformError("原生 HOME 与独立 MCP 配置或凭据并存；核对归属后再迁移，保留两侧文件。")
-    entries = [str(manager.relative_to(root)), "profiles/harness-platform/cordis.patch.yml"]
-    if dry_run:
-        return {"status": "planned", "paths": entries}
-    converted = subprocess.run([node_executable(), str(REPO / "platform/deploy/mcp-schema-migration.mts"), "--convert-home"],
-                               input=json.dumps({"publicConfiguration": public, "credentials": private}),
-                               capture_output=True, text=True)
-    if converted.returncode != 0:
-        raise PlatformError(converted.stderr.strip() or "原生 MCP 配置转换失败。")
-    canonical = json.loads(converted.stdout)
-    replacement = mcp_row_removed(source, row).encode("utf-8")
-    mode = stat.S_IMODE(patch.stat().st_mode)
-    receipt = publish_migrated_mcp_home(root, existing, patch, original, replacement, canonical, mode)
-    return {"status": "applied", "paths": entries, "receipt": str(receipt)}
-
-
-def mcp_runtime_snapshot(runtime):
-    if runtime.is_symlink() or (runtime.exists() and not runtime.is_file()):
-        raise PlatformError("MCP 运行视图必须是实体文件。")
-    if not runtime.exists():
-        return None, None
-    return runtime.read_bytes(), stat.S_IMODE(runtime.stat().st_mode)
-
-
-def restore_mcp_runtime(runtime, snapshot):
-    previous, mode = snapshot
-    current, _ = mcp_runtime_snapshot(runtime)
-    if current == previous:
-        return
-    if previous is None:
-        runtime.unlink()
-    else:
-        replace_configuration_file(runtime, current, previous, mode)
-
-
-def publish_migrated_mcp_home(root, existing, patch, original, replacement, canonical, mode):
-    manager = existing[0]
-    local = workspace_local_path(root)
-    runtime = root / "mcp/.local/runtime/manager.json"
-    for directory in (manager.parent, local, local / "mcp-migrations", runtime.parent.parent, runtime.parent):
-        if directory.is_symlink() or directory.exists() and not directory.is_dir():
-            raise PlatformError("MCP 迁移目录必须是实体目录。")
-    lock = local / "mcp-migration.lock"
-    local.mkdir(parents=True, exist_ok=True)
-    try:
-        lock.mkdir(mode=0o700)
-    except FileExistsError:
-        raise PlatformError("MCP 配置正在迁移，保留原配置并稍后重试。") from None
-    try:
-        if any(path.exists() or path.is_symlink() for path in existing):
-            raise PlatformError("迁移来源在检查后发生变化；保留原配置，请重新核对。")
-        runtime_before = mcp_runtime_snapshot(runtime)
-        recovery_root = local / "mcp-migrations"
-        recovery_root.mkdir(mode=0o700, exist_ok=True)
-        recovery = Path(tempfile.mkdtemp(prefix="home-", dir=recovery_root))
-        backup = recovery / "cordis.patch.yml"
-        manager_bytes = None
-        patched = False
-        try:
-            replace_configuration_file(backup, None, original, 0o600)
-            create_mcp_json(manager, canonical, 0o600)
-            manager_bytes = manager.read_bytes()
-            replace_configuration_file(patch, original, replacement, mode)
-            patched = True
-            prepare_mcp_catalog(root)
-            return recovery
-        except (OSError, ValueError, PlatformError):
-            try:
-                if patched:
-                    replace_configuration_file(patch, replacement, original, mode)
-                    restore_mcp_runtime(runtime, runtime_before)
-                if manager_bytes is not None:
-                    if manager.is_symlink() or manager.read_bytes() != manager_bytes:
-                        raise PlatformError("MCP 管理文件已由其他操作更新。")
-                    manager.unlink()
-            except (OSError, PlatformError) as recovery_error:
-                raise PlatformError(f"MCP 配置恢复未完成；请核对恢复目录 {recovery}。") from recovery_error
-            backup.unlink(missing_ok=True)
-            recovery.rmdir()
-            raise
-    finally:
-        lock.rmdir()
-
-
 def link_bundle(profile):
     bundle = profile / "node_modules" / PLATFORM_BUNDLE_LINK
     bundle.parent.mkdir(parents=True, exist_ok=True)
@@ -1448,8 +1340,6 @@ def main():
     preparation = prepare_parser.add_mutually_exclusive_group()
     preparation.add_argument("--build-only", action="store_true", help="仅构建平台及已声明扩展的制品，不修改 Profile 或运行配置")
     preparation.add_argument("--use-prebuilt", action="store_true", help="使用已有编译产物，只准备运行依赖、Profile 与链接")
-    migrate = commands.add_parser("migrate-mcp-home", help=argparse.SUPPRESS)
-    migrate.add_argument("--dry-run", action="store_true")
     native_store = commands.add_parser("migrate-native-profile-store", help=argparse.SUPPRESS)
     native_store.add_argument("profile", type=Path)
     native_store.add_argument("pnpm")
@@ -1469,8 +1359,6 @@ def main():
         if args.command == "prepare":
             prepare(home, offline=args.offline, use_prebuilt=args.use_prebuilt, build_only=args.build_only,
                     native_pnpm=args.native_pnpm)
-        elif args.command == "migrate-mcp-home":
-            print(json.dumps(migrate_mcp_home(home / "profiles" / PROFILE_NAME, args.dry_run), ensure_ascii=False))
         else:
             port = args.port
             if port is None:

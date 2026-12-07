@@ -255,7 +255,6 @@ test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件
 
 test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原生 Patch 与运行投影', t => {
   const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target)
-  symlinkSync(fileURLToPath(new URL('../../dsh-platform-internal.py', import.meta.url)), join(target.prefix, 'platform/dsh-platform-internal.py'))
   const profile = join(target.dataRoot, '.local/platform-home/profiles/harness-platform')
   const patch = join(profile, 'cordis.patch.yml'), manager = join(target.dataRoot, 'mcp/manager.json')
   const catalog = join(target.dataRoot, 'mcp/.local/runtime/manager.json')

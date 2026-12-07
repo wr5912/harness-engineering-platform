@@ -1,8 +1,7 @@
 import { workspaceLocalPath } from '../paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, fchmodSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { decode, encode, McpConfigStore, mcpRuntimeCatalogPath, type McpConfiguration } from '../plugin/src/mcp/store.ts'
 import { checkMcpGroupShape, checkMcpServerShape, isRecord, mcpServerFields, onlyFields } from '../plugin/src/mcp/configuration-shape.ts'
 import { mcpRegistryEnabled } from '../store/mcp-credentials-projection.mts'
@@ -156,11 +155,12 @@ function same(left: Artifact | undefined, right: Artifact) {
     : 'target' in left && 'target' in right && left.target === right.target
 }
 
-function replace(path: string, payload: string | Buffer, mode = 0o600, create = false) {
+export function writeMigrationFile(path: string, payload: string | Buffer, mode = 0o600, create = false, beforePublish?: () => void) {
   const temporary = path + '.' + randomUUID() + '.tmp'
   const fd = openSync(temporary, 'wx', mode)
   try {
-    try { writeFileSync(fd, payload); fsyncSync(fd) } finally { closeSync(fd) }
+    try { fchmodSync(fd, mode); writeFileSync(fd, payload); fsyncSync(fd) } finally { closeSync(fd) }
+    beforePublish?.()
     if (create) linkSync(temporary, path)
     else renameSync(temporary, path)
   } finally { rmSync(temporary, { force: true }) }
@@ -175,10 +175,10 @@ function publishManager(plan: Plan, manager: string, recovery: string) {
     const backup = join(recovery, configPath)
     mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
     writeFileSync(backup, plan.original, { flag: 'wx', mode: 0o600 })
-    replace(manager, managerPayload(plan))
+    writeMigrationFile(manager, managerPayload(plan))
   } else {
     mkdirSync(dirname(manager), { recursive: true, mode: 0o700 })
-    replace(manager, managerPayload(plan), 0o600, true)
+    writeMigrationFile(manager, managerPayload(plan), 0o600, true)
   }
 }
 
@@ -198,7 +198,7 @@ function restoreManager(plan: Plan, manager: string, managerMode: number) {
   if (!current || !('bytes' in current) || !current.bytes.equals(managerPayload(plan))) {
     throw new Error('新配置已被并行更新，未覆盖')
   }
-  if (plan.source === configPath) replace(manager, plan.original, managerMode)
+  if (plan.source === configPath) writeMigrationFile(manager, plan.original, managerMode)
   else rmSync(manager)
 }
 
@@ -251,7 +251,7 @@ function archivePlan(plan: Plan, programRoot?: string) {
   } catch (error) {
     const config = published ? () => restoreManager(plan, manager, managerMode) : undefined
     const catalog = runtimeWritten ? () => {
-      if (runtimeBytes) replace(runtime, runtimeBytes)
+      if (runtimeBytes) writeMigrationFile(runtime, runtimeBytes)
       else rmSync(runtime, { force: true })
     } : undefined
     const failures = restoreArchived(plan.root, recovery, moved, config, catalog)
@@ -281,16 +281,4 @@ export function applyMcpSchemaMigration(plan: Plan, programRoot?: string) {
 
 export function mcpSchemaMigrationPaths(plan: Plan) {
   return [...(plan.rewrite ? [configPath] : []), ...plan.retired.map(item => item.path)]
-}
-
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  try {
-    if (process.argv[2] !== '--convert-home') throw new Error()
-    // 内部转换结果只返回给读取 stdin/stdout 的迁移父进程。
-    const { publicConfiguration, credentials } = JSON.parse(readFileSync(0, 'utf8'))
-    process.stdout.write(JSON.stringify(convertLegacyMcpDocument(publicConfiguration, credentials)))
-  } catch {
-    process.stderr.write('原生 MCP 配置无法转换；保留原配置。\n')
-    process.exitCode = 1
-  }
 }

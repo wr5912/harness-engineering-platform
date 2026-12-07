@@ -686,48 +686,6 @@ entry.chmod(0o755)
         assert (patch.read_text()) == ("- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
         assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
 
-    @pytest.mark.parametrize("existing_projection", [False, True])
-    def test_explicit_home_migration_rolls_back_patch_config_and_projection(self, existing_projection):
-        self.prepare()
-        self.remove_mcp_store()
-        manager = self.assets / "mcp/manager.json"
-        runtime = self.assets / "mcp/.local/runtime/manager.json"
-        old_projection = b'{"fixture":"old-projection"}\n'
-        if existing_projection:
-            runtime.write_bytes(old_projection)
-        else:
-            runtime.unlink()
-        patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
-        original = ("- id: mcp-session-manager\r\n  name: " + json.dumps(name)
-                    + "\r\n  config: {servers: [], groups: []}\r\n"
-                    "- id: another-plugin\r\n  config: {language: zh}\r\n").encode()
-        patch.write_bytes(original)
-        patch.chmod(0o640)
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            namespace = self.load_launcher()
-            migrate = namespace["migrate_mcp_home"]
-
-            def fail_after_projection(_):
-                assert manager.is_file()
-                assert b"mcp-session-manager" not in patch.read_bytes()
-                runtime.write_bytes(b'{"fixture":"new-projection"}\n')
-                raise namespace["PlatformError"]("fixture projection failure")
-
-            with mock.patch.dict(migrate.__globals__, prepare_mcp_catalog=fail_after_projection):
-                with pytest.raises(namespace["PlatformError"], match="fixture projection failure"):
-                    migrate(self.profile)
-        assert patch.read_bytes() == original
-        assert stat.S_IMODE(patch.stat().st_mode) == 0o640
-        assert not manager.exists()
-        if existing_projection:
-            assert runtime.read_bytes() == old_projection
-        else:
-            assert not runtime.exists()
-        migrations = self.assets / ".local/mcp-migrations"
-        assert not list(migrations.glob("home-*"))
-        assert not (self.assets / ".local/mcp-migration.lock").exists()
-
     def test_native_mcp_identity_does_not_rewrite_an_unrelated_plugin(self):
         self.prepare()
         source = "- id: mcp-session-manager\n  name: file:///unrelated/plugin.js\n  config:\n    servers: []\n"
