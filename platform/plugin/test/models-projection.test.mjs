@@ -1,3 +1,5 @@
+import { Context } from '@deepseek-ai/cordis'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -11,13 +13,15 @@ import { dump } from 'js-yaml'
 const bundled = mkdtempSync(join(tmpdir(), 'models-projection-module-'))
 const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON
 assert.ok(python, '请通过统一环境入口运行测试，先选择 Python 解释器')
-await build({ entryPoints: [new URL('../src/models/projection.ts', import.meta.url).pathname], outfile: join(bundled, 'projection.mjs'),
+await build({ stdin: { resolveDir: new URL('../src', import.meta.url).pathname, loader: 'ts',
+  contents: "export * from './models/projection.ts'; export { platformModelProjection } from './modules/model-projection.ts'" },
+  outfile: join(bundled, 'projection.mjs'),
   bundle: true, platform: 'node', format: 'esm' })
-const { modelProviderReadiness, projectModelPolicy } = await import(`file://${join(bundled, 'projection.mjs')}`)
+const { modelProviderReadiness, projectModelPolicy, platformModelProjection } = await import(`file://${join(bundled, 'projection.mjs')}`)
 import { ensurePlatformEnvironment, instanceEnvPath, setEnvironment } from '../../env/config.mts'
 test.after(() => rmSync(bundled, { recursive: true, force: true }))
 
-test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', async () => {
+test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', async t => {
   const selected = { provider: 'deepseek-official', model: 'sample-model' }
   const source = fixture({ allowed: [selected], default: selected })
   const key = join(source.root, 'model-key'), instanceKey = join(source.root, 'instance-model-key')
@@ -32,7 +36,17 @@ test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', 
       credentials: { resolve: async () => undefined },
       llm: { listConfigurableProviders: () => [] },
     }
-    const inherited = await projectModelPolicy(source.root, 'example-agent', services)
+    t.after(overrideProgramRoot(source.root))
+    const root = new Context()
+    t.after(() => root.fiber.dispose())
+    let project
+    await root.plugin({ name: 'model-projection-consumer', apply(ctx) { project = platformModelProjection(ctx, source.root) } })
+    await assert.rejects(project('example-agent'), /模型服务尚未就绪/)
+    const providers = root.plugin({ name: 'model-projection-providers', apply(ctx) {
+      for (const [name, service] of Object.entries(services)) ctx.provide(name, service)
+    } })
+    await providers
+    const inherited = await project('example-agent')
     assert.deepEqual(inherited.policy.default, selected)
     assert.deepEqual(inherited.environment, { DEEPSEEK_API_KEY: 'fixture-install-value' })
     assert.doesNotMatch(JSON.stringify(inherited.policy), /fixture-install-value/)
@@ -42,6 +56,8 @@ test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', 
     const overridden = await projectModelPolicy(source.root, 'example-agent', services, undefined, undefined, source.root, 'sample')
     assert.deepEqual(overridden.environment, { DEEPSEEK_API_KEY: 'fixture-instance-value' })
     assert.ok(instanceEnvPath(source.root, 'sample').endsWith('sample/hep-instance.env'))
+    await providers.dispose()
+    await assert.rejects(project('example-agent'), /模型服务尚未就绪/)
     chmodSync(instanceKey, 0o644)
     await assert.rejects(projectModelPolicy(source.root, 'example-agent', services, undefined, undefined, source.root, 'sample'), /0600 普通凭据文件/)
   } finally { source.cleanup() }

@@ -8,9 +8,18 @@ import { projectModelPolicy } from '../models/projection.ts'
 import { defaultProgramRoot } from '../../../paths.mts'
 
 export function platformModelProjection(ctx: Context, assetRoot: string) {
-  return (agentId: string, selected?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string, instance?: string) => projectModelPolicy(assetRoot, agentId, {
-    sessionController: ctx.sessionController, settingsController: ctx.settingsController, credentials: ctx.credentials, llm: ctx.llm,
-  }, selected, candidatePath, defaultProgramRoot(), instance)
+  let current: Context | undefined
+  ctx.inject(['sessionController', 'settingsController', 'credentials', 'llm'], owner => owner.effect(() => {
+    current = owner
+    return () => { if (current === owner) current = undefined }
+  }))
+  return async (agentId: string, selected?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string, instance?: string) => {
+    const owner = current
+    if (!owner) throw new Error('原生模型服务尚未就绪，请在模型服务装载后重试')
+    const result = await projectModelPolicy(assetRoot, agentId, owner, selected, candidatePath, defaultProgramRoot(), instance)
+    if (owner !== current) throw new Error('原生模型服务已变化，请重新预览')
+    return result
+  }
 }
 
 export function registerModelSettings(ctx: Context) {

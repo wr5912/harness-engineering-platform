@@ -1189,6 +1189,36 @@ test('创建、启动与重启由 CLI 统一访问设置，旧实例保留端口
   for (const flag of ['--lan-access', '--unsafe-no-auth', '--skip-testing-notice']) assert.equal(created.value.plan.args.includes(flag), false)
 })
 
+test('H07 在原生 Cordis 中按实例读取当前模型服务并执行预览', async t => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const instances = await import('../lib/instances.js')
+  const { ensurePlatformEnvironment } = await import('../../env/config.mts')
+  const fx = fixture()
+  t.after(fx.cleanup)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const model = { provider: 'deepseek-official', model: 'sample-model' }
+  const key = join(fx.root, 'fixture-model-key')
+  writeFileSync(key, 'local-test-value', { mode: 0o600 })
+  ensurePlatformEnvironment(fx.root, { HEP_LLM_PROVIDER: model.provider, HEP_LLM_MODEL: model.model,
+    HEP_LLM_API_KEY_FILE: key, HEP_LLM_API_KEY_PROVIDER: model.provider })
+  await ctx.plugin({ name: 'instance-preview-fixture', apply(child) {
+    child.provide('platformContext', { dataRoot: fx.root })
+    child.provide('platformPersistence', { instances: { list: async () => [], check: async () => {} } })
+    child.provide('sessionController', { modelCatalog: async () => ({ default: model, routableProviders: [model.provider],
+      failures: [], groups: [{ id: model.provider, models: [{ id: model.model }] }] }) })
+    child.provide('settingsController', { describe: () => ({ namespaces: [] }) })
+    child.provide('credentials', { resolve: async () => undefined })
+    child.provide('llm', { listConfigurableProviders: () => [] })
+  } })
+  await ctx.plugin(instances)
+  const request = { operation: 'create', name: 'model-native', source: 'business:real-agent', model_selection: model }
+  const result = await ctx.get('platformInstances').request('preview', request, AbortSignal.timeout(10000), { principal: { kind: 'owner' } })
+  assert.equal(result.ok, true, JSON.stringify(result.error))
+  assert.deepEqual(result.value.model_selection, model)
+  assert.match(result.value.model_policy_hash, /^[0-9a-f]{64}$/)
+})
+
 test('实例创建预览固定模型投影，执行前拒绝缺失或过期的摘要', async t => {
   const { module, cleanup } = await loadModule()
   const fx = fixture()
