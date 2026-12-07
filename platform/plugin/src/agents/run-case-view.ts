@@ -31,10 +31,16 @@ export function picked(value: JsonMap, keys: readonly string[]) {
 }
 
 function callsFrom(rows: JsonMap[]) {
-  const calls = new Map<unknown, { name: unknown; status: string; error_code?: unknown }>()
+  const calls = new Map<unknown, { name: unknown; status: string; error_code?: unknown; origin?: 'native-command'; command_id?: string }>()
   for (const row of rows) {
     const event = row.event, data = event?.data ?? {}
     if (event?.type === 'tool/call') calls.set(data.callId, { name: data.name ?? null, status: 'no_result' })
+    if (event?.type === 'plugin:hep-evaluation/command-tool-result') {
+      if (typeof data.call_id !== 'string' || typeof data.name !== 'string' || typeof data.command_id !== 'string' || typeof data.is_error !== 'boolean') {
+        invalidRun('原生命令工具回执字段无效')
+      }
+      calls.set(data.call_id, { name: data.name, origin: 'native-command', command_id: data.command_id, status: data.is_error ? 'error' : 'ok' })
+    }
     if (event?.type !== 'tool/result') continue
     const message = data.message
     const call = calls.get(message?.source?.callId)

@@ -1526,7 +1526,13 @@ test('Run 详情与对照核对封存字节、历史来源、复核和工具回�
     write(join(base(id), 'evidence/mcp-fixture.json'), '{"mode":"fixture"}')
     write(join(base(id), ref, 'trace.jsonl'), '{"event":{"createdAt":1}}\n')
     write(join(base(id), ref, 'response.json'), JSON.stringify({ assistant_texts: [id], turns: [{ route: { model: 'fixture' }, tool_names: ['read'] }] }))
-    write(join(base(id), ref, 'tools.jsonl'), '{"event":{"type":"tool/call","data":{"callId":"1","name":"read"}}}\n{"event":{"type":"tool/result","data":{"message":{"source":{"callId":"1"}}}}}\n')
+    const events = [
+      { type: 'tool/call', data: { callId: '1', name: 'read' } },
+      { type: 'tool/result', data: { message: { source: { callId: '1' } } } },
+      { type: 'plugin:hep-evaluation/command-tool-result', data: { call_id: '2', name: 'ledger.read', command_id: 'ledger', is_error: false } },
+    ]
+    write(join(base(id), ref, 'tools.jsonl'), events.map(event => JSON.stringify({ event })).join('\n'))
+
   }
   const view = await show(ids[0]), selected = view.cases[0]
   assert.equal(view.summary.token, '[REDACTED]')
@@ -1535,7 +1541,8 @@ test('Run 详情与对照核对封存字节、历史来源、复核和工具回�
   assert.equal(selected.contract_changed, true)
   assert.equal(selected.session_created_at, '1970-01-01T00:00:00.001000+00:00')
   assert.equal(selected.review.reviewed_verdict, 'inconclusive')
-  assert.deepEqual(selected.tool_calls, [{ name: 'read', status: 'ok', error_code: null }])
+  assert.deepEqual(selected.tool_calls, [{ name: 'read', status: 'ok', error_code: null },
+    { name: 'ledger.read', origin: 'native-command', command_id: 'ledger', status: 'ok' }])
   assert.equal(selected.evidence[0].present, true)
   assert.equal(selected.evidence[1].present, false)
   const paired = await compare()
