@@ -103,12 +103,21 @@ test('评测原生读取同一归档与未封存暂存，忽略旧目录及未�
   await sql`insert into hep.domain_imports(workspace_id, domain, source_digest, row_count, activated_at)
     values (${workspace.id}, 'evaluation', ${'0'.repeat(64)}, 0, now())`.execute(db)
   const { readCaseEvidence } = await import('../src/agents/run-record.ts')
+  const { readRunView, compareRunViews } = await import('../src/agents/run-view.ts')
   const { readRunIndex, readRunSummary } = await import('../src/agents/run-index.ts')
   const staged = id => join(data, '.local/evaluation-staging', id)
   const caseId = 'WEATHER-01', file = 'checks.json'
   const path = dir => join(dir, 'evidence', caseId, file)
   const archived = staged(run)
   const sealed = await writeRun(archived, run)
+  const analysis = '{"scenes":[]}'
+  async function freezeAnalysis(directory, manifest) {
+    await writeFile(join(directory, 'analysis.json'), analysis)
+    await writeFile(join(directory, 'run.yaml'), Object.entries({ ...manifest, analysis_sha256: sha(analysis) })
+      .map(([key, value]) => key + ': ' + JSON.stringify(value)).join('\n') + '\n')
+  }
+  await freezeAnalysis(archived, sealed)
+  await writeFile(join(archived, 'evidence', caseId, 'trace.jsonl'), '{"event":{"createdAt":1000}}\n' + 'x'.repeat(128 * 1024))
   await writeFile(path(archived), '{"origin":"archived","token":"fixture-secret"}')
   assert.equal((await saveSealedEvaluation(data, appFile, archived, run)).status, 'sealed')
   await writeFile(path(archived), '{"origin":"staging-copy"}')
@@ -132,6 +141,25 @@ test('评测原生读取同一归档与未封存暂存，忽略旧目录及未�
   assert.deepEqual(facts.cases, [{ case_id: caseId, verdict: 'passed' }])
   assert.equal((await readRunSummary(data, next, 0)).effective_verdict, null)
   await assert.rejects(readRunSummary(data, hidden, 0), error => error.code === 'run_read_failed')
+  const view = await readRunView(data, run, caseId)
+  assert.deepEqual(view.cases[0].frozen, { case_id: caseId })
+  assert.equal(view.cases[0].evidence[0].present, true)
+  assert.equal(view.cases[0].session_created_at, '1970-01-01T00:00:01+00:00')
+  assert.equal((await readRunView(data, next)).manifest.status, 'running')
+  await assert.rejects(compareRunViews(data, run, next), error => error.details?.reason === '对照 Run 必须已封存')
+  await freezeAnalysis(pending, await writeRun(pending, next))
+  await saveSealedEvaluation(data, appFile, pending, next)
+  const pair = await compareRunViews(data, run, next)
+  assert.deepEqual([pair.left_run, pair.right_run], [run, next])
+  assert.equal(pair.cases[0].frozen_contract_same, true)
+  await assert.rejects(readRunView(data, hidden), error => error.code === 'run_read_failed')
+  // 即使归档登记损坏，同 ID 暂存仍不能重新取得权威。
+  await writeFile(join(archived, 'run.yaml'), 'run_id: ' + run + '\nstatus: running\nsource_id: ' + source + '\nagent_id: weather-fixture\n')
+  await sql`delete from hep.evaluation_run_files where run_id = ${workspace.id + ':' + run}`.execute(db)
+  const damaged = await readRunIndex(data, 'weather-fixture')
+  assert.deepEqual(damaged.experiments[0].runs.map(row => row.run_id), [next])
+  assert.deepEqual(damaged.errors.map(row => row.run_id), [run])
+  await assert.rejects(evidence(run), /已封存 Run 缺少证据登记/)
 })
 
 async function predecessorReceipts(data, installed) {

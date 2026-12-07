@@ -11,6 +11,7 @@ import { appendAuditEvent } from './audit.mts'
 import { backupDigest, readCutoverTarget, reject } from './cutover-evidence.mts'
 import { evaluationPath, evaluationSource, parseEvaluationDecision, readEvaluationRun, readEvaluationRunFiles, regularDigest, runIdPattern, shaPattern,
   type EvaluationDecision, type EvaluationJson, type EvaluationRun, type RunArtifact } from './evaluation-source.mts'
+import { firstEvaluationLine } from './evaluation-bytes.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
 import { withReadStore, type UseReadStore } from './read-pool.mts'
 
@@ -382,7 +383,12 @@ export async function evaluationRunArtifacts(dataRoot: string, file: string, run
   const workspace = workspaceIdentity(dataRoot)
   return withStore(file, async db => {
     await assertActive(db, workspace)
-    return listedArtifacts(db, workspace, runId)
+    const files = await listedArtifacts(db, workspace, runId)
+    if (!files.length) {
+      const { rows } = await sql`select 1 from hep.runs where workspace_id = ${workspace.id} and run_key = ${runId}`.execute(db)
+      if (rows.length) throw new Error('已封存 Run 缺少证据登记')
+    }
+    return files
   })
 }
 
@@ -393,11 +399,11 @@ export async function evaluationIndexArtifacts(dataRoot: string, file: string) {
   const workspace = workspaceIdentity(dataRoot)
   return withReadStore(file, async db => {
     await assertActive(db, workspace)
-    return (await sql<EvaluationArtifactRow & { run_key: string }>`select runs.run_key, files.path, files.mode,
+    return (await sql<(EvaluationArtifactRow | { path: null }) & { run_key: string }>`select runs.run_key, files.path, files.mode,
       artifacts.rel_path, artifacts.sha256, artifacts.bytes::text as bytes
-      from hep.runs runs join hep.evaluation_run_files files on files.run_id = runs.id
-      join hep.artifacts artifacts on artifacts.id = files.artifact_id
-      where runs.workspace_id = ${workspace.id} and files.path = any(${indexFiles}::text[])
+      from hep.runs runs left join hep.evaluation_run_files files on files.run_id = runs.id and files.path = any(${indexFiles}::text[])
+      left join hep.artifacts artifacts on artifacts.id = files.artifact_id
+      where runs.workspace_id = ${workspace.id}
       order by runs.run_key, files.path`.execute(db)).rows
   })
 }
@@ -428,11 +434,12 @@ export async function recentEvaluationRuns(dataRoot: string, file: string, agent
   })
 }
 
-export async function readEvaluationArtifact(dataRoot: string, row: EvaluationArtifactRow, maxBytes?: number, signal?: AbortSignal) {
+export async function readEvaluationArtifact(dataRoot: string, row: EvaluationArtifactRow, maxBytes?: number, signal?: AbortSignal, firstLine = false) {
   if (maxBytes !== undefined && Number(row.bytes) > maxBytes) throw new Error('证据超出读取上限')
   const path = await verifiedArtifact(workspaceIdentity(dataRoot), row)
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
+    if (firstLine) return await firstEvaluationLine(handle, signal, row.sha256)
     const data = await handle.readFile({ signal })
     if (createHash('sha256').update(data).digest('hex') !== row.sha256) throw new Error('评测证据在读取期间发生变化')
     return data

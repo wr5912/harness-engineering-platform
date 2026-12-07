@@ -23,8 +23,9 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
-import { RunFileError, evaluationRunOwner, readRunReport, listRunFiles, previewRunFile } from './run-files.ts'
+import { RunFileError, redactRunText, readRunReport, listRunFiles, previewRunFile } from './run-files.ts'
 import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-registration.mts'
+import { compareRunViews, readRunView } from './run-view.ts'
 import { readRunIndex, readRunSummary } from './run-index.ts'
 import { readCaseEvidence } from './run-record.ts'
 import { readRunTrace } from '../evaluation/trace.ts'
@@ -62,7 +63,6 @@ const EXP_ID = VERSION_ID
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const AGENT_ID = /^[a-z0-9][a-z0-9-]*$/
 const DSH_EVAL = 'runtime/adapters/dsh-container/dsh-eval'
-const RUN_RECORD = 'runtime/adapters/dsh-container/run_record.py'
 class RpcError extends Error {
   constructor(readonly code: string, message: string, readonly details: JsonMap = {}) {
     super(message)
@@ -523,65 +523,23 @@ async function evalPreview(root: string, payload: JsonMap, signal?: AbortSignal,
   } finally { prepared.dispose?.() }
 }
 
-async function readRunProjection(root: string, op: 'index' | 'overview' | 'summary' | 'evidence', body: JsonMap, signal: AbortSignal) {
+async function readRunProjection(root: string, op: 'index' | 'overview' | 'summary' | 'evidence' | 'show' | 'compare', body: JsonMap, signal?: AbortSignal) {
   try {
     if (op === 'evidence') return ok(await readCaseEvidence(root, stringField(body, 'run_id'), stringField(body, 'case_id'), stringField(body, 'filename'), signal))
     let value: JsonMap
-    if (op === 'summary') {
+    if (op === 'show') value = await readRunView(root, stringField(body, 'run_id'), optionalString(body, 'case_id'), signal)
+    else if (op === 'compare') value = await compareRunViews(root, stringField(body, 'left'), stringField(body, 'right'), optionalString(body, 'case_id'), signal)
+    else if (op === 'summary') {
       const cursor = body.case_cursor ?? 0
       if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0) throw new RpcError('invalid_request', 'case_cursor 必须是非负整数')
       value = await readRunSummary(root, stringField(body, 'run_id'), cursor, signal)
     } else value = await readRunIndex(root, op === 'index' ? agentIdField(body) : undefined, signal)
-    return ok(JSON.parse(redact(JSON.stringify(value), Infinity)) as JsonMap)
+    return ok(JSON.parse(redactRunText(JSON.stringify(value))) as JsonMap)
   } catch (error) {
     if (error instanceof RunFileError || error instanceof RpcError) throw error
-    if (signal.aborted) throw new RpcError('aborted', 'Run 查询已取消')
+    if (signal?.aborted) throw new RpcError('aborted', 'Run 查询已取消')
     throw new RpcError('run_read_failed', 'Run 查询失败', { reason: '评测存储暂不可读' })
   }
-}
-
-async function runRecord(root: string, op: 'show' | 'compare', payload: JsonMap, signal?: AbortSignal) {
-  const args = [RUN_RECORD, '--repo', root, op]
-  if (op === 'show') {
-    if (!await evaluationRunOwner()) assertRunFiles(root, stringField(payload, 'run_id'))
-    args.push('--run', stringField(payload, 'run_id'))
-    const caseId = optionalString(payload, 'case_id')
-    if (caseId) args.push('--case', caseId)
-  }
-  if (op === 'compare') {
-    if (!await evaluationRunOwner()) {
-      assertRunFiles(root, stringField(payload, 'left'))
-      assertRunFiles(root, stringField(payload, 'right'))
-    }
-    args.push('--left', stringField(payload, 'left'), '--right', stringField(payload, 'right'))
-    const caseId = optionalString(payload, 'case_id')
-    if (caseId) args.push('--case', caseId)
-  }
-  let stdout: string
-  try {
-    ({ stdout } = await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', programArgs(args), {
-      cwd: root, env: programEnvironment(root), encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, timeout: 20_000, signal,
-    }))
-  } catch (error) {
-    const failed = error as Error & { stderr?: string; stdout?: string }
-    throw new RpcError('run_read_failed', 'Run 查询失败', {
-      reason: redact(failed.stderr || failed.stdout || failed.message),
-    })
-  }
-  return ok(JSON.parse(redact(stdout, Infinity)) as JsonMap)
-}
-
-function assertRunFiles(root: string, runId: string) {
-  if (!RUN_ID.test(runId)) throw new RpcError('invalid_request', 'run_id 必须是 run-<UUIDv4>')
-  const path = join(root, 'evolution/runs', runId)
-  function visit(path: string) {
-    if (lstatSync(path).isSymbolicLink()) throw new RpcError('path_rejected', 'Run 不得通过符号链接读取外部文件')
-    if (lstatSync(path).isDirectory()) for (const entry of readdirSync(path)) visit(join(path, entry))
-  }
-  try { lstatSync(path) }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
-  assertNoSymlinkPath(root, path)
-  visit(path)
 }
 
 type AgentsHandler = (...args: [...Parameters<ConnectionRpcHandler>, internalSource?: 'feedback-review']) => ReturnType<ConnectionRpcHandler>
@@ -616,7 +574,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
       return ok(await businessEdit(root, id, [{ path: 'evaluation.md', content, expected_sha256: hash }], false, signal))
     },
     readRun: async (runId, signal) => {
-      const result = await runRecord(root, 'show', { run_id: runId }, signal)
+      const result = await readRunProjection(root, 'show', { run_id: runId }, signal)
       if (!result.ok) throw new RpcError(result.error.code, result.error.message)
       return result.value as unknown as RunCaseSource
     },
@@ -746,13 +704,13 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'runs/delete': return ok(jobs!.remove(body.run_ids))
         case 'runs/index': return await readRunProjection(root, 'index', body, signal)
         case 'runs/overview': return await readRunProjection(root, 'overview', body, signal)
-        case 'runs/show': return await runRecord(root, 'show', body, signal)
+        case 'runs/show': return await readRunProjection(root, 'show', body, signal)
         case 'runs/summary': return await readRunProjection(root, 'summary', body, signal)
         case 'runs/evidence': return await readRunProjection(root, 'evidence', body, signal)
         case 'runs/report': return ok(await readRunReport(root, stringField(body, 'run_id'), signal))
         case 'runs/files': return ok(await listRunFiles(root, stringField(body, 'run_id'), signal))
         case 'runs/read-file': return ok(await previewRunFile(root, stringField(body, 'run_id'), stringField(body, 'path'), signal))
-        case 'runs/compare': return await runRecord(root, 'compare', body, signal)
+        case 'runs/compare': return await readRunProjection(root, 'compare', body, signal)
         case 'runs/trace': return ok(await readRunTrace(root, body as any, signal))
         default: return failure(new RpcError('not_found', '未知的智能体操作', { endpoint }))
       }

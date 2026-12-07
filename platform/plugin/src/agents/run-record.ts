@@ -6,7 +6,7 @@ import { openRunFiles, RunFileError } from './run-files.ts'
 type JsonMap = Record<string, unknown>
 export type RunFiles = Awaited<ReturnType<typeof openRunFiles>>
 const statuses = new Set(['planned', 'running', 'completed', 'failed', 'cancelled'])
-const caseFiles = new Set(['response.json', 'trace.jsonl', 'tools.jsonl', 'judge.json', 'judge-trace.jsonl', 'checks.json'])
+export const caseFiles = new Set(['response.json', 'trace.jsonl', 'tools.jsonl', 'judge.json', 'judge-trace.jsonl', 'checks.json'])
 
 export function invalidRun(reason: string): never {
   throw new RunFileError('run_read_failed', 'Run 查询失败', { reason })
@@ -96,7 +96,7 @@ export function selectedCaseIds(inputs?: JsonMap): string[] | undefined {
 export async function readCaseEvidence(root: string, runId: string, caseId: string, filename: string, signal?: AbortSignal) {
   const { files, inputs } = await openRunRecord(root, runId, signal)
   if (!selectedCaseIds(inputs)?.includes(caseId)) invalidRun('Run 未选择该 Case')
-  if (caseId === '.' || caseId === '..' || /[/\\\0]/.test(caseId)) throw new RunFileError('path_rejected', 'Case 必须是 Run 内的单个目录')
+  assertCaseDirectory(caseId)
   const missing = () => new RunFileError('not_found', '该 Run/Case 没有此轨迹或证据文件')
   if (!caseFiles.has(filename)) throw missing()
   try { return await files.preview('evidence/' + caseId + '/' + filename) }
@@ -104,4 +104,8 @@ export async function readCaseEvidence(root: string, runId: string, caseId: stri
     if (error instanceof RunFileError && error.code === 'not_found') throw missing()
     throw error
   }
+}
+
+export function assertCaseDirectory(caseId: string) {
+  if (!caseId || caseId === '.' || caseId === '..' || /[/\\\0]/.test(caseId)) throw new RunFileError('path_rejected', 'Case 必须是 Run 内的单个目录')
 }

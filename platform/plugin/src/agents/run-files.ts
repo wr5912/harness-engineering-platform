@@ -2,16 +2,17 @@ import { redactText as redactRunText } from '../redact.ts'
 export { redactText as redactRunText } from '../redact.ts'
 import { separatedReview } from '../evaluation/review-state.ts'
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile, open } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, readdir, open } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { load as loadYaml } from 'js-yaml'
 import { zip, type AsyncZippable } from 'fflate'
 import { evaluationRunOwner } from '../evaluation/run-owner.ts'
+import { firstEvaluationLine } from '../../../store/evaluation-bytes.mts'
 import { runIdPattern as RUN_ID } from '../../../store/evaluation-manifest.mts'
 import type { EvaluationArtifactRow } from '../../../store/evaluation.mts'
 
-export { evaluationRunOwner }
 
 const PREVIEW_LIMIT = 64 * 1024
 const FINAL_STATUSES = new Set(['completed', 'failed', 'cancelled'])
@@ -83,16 +84,10 @@ function sampleKind(sample: Uint8Array): FileEntry['kind'] {
   } catch { return 'binary' }
 }
 
-async function filesInRun(location: RunLocation, signal?: AbortSignal): Promise<FileEntry[]> {
-  const files: FileEntry[] = []
-  if (location.stored) {
-    for (const file of location.stored.files.values()) {
-      checkCancelled(signal)
-      const sample = await location.stored.api.sampleEvaluationArtifact(location.root, file)
-      files.push({ path: `${location.path}/${file.path}`, local: file.path, size: Number(file.bytes), kind: sampleKind(sample) })
-    }
-    return files
-  }
+async function runFileSizes(location: RunLocation, signal?: AbortSignal) {
+  checkCancelled(signal)
+  if (location.stored) return new Map([...location.stored.files.values()].map(file => [file.path, Number(file.bytes)]))
+  const sizes = new Map<string, number>()
   async function visit(directory: string) {
     checkCancelled(signal)
     const entries = await readdir(directory, { withFileTypes: true })
@@ -101,18 +96,28 @@ async function filesInRun(location: RunLocation, signal?: AbortSignal): Promise<
       const stat = await lstat(file)
       if (stat.isSymbolicLink()) throw new RunFileError('path_rejected', 'Run 包含符号链接，拒绝导出外部内容')
       if (stat.isDirectory()) await visit(file)
-      else if (stat.isFile()) {
-        const local = relative(location.directory, file).split(sep).join('/')
-        // 识别文本只读文件头；完整导出另行读取全部字节。
-        const handle = await open(file, 'r')
-        const sample = Buffer.alloc(Math.min(8192, stat.size))
-        try { await handle.read(sample, 0, sample.length, 0) } finally { await handle.close() }
-        // 文件头可能在 UTF-8 字符中间结束，允许解码时去掉末尾的不完整字符。
-        files.push({ path: `${location.path}/${local}`, local, size: stat.size, kind: sampleKind(sample) })
-      }
+      else if (stat.isFile()) sizes.set(relative(location.directory, file).split(sep).join('/'), stat.size)
     }
   }
   await visit(location.directory)
+  return sizes
+}
+
+async function filesInRun(location: RunLocation, signal?: AbortSignal): Promise<FileEntry[]> {
+  const files: FileEntry[] = []
+  for (const [local, size] of await runFileSizes(location, signal)) {
+    checkCancelled(signal)
+    let sample: Buffer
+    if (location.stored) sample = await location.stored.api.sampleEvaluationArtifact(location.root, location.stored.files.get(local)!)
+    else {
+      const file = join(location.directory, local)
+      await assertNoLinks(location.root, file)
+      const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+      sample = Buffer.alloc(Math.min(8192, size))
+      try { await handle.read(sample, 0, sample.length, 0) } finally { await handle.close() }
+    }
+    files.push({ path: location.path + '/' + local, local, size, kind: sampleKind(sample) })
+  }
   return files
 }
 
@@ -194,20 +199,25 @@ async function coverage(location: RunLocation, files: FileEntry[], signal?: Abor
   return { scope: 'Run 目录内所有已保存普通文件', missing: [...new Set(missing)], trace_present: tracePresent, attribution_status: attributionStatus, ...(reviewCoverage ? { review_coverage: reviewCoverage } : {}), notes }
 }
 
-async function readLocalFile(location: RunLocation, path: string, signal?: AbortSignal, maxBytes?: number) {
-  checkCancelled(signal)
+function localPath(location: RunLocation, path: string) {
   const local = path.startsWith(`${location.path}/`) ? path.slice(location.path.length + 1) : path
   if (!local || local.startsWith('/') || local.includes('\\') || local.split('/').some(part => part === '..' || part === '.' || !part)) {
     throw new RunFileError('path_rejected', '文件路径必须位于所选 Run 内')
   }
   if (local.endsWith('.llm-api-key')) throw new RunFileError('path_rejected', '凭据文件不作为 Run 证据导出')
+  return local
+}
+
+async function readLocalFile(location: RunLocation, path: string, signal?: AbortSignal, maxBytes?: number, firstLine = false) {
+  checkCancelled(signal)
+  const local = localPath(location, path)
   if (location.stored) {
     const file = location.stored.files.get(local)
     if (!file) throw new RunFileError('not_found', 'Run 中没有此文件')
     const size = Number(file.bytes)
     if (maxBytes !== undefined && size > maxBytes) throw new RunFileError('file_too_large', '证据文件超过本次读取上限',
       { path: `${location.path}/${local}`, size, max_bytes: maxBytes })
-    const data = await location.stored.api.readEvaluationArtifact(location.root, file, maxBytes, signal)
+    const data = await location.stored.api.readEvaluationArtifact(location.root, file, maxBytes, signal, firstLine)
     checkCancelled(signal)
     return { data, path: `${location.path}/${local}`, local }
   }
@@ -218,13 +228,18 @@ async function readLocalFile(location: RunLocation, path: string, signal?: Abort
   await assertNoLinks(location.root, file)
   if (!stat.isFile()) throw new RunFileError('path_rejected', '只能读取 Run 内的普通文件')
   if (maxBytes !== undefined && stat.size > maxBytes) throw new RunFileError('file_too_large', '证据文件超过本次读取上限', { path: `${location.path}/${local}`, size: stat.size, max_bytes: maxBytes })
-  const data = await readFile(file, { signal })
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  let data: Buffer
+  try {
+    if (!(await handle.stat()).isFile()) throw new RunFileError('path_rejected', '只能读取 Run 内的普通文件')
+    data = firstLine ? await firstEvaluationLine(handle, signal) : await handle.readFile({ signal })
+  } finally { await handle.close() }
   checkCancelled(signal)
   return { data, path: `${location.path}/${local}`, local }
 }
 
-async function optionalRunFile(location: RunLocation, path: string, signal?: AbortSignal) {
-  try { return await readLocalFile(location, path, signal) }
+async function optionalRunFile(location: RunLocation, path: string, signal?: AbortSignal, firstLine = false) {
+  try { return await readLocalFile(location, path, signal, undefined, firstLine) }
   catch (error) { if (!(error instanceof RunFileError) || error.code !== 'not_found') throw error }
 }
 
@@ -259,12 +274,14 @@ export async function openRunFiles(root: string, runId: string, signal?: AbortSi
 function fileReader(location: RunLocation, signal?: AbortSignal) {
   return {
     id: location.id, path: location.path, pending: Boolean(location.pending),
-    read: async (path: string) => (await optionalRunFile(location, path, signal))?.data,
+    sizes: () => runFileSizes(location, signal),
+    firstLine: async (path: string) => (await optionalRunFile(location, path, signal, true))?.data,
+    read: async (path: string): Promise<Buffer | undefined> => (await optionalRunFile(location, path, signal))?.data,
     preview: async (path: string) => previewFile(await readLocalFile(location, path, signal)),
   }
 }
 
-function archivedIndex(root: string, api: EvaluationStore, rows: (EvaluationArtifactRow & { run_key: string })[]) {
+function archivedIndex(root: string, api: EvaluationStore, rows: Awaited<ReturnType<EvaluationStore['evaluationIndexArtifacts']>>) {
   const records = new Map<string, RunLocation>()
   for (const row of rows) {
     let record = records.get(row.run_key)
@@ -272,7 +289,7 @@ function archivedIndex(root: string, api: EvaluationStore, rows: (EvaluationArti
       record = { root, id: row.run_key, path: 'evolution/runs/' + row.run_key, directory: '', stored: { files: new Map(), api } }
       records.set(row.run_key, record)
     }
-    record.stored!.files.set(row.path, row)
+    if (row.path !== null) record.stored!.files.set(row.path, row)
   }
   return records
 }

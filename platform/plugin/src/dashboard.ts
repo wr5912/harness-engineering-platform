@@ -1,9 +1,7 @@
-import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
 import { load as loadYaml } from 'js-yaml'
 import { runIdPattern } from '../../store/evaluation-manifest.mts'
 import type { RecentEvaluationRun } from '../../store/evaluation.mts'
@@ -11,9 +9,8 @@ import type { PlatformPersistence } from '../../store/persistence.mts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './evaluation/run-identity.ts'
 import { evaluationRunOwner } from './evaluation/run-owner.ts'
 import { readRunVerdict } from './evaluation/run-verdict.ts'
-import { programRoot } from './workspace.ts'
+import { readRunIndex } from './agents/run-index.ts'
 
-const execute = promisify(execFile)
 const recentLimit = 8
 const verdicts = new Set(['passed', 'failed', 'inconclusive'])
 
@@ -33,10 +30,7 @@ function latest<T extends RunFields>(rows: T[], order: Map<string, number>): T[]
 }
 
 async function fileRuns(root: string, order: Map<string, number>, signal: AbortSignal): Promise<RecentEvaluationRun[]> {
-  const { stdout } = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [
-    join(programRoot(), 'runtime/adapters/dsh-container/run_record.py'), '--repo', root, 'overview'],
-  { signal, timeout: 15000, maxBuffer: 16 * 1024 * 1024 })
-  const { agents } = JSON.parse(stdout) as FileOverview
+  const { agents } = await readRunIndex(root, undefined, signal) as unknown as FileOverview
   const rows = agents.filter(agent => order.has(agent.agent_id)).flatMap(agent => agent.experiments.flatMap(experiment =>
     experiment.runs.map(({ run_id, status, created_at, finished_at }) => ({ id: run_id, agent_id: agent.agent_id,
       experiment_id: experiment.experiment_id, status, created_at, finished_at }))))

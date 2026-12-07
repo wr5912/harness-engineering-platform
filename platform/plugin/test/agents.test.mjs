@@ -1501,6 +1501,63 @@ test('Run 单例证据只读冻结范围和指定文件，拒绝不一致身份�
   assert.equal(JSON.parse((await read()).content).ok, true)
 })
 
+test('Run 详情与对照核对封存字节、历史来源、复核和工具回执，再展示差异', async () => {
+  const { createAgentsHandler } = await loadServer(), { root, agent } = fixture()
+  const handler = createAgentsHandler(root), ids = ['run-11111111-1111-4111-8111-111111111111', 'run-22222222-2222-4222-8222-222222222222']
+  const caseId = 'U-CASE-001', ref = 'evidence/' + caseId + '/'
+  const base = id => join(root, 'evolution/runs', id)
+  const lock = id => join(base(id), 'inputs.lock.json')
+  const show = id => rpc(handler, 'runs/show', { run_id: id, case_id: caseId })
+  const compare = () => rpc(handler, 'runs/compare', { left: ids[0], right: ids[1], case_id: caseId })
+  const sha = text => createHash('sha256').update(text).digest('hex')
+  for (const id of ids) {
+    const originals = {
+      'results.jsonl': JSON.stringify({ input_id: caseId, evidence_ref: ref + 'trace.jsonl', verdict: 'passed', execution_status: 'completed', observation: '已读' }),
+      'analysis.json': JSON.stringify({ scenes: [{ case_reviews: [{ case_id: caseId, reviewed_verdict: 'inconclusive', evidence_refs: [ref + 'missing.json'] }] }],
+        source_diagnosis: { status: 'not_requested', findings: [] } }),
+      'summary.json': JSON.stringify({ run_id: id, effective_verdict: 'inconclusive', token: 'fixture\"quoted-secret' }),
+      'report.md': '# 合成报告',
+    }
+    write(join(base(id), 'run.yaml'), 'run_id: ' + id + '\nstatus: completed\nagent_id: test-agent\nsource_id: business:test-agent\nevaluation_ref: agents/test-agent/evaluation.md\n' +
+      Object.entries(originals).map(([name, data]) => name.split('.')[0] + '_sha256: ' + sha(data)).join('\n'))
+    for (const [name, data] of Object.entries(originals)) write(join(base(id), name), data)
+    write(lock(id), JSON.stringify({ evaluation_path: join(agent, 'evaluation.md'), source_diagnosis_mode: 'on-failure', review_contract: { schema_version: 1 },
+      evaluation_cases: [{ case_id: caseId, title: '旧合同', inputs: ['旧输入'] }], mcp_fixture: { sha256: sha('{"mode":"fixture"}') } }))
+    write(join(base(id), 'evidence/mcp-fixture.json'), '{"mode":"fixture"}')
+    write(join(base(id), ref, 'trace.jsonl'), '{"event":{"createdAt":1}}\n')
+    write(join(base(id), ref, 'response.json'), JSON.stringify({ assistant_texts: [id], turns: [{ route: { model: 'fixture' }, tool_names: ['read'] }] }))
+    write(join(base(id), ref, 'tools.jsonl'), '{"event":{"type":"tool/call","data":{"callId":"1","name":"read"}}}\n{"event":{"type":"tool/result","data":{"message":{"source":{"callId":"1"}}}}}\n')
+  }
+  const view = await show(ids[0]), selected = view.cases[0]
+  assert.equal(view.summary.token, '[REDACTED]')
+  assert.equal(selected.frozen.inputs[0], '旧输入')
+  assert.equal(selected.current.inputs[0], 'ping')
+  assert.equal(selected.contract_changed, true)
+  assert.equal(selected.session_created_at, '1970-01-01T00:00:00.001000+00:00')
+  assert.equal(selected.review.reviewed_verdict, 'inconclusive')
+  assert.deepEqual(selected.tool_calls, [{ name: 'read', status: 'ok', error_code: null }])
+  assert.equal(selected.evidence[0].present, true)
+  assert.equal(selected.evidence[1].present, false)
+  const paired = await compare()
+  assert.equal(paired.cases[0].observed_change, '记录有差异')
+  assert.deepEqual(paired.cases[0].left_output, [ids[0]])
+  assert.equal(paired.markdown, undefined)
+  write(join(base(ids[1]), 'evidence/mcp-fixture.json'), '{}')
+  await assert.rejects(compare(), /摘要不匹配/)
+  write(join(base(ids[1]), 'report.md'), '改写')
+  await assert.rejects(compare(), /report.md 摘要不匹配/)
+  const changed = JSON.parse(readFileSync(lock(ids[0]), 'utf8'))
+  changed.independent_evaluation = { manifest_sha256: 'a'.repeat(64) }
+  changed.source_id = 'business:test-agent'
+  write(lock(ids[0]), JSON.stringify(changed))
+  const independent = await show(ids[0])
+  assert.equal(independent.cases[0].current, null)
+  assert.deepEqual(independent.cases[0].frozen, selected.frozen)
+  assert.ok(independent.missing.some(note => note.includes('固定业务提交')))
+  write(join(base(ids[0]), 'analysis.json'), '{"source_diagnosis":{"status":"not_requested"}}')
+  await assert.rejects(show(ids[0]), /封存 analysis.json 摘要不匹配/)
+})
+
 test('Run 读取不阻塞服务，取消和失败返回明确错误', async t => {
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -1523,12 +1580,9 @@ test('Run 读取不阻塞服务，取消和失败返回明确错误', async t =>
 
 test('智能体详情异步解析真实评测合同，损坏业务 Harness 返回失败且不读历史目录', async () => {
   const { root, agent } = fixture(), { createAgentsHandler } = await loadServer()
-  const parser = join(root, 'runtime/research/evaluation_contract.py')
-  write(parser, 'import time\ntime.sleep(0.25)\n'+readFileSync(parser, 'utf8').replace('from __future__ import annotations\n', ''))
   const handler = createAgentsHandler(root)
   let settled = false
   const pending = handler('detail', {agent_id: 'test-agent'}, new AbortController().signal).then(result => {settled = true; return result})
-  await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(settled, false)
   assert.equal((await pending).ok, true)
   write(join(agent, 'harness.yaml'), '- invalid-top-level\n')
@@ -1657,11 +1711,8 @@ test('用例解析与摘要来自同一次读取，解析期间的外部修改�
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'business-agents/agents/test-agent/evaluation.md')
-  const parser = join(root, 'runtime/research/evaluation_contract.py')
-  write(parser, 'import time\ntime.sleep(0.25)\n' + readFileSync(parser, 'utf8').replace('from __future__ import annotations\n', ''))
   const handler = createAgentsHandler(root)
   const pending = rpc(handler, 'cases/read', { experiment_id: 'business:test-agent', case_id: 'U-CASE-001' })
-  await new Promise(resolve => setTimeout(resolve, 40))
   write(file, readFileSync(file, 'utf8').replace('> ping', '> changed'))
   const read = await pending
   assert.deepEqual(read.case.inputs, ['ping'])
