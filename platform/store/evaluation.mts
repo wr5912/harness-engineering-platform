@@ -386,6 +386,22 @@ export async function evaluationRunArtifacts(dataRoot: string, file: string, run
   })
 }
 
+const indexFiles = ['run.yaml', 'run.json', 'inputs.lock.json', 'results.jsonl', 'summary.json', 'analysis.json']
+
+/** 一次读取当前工作区的 Run 索引文件登记，不枚举逐例证据或复制整个归档。 */
+export async function evaluationIndexArtifacts(dataRoot: string, file: string) {
+  const workspace = workspaceIdentity(dataRoot)
+  return withReadStore(file, async db => {
+    await assertActive(db, workspace)
+    return (await sql<EvaluationArtifactRow & { run_key: string }>`select runs.run_key, files.path, files.mode,
+      artifacts.rel_path, artifacts.sha256, artifacts.bytes::text as bytes
+      from hep.runs runs join hep.evaluation_run_files files on files.run_id = runs.id
+      join hep.artifacts artifacts on artifacts.id = files.artifact_id
+      where runs.workspace_id = ${workspace.id} and files.path = any(${indexFiles}::text[])
+      order by runs.run_key, files.path`.execute(db)).rows
+  })
+}
+
 export async function evaluationInventory(dataRoot: string, file: string) {
   const workspace = workspaceIdentity(dataRoot)
   return withStore(file, async db => {
@@ -440,7 +456,7 @@ export async function assertEvaluationDatabase(dataRoot: string, file: string) {
 
 export async function materializeEvaluation(dataRoot: string, file: string, target: string, selected: string[], listing = false) {
   const workspace = workspaceIdentity(dataRoot)
-  const metadata = new Set(['run.yaml', 'run.json', 'inputs.lock.json', 'results.jsonl', 'summary.json', 'analysis.json'])
+  const metadata = new Set(indexFiles)
   return withStore(file, async db => {
     await assertActive(db, workspace)
     const available = (await selectedRuns(db, workspace)).map(row => row.run_key)

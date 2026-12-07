@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto'
 import { execFile, spawnSync } from 'node:child_process'
 import { chmod, copyFile, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { isolatedWorkspace } from '../../testkit/index.mts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { evaluationInventory, evaluationRunArtifacts, readEvaluationArtifact, recentEvaluationRuns, saveSealedEvaluation } from '../../store/evaluation.mts'
 import { setEnvironment } from '../../env/config.mts'
@@ -87,6 +88,51 @@ test('最近 Run 在 PostgreSQL 权威启用且连接文件缺失时不回退旧
 const dbFile = process.env.HEP_TEST_EVALUATION_POSTGRES_FILE
 const appFile = process.env.HEP_TEST_EVALUATION_APPLICATION_FILE ?? dbFile
 const pgImage = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
+
+test('评测原生读取同一归档与未封存暂存，忽略旧目录及未提交终态', { skip: !dbFile }, async t => {
+  const { data, program: installed } = isolatedWorkspace(t, 'hep-eval-read-pg-')
+  t.after(overrideProgramRoot(installed))
+  await mkdir(join(installed, 'platform'))
+  await symlink(join(program, 'platform/store'), join(installed, 'platform/store'))
+  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
+  const workspace = workspaceIdentity(data)
+  const db = createStore(readDatabaseUrl(dbFile))
+  t.after(() => db.destroy())
+  // 构造本测试工作区的已激活域；迁移、备份与对账由下方独立场景验收。
+  await sql`insert into hep.workspaces(id, root, host) values (${workspace.id}, ${data}, ${hostname()})`.execute(db)
+  await sql`insert into hep.domain_imports(workspace_id, domain, source_digest, row_count, activated_at)
+    values (${workspace.id}, 'evaluation', ${'0'.repeat(64)}, 0, now())`.execute(db)
+  const { readCaseEvidence } = await import('../src/agents/run-record.ts')
+  const { readRunIndex, readRunSummary } = await import('../src/agents/run-index.ts')
+  const staged = id => join(data, '.local/evaluation-staging', id)
+  const caseId = 'WEATHER-01', file = 'checks.json'
+  const path = dir => join(dir, 'evidence', caseId, file)
+  const archived = staged(run)
+  const sealed = await writeRun(archived, run)
+  await writeFile(path(archived), '{"origin":"archived","token":"fixture-secret"}')
+  assert.equal((await saveSealedEvaluation(data, appFile, archived, run)).status, 'sealed')
+  await writeFile(path(archived), '{"origin":"staging-copy"}')
+  const pending = staged(next)
+  await writeRun(pending, next)
+  await writeFile(join(pending, 'run.yaml'), 'run_id: ' + next + '\nstatus: running\nsource_id: ' + source + '\nagent_id: weather-fixture\n')
+  await writeFile(path(pending), '{"origin":"running"}')
+  const hidden = 'run-10000000-0000-4000-8000-000000000003'
+  await writeRun(staged(hidden), hidden)
+  await writeRun(join(data, 'evolution/runs', hidden), hidden)
+  const evidence = id => readCaseEvidence(data, id, caseId, file)
+  assert.deepEqual(JSON.parse((await evidence(run)).content), { origin: 'archived', token: '[REDACTED]' })
+  assert.equal(JSON.parse((await evidence(next)).content).origin, 'running')
+  await assert.rejects(evidence(hidden), error => error.code === 'run_read_failed')
+  const list = await readRunIndex(data, 'weather-fixture')
+  assert.deepEqual(list.experiments[0].runs.map(row => [row.run_id, row.effective_verdict]), [[run, 'passed'], [next, null]])
+  assert.deepEqual(list.errors, [])
+  const facts = await readRunSummary(data, run, 0)
+  assert.equal(facts.status, sealed.status)
+  assert.equal(facts.case_counts.passed, 1)
+  assert.deepEqual(facts.cases, [{ case_id: caseId, verdict: 'passed' }])
+  assert.equal((await readRunSummary(data, next, 0)).effective_verdict, null)
+  await assert.rejects(readRunSummary(data, hidden, 0), error => error.code === 'run_read_failed')
+})
 
 async function predecessorReceipts(data, installed) {
   await mkdir(join(installed, 'platform/plugin'), { recursive: true })

@@ -1,5 +1,6 @@
 import { businessIdentityPath, readBusinessIdentity } from '../business-identity.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from '../evaluation/run-identity.ts'
+import { runIdPattern } from '../../../store/evaluation-manifest.mts'
 import { openRunFiles, RunFileError } from './run-files.ts'
 
 type JsonMap = Record<string, unknown>
@@ -47,29 +48,41 @@ export async function openRunRecord(root: string, runId: string, signal?: AbortS
     if (error instanceof RunFileError && error.code === 'not_found') invalidRun('unknown run: ' + runId)
     throw error
   }
-  const manifestBytes = await files.read('run.yaml')
-  if (!manifestBytes) invalidRun('Run 缺少 run.yaml')
-  const manifest = flatManifest(manifestBytes)
-  const identity = frozenBusinessRunIdentity(runId, manifest, invalidRun)
-  if (!statuses.has(manifest.status)) invalidRun('run.yaml 的 status 缺失或无效')
-  if (files.pending && ['completed', 'failed', 'cancelled'].includes(manifest.status)) {
-    invalidRun('Run 已在本地封存，等待提交至 PostgreSQL')
-  }
-  const source = readBusinessIdentity(identity.experiment_id)!
-  function checkVariant(value: JsonMap, required: boolean) {
-    if (!source.variantId) return
-    const expected = { variant_id: source.variantId, source_ref: 'git:' + source.tag, source_path: businessIdentityPath(source) }
-    for (const [key, fixed] of Object.entries(expected)) {
-      if ((required || Object.hasOwn(value, key)) && value[key] !== fixed) invalidRun('变体 Run 缺少匹配的冻结来源记录')
-    }
-  }
-  checkVariant(manifest, false)
+  const manifest = await readRecordManifest(files)
+  if (awaitingArchive(files, manifest)) invalidRun('Run 已在本地封存，等待提交至 PostgreSQL')
+  return { files, manifest, inputs: await readRecordInputs(files, manifest) }
+}
+
+export function awaitingArchive(files: RunFiles, manifest: JsonMap) {
+  return files.pending && ['completed', 'failed', 'cancelled'].includes(String(manifest.status))
+}
+
+export async function readRecordManifest(files: RunFiles) {
+  const bytes = await files.read('run.yaml')
+  if (!bytes) invalidRun('Run 缺少 run.yaml')
+  const manifest = flatManifest(bytes)
+  if (!runIdPattern.test(files.id) || !statuses.has(manifest.status)) invalidRun('run.yaml 的 run_id 或 status 无效')
+  const identity = frozenBusinessRunIdentity(files.id, manifest, invalidRun)
+  checkVariant(identity.experiment_id, manifest, false)
+  return manifest
+}
+
+export async function readRecordInputs(files: RunFiles, manifest: Record<string, string>) {
   const inputs = parseOptionalObject(await files.read('inputs.lock.json'))
   if (inputs) {
-    assertFrozenSourceIdentity(inputs, identity, invalidRun)
-    checkVariant(inputs, true)
+    assertFrozenSourceIdentity(inputs, { agent_id: manifest.agent_id, run_id: files.id, experiment_id: manifest.source_id }, invalidRun)
+    checkVariant(manifest.source_id, inputs, true)
   }
-  return { files, manifest, inputs }
+  return inputs
+}
+
+function checkVariant(selector: string, value: JsonMap, required: boolean) {
+  const source = readBusinessIdentity(selector)!
+  if (!source.variantId) return
+  const expected = { variant_id: source.variantId, source_ref: 'git:' + source.tag, source_path: businessIdentityPath(source) }
+  for (const [key, fixed] of Object.entries(expected)) {
+    if ((required || Object.hasOwn(value, key)) && value[key] !== fixed) invalidRun('变体 Run 缺少匹配的冻结来源记录')
+  }
 }
 
 export function selectedCaseIds(inputs?: JsonMap): string[] | undefined {

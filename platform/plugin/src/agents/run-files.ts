@@ -8,11 +8,11 @@ import { pathToFileURL } from 'node:url'
 import { load as loadYaml } from 'js-yaml'
 import { zip, type AsyncZippable } from 'fflate'
 import { evaluationRunOwner } from '../evaluation/run-owner.ts'
+import { runIdPattern as RUN_ID } from '../../../store/evaluation-manifest.mts'
 import type { EvaluationArtifactRow } from '../../../store/evaluation.mts'
 
 export { evaluationRunOwner }
 
-const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const PREVIEW_LIMIT = 64 * 1024
 const FINAL_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 type JsonMap = Record<string, unknown>
@@ -46,6 +46,10 @@ async function assertNoLinks(root: string, path: string) {
   }
 }
 
+async function evaluationStore(program: string): Promise<EvaluationStore> {
+  return import(pathToFileURL(join(program, 'platform/store/evaluation.mts')).href)
+}
+
 async function locateRun(root: string, runId: string, signal?: AbortSignal): Promise<RunLocation> {
   checkCancelled(signal)
   if (!RUN_ID.test(runId)) throw new RunFileError('invalid_request', 'run_id 必须是 run-<UUIDv4>')
@@ -53,8 +57,7 @@ async function locateRun(root: string, runId: string, signal?: AbortSignal): Pro
   const path = ['evolution', 'runs', runId].join('/')
   const owner = await evaluationRunOwner()
   if (owner) {
-    const url = pathToFileURL(join(owner.program, 'platform/store/evaluation.mts')).href
-    const api: EvaluationStore = await import(url)
+    const api = await evaluationStore(owner.program)
     const files = await api.evaluationRunArtifacts(absoluteRoot, owner.database, runId)
     checkCancelled(signal)
     if (files.length) return { root: absoluteRoot, directory: '', path, id: runId,
@@ -250,11 +253,52 @@ export async function listRunFiles(root: string, runId: string, signal?: AbortSi
 
 export async function openRunFiles(root: string, runId: string, signal?: AbortSignal) {
   const location = await locateRun(root, runId, signal)
+  return fileReader(location, signal)
+}
+
+function fileReader(location: RunLocation, signal?: AbortSignal) {
   return {
-    path: location.path, pending: Boolean(location.pending),
+    id: location.id, path: location.path, pending: Boolean(location.pending),
     read: async (path: string) => (await optionalRunFile(location, path, signal))?.data,
     preview: async (path: string) => previewFile(await readLocalFile(location, path, signal)),
   }
+}
+
+function archivedIndex(root: string, api: EvaluationStore, rows: (EvaluationArtifactRow & { run_key: string })[]) {
+  const records = new Map<string, RunLocation>()
+  for (const row of rows) {
+    let record = records.get(row.run_key)
+    if (!record) {
+      record = { root, id: row.run_key, path: 'evolution/runs/' + row.run_key, directory: '', stored: { files: new Map(), api } }
+      records.set(row.run_key, record)
+    }
+    record.stored!.files.set(row.path, row)
+  }
+  return records
+}
+
+export async function listRunIndexFiles(root: string, signal?: AbortSignal) {
+  checkCancelled(signal)
+  root = resolve(root)
+  const owner = await evaluationRunOwner()
+  let records = new Map<string, RunLocation>()
+  if (owner) {
+    const api = await evaluationStore(owner.program)
+    records = archivedIndex(root, api, await api.evaluationIndexArtifacts(root, owner.database))
+  }
+  const base = owner ? owner.staging(root) : join(root, 'evolution/runs')
+  if (await optionalStat(base)) {
+    await assertNoLinks(root, base)
+    for (const entry of await readdir(base, { withFileTypes: true })) {
+      checkCancelled(signal)
+      if (!entry.isDirectory() || !entry.name.startsWith('run-') || records.has(entry.name)) continue
+      const directory = join(base, entry.name)
+      if (!(await optionalStat(join(directory, 'run.yaml')))?.isFile()) continue
+      records.set(entry.name, { root, directory, id: entry.name, path: 'evolution/runs/' + entry.name, pending: Boolean(owner) })
+    }
+  }
+  checkCancelled(signal)
+  return [...records.keys()].sort().map(id => fileReader(records.get(id)!, signal))
 }
 
 export async function previewRunFile(root: string, runId: string, path: string, signal?: AbortSignal) {

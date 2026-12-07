@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import { RunFileError, evaluationRunOwner, readRunReport, listRunFiles, previewRunFile } from './run-files.ts'
 import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-registration.mts'
+import { readRunIndex, readRunSummary } from './run-index.ts'
 import { readCaseEvidence } from './run-record.ts'
 import { readRunTrace } from '../evaluation/trace.ts'
 import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
@@ -522,22 +523,25 @@ async function evalPreview(root: string, payload: JsonMap, signal?: AbortSignal,
   } finally { prepared.dispose?.() }
 }
 
-async function runRecord(root: string, op: 'index' | 'overview' | 'show' | 'summary' | 'compare', payload: JsonMap, signal?: AbortSignal) {
-  const args = [RUN_RECORD, '--repo', root, op]
-  if (op === 'index') args.push('--agent', agentIdField(payload))
-  if (op === 'summary') {
-    const runId = stringField(payload, 'run_id')
-    if (!RUN_ID.test(runId)) throw new RpcError('invalid_request', 'run_id 必须是 run-<UUIDv4>')
-    const cursor = payload.case_cursor ?? 0
-    if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0) {
-      throw new RpcError('invalid_request', 'case_cursor 必须是非负整数')
-    }
-    const directory = join(root, 'evolution/runs', runId)
-    for (const file of ['run.yaml', 'inputs.lock.json', 'summary.json', 'results.jsonl', 'analysis.json']) {
-      assertNoSymlinkPath(root, join(directory, file))
-    }
-    args.push('--run', runId, '--case-cursor', String(cursor))
+async function readRunProjection(root: string, op: 'index' | 'overview' | 'summary' | 'evidence', body: JsonMap, signal: AbortSignal) {
+  try {
+    if (op === 'evidence') return ok(await readCaseEvidence(root, stringField(body, 'run_id'), stringField(body, 'case_id'), stringField(body, 'filename'), signal))
+    let value: JsonMap
+    if (op === 'summary') {
+      const cursor = body.case_cursor ?? 0
+      if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0) throw new RpcError('invalid_request', 'case_cursor 必须是非负整数')
+      value = await readRunSummary(root, stringField(body, 'run_id'), cursor, signal)
+    } else value = await readRunIndex(root, op === 'index' ? agentIdField(body) : undefined, signal)
+    return ok(JSON.parse(redact(JSON.stringify(value), Infinity)) as JsonMap)
+  } catch (error) {
+    if (error instanceof RunFileError || error instanceof RpcError) throw error
+    if (signal.aborted) throw new RpcError('aborted', 'Run 查询已取消')
+    throw new RpcError('run_read_failed', 'Run 查询失败', { reason: '评测存储暂不可读' })
   }
+}
+
+async function runRecord(root: string, op: 'show' | 'compare', payload: JsonMap, signal?: AbortSignal) {
+  const args = [RUN_RECORD, '--repo', root, op]
   if (op === 'show') {
     if (!await evaluationRunOwner()) assertRunFiles(root, stringField(payload, 'run_id'))
     args.push('--run', stringField(payload, 'run_id'))
@@ -740,11 +744,11 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'eval/status': return ok(await jobs!.observeStatus(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id'), signal))
         case 'eval/cancel': return ok(jobs!.cancel(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
         case 'runs/delete': return ok(jobs!.remove(body.run_ids))
-        case 'runs/index': return await runRecord(root, 'index', body, signal)
-        case 'runs/overview': return await runRecord(root, 'overview', body, signal)
+        case 'runs/index': return await readRunProjection(root, 'index', body, signal)
+        case 'runs/overview': return await readRunProjection(root, 'overview', body, signal)
         case 'runs/show': return await runRecord(root, 'show', body, signal)
-        case 'runs/summary': return await runRecord(root, 'summary', body, signal)
-        case 'runs/evidence': return ok(await readCaseEvidence(root, stringField(body, 'run_id'), stringField(body, 'case_id'), stringField(body, 'filename'), signal))
+        case 'runs/summary': return await readRunProjection(root, 'summary', body, signal)
+        case 'runs/evidence': return await readRunProjection(root, 'evidence', body, signal)
         case 'runs/report': return ok(await readRunReport(root, stringField(body, 'run_id'), signal))
         case 'runs/files': return ok(await listRunFiles(root, stringField(body, 'run_id'), signal))
         case 'runs/read-file': return ok(await previewRunFile(root, stringField(body, 'run_id'), stringField(body, 'path'), signal))

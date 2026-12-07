@@ -865,6 +865,8 @@ test('eval preview, case list, run index and decision update use existing backen
     assert.deepEqual(cases.cases.map(item => item.id), ['U-CASE-001'])
     const preview = await rpc(handler, 'eval/preview', { source: 'business:test-agent', mode: 'fast', executor: 'api', review: 'none', cases: ['U-CASE-001'] })
     assert.deepEqual(preview.result.case_ids, ['U-CASE-001'])
+    // 文件读取夹具拥有独立配置，避免查询研发机已登记的评测存储。
+    process.env.HARNESS_PROGRAM_ROOT = fx.root
     const runId = 'run-11111111-1111-4111-8111-111111111111'
     const run = join(fx.root, 'evolution/runs', runId)
     write(join(run, 'run.yaml'), `run_id: ${runId}\nagent_id: test-agent\nsource_id: business:test-agent\nexperiment_id: business:test-agent\nstatus: completed\n`)
@@ -1478,6 +1480,13 @@ test('Run 单例证据只读冻结范围和指定文件，拒绝不一致身份�
   write(join(base, 'evidence', payload.case_id, 'response.json'), '不完整的其他证据')
   write(join(base, 'results.jsonl'), '尚未写完的独立结果')
   assert.equal(JSON.parse((await read()).content).ok, true)
+  const summary = await rpc(handler, 'runs/summary', { run_id: runId })
+  assert.deepEqual(summary.cases, [{ case_id: payload.case_id, verdict: null }])
+  assert.equal(summary.case_counts, null)
+  const index = await rpc(handler, 'runs/index', { agent_id: 'test-agent' })
+  assert.deepEqual(index.experiments[0].runs.map(row => row.run_id), [runId])
+  const overview = await rpc(handler, 'runs/overview')
+  assert.deepEqual(overview.agents[0].experiments, index.experiments)
   await assert.rejects(read({ case_id: 'U-OTHER-002' }), /run_read_failed/)
   lock({ run_id: '其他 Run', evaluation_cases: [{ case_id: payload.case_id }] })
   await assert.rejects(read(), /run_read_failed/)
@@ -1496,22 +1505,20 @@ test('Run 读取不阻塞服务，取消和失败返回明确错误', async t =>
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const { createAgentsHandler } = await loadServer()
-  write(join(root, 'runtime/adapters/dsh-container/run_record.py'), 'import time, json\ntime.sleep(0.25)\nprint(json.dumps({"experiments": []}))\n')
   const handler = createAgentsHandler(root)
   let settled = false
   const pending = handler('runs/index', { agent_id: 'test-agent' }, new AbortController().signal).then(result => { settled = true; return result })
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(settled, false, 'Python 子进程不应阻塞 Node 事件循环')
-  assert.equal((await pending).ok, true)
+  assert.equal(settled, false)
+  assert.deepEqual((await pending).value.experiments, [])
   const abort = new AbortController()
   const cancelled = handler('runs/index', { agent_id: 'test-agent' }, abort.signal)
   abort.abort()
-  assert.equal((await cancelled).ok, false)
-  write(join(root, 'runtime/adapters/dsh-container/run_record.py'), 'import sys\nprint("broken run", file=sys.stderr)\nsys.exit(1)\n')
+  assert.equal((await cancelled).error.code, 'aborted')
+  write(join(root, 'evolution/runs'), '此处应为目录')
   const failed = await handler('runs/index', { agent_id: 'test-agent' }, new AbortController().signal)
   assert.equal(failed.ok, false)
   assert.equal(failed.error.code, 'run_read_failed')
-  assert.match(failed.error.details.reason, /broken run/)
+
 })
 
 test('智能体详情异步解析真实评测合同，损坏业务 Harness 返回失败且不读历史目录', async () => {
