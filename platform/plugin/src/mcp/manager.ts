@@ -302,10 +302,6 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       const assertion = businessGroupRequests.get(req)
       return assertion ? withDraftInstance(assertion.binding, run) : run()
     },
-    exchangeWorkflow: (payload: unknown, signal: AbortSignal) => {
-      if (!compositionHandler) throw new Error('编排服务未装载')
-      return compositionHandler('exchangeWorkflow', payload, signal, undefined as never)
-    },
     withGroupRequest: <T>(req: any, method: string, run: () => Promise<T>, rpcRequest: any) => {
       const publication = sourceRequests.get(req)
       if (publication) {
@@ -318,7 +314,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       }
       const assertion = businessGroupRequests.get(req)
       if (!assertion) return managementDispatch(assetRoot, run)
-      if (method !== 'hep/workflow/exchange' && control.isUnrestrictedInstance(assertion.binding)) {
+      if (control.isUnrestrictedInstance(assertion.binding)) {
         const scopedRun = () => withDraftInstance(assertion.binding, run)
         const context = assertion.context
         if (!context) return managementDispatch(assetRoot, scopedRun)

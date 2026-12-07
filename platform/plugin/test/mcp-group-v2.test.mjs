@@ -459,6 +459,7 @@ test('分组 HTTP 路由在实例上下文内生成快照，草稿发现和调�
   saveDraftBinding(root, { ...binding, compositions: [{ id: 'policy-change', config: { toolName: 'policy_change' } }] })
   const tools = () => inspectDraftBinding(root).compositions.map(item => ({ name: item.config.toolName, inputSchema: { type: 'object' } }))
   const raw = { id: 'raw', serverName: 'raw', enabled: true, url: await fixtureMcp(t, 'raw', []), tools: { mode: 'all', names: [] } }
+  let legacyInvocations = 0
   const groups = [{ id: 'drafts', members: [{ serverId: 'platform-compositions', names: ['policy_change'] }, { serverId: 'raw', names: ['echo'] }] }]
   const { origin, token } = await groupServer(t, manager, [], groups, [], [], {
     servers: { get: () => [{ id: 'platform-compositions', serverName: 'compositions', enabled: true,
@@ -466,6 +467,7 @@ test('分组 HTTP 路由在实例上下文内生成快照，草稿发现和调�
       platformComposition: true, publishedTools: tools(), tools: { mode: 'selected', names: tools().map(item => item.name) } }, raw] },
     platformClient: { listTools: async () => ({ tools: tools() }),
       callTool: async request => { assert.ok(tools().some(item => item.name === request.name)); return { content: [{ type: 'text', text: 'draft-ok' }] } } },
+    exchangeWorkflow: () => { legacyInvocations++; return {} },
     withGroupTransport: (req, run) => withDraftInstance({ ...binding, instanceId: req.headers['x-test-instance'] || 'other' }, run),
   })
   const open = async instance => {
@@ -477,6 +479,17 @@ test('分组 HTTP 路由在实例上下文内生成快照，草稿发现和调�
     return value
   }
   const [selected, other] = await Promise.all([open('acceptance'), open('other')])
+  const retiredMethod = (headers = {}) => fetch(new URL('/mcp/groups/drafts/v2', origin), {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 17, method: 'hep/workflow/exchange', params: {} }),
+  })
+  assert.equal((await retiredMethod()).status, 401)
+  const retired = await retiredMethod({ Authorization: `Bearer ${token}` })
+  const body = await retired.text()
+  const reply = JSON.parse(body.split('\n').find(line => line.startsWith('data:'))?.slice(5) ?? body)
+  assert.equal(reply.id, 17)
+  assert.equal(reply.error.code, -32601)
+  assert.equal(legacyInvocations, 0)
   assert.deepEqual((await selected.listTools()).tools.map(item => item.name), ['policy_change', 'echo'])
   assert.deepEqual((await other.listTools()).tools.map(item => item.name), ['echo'])
   assert.equal((await selected.callTool({ name: 'policy_change', arguments: {} })).content[0].text, 'draft-ok')

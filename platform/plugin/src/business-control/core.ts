@@ -59,7 +59,6 @@ shared.signedRuntimeSessions ??= new AsyncLocalStorage<boolean>()
 export function currentBusinessContext(): BusinessContext | undefined { return shared.contexts.getStore() }
 export function withBusinessContext<T>(context: BusinessContext, fn: () => T): T { return shared.contexts.run(context, fn) }
 /** 仅在平台核验 Runtime 的接入凭据与绑定后使用；Session 事实仍由业务 Runtime 持有。 */
-export function hasSignedRuntimeSession(): boolean { return shared.signedRuntimeSessions.getStore() === true }
 export function withSignedRuntimeSession<T>(fn: () => T): T { return shared.signedRuntimeSessions.run(true, fn) }
 export function getBusinessControl(assetRoot: string, stateRoot?: string): BusinessControl {
   const root = resolve(assetRoot), selectedStateRoot = stateRoot ?? shared.stateRoots.get(root)

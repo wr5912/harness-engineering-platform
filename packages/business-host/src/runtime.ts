@@ -129,18 +129,17 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       const outgoing = new Request(input, { ...init, method, headers, redirect: 'error' })
       let requestDigest: string | undefined
       let provenanceKey: Buffer | undefined
-      let signed = !unrestricted
+      const signed = !unrestricted
       if (method === 'POST' && (signed || kind === 'group')) {
         const body = await outgoing.clone().text()
         if (Buffer.byteLength(body) > 64 * 1024) throw new Error('业务 MCP 请求体超过 64 KiB')
         const rpc = JSON.parse(body)
-        signed ||= kind === 'group' && rpc?.method === 'hep/workflow/exchange'
         if (!signed && kind === 'group' && rpc?.method === 'tools/call' && context?.callerModel) {
           try { provenanceKey = readBusinessSecret(connection.businessConfig.sharedSecretFile) } catch { /* Bearer access does not require a signing key. */ }
         }
         if (signed || provenanceKey) requestDigest = businessRpcDigest(rpc)
       }
-      const routing = unrestricted && !signed ? {
+      const routing = unrestricted ? {
           agentId: connection.businessConfig.binding.agentId, instanceId: connection.businessConfig.binding.instanceId,
           ...(context?.scope.sessionId ? { sessionId: context.scope.sessionId } : {}),
           ...(context?.invocationId ? { invocationId: context.invocationId } : {}),

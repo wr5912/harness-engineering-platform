@@ -15,7 +15,7 @@ import type { CompositionExecutionContext } from './extension.ts'
 import { createRegistry, compositionInput, executeComposition, dryRunComposition, compositionStructure, compositionVersion, compositionImplementationDigest, compositionContractCatalogs, compositionContractDrift, saveRegistry, type McpRegistry } from './executor.ts'
 import { callOpenApiOperation, limitedText, loadOpenApi, normalizeConnection, publicConnection, validateSpecUrl, type CredentialRef } from './openapi.ts'
 import { managedDispatch, managementDispatch, type ManagedDispatch } from './control.ts'
-import { currentBusinessContext, getBusinessControl, hasSignedRuntimeSession } from '../business-control/core.ts'
+import { currentBusinessContext, getBusinessControl } from '../business-control/core.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
 import { workflowRuns } from './workflow-runs.ts'
 import { lfxDependencies } from './lfx-assets.ts'
@@ -336,25 +336,6 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
   const executions = createCompositionExecutionStore(assetRoot)
   const handler: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
     try {
-      if (endpoint === 'exchangeWorkflow') {
-        const context = currentBusinessContext()
-        if (!hasSignedRuntimeSession() || !context?.scope.sessionId || !registry.extension?.exchangeWorkflow) {
-          return failure('workflow_exchange_unavailable', '工作流需要已验证的业务会话')
-        }
-        return success(await registry.extension.exchangeWorkflow(payload, context, signal, async (selection, matches) => {
-          const entry = readCompositions(compositionsFile).catalog.compositions.find(item => item.id === selection.compositionId)
-          if (!entry?.publishedVersionId || !entry.published || !matches(entry.published)) {
-            throw new Error('尚未发布所需的业务工作流版本')
-          }
-          const run = await handler('callPublishedComposition', { ...selection, versionId: entry.publishedVersionId }, signal, peer)
-          if (!run.ok) throw new Error(run.error.message)
-          return run.value
-        }, runId => {
-          registry.access!.assertRunRead(context, runId)
-          const run = workflowRuns(assetRoot).inspect(runId)
-          return run && { status: run.status, result: run.status === 'completed' ? run.result : undefined }
-        }))
-      }
       if (endpoint.startsWith('control/')) return controlHandler(endpoint.slice('control/'.length), payload, signal, peer)
       if (registry.extension) registry.threat = registry.extension.threat
       if (endpoint === 'connectionGet') {
