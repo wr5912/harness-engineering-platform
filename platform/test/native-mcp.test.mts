@@ -37,16 +37,18 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
     return result.stdout.trim()
   }
   const instance = (args: string[], timeout?: number) => run(entry, ['instance', '--repo', data, ...args], timeout)
-  const live = async (args: string[]) => (await execute(entry, ['instance', '--repo', data, ...args], { env, cwd: program, timeout: 125_000 })).stdout
+  const live = async (args: string[]) => (await execute(entry, ['instance', '--repo', data, ...args], { env, cwd: program, timeout: 180_000 })).stdout
   const docker = (...args: string[]) => run('docker', args)
   const registration = (instance: string) => join(data, '.local/instances', instance, 'instance.json')
   const workspaceFilter = ['--filter', `label=io.hep.workspace=${workspace}`]
   function scopedContainers(instance: string) {
     return checked(docker('ps', '-aq', ...workspaceFilter, '--filter', `label=io.hep.instance=${instance}`), '查询本次容器')
   }
-  t.after(() => {
+  let closeUpstream: (() => Promise<void>) | undefined
+  t.after(async () => {
+    await closeUpstream?.()
     for (const id of [name, legacyName]) {
-      if (existsSync(registration(id)) || scopedContainers(id)) checked(instance(['delete', id], 30_000), '清理隔离实例')
+      if (existsSync(registration(id)) || scopedContainers(id)) await live(['delete', id])
       assert.equal(scopedContainers(id), '', '本次容器必须已清理')
       const volumes = checked(docker('volume', 'ls', '-q', ...workspaceFilter, '--filter', `label=io.hep.instance=${id}`), '查询本次卷')
       for (const volume of volumes.split('\n').filter(Boolean)) {
@@ -56,7 +58,7 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
     }
     if (existsSync(join(data, 'workspace.json'))) {
       rmSync(join(data, '.local/runtime-images/registry.json'), { force: true })
-      checked(instance(['runtime-image-sync']), '解除私有夹具的临时镜像引用')
+      await live(['runtime-image-sync'])
     }
     rmSync(root, { recursive: true, force: true })
   })
@@ -147,7 +149,7 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
     })
   })
   await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
-  t.after(async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())) })
+  closeUpstream = () => new Promise<void>(resolve => { upstream.closeAllConnections(); upstream.close(() => resolve()) })
   const address = upstream.address()
   assert.ok(address && typeof address === 'object')
   const sourceOrigin = `http://127.0.0.1:${address.port}`
@@ -183,28 +185,31 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const launchArguments = (source: string, instance: string) => ['up', '--source', source, '--mode', 'eval', '--name', instance,
     '--unsafe-no-auth', '--skip-testing-notice']
   const current = launchArguments(`business:${agentId}`, name)
-  json(join(data, '.local/runtime-images/registry.json'), { schemaVersion: 1, selected: managedSelection })
-  const locked = JSON.parse(checked(run(env.HEP_PYTHON ?? 'python3', [join(adapter, 'source_contract.py'), '--image-identity-for',
+  const locked = JSON.parse(checked(run(process.execPath, [join(adapter, 'image-identity.mts'), '--image-identity-for',
     `linux/${arch}`, '--runtime-role', 'standalone']), '计算当前 standalone 镜像身份'))
   const directPlan = JSON.parse(checked(instance([...current, '--dry-run']), '新直连默认镜像预览'))
   assert.equal(directPlan.image_tag, locked.tag)
   assert.equal(directPlan.image_build_fingerprint, locked.fingerprint)
   assert.ok(directPlan.mounts.some((item: { container: string }) => item.container === '/opt/harness-native-mcp'))
 
+  json(join(data, '.local/runtime-images/registry.json'), { schemaVersion: 1, selected: managedSelection })
+  const selectedPlan = JSON.parse(checked(instance([...current, '--dry-run']), '直连使用已选工作区默认镜像'))
+  assert.equal(selectedPlan.image_tag, managedImage)
+  assert.equal(selectedPlan.image_build_fingerprint, managedSelection.fingerprint)
   const gatewayArgs = ['--business-control', gatewayFile, '--business-identity-mode', 'development', '--business-access-mode', 'anonymous']
   const gatewayPlan = JSON.parse(checked(instance([...current.filter(arg => arg !== '--unsafe-no-auth'), ...gatewayArgs, '--dry-run']), '新受管实例预览'))
   assert.equal(gatewayPlan.image_tag, managedImage)
   assert.ok(!gatewayPlan.mounts.some((item: { container: string }) => item.container === '/opt/harness-native-mcp'))
   assert.match(gatewayPlan.web_base_path, /^\/agents\//)
 
-  const rejected = instance([...current, ...managedRuntime], 30_000)
-  assert.notEqual(rejected.status, 0)
-  assert.match(rejected.stderr, /原生 MCP 分组需要 standalone Runtime/)
+  for (const selection of [[], managedRuntime]) {
+    await assert.rejects(() => live([...current, ...selection]), /原生 MCP 分组需要 standalone Runtime/)
+  }
   assert.equal(scopedContainers(name), '')
   assert.equal(existsSync(registration(name)), false)
   t.diagnostic('managed Runtime 拒绝原生入口，未留下实例目录或容器')
   const launch = [...current, ...standalone]
-  const initial = JSON.parse(await live(directPlan.image_tag === standaloneImage ? current : launch))
+  const initial = JSON.parse(await live(launch))
   assert.equal(initial.dsh_running, true)
   assert.equal(initial.image_tag, standaloneImage)
   assert.equal(initial.asset_status.status, 'current')

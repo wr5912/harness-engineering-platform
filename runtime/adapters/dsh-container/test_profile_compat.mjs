@@ -71,7 +71,7 @@ test('selected vendored Bundle projects offline and migrates only its controlled
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('existing verification profiles replace the retired MCP module and keep user settings', () => {
+test('验证 HOME 保留可用的来源入口，仅迁移到镜像内实际存在的替代模块', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-mcp-profile-'))
   try {
     const path = join(dir, 'cordis.patch.yml')
@@ -80,8 +80,19 @@ test('existing verification profiles replace the retired MCP module and keep use
     const row = `    name: '${oldUrl}' # 保留行内备注`
     const settings = `# 中文备注 ${oldUrl}\r\n- insert:\r\n  - id: mcp-session-manager\r\n${row}\r\n    config: { sharedToken: saved-value }\r\n`
     writeFileSync(path, settings)
-    migrateVerificationMcpClient(path)
-    migrateVerificationMcpClient(path)
+    const managed = join(dir, 'dsh-managed/mcp-manager')
+    const standalone = join(dir, 'dsh-standalone')
+    mkdirSync(managed, { recursive: true })
+    mkdirSync(standalone)
+    migrateVerificationMcpClient(path, dir)
+    assert.equal(readFileSync(path, 'utf8'), settings)
+    writeFileSync(join(managed, 'index.mjs'), '')
+    writeFileSync(join(standalone, 'mcp-client-manager.js'), '')
+    migrateVerificationMcpClient(path, dir)
+    assert.equal(readFileSync(path, 'utf8'), settings)
+    rmSync(join(managed, 'index.mjs'))
+    migrateVerificationMcpClient(path, dir)
+    migrateVerificationMcpClient(path, dir)
     assert.equal(readFileSync(path, 'utf8'), settings.replace(row, row.replace(oldUrl, newUrl)))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
