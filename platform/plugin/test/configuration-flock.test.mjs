@@ -7,6 +7,7 @@ import test from 'node:test'
 import { once } from 'node:events'
 import { openConfigLock, tryConfigLock } from '../../env/file-lock.mts'
 import { build } from 'esbuild'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'hep-configuration-lock-build-'))
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
@@ -24,8 +25,8 @@ const { readConfiguration, updateConfiguration, createBusinessControlHandler, up
 const owner = { principal: { kind: 'owner' } }
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-configuration-lock-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-configuration-lock-')
+  t.after(overrideProgramRoot(program))
   const path = join(root, 'config/business-access.json')
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local/config-locks'), { recursive: true })
@@ -59,8 +60,8 @@ test('外接登记文件锁阻止保存，释放后原修订仍可保存', t => 
 })
 
 test('首次登记保留初始化配置目录的行为', t => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-initial-external-registration-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-initial-external-registration-')
+  t.after(overrideProgramRoot(program))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-first-registration' }))
   const saved = externalSave(root)
   assert.deepEqual(saved.policy.subjects, ['platform-owner'])

@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 
 async function fixture(t) {
   const previousEntry = process.env.HARNESS_DSH_ENTRY
   process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
   t.after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry })
-  const root = await mkdtemp(join(tmpdir(), 'business-mcp-execution-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'business-mcp-execution-')
+  t.after(overrideProgramRoot(program))
   await symlink(join(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'dir')
   const { managerSources } = await import('../build.mjs')
   const output = join(root, 'execution.mjs')

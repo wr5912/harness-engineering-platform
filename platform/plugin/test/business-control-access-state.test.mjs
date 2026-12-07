@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 import vm from 'node:vm'
 import { build } from 'esbuild'
+import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
 
 const require = createRequire(import.meta.url)
 const buildRoot = mkdtempSync(join(tmpdir(), 'gateway-access-state-build-'))
@@ -26,8 +27,8 @@ const operations = [
 ]
 
 async function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'gateway-access-state-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'gateway-access-state-')
+  t.after(overrideProgramRoot(program))
   const config = { schemaVersion: 1, enabled: true,
     agents: [{ agentId: 'soc', enabled: true, subjects: ['subject-a', 'subject-b'], actions: ['*'], serverIds: ['soc'], sourceDigest: binding.sourceDigest }],
     operations, authentication: { endpoint: 'https://identity.example/auth' }, identityTrust: { endpoint: 'https://identity.example/trust' },
