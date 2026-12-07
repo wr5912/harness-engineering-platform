@@ -97,7 +97,10 @@ test('编排只列一次，草稿与发布状态并存且发布版本仍可选�
   const list = () => ui.nodes().find(node => node.props?.['aria-label'] === '工具编排列表')
   const rows = () => ui.nodes(list()).filter(node => node.type === 'li')
   assert.equal(rows().length, 3)
-  assert.match(ui.text(rows()[0]), /已发布.*正在编辑/)
+  const states = row => ui.nodes(row).filter(node => node.props?.['data-state']).map(node => [node.props['data-state'], ui.text(node)])
+  assert.deepEqual(states(rows()[0]), [['published', '已发布'], ['draft', '有草稿']])
+  assert.deepEqual(states(rows()[1]), [['published', '已发布']])
+  assert.deepEqual(states(rows()[2]), [['draft', '有草稿']])
   assert.equal(ui.nodes(list()).filter(node => node.type === 'section').length, 1)
   const versions = () => ui.nodes().find(node => node.props?.label === '编排版本')
   assert.equal(versions().props.value, 'draft')
@@ -300,13 +303,13 @@ test('失败阶段不提示普通续跑，快速完成分支直接准备回写�
 test('阶段续接保留原未知执行身份，恢复核对不会覆盖新带入的Run或再次派发', async t => {
   const calls = []
   const saved = { execution_id: 'graph-original', selection_key: 'threat-infer:draft:', asset: 'run-original', payload: {}, state: 'unknown' }
-  let stored = JSON.stringify({ [saved.selection_key]: saved })
+  const storage = new Map([['hep:mcp-composition-executions:http://127.0.0.1:3090/hep/:legacy', JSON.stringify({ [saved.selection_key]: saved })]])
   const ui = await page({ call: async (_channel, endpoint, payload) => {
     calls.push({ endpoint, payload })
     if (endpoint === 'mcp/executeComposition') return { ok: true, value: { ok: true, result: { run_id: 'run-new', phase_status: 'completed', status: 'evidence_ready', route: 'five_source' } } }
     if (endpoint === 'mcp/compositionExecution') return { ok: true, value: { state: 'unknown', message: '原执行结果待核对' } }
     return { ok: true, value: state }
-  } }, { getItem: () => stored, setItem: (_key, value) => { stored = value } }); t.after(ui.dispose)
+  } }, { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }); t.after(ui.dispose)
   ui.nodes().find(node => node.type === 'button' && ui.text(node).startsWith('threat-collectthreat-collect')).props.onClick(); ui.render()
   ui.nodes().find(node => node.props?.['aria-label'] === '组合事件 ID').props.onChange({ target: { value: 'INC-20261015-000001' } }); ui.render()
   ui.button('实际执行组合工具').props.onClick(); await tick(); ui.render()

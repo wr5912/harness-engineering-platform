@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
 import { createPlatformHandler } from '../lib/index.js'
 import { createPlatformContext } from '../lib/context.js'
 import { apply as applyEvaluation } from '../lib/evaluation.js'
@@ -92,14 +93,14 @@ test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录
     instances: async () => ({ ok: false, error: { message: 'Docker 暂不可用' } }),
     mcp: async () => ({ ok: true, value: { connections: [] } }),
   }
-  applyEvaluation({
-    provide(name, value) { this[name] = value },
-    effect(setup) { setup() },
-    platformContext: createPlatformContext(root),
-    platformPersistence: { evaluation: { recent() { assert.fail('文件评测不使用 PostgreSQL') } } },
-    platformWeb: { notify() {}, register(_owner, route, handler) { domains[route] = handler } },
-    extend: () => ({ connection: { fetch: { register() {} } } }),
-  })
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.provide('platformContext', createPlatformContext(root))
+  ctx.provide('platformPersistence', { evaluation: { recent() { assert.fail('文件评测不使用 PostgreSQL') } } })
+  ctx.provide('platformWeb', { notify() {}, register(_owner, route, handler) { domains[route] = handler } })
+  ctx.provide('webServer', {})
+  ctx.provide('connection', { fetch: { register() {} } })
+  applyEvaluation(ctx)
   const handler = createPlatformHandler(root, domains)
   const signal = new AbortController().signal
   const response = await handler('home', {}, signal)
