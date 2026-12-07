@@ -9,11 +9,12 @@ import { workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 import { dataStatePaths, isDataState } from './state.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { bundlePaths } from './bundle-layout.mts'
+import { managerHome } from '../manager-home.mts'
 
 type Target = { prefix: string; dataRoot: string; dryRun?: boolean; installDeps?: boolean; minimalData?: boolean; start?: boolean; cancelPrepare?: number }
 type File = { path: string; before: string | null; accepted?: (string | null)[]; content: string | null; mode: number }
 type Repository = { root: string; before: string; commit: string; bundle?: string; files: File[] }
-type Update = { repositories: Repository[]; artifacts: File[]; blobs?: Record<string, string>; sourceDataCommit?: string; dependencies?: { directory: string; archive: string; remove: string[]; bins: Record<string,string> }[] }
+type Update = { repositories: Repository[]; artifacts: File[]; blobs?: Record<string, string>; sourceDataCommit?: string; sourceManagerHomeCommit?: string; dependencies?: { directory: string; archive: string; remove: string[]; bins: Record<string,string> }[] }
 const dependencyRoots = ['platform/plugin', 'runtime/adapters/dsh-web']
 const changedDependencyRoots = (paths: string[]) => dependencyRoots.filter(directory => paths.some(path => path === `${directory}/package.json` || path === `${directory}/pnpm-lock.yaml`))
 const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
@@ -301,18 +302,31 @@ export function exportHistory(root: string, common?: string) {
   } finally { rmSync(temporary, { recursive: true, force: true }) }
 }
 
-/** 最小包只刷新管理身份、技能和参考资料，不导入完整仓库的业务资产或历史。 */
-export function refreshMinimalData(root: string, source: string) {
+function removeRetiredMinimalFiles(root: string, sources: string[], current: Map<string, string>) {
+  const readme = join(root, 'README.md')
+  const previous = existsSync(readme) && /管理助手资产来源：([0-9a-f]{40})。/.exec(readFileSync(readme, 'utf8'))?.[1]
+  if (!previous) return
+  const history = sources.find(repo => spawnSync('git', ['-C', repo, 'cat-file', '-e', `${previous}^{commit}`]).status === 0)
+  if (!history) return
+  const installed = treeEntries(root, 'HEAD')
+  const retired = [...treeEntries(history, previous)].filter(([name, entry]) =>
+    /^(?:docs|skills|\.agents\/skills)\//.test(name) && !current.has(name) && installed.get(name) === entry)
+  if (retired.length) git(root, 'rm', '--ignore-unmatch', '--', ...retired.map(([name]) => name))
+}
+
+/** 最小包只刷新管理身份、技能和参考资料；旧管理文件按原来源退出，现场自建资料按原路径保留。 */
+export function refreshMinimalData(root: string, source: string, previousSource = source) {
   const commit = head(source)
   const skills = git(source, 'ls-tree', commit, '--', 'skills').length ? 'skills' : '.agents/skills'
-  const obsolete = skills === 'skills' ? '.agents/skills' : 'skills'
-  git(root, 'rm', '-r', '--ignore-unmatch', '--', obsolete)
-  for (const path of ['AGENTS.md', skills, 'docs']) {
-    rmSync(join(root, path), { recursive: true, force: true })
-    const archive = git(source, 'archive', commit, '--', path)
-    run('tar', ['-xf', '-', '-C', root], undefined, archive)
-    git(root, 'add', '-A', '--', path)
-  }
+  const paths = ['AGENTS.md', skills, 'docs']
+  const available = git(source, 'ls-tree', '--name-only', '-z', commit, '--', ...paths).toString().split('\0')
+  if (!paths.every(path => available.includes(path))) throw new Error('最小更新缺少固定管理来源的 AGENTS.md、技能目录或 docs')
+  const files = new Map([...treeEntries(source, commit)].filter(([name]) =>
+    paths.some(path => name === path || name.startsWith(path + '/'))))
+  removeRetiredMinimalFiles(root, [source, previousSource], files)
+  const archive = git(source, 'archive', commit, '--', ...paths)
+  run('tar', ['-xf', '-', '-C', root], undefined, archive)
+  git(root, 'add', '--', ...files.keys())
   writeFileSync(join(root, 'README.md'), `# 最小初始化数据工作区\n\n管理助手资产来源：${commit}。不包含完整数据仓库的业务智能体和实验历史；部署更新保留现场配置、会话与自行创建的资产。\n`)
   git(root, 'add', 'README.md')
   if (git(root, 'diff', '--cached', '--name-only').length) git(root, '-c', 'user.name=HEP Deployment', '-c', 'user.email=deployment@localhost', 'commit', '-qm', `更新最小管理资产，来源 ${commit}`)
@@ -403,9 +417,10 @@ export function applyUpdate(target: Target, update: Update) {
       if (current !== desired || current !== null && (statSync(path).mode & 0o777) !== file.mode) changed.push({ path, file, before: current === null ? null : readFileSync(path), mode: current === null ? file.mode : statSync(path).mode & 0o777, repo: index })
     }
   }
-  const report = { status: target.dryRun ? 'planned' : 'unchanged', activation: 'pending', files: changed.length, bytes: changed.reduce((n, x) => n + (content(x.file)?.length ?? 0), 0), commits: update.repositories.map(x => ({ before: x.before, commit: x.commit })), sourceDataCommit: update.sourceDataCommit, minimalData: !!target.minimalData, dependencies: dependencyDirectories, revalidatedArtifacts: state.revalidated, revalidatedSources: Object.keys(state.sources),
+  const report = { status: target.dryRun ? 'planned' : 'unchanged', activation: 'pending', files: changed.length, bytes: changed.reduce((n, x) => n + (content(x.file)?.length ?? 0), 0), commits: update.repositories.map(x => ({ before: x.before, commit: x.commit })), sourceDataCommit: update.sourceDataCommit, sourceManagerHomeCommit: update.sourceManagerHomeCommit, minimalData: !!target.minimalData, dependencies: dependencyDirectories, revalidatedArtifacts: state.revalidated, revalidatedSources: Object.keys(state.sources),
     warnings: indexes.filter(state => state.staged.size).map(state => `${state.repo.root} 有 ${state.staged.size} 项暂存路径，更新保留其原始条目`), backup: undefined as string | undefined }
-  if (target.dryRun || !changed.length && !dependencyDirectories.length && !state.revalidated.length && !Object.keys(state.sources).length && update.repositories.every(repo => repo.before === repo.commit)) return report
+  const managerSourceChanged = !!update.sourceManagerHomeCommit && (manifest.data?.sourceManagerHomeCommit !== update.sourceManagerHomeCommit || manifest.data?.sourceCommit !== update.sourceDataCommit)
+  if (target.dryRun || !managerSourceChanged && !changed.length && !dependencyDirectories.length && !state.revalidated.length && !Object.keys(state.sources).length && update.repositories.every(repo => repo.before === repo.commit)) return report
   const lock = workspaceLocalPath(target.prefix, 'deploy-update.lock')
   mkdirSync(lock) // 同一安装不允许并行更新。
   const backup = workspaceLocalPath(target.prefix, 'deploy-updates', randomUUID())
@@ -482,6 +497,8 @@ export function applyUpdate(target: Target, update: Update) {
     }
     manifest.package.commit = update.repositories[0].commit; manifest.data.commit = update.repositories[1].commit
     if (update.sourceDataCommit) { manifest.data.sourceCommit = update.sourceDataCommit; manifest.data.minimal = !!target.minimalData }
+    if (update.sourceManagerHomeCommit) manifest.data.sourceManagerHomeCommit = update.sourceManagerHomeCommit
+    else if (!target.minimalData) delete manifest.data.sourceManagerHomeCommit
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
     for (const entry of changed) if (digest(entry.path) !== (entry.file.content === null ? null : hash(content(entry.file)!))) throw new Error('更新后文件摘要不符')
     // 修复后继续激活时，保留原会话快照并跟随本次已核对的提交。
@@ -530,6 +547,8 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
       () => [workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString()).join('\n'))
     .replace("import { bundlePaths } from './bundle-layout.mts'", `const bundlePaths = ${JSON.stringify(bundlePaths)}`)
     .replace("import { dataStatePaths, isDataState } from './state.mts'", `const dataStatePaths = ${JSON.stringify(dataStatePaths)}; const isDataState = ${isDataState.toString()}`)
+    // 来源 HOME 只在发送端解析。远端工作树接收冻结内容，不解析本机的管理身份。
+    .replace("import { managerHome } from '../manager-home.mts'", '')
     .replace("import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'", platformAddressArgs.toString())
   const remote = (expression: string) => {
     const command = `HEP_ROOT=${quote(target.prefix)} . ${quote(join(target.prefix, 'bin/hep-env.sh'))} && ${quote(join(target.prefix, 'runtime/node/bin/node'))} --input-type=module-typescript -`
@@ -541,7 +560,9 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
   const temporary = mkdtempSync(join(tmpdir(), 'hep-update-'))
   try {
     const fullDataRoot = dataRoot
+    let dataHistorySource = fullDataRoot
     const sourceDataCommit = head(dataRoot)
+    let sourceManagerHomeCommit: string | undefined
     // 现场初始化提交未必属于完整仓库；导入缺少的对象，不改本地工作树与分支。
     if (!target.minimalData && spawnSync('git', ['-C', dataRoot, 'cat-file', '-e', state.data]).status !== 0) {
       const common = state.dataHistory.find((id: string) => spawnSync('git', ['-C', dataRoot, 'cat-file', '-e', id]).status === 0)
@@ -555,7 +576,11 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
       const bundle = join(temporary, 'minimal.bundle')
       writeFileSync(bundle, Buffer.from(remote(`exportHistory(${JSON.stringify(target.dataRoot)})`), 'base64'))
       git(root, 'fetch', '--no-tags', bundle, 'HEAD'); git(root, 'reset', '--hard', state.data)
-      refreshMinimalData(root, dataRoot); dataRoot = root
+      const home = managerHome(fullDataRoot)
+      // 历史合仓来源按数据提交读取；现行五仓从独立管理 HOME 的已提交资产生成最小更新。
+      dataHistorySource = existsSync(join(home, '.git')) ? home : fullDataRoot
+      sourceManagerHomeCommit = refreshMinimalData(root, dataHistorySource, fullDataRoot)
+      dataRoot = root
     }
     const repositories = [programRoot, dataRoot].map((root, index): Repository => {
       const before = index === 0 ? state.program : state.data, commit = head(root)
@@ -578,8 +603,8 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
         const file: File = { path, before: old ? hash(old) : null, content: next ? next.toString('base64') : null, mode: mode === '100755' ? 0o755 : 0o644 }
         const dirty = index === 1 ? state.dirtyData.find((item: any) => item.path === path) : undefined
         if (dirty?.blob && dirty.sha256 !== file.before && dirty.sha256 !== (next ? hash(next) : null)) {
-          const history = git(fullDataRoot, 'log', '--format=', '--raw', '--no-abbrev', 'HEAD', '--', path).toString()
-          if (history.split(/\s+/).includes(dirty.blob) && hash(git(fullDataRoot, 'cat-file', 'blob', dirty.blob)) === dirty.sha256) file.accepted = [dirty.sha256]
+          const history = git(dataHistorySource, 'log', '--format=', '--raw', '--no-abbrev', 'HEAD', '--', path).toString()
+          if (history.split(/\s+/).includes(dirty.blob) && hash(git(dataHistorySource, 'cat-file', 'blob', dirty.blob)) === dirty.sha256) file.accepted = [dirty.sha256]
         }
         return file
       })
@@ -614,7 +639,7 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
     for (const file of [...repositories.flatMap(repo => repo.files), ...artifacts]) if (file.content !== null) {
       const id = hash(Buffer.from(file.content, 'base64')); blobs[id] = file.content; file.content = `@${id}`
     }
-    const compressed = encodeUpdate({ repositories, artifacts, sourceDataCommit, dependencies, blobs })
+    const compressed = encodeUpdate({ repositories, artifacts, sourceDataCommit, sourceManagerHomeCommit, dependencies, blobs })
     console.error(`增量包 ${compressed.length} 字节；两仓 Git 差异 ${repositories.map(x => x.files.length).join('/')} 个文件；变化制品 ${artifacts.length} 个；不传镜像和运行状态，离线依赖增量 ${dependencies.length} 组`)
     if (target.start) remote(`activationSnapshot(${JSON.stringify(target)}, true)`)
     const wire = remote(`mkdtempSync(join(tmpdir(), 'hep-update-wire-'))`)

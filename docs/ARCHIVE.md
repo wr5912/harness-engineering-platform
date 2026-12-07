@@ -17,6 +17,15 @@
 - <a id="evidence-agentscope-defaults"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/runtime/agentscope-defaults-final.json`
 - <a id="evidence-cross-framework-formal"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/README.md`
 
+## 研究方法的历史来源
+
+管理助手 HOME 集中维护[决策样本](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/decision-samples.md)和[算力变体](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/compute-variants.md)研究方法。平台的决策样本读写、校验与导出见[当前数据契约](platform-design/03_存储架构与数据契约.md#当前决策样本与结构化阅读)。
+
+| 历史研究正文 | 程序仓回读命令 |
+| --- | --- |
+| 决策样本构建研究 | `git show '550ab412ab04de9fcb598dd371534e2270620499:docs/platform-design/14_决策样本构建研究.md'` |
+| 多形态 Harness 资产模型 | `git show '550ab412ab04de9fcb598dd371534e2270620499:docs/智能体多形态Harness资产模型设计方案.md'` |
+
 ## 文档与图稿索引
 
 | 原路径 | 内容 | 查看命令 |

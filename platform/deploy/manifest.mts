@@ -34,6 +34,10 @@ export interface ImageEntry {
 
 export interface DataEntry {
   commit?: string
+  /** 旧最小安装分别保留投影后的 commit、完整数据来源和管理资产来源。 */
+  minimal?: boolean
+  sourceCommit?: string
+  sourceManagerHomeCommit?: string
   dirty?: boolean
   sensitive: boolean
   workspaceId?: string
