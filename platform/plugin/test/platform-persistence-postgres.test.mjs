@@ -38,10 +38,11 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
   const root = new Context()
   const id = 'workspace-persistence-' + randomUUID()
   const local = corePostgresPaths(data, id)
-  let admin
+  let admin, external
   t.after(async () => {
     try {
       await root.fiber.dispose()
+      await external?.destroy()
       await admin?.destroy()
       purgeCorePostgres(local, image)
     } finally {
@@ -121,15 +122,28 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
   assert.equal(initial.usename, 'hep_runtime')
   assert.deepEqual(other, [], '同作用域的评测、实例和 MCP 查询共用一个应用角色连接')
 
+  const tables = async () => (await sql`select tablename from pg_tables where schemaname = 'hep' order by tablename`.execute(admin)).rows
+  const beforeTables = await tables()
+  external = createStore(readDatabaseUrl(local.adminUrlFile))
   const acquired = Promise.withResolvers(), release = Promise.withResolvers()
   const lock = admin.transaction().execute(async tx => {
     await sql`lock table hep.runs in access exclusive mode`.execute(tx)
+    await sql`select pg_advisory_xact_lock(41010)`.execute(tx)
     acquired.resolve()
     await release.promise
   })
-  let pending
+  let pending, externalJob, externalPid
   try {
     await acquired.promise
+    const ready = Promise.withResolvers()
+    externalJob = external.transaction().execute(async tx => {
+      ready.resolve((await sql`select pg_backend_pid() as pid`.execute(tx)).rows[0].pid)
+      await sql`select pg_advisory_xact_lock_shared(41010)`.execute(tx)
+      return (await sql`select count(*)::int as records from hep.runs`.execute(tx)).rows[0].records
+    })
+    externalPid = await Promise.race([ready.promise, externalJob.then(() => { throw Error('外部作业提前结束') })])
+    const externalWaits = async () => (await sql`select wait_event_type from pg_stat_activity where pid = ${externalPid}`.execute(admin)).rows[0]?.wait_event_type === 'Lock'
+    await until(externalWaits, '独立事务已在数据库等待，卸载前应能观察其工作进程')
     pending = queryRuns(service)
     await until(async () => (await sessions()).some(row => row.pid === initial.pid && row.wait_event_type === 'Lock'),
       '旧池的真实评测读取须等待锁定中的表')
@@ -148,17 +162,23 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
     await until(() => !root.platformPersistence, '卸载应停止提供 H14')
     await assert.rejects(async () => service.instances.check(), { code: 'persistence_closed' })
     assert.ok((await sessions()).some(row => row.pid === initial.pid), '已受理的旧查询在卸载期间仍能收尾')
+    assert.ok(await externalWaits(), 'H14 卸载期间保留不属于该服务的工作进程')
   } finally {
     release.resolve()
     await lock
   }
   assert.equal((await pending)[0].id, 'run-fixture')
+  assert.ok(await externalJob >= 1, '外部事务解除等待后实际完成工作')
   await root.loader.await()
   await until(async () => !(await sessions()).length, '卸载后旧池和轮换池都应断开连接')
   const reloaded = await mount()
   await root.loader.await()
   assert.equal(root.loader.resolve(reloaded).fiber.state, 2)
   assert.equal((await queryRuns(root.platformPersistence))[0].id, 'run-fixture')
+  await assert.rejects(async () => queryRuns(service), { code: 'persistence_closed' }, '重装后旧服务仍拒绝新的读取')
+  assert.deepEqual(await tables(), beforeTables, '卸载与重装保留全部 hep 表')
+  t.diagnostic(JSON.stringify({ workspace: id, previousPoolPid: initial.pid, externalJobPid: externalPid,
+    schemaTables: beforeTables.length, oldHandleAfterReload: 'persistence_closed', recoveredRun: 'run-fixture' }))
   assert.deepEqual((await sessions()).map(row => row.usename), ['hep_rotated_fixture'])
   await assert.rejects(root.platformComputeVariants.forManagement(owner, signal).training('restore', {'request-id':'unknown'}), /TRAINING_REQUEST_NOT_PREPARED/)
   const requests = root.platformPersistence.trainingRequests()

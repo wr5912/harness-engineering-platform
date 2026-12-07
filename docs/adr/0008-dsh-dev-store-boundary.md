@@ -2,7 +2,7 @@
 
 > 状态 **过渡中**。本决定适用于仍由 `dsh-dev` 执行容器生命周期的版本。v4.1 的 M6 将非 LFX 的平台 Python 执行器迁到 TypeScript；新入口完成同批安装、实例全生命周期、失败恢复和回滚验收后，将本文从现行入口移至归档。运行事实归属继续以 [ADR-0001](0001-data-ownership.md) 为准。
 
-选方案 C。保留 Python 的 Docker 生命周期、实例装载、端口监听核对和 SDK 启动流程。TS 的 `@hep/store` 承担运行事实的读写，Python 经 `hep instance state ... --json` 调用。统一路由直接把 `instance state` 交给 TS，其余实例子命令仍交给现有执行器。T20 提供迁移与事务，T21 实施分域切换。DSH 原生 HOME、会话及 Docker 卷按 ADR-0001 管理。
+托管实例的 `hep instance` 路由到 `dsh-dev` 执行器，由它协调 Docker 生命周期、实例装载、端口核对和 SDK 启动。Python 的 `InstanceRegistry` 和 TypeScript SDK 执行器均通过内部 Node 入口 `platform/store/instance-io-cli.mts` 访问 PostgreSQL 实例登记。程序按工作区配置选择后端，启用数据库后通过该入口调用 `@hep/store` 的事务，切换前从原登记文件读取和写入。DSH 原生 HOME、会话及 Docker 卷的归属见 [ADR-0001](0001-data-ownership.md)。
 
 现有执行器负责 Docker 与持久状态之间的补偿、HOME 恢复和真实监听确认，完整重写会扩大验证面。采用 JSON 接口能复用这些行为，并把平台、CLI 和 Python 的并发写入汇合到同一个事务入口。每次跨进程调用传入结构化请求和操作标识，保存失败阶段；端口占用和实例状态同时核对登记与实际宿主观察。
 
@@ -14,7 +14,7 @@ graph LR
   SDK[sdk-run] --> Worker[TS SDK 执行器]
   Stop[stop / delete / adopt] --> Docker[Docker 与原生 HOME]
   List[ps / url / logs] --> Observe[实际容器观察]
-  Register --> State[hep instance state --json]
+  Register --> State[instance-io-cli.mts]
   Switch --> State
   Worker --> State
   Stop --> State
