@@ -7,7 +7,7 @@ if [ "${1:-}" = deploy ]; then
   exec "$ROOT/dsh-deploy" "$@"
 fi
 case "${1:-}:${2:-}" in
-  mcp:*|paths:*|config:*|data:doctor|db:*|gc:*|doctor:*|--help:*|-h:*|--version:*|-v:*|:*) . "$ROOT/tool-env.sh" --node-only ;;
+  mcp:*|paths:*|config:*|data:*|db:*|gc:*|doctor:*|eval:record-decision|eval:export-decision|--help:*|-h:*|--version:*|-v:*|:*) . "$ROOT/tool-env.sh" --node-only ;;
   *) . "$ROOT/tool-env.sh" ;;
 esac
 exec "$HEP_NODE" "$ROOT/hep.mts" "$@"
