@@ -494,7 +494,8 @@ export async function updateRuntimeInstance(programRoot: string, dataRoot: strin
   const arch = nativeRuntimeArch()
   const problems = verifyImageInfo(targetInfo, { id: target.id, arch })
   if (problems.length) throw new Error(problems.join('；'))
-  const checked = verification(targetInfo, expected(programRoot, arch), arch, readState(dataRoot, environment))
+  const role = targetInfo.labels?.[runtimeRoleLabel] === 'managed' ? 'managed' : undefined
+  const checked = verification(targetInfo, expected(programRoot, arch, role), arch, readState(dataRoot, environment))
   const warnings = [...verifyImageInfo(targetInfo, { fingerprint: target.fingerprint }), ...checked.warnings]
   target = { ...record(targetInfo, arch, targetInfo.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']),
     ...(!dryRun ? retainProof(programRoot, dataRoot, targetInfo, arch, environment) : {}),
