@@ -179,7 +179,8 @@ browserTest('含扩展的克隆必须重新预览实际源码后才能准备平�
   const fx = await fixture(t), { page } = fx
   const source = join(fx.directory, 'with-extension')
   await mkdir(join(source, 'extensions/basic'), { recursive: true })
-  await writeFile(join(source, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [], extensions: [{ id: 'task-examples', path: 'extensions/basic' }] }))
+  const extension = { id: 'task-examples', path: 'extensions/basic', entry: 'extensions/basic/build.mjs' }
+  await writeFile(join(source, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [], extensions: [extension] }))
   await writeFile(join(source, 'extensions/basic/build.mjs'), '// 仅供只读确认的基础示例；验收使用注入的 prepare，不执行此文件。\n')
   execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'init', '-q', source])
   execFileSync('git', ['-C', source, 'add', '.'])
