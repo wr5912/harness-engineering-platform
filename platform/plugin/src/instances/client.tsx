@@ -1,3 +1,4 @@
+import { defaultReasoningEffort } from '../models/catalog.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { useQueuedRefresh } from '../realtime/refresh.ts'
@@ -258,7 +259,7 @@ const modelAllowed = (allowed: ModelRef[], value?: ModelRef | null) => Boolean(v
 const selectedModel = (catalog: ModelCatalog, allowed: ModelRef[], key: string): ModelSelection | null => {
   const ref = allowed.find(item => modelKey(item) === key)
   if (!ref) return null
-  const effort = modelRoute(catalog, ref)?.reasoning?.defaultEffort
+  const effort = defaultReasoningEffort(modelRoute(catalog, ref)?.reasoning)
   return { ...ref, ...(effort ? { reasoningEffort: effort } : {}) }
 }
 const modelIssue = (catalog: ModelCatalog | undefined, allowed: ModelRef[], value?: ModelSelection | null) => {

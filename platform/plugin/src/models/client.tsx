@@ -1,4 +1,5 @@
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
+import { defaultReasoningEffort } from './catalog.ts'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
 import type { ModelCatalog, ModelSelection } from '@deepseek-ai/dsh-api-session-controller'
@@ -34,7 +35,7 @@ export const selectedFromKey = (catalog: ModelCatalog, key: string, previous: Mo
   if (!found) return null
   const reasoning = route(catalog, found)?.reasoning
   const effort = previous && modelKey(previous) === key && previous.reasoningEffort
-    && reasoning?.efforts.some(item => item.id === previous.reasoningEffort) ? previous.reasoningEffort : reasoning?.defaultEffort
+    && reasoning?.efforts.some(item => item.id === previous.reasoningEffort) ? previous.reasoningEffort : defaultReasoningEffort(reasoning)
   return { ...found, ...(effort ? { reasoningEffort: effort } : {}) }
 }
 

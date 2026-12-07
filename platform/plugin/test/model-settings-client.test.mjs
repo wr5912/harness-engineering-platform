@@ -12,7 +12,7 @@ vm.runInNewContext(compiled.outputFiles[0].text, { module, exports: module.expor
 const { businessConnectionState, businessDefaultState, modelPolicyIssue, platformDefaultState, selectedFromKey, statusAfterRead } = module.exports
 const catalog = { default: { provider: 'provider-a', model: 'model-1' }, routableProviders: ['provider-a'], failures: [],
   groups: [{ id: 'provider-a', name: '服务 A', models: [
-    { id: 'model-1', name: '模型一', reasoning: { efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }], defaultEffort: 'low' } },
+    { id: 'model-1', name: '模型一', reasoning: { efforts: [{ id: 'off', name: '关' }, { id: 'low', name: '低' }, { id: 'high', name: '高' }], defaultEffort: 'low' } },
     { id: 'model-2', name: '模型二', reasoning: { efforts: [{ id: 'medium', name: '中' }], defaultEffort: 'medium' } },
   ] }] }
 const ref = model => ({ provider: 'provider-a', model })
@@ -25,12 +25,12 @@ test('业务默认直接从当前可用目录选择，目录漂移后必须重�
   assert.match(modelPolicyIssue(catalog, [ref('model-1')], { ...ref('model-1'), reasoningEffort: 'invalid' }), /推理档位/)
 })
 
-test('默认模型选择保留同模型原推理档位，切换模型采用新模型默认档位', () => {
+test('切换模型时在原生支持的范围内默认关闭推理，同模型保留显式档位', () => {
   const high = { ...ref('model-1'), reasoningEffort: 'high' }
   const selected = (key, previous) => JSON.parse(JSON.stringify(selectedFromKey(catalog, key, previous)))
   assert.deepEqual(selected(modelKey(high), high), high)
   assert.deepEqual(selected(modelKey(ref('model-2')), high), { ...ref('model-2'), reasoningEffort: 'medium' })
-  assert.deepEqual(selected(modelKey(ref('model-1')), ref('model-2')), { ...ref('model-1'), reasoningEffort: 'low' })
+  assert.deepEqual(selected(modelKey(ref('model-1')), ref('model-2')), { ...ref('model-1'), reasoningEffort: 'off' })
 })
 
 test('平台账号登录模型不声明为业务实例可用', () => {

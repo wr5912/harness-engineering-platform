@@ -116,8 +116,11 @@ test('版本主模型优先业务默认，显式运行覆盖主模型且保留�
   assert.deepEqual(resolved.policy.resolved_model_bindings.presets.reviewer, { ...sameRouteReviewer, reasoningEffort: 'off' })
   assert.deepEqual(resolved.policy.harness_runtime.model_bindings.presets.reviewer, sameRouteReviewer)
   assertDshPolicyAccepted(resolved.policy, source.root)
-  defaultEffort = undefined
-  await assert.rejects(projectModelPolicy(source.root, 'example-agent', services, undefined, candidate), /明确选择/)
+  defaultEffort = 'high'
+  const defaultOff = await projectModelPolicy(source.root, 'example-agent', services, undefined, candidate)
+  assert.equal(defaultOff.policy.resolved_model_bindings.presets.reviewer.reasoningEffort, 'off')
+  const mainDefault = await projectModelPolicy(source.root, 'example-agent', services, sameRouteReviewer, candidate)
+  assert.equal(mainDefault.policy.default.reasoningEffort, 'off')
   harness.model_bindings.presets.reviewer = reviewer
   harness.model_bindings.main = { provider: 'retired-provider', model: 'retired-model' }
   writeFileSync(join(candidate, 'harness.yaml'), dump(harness))

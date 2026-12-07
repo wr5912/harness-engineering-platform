@@ -3,12 +3,11 @@
   config:
     provider: !!js process.env.HEP_LLM_PROVIDER ?? 'deepseek-official'
     model: !!js process.env.HEP_LLM_MODEL ?? 'deepseek-flash'
-    reasoningEffort: !!js "process.env.HEP_LLM_PROVIDER ? process.env.HEP_LLM_REASONING_EFFORT : 'max'"
+    reasoningEffort: !!js "process.env.HEP_LLM_REASONING_EFFORT ?? ((process.env.HEP_LLM_PROVIDER ?? 'deepseek-official') === 'deepseek-official' ? 'off' : undefined)"
 - id: llm-deepseek
   config:
     apiKeyEnv: DEEPSEEK_API_KEY
-    thinking: enabled
-    reasoningEffort: max
+    reasoningEffort: 'off'
 - id: directory-picker
   disabled: true
 - insert:

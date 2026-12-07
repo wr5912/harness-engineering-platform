@@ -5,7 +5,7 @@ import { workspaceLocalPath } from '../../../paths.mts'
 import { load as loadYaml } from 'js-yaml'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller'
 import { readBusinessDefault } from './business-default.ts'
-import { businessCatalogRoutes, configuredModelCatalog } from './catalog.ts'
+import { businessCatalogRoutes, configuredModelCatalog, defaultReasoningEffort } from './catalog.ts'
 import { assertCandidatePath, resolveHarnessRuntime, type HarnessRuntime } from './harness-runtime.ts'
 import { resolvePreparedAssetDependencies, type PreparedAssetDependencies } from '../agents/asset-dependencies.ts'
 import { parseLocalCapabilities } from '../business-control/local-capabilities.ts'
@@ -213,10 +213,13 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
   const business = readBusinessDefault(assetRoot, programRoot)
   if (!runtime?.model_bindings && business.migrationRequired) throw new Error('请先在设置 → 模型中确认业务智能体统一默认模型；旧配置不会自动生效')
   if (!runtime?.model_bindings && !business.default) throw new Error('请先在设置 → 模型中选择业务智能体统一默认模型')
-  const selected = selection(requestedSelection === undefined ? runtime?.model_bindings?.main ?? business.default : requestedSelection)
-  if (!selected) throw new Error('请为此实例选择默认模型')
+  const chosen = selection(requestedSelection === undefined ? runtime?.model_bindings?.main ?? business.default : requestedSelection)
+  if (!chosen) throw new Error('请为此实例选择默认模型')
   const namespaces = services.settingsController.describe().namespaces
   const catalog = configuredModelCatalog(await services.sessionController.modelCatalog(), namespaces)
+  const model = catalog.groups.find(group => group.id === chosen.provider)?.models.find(item => item.id === chosen.model)
+  const selected = !chosen.reasoningEffort && model?.reasoning?.efforts.some(effort => effort.id === 'off')
+    ? { ...chosen, reasoningEffort: 'off' } : chosen
   const deepseek = record(namespaces.find(item => item.ns === 'llm-deepseek')?.value)
   const pi = record(namespaces.find(item => item.ns === 'llm-pi-ai')?.value)
   const directory = services.llm.listConfigurableProviders()
@@ -259,7 +262,7 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
     presets: Object.fromEntries(Object.entries(runtime.model_bindings.presets).map(([id, binding]) => {
       const metadata = catalog.groups.find(group => group.id === binding.provider)?.models.find(model => model.id === binding.model)
       const local = localRoutes.some(item => sameRoute(item, binding))
-      const effort = binding.reasoningEffort ?? (local ? 'off' : metadata?.reasoning?.defaultEffort)
+      const effort = binding.reasoningEffort ?? (local ? 'off' : defaultReasoningEffort(metadata?.reasoning))
       if (effort !== undefined && !(local ? effort === 'off' : metadata?.reasoning?.efforts.some(item => item.id === effort))) {
         throw new Error(`角色 ${id} 的原生默认推理档位已不可用，请刷新模型设置`)
       }

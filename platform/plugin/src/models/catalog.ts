@@ -3,6 +3,12 @@ import type { ModelCatalog, ModelSelection } from '@deepseek-ai/dsh-api-session-
 type ModelRoute = Pick<ModelSelection, 'provider' | 'model'>
 
 type SettingsView = { ns: string; value: unknown }
+type ReasoningOptions = NonNullable<ModelCatalog['groups'][number]['models'][number]['reasoning']>
+
+/** 新选模型默认关闭推理；只提供其他档位的显式选模沿用原生目录。 */
+export function defaultReasoningEffort(reasoning: ReasoningOptions | undefined) {
+  return reasoning?.efforts.find(effort => effort.id === 'off')?.id ?? reasoning?.defaultEffort
+}
 
 function record(value: unknown): Record<string, any> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {}

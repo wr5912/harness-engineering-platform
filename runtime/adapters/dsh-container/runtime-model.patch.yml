@@ -6,5 +6,4 @@
     reasoningEffort: 'off'
 - id: llm-deepseek
   config:
-    thinking: disabled
     reasoningEffort: 'off'
