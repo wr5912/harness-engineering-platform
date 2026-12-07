@@ -13,6 +13,27 @@ import { isolatedWorkspace } from '../testkit/index.mts'
 const project = fileURLToPath(new URL('../../', import.meta.url))
 const cli = join(project, 'platform/env/cli.mts')
 
+test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库、统计存储和预演 MCP 迁移', t => {
+  const { data, program, env } = isolatedWorkspace(t, 'hep-native-maintenance-')
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-zz-test-native-maintenance' }))
+  mkdirSync(join(data, 'mcp'))
+  writeFileSync(join(data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' } }))
+  const options = { encoding: 'utf8', env: { ...process.env, ...env, HARNESS_PROGRAM_ROOT: project,
+    HEP_PYTHON: '/missing-test-python', HARNESS_PYTHON: '/missing-test-python' } }
+  const run = (entry, args) => {
+    const child = spawnSync(join(project, 'platform', entry), args, options)
+    assert.equal(child.status, 0, child.stderr || child.stdout)
+    return child.stdout
+  }
+  for (const args of [[], ['-h'], ['--version'], ['gc', '--help']]) assert.ok(run('hep', args).trim())
+  assert.ok(JSON.parse(run('hep', ['db', 'status', '--root', program, '--data-root', data])).state)
+  const storage = JSON.parse(run('hep', ['doctor', 'storage', '--root', program, '--data-root', data]))
+  assert.equal(storage.workspace, 'workspace-zz-test-native-maintenance')
+  assert.match(run('dsh-deploy', ['--help']), /dsh-deploy/)
+  const migration = JSON.parse(run('dsh-deploy', ['mcp-migrate', '--dry-run', '--json', '--program-root', program, '--data-root', data]))
+  assert.equal(migration.status, 'unchanged')
+})
+
 function workspace(t) {
   const { program: root, data: dataRoot, env } = isolatedWorkspace(t, 'hep-env-config-')
   const stateRoot = env.HARNESS_INSTANCE_STATE_ROOT

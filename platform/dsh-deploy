@@ -3,7 +3,7 @@ set -euo pipefail
 deploy_scope=all
 deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 case "${1:-}" in
-  agent-pack|agent-preview|agent-prepare|agent-runtime-update|agent-cleanup|release-plan) deploy_scope=--node-only ;;
+  ''|--help|mcp-migrate|agent-pack|agent-preview|agent-prepare|agent-runtime-update|agent-cleanup|release-plan) deploy_scope=--node-only ;;
   release-prepare)
     deploy_kind=platform
     deploy_prev=
