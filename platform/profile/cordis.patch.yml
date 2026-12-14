@@ -33,9 +33,6 @@
 - id: ui-settings-models
   config:
     credentialOnboarding: false
-- id: agent-preset-registry
-  config:
-    default: standard
 - id: skill-filesystem
   disabled: false
   config:

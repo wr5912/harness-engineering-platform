@@ -357,6 +357,7 @@ entry.chmod(0o755)
         assert ("{{HARNESS_PLATFORM_PLUGIN}}") not in (patch)
         assert "- id: hep-workspace-files\n" not in patch, "隐藏文件开关复用原生文件搜索栏"
         assert "- id: workspace-files\n" not in patch, "不能替换原生 workspaceFiles 远程服务"
+        assert "- id: agent-preset-registry\n" not in patch, "平台覆盖会锁定原生默认 Preset 设置"
         assert "{{HARNESS_WORKSPACE_FILES}}" not in patch
         assert (json.dumps(str(self.home / ".agents/skills"))) in (patch)
         assert (json.dumps(str(self.assets / ".agents/skills"))) not in (patch)
