@@ -90,7 +90,7 @@ function sourceEntries(programRoot: string, dataRoot: string, declared: unknown)
 
 export function extensionArtifact(dataRoot: string, outputPath: string, { requireCacheChild = false } = {}) {
   const path = canonicalPath(absoluteFrom(dataRoot, outputPath))
-  const roots = ['.local/build-cache', 'mcp/.local/build-cache']
+  const roots = ['.hep/state/build-cache', '.hep/state/mcp/build-cache']
   const inCache = roots.map(root => join(dataRoot, root))
     .some(root => relativeTo(root, path) && (!requireCacheChild || root !== path))
   const available = inCache && isFile(join(path, 'plugin.js'))

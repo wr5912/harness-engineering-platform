@@ -180,7 +180,7 @@ function checkedManifest(assetRoot: string, agentId: string, candidatePath?: str
   const candidate = candidatePath ? resolve(candidatePath) : undefined
   const isBusiness = Boolean(candidate && existsSync(join(candidate, 'harness.yaml'))
     && ((businessRoot !== root && existsSync(join(businessRoot, 'manifest.yaml')) && candidate.startsWith(`${businessRoot}/`))
-      || candidate.includes('/.local/business-sources/')))
+      || candidate.includes('/.hep/state/business-sources/')))
   const agentDir = isBusiness ? candidate! : join(root, 'agents', agentId)
   const file = join(agentDir, isBusiness ? 'harness.yaml' : 'manifest.yaml')
   if (lstatSync(agentDir).isSymbolicLink() || !lstatSync(agentDir).isDirectory()
@@ -197,7 +197,7 @@ function verifyModelAssetDependencies(assetRoot: string, agentId: string, candid
   const candidateAbsolute = resolve(candidatePath)
   const businessRoot = resolve(businessAgentsRoot(assetRoot))
   const businessCandidate = businessRoot !== resolve(assetRoot)
-    && (candidateAbsolute.startsWith(`${businessRoot}/`) || candidateAbsolute.includes('/.local/business-sources/'))
+    && (candidateAbsolute.startsWith(`${businessRoot}/`) || candidateAbsolute.includes('/.hep/state/business-sources/'))
   if (!businessCandidate && !existsSync(workspaceLocalPath(assetRoot, 'asset-dependencies', id, 'current.json'))) return
   try {
     const source = assetDependencySource(assetRoot, id, { path: candidatePath, assertOrigin: assertRuntimeCandidateOrigin })

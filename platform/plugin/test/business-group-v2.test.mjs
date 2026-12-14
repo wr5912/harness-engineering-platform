@@ -81,12 +81,12 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   const nativeMcp = createRequire(runtimeRequire('@deepseek-ai/dsh-mcp-client').resolve('@deepseek-ai/dsh-mcp-client'))('@modelcontextprotocol/client')
   const { apply } = await import('../../../packages/host/hep-mcp/lib/index.js')
   mkdirSync(join(root, 'config'))
-  mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
+  mkdirSync(join(root, '.hep/state', 'instances', 'soc-instance'), { recursive: true })
   const secret = randomBytes(48), secretFile = join(root, 'business.secret')
   writeFileSync(secretFile, secret)
   writeFileSync(join(root, 'config', 'sites.json'), JSON.stringify({ platform: '/hep/' }))
   const sourceDigest = `sha256:${'a'.repeat(64)}`, generation = 'generation-1'
-  writeFileSync(join(root, '.local', 'instances', 'soc-instance', 'instance.json'), JSON.stringify({
+  writeFileSync(join(root, '.hep/state', 'instances', 'soc-instance', 'instance.json'), JSON.stringify({
     asset_root: root, source_id: 'business:soc', agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-instance/', business_control: { runtime_generation: generation,
       source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' },
   }))

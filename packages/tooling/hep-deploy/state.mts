@@ -1,16 +1,17 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, join, relative } from 'node:path'
-import { copyTree } from './fsutil.mts'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, relative } from 'node:path'
+import { copyTree, run } from './fsutil.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 
-export const dataStatePaths = ['config', '.local', 'mcp/.local', 'mcp/manager.json'] as const
+export const dataStatePaths = ['config', '.hep/state', 'mcp/manager.json'] as const
 export const isDataState = (path: string) => path === 'workspace.json'
   || dataStatePaths.some(root => path === root || path.startsWith(root + '/'))
 
-const regenerated = ['.local/build-cache', '.local/cache', '.local/tmp', '.local/platform-service', '.local/platform-runtime', 'mcp/.local/build-cache', 'mcp/.local/cache', 'mcp/.local/runtime', 'mcp/manager.json.lock']
+const regenerated = ['.hep/state/build-cache', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
 const homeTransient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs'])
-export const deploymentInstanceStatePaths = ['.local/instances', '.local/deployment-firewall.json'] as const
+export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state/deployment-firewall.json'] as const
 
 /** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
 export function initializeDeploymentInstanceState(target: string): void {
@@ -53,17 +54,23 @@ export function copyDataState(source: string, target: string, includeHome = true
     rmSync(join(target, path), { recursive: true, force: true })
     copyTree(join(source, path), join(target, path), file => {
       const name = relative(source, file).split('\\').join('/')
-      if (isExcluded(name)) return false
+      if (isExcluded(name) || name === managerTasksRelativePath || name.startsWith(managerTasksRelativePath + '/')) return false
       // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
       if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
         let manifest: any
         try { manifest = JSON.parse(readFileSync(join(file, 'manifest.json'), 'utf8')) } catch { /* 其他数据文件由原有复制流程处理。 */ }
         if (manifest?.kind === 'standalone-agent') return false
       }
-      if (!includeHome && (name === '.local/platform-home' || name.startsWith('.local/platform-home/'))) return false
+      if (!includeHome && (name === '.hep/state/platform-home' || name.startsWith('.hep/state/platform-home/'))) return false
       if (regenerated.some(root => name === root || name.startsWith(root + '/'))) return false
-      return !name.startsWith('.local/platform-home/') || !homeTransient.has(basename(file))
+      return !name.startsWith('.hep/state/platform-home/') || !homeTransient.has(basename(file))
     })
+  }
+  const tasks = join(source, managerTasksRelativePath)
+  if (!excludeStandaloneDeployments && !isExcluded(managerTasksRelativePath) && existsSync(tasks)) {
+    const destination = join(target, managerTasksRelativePath)
+    mkdirSync(dirname(destination), { recursive: true })
+    run('/bin/cp', ['-aT', '--preserve=ownership', '--', tasks, destination], { timeout: 0 })
   }
   if (!includeHome) return
   const home = managerHome(source)
@@ -71,5 +78,5 @@ export function copyDataState(source: string, target: string, includeHome = true
   const destination = workspaceLocalPath(target, 'platform-home')
   rmSync(destination, { recursive: true, force: true })
   copyTree(home, destination, path => !homeTransient.has(basename(path))
-    && !isExcluded(`.local/platform-home/${relative(home, path).split('\\').join('/')}`))
+    && !isExcluded(`.hep/state/platform-home/${relative(home, path).split('\\').join('/')}`))
 }

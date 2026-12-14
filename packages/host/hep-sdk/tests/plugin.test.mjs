@@ -36,7 +36,7 @@ test('SDK owner 路由、卸载和在途 Worker 回执', { timeout: 15_000 }, as
     })
   } })
   const operation = 'in-flight-owner-operation', workspace = 'workspace-sdk-owner-fixture'
-  const directory = join(root, '.local', 'sdk-operations', operation)
+  const directory = join(root, '.hep/state', 'sdk-operations', operation)
   const receipt = join(directory, 'operation.json'), release = join(directory, 'release-fixture')
   const cli = join(root, 'fixture-sdk.mjs'), now = new Date().toISOString()
   await mkdir(directory, { recursive: true })

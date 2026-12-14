@@ -29,7 +29,7 @@ export interface KnowledgeOptions {
   allowNetwork?: boolean
 }
 
-const EXCLUDED = new Set(['.git', '.local', 'node_modules', '__pycache__', 'sessions', 'cache', 'RuntimeHOME'])
+const EXCLUDED = new Set(['.git', '.local', '.hep', '.tmp', 'node_modules', '__pycache__', 'sessions', 'cache', 'RuntimeHOME'])
 const TEXT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.html', '.htm', '.yaml', '.yml'])
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const within = (root: string, path: string) => path === root || path.startsWith(root + sep)

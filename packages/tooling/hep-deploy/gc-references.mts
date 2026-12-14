@@ -25,7 +25,7 @@ function files(root: string, references: string[]) {
 
 export function runReferences(dataRoot: string) {
   const references: string[] = []
-  for (const path of [join(dataRoot, 'evolution/runs'), workspaceLocalPath(dataRoot, 'evaluation-staging'), workspaceLocalPath(join(dataRoot, 'mcp'), 'runs')]) {
+  for (const path of [join(dataRoot, 'evolution/runs'), workspaceLocalPath(dataRoot, 'evaluation-staging'), workspaceLocalPath(dataRoot, 'mcp', 'runs')]) {
     files(path, references)
   }
   return references

@@ -8,7 +8,7 @@ import { overlayName, profileSourcesName, validateManagementProjection } from '.
 
 export const securityOperationsExtension = 'security-operations-compositions'
 export const extensionReadyTimeout = 600_000
-const cachePath = 'mcp/.local/build-cache'
+const cachePath = '.hep/state/mcp/build-cache'
 const digestPattern = /^[a-f0-9]{64}$/
 const digest = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 
@@ -55,7 +55,7 @@ function verifyLoaderEntry(rows: unknown, dataRoot: string, digest: string, outp
   if (entries.length !== 1 || !entry?.entryId || entry.enabled !== true || entry.fiberPhase !== 'active') {
     throw new Error('在线安全运营扩展原生装载缺失或不唯一')
   }
-  const file = [cachePath, '.local/build-cache'].map(root => join(dataRoot, root, digest, 'plugin.js'))
+  const file = [cachePath, '.hep/state/build-cache'].map(root => join(dataRoot, root, digest, 'plugin.js'))
     .find(path => entry.moduleName === pathToFileURL(path).href)
   if (!file || output !== undefined && file !== join(output, 'plugin.js') || !lstatSync(file, { throwIfNoEntry: false })?.isFile()
     || realpathSync(file) !== file) throw new Error('在线安全运营扩展原生入口与登记摘要不符')

@@ -174,7 +174,7 @@ test('页面与助手的 new 回执说明业务仓入口，角色和 Case 不进
     await retired(root, {...input, evaluation_cases: [{id: 'U-CHAT-001', title: '事项', inputs: '两件事项', expected_behavior: '依据给定信息', fast: true}]})
     assert.deepEqual(tree(root), before)
     assert.equal(existsSync(join(root, 'agents')), false)
-    assert.equal(existsSync(join(root, '.local/instances')), false)
+    assert.equal(existsSync(join(root, '.hep/state/instances')), false)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

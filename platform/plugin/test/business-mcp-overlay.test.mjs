@@ -102,8 +102,8 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
       { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest,
         accessMode: 'anonymous', identityMode: 'published' },
     ] } }))
-  mkdirSync(join(root, '.local/instances/soc-instance'), { recursive: true })
-  writeFileSync(join(root, '.local/instances/soc-instance/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc',
+  mkdirSync(join(root, '.hep/state/instances/soc-instance'), { recursive: true })
+  writeFileSync(join(root, '.hep/state/instances/soc-instance/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-instance/', business_control: {
       runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: 'http://127.0.0.1:44001' } }))
   const control = getBusinessControl(root)
@@ -201,8 +201,8 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.equal(restarted.platformMcp.servers.get()[0].enabled, false, '业务实例重启时缺少同 ID 平台服务仍须停用')
   assert.equal(restarted.platformMcp.servers.get()[0].specUrl, undefined)
   assert.equal(restarted.platformMcp.servers.get()[1].url, businessRuntime.groupUrl('candidate-only'), '重启仍使用当前平台入口')
-  assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'])
-  assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['instances'])
+  assert.deepEqual(readdirSync(root).sort(), ['.hep/state', 'config', 'mcp'])
+  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances'])
 })
 
 test('平台保存连接后结算失效在途调用，旧和新业务 Session 的下一次调用使用当前目标', async t => {
@@ -229,7 +229,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   })
   useFileMcpRegistries(t)
   mkdirSync(join(root, 'config'))
-  mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
+  mkdirSync(join(root, '.hep/state', 'instances', 'soc-instance'), { recursive: true })
   const calls = []
   const releaseOldReply = Promise.withResolvers()
   let origin
@@ -268,7 +268,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
     { id: 'extra', enabled: true, url: 'http://127.0.0.1:1/mcp', tools: { mode: 'all', names: [] } },
   ], groups: [] }, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: { source: { apiKey: 'fixture-old-private' } } })
   const sourceDigest = `sha256:${'a'.repeat(64)}`
-  writeFileSync(join(root, '.local', 'instances', 'soc-instance', 'instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc',
+  writeFileSync(join(root, '.hep/state', 'instances', 'soc-instance', 'instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-instance/',
     business_control: { runtime_generation: 'generation-1', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
   const access = { schemaVersion: 1, enabled: true,
@@ -401,9 +401,9 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   const third = await newSession('session-C')
   for (let i = 0; i < 300 && ctx.tools.get(name, third); i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(ctx.tools.get(name, third), undefined, '停用后的新 Session 不得装载工具')
-  assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'], '业务读取根仅含真实挂载输入，不含 workspace.json/研究材料')
-  assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['instances'])
-  assert.equal(JSON.parse(readFileSync(join(root, '.local/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
+  assert.deepEqual(readdirSync(root).sort(), ['.hep/state', 'config', 'mcp'], '业务读取根仅含真实挂载输入，不含 workspace.json/研究材料')
+  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances'])
+  assert.equal(JSON.parse(readFileSync(join(root, '.hep/state/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
 })
 
 test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session不分发且不新增主子客户端', async t => {
@@ -449,8 +449,8 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const { apply, getBusinessControl, sharedInstanceIdentity, validateConfiguration, withBusinessContext } = manager
   assert.throws(() => validateConfiguration({ servers: [], groups: [group], sharedToken: '' }), /分组成员/,
     '孤立旧种子在缺成员连接时确实非法，不能单独部署')
-  mkdirSync(join(root, '.local/instances/fixture'), { recursive: true })
-  writeFileSync(join(root, '.local/instances/fixture/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc', agent_id: 'soc',
+  mkdirSync(join(root, '.hep/state/instances/fixture'), { recursive: true })
+  writeFileSync(join(root, '.hep/state/instances/fixture/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc', agent_id: 'soc',
     web_base_path: '/agents/soc/instances/fixture/', business_control: { runtime_generation: 'one', source_digest: 'fixed', origin: 'http://127.0.0.1:44001' } }))
   const platformUrl = await platformProxy(t, manager)
   bindPlatformEntry(root, platformUrl)
@@ -691,8 +691,8 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
     gateway: { instances: [{ agentId: harness.agent.id, instanceId, sourceDigest,
       accessMode: 'anonymous', identityMode: 'development' }] } }
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
-  mkdirSync(join(root, '.local/instances', instanceId), { recursive: true })
-  writeFileSync(join(root, '.local/instances', instanceId, 'instance.json'), JSON.stringify({ asset_root: root,
+  mkdirSync(join(root, '.hep/state/instances', instanceId), { recursive: true })
+  writeFileSync(join(root, '.hep/state/instances', instanceId, 'instance.json'), JSON.stringify({ asset_root: root,
     source_id: `business:${harness.agent.id}`, agent_id: harness.agent.id, web_base_path: `/agents/${harness.agent.id}/instances/${instanceId}/`,
     business_control: { runtime_generation: 'one', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
   const manager = await sourceManager(t)

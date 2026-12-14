@@ -8,7 +8,7 @@ import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegi
 
 for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode of ['development', 'published']) test(`CLI 与平台更新${accessMode}/${identityMode}同Agent版本，保留其它实例与访问方式`, async t => {
   const { data: root, program } = isolatedWorkspace(t, 'business-registration-')
-  const state = join(root, '.local/instances')
+  const state = join(root, '.hep/state/instances')
   // CLI 使用源码依赖装载，登记和平台写入使用本次夹具的程序与数据根。
   const cliEnv = { ...process.env, HEP_ROOT: program, HARNESS_PLATFORM_SERVICE_ROOT: program, HARNESS_INSTANCE_STATE_ROOT: state }
   t.after(overrideProgramRoot(program))
@@ -54,7 +54,7 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
 test('注销前复核来源，重复注销不会重建登记或影响其他实例', async t => {
   const { data: root, program } = isolatedWorkspace(t, 'business-delete-')
   t.after(overrideProgramRoot(program))
-  const directory = join(root, '.local/instances/probe'), access = join(root, 'config/business-access.json')
+  const directory = join(root, '.hep/state/instances/probe'), access = join(root, 'config/business-access.json')
   const digest = 'sha256:' + 'a'.repeat(64)
   const registration = { agentId: 'example', instanceId: 'probe', sourceId: 'business:example', sourceDigest: digest }
   mkdirSync(directory, { recursive: true }); mkdirSync(join(root, 'config'))

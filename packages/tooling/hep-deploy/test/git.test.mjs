@@ -142,9 +142,9 @@ test('安装器生成工具与三个入口不污染程序Git，源码修改及�
     }
     clean()
     // 与 installRuntime 当前输出一致；文件仅模拟安装布局，不执行工具夹具。
-    for (const path of ['bin/dsh', 'bin/hep-env.sh', 'bin/hep-start', 'runtime/dsh/apps/cli/lib/bin.js',
-      'runtime/git/git', 'runtime/node/bin/node', 'runtime/pnpm/bin/pnpm', 'runtime/python/bin/python3',
-      'runtime/python-site/yaml/__init__.py']) {
+    for (const path of ['bin/dsh', 'bin/hep-env.sh', 'bin/hep-start', '.hep/toolchain/installed/dsh/apps/cli/lib/bin.js',
+      '.hep/toolchain/installed/git/git', '.hep/toolchain/installed/node/bin/node', '.hep/toolchain/installed/pnpm/bin/pnpm', '.hep/toolchain/installed/python/bin/python3',
+      '.hep/toolchain/installed/python-site/yaml/__init__.py']) {
       mkdirSync(join(root, path, '..'), { recursive: true })
       writeFileSync(join(root, path), 'installed runtime fixture\n')
     }

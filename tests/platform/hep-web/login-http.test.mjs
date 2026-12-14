@@ -16,8 +16,8 @@ test('真实登录 HTTP 的 CSP 允许且仅允许当前脚本，错误登录、
   const root = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'harness-login-page-'))
   t.after(async () => { await root.fiber.dispose(); rmSync(assetRoot, { recursive: true, force: true }) })
-  mkdirSync(join(assetRoot, '.local/credentials'), { recursive: true })
-  writeFileSync(join(assetRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'login-test', password: 'fixture-password' }))
+  mkdirSync(join(assetRoot, '.hep/state/credentials'), { recursive: true })
+  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'login-test', password: 'fixture-password' }))
   // 只替换凭据持久化，不启动模型或业务网关；Cordis、WebServer、Connection、认证与 HTTP 均为真实实现。
   class Credentials extends Service {
     records = new Map()

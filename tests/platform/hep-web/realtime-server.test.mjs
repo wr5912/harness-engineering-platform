@@ -48,12 +48,12 @@ test('服务端通知仅含领域与稳定 ID，请求取消后释放 SSE 监听
 
 test('独立工作区版本声明和组合变更均通知，忽略原生HOME内容', async t => {
   const root = mkdtempSync(join(tmpdir(), 'workspace events '))
-  for (const folder of ['config', 'business-agents/agents/demo', '.local/instances/basic/dsh-home']) mkdirSync(join(root, folder), { recursive: true })
+  for (const folder of ['config', 'business-agents/agents/demo', '.hep/state/instances/basic/dsh-home']) mkdirSync(join(root, folder), { recursive: true })
   writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, repositories: [{ id: 'business-agents', path: join(root, 'business-agents') }] }))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-events', legacyRoots: [] }))
   writeFileSync(join(root, 'business-agents/agents/demo/harness.yaml'), '{}')
   writeFileSync(join(root, 'config/mcp-compositions.json'), '{}')
-  const events = createPlatformEvents(root, { docker: false, stateRoot: join(root, '.local/instances') })
+  const events = createPlatformEvents(root, { docker: false, stateRoot: join(root, '.hep/state/instances') })
   events.start()
   t.after(() => { events.dispose(); rmSync(root, { recursive: true, force: true }) })
   const abort = new AbortController()
@@ -68,7 +68,7 @@ test('独立工作区版本声明和组合变更均通知，忽略原生HOME内�
   }
   assert.ok((await readChange('config/mcp-compositions.json')).domains.includes('mcp'))
   assert.ok((await readChange('business-agents/agents/demo/harness.yaml')).domains.includes('catalog'))
-  writeFileSync(join(root, '.local/instances/basic/dsh-home/session.json'), '{}')
+  writeFileSync(join(root, '.hep/state/instances/basic/dsh-home/session.json'), '{}')
   let notified = false
   const pending = reader.read().then(() => { notified = true })
   await delay(200)
@@ -98,7 +98,7 @@ test('持续通知按最小间隔合并，不把每次写入放大成一帧', as
 
 test('实例状态派生缓存不触发重读循环，实际登记变更仍通知', async t => {
   const root = mkdtempSync(join(tmpdir(), 'platform instance cache events '))
-  const stateRoot = join(root, '.local/instances')
+  const stateRoot = join(root, '.hep/state/instances')
   const instance = join(stateRoot, 'fixture')
   const workspace = join(instance, 'project-workspace')
   mkdirSync(workspace, { recursive: true })

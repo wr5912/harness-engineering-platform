@@ -24,8 +24,8 @@ function fixture(t) {
   const unexpected = join(root, 'unexpected')
   for (const file of [
     'config/sources.json',
-    '.local/version-governance/fixture.lock',
-    '.local/instances/fixture/instance.json',
+    '.hep/state/version-governance/fixture.lock',
+    '.hep/state/instances/fixture/instance.json',
     'business-agents/agents/fixture/dsh/managed/fixture.patch.yml',
   ]) {
     const path = join(data, file)

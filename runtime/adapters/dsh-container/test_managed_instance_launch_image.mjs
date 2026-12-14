@@ -19,11 +19,11 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-launch-image-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, 'bin'), state = join(root, 'docker.json'), log = join(root, 'docker.jsonl')
-  const dataRoot = join(root, 'data'), registry = join(dataRoot, '.local/runtime-images/registry.json'), authority = join(root, 'program')
+  const dataRoot = join(root, 'data'), registry = join(dataRoot, '.hep/state/runtime-images/registry.json'), authority = join(root, 'program')
   mkdirSync(bin)
-  mkdirSync(join(dataRoot, '.local/runtime-images'), { recursive: true })
+  mkdirSync(join(dataRoot, '.hep/state/runtime-images'), { recursive: true })
   mkdirSync(join(authority, 'config'), { recursive: true })
-  writeFileSync(join(authority, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
+  writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-launch-image' }))
   writeFileSync(join(bin, 'docker'), `#!${process.execPath}
 import { appendFileSync, readFileSync } from 'node:fs'
@@ -134,7 +134,7 @@ test('普通启动引用维护只接收同一个已继承的宿主锁并复用�
   assert.equal(rejected.status, 1)
   assert.match(rejected.stderr, /继承的实例启动锁归属无法确认/)
   assert.deepEqual(f.calls(), [])
-  const lock = openSync('/tmp/harness-engineering-platform-dsh-dev-startup.lock',
+  const lock = openSync('/run/lock/harness-engineering-platform-dsh-dev-startup.lock',
     constants.O_RDONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o644)
   t.after(() => closeSync(lock))
   const deadline = performance.now() + 15_000

@@ -115,7 +115,7 @@ async function loadWorkspaceRelocation(prefix: string) {
 async function relocationConfiguration(plan: ReturnType<typeof planRelocation>, resume?: boolean) {
   const { prefix, fromDataRoot, dataRoot, mode, workspaceId } = plan
   const currentRoot = mode === 'existing' ? dataRoot : fromDataRoot
-  const file = join(prefix, 'config/hep-platform.env')
+  const file = join(prefix, '.hep/state/config/hep-platform.env')
   if (!existsSync(file)) return
   const manifest = join(prefix, 'packages/host/hep-context/package.json')
   const entry = existsSync(manifest) ? json(manifest).exports?.['./environment'] : undefined
@@ -340,7 +340,7 @@ export function relocationSource(): string {
 export function relocateRemote(target: string, options: RelocateOptions): number {
   if (!/^(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$/.test(target)) throw new Error('--ssh 需要 user@host，不接受 shell 参数')
   const source = relocationSource()
-  const node = join(options.prefix, 'runtime/node/bin/node')
+  const node = join(options.prefix, '.hep/toolchain/installed/node/bin/node')
   const script = source + '\ntry { console.log(JSON.stringify(await relocate(JSON.parse(process.argv[2])), null, 2)) } catch (error) { console.error(error.message); process.exitCode = 1 }\n'
   return spawnSync('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', target,
     `${quote(node)} --input-type=module-typescript - ${quote(JSON.stringify(options))}`], { input: script, stdio: ['pipe', 'inherit', 'inherit'] }).status ?? 1

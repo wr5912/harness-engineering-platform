@@ -27,7 +27,7 @@ test('只读体检不建状态；移动与直接引用同批预览、执行、�
   const inspected = f.call('inspect', { path: 'docs' })
   assert.equal(inspected.complete, true)
   assert.equal(inspected.findings.find(row => row.path === 'docs/orphan.md').group, '需判断')
-  assert.equal(existsSync(join(f.root, '.local')), false)
+  assert.equal(existsSync(join(f.root, '.hep/state')), false)
   const prepared = f.call('prepare', { changes: changes(f) })
   assert.equal(prepared.state, 'prepared'); assert.equal(existsSync(join(f.root, 'docs/old.md')), true)
   const receipt = f.call('apply', prepared.apply_input)
@@ -97,7 +97,7 @@ test('专用事实源、HOME、符号链接、凭据不进入通用写入或扫�
   const inspected = f.call('inspect', { path: '.' })
   assert.ok(inspected.unscanned.some(row => row.path === 'docs/alias.md'))
   assert.ok(!inspected.scanned_files.includes('config/key.md'))
-  for (const path of ['agents/alpha/evaluation.md', 'evolution/experiments/EXP-a/candidate/README.md', '.local/home/readme.md', '../escape.md', 'docs/alias.md', 'config/key.md']) {
+  for (const path of ['agents/alpha/evaluation.md', 'evolution/experiments/EXP-a/candidate/README.md', '.hep/state/home/readme.md', '../escape.md', 'docs/alias.md', 'config/key.md']) {
     assert.throws(() => f.call('prepare', { changes: [{ kind: 'update', path, content: '改动', expected_sha256: null }] }))
   }
 })

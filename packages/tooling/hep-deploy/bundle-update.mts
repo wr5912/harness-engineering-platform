@@ -12,8 +12,6 @@ import { readUpdateActivity } from './update.mts'
 import { deploymentFirewall, firewallRuleIdentity, reconcileDeploymentFirewall } from './firewall.mts'
 import { assertRealInstallationDirectory, workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
-import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
-import { run } from './fsutil.mts'
 import { inspectManagerWorkspaceTasks } from './manager-workspace-state.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { containedBy, installedLocation, type InstallationLocation } from './installation-files.mts'
@@ -169,11 +167,6 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
     const installed = install({ ...options, start: false, deferLocator: true, preserveFrom: report.backups,
       ...(relocating && { previousPaths: { prefix: previousPrefix, dataRoot: previousData, home: source.home, workspace: previousRoot } }) })
     if (managerWorkspace && report.managerTasks) {
-      const local = dirname(managerTasksRelativePath)
-      const destination = join(managerWorkspace, local)
-      if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error('管理工作区任务恢复目标已存在')
-      // 预检已验证 .local 只包含 tasks。保留父目录属主与权限，任务仍可由原用户访问。
-      run('/bin/cp', ['-aT', '--preserve=ownership', '--', join(dirname(report.backups.dataRoot), local), destination], { timeout: 0 })
       if (inspectManagerWorkspaceTasks(managerWorkspace)?.sha256 !== report.managerTasks.sha256) {
         throw new Error('管理工作区任务恢复后摘要不符')
       }

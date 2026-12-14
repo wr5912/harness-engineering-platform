@@ -32,9 +32,9 @@ test('MCP 分拆迁移保留凭据及身份，激活失败恢复旧文件与链�
   await applyMcpMigration(planMcpMigration(root))
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'mcp/compositions.json'))).compositions, [])
   assert.equal(existsSync(join(root, '.local/credentials/mcp-manager.json')), false)
-  assert.equal(readlinkSync(join(root, 'mcp/.local/migration-originals/legacy-aliases/mcp-manager.lock')), 'mcp-manager/credentials.lock')
+  assert.equal(readlinkSync(join(root, '.hep/state/mcp/migration-originals/legacy-aliases/mcp-manager.lock')), 'mcp-manager/credentials.lock')
   assert.equal(JSON.parse(readFileSync(join(root, 'mcp/manager.json'))).publicationAuth.bearerToken, 'local-fixture')
-  assert.equal(JSON.parse(readFileSync(join(root, 'mcp/.local/migration-originals/credentials/credentials.json'))).sharedToken, 'local-fixture')
+  assert.equal(JSON.parse(readFileSync(join(root, '.hep/state/mcp/migration-originals/credentials/credentials.json'))).sharedToken, 'local-fixture')
   assert.equal(planMcpMigration(root).complete, true)
 })
 

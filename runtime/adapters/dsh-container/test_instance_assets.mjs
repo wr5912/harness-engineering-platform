@@ -45,7 +45,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     if (assetsRoot) assert.ok(readFileSync(join(assetsRoot, 'SHA256SUMS'), 'utf8').includes(`${sha256}  ${filename}`))
     put(`source/agents/fixture/${assets}/${filename}`, bytes)
-    put(`data/.local/artifacts/business-assets/${sha256}`, bytes)
+    put(`data/.hep/state/artifacts/business-assets/${sha256}`, bytes)
     return { filename, bytes, sha256 }
   })
   const checksums = assets + '/SHA256SUMS'
@@ -69,7 +69,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
   assert.equal(prepareManagedMount(candidate, dataRoot).managed, raw)
   for (const file of files) rmSync(join(candidate, assets, file.filename))
   assert.equal(prepareManagedMount(candidate, dataRoot, true).managed, raw)
-  assert.equal(existsSync(join(dataRoot, '.local/business-sources/managed-projections')), false)
+  assert.equal(existsSync(join(dataRoot, '.hep/state/business-sources/managed-projections')), false)
   assert.equal(businessSourceDigest(sourcePaths, managedPayloads(candidate, dataRoot)), originalGateway)
   assert.deepEqual(hostAssets('source'), original)
   const { managed } = prepareManagedMount(candidate, dataRoot)
@@ -83,7 +83,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
     assert.deepEqual(readFileSync(join(managed, 'voice/assets', file.filename)), file.bytes)
     assert.ok(applied.some(item => item.path === '/opt/dsh-managed/voice/assets/' + file.filename && item.sha256 === file.sha256))
   }
-  const object = join(dataRoot, '.local/artifacts/business-assets', files[0].sha256)
+  const object = join(dataRoot, '.hep/state/artifacts/business-assets', files[0].sha256)
   rmSync(object)
   assert.throws(() => prepareManagedMount(candidate, dataRoot), /业务制品缺失/)
   writeFileSync(object, '损坏内容库')
@@ -152,7 +152,7 @@ test('重载来源核对沿用当前受管组件，生成配置重写不掩盖�
   delete manifest.model_policy
   const bundle = 'a'.repeat(64)
   Object.assign(manifest, { adapter_root: import.meta.dirname, asset_root: root, business_control: { runtime_bundle: bundle } })
-  const host = `.local/artifacts/managed-runtime/${bundle}/business/host`
+  const host = `.hep/state/artifacts/managed-runtime/${bundle}/business/host`
   put(host + '/package.json', '{}')
   put(host + '/dist/runtime.js', 'export const version = 1')
   const patch = '- name: /opt/harness-platform/business/host/dist/runtime.js\n'
@@ -225,7 +225,7 @@ test('R02 冷绑定只随已加载的 Runtime 包计入实例指纹，固定旧�
   assert.equal(source().digest, ordinaryDigest)
 
   const prior = 'b'.repeat(64)
-  const prefix = `.local/artifacts/managed-runtime/${prior}`
+  const prefix = `.hep/state/artifacts/managed-runtime/${prior}`
   put(`${prefix}/${host}/package.json`, '{}')
   put(`${prefix}/${host}/lib/index.js`, 'export {}')
   put(`${prefix}/${control}/package.json`, JSON.stringify({ files: ['lib'], exports: { './contracts': './lib/contracts.js' } }))

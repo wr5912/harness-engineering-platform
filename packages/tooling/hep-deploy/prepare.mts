@@ -8,7 +8,7 @@ import { agentCommand } from './agent/process.mts'
 import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
 import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifySharedRuntimeImage, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
-import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
+import { managerHomeSource } from '../../host/hep-context/contracts/manager-home.ts'
 import type { AgentPackageHooks } from './agent/types.mts'
 import { prepareDockerResources } from './docker-resources.mts'
 import { standardNodeModulesRoot } from './standard-dependencies.mts'
@@ -330,7 +330,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
     return { python, warnings }
   }
   const selected = !input.target && process.env.HEP_LFX_PYTHON
-  const managed = ['runtime/python', `.local/lfx-runtime/${input.arch}/python`, `.local/deploy-platform-assets/${input.arch}/python`]
+  const managed = ['.hep/toolchain/installed/python', `.hep/state/lfx-runtime/${input.arch}/python`, `.hep/state/deploy-platform-assets/${input.arch}/python`]
     .map(path => join(input.programRoot, path))
   const selectedRoot = selected ? dirname(dirname(selected)) : undefined
   const selectedManaged = Boolean(selected && managed.some(path => join(path, 'bin/python3') === join(selected, '.')))
@@ -401,7 +401,7 @@ export function replacePlatformResources(assetsDir: string, staging: string): vo
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
 export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string; imageId?: string }, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
-  const home = managerHome(dataRoot), profile = join(home, managerProfileProject)
+  const home = managerHomeSource(dataRoot), profile = join(home, managerProfileProject)
   const skill = managerSkillDependencySource(home)
   const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const nativePnpm = input.arch === hostArch ? await prepareNativePnpm(programRoot) : undefined

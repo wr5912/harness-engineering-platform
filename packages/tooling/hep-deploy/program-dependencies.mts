@@ -5,9 +5,9 @@ import { isSubpath } from './fsutil.mts'
 export const programDependencyProjects = ['platform/plugin', 'runtime/adapters/dsh-web'] as const
 export const programDependencyContracts = ['package.json', 'pnpm-lock.yaml'] as const
 export const managerProfileProject = 'profiles/harness-platform'
-export const managerProfileAssets = 'data/.local/platform-home/' + managerProfileProject
+export const managerProfileAssets = 'data/.hep/state/platform-home/' + managerProfileProject
 export const managerSkillProject = 'skills/reviewing-agent-skills/scripts'
-export const managerSkillAssets = 'data/.local/platform-home/' + managerSkillProject
+export const managerSkillAssets = 'data/.hep/state/platform-home/' + managerSkillProject
 
 type ProgramPackage = {
   dependencies?: Record<string, string>

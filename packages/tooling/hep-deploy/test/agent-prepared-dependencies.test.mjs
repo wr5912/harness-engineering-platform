@@ -10,10 +10,10 @@ import { fixture, write, catalog, writeLockedDshPeers } from './agent-fixture.mj
 function prepareBusinessDependency(t, f) {
   writeLockedDshPeers(t, f.program, { '@deepseek-ai/cordis': '4.0.5' })
   write(join(f.candidate, 'dsh/managed/import-plugin/package.json'), '{"dependencies":{"fixture":"1.0.0"},"peerDependencies":{"@deepseek-ai/cordis":"4.0.5"}}')
-  const modules = join(f.data, '.local/asset-dependencies', f.id, 'legacy/node_modules')
+  const modules = join(f.data, '.hep/state/asset-dependencies', f.id, 'legacy/node_modules')
   write(join(modules, 'fixture/package.json'), '{"name":"fixture","version":"1.0.0"}')
   write(join(modules, 'fixture/index.js'), 'export default "legacy-host-byte"\n')
-  write(join(f.data, '.local/asset-dependencies', f.id, 'current.json'), '{"digest":"legacy"}')
+  write(join(f.data, '.hep/state/asset-dependencies', f.id, 'current.json'), '{"digest":"legacy"}')
   return modules
 }
 
@@ -37,7 +37,7 @@ test('资源准备仅保存共享镜像，不把业务准备目录变成部署�
   const result = await prepareAgentResources(input)
   assert.deepEqual(result.manifest.dependencies, [])
   assert.equal(existsSync(join(target, 'dependencies')), false)
-  rmSync(join(f.data, '.local/asset-dependencies', f.id), { recursive: true })
+  rmSync(join(f.data, '.hep/state/asset-dependencies', f.id), { recursive: true })
   assert.equal(previewAgentPackage(input).resourceReady, true)
   assert.ok((await packAgent(input)).archive)
 })

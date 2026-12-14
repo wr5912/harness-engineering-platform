@@ -15,7 +15,7 @@ hep_interpreter_compatible() (
 ) >/dev/null 2>&1
 
 hep_deployment_tools_directory() {
-  printf '%s\n' "$HARNESS_PROGRAM_ROOT/.local/deploy-platform-assets/$1"
+  printf '%s\n' "$HARNESS_PROGRAM_ROOT/.hep/state/deploy-platform-assets/$1"
 }
 
 hep_find_interpreter() (
@@ -23,8 +23,8 @@ hep_find_interpreter() (
   case "$(uname -m)" in aarch64|arm64) hep_arch=arm64 ;; *) hep_arch=amd64 ;; esac
   case "$hep_kind" in node) hep_runtime=node ;; python3) hep_runtime=python ;; esac
   for hep_candidate in \
-    "$HARNESS_PROGRAM_ROOT/runtime/$hep_runtime/bin/$hep_kind" \
-    "$HARNESS_PROGRAM_ROOT/.local/lfx-runtime/$hep_arch/$hep_runtime/bin/$hep_kind" \
+    "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/$hep_runtime/bin/$hep_kind" \
+    "$HARNESS_PROGRAM_ROOT/.hep/state/lfx-runtime/$hep_arch/$hep_runtime/bin/$hep_kind" \
     "$(hep_deployment_tools_directory "$hep_arch")/$hep_runtime/bin/$hep_kind"; do
     if hep_interpreter_compatible "$hep_kind" "$hep_candidate"; then printf '%s\n' "$hep_candidate"; exit 0; fi
   done
@@ -49,7 +49,7 @@ hep_find_interpreter() (
 hep_select_optional_python() (
   case "$(uname -m)" in aarch64|arm64) hep_arch=arm64 ;; *) hep_arch=amd64 ;; esac
   for hep_candidate in "${HEP_PYTHON:-}" "${HARNESS_PYTHON:-}" \
-    "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" \
+    "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/bin/python3" \
     "$(hep_deployment_tools_directory "$hep_arch")/python/bin/python3"; do
     case "$hep_candidate" in
       '') continue ;;
@@ -66,11 +66,11 @@ hep_select_optional_python() (
 )
 
 hep_installed_python_environment() {
-  if [ "$HEP_PYTHON" = "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" ]; then
-    export PYTHONHOME="$HARNESS_PROGRAM_ROOT/runtime/python"
-    export PYTHONPATH="$HARNESS_PROGRAM_ROOT/runtime/python-site${PYTHONPATH:+:$PYTHONPATH}"
+  if [ "$HEP_PYTHON" = "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/bin/python3" ]; then
+    export PYTHONHOME="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python"
+    export PYTHONPATH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python-site${PYTHONPATH:+:$PYTHONPATH}"
   else
     unset PYTHONHOME PYTHONPATH
   fi
-  export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/runtime/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 }

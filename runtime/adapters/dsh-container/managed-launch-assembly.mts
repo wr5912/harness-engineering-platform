@@ -1,6 +1,6 @@
+import { assertDurableRuntimePaths, workspaceScratchDirectory } from '../../../packages/host/hep-context/contracts/paths.ts'
 import { lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { redactInstanceText } from '../../../packages/host/hep-context/contracts/redaction.ts'
 import { nativeMcpArtifactDirectory, nativeMcpArtifactFiles } from '../../../packages/host/hep-mcp/contracts/native-manager-artifact.ts'
@@ -167,6 +167,9 @@ export function renderManagedLaunch(request: RenderRequest) {
   const workspace = workspaceId(repository) ?? undefined
   if (project !== 'dsh-dev-' + name && project !== scopedManagedProject(name, workspace)) throw new Error('实例名与 Compose 项目名不匹配')
   const mounts = managedLaunchMounts({ repository, contract, analysis, privateDirectory: join(directory, 'dsh-home/private') })
+  assertDurableRuntimePaths([repository], [directory, home, analysis, request.moduleMount, contract.workspace,
+    contract.presets, contract.managed, contract.runtime_managed_patch, contract.project_workspace_host,
+    contract.runtime_profile_manifest, contract.profile_manifest, ...mounts.map(mount => mount.source)])
   return renderManagedCompose({
     template: readFileSync(join(import.meta.dirname, 'verification.compose.yaml'), 'utf8'), name, project, workspaceId: workspace, port,
     runtimeEnvNames: request.runtimeEnvNames, lanAccess: request.lanAccess,
@@ -275,7 +278,7 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
   signal?.throwIfAborted()
   assertPreparedManagedWeb(program)
   const home = currentLaunchInput(program, input)
-  const temporary = mkdtempSync(join(tmpdir(), 'dsh-dev-preflight-'))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.repository, 'work'), 'dsh-dev-preflight-'))
   try {
     const { contract, business, localRoutes, compose } = buildLaunchArtifacts(program, input, temporary, home, true)
     if (business) writeFileSync(join(temporary, 'business.patch.yml'), business.patch, { mode: 0o600 })

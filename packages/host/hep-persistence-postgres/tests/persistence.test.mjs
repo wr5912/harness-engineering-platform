@@ -37,14 +37,14 @@ function workspace(t) {
   symlinkSync(new URL('../../../../platform/plugin/', import.meta.url), join(programRoot, 'platform/plugin'), 'dir')
   process.env.HEP_ROOT = programRoot
   process.env.HARNESS_PROGRAM_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
-  const configureConnection = file => writeFileSync(join(programRoot, 'config/hep-platform.env'), `HEP_DATABASE_URL_FILE=${file}\n`)
+  const configureConnection = file => writeFileSync(join(programRoot, '.hep/state/config/hep-platform.env'), `HEP_DATABASE_URL_FILE=${file}\n`)
   return { dataRoot, programRoot, configureConnection }
 }
 
 test('H14 从当前包读取存储合同并按调用方程序根解析配置', t => {
   const { dataRoot, programRoot, configureConnection } = workspace(t)
   configureConnection(join(dataRoot, 'missing-fixture-connection'))
-  appendFileSync(join(programRoot, 'config/hep-platform.env'), 'HEP_EVALUATION_PG_ENABLED=true\n')
+  appendFileSync(join(programRoot, '.hep/state/config/hep-platform.env'), 'HEP_EVALUATION_PG_ENABLED=true\n')
   const program = new URL('../src/persistence.ts', import.meta.url).href
   const coldMcp = new URL('../contracts/mcp-contract-store.ts', import.meta.url).href
   const coldEngineering = new URL('../contracts/engineering-operations.ts', import.meta.url).href

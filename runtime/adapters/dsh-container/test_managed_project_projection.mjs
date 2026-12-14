@@ -23,7 +23,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-project-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   t.mock.property(process, 'env', { ...process.env, HEP_TEST_INSTANCE_REGISTRY: 'file' })
-  const repository = join(root, 'data'), candidate = join(root, 'candidate'), directory = join(repository, '.local/instances/zz-test-project')
+  const repository = join(root, 'data'), candidate = join(root, 'candidate'), directory = join(repository, '.hep/state/instances/zz-test-project')
   const workspace = join(directory, 'project-workspace'), origin = join(directory, 'project-workspace-source.json')
   const seed = join(candidate, candidateProject, 'source.ts'), target = join(workspace, 'source.ts')
   mkdirSync(directory, { recursive: true })

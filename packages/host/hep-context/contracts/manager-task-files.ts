@@ -3,9 +3,9 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { join, relative } from 'node:path'
 import { assistantWorkspaceScope } from './workspace.ts'
 import { tryConfigLock } from './config-lock.ts'
+import { workspaceLocalRelativePath, workspaceScratchDirectory } from './paths.ts'
 
-export const managerTasksRelativePath = '.local/tasks'
-export const managerTaskSections = ['tmp', 'out'] as const
+export const managerTasksRelativePath = workspaceLocalRelativePath('tasks')
 export const managerTaskActivityFile = '.task.json'
 const activityMaxBytes = 4096
 const day = 86_400_000
@@ -60,7 +60,7 @@ export function managerTasksRoot(dataRoot: string, create = false) {
     || !lstatSync(join(root, '.manager-workspace'), { throwIfNoEntry: false })?.isFile()) {
     throw new Error('任务文件需要独立的管理工作区，请核对当前工作区和会话')
   }
-  let path = managerTaskDirectory(root)
+  let path = managerTaskDirectory(scope.roots.data)
   for (const part of managerTasksRelativePath.split('/')) {
     path = join(path, part)
     if (!create && !lstatSync(path, { throwIfNoEntry: false })) return
@@ -69,9 +69,11 @@ export function managerTasksRoot(dataRoot: string, create = false) {
   return path
 }
 
-function locate(root: string, taskId: string, create: boolean) {
+function locate(dataRoot: string, root: string, taskId: string, create: boolean) {
   const taskRoot = managerTaskDirectory(join(root, taskId), create)
-  const [tmp, out] = managerTaskSections.map(section => managerTaskDirectory(join(taskRoot, section), create))
+  const tmp = join(dataRoot, '.tmp/tasks', taskId)
+  if (create) managerTaskDirectory(join(workspaceScratchDirectory(dataRoot, 'tasks'), taskId), true)
+  const out = managerTaskDirectory(join(taskRoot, 'out'), create)
   return { schema_version: 1, status: 'succeeded', task_id: taskId, task_root: taskRoot, tmp, out }
 }
 
@@ -134,13 +136,13 @@ export function managerTaskExpiry(root: string, activity = readManagerTaskActivi
 
 type TaskFile = { path: string; type: 'file' | 'directory' | 'unsupported'; bytes?: number; sha256?: string }
 
-function fileEntries(root: string, current: string, result: TaskFile[]) {
+function fileEntries(root: string, current: string, result: TaskFile[], prefix = '') {
   for (const name of readdirSync(managerTaskDirectory(current)).sort()) {
     if (current === root && (name === managerTaskActivityFile || name.startsWith(managerTaskActivityFile + '.'))) continue
-    const absolute = join(current, name), path = relative(root, absolute), stat = lstatSync(absolute)
+    const absolute = join(current, name), path = prefix + relative(root, absolute), stat = lstatSync(absolute)
     if (stat.isDirectory()) {
       result.push({ path, type: 'directory' })
-      fileEntries(root, absolute, result)
+      fileEntries(root, absolute, result, prefix)
     } else if (stat.isFile()) {
       result.push({ path, type: 'file', bytes: stat.size, sha256: digestManagerTaskFile(absolute, stat) })
     } else result.push({ path, type: 'unsupported' })
@@ -150,6 +152,10 @@ function fileEntries(root: string, current: string, result: TaskFile[]) {
 function readTask(task: ReturnType<typeof locate>, state: TaskState, action: 'inspect' | 'close', retainReason?: string) {
   const files: TaskFile[] = []
   fileEntries(task.task_root, task.task_root, files)
+  if (lstatSync(task.tmp, { throwIfNoEntry: false })) {
+    files.push({ path: 'tmp', type: 'directory' })
+    fileEntries(task.tmp, task.tmp, files, 'tmp/')
+  }
   const deliverables = files.filter(file => file.path.startsWith('out/') && file.type === 'file')
   const activity = action === 'inspect' ? readManagerTaskActivity(task.task_root) : saveActivity(task.task_root, state, retainReason)
   const report = { ...task, state: activity?.state ?? 'open', files, deliverables,
@@ -170,7 +176,7 @@ export function taskFiles(action: 'open' | 'inspect' | 'close', options: { dataR
   const root = managerTasksRoot(options.dataRoot, action === 'open')
   if (!root) throw new Error('还没有管理任务目录，请用 open 创建')
   return withManagerTaskLock(root, action === 'inspect', () => { throw new Error('任务目录正在处理，请重试') }, () => {
-    const task = locate(root, taskId, action === 'open')
+    const task = locate(options.dataRoot, root, taskId, action === 'open')
     if (action !== 'open') return readTask(task, state as TaskState, action, options.retainReason?.trim() || undefined)
     saveActivity(task.task_root, 'open')
     return task

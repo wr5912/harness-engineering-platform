@@ -4,6 +4,7 @@ set -euo pipefail
 task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
 source "$task_repo_dir/platform/tool-env.sh" --node-only
+hep_command_storage "$task_repo_dir"
 task_source_id=""
 task_arch=""
 task_base_image_archive=""
@@ -91,7 +92,7 @@ if [[ -n "$task_source_id" ]]; then
   task_source_id="$("$task_node" "$task_adapter_dir/version-source.mts" "$HARNESS_ASSET_ROOT" "$task_source_id" |
     "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).source_id')"
 fi
-task_temp_parent="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+task_temp_parent="$TMPDIR"
 task_build_directory="$(mktemp -d "$task_temp_parent/dsh-image-build.XXXXXXXX")"
 trap 'rm -rf -- "$task_build_directory"' EXIT
 task_context="$task_build_directory/standard-runtime"

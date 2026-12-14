@@ -133,7 +133,7 @@ test('原请求并发提交只有一个远端作业，恢复只观察，回读�
   for(let i=0;i<10;i++){final=f.run('restore').body;if(final.status==='completed')break;await new Promise(done=>setTimeout(done,80))}
   assert.equal(final.status,'completed');assert.equal(final.job_id,first[0].job_id)
   assert.equal(readdirSync(join(f.remote,'.harness-training-ssh')).length,1)
-  rmSync(join(f.data,'.local/training-ssh/requests/unit-training'), {recursive:true})
+  rmSync(join(f.data,'.hep/state/training-ssh/requests/unit-training'), {recursive:true})
   assert.equal(f.run('restore').body.job_id,final.job_id)
 
   const artifact=f.run('readArtifact',['--name','adapter_model.safetensors']).body

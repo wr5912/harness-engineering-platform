@@ -109,8 +109,8 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   mkdirSync(join(resources, 'docker'), { recursive: true })
   command('tar', ['-C', dockerFiles, '-czf', join(resources, 'docker/docker-fixture.tgz'), 'docker'])
   write(join(resources, 'docker/docker-compose'), elf(arch), 0o755)
-  write(join(program, '.local/deploy-platform-assets', arch, 'node/bin/node'), elf(arch), 0o755)
-  const hostResources = join(program, '.local/docker-resources', arch)
+  write(join(program, '.hep/state/deploy-platform-assets', arch, 'node/bin/node'), elf(arch), 0o755)
+  const hostResources = join(program, '.hep/state/docker-resources', arch)
   mkdirSync(hostResources, { recursive: true })
   copyFileSync(join(resources, 'docker/docker-fixture.tgz'), join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`))
   copyFileSync(join(resources, 'docker/docker-compose'), join(hostResources, 'docker-compose'))
@@ -119,7 +119,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   writeChecksums(hostResources, hostFiles)
   const resourceManifest = { schemaVersion: 1, arch, createdAt: '2026-10-29T00:00:00Z', image: { tag, id: `sha256:${imageId}`, arch, fingerprint, archive: 'images/dsh-runtime.tar' }, docker: { files: collectEntries(join(resources, 'docker')) }, dependencies: [] }
   write(join(resources, 'resources.json'), JSON.stringify(resourceManifest))
-  write(join(data, '.local/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', previousByInstance: {}, selected: { ...resourceManifest.image, role } }))
+  write(join(data, '.hep/state/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', previousByInstance: {}, selected: { ...resourceManifest.image, role } }))
   write(join(program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: {} }))
   catalog({ program })
   const beforePath = process.env.PATH, bin = join(root, 'audit-bin'), trace = join(root, 'audit-calls.jsonl')
@@ -157,7 +157,7 @@ if (args[0] === 'image' && args[1] === 'inspect') {
 }
 
 export function writeLockedDshPeers(t, program, dependencies) {
-  const runtime = join(program, 'runtime/dsh')
+  const runtime = join(program, '.hep/toolchain/installed/dsh')
   const version = '1.0.0', packageManager = 'pnpm@11.28.5', pnpmLock = 'lockfileVersion: 9.0\n'
   write(join(runtime, 'pnpm-lock.yaml'), pnpmLock)
   write(join(runtime, 'package.json'), JSON.stringify({ version, packageManager }))
@@ -183,5 +183,5 @@ export function catalog(f, dependencies = {}, python = '') {
   write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/requirements.txt'), python)
 }
 export function exportRecord(f, result) {
-  return JSON.parse(readFileSync(join(f.data, '.local/artifacts/agent-deployments', result.manifest.package.name + '.export.json'), 'utf8'))
+  return JSON.parse(readFileSync(join(f.data, '.hep/state/artifacts/agent-deployments', result.manifest.package.name + '.export.json'), 'utf8'))
 }

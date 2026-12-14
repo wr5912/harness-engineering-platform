@@ -20,7 +20,7 @@ const signal = () => new AbortController().signal
 test('已装载的 H08 通过管理 RPC 启动同包正式 Worker 预览独立交付', async t => {
   const f = fixture(t, 'amd64', 'business:alpha@v1')
   withProgram(t, f.program)
-  cpSync(f.resources, join(f.program, '.local/deploy-assets/amd64'), { recursive: true })
+  cpSync(f.resources, join(f.program, '.hep/state/deploy-assets/amd64'), { recursive: true })
   const resolvePlugin = createRequire(new URL('../../packages/host/hep-delivery/package.json', import.meta.url))
   const [{ Context }, plugin] = await Promise.all(['@deepseek-ai/cordis', '@harness-engineering-platform/hep-delivery']
     .map(name => import(pathToFileURL(resolvePlugin.resolve(name)))))
@@ -142,7 +142,7 @@ for (const hint of [undefined, 'old-source-record']) test(`预览摘要提示${h
 for (const id of ['business:alpha', 'business:alpha@v1', 'business:alpha@release%2Fv2']) test(`独立导出 ${id} 的预览、异步打包、状态恢复与流式下载，公开回执不包含凭据`, async t => {
   const f = fixture(t, 'amd64', id)
   withProgram(t, f.program)
-  cpSync(f.resources, join(f.program, '.local/deploy-assets/amd64'), { recursive: true })
+  cpSync(f.resources, join(f.program, '.hep/state/deploy-assets/amd64'), { recursive: true })
   const secret = 'private-deployment-fixture'
   const services = { seed: async () => ({ seed: { environment: { MODEL_FIXTURE_KEY: secret } } }) }
   const manager = createDeployments(f.data, services)
@@ -176,7 +176,7 @@ for (const id of ['business:alpha', 'business:alpha@v1', 'business:alpha@release
   assert.equal(response.headers.get('content-type'), 'application/zip')
   assert.match(response.headers.get('content-disposition'), /filename="alpha-.*\.zip"$/)
   assert.deepEqual([...new Uint8Array(await response.arrayBuffer()).subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04])
-  const row = JSON.parse(readFileSync(join(f.data, '.local/artifacts/agent-deployments', job.id, 'state.json')))
+  const row = JSON.parse(readFileSync(join(f.data, '.hep/state/artifacts/agent-deployments', job.id, 'state.json')))
   assert.equal(statSync(row.archive).mode & 0o777, 0o600)
   const restored = createDeployments(f.data, services)
   t.after(() => restored.dispose())
@@ -188,7 +188,7 @@ test('导出列表从当前工作区持久状态恢复，按时间排序并逐�
   const f = fixture(t), manager = createDeployments(f.data, { seed: async () => ({ seed: {} }) })
   t.after(() => manager.dispose())
   assert.deepEqual((await manager.handler('list', {}, signal())).value, { workspace_id: workspaceIdentity(f.data).id, jobs: [], warnings: [] })
-  const root = join(f.data, '.local/artifacts/agent-deployments')
+  const root = join(f.data, '.hep/state/artifacts/agent-deployments')
   for (const [suffix, created_at] of [['1', '2026-11-14'], ['2', '2026-11-15']]) {
     const id = `00000000-0000-4000-8000-00000000000${suffix}`
     write(join(root, id, 'state.json'), JSON.stringify({ id, agent_id: 'alpha', state: 'completed', created_at, archive: join(root, id, `alpha-${suffix}.zip`) }))
@@ -208,7 +208,7 @@ test('导出列表从当前工作区持久状态恢复，按时间排序并逐�
 test('取消导出不自动重放；进程中断回读明确区分，原工作区不被改写', async t => {
   const f = fixture(t)
   withProgram(t, f.program)
-  cpSync(f.resources, join(f.program, '.local/deploy-assets/amd64'), { recursive: true })
+  cpSync(f.resources, join(f.program, '.hep/state/deploy-assets/amd64'), { recursive: true })
   const manager = createDeployments(f.data, { seed: async () => ({ seed: {} }) })
   t.after(() => manager.dispose())
   const input = { agent_id: 'alpha', experiment_id: f.id, arch: 'amd64', mode: 'online' }
@@ -221,7 +221,7 @@ test('取消导出不自动重放；进程中断回读明确区分，原工作�
   assert.equal(status.value.state, 'cancelled')
   assert.equal(readFileSync(join(f.candidate, 'dsh/workspace/AGENTS.md'), 'utf8'), original)
   const id = '00000000-0000-4000-8000-000000000001'
-  write(join(f.data, '.local/artifacts/agent-deployments', id, 'state.json'), JSON.stringify({ id, ...input, state: 'running' }))
+  write(join(f.data, '.hep/state/artifacts/agent-deployments', id, 'state.json'), JSON.stringify({ id, ...input, state: 'running' }))
   const interrupted = await manager.handler('status', { job_id: id }, signal())
   assert.equal(interrupted.value.state, 'interrupted')
   assert.equal((await manager.handler('status', { job_id: id }, signal())).value.state, 'interrupted')
@@ -251,7 +251,7 @@ test('连接种子沿用业务原生MCP连接和环境，不复制平台下游�
 test('请求回执丢失后相同身份恢复同一任务，拒绝并发错对象或不同选项', async t => {
   const f = fixture(t)
   withProgram(t, f.program)
-  cpSync(f.resources, join(f.program, '.local/deploy-assets/amd64'), { recursive: true })
+  cpSync(f.resources, join(f.program, '.hep/state/deploy-assets/amd64'), { recursive: true })
   let seedCalls = 0
   const services = { seed: async () => { seedCalls++; await delay(30); return { seed: {} } } }
   const manager = createDeployments(f.data, services)

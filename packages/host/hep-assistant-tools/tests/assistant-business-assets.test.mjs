@@ -12,7 +12,7 @@ const [{ Context }, { SkillRegistry }, { FileSystemSkillProvider }] = await Prom
 ].map(name => runtimeModule(name)))
 function fixture(t, { empty = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'management-native-skills-'))
-  const home = join(root, '.local/platform-home')
+  const home = join(root, '.hep/state/platform-home')
   mkdirSync(home, { recursive: true })
   const ctx = new Context()
   new SkillRegistry(ctx, {})
@@ -115,7 +115,7 @@ test('真实管理工作区中的技能按管理目录查询，身份仍从独�
   const base = mkdtempSync(join(tmpdir(), 'manager-workspace-skills-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const manager = join(base, 'manager-workspace'), root = join(manager, 'harness-engineering-platform-data')
-  const home = join(root, '.local/platform-home'), skill = join(home, 'skills/workspace-management/SKILL.md')
+  const home = join(root, '.hep/state/platform-home'), skill = join(home, 'skills/workspace-management/SKILL.md')
   mkdirSync(dirname(skill), { recursive: true }); mkdirSync(join(root, 'config'), { recursive: true })
   writeFileSync(join(root, 'config/assistant-workspace.json'), JSON.stringify({ workspaceRoot: '..' }))
   writeFileSync(join(home, 'AGENTS.md'), '保持平台管理身份')

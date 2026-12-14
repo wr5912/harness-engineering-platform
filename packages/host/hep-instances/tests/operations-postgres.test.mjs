@@ -14,7 +14,7 @@ const time = new Date().toISOString()
 function fixture(t) {
   const root = operationDirectory(t, 'hep-instance-receipts-')
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
-  const history = join(root, '.local/instance-operations'), rows = new Map(), failures = new Set()
+  const history = join(root, '.hep/state/instance-operations'), rows = new Map(), failures = new Set()
   const outage = phase => { if (failures.has(phase)) throw new Error('合成数据库断连') }
   const repository = {
     async read(id) { outage('read'); return rows.get(id) },

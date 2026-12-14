@@ -48,7 +48,7 @@ function prepareCatalog(options: Options, environment: NodeJS.ProcessEnv) {
 }
 
 function publish(root: string, patch: string, original: Snapshot, replacement: Buffer, manager: string, data: Buffer, prepare: () => void) {
-  const runtime = join(root, 'mcp/.local/runtime/manager.json')
+  const runtime = join(root, '.hep/state/mcp/runtime/manager.json')
   const before = snapshot(runtime)
   const archive = workspaceLocalPath(root, 'mcp-migrations')
   mkdirSync(archive, {recursive:true, mode:0o700})
@@ -92,7 +92,7 @@ export function migrateNativeMcpHome(options: Options, environment = process.env
   const paths = ['mcp/manager.json', relative(home,patch)]
   const sources = [paths[0]!, layout.previousManager, ...Object.values(layout.sidecars)].map(p => join(root, p))
   const lock = workspaceLocalPath(root, 'mcp-migration.lock')
-  for (const path of [...sources, lock, workspaceLocalPath(root, 'mcp-migrations/receipt'), join(root, 'mcp/.local/runtime/manager.json')]) checkDirectories(root, path)
+  for (const path of [...sources, lock, workspaceLocalPath(root, 'mcp-migrations/receipt'), join(root, '.hep/state/mcp/runtime/manager.json')]) checkDirectories(root, path)
   const assertSingleSource = () => {
     if (sources.some(path => stat(path))) throw Error('原生 HOME 与独立 MCP 配置或凭据并存，请核对归属')
   }

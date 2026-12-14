@@ -13,7 +13,7 @@ const name = 'zz-test-unload', workspace = 'workspace-unload-test', project = `h
 function fixture(t, behavior = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-startup-unload-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const dataRoot = join(root, 'data'), target = join(dataRoot, '.local/instances', name), bin = join(root, 'bin')
+  const dataRoot = join(root, 'data'), target = join(dataRoot, '.hep/state/instances', name), bin = join(root, 'bin')
   const compose = join(target, 'compose.yaml'), record = join(target, 'instance.json'), home = join(target, 'dsh-home/session.jsonl')
   const state = join(root, 'state.json'), log = join(root, 'docker.jsonl')
   mkdirSync(bin)

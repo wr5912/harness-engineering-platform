@@ -46,7 +46,7 @@ function declaredInputs(root: string, paths: string[]): FileEntry[] {
   const entries = new Map<string, FileEntry>()
   for (const relative of paths) {
     assertAssetPath(relative)
-    if (relative.split('/').some(part => part === '.local' || part === 'lib')) throw new Error('业务插件构建输入不能包含生成文件或本地状态')
+    if (relative.split('/').some(part => part === '.hep/state' || part === 'lib')) throw new Error('业务插件构建输入不能包含生成文件或本地状态')
     const file = dataPath(root, relative), stat = lstatSync(file)
     const nested = stat.isDirectory() ? collectEntries(file).map(entry => ({ ...entry, path: `${relative}/${entry.path}` }))
       : stat.isFile() ? [{ path: relative, type: 'file' as const, sha256: sha256File(file), mode: stat.mode & 0o777 }] : []

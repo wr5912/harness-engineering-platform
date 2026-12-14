@@ -95,7 +95,7 @@ function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = 
   if (publishedGroups) {
     write(join(agent, 'dsh/managed/web-profile.seed.patch.yml'), JSON.stringify([{ insert: [{ id: 'mcp-session-manager',
       name: 'file:///opt/harness-native-mcp/index.mjs', config: { servers: [{ id: 'inventory', url: '/mcp/groups/inventory/v2', nativeBusiness: true }], groups: [] } }] }]))
-    write(join(data, 'mcp/.local/runtime/manager.json'), JSON.stringify({ schemaVersion: 'runtime', publicationAuth: { bearerToken: 'fixture' },
+    write(join(data, '.hep/state/mcp/runtime/manager.json'), JSON.stringify({ schemaVersion: 'runtime', publicationAuth: { bearerToken: 'fixture' },
       servers: [{ id: 'local-inventory', enabled: true, url: 'http://127.0.0.1:18087/mcp/' }],
       groups: [{ id: 'inventory', members: [{ serverId: 'local-inventory', names: ['read_inventory'] }] }] }))
     write(join(data, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], operations: [
@@ -116,13 +116,13 @@ function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = 
   write(join(data, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2',
     default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' } }))
   const hook = stageCli(program, root)
-  const target = join(data, '.local/instances', name)
+  const target = join(data, '.hep/state/instances', name)
   const registration = join(target, 'instance.json'), database = join(root, 'database.json')
   const marker = join(root, 'stop-requested')
   const commands = fakeDocker(root, marker, pg ? database : registration)
   const pgCalls = join(root, 'pg.jsonl')
   if (pg) {
-    write(join(program, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
+    write(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
     write(join(program, 'apps/cli/instance-io.mts'), `import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 const [operation, program, data, name, generation] = process.argv.slice(2)
@@ -243,7 +243,7 @@ async function attachSdkControlFixture(t, fx, operation) {
   chmodSync(socketPath, 0o600)
   const opaqueToken = 'sdk_fixture_private_channel_capability_V001'
   write(capabilityFile, opaqueToken, 0o600)
-  const descriptor = join(fx.data, '.local/sdk-operations', operation, 'control.json')
+  const descriptor = join(fx.data, '.hep/state/sdk-operations', operation, 'control.json')
   write(descriptor, JSON.stringify({ version: 1, instanceId: name, operationId: operation, socketPath, capabilityFile }), 0o600)
   fx.env.HARNESS_SDK_CONTROL_FILE = descriptor
   return opaqueToken
@@ -411,7 +411,7 @@ test('SDK 准备取消保留原实例，缺 HOME 和 Docker 同名归属也会�
 test('H09 包的管理 Worker 通过默认 SDK Node 入口运行并记录终态', t => {
   const fx = fixture(t)
   const worker = fileURLToPath(new URL('./worker.js', import.meta.resolve('@harness-engineering-platform/hep-sdk/operations')))
-  const operation = join(fx.data, '.local/sdk-operations/fixture-worker-operation')
+  const operation = join(fx.data, '.hep/state/sdk-operations/fixture-worker-operation')
   write(join(operation, 'worker.json'), JSON.stringify({ root: fx.data, program: fx.program, model_policy: false, secret_env_keys: [] }))
   write(join(operation, 'input.json'), '{"input":"neutral fixture"}')
   write(join(operation, 'operation.json'), JSON.stringify({ id: 'fixture-worker-operation', source, instance_id: name,

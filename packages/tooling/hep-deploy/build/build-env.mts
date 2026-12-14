@@ -107,7 +107,7 @@ function findNativePnpm(root: string, version: string, environment: NodeJS.Proce
   const discovered = (environment.PATH ?? '').split(delimiter).filter(isAbsolute)
     .map(directory => join(directory, 'pnpm')).filter(existsSync)
   const candidates = new Set([
-    installedPnpm(join(root, 'runtime/pnpm/lib/node_modules/pnpm'), version),
+    installedPnpm(join(root, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm'), version),
     privatePnpm(root, version),
     explicit,
     installedPnpm(join(corepackHome, 'v1/pnpm', version), version),

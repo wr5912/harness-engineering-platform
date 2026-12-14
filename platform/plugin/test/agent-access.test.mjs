@@ -49,7 +49,7 @@ test('独立机器凭据、自身状态、一次秘密交付与 owner 管理', a
   await assert.rejects(f.service.createCredential('agent-a'), /已有/)
   await assert.rejects(f.service.createCredential('unknown'), /未登记/)
   assert.ok(!JSON.stringify(await f.service.status('agent-a')).includes(f.a.secret))
-  const persisted = readFileSync(join(f.root, '.local/agent-access/state.json'), 'utf8')
+  const persisted = readFileSync(join(f.root, '.hep/state/agent-access/state.json'), 'utf8')
   assert.ok(!persisted.includes(f.a.secret)); assert.ok(persisted.includes('hash'))
   const management = createAgentAccessManagement(f.root, f.options), signal = new AbortController().signal
   assert.equal((await management('status', { instanceId: 'agent-a' }, signal, { principal: { kind: 'service' } })).error.code, 'forbidden')
@@ -244,13 +244,13 @@ test('工具规格验证嵌套参数、路径遍历、重定向与已知秘密�
   const proxy = new AgentAccessService(f.root, { ...f.options, fetch: async (url, input) => { assert.equal(input.redirect, 'error'); assert.equal(input.headers.authorization, 'Bearer native-only'); return new Response(JSON.stringify({ reflected: token, upstream: 'native-only' })) } })
   const result = await proxy.dispatch(token, 'assets', 'get_asset', { id: 'A' }, new AbortController().signal)
   assert.ok(!JSON.stringify(result).includes(token)); assert.ok(!JSON.stringify(result).includes('native-only'))
-  const directory = join(f.root, '.local/agent-access/records')
+  const directory = join(f.root, '.hep/state/agent-access/records')
   const logs = readdirSync(directory).map(file => readFileSync(join(directory, file), 'utf8')).join('')
   assert.ok(!logs.includes(token)); assert.ok(!logs.includes(f.a.secret)); assert.ok(!logs.includes('native-only'))
 })
 
 test('必要记录写失败禁止转发，执行后记录失败明确说明已执行', async t => {
-  const f = await fixture(t), token = (await f.issue()).access_token, directory = join(f.root, '.local/agent-access/records')
+  const f = await fixture(t), token = (await f.issue()).access_token, directory = join(f.root, '.hep/state/agent-access/records')
   rmSync(directory, { recursive: true }); writeFileSync(directory, 'blocked')
   await assert.rejects(f.service.dispatch(token, 'assets', 'get_asset', { id: 'A' }, new AbortController().signal), /未派发/)
   assert.equal(f.count(), 0)
@@ -262,7 +262,7 @@ test('必要记录写失败禁止转发，执行后记录失败明确说明已�
 test('拒绝未来签发时间、错误用途、多受众及非法凭据期限', async t => {
   const f = await fixture(t), token = (await f.issue()).access_token
   const [header, encoded] = token.split('.'), claims = JSON.parse(Buffer.from(encoded, 'base64url')), protectedHeader = JSON.parse(Buffer.from(header, 'base64url'))
-  const statePath = join(f.root, '.local/agent-access/state.json'), state = JSON.parse(readFileSync(statePath, 'utf8'))
+  const statePath = join(f.root, '.hep/state/agent-access/state.json'), state = JSON.parse(readFileSync(statePath, 'utf8'))
   const key = await importPKCS8(state.keys[0].privateKey, 'RS256')
   const signed = (body, head = protectedHeader) => new SignJWT(body).setProtectedHeader(head).sign(key)
   await assert.rejects(f.service.verify(await signed({ ...claims, iat: claims.iat + 60 }), 'assets'), /声明无效/)

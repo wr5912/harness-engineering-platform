@@ -14,5 +14,5 @@ test('环境中的管理 HOME 只覆盖所属数据根，跨工作区安装与�
   const environment = { HOME: root, HARNESS_ASSET_ROOT: join(root, 'original-data'), HARNESS_MANAGER_DSH_HOME: original }
   assert.equal(managerHome(environment.HARNESS_ASSET_ROOT, environment), original)
   assert.equal(managerHome(data, environment), targetHome)
-  assert.equal(managerHome(join(root, 'legacy-data'), environment), join(root, 'legacy-data/.local/platform-home'))
+  assert.equal(managerHome(join(root, 'legacy-data'), environment), join(root, 'legacy-data/.hep/state/platform-home'))
 })

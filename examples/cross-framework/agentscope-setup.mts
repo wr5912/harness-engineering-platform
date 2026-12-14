@@ -7,7 +7,7 @@ import { AgentAccessService, createExternalInstancesHandler, currentExternalList
 import { readSampleEndpoints } from './endpoints.mts'
 
 const root = resolve(process.argv[2] ?? '')
-if (!process.argv[2] || !root.includes('/.local/')) throw new Error('请显式提供隔离数据根')
+if (!process.argv[2] || !root.includes('/.hep/state/')) throw new Error('请显式提供隔离数据根')
 const endpoints = readSampleEndpoints(root)
 const id = 'remote-agentscope-sample', origin = 'http://127.0.0.1:18652'
 const state = resolve(root, '..', 'agentscope'), user = `harness-${id}`
@@ -66,7 +66,7 @@ if (!running) {
   } catch (error) { if (error instanceof Error && error.message.includes('不属于')) throw error }
   execFileSync('docker', ['run', '-d', '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, '--name', name, '--label', 'harness.task=cross-framework-access', '--network', 'hep-cross-framework-agentscope',
   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '-v', `${connectorDirectory}:/run/connector:ro`,
-  '-v', `${resolve('.local/cross-framework/plugin-lib/agent-access-connector.js')}:/opt/connector.mjs:ro`, 'node:24-bookworm-slim', 'node', '/opt/connector.mjs', '/run/connector/config.json'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  '-v', `${resolve('.hep/state/cross-framework/plugin-lib/agent-access-connector.js')}:/opt/connector.mjs:ro`, 'node:24-bookworm-slim', 'node', '/opt/connector.mjs', '/run/connector/config.json'], { stdio: ['ignore', 'pipe', 'pipe'] })
 }
 const sampleCredentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const create = await fetch(`${endpoints.origin}/api/external-instances/v1/${id}/invoke`, { method: 'POST', headers: { authorization: `Bearer ${sampleCredentials.userA}`, 'content-type': 'application/json' },

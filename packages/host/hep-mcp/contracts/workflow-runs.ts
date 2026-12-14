@@ -506,7 +506,7 @@ function artifactValue(value: any) {
 }
 
 export function workflowRuns(root: string, background?: WorkflowBackground) {
-  const directory = join(root, 'mcp/.local/runs')
+  const directory = join(root, '.hep/state/mcp/runs')
   const store = openRunStore(directory)
   async function start(request: RunRequest, workflow: CompositionWorkflow, execute: Execute, prepare: Prepare = async () => undefined) {
     if (!background) throw new Error('当前入口只读取工作流记录，尚未配置运行调度')

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, type Stats } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { digestManagerTaskFile, isManagerTaskId, managerTaskActivityFile, managerTaskSections, managerTasksRelativePath,
+import { digestManagerTaskFile, isManagerTaskId, managerTaskActivityFile, managerTaskDirectory, managerTasksRelativePath,
   readManagerTaskActivity, withManagerTaskLock } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { run } from './fsutil.mts'
@@ -10,7 +10,6 @@ export const managerWorkspaceRoot = dirname(bundlePaths.data)
 export const managerWorkspaceMarker = '.manager-workspace'
 const markerPath = `${managerWorkspaceRoot}/${managerWorkspaceMarker}`
 const repositoryNames = new Set([basename(bundlePaths.data), basename(bundlePaths.business)])
-const localDirectory = dirname(managerTasksRelativePath)
 
 export function isControlWorkingFile(path: string): boolean {
   return path === markerPath || (path !== managerWorkspaceRoot && !path.startsWith(`${managerWorkspaceRoot}/`))
@@ -47,7 +46,7 @@ function assertContainer(root: string, live: boolean): void {
   for (const name of readdirSync(root)) {
     const stat = lstatSync(join(root, name))
     if (name === managerWorkspaceMarker && stat.isFile()) continue
-    if ((repositoryNames.has(name) || (live && name === localDirectory)) && stat.isDirectory()) continue
+    if (repositoryNames.has(name) && stat.isDirectory()) continue
     const message = live ? '现场存在无法自动保留的管理工作区条目，未更新' : '安装包管理工作区含有越界条目'
     throw new Error(`${message}：${JSON.stringify(`${managerWorkspaceRoot}/${name}`)}`)
   }
@@ -64,27 +63,21 @@ export function inspectManagerWorkspaceTasks(root: string): ManagerTaskState | u
   const reject = (path: string): never => {
     throw new Error(`现场管理工作区包含未知的本地状态，未更新：${JSON.stringify(`${managerWorkspaceRoot}/${path}`)}`)
   }
-  const local = join(root, localDirectory)
-  const localStat = lstatSync(local, { throwIfNoEntry: false })
-  if (!localStat) return undefined
-  if (!localStat.isDirectory()) reject(localDirectory)
-  const unexpected = readdirSync(local).find(name => name !== basename(managerTasksRelativePath))
-  if (unexpected) reject(`${localDirectory}/${unexpected}`)
-  const tasks = join(root, managerTasksRelativePath)
+  const data = join(root, basename(bundlePaths.data))
+  const tasks = join(data, managerTasksRelativePath)
   const taskDirectory = lstatSync(tasks, { throwIfNoEntry: false })
   if (!taskDirectory) return undefined
-  if (!taskDirectory.isDirectory()) reject(managerTasksRelativePath)
+  managerTaskDirectory(tasks)
   return withManagerTaskLock(tasks, true, () => { throw Error('管理任务目录正在处理，请稍后重试') },
-    () => inspectTaskState(root, tasks, localStat, taskDirectory, reject))
+    () => inspectTaskState(data, tasks, taskDirectory, reject))
 }
 
-function inspectTaskState(root: string, tasks: string, localStat: Stats, taskDirectory: Stats, reject: (path: string) => never): ManagerTaskState {
+function inspectTaskState(root: string, tasks: string, taskDirectory: Stats, reject: (path: string) => never): ManagerTaskState {
   const ids = readdirSync(tasks).sort()
   const digest = createHash('sha256')
   const record = (path: string, type: 'directory' | 'file', stat: Stats, sha256?: string) => {
     digest.update(JSON.stringify([path, type, stat.mode & 0o7777, stat.uid, stat.gid, sha256]) + '\n')
   }
-  record(localDirectory, 'directory', localStat)
   record(managerTasksRelativePath, 'directory', taskDirectory)
   const inspect = (path: string): void => {
     const relative = `${managerTasksRelativePath}/${path}`
@@ -101,8 +94,8 @@ function inspectTaskState(root: string, tasks: string, localStat: Stats, taskDir
     const directory = join(root, relative)
     if (!isManagerTaskId(id) || !lstatSync(directory).isDirectory()) reject(relative)
     const sections = readdirSync(directory).filter(name => name !== managerTaskActivityFile)
-    if (sections.length !== managerTaskSections.length ||
-      !managerTaskSections.every(name => lstatSync(join(directory, name), { throwIfNoEntry: false })?.isDirectory())) reject(relative)
+    if (sections.length !== 1 || sections[0] !== 'out' ||
+      !lstatSync(join(directory, 'out'), { throwIfNoEntry: false })?.isDirectory()) reject(relative)
     readManagerTaskActivity(directory)
     inspect(id)
   }

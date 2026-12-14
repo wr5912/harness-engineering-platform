@@ -15,7 +15,7 @@ const launchModes = ['--business-identity-mode', 'development', '--business-acce
 
 function fixture(t) {
   const state = businessFixture(t), { root, config, file, input: target, managed } = state
-  const dataRoot = config.assetRoot, directory = join(dataRoot, '.local/instances', target.name)
+  const dataRoot = config.assetRoot, directory = join(dataRoot, '.hep/state/instances', target.name)
   const home = join(directory, 'dsh-home'), accessFile = join(dataRoot, 'config/business-access.json')
   const sourcePaths = { workspace: join(root, 'workspace'), presets: join(root, 'presets'), managed }
   mkdirSync(sourcePaths.workspace)

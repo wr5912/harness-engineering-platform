@@ -10,7 +10,7 @@ hep_env_absolute() {
 hep_clear_alternate_python_environment() {
   if [ -f "$(dirname -- "$HEP_PYTHON")/../pyvenv.cfg" ]; then unset PYTHONHOME PYTHONPATH; fi
   case "$HEP_PYTHON" in
-    "${HEP_LAB_ROOT:-$HEP_ROOT}"/.hep/toolchain/python/*|"${HEP_LAB_ROOT:-$HEP_ROOT}"/.local/toolchain/python/*) unset PYTHONHOME PYTHONPATH ;;
+    "${HEP_LAB_ROOT:-$HEP_ROOT}"/.hep/toolchain/python/*|"${HEP_LAB_ROOT:-$HEP_ROOT}"/.hep/state/toolchain/python/*) unset PYTHONHOME PYTHONPATH ;;
   esac
 }
 HEP_ENV_SOURCE=${BASH_SOURCE:-$0}
@@ -97,7 +97,7 @@ if [ -n "${HEP_PNPM:-}" ]; then
     return 2 2>/dev/null || exit 2
   fi
 else
-  HEP_PNPM="$HEP_ROOT/runtime/pnpm/bin/pnpm"
+  HEP_PNPM="$HEP_ROOT/.hep/toolchain/installed/pnpm/bin/pnpm"
   if { [ ! -x "$HEP_PNPM" ] || [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; } && [ -f "$HEP_ROOT/packages/tooling/hep-deploy/build/build-env.mts" ]; then
     HEP_PNPM=$(HEP_NODE="$HEP_NODE" PATH="$(dirname -- "$HEP_NODE"):$PATH" "$HEP_NODE" --input-type=module -e '
       const { pathToFileURL } = await import("node:url")

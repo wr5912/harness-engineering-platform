@@ -39,7 +39,7 @@ function shellQuote(value: string): string {
 
 export function installRuntime(bundle: string, prefix: string, dataRoot: string): InstalledRuntime {
   const offline = join(bundle, bundlePaths.offline)
-  const runtime = join(prefix, 'runtime')
+  const runtime = join(prefix, '.hep/toolchain/installed')
   const bin = join(prefix, 'bin')
   mkdirSync(runtime, { recursive: true })
   mkdirSync(bin, { recursive: true })
@@ -147,31 +147,31 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     `export HARNESS_PROGRAM_ROOT=\${HEP_ROOT:-${shellQuote(prefix)}}`,
     `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${shellQuote(dataRoot)}}`,
     `export HARNESS_MANAGER_DSH_HOME=${shellQuote(env.HARNESS_MANAGER_DSH_HOME!)}`,
-    'export HEP_NODE=${HEP_NODE:-${HARNESS_NODE:-"$HARNESS_PROGRAM_ROOT/runtime/node/bin/node"}}',
+    'export HEP_NODE=${HEP_NODE:-${HARNESS_NODE:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/node/bin/node"}}',
     'case "$HEP_NODE" in /*) ;; *) HEP_NODE="$PWD/$HEP_NODE" ;; esac',
     'export HARNESS_NODE="$HEP_NODE"',
     '. "$HARNESS_PROGRAM_ROOT/platform/interpreters.sh"',
     'hep_interpreter_compatible node "$HEP_NODE" || { echo "hep-env: HEP_NODE 需要可执行的 Node.js ^24.22.3 || >=26.13.1：$HEP_NODE" >&2; return 2; }',
-    'export HEP_PNPM=${HEP_PNPM:-"$HARNESS_PROGRAM_ROOT/runtime/pnpm/bin/pnpm"}',
+    'export HEP_PNPM=${HEP_PNPM:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/pnpm/bin/pnpm"}',
     'export HEP_ENV_ACTIVE=1',
     'export HEP_ENV_VERSION=1',
-    'export HEP_DSH="$HARNESS_PROGRAM_ROOT/runtime/dsh/apps/cli/lib/bin.js"',
+    'export HEP_DSH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/dsh/apps/cli/lib/bin.js"',
     'export HEP_OFFLINE=1',
     'if [ "${hep_installed_tool_scope:-all}" != --node-only ]; then',
-    'export HEP_PYTHON=${HEP_PYTHON:-${HARNESS_PYTHON:-"$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3"}}',
+    'export HEP_PYTHON=${HEP_PYTHON:-${HARNESS_PYTHON:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/bin/python3"}}',
     'case "$HEP_PYTHON" in /*) ;; *) HEP_PYTHON="$PWD/$HEP_PYTHON" ;; esac',
     'export HARNESS_PYTHON="$HEP_PYTHON"',
-    'export HEP_LFX_PYTHON=${HEP_LFX_PYTHON:-"$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3"}',
+    'export HEP_LFX_PYTHON=${HEP_LFX_PYTHON:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/bin/python3"}',
     'hep_interpreter_compatible python3 "$HEP_PYTHON" || { echo "hep-env: HEP_PYTHON 需要可执行的 Python 3.10+：$HEP_PYTHON" >&2; return 2; }',
-    'if [ "$HEP_PYTHON" = "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" ]; then',
-    '  export PYTHONHOME="$HARNESS_PROGRAM_ROOT/runtime/python"',
-    '  export PYTHONPATH="$HARNESS_PROGRAM_ROOT/runtime/python-site${PYTHONPATH:+:$PYTHONPATH}"',
+    'if [ "$HEP_PYTHON" = "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/bin/python3" ]; then',
+    '  export PYTHONHOME="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python"',
+    '  export PYTHONPATH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python-site${PYTHONPATH:+:$PYTHONPATH}"',
     'else',
     '  unset PYTHONHOME PYTHONPATH',
     'fi',
-    'export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/runtime/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
+    'export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
     'fi',
-    'export PATH="$(dirname -- "$HEP_NODE")${HEP_PYTHON:+:$(dirname -- "$HEP_PYTHON")}:$(dirname -- "$HEP_PNPM"):$HARNESS_PROGRAM_ROOT/runtime/git:$HARNESS_PROGRAM_ROOT/bin:$PATH"',
+    'export PATH="$(dirname -- "$HEP_NODE")${HEP_PYTHON:+:$(dirname -- "$HEP_PYTHON")}:$(dirname -- "$HEP_PNPM"):$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/git:$HARNESS_PROGRAM_ROOT/bin:$PATH"',
     'hash -r 2>/dev/null || :',
     '. "$HARNESS_PROGRAM_ROOT/platform/runtime-env.sh" "${hep_installed_tool_scope:-all}" || return 2',
     'if [ -n "${BASH_VERSION:-}" ]; then hep_env_proxy "$@" || return 2; else hep_env_proxy --inherit || return 2; fi',

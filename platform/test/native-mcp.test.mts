@@ -40,7 +40,7 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
   const instance = (args: string[], timeout?: number) => run(entry, ['instance', '--repo', data, ...args], timeout)
   const live = async (args: string[]) => (await execute(entry, ['instance', '--repo', data, ...args], { env, cwd: program, timeout: 180_000 })).stdout
   const docker = (...args: string[]) => run('docker', args)
-  const registration = (instance: string) => join(data, '.local/instances', instance, 'instance.json')
+  const registration = (instance: string) => join(data, '.hep/state/instances', instance, 'instance.json')
   const workspaceFilter = ['--filter', `label=io.hep.workspace=${workspace}`]
   function scopedContainers(instance: string) {
     return checked(docker('ps', '-aq', ...workspaceFilter, '--filter', `label=io.hep.instance=${instance}`), '查询本次容器')
@@ -58,7 +58,7 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
       }
     }
     if (existsSync(join(data, 'workspace.json'))) {
-      rmSync(join(data, '.local/runtime-images/registry.json'), { force: true })
+      rmSync(join(data, '.hep/state/runtime-images/registry.json'), { force: true })
       const { stdout } = await execute(deploy, ['runtime-image-sync', '--program-root', program, '--data-root', data], { env, cwd: program, timeout: 180_000 })
       assert.deepEqual(JSON.parse(stdout), { protected_image_ids: [], warnings: [] }, '本次工作区镜像引用已清理')
     }
@@ -176,7 +176,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
     id: 'mcp-session-manager', name: 'file:///opt/dsh-managed/mcp-manager/index.mjs',
     config: { servers: obsoleteSources, groups: [{ ...groups[0], id: 'existing-weather' }], sharedToken: token },
   }] }]))
-  for (const path of [data, business]) write(join(path, '.gitignore'), '.local/\n')
+  for (const path of [data, business]) write(join(path, '.gitignore'), '.hep/state/\n')
   commit(data)
   const legacyCommit = commit(business, 'weather-legacy')
   rmSync(legacyEntry)
@@ -194,7 +194,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.equal(directPlan.image_build_fingerprint, locked.fingerprint)
   assert.ok(directPlan.mounts.some((item: { container: string }) => item.container === '/opt/harness-native-mcp'))
 
-  json(join(data, '.local/runtime-images/registry.json'), { schemaVersion: 1, selected: managedSelection })
+  json(join(data, '.hep/state/runtime-images/registry.json'), { schemaVersion: 1, selected: managedSelection })
   const selectedPlan = JSON.parse(checked(instance([...current, '--dry-run']), '直连使用已选工作区默认镜像'))
   assert.equal(selectedPlan.image_tag, managedImage)
   assert.equal(selectedPlan.image_build_fingerprint, managedSelection.fingerprint)
@@ -281,7 +281,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
     expectedRevision: before.revision })
   assert.equal(saved.value.groups[0].id, 'saved-weather')
   await assertGroup('saved-weather')
-  const homeSeed = join(data, '.local/instances', name, 'dsh-home/profiles/web/cordis.patch.yml')
+  const homeSeed = join(data, '.hep/state/instances', name, 'dsh-home/profiles/web/cordis.patch.yml')
   const seedBefore = readFileSync(homeSeed, 'utf8')
   const restarted = JSON.parse(await live([...launch, '--replace']))
   assert.equal(restarted.dsh_running, true)
@@ -315,7 +315,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.equal(fixed.asset_status.loaded.source_id, `business:${agentId}@weather-legacy`)
   t.diagnostic('旧固定 Git tag 按原种子在 managed Runtime 装载，标签移动后加载回执仍匹配冻结提交')
 
-  const oldSeed = join(data, '.local/instances', legacyName, 'dsh-home/profiles/web/cordis.patch.yml')
+  const oldSeed = join(data, '.hep/state/instances', legacyName, 'dsh-home/profiles/web/cordis.patch.yml')
   const original = readFileSync(oldSeed, 'utf8')
   const migrate = [...launchArguments(`business:${agentId}@weather-native`, legacyName), '--source-ref', `git:${currentCommit}`, ...standalone]
   const implicitMigration = instance(migrate, 30_000)

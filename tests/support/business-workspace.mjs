@@ -62,7 +62,7 @@ export function createBusinessRepository(root, { id = 'alpha', tag, dirty = fals
   write(join(root, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, repositories: [{ id: 'business-agents', path: business }] }))
   process.env.HARNESS_ASSET_ROOT = root
   process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
-  process.env.HARNESS_MANAGER_DSH_HOME = join(root, '.local/platform-home')
+  process.env.HARNESS_MANAGER_DSH_HOME = join(root, '.hep/state/platform-home')
   mkdirSync(process.env.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   return { root, business, agent, source, commit, git,
     sourceVersion: { candidate_sha256: candidateDigest(agent), git_version: { commit, dirty: Boolean(git(['status', '--porcelain'])) } } }

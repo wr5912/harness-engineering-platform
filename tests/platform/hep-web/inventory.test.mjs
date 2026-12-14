@@ -110,7 +110,7 @@ test('资产清单读取选定程序的 H14 评测入口，声明缺件时不回
     if (name !== 'undeclared') put(program, packageRoot + '/package.json', packageManifest)
     put(program, packageRoot + '/contracts/evaluation-registration.ts',
       `export const evaluationDatabase = owner => owner === ${JSON.stringify(program)} ? ${JSON.stringify(database)} : undefined
-       export const evaluationStaging = data => data + '/.local/evaluation-staging'`)
+       export const evaluationStaging = data => data + '/.hep/state/evaluation-staging'`)
     put(program, 'platform/store/evaluation-registration.mts',
       "export const evaluationDatabase = () => '/fixture/legacy-database'; export const evaluationStaging = data => data")
     put(program, 'platform/store/evaluation.mts', "export const evaluationInventory = async () => [{ id: 'legacy' }]")

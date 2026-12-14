@@ -26,7 +26,7 @@ export function projectBusinessAccess<T extends Access>(assetRoot: string, acces
   const activeHostname = new URL(entry).hostname
   gateway.host ??= host ?? activeHostname.replace(/^\[|\]$/g, '')
   gateway.port ??= DEFAULT_BUSINESS_GATEWAY_PORT
-  gateway.sharedSecretFile ??= '.local/credentials/business-shared.key'
+  gateway.sharedSecretFile ??= '.hep/state/credentials/business-shared.key'
   gateway.instances ??= []
   if (gateway.publicOriginMode === 'auto' || gateway.publicOriginMode === undefined && gateway.publicOrigin === undefined) {
     gateway.publicOrigin = `http://${activeHostname}:${gateway.port}`

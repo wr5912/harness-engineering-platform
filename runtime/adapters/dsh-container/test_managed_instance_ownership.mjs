@@ -16,7 +16,7 @@ function fixture(t, { externalState = false, legacy = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-launch-ownership-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dataRoot = join(root, 'data'), oldRoot = join(root, 'old workspace'), foreign = join(root, 'foreign')
-  const state = externalState ? join(root, 'shared state') : join(dataRoot, '.local/instances')
+  const state = externalState ? join(root, 'shared state') : join(dataRoot, '.hep/state/instances')
   const target = join(state, name), log = join(root, 'docker.jsonl'), behavior = join(root, 'behavior.json')
   const bin = join(root, 'bin'), registration = join(target, 'instance.json')
   for (const path of [dataRoot, target, bin, oldRoot, foreign]) mkdirSync(path, { recursive: true })
@@ -45,7 +45,7 @@ function fixture(t, { externalState = false, legacy = false } = {}) {
     if (result.error) throw result.error
     return { ...result, calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) }
   }
-  return { dataRoot, target, registration, oldTarget: join(oldRoot, '.local/instances', name), foreign, manifest, call }
+  return { dataRoot, target, registration, oldTarget: join(oldRoot, '.hep/state/instances', name), foreign, manifest, call }
 }
 
 test('新实例同项目或精确同名容器存在时拒绝启动，未授权 Docker 写操作', t => {

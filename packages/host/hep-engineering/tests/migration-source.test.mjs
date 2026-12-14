@@ -151,7 +151,7 @@ test('五类识别器只清点文件和版本，不执行来源脚本；来源�
     assert.equal(read.content, content); assert.equal(read.redacted, false)
   }
   assert.equal(existsSync(join(fx.source, 'SHOULD-NOT-EXIST')), false)
-  assert.equal(existsSync(join(fx.root, '.local/migrations/sources', source.source_id, 'files/settings.json')), false)
+  assert.equal(existsSync(join(fx.root, '.hep/state/migrations/sources', source.source_id, 'files/settings.json')), false)
   write(fx.source, 'package.json', '{}')
   const read = success(await fx.handler('read', { source_id: source.source_id, fingerprint: source.fingerprint, path: 'package.json' }))
   assert.match(read.content, /1\.2\.3/)
@@ -189,7 +189,7 @@ test('分页读取显式续读与来源元信息摘要绑定，非法偏移不�
   const second = success(await fx.handler('read', first.read_input))
   assert.equal(second.offset, 4); assert.equal(second.content, '色指令和')
   assert.equal((await fx.handler('read', { ...first.read_input, offset: 1000 })).ok, false)
-  const manifest = join(fx.root, '.local/migrations/sources', source.source_id, 'manifest.json'), stored = JSON.parse(readFileSync(manifest))
+  const manifest = join(fx.root, '.hep/state/migrations/sources', source.source_id, 'manifest.json'), stored = JSON.parse(readFileSync(manifest))
   stored.frameworks = ['DSH']; writeFileSync(manifest, JSON.stringify(stored))
   assert.equal((await fx.handler('read', first.read_input)).error.code, 'conflict')
 })
@@ -229,7 +229,7 @@ test('ZIP保留Unix执行位且排除链接与特殊项；重复路径不被后�
   for (const name of ['linked.sh', 'named-pipe']) {
     assert.match(source.entries.find(item => item.path === name).excluded, /链接或特殊/)
     assert.equal((await fx.handler('read', { source_id: source.source_id, fingerprint: source.fingerprint, path: name })).error.code, 'source_rejected')
-    assert.equal(existsSync(join(fx.root, '.local/migrations/sources', source.source_id, 'files', name)), false)
+    assert.equal(existsSync(join(fx.root, '.hep/state/migrations/sources', source.source_id, 'files', name)), false)
   }
   const duplicate = Buffer.from(zipSync({ 'first.txt': strToU8('first'), 'other.txt': strToU8('other') }))
   for (let offset = duplicate.indexOf('other.txt'); offset !== -1; offset = duplicate.indexOf('other.txt', offset + 9)) duplicate.write('first.txt', offset)

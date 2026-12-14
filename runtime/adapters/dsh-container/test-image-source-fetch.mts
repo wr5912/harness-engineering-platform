@@ -192,7 +192,7 @@ test('真实 Git 固定提交获取旧内容，后续复用同源对象并隔离
   result = runFetch(program, correct, other.url, other.commit)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(git(correct, 'show', 'FETCH_HEAD:asset.txt'), 'source-b')
-  assert.equal(readdirSync(join(program, '.local/upstream-sources')).filter(name => name.endsWith('.git')).length, 2)
+  assert.equal(readdirSync(join(program, '.hep/state/upstream-sources')).filter(name => name.endsWith('.git')).length, 2)
 })
 
 function detachedFetch(t: TestContext, program: string, target: string, url: string, ref: string, env: NodeJS.ProcessEnv) {

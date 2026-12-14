@@ -184,7 +184,7 @@ ${install}
 }
 
 export function defaultSkippedNames(): Set<string> {
-  return new Set(['.git', 'node_modules', 'lib', '__pycache__', '.pytest_cache', 'dist', 'coverage', '.local'])
+  return new Set(['.git', 'node_modules', 'lib', '__pycache__', '.pytest_cache', 'dist', 'coverage', '.local', '.hep', '.tmp'])
 }
 
 export function removeTree(path: string): void {

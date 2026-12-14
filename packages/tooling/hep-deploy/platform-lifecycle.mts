@@ -68,6 +68,7 @@ export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.e
   return Object.fromEntries(Object.entries(withoutPlatformInjectedModelCredential(source)).filter(([key]) => ![
     'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY',
     'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY',
+    'TMPDIR', 'TMP', 'TEMP', 'PYTEST_ADDOPTS',
   ].includes(key)))
 }
 

@@ -17,7 +17,7 @@ function fixture(t, { postgres = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-publish-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const repository = join(root, 'data'), program = join(root, 'program')
-  const directory = join(repository, '.local/instances', name), home = join(directory, 'dsh-home')
+  const directory = join(repository, '.hep/state/instances', name), home = join(directory, 'dsh-home')
   const compose = join(directory, 'compose.yaml'), instance = join(directory, 'instance.json')
   const secret = join(directory, 'runtime-environment.secret.json'), override = join(directory, 'hep-instance.env')
   const authority = join(root, 'authority.json'), operation = join(root, 'postgres-operation')
@@ -52,7 +52,7 @@ function fixture(t, { postgres = false } = {}) {
 }
 
 function fakeAuthority(program, authority, operation) {
-  writeFileSync(join(program, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
   writeFileSync(operation, 'write')
   writeFileSync(join(program, 'platform/store/instance-io-cli.mts'), `
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'

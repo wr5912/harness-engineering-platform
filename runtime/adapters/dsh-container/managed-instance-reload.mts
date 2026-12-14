@@ -1,5 +1,5 @@
+import { workspaceScratchDirectory } from '../../../packages/host/hep-context/contracts/paths.ts'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { redactInstanceText } from '../../../packages/host/hep-context/contracts/redaction.ts'
@@ -73,7 +73,7 @@ async function applyReloadProjection(programRoot: string, dataRoot: string, mani
   let temporary: string | undefined
   try {
     if (fixture) {
-      temporary = mkdtempSync(join(tmpdir(), 'dsh-reload-'))
+      temporary = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'dsh-reload-'))
       launch.mcp_fixture = join(temporary, 'fixture.json')
       const connections = fixture.connections.map(({ field: _field, ...connection }: Json) => connection)
       writeFileSync(launch.mcp_fixture, JSON.stringify({ schema_version: 1, mode: 'mock', connections }), { mode: 0o600 })

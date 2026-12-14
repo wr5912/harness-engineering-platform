@@ -15,8 +15,8 @@ export function publicFixture(t, { apply = false, occupied = false, requireConfi
   const service = join(root, 'service')
   const id = 'zz-test-confirmation', agent = join(git, 'agents', id), envName = 'CONFIRMATION_FIXTURE_TOKEN'
   const image = digest('2'), deployment = join(data, 'config/deployment.yaml'), log = join(root, 'docker.jsonl'), imageFile = join(root, 'image.json')
-  const instance = join(data, '.local/instances', id, 'instance.json'), configuration = join(root, 'compose-configuration')
-  const existing = join(data, '.local/instances/zz-test-confirmation-other/instance.json')
+  const instance = join(data, '.hep/state/instances', id, 'instance.json'), configuration = join(root, 'compose-configuration')
+  const existing = join(data, '.hep/state/instances/zz-test-confirmation-other/instance.json')
   const python = join(bin, 'absent-python')
   const env = { PATH: bin + ':' + process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', DOCKER_HOST: 'unix://' + join(root, 'blocked-docker.sock'),
     HEP_NODE: join(bin, 'node'), HARNESS_NODE: join(bin, 'node'), HEP_PYTHON: python, HARNESS_PYTHON: python, HARNESS_ASSET_ROOT: data,

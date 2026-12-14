@@ -72,14 +72,14 @@ test('C-SSOT-06 只允许控制仓跟踪工作区标记，拒绝强制暂存助�
   const { write, git, check } = fixture(t)
   write('.hep/sources.json', '{}')
   write('manager-workspace/.manager-workspace', '管理工作区')
-  write('manager-workspace/.local/tasks/sample/out/report.md', '临时交付')
+  write('manager-workspace/.hep/state/tasks/sample/out/report.md', '临时交付')
   write('manager-workspace/handoff/report.md', '根层交接稿')
   write('tests/fixtures/input.pdf', '固定输入')
   git('add', '-f', '.hep/sources.json', 'manager-workspace', 'tests/fixtures/input.pdf')
   const result = check('C-SSOT-06', '--point', 'H')
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(item => item.path).sort(), [
-    'manager-workspace/.local/tasks/sample/out/report.md',
+    'manager-workspace/.hep/state/tasks/sample/out/report.md',
     'manager-workspace/handoff/report.md',
   ])
 })

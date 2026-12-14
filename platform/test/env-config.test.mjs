@@ -37,7 +37,7 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
   symlinkSync(realpathSync(join(project, 'platform/plugin/node_modules/zod')), join(dependencies, 'zod'), 'dir')
   const run = (...args) => spawnSync(process.execPath, [join(program, 'apps/cli/hep.mts'), 'config', ...args, '--json'],
     { cwd: root, env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' })
-  const setting = join(program, 'config/hep-platform.env')
+  const setting = join(program, '.hep/state/config/hep-platform.env')
   const applied = run('set', 'HEP_PLATFORM_PORT=19993', 'HEP_GATEWAY_SHARED_TOKEN_FILE=/fixture/opaque-reference')
   assert.equal(applied.status, 0, applied.stderr || applied.stdout)
   assert.equal(JSON.parse(applied.stdout).path, setting)
@@ -89,7 +89,7 @@ test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库�
   mkdirSync(taskData, { recursive: true })
   writeFileSync(join(taskWorkspace, '.manager-workspace'), '测试管理工作区\n')
   const tasks = JSON.parse(run('hep', ['data', 'task-files', 'open', '--data-root', taskData, '--json']))
-  assert.equal(tasks.task_root, join(taskWorkspace, '.local/tasks', tasks.task_id))
+  assert.equal(tasks.task_root, join(taskWorkspace, '.hep/state/tasks', tasks.task_id))
   assert.match(run('hep', ['eval', 'export-decision', 'fixture', '--help']), /hep eval export-decision/)
   assert.match(run('dsh-deploy', ['--help']), /dsh-deploy/)
   const migration = JSON.parse(run('dsh-deploy', ['mcp-migrate', '--dry-run', '--json', '--program-root', program, '--data-root', data]))
@@ -238,7 +238,7 @@ test('管理进程只按所属提供方的原生字符串引用注入安装凭�
 test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工具保持原版本', async t => {
   const { root } = workspace(t)
   const wrappers = join(root, 'platform/bin')
-  const runtime = join(root, 'runtime/pnpm/lib/node_modules/pnpm')
+  const runtime = join(root, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm')
   const lockDir = join(root, 'runtime/adapters/dsh-container')
   const version = '11.28.5'
   const native = join(runtime, 'bin/pnpm.mjs')
@@ -261,7 +261,7 @@ test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工�
 test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构建仍可运行', async t => {
   const { program, data, home, env } = isolatedWorkspace(t, 'hep-env-lifecycle-pnpm-')
   const lockDir = join(program, 'runtime/adapters/dsh-container')
-  const service = join(data, '.local/platform-service')
+  const service = join(data, '.hep/state/platform-service')
   for (const directory of [lockDir, service, join(data, 'config')]) mkdirSync(directory, { recursive: true })
   writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-pnpm-lifecycle-test"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
@@ -313,7 +313,7 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
   writeFileSync(join(hostTools, 'pnpm'), '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o755 })
   const pathOnly = run(['start', '--dry-run'], { HEP_PNPM: '', PATH: `${wrappers}:${hostTools}:/usr/bin:/bin` })
   assert.equal(pathOnly.status, 0, pathOnly.stdout + pathOnly.stderr)
-  const runtime = join(program, 'runtime/pnpm/lib/node_modules/pnpm')
+  const runtime = join(program, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm')
   mkdirSync(join(runtime, 'bin'), { recursive: true })
   writeFileSync(join(runtime, 'package.json'), '{"name":"pnpm","version":"11.28.5","bin":"bin/pnpm"}')
   writeFileSync(join(runtime, 'bin/pnpm'), '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o755 })

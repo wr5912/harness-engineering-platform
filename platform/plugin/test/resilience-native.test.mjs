@@ -87,14 +87,14 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   })
   prepareResilienceProgram(privateProgram)
 
-  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   copyFileSync(join(program, 'platform/profile/package.json'), join(profile, 'package.json'))
   writeFileSync(join(profile, 'cordis.yml'), '[]\n')
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-resilience-native' }))
   writeFileSync(join(dataRoot, 'config/sites.json'), JSON.stringify({ platform: '/hep/', business: '/assistant/' }))
-  writeFileSync(join(dataRoot, '.local/credentials/admin.json'), JSON.stringify(account), { mode: 0o600 })
+  writeFileSync(join(dataRoot, '.hep/state/credentials/admin.json'), JSON.stringify(account), { mode: 0o600 })
   const platformPort = await port(), gatewayPort = await port()
   const origin = `http://127.0.0.1:${platformPort}`, base = origin + '/hep/'
   writeFileSync(join(dataRoot, 'config/business-access.json'), JSON.stringify({

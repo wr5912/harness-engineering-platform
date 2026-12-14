@@ -8,7 +8,7 @@ export interface AssetFile { path: string; sha256: string }
 export type AssetFileCache = Record<string, { stat: string; sha256: string }>
 export const digest = (value: unknown) => `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`
 /** 同一内容库供宿主绑定与实例装载证据回读；观察器只需 Node 内建模块。 */
-export const runtimeBundleDirectory = '.local/artifacts/managed-runtime'
+export const runtimeBundleDirectory = '.hep/state/artifacts/managed-runtime'
 const ignored = /^(?:\.git|\.cache|__pycache__|sessions?|cache|attachments?|runs|evaluation\.md|(?:notes?|remarks?|备注)(?:\.md|\.txt)?)$/i
 
 const runtimeSourceContracts: Readonly<Record<string, { entry: string; path: string; packageLabel: string; contractLabel: string } | undefined>> = {

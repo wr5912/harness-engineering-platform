@@ -3,8 +3,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { snapshotRepository } from './repository.mts'
 import type { Manifest } from './manifest.mts'
-import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { isHepLabLocalFile, isHepLabRoot } from '../../host/hep-context/contracts/paths.ts'
+import { managerHomeSource } from '../../host/hep-context/contracts/manager-home.ts'
+import { isHepLabLocalFile, isHepLabRoot, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { copyWorkspaceBusinessOutputs } from './business-build.mts'
@@ -42,15 +42,23 @@ export function restrictManagerCredentialPermissions(home: string): void {
 
 /** 只追加未入库的原生状态，不能覆盖选定提交中的 Harness 文件。 */
 export function copyManagerState(source: string, target: string, purpose: 'package' | 'update'): void {
-  const transient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs', '.cache', '__pycache__', 'runtime', 'backups', '.local'])
+  const transient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs', '.cache', '__pycache__', 'runtime', 'backups', '.local', '.hep', '.tmp'])
+  const runtime = workspaceLocalPath(source, 'home')
+  const packaged = workspaceLocalPath(target, 'home')
   const files = run('git', ['-C', source, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z']).split('\0').filter(Boolean)
   for (const file of files) {
     if (file.split('/').some(part => transient.has(part)) || ['.openai-codex-auth.json', '.openai-codex-trusted-origins.json'].includes(file)) continue
     if (purpose === 'package' && (file === managerSubscriptionsState || file.startsWith(managerSubscriptionsState + '/'))) continue
     if (/^profiles\/[^/]+\/(cordis\.yml|harness-platform\.(patch\.yml|sources\.json))$/.test(file)) continue
     const path = safeRelative(file)
-    copyTree(join(source, path), join(target, path))
+    if (!existsSync(runtime)) copyTree(join(source, path), join(packaged, path))
   }
+  for (const path of ['sessions', 'attachments', 'storages', 'state', 'indexes', 'office-kit/outputs',
+    'llm-deepseek/files-v3.json', '.anonymous-user-id', ...(purpose === 'update' ? [managerSubscriptionsState, '.credentials.yaml'] : [])]) {
+    const from = join(runtime, path)
+    if (existsSync(from)) copyTree(from, join(packaged, path))
+  }
+  restrictManagerCredentialPermissions(packaged)
 }
 
 /** 在标准 hep-lab 工作区打包时，四个独立资产仓与控制仓一起交付。 */
@@ -63,7 +71,7 @@ export function packWorkspace(program: string, data: string, staging: string, wo
   const repositories: NonNullable<Manifest['workspace']>['repositories'] = []
   for (const [name, source, path] of [
     ['control', root, '.'],
-    ['manager-home', managerHome(data), bundlePaths.managerHome],
+    ['manager-home', managerHomeSource(data), bundlePaths.managerHome],
     ['business', join(dirname(data), 'business-agents'), bundlePaths.business],
   ] as const) {
     const target = join(staging, path)

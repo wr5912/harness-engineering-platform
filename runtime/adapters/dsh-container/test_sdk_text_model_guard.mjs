@@ -131,7 +131,7 @@ function localControlRoot(root) {
 
 async function controlledSdkFixture(t, native, { registeredKind, configuredKind } = {}) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const anchor = fileURLToPath(new URL(`../../../.local/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
+  const anchor = fileURLToPath(new URL(`../../../.hep/state/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
   const dshBin = resolve(anchor, '../lib/bin.js')
   if (!existsSync(dshBin)) { t.skip('工作区缺少锁定 DSH'); return }
   const root = mkdtempSync(join(tmpdir(), 'hep-sdk-model-guard-'))

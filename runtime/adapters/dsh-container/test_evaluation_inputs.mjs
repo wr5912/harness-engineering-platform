@@ -48,7 +48,7 @@ test('独立评测只能从已批准的同一私有工作区读取冻结字节',
   const manifest = JSON.stringify({ schema_version: 1, workspace_id: id, origin_workspace_id: origin, authorization_sha256: authorization,
     source_ids: [source], evaluation_sha256: hash(content), case_ids: ['U-TEST-001'] })
   const assetId = hash(manifest)
-  const asset = join(root, '.local/independent-evaluation', assetId)
+  const asset = join(root, '.hep/state/independent-evaluation', assetId)
   mkdirSync(asset, { recursive: true, mode: 0o700 })
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id, privateEvaluation: { origin_workspace_id: origin,
     authorized_manifests: { [assetId]: authorization } } }))

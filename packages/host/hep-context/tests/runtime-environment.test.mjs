@@ -15,7 +15,7 @@ function fixture(t) {
   const managerRoot = join(root, 'manager-workspace')
   const request = { programRoot: join(root, '程序'), dataRoot: join(managerRoot, '数据'), python: join(root, 'fixture-python'),
     home: join(root, '管理 HOME'), managerRoot, businessRoot: join(managerRoot, 'business-agents'), applied: false }
-  const path = join(request.dataRoot, '.local/credentials/models.llm-api-key')
+  const path = join(request.dataRoot, '.hep/state/credentials/models.llm-api-key')
   mkdirSync(dirname(path), { recursive: true })
   return { request, path, root }
 }
@@ -45,7 +45,7 @@ test('原生启动使用当前扩展快照，独立维护命令保留原环境�
   const { request } = fixture(t)
   const inherited = { DSH_AGENTS_HOME: '', HARNESS_DATA_EXTENSION_GENERATION: 'outdated',
     HARNESS_MANAGER_EXTENSIONS: 'inherited', HARNESS_DSH_ENTRY: '/old/bin' }
-  const outputs = [{ id: 'fixture', output: join(request.dataRoot, '.local/build-cache/示例') }]
+  const outputs = [{ id: 'fixture', output: join(request.dataRoot, '.hep/state/build-cache/示例') }]
   const extension = { id: 'fixture', name: join(outputs[0].output, 'plugin.js'), disabled: false }
   const current = runtimeEnvironment({ ...request, native: { outputs, dshEntry: '/native/bin' } }, inherited)
   assert.deepEqual(JSON.parse(current.HARNESS_MANAGER_EXTENSIONS), [extension])
@@ -55,9 +55,9 @@ test('原生启动使用当前扩展快照，独立维护命令保留原环境�
   const applied = runtimeEnvironment({ ...request, applied: true, native: { dshEntry: '/native/bin',
     binding: { extensions: [extension], dataExtensionGeneration: 'frozen-release' } } },
   { HARNESS_DATA_EXTENSION_GENERATION: 'outdated' })
-  assert.equal(applied.HARNESS_SITES_CONFIG, join(request.programRoot, '.local/applied-platform.json'))
+  assert.equal(applied.HARNESS_SITES_CONFIG, join(request.programRoot, '.hep/state/applied-platform.json'))
   assert.equal(applied.HARNESS_DATA_EXTENSION_GENERATION, 'frozen-release')
-  assert.equal(applied.DSH_AGENTS_HOME, join(request.home, '.local/shared-agents'))
+  assert.equal(applied.DSH_AGENTS_HOME, join(request.home, '.hep/state/shared-agents'))
   assert.deepEqual(JSON.parse(applied.HARNESS_MANAGER_EXTENSIONS), [extension])
   const plain = runtimeEnvironment(request, inherited)
   for (const key of Object.keys(inherited)) assert.equal(plain[key], inherited[key])

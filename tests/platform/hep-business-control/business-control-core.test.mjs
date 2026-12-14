@@ -812,7 +812,7 @@ test('PostgreSQL 业务权威按当前程序根动态装载，显式状态根独
   mkdirSync(join(root, 'config'), { recursive: true })
   mkdirSync(join(root, 'platform/store'), { recursive: true })
   writeFileSync(urlFile, 'fixture-only\n', { mode: 0o600 })
-  writeFileSync(join(root, 'config/hep-platform.env'), [
+  writeFileSync(join(root, '.hep/state/config/hep-platform.env'), [
     'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', `HEP_DATABASE_URL_FILE=${urlFile}`, '',
   ].join('\n'))
   writeFileSync(join(root, 'platform/store/business-control.mts'), `export async function loadBusinessAuthority(asset, url, update) {
@@ -959,7 +959,7 @@ test('已保留的旧代次会话在同一登记下恢复，父子关系、资�
   const f = await fixture(t)
   f.control.bindSession(f.a, 'persistent-child', 'session-a')
   f.control.bindResource(f.a, { kind: 'report', id: 'persistent-report' })
-  const path = join(f.root, '.local/business-control/state.json')
+  const path = join(f.root, '.hep/state/business-control/state.json')
   const saved = JSON.parse(readFileSync(path, 'utf8'))
   const next = { ...binding, runtimeGeneration: 'already-recreated', sourceDigest: 'sha256:' + 'd'.repeat(64) }
   saved.instances[binding.instanceId] = next
@@ -1028,7 +1028,7 @@ test('真实提供方认证及撤销，过期凭据拒绝，认证材料不写�
   assert.equal(f.upstream.requests, 1)
   const expired = structuredClone(f.b); expired.identity.expiresAt = new Date(0).toISOString()
   assert.throws(() => f.control.acceptContext(expired), { code: 'identity_expired' })
-  const state = readFileSync(join(f.root, '.local/business-control/state.json'), 'utf8')
+  const state = readFileSync(join(f.root, '.hep/state/business-control/state.json'), 'utf8')
   assert.ok(!state.includes('Bearer ')); assert.ok(!state.includes('a-rotated'))
 })
 
@@ -1062,7 +1062,7 @@ test('恢复持久 Session 比较主体类型，SDK 声明不作为用户或管�
   const f = await fixture(t, { remote: false })
   const machine = { ...f.a, subject: { ...f.a.subject, kind: 'service' } }
   assert.throws(() => f.control.acceptContext(machine), { code: 'context_invalid' })
-  const path = join(f.root, '.local/business-control/state.json')
+  const path = join(f.root, '.hep/state/business-control/state.json')
   const stored = JSON.parse(readFileSync(path, 'utf8'))
   const originalSession = structuredClone(stored.sessions['session-a'])
   stored.sessions['session-a'].subject.kind = 'service'
@@ -1127,7 +1127,7 @@ test('H04 仅为明确登记的 SDK 合成只读动作核验机器身份，人�
   await assert.rejects(sdk.request(), { code: 'identity_invalid' })
   await provider.dispose()
   await assert.rejects(sdk.request({ credential: sdkCredentials['machine-b'] }), { code: 'provider_unavailable' })
-  assert.ok(!readFileSync(join(f.root, '.local/business-control/state.json'), 'utf8').includes(sdkCredentials['machine-a']))
+  assert.ok(!readFileSync(join(f.root, '.hep/state/business-control/state.json'), 'utf8').includes(sdkCredentials['machine-a']))
   assert.equal(f.upstream.requests, 0)
 })
 
@@ -1375,7 +1375,7 @@ test('独立状态根的两 Runtime 检测不推进权威版本，中心快照�
   }
   assert.throws(() => replicas[0].assert(replicaA, 'write'), { code: 'risk_restricted' })
   assert.throws(() => replicas[0].update({ scope: replicaA.scope, deniedActions: [], active: false, reason: 'replica-write' }), { code: 'coordinator_write_required' })
-  assert.equal(JSON.parse(readFileSync(join(f.root, '.local/business-control/state.json'))).localRiskFacts['replica-risk'], undefined)
+  assert.equal(JSON.parse(readFileSync(join(f.root, '.hep/state/business-control/state.json'))).localRiskFacts['replica-risk'], undefined)
   assert.equal(JSON.parse(readFileSync(join(f.root, 'runtime-state-0/state.json'))).localRiskFacts['replica-risk'].version, 1)
 })
 
@@ -1426,7 +1426,7 @@ test('两个真实独立 Runtime 进程各自单写，协调器更新仍可应�
     assert.ok(reply.facts.includes(`local-process-${index}`))
     child.stdin.end()
   }
-  const authority = JSON.parse(readFileSync(join(f.root, '.local/business-control/state.json')))
+  const authority = JSON.parse(readFileSync(join(f.root, '.hep/state/business-control/state.json')))
   assert.equal(authority.restrictionVersion, 1)
   assert.deepEqual(authority.localRiskFacts, {})
 })
@@ -1463,7 +1463,7 @@ test('Runtime归属、风险和执行观察汇入中心，重复同步不推进�
   assert.equal(f.control.contextForSession('replica-session-a').subject.id, 'subject-a')
   assert.equal(f.control.status().events.at(-1).outcome, 'completed')
   assert.equal(f.control.status().riskFacts.length, 1)
-  const stateFile = join(f.root, '.local/business-control/state.json')
+  const stateFile = join(f.root, '.hep/state/business-control/state.json')
   const saved = readFileSync(stateFile, 'utf8')
   f.control.importReplicaState(binding, observation)
   assert.equal(readFileSync(stateFile, 'utf8'), saved, '重复心跳不得重写整份状态')
@@ -1533,7 +1533,7 @@ test('Runtime 最老待确认审计跨越观察窗口与重启，且只清除本
   assert.equal(await f.run(f.a), 'ok')
   const event = f.control.status().events.at(-1)
   assert.equal(event.outcome, 'completed')
-  const workspaceState = JSON.parse(readFileSync(join(f.root, '.local/business-control/state.json')))
+  const workspaceState = JSON.parse(readFileSync(join(f.root, '.hep/state/business-control/state.json')))
   const stateRoot = join(f.root, 'pending-runtime')
   const path = join(stateRoot, 'state.json')
   mkdirSync(stateRoot)
@@ -1789,7 +1789,7 @@ test('既有匿名历史映射到同实例共享访问，保留原归属与资�
   assert.throws(() => f.control.sessionContext({ ...visitor, scope: { ...visitor.scope, instanceId: other.instanceId } }, 'legacy-guest'), { code: 'resource_unavailable' })
   assert.equal(f.control.contextForSession('legacy-guest').subject.id, sharedInstanceIdentity(binding).subject.id)
   assert.ok(f.control.listSessions(visitor).includes('session-a'), '同实例的既有登录会话也共享')
-  const persisted = JSON.parse(readFileSync(join(f.root, '.local/business-control/state.json'), 'utf8'))
+  const persisted = JSON.parse(readFileSync(join(f.root, '.hep/state/business-control/state.json'), 'utf8'))
   assert.equal(persisted.sessions['legacy-guest'].subjectId, oldId)
   f.config.gateway.instances[0].accessMode = 'authenticated'
   writeFileSync(join(f.root, 'config/business-access.json'), JSON.stringify(f.config))

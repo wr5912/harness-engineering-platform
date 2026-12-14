@@ -42,8 +42,8 @@ test('SDK资产由业务Git来源读取，旧新建入口明确停用且不启�
   assert.equal(guide.ok, true, JSON.stringify(guide))
   assert.equal(guide.value.source, business.source)
   assert.match(guide.value.markdown, /核对输入和真实工具结果/)
-  assert.equal(existsSync(join(fx.root, '.local/instances')), false)
-  assert.equal(existsSync(join(fx.root, '.local/sdk-operations')), false)
+  assert.equal(existsSync(join(fx.root, '.hep/state/instances')), false)
+  assert.equal(existsSync(join(fx.root, '.hep/state/sdk-operations')), false)
 })
 
 test('退休新建入口对无效模式也不创建空资产目录', async t => {

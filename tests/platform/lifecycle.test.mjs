@@ -68,7 +68,7 @@ test('自启动单元固定程序根、数据根和用户服务入口', () => {
   const unit = renderAutostartUnit('/opt/hep root', '/srv/hep data', '/opt/node/bin:/usr/bin')
   assert.match(unit, /WorkingDirectory=\/opt\/hep\\x20root/)
   assert.match(unit, /HARNESS_ASSET_ROOT=\/srv\/hep data/)
-  assert.match(unit, /EnvironmentFile=-\/opt\/hep\\x20root\/config\/hep-platform\.env/)
+  assert.match(unit, /EnvironmentFile=-\/opt\/hep\\x20root\/\.hep\/state\/config\/hep-platform\.env/)
   assert.match(unit, /ExecStart="\/opt\/hep root\/platform\/dsh-platform" start --foreground/)
   assert.match(unit, /WantedBy=default\.target/)
   assert.match(unit, /TimeoutStartSec=10min/)
@@ -150,8 +150,8 @@ test('过往运行记录和业务配置无法覆盖启动参数及缺省端口',
       managementUrl: 'http://172.16.138.228:18121/hep/', managementUrlMode: 'explicit',
       publicOrigin: 'http://172.16.138.228:53106', publicOriginMode: 'auto', port: 53106,
     }}))
-    mkdirSync(join(root, '.local/platform-service'), { recursive: true })
-    writeFileSync(join(root, '.local/platform-service/state.json'), JSON.stringify({
+    mkdirSync(join(root, '.hep/state/platform-service'), { recursive: true })
+    writeFileSync(join(root, '.hep/state/platform-service/state.json'), JSON.stringify({
       pid: 1, birth: 'stale', dataRoot: root, programRoot: root, host: '172.16.138.228', port: 18121,
       url: 'http://172.16.138.228:18121/hep/', publicUrl: 'http://172.16.138.228:18121/hep/', phase: 'stopped', detached: true,
     }))
@@ -171,8 +171,8 @@ test('过往运行记录和业务配置无法覆盖启动参数及缺省端口',
 test('过期 PID 不归属服务；活动记录必须匹配程序和数据根', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-state-'))
   try {
-    mkdirSync(join(root, '.local/platform-service'), { recursive: true })
-    const file = join(root, '.local/platform-service/state.json')
+    mkdirSync(join(root, '.hep/state/platform-service'), { recursive: true })
+    const file = join(root, '.hep/state/platform-service/state.json')
     const state = { pid: process.pid, birth: 'expired', programRoot: '/other', dataRoot: root }
     writeFileSync(file, JSON.stringify(state))
     assert.equal(managedState(root), undefined)
@@ -186,9 +186,9 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
   const root = mkdtempSync(join(tmpdir(), 'hep-handoff-'))
   const from = join(root, 'old'), to = join(root, 'new'), program = join(root, 'program')
   try {
-    mkdirSync(join(from, '.local/platform-service'), { recursive: true })
+    mkdirSync(join(from, '.hep/state/platform-service'), { recursive: true })
     mkdirSync(join(program, 'bin'), { recursive: true })
-    writeFileSync(join(from, '.local/platform-service/state.json'), JSON.stringify({ pid: process.ppid, birth: processBirth(process.ppid), programRoot: program, dataRoot: from }))
+    writeFileSync(join(from, '.hep/state/platform-service/state.json'), JSON.stringify({ pid: process.ppid, birth: processBirth(process.ppid), programRoot: program, dataRoot: from }))
     writeFileSync(join(program, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${from}'}\n`)
     handoffService(from, to, program)
     assert.equal(managedState(to, program).dataRoot, to)
@@ -246,7 +246,7 @@ async function lifecycleFixture(t) {
   const repo = join(root, 'program with spaces'), data = join(root, 'data')
   const programFiles = [
     'platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh',
-    'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/business-readiness.mts',
+    'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/platform-readiness.mts', 'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/build/build-env.mts', 'packages/tooling/hep-deploy/build/build-npm.mts',
     'packages/tooling/hep-deploy/build/pnpm-lock.mts', 'packages/host/hep-context/contracts/paths.ts',
     'apps/cli/package.json', 'apps/cli/paths.mts', 'apps/cli/platform.mts',
@@ -299,10 +299,10 @@ export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
   const file = join(data, 'config/business-access.json')
   const authoredAccess = '{ invalid gateway config'
   writeFileSync(file, authoredAccess)
-  const platformEnv = join(repo, 'config/hep-platform.env')
+  const platformEnv = join(repo, '.hep/state/config/hep-platform.env')
   mkdirSync(dirname(platformEnv), { recursive: true })
   writeFileSync(platformEnv, `HEP_PLATFORM_HOST=127.0.0.1\nHEP_PLATFORM_PORT=${port}\n`)
-  const projection = join(data, '.local/platform-service/public/entry.json')
+  const projection = join(data, '.hep/state/platform-service/public/entry.json')
   const manager = join(root, 'manager-home'), toolHome = join(root, 'tool-home')
   mkdirSync(manager); mkdirSync(toolHome)
   const env = { ...process.env, HOME: toolHome, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', HARNESS_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10' }
@@ -316,7 +316,7 @@ export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
   writeFileSync(pnpm, `#!/bin/sh\ntest "$1" = --version && printf '%s\\n' '${package_manager.slice(5)}'\n`, { mode: 0o755 })
   env.HEP_PNPM = pnpm
   env.HEP_ROOT = repo
-  env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.local/instances')
+  env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.hep/state/instances')
   const launcher = join(repo, 'platform/dsh-platform'), platform = join(repo, 'apps/cli/platform.mts')
   const lifecycle = join(repo, 'packages/tooling/hep-deploy/platform-lifecycle.mts')
   const unit = join(toolHome, '.config/systemd/user/harness-engineering-platform.service')
@@ -348,11 +348,11 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
   const repo = join(root, 'program with spaces'), cwd = join(root, 'unrelated cwd')
   const manager = join(root, 'manager-workspace')
   const data = physicalWorkspace ? join(manager, 'harness-engineering-platform-data') : join(root, 'data with spaces')
-  const bin = join(root, 'bin'), home = join(data, '.local/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const bin = join(root, 'bin'), home = join(data, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
   const settings = 'runtime/adapters/dsh-container/source.lock.json'
   const launcher = join(repo, 'platform/dsh-platform'), app = join(repo, 'apps/cli/hep')
   const dsh = join(bin, 'dsh'), trace = join(root, 'native-launches.jsonl'), missingPython = join(bin, 'missing-python')
-  const statePath = join(data, '.local/platform-service/state.json')
+  const statePath = join(data, '.hep/state/platform-service/state.json')
   const env = {
     HOME: join(root, 'user'), PATH: `${bin}:/usr/bin:/bin`, HEP_ROOT: repo, HARNESS_PROGRAM_ROOT: repo,
     HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, DSH_HOME: join(root, 'unrelated DSH HOME'),
@@ -385,6 +385,7 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
   const pluginManifest = JSON.parse(readFileSync(join(sourceProgram, 'platform/plugin/package.json'), 'utf8'))
   const supportPath = 'platform/plugin/lib/support-host-context.js'
   pluginManifest.exports = { './host-context': './lib/support-host-context.js' }
+  delete pluginManifest.compatibilitySources
   writeFileSync(join(plugin, 'package.json'), JSON.stringify(pluginManifest))
   const support = join(repo, supportPath)
   const chunk = join(plugin, 'lib/chunk-fixture.js')
@@ -412,19 +413,19 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
   rmSync(webAdapter)
   mkdirSync(join(webAdapter, 'lib'), { recursive: true })
   writeFileSync(join(webAdapter, 'lib/platform-webserver.mjs'), 'export {}\n')
-  rmSync(join(repo, '.local/deploy-platform-assets'), { force: true })
-  rmSync(join(repo, 'runtime/python'), { force: true })
-  for (const path of [bin, cwd, profile, join(data, 'config'), join(data, '.local/credentials')]) mkdirSync(path, { recursive: true })
+  rmSync(join(repo, '.hep/state/deploy-platform-assets'), { force: true })
+  rmSync(join(repo, '.hep/toolchain/installed/python'), { force: true })
+  for (const path of [bin, cwd, profile, join(data, 'config'), join(data, '.hep/state/credentials')]) mkdirSync(path, { recursive: true })
   const { cli_version, package_manager } = JSON.parse(readFileSync(join(repo, settings)))
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const lfx = join(repo, '.local/lfx-runtime', arch, 'python/bin/python3')
+  const lfx = join(repo, '.hep/state/lfx-runtime', arch, 'python/bin/python3')
   mkdirSync(dirname(lfx), { recursive: true })
   symlinkSync(process.execPath, lfx)
   writeFileSync(env.HEP_PNPM, `#!/bin/sh\ntest "$*" = --version && printf '%s\\n' '${package_manager.slice(5)}'\n`, { mode: 0o700 })
   writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-native-lifecycle"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/","assistant":"/assistant/"}')
   if (physicalWorkspace) writeFileSync(join(data, 'config/assistant-workspace.json'), '{"workspaceRoot":".."}')
-  writeFileSync(join(data, '.local/credentials/admin.json'), '{"username":"fixture","password":"fixture-password"}', { mode: 0o600 })
+  writeFileSync(join(data, '.hep/state/credentials/admin.json'), '{"username":"fixture","password":"fixture-password"}', { mode: 0o600 })
   const patch = join(profile, 'harness-platform.patch.yml')
   const initialOverlay = '[]\n'
   copyFileSync(join(repo, 'platform/profile/package.json'), join(profile, 'package.json'))
@@ -495,7 +496,7 @@ writeFileSync(join(target, 'package.json'), JSON.stringify({ name: 'pnpm', versi
 writeFileSync(join(target, 'bin/pnpm.cjs'), ${JSON.stringify(pnpm(version))}, { mode: 0o700 })
 `, { mode: 0o700 })
   return { ...f, env, missing, temporary, buildTrace,
-    lockedPnpm: join(f.repo, '.local/toolchain/pnpm', version, 'node_modules/pnpm/bin/pnpm.cjs') }
+    lockedPnpm: join(f.repo, '.hep/state/toolchain/pnpm', version, 'node_modules/pnpm/bin/pnpm.cjs') }
 }
 
 async function startBrowserInitialization(f) {
@@ -529,7 +530,7 @@ async function startBrowserInitialization(f) {
 test('浏览器初始化提交后真实启动器交接 PID、端口和数据根，下次启动沿用选择', { timeout: 45_000 }, async t => {
   const f = browserInitializationFixture(t), service = await startBrowserInitialization(f)
   const { child, origin, port, accessFile } = service
-  const selected = join(f.root, '新 selected data'), stateName = '.local/platform-service/state.json'
+  const selected = join(f.root, '新 selected data'), stateName = '.hep/state/platform-service/state.json'
   const initialState = join(f.missing, stateName), birth = processBirth(child.pid)
   const account = { username: 'new-user', password: 'new-fixture-private' }
   const http = (path, options = {}) => fetch(new URL(path, origin), { signal: AbortSignal.timeout(15_000), ...options })
@@ -582,7 +583,7 @@ test('浏览器初始化提交后真实启动器交接 PID、端口和数据根�
     const state = JSON.parse(readFileSync(join(selected, stateName), 'utf8'))
     assert.deepEqual([state.pid, state.birth, state.programRoot, state.dataRoot], [child.pid, birth, f.repo, selected])
     const trace = JSON.parse(readFileSync(f.trace, 'utf8'))
-    assert.deepEqual([trace.pid, trace.data, trace.home, trace.pnpm], [child.pid, selected, join(selected, '.local/platform-home'), f.lockedPnpm])
+    assert.deepEqual([trace.pid, trace.data, trace.home, trace.pnpm], [child.pid, selected, join(selected, '.hep/state/platform-home'), f.lockedPnpm])
     const builds = readFileSync(f.buildTrace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     assert.ok(builds.some(step => step.cwd === join(f.repo, 'platform/plugin') && step.args.join(' ') === 'run build'))
     assert.deepEqual(readdirSync(f.temporary), [])
@@ -639,7 +640,7 @@ test('物理管理工作区作为原生 cwd，数据仓仍是资源根', async t
 test('物理管理工作区在同级仓发现外部管理 HOME，准备和预检选择相同路径', t => {
   const f = nativeLifecycleFixture(t, { physicalWorkspace: true })
   const home = join(f.root, 'platform-manager-dsh-home'), profile = join(home, 'profiles/harness-platform')
-  const manifest = join(profile, 'package.json'), original = '{}\n'
+  const manifest = join(profile, 'package.json'), original = readFileSync(join(dirname(f.patch), 'package.json'), 'utf8')
   mkdirSync(profile, { recursive: true })
   writeFileSync(manifest, original)
   const context = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -686,14 +687,14 @@ test('统一启动入口切换数据根时重新定位管理 HOME', t => {
   assert.ok(missing.stderr.includes(join(inheritedProfile, 'harness-platform.patch.yml')))
   assert.deepEqual(readdirSync(inheritedHome), [])
   mkdirSync(inheritedProfile, { recursive: true })
-  for (const name of ['harness-platform.patch.yml', 'harness-platform.sources.json']) {
+  for (const name of ['package.json', 'harness-platform.patch.yml', 'harness-platform.sources.json']) {
     copyFileSync(join(dirname(f.patch), name), join(inheritedProfile, name))
   }
   const same = f.cli(...args)
   assert.equal(same.status, 0, same.stderr || same.stdout)
   assert.equal(JSON.parse(same.stdout).home, inheritedHome)
   assert.equal(existsSync(f.statePath), false)
-  assert.deepEqual(readdirSync(inheritedProfile), ['harness-platform.patch.yml', 'harness-platform.sources.json'])
+  assert.deepEqual(readdirSync(inheritedProfile), ['harness-platform.patch.yml', 'harness-platform.sources.json', 'package.json'])
 })
 
 test('实际平台启停以同一个原生进程组运行，重启换代且保留私有根和 LFX 解释器', async t => {
@@ -724,6 +725,14 @@ test('实际平台启停以同一个原生进程组运行，重启换代且保�
   const started = f.cli('start', ...flags, '--ready-timeout-ms', '12000')
   assert.equal(started.status, 0, started.stderr || started.stdout)
   const first = assertStarted(1)
+  assert.equal((await fetch(first.url)).status, 200)
+  for (const owner of [f.repo, f.data]) {
+    const temporary = join(owner, '.tmp')
+    mkdirSync(temporary, { recursive: true })
+    writeFileSync(join(temporary, 'discarded'), '临时内容')
+    rmSync(temporary, { recursive: true })
+  }
+  assert.equal(assertStarted(1).pid, first.pid)
   assert.equal((await fetch(first.url)).status, 200)
   const repeated = f.cli('start', ...flags)
   assert.equal(repeated.status, 0, repeated.stderr || repeated.stdout)
@@ -1084,7 +1093,7 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
     assert.equal(failedCheck.status, 0, failedCheck.stderr)
     assert.match(failedCheck.stdout, /^stopped\s+托管实例镜像：暂时无法检查/)
     assert.doesNotMatch(failedCheck.stdout, /fixture Docker failure/)
-    const restored = join(data, '.local/instances/restored/instance.json')
+    const restored = join(data, '.hep/state/instances/restored/instance.json')
     mkdirSync(dirname(restored), { recursive: true })
     writeFileSync(restored, '{}')
     const auditMarker = join(data, 'runtime-audit.json')
@@ -1112,7 +1121,7 @@ console.log(JSON.stringify({instances: []}))
       schemaVersion: 1, workspaceId: 'workspace-lifecycle-probe', publicUrl: `http://127.0.0.1:${port}/hep/`,
     })
     assert.equal(readFileSync(file, 'utf8'), authoredAccess, '自动入口不回写版本化配置')
-    const stateFile = join(data, '.local/platform-service/state.json')
+    const stateFile = join(data, '.hep/state/platform-service/state.json')
     const boot = JSON.parse(readFileSync(stateFile, 'utf8'))
     // 模拟后台启动的等待超时后，原进程才开始响应 HTTP。
     writeFileSync(stateFile, JSON.stringify({ ...boot, phase: 'starting' }))
@@ -1222,7 +1231,7 @@ console.log(JSON.stringify({instances: []}))
     assert.match(blockedStart.stderr, /扩展尚未按当前来源构建/)
     assert.equal(state().status, 'stopped', '普通启动预检失败不能拉起子进程')
     rmSync(invalid)
-    const log = join(data, '.local/platform-service/platform.log')
+    const log = join(data, '.hep/state/platform-service/platform.log')
     writeFileSync(log, 'old failure token=old-secret\n')
     const failedStart = cliWithEnv({ HEP_FIXTURE_FAIL_START: '78' }, 'start')
     assert.equal(failedStart.status, 78, '实际启动配置错误保留终止重试的退出码')
@@ -1425,7 +1434,7 @@ test('systemd 显式启动跟踪真实 HTTP，区分 unit 失败、自动重启�
 
 async function restoreFixture(t) {
   const f = await lifecycleFixture(t)
-  const service = join(f.data, '.local/platform-service')
+  const service = join(f.data, '.hep/state/platform-service')
   mkdirSync(service, { recursive: true })
   const snapshot = { pid: 123, birth: 'stale', programRoot: f.repo, dataRoot: f.data, host: '127.0.0.1', port: f.port,
     url: `http://127.0.0.1:${f.port}/hep/`, log: join(service, 'platform.log'), phase: 'running', detached: true }

@@ -26,7 +26,7 @@ function fixture(t) {
   const business = join(root, 'business-agents')
   process.env.HARNESS_ASSET_ROOT = root
   process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
-  process.env.HARNESS_MANAGER_DSH_HOME = join(root, '.local/platform-home')
+  process.env.HARNESS_MANAGER_DSH_HOME = join(root, '.hep/state/platform-home')
   write(root, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-task-test' }))
   write(root, 'config/repositories.json', JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   write(business, 'manifest.yaml', `agents:\n- {agent_id: ${sourceId}, path: agents/${sourceId}, status: active}\n- {agent_id: ${targetId}, path: agents/${targetId}, status: active}\n- {agent_id: archived, path: agents/archived, status: archived}\n`)
@@ -103,7 +103,7 @@ test('能力发现按真实业务身份筛选，固定Git读取同一快照且�
 test('原生handler从active业务能力发现到装配预览应用及真实文件回读，保留源码与执行权限', async t => {
   const root = fixture(t), script = 'dsh/managed/local-tool.mjs'
   chmodSync(join(candidate(root, sourceId), script), 0o755)
-  const output = join(root, '.local/handler.mjs')
+  const output = join(root, '.hep/state/handler.mjs')
   mkdirSync(join(root, 'plugin'))
   symlinkSync(join(program, 'platform/plugin/node_modules'), join(root, 'plugin', 'node_modules'), 'dir')
   const publicSources = platformPluginTypeSources(program)

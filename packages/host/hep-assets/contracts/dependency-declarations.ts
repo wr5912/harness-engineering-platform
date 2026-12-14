@@ -10,7 +10,7 @@ export type PreparedAssetDependencies = { status: 'ready' | 'pending'; reasons: 
 
 type Declaration = { kind: 'node' | 'python'; path: string; directory: string; files: { path: string; sha256: string }[] }
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
-const omitted = ['.venv', 'venv', '.local', '.env']
+const omitted = ['.venv', 'venv', '.local', '.hep', '.tmp', '.env']
 
 export function staticPythonDependencyArray(projectSection: string): string | undefined {
   const opening = /(?:^|\n)\s*dependencies\s*=\s*\[/.exec(projectSection)

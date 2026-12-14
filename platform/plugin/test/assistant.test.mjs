@@ -26,7 +26,7 @@ const expressionFixture = '先说明结果、影响和用户需要采取的行�
 function fixture(t, responder, root) {
   const ownsRoot = !root
   if (!root) root = mkdtempSync(join(tmpdir(), 'assistant-data-'))
-  const home = join(root, '.local/platform-home')
+  const home = join(root, '.hep/state/platform-home')
   mkdirSync(home, { recursive: true })
   if (!existsSync(join(home, 'AGENTS.md'))) writeFileSync(join(home, 'AGENTS.md'), '你是 Harness 工程平台管理助手。业务工作由数据工作区原则和技能指导。')
   for (const name of managementSkills) {
@@ -705,7 +705,7 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
     ? handler(endpoint.slice('instances/'.length), input, signal) : undefined)
   const previousState = process.env.HARNESS_INSTANCE_STATE_ROOT
   t.after(overrideProgramRoot(f.root))
-  process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.local/instances')
+  process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.hep/state/instances')
   t.after(() => {
     if (previousState === undefined) delete process.env.HARNESS_INSTANCE_STATE_ROOT; else process.env.HARNESS_INSTANCE_STATE_ROOT = previousState
   })
@@ -746,8 +746,8 @@ else if (args[0] === 'url') console.log('http://127.0.0.1:53105/agents/real-agen
 else throw new Error('unexpected command')
 `)
   for (const operation of ['up', 'ps', 'url']) symlinkSync('managed-instance-fixture.cjs', join(adapter, `managed-instance-${operation}.mts`))
-  mkdirSync(join(f.root, '.local/instances/existing'), { recursive: true })
-  writeFileSync(join(f.root, '.local/instances/existing/instance.json'), JSON.stringify({
+  mkdirSync(join(f.root, '.hep/state/instances/existing'), { recursive: true })
+  writeFileSync(join(f.root, '.hep/state/instances/existing/instance.json'), JSON.stringify({
     name: 'existing', source_id: 'business:real-agent', agent_id: 'real-agent', asset_root: f.root, port: 3198,
     model_policy: { default: { provider: 'fixture', model: 'business' } },
   }))

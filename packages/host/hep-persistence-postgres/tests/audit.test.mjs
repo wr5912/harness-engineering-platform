@@ -11,7 +11,7 @@ import { domainMigration } from '@harness-engineering-platform/hep-persistence-p
 test('H14 冷迁移与公开审计共用预览函数，重复或无效事件维持来源摘要和原字节', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-audit-owner-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const state = join(root, '.local/business-control/state.json')
+  const state = join(root, '.hep/state/business-control/state.json')
   const event = { id: 'document-1', at: '2026-12-01T08:00:00Z', action: 'document-open', outcome: 'succeeded' }
   const original = JSON.stringify({ events: [event, event, { id: 'invalid' }] }) + '\n'
   mkdirSync(dirname(state), { recursive: true })

@@ -48,7 +48,7 @@ for (const [mutation, diagnostic] of [
 
 function fixture(t) {
   const root = isolated(t), repository = join(root, 'data'), bin = join(root, 'bin'), log = join(root, 'docker.jsonl')
-  const directory = join(repository, '.local/instances', name), analysis = join(root, 'analysis')
+  const directory = join(repository, '.hep/state/instances', name), analysis = join(root, 'analysis')
   const statusFile = join(root, 'docker-status')
   put(join(repository, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace, legacyRoots: [] }))
   put(join(repository, 'config/sites.json'), JSON.stringify({ assistant: '/assistant/' }))
@@ -267,7 +267,7 @@ test('原生实例装配分别保存业务授权与分析计量，Compose 从私
     patch: [{ id: 'agent-default-model', config: principal }], manifest_sha256: digest(declared), business_model_revision: digest(configured) }
   const selected = modelPolicy(raw, agentId, 'platform', raw.manifest_sha256)
   for (const [kind, analysis] of [['business', undefined], ['analysis', f.input.analysis]]) {
-    const instance = `${name}-${kind}`, directory = join(repository, '.local/instances', instance)
+    const instance = `${name}-${kind}`, directory = join(repository, '.hep/state/instances', instance)
     const policy = analysis ? analysisModelPolicy(agentId, raw) : selected
     const contract = { ...f.input.contract, model_policy: policy, required_env_names: ['DEEPSEEK_API_KEY', 'FIXTURE_TOOL_TOKEN'],
       runtime_environment_values: { [ref]: token, ...(!analysis ? { FIXTURE_TOOL_TOKEN: 'fixture-tool-value' } : {}) },
@@ -362,7 +362,7 @@ test('标准 Runtime 拒绝宿主依赖覆盖，只有已选工作副本挂载�
 
 test('私有文件通过真实 Node 挂载解析保持只读，不复制或输出内容', t => {
   const repository = isolated(t), id = 'VAR-sample-001-r0123456789ab'
-  const workspace = join(repository, 'source'), parent = join(repository, '.local/verification-private-files')
+  const workspace = join(repository, 'source'), parent = join(repository, '.hep/state/verification-private-files')
   const directory = join(parent, id), file = join(directory, 'api-key.secret')
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   chmodSync(parent, 0o700)

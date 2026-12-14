@@ -723,7 +723,7 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
   if (ssh !== undefined && !/^(?:[a-zA-Z0-9._-]+@)?[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(ssh)) throw new Error('SSH 目标无效')
   const source = remoteUpdateSource()
   const remote = (expression: string) => {
-    const command = `HEP_ROOT=${quote(target.prefix)} . ${quote(join(target.prefix, 'bin/hep-env.sh'))} && ${quote(join(target.prefix, 'runtime/node/bin/node'))} --input-type=module-typescript -`
+    const command = `HEP_ROOT=${quote(target.prefix)} . ${quote(join(target.prefix, 'bin/hep-env.sh'))} && ${quote(join(target.prefix, '.hep/toolchain/installed/node/bin/node'))} --input-type=module-typescript -`
     return JSON.parse(run(ssh === undefined ? 'sh' : 'ssh', ssh === undefined ? ['-c', command] : ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ssh, command], undefined,
       source + `\ntry { console.log(JSON.stringify(await (${expression}))) } catch(e) { console.error(e.message); process.exitCode=1 }`).toString())
   }

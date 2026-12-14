@@ -16,17 +16,17 @@ function fixture(t, five = false) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const installed = join(root, 'installed')
   const prefix = join(installed, bundlePaths.program), dataRoot = join(installed, bundlePaths.data)
-  mkdirSync(join(prefix, '.local'), { recursive: true })
-  mkdirSync(join(dataRoot, '.local/sessions'), { recursive: true })
+  mkdirSync(join(prefix, '.hep/state'), { recursive: true })
+  mkdirSync(join(dataRoot, '.hep/state/sessions'), { recursive: true })
   const backup = join(root, 'backups')
   mkdirSync(backup, { mode: 0o700 })
-  const session = join(dataRoot, '.local/sessions/fixture.json')
-  writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: 'amd64' }, files: [],
+  const session = join(dataRoot, '.hep/state/sessions/fixture.json')
+  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: 'amd64' }, files: [],
     ...(five ? { workspace: { repositories: [] } } : {}) }))
   writeFileSync(join(dataRoot, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-fixture"}')
   writeFileSync(session, 'local fixture session', { mode: 0o600 })
   chmodSync(session, 0o600)
-  symlinkSync('.local/sessions/fixture.json', join(dataRoot, 'current'))
+  symlinkSync('.hep/state/sessions/fixture.json', join(dataRoot, 'current'))
   return { backup, dataRoot, installed, prefix, session, location: installedLocation(prefix, dataRoot) }
 }
 
@@ -40,7 +40,7 @@ for (const five of [false, true]) test(`备份可恢复实际目录、会话字�
   restoreDirectories(f.location, f.backup, archives)
   assert.equal(readFileSync(f.session, 'utf8'), 'local fixture session')
   assert.equal(lstatSync(f.session).mode & 0o777, 0o600)
-  assert.equal(readlinkSync(join(f.dataRoot, 'current')), '.local/sessions/fixture.json')
+  assert.equal(readlinkSync(join(f.dataRoot, 'current')), '.hep/state/sessions/fixture.json')
 })
 
 test('归档摘要不符时预检中止，恢复目标保持原状', t => {

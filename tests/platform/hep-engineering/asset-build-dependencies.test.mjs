@@ -496,7 +496,7 @@ test('业务Harness无附加依赖时直接ready，不运行安装器或生成�
   assert.equal(result.value.experiment_id, id); assert.equal(result.value.status, 'ready')
   assert.deepEqual(result.value.mounts, []); assert.deepEqual(result.value.environment, {})
   assert.deepEqual(calls, []); assert.equal(candidateDigest(f.candidate), before)
-  assert.equal(existsSync(join(f.data, '.local/asset-dependencies')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/asset-dependencies')), false)
 })
 test('标准Runtime内兼容Node声明ready，保留原锁和scripts而不执行', async t => {
   const f = fixture(t), marker = join(f.root, 'install-script-ran')
@@ -664,7 +664,7 @@ test('标准编译资源缺失或错版明确pending，不回退平台自身不�
   write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export function apply(value:unknown){return z.string().parse(value)}\n")
   const handler = createAssetBuildHandler(f.data)
   for (const actual of [undefined, '999.0.0']) {
-    if (actual) write(program, 'runtime/standard-node/node_modules/zod/package.json', JSON.stringify({ name: 'zod', version: actual }))
+    if (actual) write(program, '.hep/toolchain/installed/standard-node/node_modules/zod/package.json', JSON.stringify({ name: 'zod', version: actual }))
     const result = await handler('preview', { experiment_id: id, entry_path: entry })
     assert.equal(result.ok, false); assert.equal(result.error.code, 'dependency_pending')
     assert.match(result.error.message, actual ? /实际 999.0.0/ : /未准备/)

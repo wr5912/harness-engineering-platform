@@ -98,7 +98,7 @@ function fixture(t, names = ['reload-a'], { deployEnvironment = false } = {}) {
   writeFileSync(modelFile, JSON.stringify({ agent_id, allowed, default: selected, patch, credential_refs, manifest_sha256, business_model_revision }))
   const targets = {}
   for (const [index, name] of names.entries()) {
-    const directory = join(root, '.local/instances', name)
+    const directory = join(root, '.hep/state/instances', name)
     mkdirSync(join(directory, 'dsh-home/profiles/web'), { recursive: true })
     targets[name] = { directory, id: String(index + 1).repeat(64), generation: '2026-12-08T09:30:00Z', running: true }
     writeFileSync(join(directory, 'instance.json'), JSON.stringify({

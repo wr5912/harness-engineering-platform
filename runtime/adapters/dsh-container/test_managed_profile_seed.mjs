@@ -41,7 +41,7 @@ function fixture(t, live, existing) {
       else process.env[name] = value
     }
   })
-  const directory = join(repository, '.local/instances', name), home = join(directory, 'dsh-home')
+  const directory = join(repository, '.hep/state/instances', name), home = join(directory, 'dsh-home')
   const managed = join(repository, 'source/managed'), file = join(directory, 'compose.yaml')
   const profile = join(managed, profileName), seed = join(managed, seedName)
   const homeProfile = join(home, 'profiles/web/package.json'), homePatch = join(home, 'profiles/web', patchName)

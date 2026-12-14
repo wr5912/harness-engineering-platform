@@ -33,7 +33,7 @@ test('H01 公开路径合同和冷启动 CLI 从标定源码位置解析程序�
   assert.equal(cli.status, 0, cli.stderr)
   const value = JSON.parse(cli.stdout)
   assert.equal(value.root, frozen)
-  assert.equal(value.programLocal, join(frozen, '.local'))
+  assert.equal(value.programLocal, join(frozen, '.hep/state'))
   assert.equal(value.dataRoot, join(home, 'harness-engineering-platform-data'))
 })
 
@@ -43,8 +43,8 @@ test('程序与数据根按 HEP 根变量独立派生，统一命令输出相同
   const result = paths(environment)
   assert.equal(result.root, '/fixture home/program')
   assert.equal(result.dataRoot, '/fixture home/data')
-  assert.equal(result.instances, '/fixture home/data/.local/instances')
-  assert.equal(result.artifacts, '/fixture home/data/.local/artifacts')
+  assert.equal(result.instances, '/fixture home/data/.hep/state/instances')
+  assert.equal(result.artifacts, '/fixture home/data/.hep/state/artifacts')
   const entry = fileURLToPath(new URL('../hep.mts', import.meta.url))
   const direct = fileURLToPath(new URL('../paths.mts', import.meta.url))
   const invoke = args => spawnSync(process.execPath, args, {

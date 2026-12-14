@@ -28,9 +28,9 @@ test('页面核验输入只允许登记目标和受限定位器', () => {
 test('平台页面登录使用现有账号，只返回有效的原生会话 Cookie，HTTP 失败保留状态码', async t => {
   const root = await mkdtemp(join(tmpdir(), 'browser-auth-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  await mkdir(join(root, '.local/credentials'), { recursive: true })
+  await mkdir(join(root, '.hep/state/credentials'), { recursive: true })
   const account = { username: 'test-owner', password: 'fixture-password' }
-  await writeFile(join(root, '.local/credentials/admin.json'), JSON.stringify(account))
+  await writeFile(join(root, '.hep/state/credentials/admin.json'), JSON.stringify(account))
   let status = 303, cookies = ['harness_platform_session=; Max-Age=0', 'dsh-auth-fixture=fixture-session; HttpOnly; Max-Age=60']
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url.href, 'http://platform.test/hep/login')

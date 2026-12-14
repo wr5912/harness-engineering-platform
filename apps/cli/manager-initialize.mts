@@ -1,7 +1,7 @@
+import { defaultProgramRoot, workspaceScratchDirectory } from '../../packages/host/hep-context/contracts/paths.ts'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { checkListenPort, defaultListenIPv4 } from '../../packages/host/hep-context/contracts/listen-address.ts'
 import { requireBootstrapNode } from '../../packages/tooling/hep-deploy/bootstrap-preflight.mts'
@@ -28,7 +28,7 @@ async function initialize({ root, host, port, programRoot, receiptFd }: Bootstra
   const accessHost = host === '0.0.0.0' ? defaultListenIPv4() : host
   const token = randomBytes(32).toString('base64url')
   const accessUrl = `http://${accessHost}:${port}/hep/?bootstrap=${token}`
-  const directory = mkdtempSync(join(tmpdir(), 'harness-platform-initialize-'))
+  const directory = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'harness-platform-initialize-'))
   let interrupted = false
   let app: Awaited<ReturnType<typeof import('../../packages/tooling/hep-deploy/bootstrap/server.mts').createBootstrapServer>> | undefined
   const stop = () => { interrupted = true; void app?.close() }

@@ -9,7 +9,7 @@ case "$(uname -s)/$(uname -m)" in
   Darwin/arm64) platform=darwin_arm64; digest=b251ab2bcd4cd8ba9e56ff37698c033ebf38582b477d21ebd86586d927cf87e7 ;;
   *) echo 'bootstrap-gitleaks: 当前系统或架构没有锁定制品' >&2; exit 2 ;;
 esac
-destination="${1:-$root/.local/check-tools/gitleaks}"
+destination="${1:-$root/.hep/state/check-tools/gitleaks}"
 if [[ -x "$destination" && "$("$destination" version)" == "$version" ]]; then exit 0; fi
 mkdir -p -- "$(dirname -- "$destination")"
 temporary="$(mktemp -d "$(dirname -- "$destination")/.gitleaks.XXXXXX")"

@@ -34,9 +34,9 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   const original = Object.fromEntries(variables.map(key => [key, process.env[key]]))
   delete process.env.HEP_DATABASE_URL_FILE
   process.env.XDG_CONFIG_HOME = join(root, 'xdg')
-  mkdirSync(join(prefix, '.local'), { recursive: true })
+  mkdirSync(join(prefix, '.hep/state'), { recursive: true })
   mkdirSync(data)
-  writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
+  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   const local = corePostgresPaths(data, workspaceId)
   t.after(() => {
@@ -63,7 +63,7 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   const imageId = 'sha256:' + 'a'.repeat(64)
   await saveInstance(data, local.appUrlFile, { name: 'registered-fixture', agent_id: 'fixture', asset_root: data, workspace_id: workspaceId,
     source_id: 'business:fixture', image_id: imageId, status: 'stopped', port: 18291 })
-  const legacy = join(data, '.local/instances/legacy-fixture')
+  const legacy = join(data, '.hep/state/instances/legacy-fixture')
   mkdirSync(legacy, { recursive: true })
   writeFileSync(join(legacy, 'instance.json'), JSON.stringify({ name: 'legacy-fixture', image_id: imageId }))
   const usage = () => runtimeImageUsage(data, imageId, prefix)
@@ -102,11 +102,11 @@ test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作
   const source = placement('old'), target = placement('new')
   const originalConfig = process.env.XDG_CONFIG_HOME
   process.env.XDG_CONFIG_HOME = join(root, 'xdg')
-  mkdirSync(join(source.prefix, '.local'), { recursive: true })
+  mkdirSync(join(source.prefix, '.hep/state'), { recursive: true })
   mkdirSync(source.dataRoot)
   const descriptor = join(source.dataRoot, 'workspace.json')
   writeFileSync(descriptor, JSON.stringify({ schemaVersion: 1, id: workspaceId }))
-  writeFileSync(join(source.prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1,
+  writeFileSync(join(source.prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1,
     package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   const database = corePostgresPaths(source.dataRoot), relocatedDatabase = corePostgresPaths(target.dataRoot, workspaceId)
   t.after(() => {

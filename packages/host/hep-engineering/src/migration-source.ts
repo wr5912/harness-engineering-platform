@@ -24,7 +24,7 @@ export function migrationWrite(file: string, value: unknown) {
 }
 const execute = promisify(execFile)
 const MAX_FILES = 5000, MAX_FILE = 8 * 1024 * 1024, MAX_TOTAL = 64 * 1024 * 1024
-const SKIP = new Set(['.git', '.local', '.DS_Store', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.cache', 'cache', 'caches', 'sessions', 'session', 'RuntimeHOME', 'attachments', '.dsh', '.codex', '.claude', '.ssh'])
+const SKIP = new Set(['.git', '.local', '.hep', '.tmp', '.DS_Store', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.cache', 'cache', 'caches', 'sessions', 'session', 'RuntimeHOME', 'attachments', '.dsh', '.codex', '.claude', '.ssh'])
 export function safeSourcePath(value: unknown): string {
   if (typeof value !== 'string' || !value || value.includes('\\') || value.startsWith('/') || /^[A-Za-z]:/.test(value) || value.includes('\0') || value.split('/').some(p => !p || p === '.' || p === '..')) migrationFail('来源路径必须是普通 POSIX 相对路径')
   return value

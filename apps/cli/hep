@@ -21,4 +21,5 @@ case "${1:-}:${2:-}" in
   test:*) . "$ROOT/tool-env.sh" ;;
   *) . "$ROOT/tool-env.sh" --node-only ;;
 esac
+hep_command_storage "$ROOT/.."
 exec "$HEP_NODE" "$APP_ROOT/hep.mts" "$@"

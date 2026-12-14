@@ -66,7 +66,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   const privateProgram = join(root, 'program')
   const launcher = join(privateProgram, 'platform/dsh-platform')
   const dataRoot = join(root, 'data')
-  const home = join(dataRoot, '.local/platform-home')
+  const home = join(dataRoot, '.hep/state/platform-home')
   const profile = join(home, 'profiles/harness-platform')
   const id = `workspace-resilience-${randomUUID()}`
   const scopedContainers = () => docker('container', 'ls', '-aq', '--filter', `label=io.hep.workspace=${id}`)
@@ -104,7 +104,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.doesNotThrow(() => watch(root, () => {}).close(), '用户 systemd 场景需要可用的 inotify 监视配额')
   prepareResilienceProgram(privateProgram, sourceProgram)
 
-  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   const httpPort = await randomPort()
@@ -125,7 +125,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   writeFileSync(join(dataRoot, 'config/sites.json'), JSON.stringify({ platform: basePath, business: '/assistant/' }))
   writeFileSync(join(dataRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
     gateway: { host: '127.0.0.1', port: gatewayPort } }))
-  writeFileSync(join(dataRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'local-fixture-password' }), { mode: 0o600 })
+  writeFileSync(join(dataRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'local-fixture-password' }), { mode: 0o600 })
   unit = workspaceAutostartService(dataRoot)
   unitFile = join(homedir(), '.config/systemd/user', unit)
   assert.equal(existsSync(unitFile), false)

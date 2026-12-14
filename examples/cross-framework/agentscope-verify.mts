@@ -6,7 +6,7 @@ import { AgentAccessService, createExternalInstancesHandler, currentExternalList
 import { readSampleEndpoints } from './endpoints.mts'
 
 const root = resolve(process.argv[2] ?? ''), sample = resolve(process.argv[3] ?? '')
-if (!process.argv[2] || !process.argv[3] || !root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('请显式指定隔离平台数据根和 AgentScope 样本目录')
+if (!process.argv[2] || !process.argv[3] || !root.includes('/.hep/state/') || !sample.includes('/.hep/state/')) throw new Error('请显式指定隔离平台数据根和 AgentScope 样本目录')
 const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
 const credentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))

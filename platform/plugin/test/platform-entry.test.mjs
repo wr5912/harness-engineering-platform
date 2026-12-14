@@ -89,7 +89,7 @@ test('空白工作区可以绑定实际启动入口，选址不生成业务配�
   assert.equal(gateway.publicOrigin, 'http://127.0.0.1:53105')
   assert.deepEqual(gateway.instances, [])
   assert.equal(existsSync(join(root, 'config')), false)
-  assert.equal(existsSync(join(root, '.local')), false)
+  assert.equal(existsSync(join(root, '.hep/state')), false)
 })
 
 test('已有配置内容不变时仍修复 Runtime 读取权限且不重写内容', t => {
@@ -187,11 +187,11 @@ test('容器读取当前工作区的只读投影，原子换地址后下一次�
 test('独立 CLI 只复用存活的当前工作区入口，不采用复制来的进程状态', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-entry-process-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, '.local/platform-service'), { recursive: true })
+  mkdirSync(join(root, '.hep/state/platform-service'), { recursive: true })
   mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'config/business-access.json'), '{"gateway":{"managementUrl":"https://old.example/hep/"}}\n')
   assert.throws(() => platformEntryUrl(root), /入口不可用/)
-  const file = join(root, '.local/platform-service/state.json')
+  const file = join(root, '.hep/state/platform-service/state.json')
   const state = { pid: process.pid, birth: processBirth(process.pid), dataRoot: root, programRoot: defaultProgramRoot(),
     phase: 'running', publicUrl: 'http://127.0.0.1:18121/hep/' }
   writeFileSync(file, JSON.stringify(state))

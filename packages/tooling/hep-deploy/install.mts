@@ -224,7 +224,7 @@ export function install(options: InstallOptions): InstallReport {
     }
     if (options.preserveFrom) {
       // 现场配置和原生 HOME 属于目标安装，业务资产则完整采用包内快照。
-      for (const relative of ['.local']) {
+      for (const relative of ['.hep/state']) {
         const source = options.preserveFrom.prefix, target = prefix
         if (!existsSync(join(source, relative))) continue
         rmSync(join(target, relative), { recursive: true, force: true })
@@ -244,7 +244,7 @@ export function install(options: InstallOptions): InstallReport {
     retainFrozenCompositionSources(dataRoot, frozenCompositions)
     for (const extension of manifest.extensions ?? []) {
       const output = safeRelative(extension.output)
-      if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
+      if (!['.hep/state/build-cache/', '.hep/state/mcp/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
       // 现场状态恢复会排除旧缓存，随后放回本包携带的扩展制品。
       copyTree(join(bundleRoot, bundlePaths.data, output), join(dataRoot, output))
     }

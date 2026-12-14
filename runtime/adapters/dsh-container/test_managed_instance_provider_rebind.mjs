@@ -236,7 +236,7 @@ test('公开 provider-rebind 使用当前 PostgreSQL 登记与实际启动合同
   }] }]))
   mkdirSync(join(program, 'platform/store'), { recursive: true })
   mkdirSync(join(program, 'config'))
-  writeFileSync(join(program, 'config/hep-platform.env'), '')
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), '')
   writeFileSync(join(program, 'platform/store/instance-io-cli.mts'), `import { appendFileSync } from 'node:fs'
 const [action, program, root, instance] = process.argv.slice(2)
 if (program !== ${JSON.stringify(program)} || root !== ${JSON.stringify(dataRoot)}) process.exit(80)

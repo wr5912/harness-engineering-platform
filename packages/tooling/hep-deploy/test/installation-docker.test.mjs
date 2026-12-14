@@ -24,8 +24,8 @@ test('真实 Docker 命名卷备份恢复校验数据并保留其他工作区', 
     }
     rmSync(root, { recursive: true, force: true })
   })
-  for (const directory of [join(prefix, '.local'), dataRoot, backups]) mkdirSync(directory, { recursive: true })
-  writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [], image: { id: imageId } }))
+  for (const directory of [join(prefix, '.hep/state'), dataRoot, backups]) mkdirSync(directory, { recursive: true })
+  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [], image: { id: imageId } }))
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   for (const [name, owner] of [[own, workspace], [other, previous]]) {
     docker('volume', 'create', '--label', `io.hep.workspace=${owner}`, name)
@@ -51,7 +51,7 @@ test('同名旧 Compose 项目只清理挂载在本安装内的容器', { skip: 
   const tag = randomUUID().slice(0, 8), name = `retained-${tag}`, project = `dsh-dev-${name}`
   const root = mkdtempSync(join(tmpdir(), 'hep-t15-legacy-'))
   const prefix = join(root, 'program'), dataRoot = join(root, 'data'), other = join(root, 'other')
-  const instance = join(dataRoot, '.local/instances', name), workspace = `workspace-t15-${tag}`
+  const instance = join(dataRoot, '.hep/state/instances', name), workspace = `workspace-t15-${tag}`
   const touched = []
   t.after(() => {
     for (const id of touched) {
@@ -59,8 +59,8 @@ test('同名旧 Compose 项目只清理挂载在本安装内的容器', { skip: 
     }
     rmSync(root, { recursive: true, force: true })
   })
-  for (const directory of [join(prefix, '.local'), dataRoot, other, instance]) mkdirSync(directory, { recursive: true })
-  writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
+  for (const directory of [join(prefix, '.hep/state'), dataRoot, other, instance]) mkdirSync(directory, { recursive: true })
+  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   writeFileSync(join(instance, 'instance.json'), JSON.stringify({ name, project, asset_root: dataRoot }))
   for (const source of [instance, other]) touched.push(docker('run', '--detach', '--network', 'none', '--pull', 'never',

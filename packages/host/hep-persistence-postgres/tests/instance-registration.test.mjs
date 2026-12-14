@@ -13,7 +13,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-registration-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const program = join(root, 'program'), data = join(root, 'data')
-  const directory = join(data, '.local/instances')
+  const directory = join(data, '.hep/state/instances')
   mkdirSync(join(directory, 'sample'), { recursive: true })
   writeFileSync(join(directory, 'sample/instance.json'), '{"source":"file"}\n')
   const env = { ...process.env, HARNESS_INSTANCE_STATE_ROOT: '', XDG_STATE_HOME: '' }
@@ -37,7 +37,7 @@ function currentRegistryFixture(t) {
   const define = (manifest, name, target) => writeProgramFile(f.program, manifest, JSON.stringify({ type: 'module', exports: { [name]: target } }))
   define(readerManifest, './instance-database', readerSource)
   define(writerManifest, './postgres-registry', writerSource)
-  writeProgramFile(f.program, 'config/hep-platform.env', `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credential}\n`)
+  writeProgramFile(f.program, '.hep/state/config/hep-platform.env', `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credential}\n`)
   writeProgramFile(f.program, 'platform/store/instances.mts', "throw new Error('current installation selected the legacy registry')")
   return { ...f, readPackage, writePackage, readerManifest, writerManifest, readerSource, writerSource, credential, define }
 }
@@ -89,7 +89,7 @@ test('PG 登记按指定程序选择后端，保留数据根与注入 reader 的
   t.mock.property(process, 'env', f.env)
   const pgProgram = join(f.root, 'configured-program')
   mkdirSync(join(pgProgram, 'config'), { recursive: true })
-  const config = join(pgProgram, 'config/hep-platform.env')
+  const config = join(pgProgram, '.hep/state/config/hep-platform.env')
   writeFileSync(config, 'HEP_INSTANCE_PG_ENABLED=true\n')
   assert.equal(postgresInstanceRegistry(f.program), false)
   assert.equal(postgresInstanceRegistry(pgProgram), true)

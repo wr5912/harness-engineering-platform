@@ -6,7 +6,7 @@ import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { migrateNativeProfileReferences } from './native-profile-references.mts'
-import { defaultAssetRoot, isSitePath } from '../../host/hep-context/contracts/paths.ts'
+import { assertDurableRuntimePaths, defaultAssetRoot, isSitePath } from '../../host/hep-context/contracts/paths.ts'
 import { applyCodexRetirement, planCodexRetirement } from './profile/codex-retirement.mts'
 import { overlayName, readManagementProjection } from './profile/management-projection.mts'
 import { linkProfile } from './profile/program-links.mts'
@@ -54,8 +54,10 @@ function asDshCommand(programRoot: string, patch: string, executable: string, ho
 
 function startPlan(request: RuntimeRequest, options: StartOptions, workspace: WorkspaceDescriptor, binding?: AppliedPlatformBinding) {
   const { programRoot, dataRoot, home } = request
+  assertDurableRuntimePaths([programRoot, dataRoot], [home, request.managerRoot, request.businessRoot, request.python])
   const artifacts = inspectManagementArtifacts(programRoot, { required: true })
   const executable = dshExecutable(process.env)
+  assertDurableRuntimePaths([programRoot, dataRoot], [executable])
   const version = runtimeDsh(programRoot, executable, options.applied && options.dryRun ? 'applied-preflight' : 'preflight')
     ?? runtimeDsh(programRoot, executable, 'probe', runtimeEnvironment({ ...request, applied: false }))
   const profile = join(home, 'profiles', profileName)

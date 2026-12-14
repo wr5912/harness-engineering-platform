@@ -92,12 +92,12 @@ if (existsSync(source)) { mkdirSync(dirname(branding.pathname), {recursive:true}
   f.write(join(f.program, 'platform/extensions/fixture/build.mjs'), `import {mkdirSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';import {join} from 'node:path';
 import {businessModule} from ${JSON.stringify(moduleSource)};
 const registered=businessModule(process.env.HARNESS_ASSET_ROOT,${JSON.stringify(specifier)});
-const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),readFileSync(registered.file,'utf8')+';'+ 'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'platform/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
+const output=join(process.env.HARNESS_ASSET_ROOT,'.hep/state/mcp/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),readFileSync(registered.file,'utf8')+';'+ 'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'platform/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
   const previousMask = process.umask(0o077)
   let outputs
   try { outputs = compileProgramArtifacts(f.program, f.data) }
   finally { process.umask(previousMask) }
-  assert.deepEqual(outputs, [{ id: 'fixture-extension', output: 'mcp/.local/build-cache/frozen-output' }])
+  assert.deepEqual(outputs, [{ id: 'fixture-extension', output: '.hep/state/mcp/build-cache/frozen-output' }])
   for (const path of ['platform/plugin/lib', 'platform/plugin/business', 'runtime/adapters/dsh-web/lib', directory + '/lib']) {
     assert.equal(statSync(join(f.program, path)).mode & 0o777, 0o755)
   }
@@ -122,7 +122,7 @@ const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-
 
 test('真实SOC扩展的路径查询只读启用记录，不需要编译器或源码依赖', t => {
   const f = fixture(t)
-  const record = { id: 'security-operations-compositions', output: 'mcp/.local/build-cache/actual-output' }
+  const record = { id: 'security-operations-compositions', output: '.hep/state/mcp/build-cache/actual-output' }
   const output = join(f.data, record.output)
   f.write(join(output, 'plugin.js'), 'export default {};\n')
   f.write(join(f.home, 'profiles/harness-platform/harness-platform.sources.json'), JSON.stringify({ extensions: [record] }))
@@ -132,7 +132,7 @@ const sources = JSON.parse(await readFile(join(process.env.HARNESS_MANAGER_DSH_H
 const record = (sources.extensions ?? []).find(item => item?.id === 'security-operations-compositions');
 if (!record?.output) throw new Error('missing extension record');
 const output = resolve(process.env.HARNESS_ASSET_ROOT, record.output);
-if (!output.startsWith(resolve(process.env.HARNESS_ASSET_ROOT) + '/') || !output.endsWith('/mcp/.local/build-cache/actual-output')) throw new Error('invalid output');
+if (!output.startsWith(resolve(process.env.HARNESS_ASSET_ROOT) + '/') || !output.endsWith('/mcp/.hep/state/build-cache/actual-output')) throw new Error('invalid output');
 if (process.argv.includes('--path')) { await import('node:fs/promises').then(fs => fs.access(join(output, 'plugin.js'))); process.stdout.write(output + '\\n'); }
 else process.stdout.write(output + '\\n');`)
   const locate = () => spawnSync(process.execPath, [builder, '--path'], {

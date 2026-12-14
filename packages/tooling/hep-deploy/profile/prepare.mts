@@ -18,6 +18,7 @@ import { managementHostBundleInputs } from './management-host-bundle.mts'
 import { linkProfile, linkProgramAsset } from './program-links.mts'
 import { renderProfile } from './rendered-profile.mts'
 import { runtimeDsh } from './runtime-dsh.mts'
+import { syncManagerHome } from './manager-home-storage.mts'
 
 const profileTemplates = ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml'] as const
 const packageSources = ['runtime/adapters/dsh-container/source.lock.json', 'platform/plugin/pnpm-lock.yaml', 'platform/profile/package.json']
@@ -214,6 +215,7 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   if (options.offline) context = { ...context, env: { ...context.env, HEP_OFFLINE: '1' } }
   if (options.buildOnly) { sourceBuild(context, options.offline); return }
   const { programRoot, dataRoot, home, profile, managerRoot, businessRoot } = context
+  syncManagerHome(dataRoot, home, context.env)
   managementHostBundleInputs(programRoot)
   const workspace = managerWorkspaceDescriptor(dataRoot)
   const { executable, version } = nativeVersion(context)
@@ -226,7 +228,7 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
     applyCodexRetirement(planCodexRetirement(home))
   }
   prepareLfx(context, options.offline)
-  const versioned = existsSync(join(home, '.git'))
+  const versioned = existsSync(join(home, '.git')) || home.endsWith('/platform-manager-dsh-home/.hep/state/home')
   const preserveManifest = versioned || migrated
   workspaceExtensionPaths(programRoot, dataRoot, extensionDeclaration(workspace))
   const files = rendered(programRoot, dataRoot, [], preserveManifest ? undefined : join(profile, 'package.json'))

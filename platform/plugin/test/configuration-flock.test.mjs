@@ -30,7 +30,7 @@ function fixture(t) {
   t.after(overrideProgramRoot(program))
   const path = join(root, 'config/business-access.json')
   mkdirSync(join(root, 'config'))
-  mkdirSync(join(root, '.local/config-locks'), { recursive: true })
+  mkdirSync(join(root, '.hep/state/config-locks'), { recursive: true })
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-lock-test' }))
   writeFileSync(path, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], preserved: '现有持久配置',
     gateway: { host: '127.0.0.1', port: 53105, publicOrigin: 'http://gateway.example:53105', instances: [] } }))
@@ -38,7 +38,7 @@ function fixture(t) {
 }
 
 function hold(root, file) {
-  const descriptor = openConfigLock(join(root, '.local/config-locks', file + '.lock'))
+  const descriptor = openConfigLock(join(root, '.hep/state/config-locks', file + '.lock'))
   assert.equal(tryConfigLock(descriptor), true)
   return () => closeSync(descriptor)
 }
@@ -95,7 +95,7 @@ test('外接、网关、机器授权与网关登记竞争同一访问配置锁',
 
 test('进程退出后保留锁文件且能重新取得锁', async t => {
   const { root } = fixture(t)
-  const path = join(root, '.local/config-locks/business-access.json.lock')
+  const path = join(root, '.hep/state/config-locks/business-access.json.lock')
   const entry = new URL('../../../packages/host/hep-context/contracts/config-lock.ts', import.meta.url).href
   const worker = spawn(process.execPath, ['--input-type=module', '-e',
     `import { openConfigLock, tryConfigLock } from ${JSON.stringify(entry)}; if (!tryConfigLock(openConfigLock(process.argv[1]))) process.exit(2); process.stdout.write('ready'); setInterval(() => {}, 1000)`, path], { stdio: ['ignore', 'pipe', 'inherit'] })

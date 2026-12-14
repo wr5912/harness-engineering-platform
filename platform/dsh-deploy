@@ -25,4 +25,5 @@ if [ "$deploy_scope" = all ] && [ -z "${HEP_PYTHON:-}" ] \
 else
   . "$deploy_dir/tool-env.sh" "$deploy_scope"
 fi
+hep_command_storage "$deploy_dir/.."
 exec "$HEP_NODE" "$deploy_dir/../packages/tooling/hep-deploy/cli.mts" "$@"

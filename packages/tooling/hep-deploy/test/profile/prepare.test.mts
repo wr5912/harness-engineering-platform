@@ -90,9 +90,9 @@ process.stdout.write(${JSON.stringify(reply)})
 function declareExtension(f: ReturnType<typeof fixture>) {
   const { programRoot, dataRoot } = f.context
   const extension = { id: 'fixture-extension', path: 'mcp', entry: 'mcp/extension/build.mts' }
-  const record = { id: extension.id, output: 'mcp/.local/build-cache/fixture-frozen-output' }
+  const record = { id: extension.id, output: '.hep/state/mcp/build-cache/fixture-frozen-output' }
   const plugin = join(dataRoot, record.output, 'plugin.js')
-  const install = join(programRoot, '.local/installation.json')
+  const install = join(programRoot, '.hep/state/installation.json')
   write(f.descriptor, JSON.stringify({ schemaVersion: 1, id: 'workspace-prebuilt', extensions: [extension] }))
   write(join(dataRoot, extension.entry), "throw Error('预构建模式不能运行源码构建器')\n")
   write(plugin, 'export default {}\n')
@@ -141,7 +141,7 @@ if (args.join(' ') === 'run build') {
 }
 `, 0o700)
   write(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-prepare-launcher', extensions: [] }))
-  const home = join(data, '.local/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const home = join(data, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
   const overlay = join(profile, 'harness-platform.patch.yml'), nativePatch = join(profile, 'cordis.patch.yml')
   const env = (inherited: NodeJS.ProcessEnv = process.env) => ({ LANG: inherited.LANG, LC_ALL: inherited.LC_ALL,
     HOME: user, XDG_CONFIG_HOME: join(user, '.config'), PATH: bin, HEP_ROOT: program, HEP_DATA_ROOT: data,
@@ -301,7 +301,7 @@ test('已安装 Profile 从目标程序根调用部署工具校验已应用的�
   const f = fixture(t), { programRoot, dataRoot, profile } = f.context
   const { install, record, plugin } = declareExtension(f)
   write(install, JSON.stringify({ workspace: {}, extensions: [] }))
-  write(join(programRoot, '.local/applied-components.json'), '{}')
+  write(join(programRoot, '.hep/state/applied-components.json'), '{}')
   f.subprocess('packages/tooling/hep-deploy/cli.mts', JSON.stringify({ extensions: [record], generation: 'fixture' }))
   preparePlatform(f.context, prebuilt)
   assert.deepEqual(f.calls()[1], ['validate-component-extensions', '--program-root', programRoot, '--data-root', dataRoot])
@@ -334,7 +334,7 @@ test('普通准备从源码构建取得扩展输出并记录已应用 Profile', 
 test('待应用 Profile 按候选模板和目标路径生成一致的清单及 Overlay 字节', t => {
   const f = fixture(t), { programRoot, dataRoot, profile } = f.context
   const targetProgram = join(dirname(programRoot), 'installed program')
-  const record = { id: 'fixture-extension', output: 'mcp/.local/build-cache/candidate' }
+  const record = { id: 'fixture-extension', output: '.hep/state/mcp/build-cache/candidate' }
   const output = join(dataRoot, record.output)
   const candidate = renderPreparedProfileProjection(programRoot, dataRoot, version, [record], [{ ...record, output }], targetProgram)
   const sources = JSON.parse(candidate.sources)

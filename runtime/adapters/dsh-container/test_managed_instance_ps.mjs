@@ -13,7 +13,7 @@ const program = fileURLToPath(new URL('../../../', import.meta.url))
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-ps-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const state = join(root, '.local/instances')
+  const state = join(root, '.hep/state/instances')
   const observation = join(root, 'fixture-docker.json')
   const trace = join(root, 'docker.jsonl')
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture' }))
@@ -155,7 +155,7 @@ loadable_assets:
   const { resolveSource } = await import('./source-contract.mts')
   const { sourceAssets } = await import('./instance-assets.ts')
   const source = 'business:neutral-agent'
-  const dependencyState = join(fx.root, '.local/asset-dependencies', source)
+  const dependencyState = join(fx.root, '.hep/state/asset-dependencies', source)
   mkdirSync(dependencyState, { recursive: true })
   writeFileSync(join(dependencyState, 'current.json'), '{}')
   const buffer = '2020-01-01T00:00:00.000000000Z'

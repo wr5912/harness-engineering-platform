@@ -563,7 +563,7 @@ test('管理登记进入真实网关和签名实例通道，原生凭据轮换�
   t.after(overrideProgramRoot(program))
   t.after(() => root.fiber.dispose())
   setEnvironment({root:program, entries:['HEP_INSTANCE_PG_ENABLED=false','HEP_MCP_PG_ENABLED=false']})
-  const folder = join(directory, '.local/instances'), oldState = process.env.HARNESS_INSTANCE_STATE_ROOT
+  const folder = join(directory, '.hep/state/instances'), oldState = process.env.HARNESS_INSTANCE_STATE_ROOT
   process.env.HARNESS_INSTANCE_STATE_ROOT = folder
   t.after(() => { if (oldState === undefined) delete process.env.HARNESS_INSTANCE_STATE_ROOT; else process.env.HARNESS_INSTANCE_STATE_ROOT = oldState })
   const binding = { workspaceId:scope.workspaceId, agentId:scope.agentId, instanceId:scope.instanceId, runtimeGeneration:scope.runtimeGeneration, sourceDigest:context.sourceDigest }

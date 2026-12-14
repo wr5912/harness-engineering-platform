@@ -6,7 +6,7 @@ import { managedBusinessOutputs } from '@harness-engineering-platform/hep-deploy
 import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '@harness-engineering-platform/hep-deploy/manifest'
 import { dataPath } from '../../../packages/host/hep-assets/contracts/asset-files.ts'
 
-export const managedProjectionExcluded = ['.git', '.local', 'node_modules']
+export const managedProjectionExcluded = ['.git', '.local', '.hep', '.tmp', 'node_modules']
 export const managedProjectionDirectory = workspaceLocalRelativePath('business-sources', 'managed-projections')
 const managedPrefix = 'dsh/managed/'
 

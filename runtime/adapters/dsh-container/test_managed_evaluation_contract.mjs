@@ -158,7 +158,7 @@ test('归因只挂载实际当前 Run 和评测 Patch，来源工作区、Preset
 test('归因目录拒绝退役 Experiment、额外层级、无效身份与无登记的别名', t => {
   const root = temporaryDirectory(t, 'hep-evaluation-contract-'), repository = join(root, 'data')
   const relative = join('evolution/runs', runId), run = join(repository, relative)
-  const staging = join(repository, '.local/evaluation-staging', runId)
+  const staging = join(repository, '.hep/state/evaluation-staging', runId)
   const previous = join(root, 'previous-data'), alias = join(root, 'alias'), moved = join(root, 'migrated-data')
   const descriptor = legacyRoots => put(join(repository, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-run-test', legacyRoots }))
   const denied = [join(repository, 'evolution/experiments/EXP-fixture/runs', runId), join(previous, relative), join(run, 'nested', runId),

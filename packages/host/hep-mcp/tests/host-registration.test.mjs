@@ -85,8 +85,8 @@ async function publicationFixture(t, root, routes) {
   const sharedToken = '1'.repeat(64)
   const servers = ['inventory', 'other'].map(id => ({ id, serverName: id, enabled: true, specUrl: `${upstream}/openapi.json`,
     authType: 'credential', apiKey: 'fixture-upstream-only', tools: { mode: 'selected', names: ['read_inventory'] } }))
-  const projection = join(root, '.local/cache/mcp-authority.json')
-  mkdirSync(join(root, '.local/cache'), { recursive: true })
+  const projection = join(root, '.hep/state/cache/mcp-authority.json')
+  mkdirSync(join(root, '.hep/state/cache'), { recursive: true })
   const project = grants => {
     const revision = createHash('sha256').update(JSON.stringify(grants)).digest('hex')
     writeFileSync(projection + '.tmp', JSON.stringify({ schemaVersion: 2, workspaceId, root, host: hostname(), revision,

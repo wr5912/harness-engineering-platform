@@ -241,7 +241,7 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   const explicit = process.env.HEP_DSH_DECLARATIONS_ROOT
   delete process.env.HEP_DSH_DECLARATIONS_ROOT
   t.after(() => { if (explicit !== undefined) process.env.HEP_DSH_DECLARATIONS_ROOT = explicit })
-  symlinkSync(runtime, join(f.program, 'runtime/dsh'))
+  symlinkSync(runtime, join(f.program, '.hep/toolchain/installed/dsh'))
   for (const version of ['18.3.1', '19.3.1']) {
     write(join(runtime, `node_modules/.pnpm/react@${version}/node_modules/react/package.json`), JSON.stringify({ name: 'react', version }))
   }
@@ -316,10 +316,10 @@ test('正式镜像和默认镜像的依赖审计均拒绝历史用途标签', t 
 test('平台与独立包归档须绑定同一个标准镜像，指纹相同也不能换 Image ID', async t => {
   const f = fixture(t)
   const archive = join(f.resources, 'images/dsh-runtime.tar')
-  const copy = join(f.program, '.local/agent/images/dsh-runtime.tar')
+  const copy = join(f.program, '.hep/state/agent/images/dsh-runtime.tar')
   write(join(f.data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'amd64',
-    platform: { assetsDir: 'program:.local/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
-    agent: { resourcesDir: 'program:.local/agent', mode: 'offline' },
+    platform: { assetsDir: 'program:.hep/state/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
+    agent: { resourcesDir: 'program:.hep/state/agent', mode: 'offline' },
   } } }))
   const prepared = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
   write(copy, readFileSync(archive))
@@ -343,8 +343,8 @@ test('正式计划接受换名的同一镜像，拒绝来源指纹漂移和损�
   const archive = join(f.resources, 'images/dsh-runtime.tar')
   const fixtureImage = join(f.root, 'image')
   write(join(f.data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'amd64',
-    platform: { assetsDir: 'program:.local/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
-    agent: { resourcesDir: 'program:.local/agent', mode: 'offline' },
+    platform: { assetsDir: 'program:.hep/state/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
+    agent: { resourcesDir: 'program:.hep/state/agent', mode: 'offline' },
   } } }))
   const plan = options => releasePlan(f.program, f.data, 'lab', options)
   const initial = plan({ strictImage: true }).image

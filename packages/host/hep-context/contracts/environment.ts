@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { defaultAssetRoot, instanceStateRoot } from './paths.ts'
+import { dirname, join } from 'node:path'
+import { defaultAssetRoot, instanceStateRoot, workspaceLocalPath } from './paths.ts'
 import { environmentSchema, validateEnvSetting, type EnvScalar } from './environment-schema.ts'
 import { openConfigLock, tryConfigLock } from './config-lock.ts'
 
@@ -78,7 +78,7 @@ export function readEnv(path: string, layer: EnvLayer, required = false): EnvRec
 }
 
 export function platformEnvPath(root: string) {
-  return join(resolve(root), 'config', platformEnvName)
+  return workspaceLocalPath(root, 'config', platformEnvName)
 }
 
 export function instanceEnvPath(dataRoot: string, instance: string) {

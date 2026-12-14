@@ -12,7 +12,7 @@ import { isolatedWorkspace } from '../../../../tests/support/testkit.mts'
 test('首次准备拒绝旧归属及并行写锁，投影失败后回滚并可原样重试', t => {
   const { data, manager: profile, env } = isolatedWorkspace(t, 'native-mcp-startup-')
   const patch = join(profile, 'cordis.patch.yml'), manager = join(data, 'mcp/manager.json')
-  const runtime = join(data, 'mcp/.local/runtime/manager.json')
+  const runtime = join(data, '.hep/state/mcp/runtime/manager.json')
   const run = () => spawnSync(process.execPath, [new URL('../mcp-store-prepare.mts', import.meta.url).pathname, data, profile],
     { env: { ...process.env, ...env }, encoding: 'utf8' })
   writeFileSync(patch, '- id: mcp-session-manager\n')
@@ -44,7 +44,7 @@ for (const existing of [false, true]) test('原生 Profile 迁移回滚保留 CR
   const root = mkdtempSync(join(tmpdir(), 'native-mcp-home-'))
   t.after(() => rmSync(root, {recursive:true, force:true}))
   const home = join(root, 'home'), profile = join(home, 'profiles/harness-platform'), patch = join(profile, 'cordis.patch.yml')
-  const data = join(root, 'data'), manager = join(data, 'mcp/manager.json'), runtime = join(data, 'mcp/.local/runtime/manager.json')
+  const data = join(root, 'data'), manager = join(data, 'mcp/manager.json'), runtime = join(data, '.hep/state/mcp/runtime/manager.json')
   mkdirSync(profile, {recursive:true})
   mkdirSync(dirname(runtime), {recursive:true})
   const plugin = pathToFileURL(join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js')).href
@@ -68,8 +68,8 @@ for (const existing of [false, true]) test('原生 Profile 迁移回滚保留 CR
   assert.equal(existsSync(manager), false)
   assert.equal(existsSync(runtime), existing)
   if (existing) assert.equal(readFileSync(runtime, 'utf8'), 'old')
-  assert.equal(existsSync(join(data, '.local/mcp-migration.lock')), false)
-  assert.deepEqual(readdirSync(join(data, '.local/mcp-migrations')), [])
+  assert.equal(existsSync(join(data, '.hep/state/mcp-migration.lock')), false)
+  assert.deepEqual(readdirSync(join(data, '.hep/state/mcp-migrations')), [])
   const success = call()
   assert.equal(JSON.parse(readFileSync(runtime)).schemaVersion, 'runtime')
   assert.equal(readFileSync(join(success.receipt, 'cordis.patch.yml'), 'utf8'), bytes)

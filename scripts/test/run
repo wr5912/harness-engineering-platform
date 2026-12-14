@@ -17,6 +17,7 @@ case "${1:-}" in
 esac
 # shellcheck disable=SC1090
 source "$ENV_FILE" "$task_tool_scope"
+hep_command_storage "$ROOT"
 
 usage() {
   cat <<'EOF'

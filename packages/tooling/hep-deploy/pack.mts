@@ -1,10 +1,10 @@
-import { userHome, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { bundledGlibcWarnings, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
+import { bundledGlibcWarnings, copyTree, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
 import { assertGitBundle, collectSystemGit } from './git.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
@@ -206,10 +206,10 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
   removeTree(join(target, '.git'))
   // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
-  copyDataState(dataRoot, target, !externalHome, ['.local/postgres', '.local/asset-dependencies', '.local/artifacts/agent-deployments', frozenCompositionSourceDirectory,
+  copyDataState(dataRoot, target, !externalHome, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,
     managedProjectionDirectory, installedBusinessBuildDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
-    `.local/platform-home/${managerSubscriptionsState}`, ...deploymentInstanceStatePaths], true)
+    `.hep/state/platform-home/${managerSubscriptionsState}`, ...deploymentInstanceStatePaths], true)
   assertPackagedMcpGroups(join(target, 'mcp/manager.json'))
   const targetHome = externalHome ? join(staging, bundlePaths.managerHome) : workspaceLocalPath(target, 'platform-home')
   checkPackagedManagementHost(staging, targetHome, externalHome)
@@ -411,12 +411,12 @@ function platformArchiveManifest(options: PackOptions, input: {
     browserTools,
     postgres: images.postgres,
     data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
-    sensitivePaths: options.includeData ? [`${bundlePaths.data}/.local`, `${bundlePaths.data}/mcp/.local`, `${bundlePaths.data}/mcp/manager.json`,
+    sensitivePaths: options.includeData ? [`${bundlePaths.data}/.hep/state`, `${bundlePaths.data}/mcp/manager.json`,
       `${bundlePaths.repositories}/data.bundle`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,
   }
 }
 
-function writePlatformArchive(out: string, staging: string, manifest: Manifest, keepStaging: boolean) {
+function writePlatformArchive(out: string, staging: string, manifest: Manifest) {
   writeManifest(join(staging, bundlePaths.manifest), manifest)
   const archive = join(out, `${manifest.package.name}.zip`)
   console.error('pack: 正在压缩安装包')
@@ -428,7 +428,6 @@ function writePlatformArchive(out: string, staging: string, manifest: Manifest, 
   const checksum = `${sha256File(archive)}  ${basename(archive)}\n`
   writeFileSync(`${archive}.sha256`, checksum, { mode: 0o644 })
   const size = statSync(archive).size
-  if (!keepStaging) removeTree(join(out, '.staging'))
   return { archive, size }
 }
 
@@ -450,18 +449,21 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   }
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
   const dataCheck = inspectPackData(programRoot, dataRoot)
-  const staging = join(out, '.staging', `harness-engineering-platform-${versionOf(programRoot)}-${initial.commit.slice(0, 12)}-${options.arch}`)
-  if (existsSync(staging)) removeTree(staging)
-  ensureEmptyDir(staging)
-
-  const runtime = stageOfflineRuntime(assetsDir, staging, options.arch)
-  const sources = stagePackageSources(options, staging, programRoot, assetsDir, dataRoot)
-  if (sources.knowledge) runtime.knowledge = sources.knowledge
-  const { commit, dirty } = sources.programRepository
-  const images = stagePackageImages(options, staging, programRoot, assetsDir)
-  const warnings = releaseWarnings(programRoot, commit, dirty, sources.dataRepository, sources.workspace)
-  const currentCommit = commitOf(programRoot).commit
-  if (initial.commit !== commit || currentCommit !== commit) warnings.push(`程序来源在打包期间从 ${initial.commit} 前移至 ${currentCommit}；本包使用实际冻结提交 ${commit}`)
-  const manifest = platformArchiveManifest(options, { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings })
-  return writePlatformArchive(out, staging, manifest, options.keepStaging)
+  const parent = options.keepStaging ? join(out, '.staging') : workspaceScratchDirectory(programRoot, 'work')
+  if (options.keepStaging) mkdirSync(parent, { recursive: true })
+  const staging = mkdtempSync(join(parent, 'platform-pack-'))
+  try {
+    const runtime = stageOfflineRuntime(assetsDir, staging, options.arch)
+    const sources = stagePackageSources(options, staging, programRoot, assetsDir, dataRoot)
+    if (sources.knowledge) runtime.knowledge = sources.knowledge
+    const { commit, dirty } = sources.programRepository
+    const images = stagePackageImages(options, staging, programRoot, assetsDir)
+    const warnings = releaseWarnings(programRoot, commit, dirty, sources.dataRepository, sources.workspace)
+    const currentCommit = commitOf(programRoot).commit
+    if (initial.commit !== commit || currentCommit !== commit) warnings.push(`程序来源在打包期间从 ${initial.commit} 前移至 ${currentCommit}；本包使用实际冻结提交 ${commit}`)
+    const manifest = platformArchiveManifest(options, { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings })
+    return writePlatformArchive(out, staging, manifest)
+  } finally {
+    if (!options.keepStaging) removeTree(staging)
+  }
 }

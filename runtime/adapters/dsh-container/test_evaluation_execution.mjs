@@ -39,7 +39,7 @@ test('原生评测入口用 Node 建立只读归因实例，按同一登记清�
   const project = `hep-${workspaceId}-${instanceName}`
   const id = '9'.repeat(64), image = 'sha256:' + 'a'.repeat(64), fingerprint = 'sha256:' + 'b'.repeat(64)
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const directory = join(repo, '.local/instances', instanceName)
+  const directory = join(repo, '.hep/state/instances', instanceName)
   const version = JSON.parse(readFileSync(new URL('./source.lock.json', import.meta.url), 'utf8')).cli_version
   const startedAt = '2026-01-01T00:00:00.000Z'
   const run = join(repo, 'evolution/runs/run-00000000-0000-4000-8000-000000000000')

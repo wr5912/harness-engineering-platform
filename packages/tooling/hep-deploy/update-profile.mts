@@ -19,7 +19,7 @@ type ProfileStage = {
   stage: string; profile: ProfileInput; programEntries: Array<{ source: string; target: string }>; build: ExtensionBuild
 }
 type Candidate = { id: string; output: string; source: string; target: string; files: FileEntry[] }
-const sourceFile = (path: string) => !['.git', '.local', 'node_modules', '__pycache__'].includes(path.split('/').at(-1)!)
+const sourceFile = (path: string) => !['.git', '.local', '.hep', '.tmp', 'node_modules', '__pycache__'].includes(path.split('/').at(-1)!)
 
 function profileEntry(stage: string, target: string, text: string) {
   const source = join(stage, 'profile', target.split('/').at(-1)!)

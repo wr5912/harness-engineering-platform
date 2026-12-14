@@ -241,7 +241,7 @@ function installCurrentStopAuthority(service, manifest, trace, control) {
   const historical = installInstanceIoFixture(service, true)
   const urlFile = join(service, 'config/database-url')
   writeFileSync(urlFile, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
-  writeFileSync(join(service, 'config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${urlFile}\n`)
+  writeFileSync(join(service, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${urlFile}\n`)
   writeFileSync(join(historical, 'instance-io-cli.mts'), 'throw new Error("不应启动历史实例登记 CLI")\n')
   writeStopBackend(service, 'hep-persistence-postgres', 'instance-database', `
 import assert from 'node:assert/strict'

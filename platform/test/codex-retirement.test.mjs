@@ -79,7 +79,7 @@ test('计划与更新读取无写入，应用及重试只清理专属文件和�
 for (const [label, gitHome, published] of [['本地', false, false], ['版本化', true, false], ['已发布', true, true]]) {
   test(`${label} Profile 的退役 CLI 保留原生依赖、锁引用和会话`, t => {
     const f = fixture(t)
-    const receipt = join(f.root, '.local/installation.json')
+    const receipt = join(f.root, '.hep/state/installation.json')
     if (gitHome) mkdirSync(join(f.home, '.git'))
     if (published) {
       mkdirSync(dirname(receipt), { recursive: true })

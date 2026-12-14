@@ -12,7 +12,7 @@ function fixture(t) {
   const root = operationDirectory(t, 'hep-instance-operations-')
   return { root, target: { name: 'example-one', operation: 'create' },
     request: { name: 'example-one', operation: 'create', source: 'business:example', port: 18500 },
-    file: id => join(root, '.local/instance-operations', `${id}.json`) }
+    file: id => join(root, '.hep/state/instance-operations', `${id}.json`) }
 }
 const settle = () => new Promise(resolve => setImmediate(resolve))
 function deferred() {

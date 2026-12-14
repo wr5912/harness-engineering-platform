@@ -141,7 +141,7 @@ test('独立智能体只装载远端发布组合，不提供平台查询和管�
   assert.equal(f.ctx.get('businessCompositionResults'), undefined)
   assert.equal(f.ctx.get('platformMcp'), undefined)
   assert.equal(f.ctx.get('standaloneBindings'), undefined)
-  await assert.rejects(readFile(join(f.home, 'mcp/.local/runs/platform-run.json')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(f.home, '.hep/state/mcp/runs/platform-run.json')), { code: 'ENOENT' })
 })
 
 test('独立 HTTP 转发过滤旧平台工具及别名，保留真实来源的工具和资源', async t => {

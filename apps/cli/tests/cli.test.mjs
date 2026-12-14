@@ -48,7 +48,7 @@ test('产品 CLI 和旧命令在任意调用目录共享参数、回执与退出
 test('审计与实例域迁移保留公开 CLI 的预览回执、帮助和严格错误', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-domain-cli-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const data = join(root, 'fixture data'), audit = join(data, '.local/business-control/state.json')
+  const data = join(root, 'fixture data'), audit = join(data, '.hep/state/business-control/state.json')
   const workspace = 'workspace-cutover-cli'
   const events = { events: [{ id: 'fixture', at: '2026-12-01T08:00:00Z', action: 'document-open', outcome: 'succeeded' }] }
   const source = JSON.stringify(events) + '\n'
@@ -57,7 +57,7 @@ test('审计与实例域迁移保留公开 CLI 的预览回执、帮助和严格
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   const configRoot = join(root, 'fixture program config')
   mkdirSync(join(configRoot, 'config'), { recursive: true })
-  writeFileSync(join(configRoot, 'config/hep-platform.env'), `HEP_DATABASE_URL_FILE=${join(root, 'never-opened.url')}\n`)
+  writeFileSync(join(configRoot, '.hep/state/config/hep-platform.env'), `HEP_DATABASE_URL_FILE=${join(root, 'never-opened.url')}\n`)
   const env = { HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, HEP_OFFLINE: '1',
     HEP_DATABASE_URL_FILE: undefined, HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python') }
   const call = (entry, ...args) => run(entry, ['data', ...args], root, env)
@@ -93,7 +93,7 @@ test('审计与实例域迁移保留公开 CLI 的预览回执、帮助和严格
     assert.match(refused.stderr, message)
   }
   assert.equal(readFileSync(audit, 'utf8'), source)
-  assert.deepEqual([existsSync(join(data, '.local/postgres')), existsSync(join(data, '.local/platform-service'))], [false, false])
+  assert.deepEqual([existsSync(join(data, '.hep/state/postgres')), existsSync(join(data, '.hep/state/platform-service'))], [false, false])
 })
 
 test('评测域迁移和 Decision 保留公开 CLI 的预览、帮助与参数约束', t => {
@@ -126,16 +126,16 @@ test('评测域迁移和 Decision 保留公开 CLI 的预览、帮助与参数�
   assert.equal(refused.stdout, '')
   assert.match(refused.stderr, /--backup-file 仅用于导入或激活评测域/)
   assert.equal(readFileSync(join(data, 'workspace.json'), 'utf8'), source)
-  assert.equal(existsSync(join(data, '.local')), false)
+  assert.equal(existsSync(join(data, '.hep/state')), false)
 })
 
 test('业务控制迁移用隔离程序根保留文件预览、对账帮助与备份约束', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-business-domain-cli-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const data = join(root, 'fixture data'), workspace = 'workspace-business-control-cli'
-  const state = join(data, '.local/business-control/state.json')
+  const state = join(data, '.hep/state/business-control/state.json')
   const source = JSON.stringify({ schemaVersion: 1, restrictionVersion: 2, sessions: {}, restrictions: {} }) + '\n'
-  const config = join(root, 'fixture program', 'config/hep-platform.env')
+  const config = join(root, 'fixture program', '.hep/state/config/hep-platform.env')
   mkdirSync(dirname(state), { recursive: true })
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(state, source)
@@ -171,7 +171,7 @@ test('数据库恢复从选定程序根读取业务权威合同，缺件时停�
   for (const path of [tool, contracts, data, join(root, 'config')]) mkdirSync(path, { recursive: true })
   symlinkSync(join(project, 'node_modules'), join(root, 'node_modules'), 'dir')
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-zz-test-restore-root' }))
-  writeFileSync(join(root, 'config/hep-platform.env'), 'HEP_BUSINESS_CONTROL_PG_ENABLED=true\n')
+  writeFileSync(join(root, '.hep/state/config/hep-platform.env'), 'HEP_BUSINESS_CONTROL_PG_ENABLED=true\n')
   writeFileSync(join(tool, 'package.json'), JSON.stringify({ exports: { './postgres-projections': './postgres-projections.mts' } }))
   writeFileSync(join(owner, 'package.json'), JSON.stringify({ exports: { './business-authority-store': './contracts/business-authority-store.ts' } }))
   copyFileSync(join(project, toolPath, 'postgres-projections.mts'), join(tool, 'postgres-projections.mts'))
@@ -209,7 +209,7 @@ test('部署启动器和产品命令在调用目录之外提供同一维护帮�
 })
 
 test('产品源码检查无需初始化 Python 解释器', () => {
-  const unavailable = join(project, '.local', 'missing-python-cli-test')
+  const unavailable = join(project, '.hep/state', 'missing-python-cli-test')
   for (const entry of [app, hep]) {
     const result = run(entry, ['check', '--help'], tmpdir(), { HEP_PYTHON: unavailable, HARNESS_PYTHON: unavailable })
     assert.equal(result.status, 0, result.stderr)

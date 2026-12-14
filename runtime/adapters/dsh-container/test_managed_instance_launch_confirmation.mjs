@@ -115,7 +115,7 @@ test('公开 up 只读预览业务来源和访问模式，保持登记和 HOME �
   assert.match(refused.stderr, /只有无需认证的实例可以复用/)
   assert.equal(readFileSync(session, 'utf8'), 'fixture-session')
   assert.equal(existsSync(fx.instance), false)
-  assert.equal(existsSync(join(business.data, '.local/artifacts/managed-runtime')), false)
+  assert.equal(existsSync(join(business.data, '.hep/state/artifacts/managed-runtime')), false)
   assert.deepEqual(readFileSync(fx.existing), other)
   assert.ok(fx.dockerCalls().every(([command]) => ['image', 'ps', 'run', 'volume'].includes(command)))
 })

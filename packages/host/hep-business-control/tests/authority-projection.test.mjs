@@ -15,7 +15,7 @@ function workspace(root, name) {
   const dataRoot = join(root, name)
   fs.mkdirSync(dataRoot)
   fs.writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-projection-test' }))
-  return { dataRoot, cache: join(dataRoot, '.local', 'cache', 'business-control.cache.json') }
+  return { dataRoot, cache: join(dataRoot, '.hep/state', 'cache', 'business-control.cache.json') }
 }
 
 test('H04 业务权威文件通过纯公开合同往返，拒绝错根、错主机和过宽权限', async t => {

@@ -6,6 +6,8 @@ import test from 'node:test'
 import { run } from '../fsutil.mts'
 import { restoreRepository } from '../repository.mts'
 import { copyManagerState, packWorkspace, workspaceTargets } from '../workspace.mts'
+import { syncManagerHome } from '../profile/manager-home-storage.mts'
+import { managerHome } from '../../../host/hep-context/contracts/manager-home.ts'
 
 test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式不混入 Harness 改动', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep five repos '))
@@ -23,7 +25,7 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     const manager = join(root, 'manager-workspace')
     repository(root, {
       '.hep/sources.json': '{}', 'tools/hep-lab': 'control entry', 'manager-workspace/.manager-workspace': 'committed marker',
-      '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\n/manager-workspace/business-agents/\n/manager-workspace/harness-engineering-platform-data/\n/manager-workspace/.local/\nstaging/\n',
+      '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\n/manager-workspace/business-agents/\n/manager-workspace/harness-engineering-platform-data/\n/manager-workspace/.hep/state/\nstaging/\n',
     })
     repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.credentials.yaml': 'fixture-secret', '.gitignore': 'sessions/\nnode_modules/\n/plugins/subscriptions/\n' })
     const managedPlugin = 'agents/example/dsh/managed/runtime.mjs'
@@ -37,7 +39,7 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     write(join(home, 'plugins/subscriptions/proxy.json'), 'fixture-proxy')
     write(join(home, 'node_modules/excluded'), 'cache')
     const stray = 'handoff-fixture/draft.md'
-    const task = '.local/tasks/11111111-1111-4111-8111-111111111111/tmp/draft.md'
+    const task = '.hep/state/tasks/11111111-1111-4111-8111-111111111111/tmp/draft.md'
     write(join(manager, stray), '现场历史产物')
     write(join(manager, task), '现场任务状态')
     write(join(manager, '.manager-workspace'), 'working marker')
@@ -76,18 +78,30 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     assert.equal(statSync(join(targetHome, '.credentials.yaml')).mode & 0o777, 0o600)
     assert.equal(statSync(join(workingStage, 'platform-manager-dsh-home/.credentials.yaml')).mode & 0o777, 0o600)
     assert.equal(statSync(join(home, '.credentials.yaml')).mode & 0o777, 0o644)
-    assert.ok(existsSync(join(targetHome, 'sessions/saved.json')))
+    assert.ok(existsSync(join(targetHome, '.hep/state/home/sessions/saved.json')))
     assert.ok(!existsSync(join(targetHome, 'node_modules')))
-    assert.equal(existsSync(join(targetHome, 'plugins/subscriptions')), false)
-    assert.equal(existsSync(join(workingStage, 'platform-manager-dsh-home/plugins/subscriptions')), false)
+    assert.equal(existsSync(join(targetHome, '.hep/state/home/plugins/subscriptions')), false)
+    assert.equal(existsSync(join(workingStage, 'platform-manager-dsh-home/.hep/state/home/plugins/subscriptions')), false)
     copyManagerState(home, targetHome, 'update')
-    assert.equal(readFileSync(join(targetHome, 'plugins/subscriptions/auth.json'), 'utf8'), 'fixture-subscription')
-    assert.equal(readFileSync(join(targetHome, 'plugins/subscriptions/proxy.json'), 'utf8'), 'fixture-proxy')
+    assert.equal(readFileSync(join(targetHome, '.hep/state/home/plugins/subscriptions/auth.json'), 'utf8'), 'fixture-subscription')
+    assert.equal(readFileSync(join(targetHome, '.hep/state/home/plugins/subscriptions/proxy.json'), 'utf8'), 'fixture-proxy')
     const target = join(staging, 'manager-workspace/business-agents'), info = workspace.repositories[2]
     restoreRepository(target, join(staging, 'install/repositories/business.bundle'), info.commit, info.origin)
     assert.equal(git(target, 'tag', '--list'), 'example-v1')
     assert.equal(git(target, 'status', '--porcelain'), '')
     assert.equal(git(target, 'remote', 'get-url', 'origin'), info.origin)
+    const env = { ...process.env, HARNESS_ASSET_ROOT: data, HARNESS_MANAGER_DSH_HOME: home }
+    const runtimeHome = managerHome(data, env)
+    assert.equal(runtimeHome, join(home, '.hep/state/home'))
+    syncManagerHome(data, runtimeHome, env)
+    assert.equal(readFileSync(join(runtimeHome, 'AGENTS.md'), 'utf8'), 'uncommitted')
+    assert.equal(statSync(join(runtimeHome, '.credentials.yaml')).mode & 0o777, 0o600)
+    write(join(runtimeHome, 'sessions/current.json'), '{"id":"fixture-session"}')
+    const scratch = join(home, '.tmp/work/draft')
+    write(scratch, '派生文件')
+    rmSync(join(home, '.tmp'), { recursive: true })
+    syncManagerHome(data, runtimeHome, env)
+    assert.equal(readFileSync(join(runtimeHome, 'sessions/current.json'), 'utf8'), '{"id":"fixture-session"}')
     assert.equal(workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/opt/hep/manager-workspace/harness-engineering-platform-data').root, '/opt/hep')
     assert.equal(workspaceTargets({ workspace }, '/opt/hep lab/harness-engineering-platform', '/opt/hep lab/manager-workspace/harness-engineering-platform-data').root, '/opt/hep lab')
     assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/program', '/opt/hep/manager-workspace/harness-engineering-platform-data'), /五仓包的程序目录/)

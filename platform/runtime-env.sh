@@ -51,7 +51,7 @@ if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
   if [ -n "${HEP_DSH:-}" ]; then HARNESS_DSH_ENTRY=$HEP_DSH
   else
     for HEP_DSH_CANDIDATE in \
-      "$HARNESS_PROGRAM_ROOT/runtime/dsh/apps/cli/lib/bin.js" \
+      "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/dsh/apps/cli/lib/bin.js" \
       "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/dsh/apps/cli/lib/bin.js" \
       "$HEP_PROGRAM_LOCAL/dsh-cli/node_modules/.bin/dsh"; do
       if [ -f "$HEP_DSH_CANDIDATE" ]; then HARNESS_DSH_ENTRY=$HEP_DSH_CANDIDATE; break; fi
@@ -104,7 +104,7 @@ if [ "${1:-}" != --node-only ]; then
   fi
   if [ -z "${HEP_LFX_PYTHON:-}" ]; then
     for HEP_LFX_CANDIDATE in \
-      "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" \
+      "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/bin/python3" \
       "$HEP_PROGRAM_LOCAL/lfx-runtime/$HEP_RUNTIME_ARCH/python/bin/python3" \
       "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/python/bin/python3"; do
       if [ -x "$HEP_LFX_CANDIDATE" ]; then HEP_LFX_PYTHON=$HEP_LFX_CANDIDATE; break; fi
@@ -177,3 +177,22 @@ hep_env_proxy() {
 }
 
 hep_env_apply_proxy || { return 2 2>/dev/null || exit 2; }
+
+# 为项目命令绑定所属仓的暂存和可再下载缓存。只从命令入口调用。
+hep_command_storage() {
+  local owner path
+  owner="$(CDPATH= cd -- "$1" && pwd -P)" || return 2
+  for path in "$owner/.tmp" "$owner/.tmp/commands" "$owner/.hep" "$owner/.hep/cache"; do
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
+      echo "hep: 存储路径须为实体目录：$path" >&2
+      return 2
+    fi
+    (umask 077; mkdir -p -- "$path") || return 2
+  done
+  TMPDIR="$(mktemp -d "$owner/.tmp/commands/c.XXXXXXXX")" || return 2
+  export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
+  export XDG_CACHE_HOME="$owner/.hep/cache" npm_config_cache="$owner/.hep/cache/npm"
+  export pnpm_config_store_dir="$owner/.hep/cache/pnpm"
+  export UV_CACHE_DIR="$owner/.hep/cache/uv" PIP_CACHE_DIR="$owner/.hep/cache/pip"
+  export PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -o cache_dir=$TMPDIR/pytest"
+}

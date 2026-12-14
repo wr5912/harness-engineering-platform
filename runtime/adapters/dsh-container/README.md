@@ -80,7 +80,7 @@ platform/hep image verify-tools --arch amd64 --json
 | `/opt/dsh-managed` | `dsh/managed` | 只读 |
 | `/work/reference` | `agents/<agent-id>` | 不挂载 |
 | `/work/eval-input` | 显式声明的被测输入根 | 仅在显式声明时只读 |
-| `/var/lib/dsh` | `<数据根>/.local/instances/<name>/dsh-home` | 运行状态可写 |
+| `/var/lib/dsh` | `<数据根>/.hep/state/instances/<name>/dsh-home` | 运行状态可写 |
 | `/opt/harness-config/sites.json` | `<数据根>/config/sites.json` | 只读 |
 
 声明迁移运行配置的来源会额外挂载只读业务 Harness 和只读 Preset 投影；`project_workspace` 在实例状态目录生成独立持久可写副本，作为 `/work/project` 的业务 cwd。角色正文仍从只读业务 Harness 引用。同来源重启保留项目编辑；跨来源复用持久项目时核对来源回执。模型绑定、角色指令和依赖准备合同统一见[外部智能体迁移](../../../docs/platform-design/02_系统架构与部署设计.md#外部智能体迁移)。
@@ -298,7 +298,7 @@ API 通道退出码 `0` 表示锁定 Case 均得到 `passed`；`1` 表示运行�
 
 根页面 `/` 与缺少尾斜杠的基址返回 `302` 并保留查询参数；旧根路径的 API、MCP、插件资源和连接入口返回失败，不重定向协议请求。容器中的 MCP 管理及 MCP 端点随站点基址迁移，现有摸底插件暂时保留；以后由平台统一配置的功能不在本次实现范围。
 
-实例配置与 `instance.json` 默认写在 `<数据根>/.local/instances/<name>/`。显式覆盖按 `HARNESS_INSTANCE_STATE_ROOT`、`$XDG_STATE_HOME/dsh-dev` 的顺序优先；未设置覆盖时始终使用数据工作区。实例状态记录来源、模式、挂载路径、环境变量**名称**、镜像身份及 `web_base_path` 等非秘密元数据，不含 Token。渲染保留只读根文件系统、UID/GID 1000、能力裁剪和无端口发布，只把主 `dsh` 服务切到 host 网络。尚未重启的历史实例按登记的旧基址继续运维；历史 Token 入口只读取本次进程启动后的日志并做 Token→Cookie→站点页面探针。非交互标准输出必须显式加 `--non-interactive`，不把 Token 写进状态文件、普通日志或证据。API 评测执行器支持新站点地址与历史 Token 握手，并保留 URL 中的站点路径。
+实例配置与 `instance.json` 默认写在 `<数据根>/.hep/state/instances/<name>/`。显式覆盖按 `HARNESS_INSTANCE_STATE_ROOT`、`$XDG_STATE_HOME/dsh-dev` 的顺序优先；未设置覆盖时始终使用数据工作区。实例状态记录来源、模式、挂载路径、环境变量**名称**、镜像身份及 `web_base_path` 等非秘密元数据，不含 Token。渲染保留只读根文件系统、UID/GID 1000、能力裁剪和无端口发布，只把主 `dsh` 服务切到 host 网络。尚未重启的历史实例按登记的旧基址继续运维；历史 Token 入口只读取本次进程启动后的日志并做 Token→Cookie→站点页面探针。非交互标准输出必须显式加 `--non-interactive`，不把 Token 写进状态文件、普通日志或证据。API 评测执行器支持新站点地址与历史 Token 握手，并保留 URL 中的站点路径。
 
 需要浏览器麦克风的插件在局域网使用时，页面还须由浏览器认可的 HTTPS 入口提供；局域网 IP 上的纯 HTTP 页面没有麦克风所需的安全上下文。本机 `localhost` 页面可以直接使用麦克风。
 

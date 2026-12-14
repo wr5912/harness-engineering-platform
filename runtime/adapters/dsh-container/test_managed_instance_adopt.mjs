@@ -78,7 +78,7 @@ switch (args[0]) {
 function fixture(t, { named = false, pg = false, docker = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-adopt-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const data = join(root, 'data'), dir = join(data, '.local/instances', name), binary = join(root, 'bin')
+  const data = join(root, 'data'), dir = join(data, '.hep/state/instances', name), binary = join(root, 'bin')
   const authority = join(root, 'program')
   const state = join(root, 'docker.json'), log = join(root, 'docker.jsonl'), home = join(dir, 'dsh-home')
   const record = join(dir, 'instance.json'), compose = join(dir, 'compose.yaml')

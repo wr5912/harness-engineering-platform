@@ -15,7 +15,7 @@ function fixture(t, [start, end] = [18500, 28999]) {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-port-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, 'bin'), dataRoot = join(root, 'data'), authority = join(root, 'program')
-  const state = join(root, 'docker.json'), envPath = join(authority, 'config/hep-platform.env')
+  const state = join(root, 'docker.json'), envPath = join(authority, '.hep/state/config/hep-platform.env')
   const write = (path, value) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, value) }
   const configure = (pg = false) => write(envPath, `HEP_INSTANCE_PG_ENABLED=${pg}\nHEP_INSTANCE_PORT_RANGE=${start}-${end}\n`)
   configure()
@@ -35,7 +35,7 @@ if (args[0] === 'ps' && args[1] === '--all') {
 } else process.exit(96)
 `)
   chmodSync(join(bin, 'docker'), 0o755)
-  const record = (name, port, extra = {}) => write(join(dataRoot, '.local/instances', name, 'instance.json'), JSON.stringify({
+  const record = (name, port, extra = {}) => write(join(dataRoot, '.hep/state/instances', name, 'instance.json'), JSON.stringify({
     name, source_id: 'business:neutral-fixture', asset_root: dataRoot, port, ...extra,
   }))
   const call = (action, args) => {
@@ -56,7 +56,7 @@ else { console.error('测试 PostgreSQL 登记不可用'); process.exitCode = 1 
 }
 
 function binding(name, root, port, overrides = {}) {
-  const directory = join(root, '.local/instances', name)
+  const directory = join(root, '.hep/state/instances', name)
   return { ID: String(port).padStart(64, '0'), Name: name, Service: 'dsh', Project: 'dsh-dev-' + name, State: 'exited',
     ConfigFiles: join(directory, 'compose.yaml'), WorkingDir: directory, port_bindings: { '3000/tcp': [{ HostPort: String(port) }] }, ...overrides }
 }

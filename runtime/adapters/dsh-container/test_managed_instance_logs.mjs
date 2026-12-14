@@ -117,7 +117,7 @@ test('托管日志按 PG 权威读取，只在明确未启用权威时读取历�
   const storeCalls = join(fx.root, 'store.jsonl')
   mkdirSync(join(installed, 'config'), { recursive: true })
   mkdirSync(join(installed, 'platform/store'), { recursive: true })
-  writeFileSync(join(installed, 'config/hep-platform.env'), '')
+  writeFileSync(join(installed, '.hep/state/config/hep-platform.env'), '')
   writeFileSync(join(installed, 'platform/store/instance-io-cli.mts'), `
 import { appendFileSync, readFileSync } from 'node:fs'
 const [operation, program, data, name] = process.argv.slice(2)

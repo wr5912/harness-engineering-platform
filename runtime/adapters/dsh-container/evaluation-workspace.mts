@@ -110,7 +110,7 @@ export class InstanceRegistry {
 
   get postgres() {
     if (this.enabled !== undefined) return this.enabled
-    this.enabled = process.env.HEP_TEST_INSTANCE_REGISTRY !== 'file' && isRegularFile(join(this.program, 'config/hep-platform.env'))
+    this.enabled = process.env.HEP_TEST_INSTANCE_REGISTRY !== 'file' && isRegularFile(join(this.program, '.hep/state/config/hep-platform.env'))
       && JSON.parse(this.call('authority').toString()).enabled === true
     return this.enabled
   }

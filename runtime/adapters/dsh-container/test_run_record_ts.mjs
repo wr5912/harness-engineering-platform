@@ -46,7 +46,7 @@ function fixture(t) {
     write(service, name, readFileSync(join(program, name)))
   }
   write(data, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-' + randomUUID() }))
-  write(data, '.gitignore', '.local/\nevolution/runs/\n')
+  write(data, '.gitignore', '.hep/state/\nevolution/runs/\n')
   write(data, 'config/repositories.json', JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   write(business, 'manifest.yaml', 'agents:\n- agent_id: zz-test-run\n  path: agents/zz-test-run\n  status: active\n')
   write(agent, 'evaluation.md', '# 评测\n\n#### U-BASIC-001 固定输入\n\n**用户输入**\n\n> 原始问题\n\n**预期**\n\n原始回答\n')
@@ -111,7 +111,7 @@ console.log('true')\n`
   const fromCurrent = probe(current)
   assert.equal(fromCurrent.status, 0, fromCurrent.stderr)
   const active = JSON.parse(fromCurrent.stdout)
-  assert.equal(active.runs, join(data, '.local', 'evaluation-staging'))
+  assert.equal(active.runs, join(data, '.hep/state', 'evaluation-staging'))
   assert.equal(active.files['service/' + modern], digest(modernContent))
   assert.equal(active.files['service/' + descriptor], digest(declaration))
   assert.equal(active.files['service/' + registration], digest(readFileSync(join(current, registration))))
@@ -299,7 +299,7 @@ test('Run 初始化使用本批 H05 冷入口冻结受控构建审读证据', t 
   const aliases = Object.fromEntries(['asset-build', 'asset-compiler', 'asset-dependencies'].map(name =>
     [`${engineering}/${name}`, pathToFileURL(join(program, `packages/host/hep-engineering/src/${name}.ts`)).href]))
   aliases['@harness-engineering-platform/hep-assets/source'] = pathToFileURL(join(program, 'packages/host/hep-assets/src/source.ts')).href
-  const hook = write(fx.data, '.local/asset-build-test-hook.mjs', `
+  const hook = write(fx.data, '.hep/state/asset-build-test-hook.mjs', `
     import { registerHooks } from 'node:module'
     const aliases = ${JSON.stringify(aliases)}
     registerHooks({ resolve(specifier, context, next) {

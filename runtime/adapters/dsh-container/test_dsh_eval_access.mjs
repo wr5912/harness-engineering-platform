@@ -192,7 +192,7 @@ test('真实 agent 与 H06 预览和拒绝路径使用选定 Node，保留已确
 test('H06 通过选定 Node 启动原生评测子工具并拒绝不受控目录与访问模式', t => {
   const { root, data, business, calls, execute, assertNoDocker } = actualCli(t)
   const name = 'zz-test-eval-access', id = 'f'.repeat(32)
-  const instanceRoot = join(data, '.local/instances'), foreign = join(root, 'protected')
+  const instanceRoot = join(data, '.hep/state/instances'), foreign = join(root, 'protected')
   mkdirSync(instanceRoot, { recursive: true })
   mkdirSync(foreign)
   writeFileSync(join(foreign, 'marker'), '固定内容\n')

@@ -59,7 +59,7 @@ class ScopeSessionQuery extends SessionQueryEngine {
 test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决定', async t => {
   const ctx = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'assistant-scope-switch-'))
-  const home = join(assetRoot, '.local/platform-home')
+  const home = join(assetRoot, '.hep/state/platform-home')
   process.env.HARNESS_ASSET_ROOT = assetRoot
   process.env.HARNESS_PROGRAM_ROOT = join(assetRoot, 'program')
   process.env.HARNESS_MANAGER_DSH_HOME = home

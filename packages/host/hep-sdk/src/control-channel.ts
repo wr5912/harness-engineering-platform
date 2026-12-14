@@ -2,11 +2,11 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, chownSync, closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { AuthenticatedIdentity, SdkMachineEvidence, SdkMachineRegistration } from '@harness-engineering-platform/hep-business-control/contract'
 import { sdkControlReceiptFilename, type SdkControlReceipt } from '@harness-engineering-platform/hep-instances/sdk-control-receipt'
+import { defaultProgramRoot, workspaceStateDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { controlledText, maxOutputBytes, type SdkMessageAuthorization } from './control-messages.ts'
 import { controlledTools, type AuthorizeSdkTool, type ReadSdkToolCatalogue } from './control-tools.ts'
 import { createPtcWorkers, isPtcWorkerTransfer, relayPtcWorker, type AuthorizeSdkPtcWorker, type SdkPtcAvailability } from './control-ptc.ts'
@@ -246,8 +246,10 @@ export async function openSdkControlChannel(directory: string, expected: SdkMach
   authority.lifetime.throwIfAborted()
   const ownership = sdkControlOwner(owner)
   const { instanceId, operationId } = expected.scope
-  const privateDirectory = mkdtempSync(join(tmpdir(), 'hep-sdk-control-'))
+  const channelRoot = workspaceStateDirectory(defaultProgramRoot(), 'sdk-control')
+  const privateDirectory = mkdtempSync(join(channelRoot, 'c-'))
   const socketPath = join(privateDirectory, 'control.sock'), capabilityFile = join(privateDirectory, 'capability')
+  const directoryFd = openSync(privateDirectory, 'r')
   const controlFile = join(directory, 'control.json')
   const capability = () => Buffer.from(randomBytes(32).toString('base64url'))
   const tokens = { runtime: capability(), release: capability() }
@@ -268,7 +270,10 @@ export async function openSdkControlChannel(directory: string, expected: SdkMach
     for (const socket of connections) socket.destroy()
     server.close()
     try { if (descriptorWritten) rmSync(controlFile, { force: true }) }
-    finally { rmSync(privateDirectory, { force: true, recursive: true }) }
+    finally {
+      closeSync(directoryFd)
+      rmSync(privateDirectory, { force: true, recursive: true })
+    }
   }
   const dispose = async () => {
     try { close() }
@@ -282,7 +287,7 @@ export async function openSdkControlChannel(directory: string, expected: SdkMach
       chmodSync(path, 0o600)
     }
     const listening = once(server, 'listening')
-    server.listen(socketPath)
+    server.listen(`/proc/self/fd/${directoryFd}/control.sock`)
     await listening
     server.on('error', close)
     chmodSync(socketPath, 0o600)

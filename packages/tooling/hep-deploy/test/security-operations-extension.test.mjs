@@ -14,7 +14,7 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const extension = 'security-operations-compositions'
 const ownSession = 'session-11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const priorDigest = 'a'.repeat(64), candidateDigest = 'b'.repeat(64)
-const cache = 'mcp/.local/build-cache'
+const cache = '.hep/state/mcp/build-cache'
 
 test('线上提供方登记与原生装载路径共同核验安全运营扩展，保留历史登记', t => {
   const f = fixture(t), dataRoot = f.options.dataRoot, workspaceId = 'workspace-fixture'
@@ -44,7 +44,7 @@ function fixture(t, { activity = [], staleLoad = false } = {}) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'hep-extension-update-')))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
   const dataRoot = join(folder, 'data'), programRoot = join(folder, 'program')
-  const home = join(dataRoot, '.local/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const home = join(dataRoot, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
   const oldDir = join(dataRoot, cache, priorDigest), targetDir = join(dataRoot, cache, candidateDigest), candidateDir = join(folder, candidateDigest)
   const overlay = join(profile, 'harness-platform.patch.yml'), sources = join(profile, 'harness-platform.sources.json')
   const dependencies = join(programRoot, 'platform/plugin/node_modules')

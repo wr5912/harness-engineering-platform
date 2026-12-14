@@ -21,7 +21,7 @@ const assets = { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed
 function fixture(t, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'harness-runtime-data-')), id = 'EXP-sample-agent-001-r0123456789ab'
   const commit = 'a'.repeat(40)
-  const snapshot = join(root, '.local/evaluation-sources', commit, id)
+  const snapshot = join(root, '.hep/state/evaluation-sources', commit, id)
   const candidate = join(snapshot, 'evolution/experiments', id, 'candidate')
   function write(path, body) { const file = join(candidate, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, body) }
   write('harness.yaml', dump({ loadable_assets: assets, model_bindings: { main, presets: { reviewer: child } }, role_instructions: { 'main-role': 'dsh/workspace/AGENTS.md', reviewer: 'dsh/workspace/roles/reviewer.md' }, ...extra }))

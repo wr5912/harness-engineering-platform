@@ -22,7 +22,7 @@ function write(path, content, mode = 0o600) {
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-runtime-version-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const program = join(root, 'program fixture'), data = join(root, 'data fixture'), home = join(data, '.local/platform-home')
+  const program = join(root, 'program fixture'), data = join(root, 'data fixture'), home = join(data, '.hep/state/platform-home')
   const lock = 'runtime/adapters/dsh-container/source.lock.json'
   for (const file of [lock, 'packages/host/hep-context/contracts/source-lock.ts', 'apps/cli/package.json', 'apps/cli/paths.mts', 'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/applied-platform.ts', 'packages/host/hep-context/contracts/runtime-environment.ts',
@@ -37,7 +37,7 @@ function fixture(t) {
   write(join(program, 'platform/plugin/package.json'), { peerDependencies: { '@deepseek-ai/dsh-base': version } })
   write(join(program, 'platform/plugin/catalog.json'), { nodes: [], packages: {} })
   write(join(data, 'workspace.json'), { schemaVersion: 1, id: workspaceId, legacyRoots: [] })
-  write(join(data, '.local/credentials/admin.json'), { username: 'fixture', password: 'fixture' })
+  write(join(data, '.hep/state/credentials/admin.json'), { username: 'fixture', password: 'fixture' })
   const profile = join(home, 'profiles/harness-platform'), overlay = join(profile, 'harness-platform.patch.yml')
   write(overlay, '[]\n')
   write(join(profile, 'cordis.patch.yml'), '[]\n')
@@ -79,7 +79,7 @@ async function bindUpdatePreview(t, fixture) {
   const [line] = await once(createInterface({ input: service.stdout }), 'line', { signal: AbortSignal.timeout(5_000) })
   const port = Number(line)
   assert.ok(Number.isInteger(port) && port > 0 && port !== 18120)
-  write(join(fixture.data, '.local/platform-service/state.json'), {
+  write(join(fixture.data, '.hep/state/platform-service/state.json'), {
     pid: service.pid, birth: processBirth(service.pid), programRoot: fixture.program, dataRoot: fixture.data,
     host: '127.0.0.1', port, url: `http://127.0.0.1:${port}/hep/`, detached: true, phase: 'running',
   })
@@ -91,7 +91,7 @@ test('完整 update 复用 DSH 探测与已编译扩展记录，缺失时拒绝�
   const versionFile = f.dsh + '.version'
   write(versionFile, f.version + '\n')
   const id = 'fixture-inspection', entry = 'mcp/extensions/preview/build.mjs'
-  const output = 'mcp/.local/build-cache/preview', plugin = join(f.data, output, 'plugin.js')
+  const output = '.hep/state/mcp/build-cache/preview', plugin = join(f.data, output, 'plugin.js')
   write(join(f.data, 'workspace.json'), { schemaVersion: 1, id: workspaceId, legacyRoots: [], extensions: [{ id, path: 'mcp', entry }] })
   write(join(f.home, 'profiles/harness-platform/harness-platform.sources.json'), { extensions: [{ id, output }] })
   const userPatch = join(f.home, 'profiles/harness-platform/cordis.patch.yml')
@@ -114,5 +114,5 @@ test('完整 update 复用 DSH 探测与已编译扩展记录，缺失时拒绝�
   write(versionFile, '0.3.0\n')
   await assert.rejects(run(), error => error.stderr.includes(`DSH 版本不匹配：要求 ${f.version}，实际 0.3.0`))
   assert.equal(readFileSync(f.overlay, 'utf8'), '[]\n')
-  assert.equal(existsSync(join(f.program, '.local/platform-updates')), false)
+  assert.equal(existsSync(join(f.program, '.hep/state/platform-updates')), false)
 })

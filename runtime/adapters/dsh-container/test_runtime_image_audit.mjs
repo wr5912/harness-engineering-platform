@@ -14,7 +14,7 @@ const imageId = number => 'sha256:' + number.toString(16).padStart(64, '0')
 function fixture(t, postgres = false) {
   const root = mkdtempSync(join(tmpdir(), 'hep-image-audit-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const data = join(root, 'data'), program = join(root, 'program'), instances = join(data, '.local/instances')
+  const data = join(root, 'data'), program = join(root, 'program'), instances = join(data, '.hep/state/instances')
   const log = join(root, 'docker-calls.jsonl'), state = join(root, 'docker-fixture.json'), bin = join(root, 'bin')
   const write = (path, bytes, mode = 0o600) => {
     mkdirSync(dirname(path), { recursive: true })
@@ -36,7 +36,7 @@ function fixture(t, postgres = false) {
     "import { appendFileSync, openSync, readFileSync } from 'node:fs'",
     "const argv = process.argv.slice(2)",
     "appendFileSync(process.env.FIXTURE_AUDIT_CALLS, JSON.stringify(argv) + '\\n')",
-    "const lock = openSync('/tmp/harness-engineering-platform-dsh-dev-startup.lock', 'r')",
+    "const lock = openSync('/run/lock/harness-engineering-platform-dsh-dev-startup.lock', 'r')",
     "const tookLock = spawnSync('/usr/bin/flock', ['--nonblock', '3'], {stdio: ['ignore', 'ignore', 'ignore', lock]})",
     "if (tookLock.status !== 1) { console.error('fixture expected the real instance lock'); process.exit(91) }",
     "const state = JSON.parse(readFileSync(process.env.FIXTURE_AUDIT_DOCKER, 'utf8'))",

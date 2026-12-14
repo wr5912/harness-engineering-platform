@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { pluginCatalogCheck } from './plugin-catalog.mts'
@@ -10,7 +9,7 @@ import { docRules } from './doc-rules.mts'
 import { sourceAssertionsCheck } from './source-assertions.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
 import { pathsCheck } from './path-rules.mts'
-import { isHepLabLocalFile, workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
+import { isHepLabLocalFile, workspaceLocalPath, workspaceScratchDirectory } from '../../packages/host/hep-context/contracts/paths.ts'
 import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
@@ -31,7 +30,7 @@ import { absentEvaluationResultsDigest, runIdPattern } from '../../packages/host
 const here = dirname(fileURLToPath(import.meta.url))
 const markdown = /\.md$/i
 const generated = /(?:^|\/)(?:node_modules|__pycache__|lib|dist|artifacts|evidence|screenshots?)(?:\/|$)|\.(?:log|tsbuildinfo)$|(?:^|\/)screenshot[-_.][^/]+$/i
-const machineLocal = /(?:^|\/)(?:node_modules|\.local|\.pnpm-store|\.ruff_cache|\.pytest_cache|\.code-review-graph|__pycache__)(?:\/|$)/
+const machineLocal = /(?:^|\/)(?:node_modules|\.tmp|\.local|\.pnpm-store|\.ruff_cache|\.pytest_cache|\.code-review-graph|__pycache__|\.hep\/(?:cache|state|toolchain|operations|evidence|releases))(?:\/|$)/
 const records = /(?:^|\/)(?:mcp-probe-results|evidence|logs?|memory|memories|AI纠错记录)(?:\/|$)|\.log$|(?:^|\/)(?:MEMORY|AI纠错经验总结)\.md$/i
 const tests = /(?:^|\/)(?:test|test[-_][^/]*)\.(?:[cm]?[tj]sx?|py)$|\.test\.[cm]?[tj]sx?$|_test\.py$/
 const sources = /\.(?:[cm]?[tj]sx?|sh|py|ya?ml|json|toml|env)$|(?:^|\/)dsh-(?:dev|eval|deploy|platform)$/
@@ -41,10 +40,10 @@ export function gitleaksCommand() {
   return process.env.HEP_GITLEAKS || (existsSync(cache) ? cache : 'gitleaks')
 }
 
-function scanRecords({ point, files, read }: Context): Finding[] {
+function scanRecords({ root, point, files, read }: Context): Finding[] {
   const paths = files.filter(path => records.test(path))
   if (!paths.length) return []
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-check-records-'))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(root, 'work'), 'hep-check-records-'))
   try {
     const source = join(temporary, 'source')
     mkdirSync(source, { mode: 0o700 })
@@ -252,8 +251,9 @@ function testReachability(context: Context): Finding[] {
 
 function localStorageFindings(context: Context) {
   const findings = context.allFiles.filter(path => machineLocal.test(path))
-    .map(path => ({ path, message: '依赖目录和本地运行缓存须被 Git 忽略' }))
-  const probes = ['node_modules/.hep-check-probe', 'zz-test-check/node_modules/.hep-check-probe', '.local/.hep-check-probe']
+    .map(path => ({ path, message: '暂存、依赖目录和本地状态须被 Git 忽略' }))
+  const probes = ['node_modules', 'zz-test-check/node_modules', '.tmp', '.hep/state', '.hep/cache', '.hep/toolchain',
+    '.hep/operations', '.hep/evidence', '.hep/releases'].map(path => `${path}/.hep-check-probe`)
   let ignored = new Set<string>()
   try {
     const output = context.git(['check-ignore', '--no-index', '-z', '--stdin'], probes.join('\0') + '\0')
@@ -268,7 +268,8 @@ function localStorageFindings(context: Context) {
 }
 
 function outputs(context: Context): Finding[] {
-  if (context.point === 'L') return localStorageFindings(context)
+  const legacyWrites = legacyStorageWrites(context)
+  if (context.point === 'L') return [...localStorageFindings(context), ...legacyWrites]
   const control = Boolean(context.read('.hep/sources.json'))
   const rootFiles = control ? context.files.filter(path => context.read(path) !== undefined &&
     (isHepLabLocalFile(path) || path.startsWith('manager-workspace/') && path !== 'manager-workspace/.manager-workspace')) : []
@@ -276,6 +277,7 @@ function outputs(context: Context): Finding[] {
   const findings = context.files.filter(path => !misplaced.has(path) && (generated.test(path) || machineLocal.test(path)))
     .map(path => ({ path, message: '从暂存区移除生成产物、日志、截图或证据' }))
   findings.push(...rootFiles.map(path => ({ path, message: '控制仓只跟踪研发文件、配置和管理工作区标记，移除本地状态或越界资产' })))
+  findings.push(...legacyWrites)
   // 仅当忽略规则受改动时检查暂存版本，避免扫描工作树中的未暂存内容。
   if (!context.files.includes('.gitignore')) return findings
   const ignored = new Set((context.read('.gitignore')?.toString('utf8') ?? '').split(/\r?\n/))
@@ -283,6 +285,16 @@ function outputs(context: Context): Finding[] {
     if (!ignored.has(pattern)) findings.push({ path: '.gitignore', message: `保留生成产物忽略规则 ${pattern}` })
   }
   return findings
+}
+
+function legacyStorageWrites({ files, read }: Context): Finding[] {
+  const legacy = /(?:mkdir(?:Sync)?|open(?:Sync)?|writeFile(?:Sync)?|mkdtemp(?:Sync)?|mktemp)\b.*['"`/]\.local\/(?!bin(?:\/|['"]|$)|share(?:\/|['"]|$))/
+  return files.flatMap(path => {
+    if (!/\.(?:[cm]?[jt]s|py|sh)$/.test(path) || /(?:^|\/)(?:test(?:s)?|fixtures?|examples|patches)\/|\.test\./.test(path)) return []
+    return (read(path)?.toString('utf8').split('\n') ?? []).flatMap((line, index) =>
+      legacy.test(line) && !line.trimStart().startsWith('#') && !line.trimStart().startsWith('//')
+        ? [{ path, line: index + 1, message: '将新写入的暂存或本地状态放入所属仓的 .tmp 或 .hep' }] : [])
+  })
 }
 
 function commitMessage({ commitMessage }: Context): Finding[] {

@@ -1,9 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath, workspaceScratchDirectory } from '../../packages/host/hep-context/contracts/paths.ts'
 import { aggregateDependencyConsumers } from './quality-dependencies.mts'
 import type { Context, Finding } from './types.mts'
 
@@ -48,7 +47,7 @@ function duplicates(snapshot: string, output: string, original: Map<string, stri
 
 function pythonQuality(snapshot: string, files: string[], original: Map<string, string>): Finding[] {
   if (!files.length) return []
-  const report = JSON.parse(tool(pythonTool('ruff'), ['check', '--config', join(directory, 'quality-ruff.toml'), '--output-format', 'json', ...files], snapshot, [0, 1]))
+  const report = JSON.parse(tool(pythonTool('ruff'), ['check', '--no-cache', '--config', join(directory, 'quality-ruff.toml'), '--output-format', 'json', ...files], snapshot, [0, 1]))
   const complexity: Finding[] = report.map((item: { filename: string, location: { row: number } }) => ({
     path: original.get(resolve(snapshot, item.filename)) ?? relative(snapshot, item.filename), line: item.location.row,
     metric: 'ruff-complexity', message: '拆分超过 15 的 Python 函数复杂度',
@@ -90,7 +89,7 @@ function unusedJavaScript(context: Context): Finding[] {
 
 export function extraQuality(context: Context, sources: string[]): Finding[] {
   if (!sources.length) return []
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-quality-')), snapshot = join(temporary, 'source')
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(context.root, 'work'), 'hep-quality-')), snapshot = join(temporary, 'source')
   const original = new Map<string, string>(), python: string[] = [], lengths: Finding[] = []
   try {
     for (const path of sources) {

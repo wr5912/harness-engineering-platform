@@ -4,6 +4,7 @@ set -euo pipefail
 task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
 source "$task_repo_dir/platform/tool-env.sh" --node-only
+hep_command_storage "$task_repo_dir"
 task_mode="verification"
 task_source_id="business:security-operations-expert"
 task_node="$HEP_NODE"

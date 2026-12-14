@@ -17,18 +17,18 @@ test('C-SSOT-06 放行正确忽略的本地依赖，在 H 与 L 拒绝进入 Git
   }
   const check = rules.find(item => item.id === 'C-SSOT-06')!
   git('init', '-q')
-  put('.gitignore', 'node_modules/\n.local/\ndist/\nlib/\nartifacts/\nevidence/\nscreenshots/\n*.log\n*.tsbuildinfo\n')
+  put('.gitignore', 'node_modules/\n/.tmp/\n/.hep/state/\n/.hep/cache/\n/.hep/toolchain/\n/.hep/operations/\n/.hep/evidence/\n/.hep/releases/\ndist/\nlib/\nartifacts/\nevidence/\nscreenshots/\n*.log\n*.tsbuildinfo\n')
   put('packages/test/node_modules/example/index.js', '')
-  put('.local/cache/receipt.json', '{}')
+  put('.hep/state/cache/receipt.json', '{}')
   git('add', '.gitignore')
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '测试仓库')
   assert.deepEqual(await check.run(repositoryContext(root, 'L', false, false)), [])
-  git('add', '-f', 'packages/test/node_modules/example/index.js', '.local/cache/receipt.json')
+  git('add', '-f', 'packages/test/node_modules/example/index.js', '.hep/state/cache/receipt.json')
   for (const point of ['H', 'L'] as const) {
     const violations = await check.run(repositoryContext(root, point, true, false))
-    assert.deepEqual(violations.map(item => item.path).sort(), ['.local/cache/receipt.json', 'packages/test/node_modules/example/index.js'])
+    assert.deepEqual(violations.map(item => item.path).sort(), ['.hep/state/cache/receipt.json', 'packages/test/node_modules/example/index.js'])
   }
-  put('.gitignore', '.local/\n')
+  put('.gitignore', '.hep/state/\n')
   const violations = await check.run(repositoryContext(root, 'L', false, false))
   assert.ok(violations.some(item => item.path === '.gitignore' && item.message.includes('node_modules/')))
 })

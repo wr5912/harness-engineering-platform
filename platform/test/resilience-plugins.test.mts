@@ -126,7 +126,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const applyPackage = join(managed, 'apply-error/package.json')
   json(applyPackage, { hep: { required: false } })
   write(join(managed, 'apply-error/index.mjs'), 'export function apply() { throw new Error("私有测试的模拟启动故障") }\n')
-  for (const path of [data, business]) { write(join(path, '.gitignore'), '.local/\n'); commit(path) }
+  for (const path of [data, business]) { write(join(path, '.gitignore'), '.hep/state/\n'); commit(path) }
 
   postgresAllocated = true
   const initialized = await initializeCorePostgres(program, data, postgresImage)

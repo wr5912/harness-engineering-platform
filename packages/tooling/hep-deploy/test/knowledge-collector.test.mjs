@@ -170,9 +170,9 @@ test('取消下载立即终止，不发布完整索引；离线provider不回退
 
 test('完整平台只检查管理助手 HOME，业务Skill与数据目录说明不混入管理知识清单', t => {
   const f = fixture(t)
-  f.write('.local/platform-home/AGENTS.md', '管理身份 [研究资料](docs/research.md)')
-  f.write('.local/platform-home/docs/research.md', '[参考](https://example.test/docs/nested)')
-  f.write('.local/platform-home/skills/manage/SKILL.md', '[参考](https://example.test/docs/management)')
+  f.write('.hep/state/platform-home/AGENTS.md', '管理身份 [研究资料](docs/research.md)')
+  f.write('.hep/state/platform-home/docs/research.md', '[参考](https://example.test/docs/nested)')
+  f.write('.hep/state/platform-home/skills/manage/SKILL.md', '[参考](https://example.test/docs/management)')
   f.write('extensions/declared/skills/one/SKILL.md', '[参考](https://example.test/docs/extension)')
   f.write('evolution/experiments/EXP-business-001/candidate/dsh/workspace/.agents/skills/business/SKILL.md', '[参考](https://example.test/docs/business)')
   f.write('workspace.json', JSON.stringify({ extensions: [{ path: 'extensions/declared' }] }))
@@ -200,9 +200,9 @@ test('用户可用冻结版本内的本地文档补齐指定URL，不能读取�
 
 test('完整平台同步打包接入使用冻结管理快照，并清理暂存输入', t => {
   const f = fixture(t)
-  f.write('manager-workspace/harness-engineering-platform-data/.local/platform-home/AGENTS.md', '管理助手使用本地资料。')
-  f.write('manager-workspace/harness-engineering-platform-data/.local/platform-home/skills/manage/SKILL.md', '---\nname: manage\ndescription: 本地技能\n---\n[参考](reference.md)')
-  f.write('manager-workspace/harness-engineering-platform-data/.local/platform-home/skills/manage/reference.md', '已经保存在本地的知识。')
+  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', '管理助手使用本地资料。')
+  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/skills/manage/SKILL.md', '---\nname: manage\ndescription: 本地技能\n---\n[参考](reference.md)')
+  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/skills/manage/reference.md', '已经保存在本地的知识。')
   const metadata = collectPlatformKnowledge(f.root)
   assert.equal(metadata.path, 'manager-workspace/harness-engineering-platform-data/knowledge/offline/index.json')
   const index = JSON.parse(readFileSync(join(f.root, metadata.path), 'utf8'))
@@ -217,9 +217,9 @@ test('两仓 main 文档引用使用本包冻结快照，包括尚未提交的�
   const url = 'https://github.com/wr5912/harness-engineering-platform/blob/main/runtime/research/compute-assets.md'
   const dataUrl = 'https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/research.md'
   const codeUrl = 'https://github.com/wr5912/harness-engineering-platform/blob/main/runtime/research/evaluation_contract.py'
-  f.write('manager-workspace/harness-engineering-platform-data/.local/platform-home/AGENTS.md', `[资产归拢](${url})\n[研究方法](${dataUrl})\n[评测实现](${codeUrl})`)
+  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', `[资产归拢](${url})\n[研究方法](${dataUrl})\n[评测实现](${codeUrl})`)
   f.write('harness-engineering-platform/runtime/research/compute-assets.md', '# 本次冻结版本的实际用法\n')
-  f.write('manager-workspace/harness-engineering-platform-data/.local/platform-home/docs/research.md', '# 数据工作树当前尚未提交的内容\n')
+  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/docs/research.md', '# 数据工作树当前尚未提交的内容\n')
   f.write('harness-engineering-platform/runtime/research/evaluation_contract.py', 'raise RuntimeError("只读归档，不应执行")\n')
   const metadata = collectPlatformKnowledge(f.root)
   const index = JSON.parse(readFileSync(join(f.root, metadata.path), 'utf8'))
@@ -239,7 +239,7 @@ test('五仓安装包从冻结的独立管理 HOME 收集知识，不读取调�
   const url = 'https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/current.md'
   f.write('platform-manager-dsh-home/AGENTS.md', `[当前资料](${url})`)
   f.write('platform-manager-dsh-home/docs/current.md', '# 本次五仓快照\n')
-  f.write('manager-workspace/harness-engineering-platform-data/.local/platform-home/AGENTS.md', '[未选旧资料](https://example.invalid/old.md)')
+  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', '[未选旧资料](https://example.invalid/old.md)')
   const metadata = collectPlatformKnowledge(f.root)
   const index = JSON.parse(readFileSync(join(f.root, metadata.path), 'utf8'))
   assert.equal(index.missing.length, 0)
@@ -250,8 +250,8 @@ test('五仓安装包从冻结的独立管理 HOME 收集知识，不读取调�
 
 test('完整平台复用资源目录中按摘要核对的知识；损坏的背景资料缓存只提醒', async t => {
   const f = fixture(t), s = await server(t), data = join(f.root, 'manager-workspace/harness-engineering-platform-data'), cache = join(f.root, 'prepared/knowledge')
-  f.write('manager-workspace/harness-engineering-platform-data/.local/platform-home/AGENTS.md', `[参考](${s.base}/guide.md)`)
-  const prepared = await collectKnowledge({ roots: [{ root: join(data, '.local/platform-home'), label: 'management' }], mode: 'offline', outDir: cache, fetcher: s.fetcher })
+  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', `[参考](${s.base}/guide.md)`)
+  const prepared = await collectKnowledge({ roots: [{ root: join(data, '.hep/state/platform-home'), label: 'management' }], mode: 'offline', outDir: cache, fetcher: s.fetcher })
   writeFileSync(join(cache, 'unselected.md'), '[参考](https://docs.invalid/unselected.md)')
   const before = s.requests.length
   const metadata = collectPlatformKnowledge(f.root, cache)

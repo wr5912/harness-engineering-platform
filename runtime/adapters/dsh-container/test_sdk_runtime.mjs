@@ -84,7 +84,7 @@ test('SDK 原生关闭失败仍清理本次操作的进程信号监听', async t
 
 function nativeSdkFixture(t, prefix) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const anchor = fileURLToPath(new URL(`../../../.local/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
+  const anchor = fileURLToPath(new URL(`../../../.hep/state/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
   const dshBin = resolve(anchor, '../lib/bin.js')
   if (!existsSync(dshBin)) return t.skip('此工作区缺少已准备的锁定 DSH')
   const root = mkdtempSync(join(tmpdir(), prefix))
@@ -343,7 +343,7 @@ function sdkLaunchFixture(t, scenario = {}) {
   }
   stageSdkWorker(source, adapter)
   for (const directory of ['env', 'plugin']) symlinkSync(join(source, '../../../platform', directory), join(program, 'platform', directory))
-  writeFileSync(join(program, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
   writeFileSync(join(program, 'platform/store/instance-io-cli.mts'), `
 import assert from 'node:assert/strict'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'

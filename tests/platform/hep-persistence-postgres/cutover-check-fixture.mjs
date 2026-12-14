@@ -49,7 +49,7 @@ export async function verifyCutoverCheck({ admin, adminFile, appFile, postgresIm
     }
     const current = workspace('current'), other = workspace('other')
     const childOptions = data => {
-      const env = { ...process.env, HEP_ROOT: program, HARNESS_INSTANCE_STATE_ROOT: join(data, '.local/instances') }
+      const env = { ...process.env, HEP_ROOT: program, HARNESS_INSTANCE_STATE_ROOT: join(data, '.hep/state/instances') }
       for (const key of ['HEP_INSTANCE_PG_ENABLED', 'HEP_BUSINESS_CONTROL_PG_ENABLED', 'HEP_EVALUATION_PG_ENABLED', 'HEP_MCP_PG_ENABLED']) {
         delete env[key]
       }
@@ -128,7 +128,7 @@ export async function verifyCutoverCheck({ admin, adminFile, appFile, postgresIm
     await sql`insert into hep.instances (id, workspace_id, name, agent_id, mode, status, payload)
       values (${instance}, ${current.id}, 'fixture-instance', 'fixture-agent', 'managed', 'stopped',
       '{"business_control":{"runtime_generation":"fixture-v1"}}'::jsonb)`.execute(admin)
-    const control = join(current.data, '.local/business-control')
+    const control = join(current.data, '.hep/state/business-control')
     mkdirSync(control, { recursive: true })
     const identity = { workspaceId: current.id, instanceId: 'fixture-instance', agentId: 'fixture-agent' }
     const session = { ...identity, sessionId: 'fixture-session', subjectId: 'fixture-subject', subject: { id: 'fixture-subject' },

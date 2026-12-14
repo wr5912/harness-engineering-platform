@@ -9,7 +9,7 @@ const id = 'run-00000000-0000-4000-8000-000000000001'
 function fixture(t, record) {
   const root = mkdtempSync(join(tmpdir(), 'workflow-details-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const directory = join(root, 'mcp/.local/runs'); mkdirSync(directory, { recursive: true })
+  const directory = join(root, '.hep/state/mcp/runs'); mkdirSync(directory, { recursive: true })
   const file = join(directory, id + '.json')
   writeFileSync(file, JSON.stringify({ engine: 'workflow', run_id: id, status: 'completed', artifacts: [], ...record }))
   return { runs: workflowRuns(root), file }

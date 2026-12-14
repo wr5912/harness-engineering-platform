@@ -75,9 +75,9 @@ test('工作区文档支持相对和绝对路径，拒绝逃逸、符号链接�
   const f = fixture(t, { 'guide.txt': '业务规范' })
   assert.equal((await f.read({ path: join(f.root, 'guide.txt') }, f.owner, f.signal)).blocks[0].text, '业务规范')
   symlinkSync(join(f.root, 'guide.txt'), join(f.root, 'alias.txt'))
-  mkdirSync(join(f.root, '.local'))
-  writeFileSync(join(f.root, '.local', 'secret.txt'), '凭据')
-  for (const path of ['../other.txt', 'alias.txt', '.local/secret.txt', 'secret.llm-api-key']) {
+  mkdirSync(join(f.root, '.hep/state'))
+  writeFileSync(join(f.root, '.hep/state', 'secret.txt'), '凭据')
+  for (const path of ['../other.txt', 'alias.txt', '.hep/state/secret.txt', 'secret.llm-api-key']) {
     await assert.rejects(f.read({ path }, f.owner, f.signal))
   }
   await assert.rejects(f.read({ path: 'guide.txt', session_id: 'other' }, f.owner, f.signal), /Unrecognized key/)

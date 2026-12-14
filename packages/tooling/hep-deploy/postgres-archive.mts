@@ -5,6 +5,7 @@ import { sha256File } from '@harness-engineering-platform/hep-context/sha256-fil
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
 import { recordWorkspaceBackup } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
+import { defaultProgramRoot, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 
 export const postgresImage = 'postgres:17-alpine'
 
@@ -28,7 +29,7 @@ function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_r
   if (fields.some(value => value.includes('\r') || value.includes('\n') || value.includes('\0')) || !pg.PGUSER) {
     throw new Error('数据库连接凭据包含无效字段')
   }
-  const secretDirectory = mkdtempSync('/var/tmp/hep-pg-client-')
+  const secretDirectory = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'pg-client-'))
   try {
     const secret = join(secretDirectory, 'pgpass')
     writeFileSync(secret, fields.map(escaped).join(':') + '\n', { mode: 0o600 })

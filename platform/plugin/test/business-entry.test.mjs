@@ -43,9 +43,9 @@ async function fixture(t) {
     ],
   } }
   mkdirSync(join(root, 'config'))
-  mkdirSync(join(root, '.local/instances/soc-business'), { recursive: true })
+  mkdirSync(join(root, '.hep/state/instances/soc-business'), { recursive: true })
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture' }))
-  writeFileSync(join(root, '.local/instances/soc-business/instance.json'), JSON.stringify({
+  writeFileSync(join(root, '.hep/state/instances/soc-business/instance.json'), JSON.stringify({
     workspace_id: 'workspace-fixture', asset_root: root, agent_id: 'soc', source_id: 'business:soc', web_base_path: '/agents/soc/instances/soc-business/',
     business_control: { runtime_generation: 'generation-fixture', source_digest: sourceDigest, origin: `http://127.0.0.1:${runtime.address().port}` },
   }))
@@ -115,7 +115,7 @@ test('文件登记的创建和删除只保存实例清单，托管分组按当�
 
 test('同步配置丢失实例清单时，从本机创建记录恢复真实网关入口且不回写共享配置', async t => {
   const { root, loaded, config, save, check } = await fixture(t)
-  const file = join(root, '.local/instances/soc-business/instance.json')
+  const file = join(root, '.hep/state/instances/soc-business/instance.json')
   const manifest = JSON.parse(readFileSync(file, 'utf8'))
   Object.assign(manifest.business_control, { access_mode: 'anonymous', identity_mode: 'development' })
   writeFileSync(file, JSON.stringify(manifest))
@@ -160,7 +160,7 @@ test('新网关与未重载 Runtime 不得通过入口核验；重载后恢复�
   Object.assign(loaded, { version: BUSINESS_TRANSPORT_VERSION, status: 200, type: 'text/html' })
   assert.equal((await check()).ready, true)
 
-  const program = fileURLToPath(new URL('../../../', import.meta.url)), state = join(root, '.local/instances')
+  const program = fileURLToPath(new URL('../../../', import.meta.url)), state = join(root, '.hep/state/instances')
   const snapshot = join(root, 'docker-observation.json'), trace = join(root, 'docker-observation.log')
   writeFileSync(join(root, 'docker'), `#!${process.execPath}
 const { appendFileSync, readFileSync } = require('node:fs')

@@ -52,7 +52,7 @@ test('执行器从协调器读取已确认模型与唯一实例登记，保留�
   const f = fixture(t, { configure: false }), executor = join(f.root, 'executor'), trace = join(f.root, 'registry-call.json')
   process.env.HEP_ROOT = process.env.HARNESS_PROGRAM_ROOT = executor
   delete process.env.HEP_TEST_INSTANCE_REGISTRY
-  write(join(f.service, 'config/hep-platform.env'), 'HEP_LLM_PROVIDER=deepseek-official\nHEP_LLM_MODEL=deepseek-flash\nHEP_LLM_REASONING_EFFORT=off\n')
+  write(join(f.service, '.hep/state/config/hep-platform.env'), 'HEP_LLM_PROVIDER=deepseek-official\nHEP_LLM_MODEL=deepseek-flash\nHEP_LLM_REASONING_EFFORT=off\n')
   write(join(f.service, 'platform/store/instance-io-cli.mts'), `
     import { writeFileSync } from 'node:fs'
     writeFileSync(${JSON.stringify(trace)}, JSON.stringify({ args: process.argv.slice(2),
@@ -239,7 +239,7 @@ test('分析启动保留模型连通投影与纯计量，禁止业务授权和�
   assert.equal(modelPolicySummary(policy).enforced, false)
   assertModelPolicyCurrent(policy, f.repo)
   assert.deepEqual(requiredEnvNames({ ...contract, required_env_names: ['DEEPSEEK_API_KEY', 'FIXTURE_TOOL_URL'] }, analysis), [modelRef])
-  assert.equal(existsSync(join(f.repo, '.local/instances/zz-test-analysis')), false)
+  assert.equal(existsSync(join(f.repo, '.hep/state/instances/zz-test-analysis')), false)
 })
 
 test('来源本地路由独立于外部授权目录，只在业务 Patch 指明资产根', t => {

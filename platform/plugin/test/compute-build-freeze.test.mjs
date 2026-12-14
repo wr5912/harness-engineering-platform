@@ -22,7 +22,7 @@ test('旧算力构建、冻结与准备入口不再提供EXP写入能力', async
     ['build-preview', 'build', 'freeze-preview', 'freeze', 'prepare'].map(method => `compute-variants/${method}`),
     { experiment_id: fx.source, entry_path: 'dsh/managed/compute-workflow/index.ts', source_ref: `git:${fx.commit}`, expected_candidate_sha256: fx.sourceVersion.candidate_sha256 })
   assert.equal(existsSync(join(root, 'evolution/experiments')), false)
-  assert.equal(existsSync(join(root, '.local/instances')), false)
+  assert.equal(existsSync(join(root, '.hep/state/instances')), false)
 })
 
 test('旧研究确认入口不将当前业务文件转为Decision或自动提交', async t => {

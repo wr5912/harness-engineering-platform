@@ -189,7 +189,7 @@ function usage(): string {
     --source business:<ID>[@<tag>]  业务仓当前 Harness 或固定 Git tag
     --arch amd64|arm64          独立包须与平台默认标准 Runtime 架构一致，省略时沿用平台默认
     --mode online|offline      部署方式，默认 online
-    --resources-dir <目录>      目标运行资源，默认 .local/deploy-assets/<arch>
+    --resources-dir <目录>      目标运行资源，默认 .hep/state/deploy-assets/<arch>
     --program-root <目录>       程序根，默认当前仓库
     --data-root <目录>          数据工作区，默认当前关联工作区
     --out <目录>                agent-pack 输出目录

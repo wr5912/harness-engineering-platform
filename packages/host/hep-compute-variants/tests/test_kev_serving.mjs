@@ -19,8 +19,8 @@ const serving = { run: '/models/locked-unit-checkpoint', base: 'Qwen/Qwen3.5-0.8
 const questions = Object.fromEntries(['route', 'evidence', 'priority'].map(key => [key, { type: 'choice', instructions: '固定测试问题', criteria: { a: '甲', b: '乙' } }]))
 
 function fixture(t) {
-  mkdirSync(resolve('.local'), { recursive: true })
-  const root = mkdtempSync(resolve('.local/kev-serving-test-'))
+  mkdirSync(resolve('.hep/state'), { recursive: true })
+  const root = mkdtempSync(resolve('.hep/state/kev-serving-test-'))
   writeFileSync(join(root, 'bootstrap.py'), pythonBootstrap())
   const config = { schema_version: 'kev-serving-admission/v1', encoder_revision: KEV_COMMIT,
     encoder_source_sha256: 'a'.repeat(64), admission_source_sha256: digest(pythonBootstrap()),
@@ -313,8 +313,8 @@ print(json.dumps(rejected))`)
 })
 
 test('probe CLI保存可原样发送的请求正文，stdout仅摘要且不能覆盖或重复flag', t => {
-  mkdirSync(resolve('.local'), { recursive: true })
-  const root = mkdtempSync(resolve('.local/kev-serving-cli-test-'))
+  mkdirSync(resolve('.hep/state'), { recursive: true })
+  const root = mkdtempSync(resolve('.hep/state/kev-serving-cli-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const request = { model: 'kev-latest', state: { text: 'CLI原始字节😀', number: 1e-7 }, questions }
   const input = join(root, 'request.json'), output = join(root, 'wire.json')
@@ -344,8 +344,8 @@ test('探针构造拒绝非无损JSON及不完整请求，不用序列化悄悄�
 })
 
 test('生成bootstrap的摘要、环境、来源与argv漂移均在上游模型导入前拒绝', t => {
-  mkdirSync(resolve('.local'), { recursive: true })
-  const root = mkdtempSync(resolve('.local/kev-serving-main-test-'))
+  mkdirSync(resolve('.hep/state'), { recursive: true })
+  const root = mkdtempSync(resolve('.hep/state/kev-serving-main-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const run = join(root, 'actual-run'), guard = join(root, 'import-guard'), marker = join(root, 'model-imported')
   mkdirSync(run); mkdirSync(guard)

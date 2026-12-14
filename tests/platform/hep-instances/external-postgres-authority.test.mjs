@@ -19,7 +19,7 @@ const contracts = [
 for (const { label, domain, methods } of contracts) test(`${label}按所选根的 H14 声明装载，声明损坏或缺件时拒绝读取旧回执`, async t => {
   const { program } = isolatedWorkspace(t, 'hep-external-postgres-')
   const load = () => loadExternalPostgresAuthority(program, domain)
-  const connection = join(program, 'fixture.url'), env = join(program, 'config/hep-platform.env')
+  const connection = join(program, 'fixture.url'), env = join(program, '.hep/state/config/hep-platform.env')
   const legacy = join(program, 'platform/store', domain + '.mts')
   const pkg = join(program, 'packages/host/hep-persistence-postgres'), manifest = join(pkg, 'package.json')
   const target = './contracts/' + domain + '.ts', file = join(pkg, target), key = './' + domain
@@ -53,7 +53,7 @@ for (const { label, domain, methods } of contracts) test(`${label}从安装根�
   const connection = join(program, 'fixture.url')
   installPostgresContracts(program, ['./' + domain])
   mkdirSync(join(program, 'config'))
-  writeFileSync(join(program, 'config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_BUSINESS_CONTROL_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${connection}\n`)
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_BUSINESS_CONTROL_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${connection}\n`)
   const { store, url } = await loadExternalPostgresAuthority(program, domain)
   assert.equal(url, connection)
   const authority = await import('@harness-engineering-platform/hep-persistence-postgres/' + domain)

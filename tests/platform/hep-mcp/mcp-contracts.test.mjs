@@ -500,7 +500,7 @@ test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新
   }
 
   const { data } = workspaces[0]
-  const legacy = join(data, '.local', 'business-control')
+  const legacy = join(data, '.hep/state', 'business-control')
   await mkdir(legacy, { recursive: true })
   await writeFile(join(legacy, 'state.json'), JSON.stringify({ events: [
     { id: 'sample-audit', at: '2026-01-01T00:00:00Z', action: 'read', outcome: 'completed' },
@@ -640,7 +640,7 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.equal((await publish('forecast', afterAffected)).ok, true)
   const tools = await call('compositionTools', {})
   assert.equal(tools.value.tools.find(tool => tool.name === 'forecast')._meta.harness.expectedImplementationDigest, afterAffected)
-  assert.deepEqual(JSON.parse(await readFile(join(data, '.local', 'artifacts', 'mcp-contracts', workspaceIdentity(data).id, baseline.lkgDigest + '.json'), 'utf8')), original)
+  assert.deepEqual(JSON.parse(await readFile(join(data, '.hep/state', 'artifacts', 'mcp-contracts', workspaceIdentity(data).id, baseline.lkgDigest + '.json'), 'utf8')), original)
 
   const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(postgresFile))
@@ -677,7 +677,7 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   })
   const baseline = await cli()
   assert.equal(baseline.state, 'ready')
-  const file = join(data, '.local', 'artifacts', 'mcp-contracts', workspaceIdentity(data).id, baseline.lkgDigest + '.json')
+  const file = join(data, '.hep/state', 'artifacts', 'mcp-contracts', workspaceIdentity(data).id, baseline.lkgDigest + '.json')
   const previous = await readFile(file, 'utf8')
   replies.units = true
   const next = await cli()
@@ -828,7 +828,7 @@ test('相同 MCP 目录按工作区独立登记，继续读取且保留老路径
   const paths = [first, second].map(data => {
     const workspace = workspaceIdentity(data)
     const relative = join('mcp-contracts', workspace.id, digest + '.json')
-    return { id: workspace.id + ':mcp:' + digest, relative, absolute: join(data, '.local', 'artifacts', relative) }
+    return { id: workspace.id + ':mcp:' + digest, relative, absolute: join(data, '.hep/state', 'artifacts', relative) }
   })
   const [original, peer] = paths
   const bytes = await readFile(original.absolute)
@@ -849,7 +849,7 @@ test('相同 MCP 目录按工作区独立登记，继续读取且保留老路径
     const registration = async artifactId => (await sql`select id, sha256, rel_path from hep.artifacts where id = ${artifactId}`.execute(db)).rows[0]
     for (const path of paths) assert.deepEqual(await registration(path.id), { id: path.id, sha256: digest, rel_path: path.relative })
     const oldRelative = join('mcp-contracts', digest + '.json')
-    const oldFile = join(first, '.local', 'artifacts', oldRelative)
+    const oldFile = join(first, '.hep/state', 'artifacts', oldRelative)
     await rename(original.absolute, oldFile)
     await sql`update hep.artifacts set rel_path = ${oldRelative} where id = ${original.id}`.execute(db)
     assert.deepEqual(await one.retainedCatalog(service.id, digest), catalog)

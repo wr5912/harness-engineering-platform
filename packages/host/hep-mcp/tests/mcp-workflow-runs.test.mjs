@@ -30,7 +30,7 @@ test('节点完成或失败在返回前落盘，后继不依赖延迟进度定�
   const store = workflowRuns(root, background)
   const request = { config: {}, input: {}, catalog: {}, version: {}, executionId: 'persist', compositionId: 'check' }
   const completed = await store.start(request, { responseMode: 'complete' }, async context => {
-    const path = join(root, 'mcp/.local/runs', context.runId + '.json')
+    const path = join(root, '.hep/state/mcp/runs', context.runId + '.json')
     for (const status of ['completed', 'failed']) {
       context.progress.call({ ...context, nodeId: status }, { status: 'running' })
       context.progress.call({ ...context, nodeId: status }, { status, result: { items: [{ fact: status }] } })
@@ -84,7 +84,7 @@ test('重复请求共用准备和运行，独立请求共享有界并发，报�
   assert.equal(executions, 1)
   assert.equal(preparations, 1)
   await assert.rejects(store.start({ ...request, input: { scope: 'different' } }, workflow, execute, prepare), /执行标识/)
-  const path = join(root, 'mcp/.local/runs', first.run_id + '.json')
+  const path = join(root, '.hep/state/mcp/runs', first.run_id + '.json')
   const record = JSON.parse(readFileSync(path)); record.status = 'running'; writeFileSync(path, JSON.stringify(record))
   assert.equal(store.inspect(first.run_id).status, 'interrupted')
   assert.equal(store.inspect(first.run_id).nodes.root.completed, 25)
@@ -118,8 +118,8 @@ test('原生嵌套组合的明细从已保存结果分页读取，保留未知�
     baseline: { items: [{ id: 'missing-evidence', status: 'unknown' }] },
   } }, vulnerabilities: { items: [{ id: 'unavailable', status: 'unknown' }] } } }
   const id = 'run-00000000-0000-4000-8000-000000000001'
-  mkdirSync(join(root, 'mcp/.local/runs'), { recursive: true })
-  const path = join(root, 'mcp/.local/runs', id + '.json')
+  mkdirSync(join(root, '.hep/state/mcp/runs'), { recursive: true })
+  const path = join(root, '.hep/state/mcp/runs', id + '.json')
   const original = JSON.stringify({ engine: 'workflow', status: 'completed', result, artifacts: [], nodes: {
     root: { status: 'completed' }, 'root/routine': { status: 'completed' }, 'root/routine/baseline': { status: 'completed' },
   } })
@@ -137,8 +137,8 @@ test('直接checks结果兼容routine包装及批次节点路径，读取已保�
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const store = workflowRuns(root, background), id = 'run-00000000-0000-4000-8000-000000000002'
   const result = { checks: { status: { items: [{ id: 'online' }] }, baseline: { items: [{ id: 'baseline-unknown' }] }, vulnerabilities: { items: [{ id: 'asset-1' }] } } }
-  mkdirSync(join(root, 'mcp/.local/runs'), { recursive: true })
-  writeFileSync(join(root, 'mcp/.local/runs', id + '.json'), JSON.stringify({ engine: 'workflow', status: 'completed', result, artifacts: [], nodes: {
+  mkdirSync(join(root, '.hep/state/mcp/runs'), { recursive: true })
+  writeFileSync(join(root, '.hep/state/mcp/runs', id + '.json'), JSON.stringify({ engine: 'workflow', status: 'completed', result, artifacts: [], nodes: {
     root: {}, 'root/routine': {}, 'root/routine/baseline/summary': {}, 'root/routine/status': {}, 'root/summary': {}, 'root/vulnerabilities/assets': {}, 'root/vulnerabilities/assets[0]/assess': {},
   }}))
   assert.deepEqual(store.details(id, 'root/routine/baseline/summary').items, result.checks.baseline.items)
@@ -195,7 +195,7 @@ test('准备失败不创建已接受运行，原请求可在修复后重试', as
 test('get_composition_run有界投影可完整解析并保留原结果与分页入口', async t => {
   const root = mkdtempSync(join(tmpdir(), 'mcp-workflow-summary-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, 'mcp/.local/runs'), { recursive: true })
+  mkdirSync(join(root, '.hep/state/mcp/runs'), { recursive: true })
   const id = 'run-00000000-0000-4000-8000-000000000099'
   const items = Array.from({ length: 500 }, (_, i) => ({ id: i, status: i % 3 ? 'normal' : 'unknown', facts: { blob: 'x'.repeat(500) } }))
   const nodes = { root: { status: 'failed', result: { checks: { routine: { checks: { status: { items } } } } } }, ...Object.fromEntries(Array.from({ length: 800 }, (_, i) => [`root/n${i}`, { status: i === 3 ? 'failed' : i < 3 ? 'running' : 'completed', result: { items } }])) }
@@ -209,7 +209,7 @@ test('get_composition_run有界投影可完整解析并保留原结果与分页�
     nodes, artifacts: [{ id: 'report', filename: 'inspection-report.html', contentType: 'text/html', body: 'x'.repeat(100_000) }],
     metrics: { requests: 310, peak_concurrency: 8, elapsed_ms: 592256 },
   }
-  writeFileSync(join(root, 'mcp/.local/runs', id + '.json'), JSON.stringify(original))
+  writeFileSync(join(root, '.hep/state/mcp/runs', id + '.json'), JSON.stringify(original))
   const store = workflowRuns(root, background), summary = store.summary(id)
   const encoded = JSON.stringify({ ok: true, result: summary })
   assert.doesNotThrow(() => JSON.parse(encoded))

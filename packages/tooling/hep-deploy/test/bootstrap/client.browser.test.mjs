@@ -78,7 +78,7 @@ browserTest('已有工作区完成状态检查后自动预览，填写账号即�
   const fx = await fixture(t, { existingWorkspace: true }), { page } = fx
   await page.waitForFunction(() => !document.querySelector('#plan').hidden && !document.querySelector('#apply').disabled)
   assert.match(await page.locator('#changes').innerText(), /本地账号文件/)
-  await assert.rejects(stat(join(fx.root, '.local/credentials/admin.json')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(fx.root, '.hep/state/credentials/admin.json')), { code: 'ENOENT' })
   await account(page)
   assert.equal(await page.locator('#apply').isEnabled(), true)
   await screenshot(page, 'bootstrap-existing-preview.png')
@@ -128,7 +128,7 @@ browserTest('引导页预览、刷新失效、密码边界与空白工作区进�
   assert.equal(fx.requests.filter(request => request.url.endsWith('/apply')).length, 1)
   assert.equal(JSON.parse(await readFile(fx.result, 'utf8')).root, fx.root)
   assert.equal(JSON.parse(await readFile(join(fx.root, 'workspace.json'), 'utf8')).schemaVersion, 1)
-  assert.equal((await stat(join(fx.root, '.local/credentials/admin.json'))).mode & 0o777, 0o600)
+  assert.equal((await stat(join(fx.root, '.hep/state/credentials/admin.json'))).mode & 0o777, 0o600)
   assert.deepEqual(fx.errors, [])
 })
 

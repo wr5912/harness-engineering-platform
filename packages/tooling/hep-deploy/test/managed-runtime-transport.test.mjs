@@ -126,7 +126,7 @@ test('正式安装入口从 ZIP 读取名单，只在目标恢复 Runtime 链接
   `, installer, JSON.stringify(options)], {
     cwd: root, encoding: 'utf8', timeout: 20_000,
     env: { PATH: guardedBin + ':/usr/bin:/bin', HOME: fixtureHome, XDG_CONFIG_HOME: join(fixtureHome, '.config'),
-      XDG_STATE_HOME: join(fixtureHome, '.local/state'), LANG: 'C.UTF-8' },
+      XDG_STATE_HOME: join(fixtureHome, '.hep/state/state'), LANG: 'C.UTF-8' },
   })
   assert.equal(result.status, 0, result.error?.message ?? result.stderr)
   const report = JSON.parse(result.stdout)

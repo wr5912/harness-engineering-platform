@@ -148,8 +148,8 @@ function modelLauncher(t, { versioned = false, applied = false } = {}) {
   writeFileSync(join(web, 'lib/platform-webserver.mjs'), 'export default class FixtureWebServer {}\n')
   symlinkSync(join(programSource, 'platform/plugin/node_modules'), join(plugin, 'node_modules'), 'dir')
   if (applied) {
-    mkdirSync(join(program, '.local'), { recursive: true })
-    writeJson(join(program, '.local/installation.json'), { workspace: { repositories: [] }, data: { commit: 'fixture' } })
+    mkdirSync(join(program, '.hep/state'), { recursive: true })
+    writeJson(join(program, '.hep/state/installation.json'), { workspace: { repositories: [] }, data: { commit: 'fixture' } })
   }
   if (versioned) {
     mkdirSync(join(home, '.git'))

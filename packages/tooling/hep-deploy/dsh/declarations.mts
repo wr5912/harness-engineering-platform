@@ -24,7 +24,7 @@ export function declarationsRoot(programRoot: string, lock: DshSourceLock, expli
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const supplied = explicit || process.env.HEP_DSH_DECLARATIONS_ROOT
   const candidates = supplied ? [resolve(supplied)] : [
-    join(programRoot, 'runtime/dsh'),
+    join(programRoot, '.hep/toolchain/installed/dsh'),
     workspaceLocalPath(programRoot, 'deploy-platform-assets', arch, 'dsh'),
   ]
   const notes: string[] = []

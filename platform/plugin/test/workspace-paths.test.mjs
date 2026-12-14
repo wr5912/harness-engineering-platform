@@ -26,7 +26,7 @@ test('平台与CLI的实例状态覆盖均展开HOME并相对于显式数据根�
   t.after(() => rmSync(temporary, { recursive: true, force: true }))
   const environment = { HOME: home, HEP_DATA_ROOT: root }
   const cases = [
-    [{}, join(root, '.local/instances')],
+    [{}, join(root, '.hep/state/instances')],
     [{ HARNESS_INSTANCE_STATE_ROOT: '~' }, home],
     [{ HARNESS_INSTANCE_STATE_ROOT: '~/private instances' }, join(home, 'private instances')],
     [{ HARNESS_INSTANCE_STATE_ROOT: 'state/instances' }, join(root, 'state/instances')],
@@ -232,7 +232,7 @@ test('文件实例登记保留确定的写入格式和原始字节，环境目�
   })
   const instance = join(root, 'sample'), manifest = { port: 43210, name: 'sample', fields: { '2': '乙', '10': '甲', z: true } }
   mkdirSync(instance)
-  mkdirSync(join(root, 'config/hep-platform.env'), { recursive: true })
+  mkdirSync(join(root, '.hep/state/config/hep-platform.env'), { recursive: true })
   const registry = new InstanceRegistry(root, root)
   assert.equal(registry.postgres, false)
   registry.write(instance, manifest)
@@ -250,7 +250,7 @@ for (const current of [false, true]) test(`受管登记复用${current ? '当前
   const program = join(root, 'authority'), alias = join(root, 'authority-alias'), selected = join(root, 'sample')
   mkdirSync(join(program, 'config'), { recursive: true })
   symlinkSync(program, alias, 'dir')
-  writeFileSync(join(program, 'config/hep-platform.env'), '')
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), '')
   const legacy = join(program, 'platform/store/instance-io-cli.mts')
   const entry = current ? join(program, 'apps/cli/instance-io.mts') : legacy
   const appManifest = join(program, 'apps/cli/package.json')

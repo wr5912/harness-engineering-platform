@@ -20,7 +20,7 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'))
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-startup-asset-receipt-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const dataRoot = join(root, 'data'), bin = join(root, 'bin'), target = join(dataRoot, '.local/instances', name)
+  const dataRoot = join(root, 'data'), bin = join(root, 'bin'), target = join(dataRoot, '.hep/state/instances', name)
   const { agent, source } = createBusinessRepository(dataRoot, { id: name })
   const state = join(root, 'state.json'), log = join(root, 'docker.jsonl')
   const home = join(target, 'dsh-home/session.jsonl'), expected = join(target, 'asset-load/expected.json')

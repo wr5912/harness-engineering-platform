@@ -149,7 +149,7 @@ async function compositionActivity(dataRoot: string, workspaceId: string, rpc: U
     if (current?.execution_id !== saved.execution_id || current.workspace_id !== workspaceId || !['running', 'responded', 'unknown'].includes(current.state)) throw new Error('组合执行状态不完整，不能判断为空闲')
     if (current.state === 'running') busy.push({ kind: 'composition', id: saved.execution_id, state: 'running' })
   }
-  const runs = join(dataRoot, 'mcp/.local/runs')
+  const runs = join(dataRoot, '.hep/state/mcp/runs')
   if (existsSync(runs)) for (const name of readdirSync(runs).filter(name => /^run-[0-9a-f-]{36}\.json$/.test(name))) {
     const saved = json(join(runs, name))
     if (saved.engine !== 'workflow' || !['accepted', 'running'].includes(saved.status)) continue

@@ -7,7 +7,7 @@ import type { GenerateOptions, RequestMessage, StreamChunk, ToolCallBlock } from
 import { createSdkNativeTurnGuard, type SdkNativeModelCall, type SdkNativeModelGate } from './sdk-native-model-guard.mts'
 
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-const anchor = fileURLToPath(new URL(`../../../.local/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
+const anchor = fileURLToPath(new URL(`../../../.hep/state/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
 const skip = existsSync(anchor) ? false : '工作区缺少锁定 DSH'
 const signal = new AbortController().signal
 const tool = { name: 'lookup_inventory', description: 'Read one synthetic fixture row.', parameters: { type: 'object' } }

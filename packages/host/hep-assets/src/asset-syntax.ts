@@ -1,6 +1,6 @@
+import { defaultProgramRoot, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { execFile } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
@@ -39,7 +39,7 @@ export async function validateAssetSyntax(changes: Draft[], signal?: AbortSignal
   }
   const javascript = drafts.filter(draft => ['.js', '.mjs', '.cjs'].includes(extname(draft.rel)))
   if (!javascript.length) return { javascript: false }
-  const temporary = mkdtempSync(join(tmpdir(), 'harness-edit-syntax-'))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'harness-edit-syntax-'))
   try {
     for (const draft of javascript) {
       cancelled()

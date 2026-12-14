@@ -42,5 +42,5 @@ export default {
   concurrency: 2,
   reporters: ['json', 'clear-text'],
   jsonReporter: { fileName: `reports/mutation/${sample === 'paths-env' ? 'mutation' : sample}.json` },
-  ignorePatterns: ['.git', '.local', 'docs', 'platform/plugin/test/evidence'],
+  ignorePatterns: ['.git', '.local', '.hep', '.tmp', 'docs', 'platform/plugin/test/evidence'],
 }

@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync 
 import { join } from 'node:path'
 import {
   isManagerTaskId, managerTaskDirectory, managerTasksRoot, managerTaskExpiry, managerTaskLastFileChange,
-  managerTaskSections, withManagerTaskLock,
+  withManagerTaskLock,
 } from './manager-task-files.ts'
 
 const pendingPrefix = '.prune-'
@@ -70,7 +70,7 @@ function retainEntry(name: string, root: string, now: number, mounted: string[],
   }
   try {
     const { dev: device, ino: inode } = lstatSync(managerTaskDirectory(path))
-    if (!pending) for (const section of managerTaskSections) managerTaskDirectory(join(path, section))
+    if (!pending) managerTaskDirectory(join(path, 'out'))
     const activity = managerTaskLastFileChange(path)
     const expiry = pending ? undefined : managerTaskExpiry(path, undefined, activity)
     if (expiry !== undefined && expiry > now) return
@@ -79,13 +79,23 @@ function retainEntry(name: string, root: string, now: number, mounted: string[],
   } catch { skipped.push({ task_id: taskId, reason: 'invalid_or_unreadable' }) }
 }
 
-function candidatesAt(root: string, now: number, skipped: Item[]) {
+function candidatesAt(dataRoot: string, root: string, now: number, skipped: Item[]) {
   const mounted = mounts(root)
   if (mounted.includes(root)) {
     skipped.push({ reason: 'root_mount' })
     return []
   }
-  return readdirSync(root).sort().map(name => retainEntry(name, root, now, mounted, skipped)).filter(item => item !== undefined)
+  const scratch = join(dataRoot, '.tmp/tasks')
+  const scratchMounted = mounts(scratch)
+  return readdirSync(root).sort().flatMap(name => {
+    const item = retainEntry(name, root, now, mounted, skipped)
+    if (!item) return []
+    if (scratchMounted.some(path => path === scratch || within(path, join(scratch, item.taskId)))) {
+      skipped.push({ task_id: item.taskId, reason: 'mount' })
+      return []
+    }
+    return [item]
+  })
 }
 
 function removeCandidate(root: string, candidate: Candidate, verify: () => void) {
@@ -104,10 +114,10 @@ function removeCandidate(root: string, candidate: Candidate, verify: () => void)
   rmSync(target, { recursive: true })
 }
 
-function applyCandidates(root: string, original: Candidate[], now: number, platformPid: number, report: Report, verify: () => void) {
-  const current = new Map(candidatesAt(root, now, []).map(entry => [entry.name, entry]))
+function applyCandidates(dataRoot: string, root: string, original: Candidate[], now: number, platformPid: number, report: Report, verify: () => void) {
+  const current = new Map(candidatesAt(dataRoot, root, now, []).map(entry => [entry.name, entry]))
   let held: string[]
-  try { held = managerTaskPathsInUse(root, platformPid) }
+  try { held = [...managerTaskPathsInUse(root, platformPid), ...managerTaskPathsInUse(join(dataRoot, '.tmp/tasks'), platformPid)] }
   catch { report.skipped.push({ reason: 'process_use_unverified' }); return }
   for (const candidate of original) {
     const next = current.get(candidate.name)
@@ -115,7 +125,7 @@ function applyCandidates(root: string, original: Candidate[], now: number, platf
       report.skipped.push({ ...candidate.item, reason: 'changed' })
       continue
     }
-    if (held.some(path => within(path, join(root, candidate.name)))) {
+    if (held.some(path => within(path, join(root, candidate.name)) || within(path, join(dataRoot, '.tmp/tasks', candidate.taskId)))) {
       report.skipped.push({ ...candidate.item, reason: 'in_use' })
       continue
     }
@@ -134,7 +144,7 @@ export async function pruneManagerTasks({ dataRoot, apply = false, now = Date.no
   const root = managerTasksRoot(dataRoot)
   if (!root) return report
   const busy = () => { report.skipped.push({ reason: 'workspace_busy' }) }
-  const candidates = withManagerTaskLock(root, true, () => { busy(); return [] }, () => candidatesAt(root, now, report.skipped))
+  const candidates = withManagerTaskLock(root, true, () => { busy(); return [] }, () => candidatesAt(dataRoot, root, now, report.skipped))
   report.candidates = candidates.map(candidate => candidate.item)
   if (!apply || !candidates.length) return report
 
@@ -143,7 +153,7 @@ export async function pruneManagerTasks({ dataRoot, apply = false, now = Date.no
   catch { report.skipped.push({ reason: 'activity_unverified' }); return report }
   if (!platformPid) { report.skipped.push({ reason: 'platform_busy' }); return report }
   if (!lstatSync(root, { throwIfNoEntry: false })) return report
-  withManagerTaskLock(root, false, busy, verify => applyCandidates(root, candidates, now, platformPid, report, verify))
+  withManagerTaskLock(root, false, busy, verify => applyCandidates(dataRoot, root, candidates, now, platformPid, report, verify))
   if (report.failed.length) report.status = 'partial'
   return report
 }

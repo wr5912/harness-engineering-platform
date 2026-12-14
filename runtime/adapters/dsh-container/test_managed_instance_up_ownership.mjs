@@ -78,7 +78,7 @@ async function available(t) {
 
 function useOnlyPort(f, port) {
   f.env.HARNESS_PLATFORM_SERVICE_ROOT = f.data
-  f.file(join(f.data, 'config/hep-platform.env'), `HEP_INSTANCE_PORT_RANGE=${port}-${port}\n`)
+  f.file(join(f.data, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PORT_RANGE=${port}-${port}\n`)
   defaults(f)
 }
 
@@ -174,7 +174,7 @@ test('停止的业务实例只接受 PostgreSQL 权威保存的三种提供方�
   delete f.env.HEP_TEST_INSTANCE_REGISTRY
   save(f, { mode: 'wrong-file-registration' })
   const original = readFileSync(f.instance)
-  f.file(join(f.data, 'config/hep-platform.env'), '')
+  f.file(join(f.data, '.hep/state/config/hep-platform.env'), '')
   f.file(join(f.data, 'platform/store/instance-io-cli.mts'), `
     import { appendFileSync, readFileSync } from 'node:fs'
     const [operation, program, repo, name] = process.argv.slice(2)
@@ -260,7 +260,7 @@ test('未登记旧业务要求显式模式，非目录 HOME 或含正文的旧 H
 for (const staged of [false, true]) {
   test(`公开归因重启保留${staged ? '暂存' : '正式'} Run 的登记挂载，拒绝公网和符号链接`, t => {
     const f = publicFixture(t), run = 'run-00000000-0000-4000-8000-000000000000'
-    const workspacePath = join(f.data, staged ? '.local/evaluation-staging' : 'evolution/runs', run)
+    const workspacePath = join(f.data, staged ? '.hep/state/evaluation-staging' : 'evolution/runs', run)
     const old = join(f.root, 'old-data-root')
     mkdirSync(workspacePath, { recursive: true })
     symlinkSync(f.data, old, 'dir')
@@ -284,7 +284,7 @@ for (const staged of [false, true]) {
 
 test('缺少或损坏业务制品、托管构建产物和 Patch 链接均在停旧实例前拒绝', t => {
   const f = publicFixture(t), managed = join(f.agent, 'dsh/managed'), artifacts = join(managed, 'artifacts.json')
-  const sha = hash('fixed object'), stored = join(f.data, '.local/artifacts/business-assets', sha)
+  const sha = hash('fixed object'), stored = join(f.data, '.hep/state/artifacts/business-assets', sha)
   save(f)
   const original = readFileSync(f.instance)
   const refuseSource = message => {
@@ -310,7 +310,7 @@ test('缺少或损坏业务制品、托管构建产物和 Patch 链接均在停�
   refuseSource(/missing or unsafe source file: patch/)
   assert.deepEqual(readFileSync(f.instance), original)
   assert.deepEqual(f.dockerCalls(), [])
-  assert.equal(existsSync(join(f.data, '.local/business-sources/managed-projections')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/business-sources/managed-projections')), false)
 })
 
 test('apply 拒绝其它已停止实例预留的端口，未预检 Compose、停止或写入登记', t => {

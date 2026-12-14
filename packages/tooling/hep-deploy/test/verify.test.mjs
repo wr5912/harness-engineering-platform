@@ -56,10 +56,10 @@ test('更新后确认和部署在线核验都要求同一受管平台的模块�
   const root = mkdtempSync(join(tmpdir(), 'zz-test-hep-activation-readiness-'))
   const prefix = join(root, 'program'), dataRoot = join(root, 'data'), workspaceId = 'workspace-zz-test-online-readiness'
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const path of [join(prefix, 'platform'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'),
-    join(dataRoot, '.local/platform-service')]) mkdirSync(path, { recursive: true })
+  for (const path of [join(prefix, 'platform'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'),
+    join(dataRoot, '.hep/state/platform-service')]) mkdirSync(path, { recursive: true })
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
-  writeFileSync(join(dataRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'fixture' }), { mode: 0o600 })
+  writeFileSync(join(dataRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'fixture' }), { mode: 0o600 })
   const actualLifecycle = new URL('../platform-lifecycle.mts', import.meta.url).href
   writeFileSync(join(prefix, 'platform/lifecycle.mts'), `export { managedState, ownsPort } from ${JSON.stringify(actualLifecycle)}\n`)
   let healthStatus = 200, moduleStatus = 503
@@ -83,7 +83,7 @@ test('更新后确认和部署在线核验都要求同一受管平台的模块�
   setEnvironment({ root: prefix, entries: ['HEP_PLATFORM_HOST=127.0.0.1', `HEP_PLATFORM_PORT=${port}`] })
   writeFileSync(join(dataRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [],
     gateway: { host: '127.0.0.1', port: gatewayPort, publicOrigin: `http://127.0.0.1:${gatewayPort}`, instances: [] } }))
-  writeFileSync(join(dataRoot, '.local/platform-service/state.json'), JSON.stringify({
+  writeFileSync(join(dataRoot, '.hep/state/platform-service/state.json'), JSON.stringify({
     pid: process.pid, birth: processBirth(process.pid), programRoot: prefix, dataRoot, url, host: '127.0.0.1', port,
   }))
   const target = { prefix, dataRoot }
@@ -111,7 +111,7 @@ test('更新后确认和部署在线核验都要求同一受管平台的模块�
 test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期望与实际身份', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-runtime-source-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, '.local'))
+  mkdirSync(join(root, '.hep/state'))
   const adapter = join(root, 'runtime/adapters/dsh-container')
   mkdirSync(adapter, { recursive: true })
   writeFileSync(join(adapter, 'image-identity.mts'), `import assert from 'node:assert/strict'
@@ -123,7 +123,7 @@ console.log(JSON.stringify({ tag: 'standard:expected', fingerprint: 'sha256:expe
   const manifest = { files: [{ path: `${bundlePaths.program}/source.mjs`, type: 'file', sha256: sha256File(source), mode: 0o644 }],
     package: { arch: 'arm64', commit: 'fixture' }, image: { tag: 'standard:actual', fingerprint: 'sha256:actual' } }
   const check = async () => {
-    writeFileSync(join(root, '.local/installation.json'), JSON.stringify(manifest))
+    writeFileSync(join(root, '.hep/state/installation.json'), JSON.stringify(manifest))
     return (await verifyDeployment({ prefix: root, dataRoot: join(root, 'data') })).checks.find(item => item.id === 'standard-runtime-source')
   }
   const mismatch = await check()
@@ -136,13 +136,13 @@ console.log(JSON.stringify({ tag: 'standard:expected', fingerprint: 'sha256:expe
 test('安装来源按五仓原路径核对程序字节，旧别名或缺失清单不会被空遍历误判通过', async t => {
   const prefix = mkdtempSync(join(tmpdir(), 'hep canonical verify '))
   t.after(() => rmSync(prefix, { recursive: true, force: true }))
-  mkdirSync(join(prefix, '.local'))
+  mkdirSync(join(prefix, '.hep/state'))
   const file = join(prefix, 'asset')
   writeFileSync(file, 'packaged source')
   const entry = { path: `${bundlePaths.program}/asset`, type: 'file', sha256: sha256File(file) }
   const manifest = { package: { commit: 'actual-packaged-source' }, files: [entry] }
   const check = async () => {
-    writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify(manifest))
+    writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify(manifest))
     return (await verifyDeployment({ prefix, dataRoot: join(prefix, 'private-data') })).checks.find(row => row.id === 'program-integrity')
   }
   assert.equal((await check()).status, 'ok')
@@ -163,7 +163,7 @@ test('离线核验检查网关配置与本地密钥，关闭或配置不全不�
   const file = join(root, 'config/business-access.json')
   const check = async () => (await verifyDeployment({ prefix, dataRoot: root })).checks.find(item => item.id === 'business-gateway')
   assert.equal((await check()).status, 'mismatch')
-  const secret = '.local/credentials/business-shared.key'
+  const secret = '.hep/state/credentials/business-shared.key'
   mkdirSync(join(root, 'config'))
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
     host: '127.0.0.1', port: 53105, publicOrigin: 'http://127.0.0.1:53105', instances: [], sharedSecretFile: secret,

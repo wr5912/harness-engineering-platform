@@ -157,7 +157,7 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
     values ('fixture-run', 'fixture-agent', '{}'::jsonb, 'completed', ${id}, 'run-fixture',
       '{"source_id":"business:fixture-agent","created_at":"2026-11-10T00:00:00Z"}'::jsonb)`.execute(admin)
   await t.test('托管 H04 经实际 Loader 和 H14 从所选程序根刷新业务权威', async () => {
-    const config = join(program, 'config/hep-platform.env')
+    const config = join(program, '.hep/state/config/hep-platform.env')
     const original = await readFile(config)
     setEnvironment({ root: program, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
     installPostgresContracts(program, ['./business-authority-store'])

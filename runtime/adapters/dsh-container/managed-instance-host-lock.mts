@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { openConfigLock, tryConfigLock } from '../../../packages/host/hep-context/contracts/config-lock.ts'
 import { businessPolicyLockFile } from '../../../packages/host/hep-context/contracts/business-default.ts'
 
-const instanceStartupLock = '/tmp/harness-engineering-platform-dsh-dev-startup.lock'
+const instanceStartupLock = '/run/lock/harness-engineering-platform-dsh-dev-startup.lock'
 const readOnlyLock = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 
 function openLock(path: string): number {

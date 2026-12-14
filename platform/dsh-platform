@@ -16,4 +16,7 @@ load_hep_tools() {
   . "$root/tool-env.sh"
 }
 load_hep_tools "$scope"
+if command -v hep_command_storage >/dev/null 2>&1; then
+  hep_command_storage "$HEP_ROOT"
+fi
 exec "$HEP_NODE" "$HEP_ROOT/apps/cli/platform.mts" "$@"

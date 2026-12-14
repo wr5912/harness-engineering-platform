@@ -65,7 +65,7 @@ function fixture(t) {
   const handler = createModelsHandler(root, deps)
   const rpc = (endpoint, payload = {}) => handler(endpoint, payload, new AbortController().signal)
   const file = join(root, 'config/business-model-default.json')
-  const environment = join(root, 'config/hep-platform.env')
+  const environment = join(root, '.hep/state/config/hep-platform.env')
   return { root, file, environment, manifest, original, deps, rpc, get saved() { return saved },
     set catalog(value) { currentCatalog = value }, set readiness(value) { readiness = value } }
 }
@@ -132,7 +132,7 @@ test('旧 1.0 和 1.1 只作迁移预选；运行中实例不阻断默认值确�
   assert.equal(listed.value.business_default, null)
   assert.deepEqual(listed.value.legacy_default, one)
   assert.deepEqual(listed.value.business_allowed, [one, two, three])
-  mkdirSync(join(fx.root, '.local/instances'), { recursive: true })
+  mkdirSync(join(fx.root, '.hep/state/instances'), { recursive: true })
   fx.deps.observeInstances = async () => { throw new Error('运行实例不可停止') }
   const saved = await fx.rpc('saveBusinessDefault', { selection: two, revision: sha256(old) })
   assert.equal(saved.ok, true, JSON.stringify(saved))

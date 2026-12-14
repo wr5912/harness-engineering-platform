@@ -32,7 +32,7 @@ const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('h
 function fixture(t, content = profileText(legacyMcpEntry)) {
   const root = mkdtempSync(join(tmpdir(), 'hep-native-mcp-home-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const repository = join(root, 'data'), directory = join(repository, '.local/instances', name)
+  const repository = join(root, 'data'), directory = join(repository, '.hep/state/instances', name)
   const home = join(directory, 'dsh-home'), patch = join(home, 'profiles/web/cordis.patch.yml')
   const registration = join(directory, 'instance.json'), compose = join(directory, 'compose.yaml'), seed = join(root, 'frozen/web-profile.seed.patch.yml')
   const log = join(root, 'docker.log'), bin = join(root, 'bin')
@@ -63,7 +63,7 @@ function fixture(t, content = profileText(legacyMcpEntry)) {
 }
 
 async function worker(t, f, expectedDigest) {
-  const lockPath = '/tmp/harness-engineering-platform-dsh-dev-startup.lock'
+  const lockPath = '/run/lock/harness-engineering-platform-dsh-dev-startup.lock'
   const lock = openSync(lockPath, constants.O_RDONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o644)
   try {
     const deadline = performance.now() + 30_000

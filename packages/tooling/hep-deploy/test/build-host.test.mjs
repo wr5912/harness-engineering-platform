@@ -33,7 +33,7 @@ test('全新打包机通过同一静态引导准备Engine/Compose，Buildx验证
   const f = fixture(t), calls = []; let engine = false, resourceCalls = 0, downloads = 0
   t.mock.method(process, 'getuid', () => 0)
   const hooks = {
-    resources: async (arch, root) => { resourceCalls++; assert.ok(root.includes('.local/docker-resources')); return {} },
+    resources: async (arch, root) => { resourceCalls++; assert.ok(root.includes('.hep/state/docker-resources')); return {} },
     command: async (command, args) => {
       calls.push([command, ...args])
       if (command === 'docker') {

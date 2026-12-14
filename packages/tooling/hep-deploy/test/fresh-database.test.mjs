@@ -215,7 +215,7 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
     assert.equal((await invoke(restarted, 'feedback/candidate-recover', { feedback_id: pending.id })).error.code, 'conflict')
     assert.equal(readFileSync(file, 'utf8'), changedFile)
   } finally { await db.destroy() }
-  const archives = join(data, '.local/backups/postgres')
+  const archives = join(data, '.hep/state/backups/postgres')
   const [backup] = readdirSync(archives)
   assert.deepEqual(readdirSync(join(archives, backup)).sort(), domains.flatMap(domain => [domain + '.dump', domain + '.dump.sha256']).sort())
   setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + join(root, 'external.url')] })

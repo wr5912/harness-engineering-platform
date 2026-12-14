@@ -24,7 +24,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-prepare-extensions-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const program = join(root, 'program with spaces'), data = join(root, 'data with spaces'), bin = join(root, 'tool bin')
-  const cwd = join(root, 'unrelated cwd'), home = join(data, '.local/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const cwd = join(root, 'unrelated cwd'), home = join(data, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
   const plugin = join(program, 'platform/plugin'), templates = join(program, 'platform/profile')
   const overlay = join(profile, 'harness-platform.patch.yml'), pnpmTrace = join(root, 'pnpm.jsonl'), npmTrace = join(root, 'npm.jsonl')
   const descriptor = join(data, 'workspace.json'), workspace = { schemaVersion: 1, id: 'workspace-prepare-extensions' }
@@ -32,7 +32,7 @@ function fixture(t) {
   prepareResilienceProgram(program)
   rmSync(lfxRuntimeDirectory(program), { recursive: true, force: true })
   for (const path of [templates, plugin, join(program, 'runtime/adapters/dsh-web'),
-    join(program, '.local/deploy-platform-assets'), join(program, 'runtime/pnpm')]) rmSync(path, { force: true })
+    join(program, '.hep/state/deploy-platform-assets'), join(program, '.hep/toolchain/installed/pnpm')]) rmSync(path, { force: true })
   for (const name of ['package.json', 'pnpm-workspace.yaml', 'cordis.patch.yml']) {
     write(join(templates, name), readFileSync(join(source, 'platform/profile', name)))
   }
@@ -97,7 +97,7 @@ fs.writeFileSync(path.join(target, 'bin/pnpm.cjs'), ${JSON.stringify(pnpmScript(
   const prepare = (...args) => spawnSync(node, [join(program, 'packages/tooling/hep-deploy/profile/prepare.mts'), 'prepare', ...args], options)
   const launcher = (...args) => spawnSync(join(program, 'platform/dsh-platform'), ['prepare', ...args], options)
   return { program, data, home, profile, overlay, descriptor, workspace, plugin, templates, parser, pnpm, pnpmTrace, npmTrace,
-    nativePnpm: join(program, '.local/toolchain/pnpm', nativeVersion, 'node_modules/pnpm/bin/pnpm.cjs'), prepare, launcher }
+    nativePnpm: join(program, '.hep/state/toolchain/pnpm', nativeVersion, 'node_modules/pnpm/bin/pnpm.cjs'), prepare, launcher }
 }
 
 const assertPrepared = result => assert.equal(result.status, 0, result.error?.message ?? (result.stderr || result.stdout))
@@ -107,7 +107,7 @@ test('真实预构建准备分别保持声明顺序和记录顺序，缺件保�
   const f = fixture(t)
   assertPrepared(f.prepare())
   rmSync(f.pnpmTrace)
-  const lfxTrace = join(f.program, '.local/prepare-lfx.jsonl')
+  const lfxTrace = join(f.program, '.hep/state/prepare-lfx.jsonl')
   write(join(lfxRuntimeDirectory(f.program), 'requirements.txt'), 'lfx==1.13.1\n')
   write(join(f.program, 'packages/tooling/hep-deploy/cli.mts'), `
 import assert from 'node:assert/strict'
@@ -121,12 +121,12 @@ appendFileSync(${JSON.stringify(lfxTrace)}, JSON.stringify(args) + '\\n')
     [join(f.profile, 'cordis.patch.yml'), '- id: retained-user-plugin\n  disabled: true\n']])
   for (const [path, content] of retained) write(path, content)
   const extensions = ['declared-second', 'declared-first'].map(id => ({ id, path: `extensions/${id}`, entry: `extensions/${id}/build.mts` }))
-  const records = extensions.map(({ id }) => ({ id, output: `.local/build-cache/${id} 汉字😀 "$&"` }))
+  const records = extensions.map(({ id }) => ({ id, output: `.hep/state/build-cache/${id} 汉字😀 "$&"` }))
   for (const { entry } of extensions) write(join(f.data, entry), 'throw Error("预构建不能执行源码构建入口")\n')
   for (const { output } of records) write(join(f.data, output, 'plugin.js'), 'export {}\n')
   putJson(f.descriptor, { ...f.workspace, extensions })
   const staged = [...records].reverse()
-  putJson(join(f.program, '.local/installation.json'), { extensions: staged })
+  putJson(join(f.program, '.hep/state/installation.json'), { extensions: staged })
   const flags = ['--offline', '--use-prebuilt']
   assertPrepared(f.prepare(...flags))
   const before = readFileSync(f.overlay), rendered = before.toString()
@@ -157,7 +157,7 @@ appendFileSync(${JSON.stringify(lfxTrace)}, JSON.stringify(args) + '\\n')
 test('真实 prepare 只执行声明的构建入口，文件型根与互斥参数保留 HOME', t => {
   const f = fixture(t)
   const extension = { id: 'example', path: 'mcp', entry: 'mcp/extensions/example/build.mts' }
-  const record = { id: extension.id, output: 'mcp/.local/build-cache/example' }
+  const record = { id: extension.id, output: '.hep/state/mcp/build-cache/example' }
   const entry = join(f.data, extension.entry), output = join(f.data, record.output, 'plugin.js')
   const builder = `import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

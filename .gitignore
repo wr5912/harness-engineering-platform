@@ -46,3 +46,12 @@ screenshots/
 
 # 工作区同步生成的研发 Skill。
 /.agents/skills/hep-code-review
+
+# 暂存与本机状态
+/.tmp/
+/.hep/state/
+/.hep/cache/
+/.hep/toolchain/
+/.hep/operations/
+/.hep/evidence/
+/.hep/releases/

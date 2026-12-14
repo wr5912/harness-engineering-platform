@@ -21,7 +21,7 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     const data = join(root, 'data')
     const workspace = 'workspace-business-cutover-' + randomUUID()
     const instance = randomUUID()
-    const control = join(data, '.local/business-control')
+    const control = join(data, '.hep/state/business-control')
     const source = join(control, 'state.json')
     const session = { sessionId: 'cutover-fixture', workspaceId: workspace, instanceId: 'fixture-instance',
       agentId: 'fixture-agent', runtimeGeneration: 'fixture-v1', subjectId: 'fixture-reader',

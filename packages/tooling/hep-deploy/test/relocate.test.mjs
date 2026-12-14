@@ -11,8 +11,8 @@ function fixture(t, managedConfiguration = false) {
   const base = mkdtempSync(join(tmpdir(), managedConfiguration ? 'hep-relocate-' : 'hep relocate '))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const prefix = join(base, 'program'), fromDataRoot = join(base, managedConfiguration ? 'old-data' : 'old data'), dataRoot = join(base, managedConfiguration ? 'new-data' : 'new data')
-  for (const dir of [join(prefix, '.local'), join(prefix, 'bin'), join(prefix, 'platform'), fromDataRoot]) mkdirSync(dir, { recursive: true })
-  writeFileSync(join(prefix, '.local/installation.json'), '{}')
+  for (const dir of [join(prefix, '.hep/state'), join(prefix, 'bin'), join(prefix, 'platform'), fromDataRoot]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(prefix, '.hep/state/installation.json'), '{}')
   writeFileSync(join(prefix, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${fromDataRoot}'}\n`)
   writeFileSync(join(prefix, 'platform/lifecycle.mts'), 'export const managedState = () => undefined; export const ownsPort = () => false')
   writeFileSync(join(fromDataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-kept', legacyRoots: ['/historical/data'] }))
@@ -41,11 +41,11 @@ test('迁移同步安装级数据根和随数据移动的 HOME，失败后恢复
   const { prefix, fromDataRoot, dataRoot } = options
   stageEnvironment(prefix)
   mkdirSync(join(prefix, 'config'))
-  const configuration = join(prefix, 'config/hep-platform.env')
+  const configuration = join(prefix, '.hep/state/config/hep-platform.env')
   const before = `# 现场配置\nHEP_DATA_ROOT=${fromDataRoot}\nHEP_PLATFORM_PORT=23491\n`
   writeFileSync(configuration, before, { mode: 0o600 })
-  const oldHome = join(fromDataRoot, '.local/platform-home')
-  const newHome = join(dataRoot, '.local/platform-home')
+  const oldHome = join(fromDataRoot, '.hep/state/platform-home')
+  const newHome = join(dataRoot, '.hep/state/platform-home')
   mkdirSync(oldHome, { recursive: true })
   const environment = join(prefix, 'bin/hep-env.sh')
   const previousShell = readFileSync(environment, 'utf8') + `export HARNESS_MANAGER_DSH_HOME='${oldHome}'\n`
@@ -96,7 +96,7 @@ test('数据迁移按目标清单读取其环境实现，缺失已声明的新�
   const options = fixture(t, true)
   const { prefix, fromDataRoot, dataRoot } = options
   mkdirSync(join(prefix, 'config'))
-  const file = join(prefix, 'config/hep-platform.env')
+  const file = join(prefix, '.hep/state/config/hep-platform.env')
   const original = `HEP_DATA_ROOT=${fromDataRoot}\n`
   writeFileSync(file, original)
   mkdirSync(join(prefix, 'platform/env'))
@@ -117,7 +117,7 @@ test('数据迁移按目标清单读取其环境实现，缺失已声明的新�
 
   const incomplete = fixture(t, true)
   mkdirSync(join(incomplete.prefix, 'config'))
-  writeFileSync(join(incomplete.prefix, 'config/hep-platform.env'), 'HEP_PLATFORM_PORT=23491\n')
+  writeFileSync(join(incomplete.prefix, '.hep/state/config/hep-platform.env'), 'HEP_PLATFORM_PORT=23491\n')
   mkdirSync(join(incomplete.prefix, 'platform/env'))
   writeFileSync(join(incomplete.prefix, 'platform/env/config.mts'), 'export function loadEnvironment() {}\n')
   await assert.rejects(relocate({ ...incomplete, dryRun: true }), /环境配置入口缺少读写合同/u)
@@ -174,7 +174,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
     childOptions)
     try {
       await initializeCorePostgres(prefix, fromDataRoot, image)
-      const registration = join(fromDataRoot, '.local/instances/check')
+      const registration = join(fromDataRoot, '.hep/state/instances/check')
       mkdirSync(registration, { recursive: true })
       writeFileSync(join(registration, 'instance.json'), JSON.stringify({ name: 'check', agent_id: 'check-agent', asset_root: fromDataRoot,
         workspace_id: id, profile: 'sdk', status: 'stopped' }))
@@ -190,7 +190,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       assert.equal(databaseUrlFile(prefix), local.appUrlFile)
       assert.equal(existsSync(dataRoot), false)
       assert.equal((await listInstances(fromDataRoot, local.appUrlFile)).length, 1)
-      const routeCache = join(fromDataRoot, '.local/cache/gateway-routes.json')
+      const routeCache = join(fromDataRoot, '.hep/state/cache/gateway-routes.json')
       const previousProjection = readFileSync(routeCache, 'utf8')
       assert.equal(JSON.parse(previousProjection).root, fromDataRoot)
 
@@ -232,7 +232,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       assert.equal(databaseUrlFile(prefix), current.appUrlFile)
       assert.equal((await inspectStore(current.appUrlFile)).state, 'ready')
       assert.equal((await listInstances(dataRoot, current.appUrlFile))[0].payload.name, 'check')
-      assert.equal(JSON.parse(readFileSync(join(dataRoot, '.local/cache/gateway-routes.json'))).root, dataRoot)
+      assert.equal(JSON.parse(readFileSync(join(dataRoot, '.hep/state/cache/gateway-routes.json'))).root, dataRoot)
       assert.equal((await listWorkspaceAudit(dataRoot, current.appUrlFile)).filter(event => event.action === 'relocate').length, 3)
       assert.equal(JSON.parse(run().stdout).status, 'unchanged')
     } finally { purgeCorePostgres(local, image) }
@@ -245,7 +245,7 @@ test('迁移计划拒绝覆盖、嵌套和缺失安装身份，dry-run 不修改
   assert.equal((await relocate({ ...options, dryRun: true })).status, 'planned')
   assert.equal(existsSync(options.dataRoot), false)
   assert.equal(sha256File(join(options.prefix, 'bin/hep-env.sh')), sha256Text(original))
-  assert.equal(existsSync(join(options.prefix, '.local/deploy-relocations')), false)
+  assert.equal(existsSync(join(options.prefix, '.hep/state/deploy-relocations')), false)
   writeFileSync(join(options.prefix, 'bin/hep-env.sh'), "export HARNESS_ASSET_ROOT=wrong\n")
   await assert.rejects(relocate({ ...options, dryRun: true }), /启动定位不一致/)
   writeFileSync(join(options.prefix, 'bin/hep-env.sh'), original)
@@ -254,7 +254,7 @@ test('迁移计划拒绝覆盖、嵌套和缺失安装身份，dry-run 不修改
   writeFileSync(join(options.dataRoot, 'user-file'), 'keep')
   assert.throws(() => planRelocation(options), /已占用/)
   assert.equal(readFileSync(join(options.dataRoot, 'user-file'), 'utf8'), 'keep')
-  rmSync(join(options.prefix, '.local/installation.json'))
+  rmSync(join(options.prefix, '.hep/state/installation.json'))
   assert.throws(() => planRelocation(options), /缺少安装清单/)
 })
 
@@ -268,7 +268,7 @@ test('持久 bind 挂载转义路径、声明源挂载依赖、重复执行不�
 
 test('prepare 失败恢复原目录、启动定位、工作区历史和管理 Profile', async t => {
   const options = fixture(t)
-  const managerHome = join(options.fromDataRoot, '.local/platform-home')
+  const managerHome = join(options.fromDataRoot, '.hep/state/platform-home')
   const profile = join(managerHome, 'profiles/harness-platform')
   const overlay = '[]\n', nextOverlay = '[{id: changed}]\n'
   const sources = text => JSON.stringify({ schemaVersion: 1, extensions: [], overlaySha256: sha256Text(text) })
@@ -278,7 +278,7 @@ test('prepare 失败恢复原目录、启动定位、工作区历史和管理 Pr
   writeFileSync(join(options.prefix, 'platform/dsh-platform'), `#!/bin/sh
 set -eu
 test "$1" = prepare
-profile="$HARNESS_ASSET_ROOT/.local/platform-home/profiles/harness-platform"
+profile="$HARNESS_ASSET_ROOT/.hep/state/platform-home/profiles/harness-platform"
 printf '%s\\n' '${nextOverlay.trimEnd()}' > "$profile/harness-platform.patch.yml"
 printf '%s' '${sources(nextOverlay)}' > "$profile/harness-platform.sources.json"
 exit 9
@@ -303,7 +303,7 @@ exit 9
   assert.equal(readFileSync(restoredSources, 'utf8'), sources(overlay))
   assert.equal(statSync(restoredSources).mode & 0o777, 0o600)
   const { readdirSync } = await import('node:fs')
-  const backup = join(options.prefix, '.local/deploy-relocations', readdirSync(join(options.prefix, '.local/deploy-relocations'))[0])
+  const backup = join(options.prefix, '.hep/state/deploy-relocations', readdirSync(join(options.prefix, '.hep/state/deploy-relocations'))[0])
   assert.equal(JSON.parse(readFileSync(join(backup, 'receipt.json'))).status, 'rolled-back')
   assert.equal(statSync(backup).mode & 0o777, 0o700)
   assert.equal(statSync(join(backup, '0')).mode & 0o777, 0o600)
@@ -352,10 +352,10 @@ test('中断迁移按匹配回执恢复平台，核对原生工作区和会话�
     const first=await relocate(options);
     const receipt=first.backup+'/receipt.json';
     fs.writeFileSync(receipt,JSON.stringify({...first,status:'recovery-required',sessionsPreserved:1,sessionIds:['kept'],platform:{host:'127.0.0.1',port:18121,publicUrl:'http://public.example/hep/'}}));
-    fs.mkdirSync(options.prefix+'/.local/deploy-relocations/unfinished-backup');
-    const credentials=options.dataRoot+'/.local/credentials';fs.mkdirSync(credentials,{recursive:true});
+    fs.mkdirSync(options.prefix+'/.hep/state/deploy-relocations/unfinished-backup');
+    const credentials=options.dataRoot+'/.hep/state/credentials';fs.mkdirSync(credentials,{recursive:true});
     fs.writeFileSync(credentials+'/admin.json',JSON.stringify({username:'test-user',password:'test-password'}));
-    const storage=options.dataRoot+'/.local/platform-home/storages';fs.mkdirSync(storage,{recursive:true});
+    const storage=options.dataRoot+'/.hep/state/platform-home/storages';fs.mkdirSync(storage,{recursive:true});
     fs.writeFileSync(storage+'/workspace.json',JSON.stringify({global:{workspaceIds:['one']},tables:{workspaces:{one:{path:options.dataRoot}}}}));
     const server=createServer((req,res)=>{if(req.url==='/login'){res.writeHead(303,{'set-cookie':'test-session=fixture'});res.end()}else{res.setHeader('content-type','application/json');res.end(JSON.stringify({result:{ok:true,value:{items:[{sessionId:'kept',running:false}]}}}))}});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -380,8 +380,8 @@ test('启动后的连接错误保留新数据与平台，按回执继续核对�
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   writeFileSync(join(options.prefix, 'platform/lifecycle.mts'), 'export const managedState=()=>({pid:123,host:"127.0.0.1",port:18121,url:"http://fixture.invalid/"}); export const ownsPort=()=>true')
   writeFileSync(join(options.prefix, 'platform/dsh-platform'), '#!/bin/sh\nprintf "%s\\n" "$1" >> "' + join(options.prefix, 'commands') + '"\n', { mode: 0o755 })
-  mkdirSync(join(options.fromDataRoot, '.local/credentials'), { recursive: true })
-  writeFileSync(join(options.fromDataRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-user', password: 'test-password' }))
+  mkdirSync(join(options.fromDataRoot, '.hep/state/credentials'), { recursive: true })
+  writeFileSync(join(options.fromDataRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-user', password: 'test-password' }))
   const code = `
     import {relocate} from ${JSON.stringify(module)};
     let calls=0;
@@ -393,7 +393,7 @@ test('启动后的连接错误保留新数据与平台，按回执继续核对�
   assert.equal(realpathSync(options.fromDataRoot), options.dataRoot)
   assert.equal(readFileSync(join(options.prefix, 'commands'), 'utf8'), 'stop\nprepare\nstart\n')
   const { readdirSync } = await import('node:fs')
-  const backup = join(options.prefix, '.local/deploy-relocations', readdirSync(join(options.prefix, '.local/deploy-relocations'))[0])
+  const backup = join(options.prefix, '.hep/state/deploy-relocations', readdirSync(join(options.prefix, '.hep/state/deploy-relocations'))[0])
   const receipt = JSON.parse(readFileSync(join(backup, 'receipt.json')))
   assert.equal(receipt.status, 'recovery-required')
   assert.deepEqual(receipt.sessionIds, ['kept'])

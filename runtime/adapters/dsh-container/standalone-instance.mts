@@ -1,6 +1,7 @@
+import { workspaceScratchDirectory } from '../../../packages/host/hep-context/contracts/paths.ts'
 import { createHash } from 'node:crypto'
 import { chownSync, cpSync, existsSync, fchownSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, closeSync } from 'node:fs'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { networkInterfaces } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs, parseEnv } from 'node:util'
 import { DEFAULT_INSTANCE_START } from '../../../packages/host/hep-context/contracts/environment-schema.ts'
@@ -250,7 +251,7 @@ function prepareLaunch(launch: Launch) {
   launch.image = ensureDocker(launch)
   ownedContainers(launch)
   const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
-  const underTest = mkdtempSync(join(tmpdir(), 'hep-compose-'))
+  const underTest = mkdtempSync(join(workspaceScratchDirectory(launch.root, 'work'), 'hep-compose-'))
   try {
     const file = join(underTest, 'compose.yaml')
     writeFileSync(file, rendered, { mode: 0o600 })

@@ -58,7 +58,7 @@ function stageAuthority({ program, data, database, storeLog }) {
   const store = installInstanceIoFixture(program, true)
   const url = join(program, 'fixture-db-url')
   write(url, 'postgresql://unused.invalid/isolated\n', 0o600)
-  write(join(program, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=' + url + '\n')
+  write(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=' + url + '\n')
   write(join(store, 'instances.mts'), `
 import assert from 'node:assert/strict'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
@@ -188,7 +188,7 @@ async function fixture(t) {
   const database = join(root, 'registration.json'), storeLog = join(root, 'registry.jsonl')
   const runtime = await sourceAndRuntime(t, root, data, database)
   const { agent, source, port, gateway, httpLog } = runtime
-  const target = join(data, '.local/instances', name), home = join(target, 'dsh-home')
+  const target = join(data, '.hep/state/instances', name), home = join(target, 'dsh-home')
   const workspaceRoot = join(agent, 'dsh/workspace'), presets = join(agent, 'dsh/presets'), managed = join(agent, 'dsh/managed')
   const web = '/agents/' + name + '/instances/' + name + '/', project = 'hep-' + workspace + '-' + name
   const manifest = { name, agent_id: name, source_id: source, source_kind: 'business', asset_root: data, workspace_id: workspace,

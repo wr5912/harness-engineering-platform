@@ -173,8 +173,8 @@ test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失�
   const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
   await seedMcpPredecessors(data, installed, urlFile)
   const backup = await mcpCutoverBackup(data, urlFile)
-  const path = join(data, 'mcp/manager.json'), sidecar = join(data, 'mcp/.local/credentials/credentials.json')
-  await mkdir(join(data, 'mcp/.local/credentials'), { recursive: true, mode: 0o700 })
+  const path = join(data, 'mcp/manager.json'), sidecar = join(data, '.hep/state/mcp/credentials/credentials.json')
+  await mkdir(join(data, '.hep/state/mcp/credentials'), { recursive: true, mode: 0o700 })
   const document = JSON.stringify({ schemaVersion: 1, servers: [
     { id: service.id, specUrl: service.url, authType: 'credential', tools: { mode: 'all', names: [] } },
   ], groups: [] })
@@ -366,7 +366,7 @@ test('MCP 旧运行源归档后，正式数据库恢复及刷新均重建运行�
   setEnvironment({ root: installed, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + urlFile] })
   const groups = [{ id: 'weather-group', members: [{ serverId: 'weather', names: ['forecast'] }] }]
   const git = JSON.stringify({ schemaVersion: 2, groups }, null, 2) + '\n'
-  await rename(path, join(data, '.local', 'archived-legacy-mcp.json'))
+  await rename(path, join(data, '.hep/state', 'archived-legacy-mcp.json'))
   await writeFile(path, git)
   const prepare = spawnSync(process.execPath, [join(program, 'packages/tooling/hep-deploy/mcp-store-prepare.mts'), data], {
     cwd: data, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000,
@@ -383,7 +383,7 @@ test('MCP 旧运行源归档后，正式数据库恢复及刷新均重建运行�
     '--data-root', data, '--root', installed, '--file', archive, '--url-file', backupConnection, '--postgres-image', postgresImage, '--json'], {
     cwd: data, env: { ...process.env, ...explicitRoot }, encoding: 'utf8', timeout: 30000,
   })
-  const archive = join(data, '.local', 'registry.dump')
+  const archive = join(data, '.hep/state', 'registry.dump')
   const backup = db('backup', archive)
   assert.equal(backup.status, 0, backup.stderr)
   const nextToken = 'f'.repeat(64)

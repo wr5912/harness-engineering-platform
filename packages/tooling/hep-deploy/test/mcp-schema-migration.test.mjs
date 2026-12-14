@@ -13,7 +13,7 @@ import { mcpAuthorityProjectionPath, writeMcpAuthorityProjection } from '@harnes
 
 const manager = 'mcp/manager.json'
 const legacyManager = 'config/mcp-manager.json'
-const current = 'mcp/.local/credentials/credentials.json'
+const current = '.hep/state/mcp/credentials/credentials.json'
 const old = '.local/credentials/mcp-manager/credentials.json'
 const alias = '.local/credentials/mcp-manager.json'
 const credentials = marker => ({ schemaVersion: 1, servers: {}, sharedToken: marker })
@@ -44,7 +44,7 @@ test('显式迁移使用实际 v1 布局的凭据，旧副本和链接移至私�
   assert.equal(JSON.parse(readFileSync(join(recovery, old))).sharedToken, 'different-old-fixture-token')
   assert.equal(readlinkSync(join(recovery, alias)), 'mcp-manager/credentials.json')
   for (const path of [current, old, alias]) assert.equal(existsSync(join(root, path)), false)
-  const projected = JSON.parse(readFileSync(join(root, 'mcp/.local/runtime/manager.json')))
+  const projected = JSON.parse(readFileSync(join(root, '.hep/state/mcp/runtime/manager.json')))
   assert.equal(projected.publicationAuth.bearerToken, 'present-fixture-token')
   assert.deepEqual(mcpSchemaMigrationPaths(planMcpSchemaMigration(root)), [])
 })
@@ -88,7 +88,7 @@ test('旧路径已经使用 v2 时原字节迁入正式路径，重复准备不�
   assert.deepEqual(readFileSync(join(recovery, legacyManager)), original)
   assert.equal(existsSync(join(root, legacyManager)), false)
   assert.equal(existsSync(join(root, `${legacyManager}.lock`)), false)
-  assert.equal(JSON.parse(readFileSync(join(root, 'mcp/.local/runtime/manager.json'))).publicationAuth.bearerToken, 'legacy-v2-fixture-token')
+  assert.equal(JSON.parse(readFileSync(join(root, '.hep/state/mcp/runtime/manager.json'))).publicationAuth.bearerToken, 'legacy-v2-fixture-token')
   assert.equal(applyMcpSchemaMigration(planMcpSchemaMigration(root)), undefined)
 })
 
@@ -160,7 +160,7 @@ test('PG 接管状态下普通读取与 prepare 都先拒绝 v1 管理文件', t
   assert.notEqual(prepared.status, 0)
   assert.match(prepared.stderr, /hep mcp migrate/)
   assert.deepEqual(readFileSync(join(root, manager)), original)
-  assert.equal(existsSync(join(root, 'mcp/.local/runtime/manager.json')), false)
+  assert.equal(existsSync(join(root, '.hep/state/mcp/runtime/manager.json')), false)
 })
 
 test('PG 已接管时只换文件格式，原投影字节由登记流程保留', t => {
@@ -168,7 +168,7 @@ test('PG 已接管时只换文件格式，原投影字节由登记流程保留',
   const program = join(root, 'installed-program')
   mkdirSync(program)
   setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
-  const projection = 'mcp/.local/runtime/manager.json'
+  const projection = '.hep/state/mcp/runtime/manager.json'
   write(projection, { schemaVersion: 'runtime', authority: 'postgres', fixture: true })
   const previous = readFileSync(join(root, projection))
   applyMcpSchemaMigration(planMcpSchemaMigration(root), program)
@@ -205,7 +205,7 @@ test('MCP 权威诊断按当前程序配置读取现场文件或 PostgreSQL 投�
   inspect({ registry_and_credentials: 'unknown', runtime_read_source: 'unknown', runtime_view: 'unavailable' })
   assert.deepEqual(readFileSync(join(root, manager)), originalFile)
   assert.deepEqual(readFileSync(projection), originalProjection)
-  assert.equal(existsSync(join(root, 'mcp/.local/runtime/manager.json')), false)
+  assert.equal(existsSync(join(root, '.hep/state/mcp/runtime/manager.json')), false)
 })
 
 test('显式迁移仍可从现行 v2 旁保存已退役的凭据，现行配置按原字节保留', t => {

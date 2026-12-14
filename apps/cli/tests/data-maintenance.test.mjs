@@ -58,7 +58,7 @@ test('审计积压查询区分实例权威未启用与目标库未配置', t => 
   assert.deepEqual(JSON.parse(pending.output), { workspace_id: workspace, coverage: 'registered_local_retained_state',
     status: 'instance_authority_pending', instances: [] })
   mkdirSync(join(program, 'config'))
-  writeFileSync(join(program, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
   const unavailable = run('audit-backlog')
   assert.equal(unavailable.status, 1)
   assert.deepEqual(JSON.parse(unavailable.output), { status: 'unavailable', reason: 'runtime_registration_unavailable' })

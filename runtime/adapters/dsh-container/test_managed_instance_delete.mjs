@@ -75,9 +75,9 @@ function fixture(t, { home = 'bind', business = false, pg = false, projectionFai
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-delete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dataRoot = join(root, 'data'), authority = join(root, 'program'), binary = join(root, 'bin')
-  const dir = join(dataRoot, '.local/instances', name), config = join(dataRoot, 'config')
+  const dir = join(dataRoot, '.hep/state/instances', name), config = join(dataRoot, 'config')
   const manifestPath = join(dir, 'instance.json'), state = join(root, 'docker.json'), form = join(config, 'business-access.json')
-  const log = join(root, 'commands.jsonl'), pending = join(dataRoot, '.local/instances/.deleting-' + name + '.json')
+  const log = join(root, 'commands.jsonl'), pending = join(dataRoot, '.hep/state/instances/.deleting-' + name + '.json')
   mkdirSync(dir, { recursive: true })
   mkdirSync(config)
   writeFileSync(join(config, 'deployment.yaml'), 'runtimeEnvironment: []\n')
@@ -103,7 +103,7 @@ function fixture(t, { home = 'bind', business = false, pg = false, projectionFai
     writeFileSync(join(dir, 'sdk-runtime/runtime-environment.secret.json'), '{}', { mode: 0o600 })
   }
   if (business) writeFileSync(form, JSON.stringify({ schemaVersion: 1, enabled: true, gateway: {
-    host: '127.0.0.1', port: 31991, publicOrigin: 'http://127.0.0.1:31991', sharedSecretFile: '.local/credentials/business-shared.key',
+    host: '127.0.0.1', port: 31991, publicOrigin: 'http://127.0.0.1:31991', sharedSecretFile: '.hep/state/credentials/business-shared.key',
     instances: [{ instanceId: name, agentId: manifest.agent_id, sourceId: manifest.source_id, sourceDigest: manifest.business_control.source_digest,
       accessMode: 'anonymous', identityMode: 'development' }],
   } }))
@@ -111,7 +111,7 @@ function fixture(t, { home = 'bind', business = false, pg = false, projectionFai
   if (pg) {
     const credentials = join(authority, 'config/database-url')
     writeFileSync(credentials, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
-    writeFileSync(join(authority, 'config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credentials}\n`)
+    writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credentials}\n`)
     writeFileSync(pgPath, JSON.stringify(manifest))
     writeRegistryFixture(authority, 'hep-persistence-postgres', 'instance-database', `
 import { existsSync, readFileSync } from 'node:fs'

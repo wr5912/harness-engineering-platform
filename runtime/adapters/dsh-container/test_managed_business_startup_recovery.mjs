@@ -16,7 +16,7 @@ function fixture(t, { actualSource = source, actualDigest = newDigest, hasPrevio
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-business-recovery-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const config = join(root, 'config'), program = join(root, 'program'), bin = join(root, 'bin')
-  const directory = join(root, '.local/instances', name), file = join(config, 'business-access.json')
+  const directory = join(root, '.hep/state/instances', name), file = join(config, 'business-access.json')
   const record = join(directory, 'instance.json')
   for (const path of [directory, config, program, bin]) mkdirSync(path, { recursive: true })
   writeFileSync(join(bin, 'docker'), '#!/bin/sh\nexit 91\n', { mode: 0o755 })

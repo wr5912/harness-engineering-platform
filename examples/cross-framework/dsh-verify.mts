@@ -9,7 +9,7 @@ import { readSampleEndpoints } from './endpoints.mts'
 
 if (!process.argv[2] || !process.argv[3]) throw new Error('用法：dsh-verify <隔离数据根> <DSH样本目录>')
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), instanceId = 'remote-dsh-sample'
-if (!root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('只允许隔离样本目录')
+if (!root.includes('/.hep/state/') || !sample.includes('/.hep/state/')) throw new Error('只允许隔离样本目录')
 const credentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const base = `${readSampleEndpoints(root).origin}/api/external-instances/v1/${instanceId}/invoke`
 async function call(operation: string, input: Record<string, unknown> = {}) {

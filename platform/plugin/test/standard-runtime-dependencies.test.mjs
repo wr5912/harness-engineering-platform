@@ -38,7 +38,7 @@ test('实例和独立包使用相同标准依赖，无宿主回执时也可运�
   assert.equal(runtimeDependencies({ programRoot }, f.snapshot)[0].ready, true)
   const result = await createAssetDependenciesHandler(f.data, { command: () => assert.fail('不得运行安装器') })({ experiment_id: 'business:demo' })
   assert.equal(result.ok, true, JSON.stringify(result))
-  assert.equal(existsSync(join(f.data, '.local/asset-dependencies')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/asset-dependencies')), false)
 })
 
 test('修改业务 Harness 后两条路径继续复用标准 Runtime，不要求依赖回执或重建', async t => {
@@ -55,13 +55,13 @@ test('修改业务 Harness 后两条路径继续复用标准 Runtime，不要求
   assert.equal(runtimeDependencies({ programRoot }, f.snapshot)[0].ready, true)
   const result = await createAssetDependenciesHandler(f.data, { command: () => assert.fail('Harness 修改不得触发安装器') })({ experiment_id: 'business:demo' })
   assert.equal(result.ok, true, JSON.stringify(result))
-  assert.equal(existsSync(join(f.data, '.local/asset-dependencies')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/asset-dependencies')), false)
 })
 
 test('固定业务 Candidate 不能因调用方省略版本而回退到当前工作树', t => {
   const f = fixture(t)
   const commit = f.git('rev-parse', 'HEAD')
-  const source = businessSource(f.data, 'business:demo'), cached = join(f.data, '.local/business-sources', commit, 'demo', 'agents', 'demo')
+  const source = businessSource(f.data, 'business:demo'), cached = join(f.data, '.hep/state/business-sources', commit, 'demo', 'agents', 'demo')
   assert.ok(source.repository_root)
   cpSync(f.candidate, cached, { recursive: true })
   const result = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, runtimeCandidate(cached))
@@ -88,7 +88,7 @@ test('依赖核对拒绝已退役的可变研究来源', async t => {
 for (const manifest of [{ dependencies: { 'pinyin-pro': '^99.0.0' } }, { optionalDependencies: { 'not-in-standard-runtime': '1.0.0' } }]) {
   test(`镜像缺少兼容依赖时两条路径均拒绝，旧回执不能绕过：${JSON.stringify(manifest)}`, async t => {
     const f = fixture(t, manifest)
-    f.put(join(f.data, '.local/asset-dependencies/business:demo/current.json'), JSON.stringify({ digest: 'a'.repeat(64), status: 'ready' }))
+    f.put(join(f.data, '.hep/state/asset-dependencies/business:demo/current.json'), JSON.stringify({ digest: 'a'.repeat(64), status: 'ready' }))
     const managed = resolvePreparedAssetDependencies(f.data, 'business:demo')
     assert.equal(managed.status, 'pending'); assert.match(managed.reasons.join(';'), /标准 Runtime 镜像.*重建共享标准镜像/)
     const preview = resolvePreparedAssetDependencies(f.data, 'business:demo', { runtime: true })

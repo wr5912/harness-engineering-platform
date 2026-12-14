@@ -70,9 +70,9 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   const adapter = 'runtime/adapters/dsh-container'
   // 容器以此目录作为挂载闭包，Node CLI 也按入口自身的位置执行。
   cpSync(join(sourceRoot, adapter), join(program, adapter), { recursive: true, force: false, errorOnExist: true })
-  const prepared = join(sourceRoot, '.local/deploy-platform-assets')
+  const prepared = join(sourceRoot, '.hep/state/deploy-platform-assets')
   if (existsSync(prepared)) {
-    mkdirSync(join(program, '.local'), { recursive: true })
-    symlinkSync(prepared, join(program, '.local/deploy-platform-assets'))
+    mkdirSync(join(program, '.hep/state'), { recursive: true })
+    symlinkSync(prepared, join(program, '.hep/state/deploy-platform-assets'))
   }
 }

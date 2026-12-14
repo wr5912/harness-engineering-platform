@@ -77,7 +77,7 @@ test('不同数据根在同一宿主锁下选端口，直到本进程持有真�
     const program = join(directory, name, 'program'), data = join(directory, name, 'data')
     mkdirSync(join(program, 'config'), { recursive: true })
     mkdirSync(data, { recursive: true })
-    writeFileSync(join(program, 'config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=false\nHEP_INSTANCE_PORT_RANGE=${port}-${port + 1}\n`)
+    writeFileSync(join(program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=false\nHEP_INSTANCE_PORT_RANGE=${port}-${port + 1}\n`)
     return worker(t, code, [program, data, name, lock], environment)
   })
   const results = await Promise.all(states.map(state => state.message))

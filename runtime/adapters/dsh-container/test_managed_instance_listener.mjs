@@ -15,13 +15,13 @@ function fixture(t, behavior = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-launch-listener-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, 'bin'), dataRoot = join(root, 'data'), authority = join(root, 'program')
-  const directory = join(dataRoot, '.local/instances', name), state = join(root, 'state.json'), log = join(root, 'docker.jsonl')
+  const directory = join(dataRoot, '.hep/state/instances', name), state = join(root, 'state.json'), log = join(root, 'docker.jsonl')
   const file = join(directory, 'compose.yaml'), manifest = { name, asset_root: dataRoot, source_id: 'business:neutral-fixture',
     project: `hep-${workspace}-${name}`, workspace_id: workspace, image_id: image }
   mkdirSync(bin)
   mkdirSync(directory, { recursive: true })
   mkdirSync(join(authority, 'config'), { recursive: true })
-  writeFileSync(join(authority, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
+  writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
   writeFileSync(file, '{}\n')

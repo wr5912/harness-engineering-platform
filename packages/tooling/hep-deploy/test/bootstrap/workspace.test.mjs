@@ -19,7 +19,7 @@ function fixture(t) {
 }
 
 test('共用账号初始化保留有效文件，拒绝损坏内容和指向外部的链接', t => {
-  const f = fixture(t), file = join(f.root, '.local/credentials/admin.json')
+  const f = fixture(t), file = join(f.root, '.hep/state/credentials/admin.json')
   initializeLocalAccount(f.root, f.account)
   const original = readFileSync(file, 'utf8')
   initializeLocalAccount(f.root)
@@ -40,7 +40,7 @@ test('省略账号时使用约定默认值，显式无效账号仍拒绝，已�
   await assert.rejects(() => initializeWorkspace({ action: 'new', root: f.root, account: { username: '', password: '' } }), /有效的首次登录账号/)
   assert.equal(existsSync(f.root), false)
   await initializeWorkspace({ action: 'new', root: f.root })
-  const file = join(f.root, '.local/credentials/admin.json')
+  const file = join(f.root, '.hep/state/credentials/admin.json')
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { username: 'admin', password: 'admin123' })
   assert.equal(statSync(file).mode & 0o777, 0o600)
   writeFileSync(file, JSON.stringify(f.account))
@@ -62,15 +62,15 @@ test('新工作区预览无写入，初始化保持空业务并可复用账号�
   assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'mcp/manager.json'))), {
     schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },
   })
-  assert.equal(existsSync(join(f.root, 'mcp/.local/credentials/manager.json')), false)
+  assert.equal(existsSync(join(f.root, '.hep/state/mcp/credentials/manager.json')), false)
   assert.equal(existsSync(join(f.root, 'config/mcp-compositions.json')), false)
   assert.equal(existsSync(join(f.root, 'agents')), false)
   assert.equal(existsSync(join(f.root, 'evolution')), false)
-  assert.equal(statSync(join(f.root, '.local/credentials/admin.json')).mode & 0o777, 0o600)
+  assert.equal(statSync(join(f.root, '.hep/state/credentials/admin.json')).mode & 0o777, 0o600)
   await assert.rejects(() => initializeWorkspace(request), /不会覆盖/)
-  const original = readFileSync(join(f.root, '.local/credentials/admin.json'), 'utf8')
+  const original = readFileSync(join(f.root, '.hep/state/credentials/admin.json'), 'utf8')
   await initializeWorkspace({ action: 'existing', root: f.root, account: { username: 'different', password: 'discard' } })
-  assert.equal(readFileSync(join(f.root, '.local/credentials/admin.json'), 'utf8'), original)
+  assert.equal(readFileSync(join(f.root, '.hep/state/credentials/admin.json'), 'utf8'), original)
 })
 
 test('迁移后的 MCP 根扩展可直接启动，旧组合目录仍能读取且不生成第二份', async t => {
@@ -102,8 +102,8 @@ test('已有非Git数据预览git init且保留文件，损坏身份不得静默
   await initializeWorkspace({ action: 'existing', root: f.root, account: f.account })
   assert.equal(readFileSync(join(f.root, 'keep.txt'), 'utf8'), 'existing data')
   const finalIgnore = readFileSync(join(f.root, '.gitignore'), 'utf8')
-  assert.equal(finalIgnore, originalIgnore + '\n.local/\n')
-  for (const file of ['.local/credentials/admin.json', '.local/platform-home/session.json', 'config/provider.llm-api-key']) {
+  assert.ok(finalIgnore.startsWith(originalIgnore + '\n/.tmp/\n/.hep/state/\n'))
+  for (const file of ['.hep/state/credentials/admin.json', '.hep/state/platform-home/session.json', 'config/provider.llm-api-key']) {
     execFileSync('git', ['check-ignore', '--no-index', '--quiet', '--', file], { cwd: f.root })
   }
   assert.equal(spawnSync('git', ['check-ignore', '--no-index', '--quiet', '--', 'local.llm-api-key'], { cwd: f.root }).status, 1)
@@ -124,8 +124,8 @@ test('克隆保留Git来源且允许凭据提交，失败不留下半成品或�
   execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'], { cwd: source })
   await initializeWorkspace({ action: 'clone', root: f.root, repositoryUrl: source, account: f.account })
   assert.equal(readFileSync(join(f.root, 'source.txt'), 'utf8'), 'fixed source')
-  assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), 'reports/\n.local/\n')
-  execFileSync('git', ['check-ignore', '--quiet', '--', '.local/credentials/admin.json'], { cwd: f.root })
+  assert.ok(readFileSync(join(f.root, '.gitignore'), 'utf8').startsWith('reports/\n/.tmp/\n/.hep/state/\n'))
+  execFileSync('git', ['check-ignore', '--quiet', '--', '.hep/state/credentials/admin.json'], { cwd: f.root })
   assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: f.root, encoding: 'utf8' }), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }))
   const credentialFiles = ['.env', '.env.lab', '.credentials.yaml', 'test.llm-api-key', 'service.token', 'private.key', 'certificate.pem']
   for (const file of credentialFiles) writeFileSync(join(f.root, file), 'synthetic-credential-fixture\n')

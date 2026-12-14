@@ -40,7 +40,7 @@ function runtimePlatform(root, calls = []) {
 async function browserFixture(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'browser-image-selection-'))
   t.after(async () => {
-    assert.equal(await readFile(join(root, '.local/runtime-images/registry.json'), 'utf8'), registryBefore)
+    assert.equal(await readFile(join(root, '.hep/state/runtime-images/registry.json'), 'utf8'), registryBefore)
     await rm(root, { recursive: true, force: true })
   })
   const previous = { DSH_IMAGE_TAG: process.env.DSH_IMAGE_TAG, HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT }
@@ -54,12 +54,12 @@ async function browserFixture(t, options = {}) {
   })
   const images = options.images ?? [image(selectedId, expected.tag, expected.fingerprint)]
   const selected = options.selected === false ? null : { id: selectedId, tag: selectedTag, arch, fingerprint: selectedFingerprint }
-  await mkdir(join(root, '.local/runtime-images/proofs'), { recursive: true })
-  await writeFile(join(root, '.local/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', selected, previousByInstance: {} }))
-  if (options.proof !== false) await writeFile(join(root, `.local/runtime-images/proofs/${selectedId.slice(7)}.json`), JSON.stringify({
+  await mkdir(join(root, '.hep/state/runtime-images/proofs'), { recursive: true })
+  await writeFile(join(root, '.hep/state/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', selected, previousByInstance: {} }))
+  if (options.proof !== false) await writeFile(join(root, `.hep/state/runtime-images/proofs/${selectedId.slice(7)}.json`), JSON.stringify({
     id: selectedId, arch, fingerprint: selectedFingerprint, source: { kind: 'build-evidence', commit: '1'.repeat(40), tree: '2'.repeat(40) },
   }))
-  const registryBefore = await readFile(join(root, '.local/runtime-images/registry.json'), 'utf8')
+  const registryBefore = await readFile(join(root, '.hep/state/runtime-images/registry.json'), 'utf8')
   const commands = [], platformCalls = []
   let driver = async args => {
     const mount = args.find(value => value.startsWith('type=bind,src=') && value.endsWith(',dst=/work/evidence'))
@@ -176,9 +176,9 @@ test('浏览器容器先触发截止时，回执定位到驱动最后报告的�
 
 test('平台登录沿用页面核验总时限并在超时后阻止启动容器', async t => {
   const f = await browserFixture(t)
-  await mkdir(join(f.root, '.local/credentials'), { recursive: true })
+  await mkdir(join(f.root, '.hep/state/credentials'), { recursive: true })
   bindPlatformEntry(f.root, 'http://platform.test/hep/')
-  await writeFile(join(f.root, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
+  await writeFile(join(f.root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
   t.mock.method(globalThis, 'fetch', (_url, options) => delay(1600, null, { signal: options.signal }))
   const result = await f.run({ target: { kind: 'platform', page: 'home' }, timeout_ms: 1000 })
   await failureEvidence(result, 'browser_deadline', 'authentication')
@@ -297,9 +297,9 @@ test('驱动输出成功但进程失败时不能认定检查成功', async t => 
 
 test('失败证据不保存 auth cookie、填写原值、镜像 Env 或请求 payload', async t => {
   const f = await browserFixture(t)
-  await mkdir(join(f.root, '.local/credentials'), { recursive: true })
+  await mkdir(join(f.root, '.hep/state/credentials'), { recursive: true })
   bindPlatformEntry(f.root, 'http://platform.test/hep/')
-  await writeFile(join(f.root, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
+  await writeFile(join(f.root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
   const cookie = 'private-browser-cookie', fill = 'private-browser-fill'
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 303, headers: { 'set-cookie': `dsh-auth-fixture=${cookie}; HttpOnly` } }))
   f.setDriver(async (_args, payload) => {
@@ -509,9 +509,9 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
   })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   t.after(() => { server.closeAllConnections(); server.close() })
-  await mkdir(join(root, '.local/credentials'), { recursive: true })
+  await mkdir(join(root, '.hep/state/credentials'), { recursive: true })
   bindPlatformEntry(root, `http://127.0.0.1:${server.address().port}/hep/`)
-  await writeFile(join(root, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
+  await writeFile(join(root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
   const previous = { DSH_IMAGE_TAG: process.env.DSH_IMAGE_TAG, HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT }
   process.env.DSH_IMAGE_TAG = 'fixture-runtime-without-browser:offline'
   process.env.HARNESS_PROGRAM_ROOT = program
@@ -520,7 +520,7 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
     const source = process.env.HEP_BROWSER_TEST_IMAGE_PROOF
     const proof = JSON.parse(await readFile(source, 'utf8'))
     assert.match(proof.id, /^sha256:[a-f0-9]{64}$/)
-    const directory = join(root, '.local/runtime-images/proofs')
+    const directory = join(root, '.hep/state/runtime-images/proofs')
     await mkdir(directory, { recursive: true })
     await copyFile(source, join(directory, `${proof.id.slice(7)}.json`))
   }

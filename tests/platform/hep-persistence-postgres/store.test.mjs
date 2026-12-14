@@ -142,7 +142,7 @@ async function verifyBusinessRestrictionRollback(t, authority, db, data, file, w
   await assert.rejects(authority.persistBusinessRestriction(data, file, released, original), /限制已变化/)
   assert.deepEqual(readBusinessAuthorityProjection(data), snapshot)
 
-  const destination = join(data, '.local/cache/business-control.cache.json'), unlink = fs.rmSync
+  const destination = join(data, '.hep/state/cache/business-control.cache.json'), unlink = fs.rmSync
   const fault = t.mock.method(fs, 'rmSync', (path, options) => {
     unlink(path, options)
     if (path === destination) throw new Error('投影已失效，模拟提交前中断')
@@ -279,7 +279,7 @@ test('实例登记事务回滚、提交后路由恢复及同名新实例保护',
     values (${workspace}, 'business-control', ${'2'.repeat(64)}, 0, now(), true, true, true)`.execute(db)
   await sql`insert into hep.business_control_epochs (workspace_id, restriction_version) values (${workspace}, 1)`.execute(db)
   const authority = await loadBusinessAuthorityStore(program)
-  const name = 'zz-test-instance', cache = join(data, '.local/cache/gateway-routes.json')
+  const name = 'zz-test-instance', cache = join(data, '.hep/state/cache/gateway-routes.json')
   const record = generation => ({ name, asset_root: data, agent_id: 'zz-test-example', profile: 'web', port: 18001,
     status: 'running', route_ready: true, source_id: 'business:zz-test-example', workspace_id: workspace,
     web_base_path: `/agents/zz-test-example/instances/${name}/`,
@@ -519,7 +519,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.match(stagedPreview.stderr, /实例权威尚未激活/)
     await assert.rejects(activateInstanceDatabase(data, appFile, '0'.repeat(64)), /已变化/)
     assert.equal((await activateInstanceDatabase(data, appFile, preview.source_digest)).status, 'activated')
-    const businessPath = join(data, '.local/business-control/state.json')
+    const businessPath = join(data, '.hep/state/business-control/state.json')
     mkdirSync(join(businessPath, '..'), { recursive: true })
     const legacyBusiness = { schemaVersion: 1, restrictionVersion: 15,
       events: [{ id: 'legacy-read', at: '2026-01-01T00:00:00Z', subjectId: 'sample-owner', action: 'read', outcome: 'completed' }],
@@ -729,7 +729,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       access_mode: 'anonymous', identity_mode: 'development', private_fixture: 'excluded',
     } }
     await saveInstance(data, appFile, projected)
-    const routeCache = join(data, '.local/cache/gateway-routes.json')
+    const routeCache = join(data, '.hep/state/cache/gateway-routes.json')
     assert.equal(statSync(routeCache).mode & 0o777, 0o400)
     assert.equal(JSON.parse(readFileSync(routeCache, 'utf8')).cache, true)
     assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'first')
@@ -868,7 +868,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
         assert.equal(cached().restrictionVersion, 7)
         assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
       }
-      const rename = fs.renameSync, destination = join(data, '.local/cache/business-control.cache.json')
+      const rename = fs.renameSync, destination = join(data, '.hep/state/cache/business-control.cache.json')
       async function writeFailure(operation) {
         const fault = t.mock.method(fs, 'renameSync', (from, to) => {
           if (to === destination) throw new Error('合成投影写入失败')
@@ -903,9 +903,9 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       await assertCache(['stable'])
       await assert.rejects(finish('stable-fixture'), /同名实例已重新登记/)
       assert.equal((await listInstances(data, appFile, 'stable-fixture')).length, 1)
-      rmSync(join(data, '.local/cache/gateway-routes.json'), { force: true })
+      rmSync(join(data, '.hep/state/cache/gateway-routes.json'), { force: true })
       assert.deepEqual(await finish('changing-fixture'), { deleted: false })
-      assert.equal(JSON.parse(readFileSync(join(data, '.local/cache/gateway-routes.json'), 'utf8')).cache, true)
+      assert.equal(JSON.parse(readFileSync(join(data, '.hep/state/cache/gateway-routes.json'), 'utf8')).cache, true)
       const deleted = await sql`select count(*)::integer as count from hep.instance_events e join hep.instances i on i.id = e.instance_id
         where i.workspace_id = ${workspace} and i.name = 'changing-fixture' and e.kind = 'registration_deleted'`.execute(app)
       assert.equal(deleted.rows[0].count, 1)

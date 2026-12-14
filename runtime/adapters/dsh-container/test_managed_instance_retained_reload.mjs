@@ -84,7 +84,7 @@ else if (args[0] === 'inspect') {
 }
 
 function pgFixture(program, dataRoot, database, calls) {
-  write(join(program, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
+  write(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
   write(join(program, 'platform/store/instance-io-cli.mts'), `import assert from 'node:assert/strict'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 const [action, program, dataRoot, name] = process.argv.slice(2)
@@ -116,7 +116,7 @@ async function fixture(t, { pg = false } = {}) {
   const { agent, source, git } = createBusinessRepository(dataRoot, { id: name })
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   write(join(dataRoot, 'config/business-access.json'), JSON.stringify({ gateway: { port } }))
-  const target = join(dataRoot, '.local/instances', name), home = join(target, 'dsh-home')
+  const target = join(dataRoot, '.hep/state/instances', name), home = join(target, 'dsh-home')
   const file = join(agent, 'dsh/managed/voice', '模块-🌐.mjs')
   write(file, old)
   git(['add', '.']); git(['commit', '-m', '原始装载']); const commit = git(['rev-parse', 'HEAD'])

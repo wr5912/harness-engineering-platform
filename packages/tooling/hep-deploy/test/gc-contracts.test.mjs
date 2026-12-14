@@ -29,7 +29,7 @@ function receiptRows(path) {
 
 test('文件回执先登记清理候选，再记录实际结果和私有权限', async t => {
   const roots = fixture(t), scope = 'workspace-fixture:control-files', candidates = [{ path: 'fixture.json' }]
-  const directory = join(roots.dataRoot, '.local/gc-runs')
+  const directory = join(roots.dataRoot, '.hep/state/gc-runs')
   const outcome = { mode: 'dry-run', removedBytes: 0, failed: [] }
   const result = await withGcAudit({ ...roots, scope, apply: false, candidates }, async () => {
     const names = readdirSync(directory)
@@ -52,14 +52,14 @@ test('回执追加失败标记，并在数据根的本地目录被链接时阻�
   const roots = fixture(t), context = { ...roots, scope: 'workspace-fixture:control-files', apply: true, candidates: [] }
   const failure = new Error('合成回收失败')
   await assert.rejects(withGcAudit(context, async () => { throw failure }), error => error === failure)
-  const directory = join(roots.dataRoot, '.local/gc-runs')
+  const directory = join(roots.dataRoot, '.hep/state/gc-runs')
   const [start, finish] = receiptRows(join(directory, readdirSync(directory)[0]))
   assert.equal(start.dry_run, false)
   assert.deepEqual(finish, { status: 'failed' })
 
   const linked = join(roots.controlRoot, 'linked-data')
   mkdirSync(linked)
-  symlinkSync(join(roots.dataRoot, '.local'), join(linked, '.local'), 'dir')
+  symlinkSync(join(roots.dataRoot, '.hep/state'), join(linked, '.hep/state'), 'dir')
   await assert.rejects(withGcAudit({ ...context, dataRoot: linked }, async () => assert.fail('回执登记失败时不能执行清理')), /回执路径须为当前数据根下的实体目录/)
   assert.equal(readdirSync(directory).length, 1)
 })
@@ -71,13 +71,13 @@ test('Run 引用包含登记文本和链接目标，运行镜像保留当前与�
   write(join(run, 'run.yaml'), 'image: fixture-run')
   write(join(run, 'ignored.json'), '普通运行文件')
   symlinkSync(external, join(run, 'link.json'))
-  write(join(dataRoot, '.local/evaluation-staging/fixture/inputs.lock.json'), 'fixture-staging')
-  write(join(dataRoot, 'mcp/.local/runs/fixture/manifest.json'), 'fixture-mcp')
+  write(join(dataRoot, '.hep/state/evaluation-staging/fixture/inputs.lock.json'), 'fixture-staging')
+  write(join(dataRoot, '.hep/state/mcp/runs/fixture/manifest.json'), 'fixture-mcp')
   assert.deepEqual(new Set(runReferences(dataRoot)), new Set(['image: fixture-run', external, 'fixture-staging', 'fixture-mcp']))
   assert.equal(mentions([encodeURI(external)], [external]), true)
   assert.equal(mentions(runReferences(dataRoot), ['链接文件正文', '普通运行文件', '']), false)
 
-  write(join(dataRoot, '.local/runtime-images/registry.json'), { selected: { id: 'fixture-current', tag: 'current:tag' },
+  write(join(dataRoot, '.hep/state/runtime-images/registry.json'), { selected: { id: 'fixture-current', tag: 'current:tag' },
     previousByInstance: { request: { id: 'fixture-previous', tag: 'previous:tag' } } })
   assert.deepEqual(runtimeSelections(dataRoot), ['fixture-current', 'current:tag', 'fixture-previous', 'previous:tag'])
   assert.equal(postgresRunReferences, persistedRunReferences)
@@ -86,7 +86,7 @@ test('Run 引用包含登记文本和链接目标，运行镜像保留当前与�
 test('发行引用保留安装、Runtime 来源、当前与上次工作区锁及受保护批次', t => {
   const { programRoot, controlRoot } = fixture(t)
   const locals = ['安装镜像 ID', 'Runtime 来源摘要', '当前工作区锁', '上一版工作区锁']
-  write(join(programRoot, '.local/installation.json'), locals[0])
+  write(join(programRoot, '.hep/state/installation.json'), locals[0])
   write(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), locals[1])
   write(join(controlRoot, '.hep-lab/workspace.lock.yaml'), locals[2])
   write(join(controlRoot, '.hep-lab/workspace.lock.previous.yaml'), locals[3])

@@ -102,7 +102,7 @@ test('评测域公共预览核对冻结摘要和 Run 身份，失败时不写入
   const invalid = runPreview()
   assert.equal(invalid.status, 1, invalid.stderr)
   assert.match(JSON.parse(invalid.stdout).issues[0].reason, /report\.md.*SHA256/)
-  await assert.rejects(readFile(join(data, '.local', 'artifacts')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(data, '.hep/state', 'artifacts')), { code: 'ENOENT' })
 })
 
 test('最近 Run 在 PostgreSQL 权威启用且连接文件缺失时不回退旧记录', async t => {
@@ -133,11 +133,11 @@ test('实际 Node 封存入口按同一工作区归属、暂存复核和原子�
   await sql`insert into hep.domain_imports(workspace_id, domain, source_digest, row_count, activated_at)
     values (${workspace.id}, 'evaluation', ${'0'.repeat(64)}, 0, now())`.execute(db)
 
-  const staging = join(data, '.local/evaluation-staging', run)
+  const staging = join(data, '.hep/state/evaluation-staging', run)
   await writeRun(staging, run)
   const observation = 'evidence/WEATHER-01/observation.txt'
   const evidence = join(staging, observation), original = await readFile(evidence)
-  const foreign = join(root, 'foreign'), foreignStaging = join(foreign, '.local/evaluation-staging', run)
+  const foreign = join(root, 'foreign'), foreignStaging = join(foreign, '.hep/state/evaluation-staging', run)
   await writeRun(foreignStaging, run)
   await writeFile(join(foreign, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace.id }))
   await assert.rejects(sealEvaluation(data, appFile, foreignStaging, run, readEvaluationRun), /只允许提交本工作区/)
@@ -152,7 +152,7 @@ test('实际 Node 封存入口按同一工作区归属、暂存复核和原子�
   assert.equal(refused.status, 1)
   assert.equal(refused.stdout, '')
   assert.match(refused.stderr, /归属不一致/)
-  await assert.rejects(readFile(join(foreign, '.local/artifacts')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(foreign, '.hep/state/artifacts')), { code: 'ENOENT' })
 
   let read = 0
   await assert.rejects(sealEvaluation(data, appFile, staging, run, (path, id) => {
@@ -161,7 +161,7 @@ test('实际 Node 封存入口按同一工作区归属、暂存复核和原子�
   }), /封存后暂存文件发生变化，事务已撤销/)
   assert.equal(read, 2)
   assert.deepEqual(await evaluationInventory(data, appFile), [])
-  const stored = join(data, '.local/artifacts/evaluation', workspace.id, sha(original))
+  const stored = join(data, '.hep/state/artifacts/evaluation', workspace.id, sha(original))
   assert.deepEqual(await readFile(stored), original)
   await writeFile(evidence, original)
 
@@ -265,7 +265,7 @@ test('评测原生读取同一归档与未封存暂存，忽略旧目录及未�
   await mkdir(foreign)
   await writeFile(join(foreign, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace.id }))
   await assert.rejects(reads.evaluationInventory(foreign, appFile), /归属不一致/)
-  const staged = id => join(data, '.local/evaluation-staging', id)
+  const staged = id => join(data, '.hep/state/evaluation-staging', id)
   const caseId = 'WEATHER-01', file = 'checks.json'
   const path = dir => join(dir, 'evidence', caseId, file)
   const archived = staged(run)
@@ -307,7 +307,7 @@ test('评测原生读取同一归档与未封存暂存，忽略旧目录及未�
     await assert.rejects(api.readEvaluationArtifact(data, { ...row, rel_path: 'other-artifact' }), /登记路径无效/)
     await assert.rejects(archive.read(trace, AbortSignal.abort()), { name: 'AbortError' })
     const content = await archive.read(trace)
-    const stored = join(data, '.local/artifacts', row.rel_path)
+    const stored = join(data, '.hep/state/artifacts', row.rel_path)
     await chmod(stored, 0o600)
     try {
       const changed = Buffer.from(content)
@@ -481,7 +481,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const artifactEntry = (await sql`select artifacts.rel_path from hep.artifacts artifacts
     join hep.evaluation_run_files files on files.artifact_id = artifacts.id
     where files.run_id = ${row.id} and files.path = 'evidence/WEATHER-01/observation.txt'`.execute(db)).rows[0]
-  const stagedPath = join(data, '.local', 'artifacts', artifactEntry.rel_path)
+  const stagedPath = join(data, '.hep/state', 'artifacts', artifactEntry.rel_path)
   await chmod(stagedPath, 0o600)
   const blocked = await runAfterSourceChanges(db, workspace, '--activate', data, env, installed,
     [...reviewed, '--backup-file', savedArchive], { path: stagedPath, value: '雨天\n' })
@@ -497,7 +497,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const artifacts = await evaluationRunArtifacts(data, dbFile, run)
   const evidence = artifacts.find(item => item.path.endsWith('/observation.txt'))
   assert.equal((await readEvaluationArtifact(data, evidence)).toString('utf8'), '晴天\n')
-  const path = join(data, '.local', 'artifacts', evidence.rel_path)
+  const path = join(data, '.hep/state', 'artifacts', evidence.rel_path)
   await writeFile(path, '雨天\n', { flag: 'w' }).catch(async error => {
     if (error.code !== 'EACCES') throw error
     await import('node:fs/promises').then(fs => fs.chmod(path, 0o600))
@@ -506,7 +506,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await assert.rejects(readEvaluationArtifact(data, evidence), /SHA256/)
   assert.equal(reconcile().status, 1)
   await writeFile(path, '晴天\n')
-  const staging = join(data, '.local', 'evaluation-staging', next)
+  const staging = join(data, '.hep/state', 'evaluation-staging', next)
   await writeRun(staging, next)
   assert.equal((await saveSealedEvaluation(data, dbFile, staging, next)).status, 'sealed')
   assert.equal((await saveSealedEvaluation(data, dbFile, staging, next)).status, 'unchanged')
@@ -541,7 +541,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const pending = 'run-20000000-0000-4000-8000-000000000004'
   const unrecorded = 'run-20000000-0000-4000-8000-000000000005'
   for (const [id, status] of [[pending, 'running'], [unrecorded, 'cancelled']]) {
-    const directory = join(data, '.local/evaluation-staging', id)
+    const directory = join(data, '.hep/state/evaluation-staging', id)
     const manifest = { ...await writeRun(directory, id), status, created_at: '2026-11-23T00:00:00Z' }
     await writeFile(join(directory, 'run.yaml'), Object.entries(manifest).map(([key, value]) => key + ': ' + JSON.stringify(value)).join('\n') + '\n')
   }
@@ -550,13 +550,13 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
     [[pending, source, 'running', null], [run, source, 'completed', 'passed'], [next, source, 'completed', 'passed']])
   assert.deepEqual((await recentEvaluationRuns(data, appFile, ['weather-fixture'], 1)).map(item => item.id), [run])
   assert.deepEqual(await recentEvaluationRuns(data, appFile, ['unrelated-agent'], 8), [])
-  for (const id of [pending, unrecorded]) await rm(join(data, '.local/evaluation-staging', id), { recursive: true })
+  for (const id of [pending, unrecorded]) await rm(join(data, '.hep/state/evaluation-staging', id), { recursive: true })
   const third = 'run-10000000-0000-4000-8000-000000000003'
-  await writeRun(join(data, '.local', 'evaluation-staging', third), third)
+  await writeRun(join(data, '.hep/state', 'evaluation-staging', third), third)
   const saved = runRecord('finalize', '--run', third, '--status', 'completed')
   assert.equal(saved.status, 0, saved.stderr)
   assert.equal((await listRunFiles(data, third)).sealed, true)
-  const sealedReceipt = join(data, '.local', 'evaluation-staging', third, '.postgres-sealed.json')
+  const sealedReceipt = join(data, '.hep/state', 'evaluation-staging', third, '.postgres-sealed.json')
   assert.equal(JSON.parse(await readFile(sealedReceipt, 'utf8')).status, 'sealed')
   const retried = runRecord('finalize', '--run', third, '--status', 'completed')
   assert.equal(retried.status, 0, retried.stderr)
@@ -600,7 +600,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await sql`update hep.decisions set conclusion = ${JSON.stringify(decision)}::jsonb
     where decision_key = ${decision.decision_id} and workspace_id = (select workspace_id from hep.runs where id = ${row.id})`.execute(db)
   assert.equal(reconcile().status, 0)
-  const legacy = join(data, 'evolution'), archived = join(data, '.local', 'archived-evaluation')
+  const legacy = join(data, 'evolution'), archived = join(data, '.hep/state', 'archived-evaluation')
   await mkdir(archived)
   await rename(join(legacy, 'runs'), join(archived, 'runs'))
   assert.equal(reconcile().status, 1, '只归档其中一种旧输入时继续检查原始迁移摘要')

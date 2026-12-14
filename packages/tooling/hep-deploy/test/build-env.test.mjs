@@ -80,7 +80,7 @@ test('精简 Node 旁无 npm 时跳过无法运行的系统入口并使用兼容
 test('全新打包机无真实 pnpm/Node依赖时自动准备，完整锁与全部声明依赖就绪后离线复用', async t => {
   const f = fixture(t)
   await prepareBuildEnvironment('release-prepare', f.root, f.env)
-  const selected = join(f.root, '.local/toolchain/pnpm/11.28.5/node_modules/pnpm/bin/pnpm.cjs')
+  const selected = join(f.root, '.hep/state/toolchain/pnpm/11.28.5/node_modules/pnpm/bin/pnpm.cjs')
   assert.equal(f.env.HEP_PNPM, selected)
   assert.equal(f.env.PATH.split(':')[0], dirname(selected))
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'pnpm', 'build'])
@@ -118,7 +118,7 @@ test('离线缺失构建前置明确失败，不联网；安装及非构建命�
   await assert.rejects(prepareBuildEnvironment('release-prepare', f.root, { ...f.env, HEP_OFFLINE: '1' }), /离线环境缺少可用的 pnpm/)
   for (const command of ['install', 'verify', 'runtime-image-list', '--help']) await prepareBuildEnvironment(command, f.root, f.env)
   assert.deepEqual(f.rows(), [])
-  assert.equal(existsSync(join(f.root, '.local/toolchain')), false)
+  assert.equal(existsSync(join(f.root, '.hep/state/toolchain')), false)
 })
 
 test('Web 冻结依赖在编译前按锁验证，离线拒绝漂移，联网只修复 Web 项目', async t => {
@@ -178,7 +178,7 @@ test('真实 release-prepare 使用 H02 合同拒绝不兼容业务版本后结�
 test('真实 release-plan 只读现有生成制品计算镜像身份并输出 JSON', t => {
   const f = fixture(t), data = join(f.directory, 'data')
   write(join(data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'arm64',
-    platform: { assetsDir: 'program:.local/assets', imageArchive: 'program:.local/image.tar' }, agent: { resourcesDir: 'program:.local/agent', mode: 'offline' } } } }))
+    platform: { assetsDir: 'program:.hep/state/assets', imageArchive: 'program:.hep/state/image.tar' }, agent: { resourcesDir: 'program:.hep/state/agent', mode: 'offline' } } } }))
   const yaml = join(f.plugin, 'node_modules/js-yaml')
   write(join(yaml, 'index.js'), 'exports.load = JSON.parse')
   const generated = join(f.plugin, 'lib/standalone-bootstrap.js')
@@ -281,8 +281,8 @@ function installedPnpm(directory, version = lockedVersion, entry = 'bin/pnpm.mjs
 
 test('原生 pnpm 按来源锁使用包内、项目私有、显式工具和 Corepack，兼容旧平台 pnpm 保持独立', async t => {
   const f = fixture(t)
-  const packaged = join(f.root, 'runtime/pnpm/lib/node_modules/pnpm')
-  const privateStore = join(f.root, '.local/toolchain/pnpm', lockedVersion, 'node_modules/pnpm')
+  const packaged = join(f.root, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm')
+  const privateStore = join(f.root, '.hep/state/toolchain/pnpm', lockedVersion, 'node_modules/pnpm')
   const explicit = join(f.bin, 'pnpm-explicit')
   write(explicit, `#!${process.execPath}
 if (process.env.COREPACK_ENABLE_NETWORK !== '0' ||
@@ -333,7 +333,7 @@ test('原生离线缺失拒绝联网，打包可安装来源锁版本后离线�
   const f = fixture(t), offline = { ...f.env, HEP_OFFLINE: '1' }
   await assert.rejects(prepareNativePnpm(f.root, offline), /离线环境缺少锁定的 pnpm@11\.28\.5/)
   assert.deepEqual(f.rows(), [])
-  assert.equal(existsSync(join(f.root, '.local/toolchain')), false)
+  assert.equal(existsSync(join(f.root, '.hep/state/toolchain')), false)
   const prepared = await prepareNativePnpm(f.root, f.env)
   assert.equal(preparedNativePnpm(f.root, offline), prepared)
   assert.equal(await prepareNativePnpm(f.root, offline), prepared)
@@ -348,7 +348,7 @@ test('原生离线缺失拒绝联网，打包可安装来源锁版本后离线�
 
 test('原生探测拒绝版本声明和入口输出不符的缓存，打包机可修复后离线使用', async t => {
   const f = fixture(t)
-  const cache = join(f.root, '.local/toolchain/pnpm', lockedVersion)
+  const cache = join(f.root, '.hep/state/toolchain/pnpm', lockedVersion)
   const wrong = installedPnpm(join(cache, 'node_modules/pnpm'))
   write(wrong, `#!${process.execPath}\nconsole.log('10.30.3')\n`, 0o755)
   assert.equal(preparedNativePnpm(f.root, f.env), undefined)

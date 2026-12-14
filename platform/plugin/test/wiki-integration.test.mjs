@@ -47,7 +47,7 @@ test('Wiki经真实business资产接口形成独立副本，Git tag与其他Agen
   write(join(other, 'harness.yaml'), readFileSync(join(other, 'harness.yaml'), 'utf8').replaceAll('agent-one', 'agent-two'))
   renameSync(join(other, 'dsh/presets/agent-one'), join(other, 'dsh/presets/agent-two'))
   write(join(business.business, 'manifest.yaml'), readFileSync(join(business.business, 'manifest.yaml'), 'utf8') + '- {agent_id: agent-two, path: agents/agent-two, status: active}\n')
-  const outfile = join(root, '.local', 'agents.mjs')
+  const outfile = join(root, '.hep/state', 'agents.mjs')
   mkdirSync(join(root, 'plugin'))
   symlinkSync(join(plugin, 'node_modules'), join(root, 'plugin', 'node_modules'), 'dir')
   await build({ entryPoints: [new URL('../../../apps/cli/agent-management.mts', import.meta.url).pathname], outfile, bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })

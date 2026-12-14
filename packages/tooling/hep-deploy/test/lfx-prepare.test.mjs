@@ -67,7 +67,7 @@ else if(code.includes('sys.version_info')&&code.includes('json.dumps')) console.
 `, 0o755)
     return executable
   }
-  const managed = join(program, '.local/lfx-runtime/amd64/python')
+  const managed = join(program, '.hep/state/lfx-runtime/amd64/python')
   const source = python(join(root, 'source-python'))
   return { root, program, managed, source, python, write, config, requirements,
     defaultPython: executable => symlinkSync(executable, join(binary, 'python3.12')),
@@ -166,7 +166,7 @@ test('LFX 安装 stdout 在子命令结束前回显到 stderr，凭据脱敏且�
 })
 
 test('旧完整平台资源按prepared.json真实contracts SHA复用，不补写新marker', async t => {
-  const f = fixture(t), directory = join(f.program, '.local/deploy-platform-assets/amd64/python'), selected = f.python(directory)
+  const f = fixture(t), directory = join(f.program, '.hep/state/deploy-platform-assets/amd64/python'), selected = f.python(directory)
   f.write(join(dirname(directory), 'prepared.json'), JSON.stringify({ format: 2, arch: 'amd64', contracts: [sha256File(f.requirements)] }))
   process.env.HEP_LFX_PYTHON = selected
   assert.equal((await f.prepare({ offline: true })).python, selected)
@@ -190,7 +190,7 @@ test('管理环境依赖差异离线也可继续使用，另行准备的真实�
 })
 
 test('离线安装后的完整环境没有缓存标记也可使用，不联网、不伪造装配标记', async t => {
-  const f = fixture(t), directory = join(f.program, 'runtime/python'), selected = f.python(directory), before = readFileSync(selected)
+  const f = fixture(t), directory = join(f.program, '.hep/toolchain/installed/python'), selected = f.python(directory), before = readFileSync(selected)
   process.env.HEP_LFX_PYTHON = selected
   assert.equal((await f.prepare({ offline: true })).python, selected)
   assert.ok(f.calls().some(call => call.action === 'lfx-metadata' && call.names.includes('httpx')))
@@ -286,7 +286,7 @@ test('重新收集资源复用完整已管理LFX，不要求运行环境携带pi
 })
 
 function platformCache(f, overrides = {}) {
-  const assets = join(f.program, '.local/deploy-platform-assets/amd64'), directory = join(assets, 'python')
+  const assets = join(f.program, '.hep/state/deploy-platform-assets/amd64'), directory = join(assets, 'python')
   const python = f.python(directory), target = join(f.root, 'export/python'), proof = 'share/cache-origin'
   f.write(join(directory, proof), 'existing offline runtime')
   f.write(f.marker(directory), overrides.marker ?? sha256File(f.requirements))

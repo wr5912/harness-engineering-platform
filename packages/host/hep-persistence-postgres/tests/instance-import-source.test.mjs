@@ -13,7 +13,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-import-source-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const data = join(root, 'data'), legacy = join(root, 'former'), foreign = join(root, 'foreign')
-  const program = join(root, 'program'), instances = join(data, '.local/instances')
+  const program = join(root, 'program'), instances = join(data, '.hep/state/instances')
   mkdirSync(instances, { recursive: true })
   t.mock.property(process, 'env', { ...process.env, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program,
     HARNESS_INSTANCE_STATE_ROOT: '', XDG_STATE_HOME: '' })

@@ -319,9 +319,9 @@ function liveSnapshot(options: UpdateOptions, mcpUpdateFiles: readonly string[] 
   const overlay = join(managerHome(options.dataRoot), 'profiles/harness-platform/harness-platform.patch.yml')
   const activeExtensions = existsSync(overlay) ? readFileSync(overlay, 'utf8').split('\n').flatMap(line => {
     const value = line.match(/^\s+name: (.+)$/)?.[1]
-    if (!value?.includes('/.local/build-cache/')) return []
+    if (!value?.includes('/.hep/state/build-cache/')) return []
     const path = JSON.parse(value)
-    if (typeof path !== 'string' || ![workspaceLocalPath(options.dataRoot, 'build-cache'), join(options.dataRoot, 'mcp/.local/build-cache')].some(root => path.startsWith(root + '/'))) throw new Error('已加载扩展缓存不属于当前数据根')
+    if (typeof path !== 'string' || ![workspaceLocalPath(options.dataRoot, 'build-cache'), join(options.dataRoot, '.hep/state/mcp/build-cache')].some(root => path.startsWith(root + '/'))) throw new Error('已加载扩展缓存不属于当前数据根')
     return files(dirname(path))
   }) : []
   return Object.fromEntries([
