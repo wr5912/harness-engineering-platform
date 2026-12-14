@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
@@ -512,8 +512,8 @@ from pathlib import Path
 root = Path(os.environ["HARNESS_ASSET_ROOT"]).parent
 assets = root / "business-agents/agents/fixture/dsh/managed/voice/assets"
 assert len([path for path in assets.iterdir() if path.suffix in (".wasm", ".data")]) == 2
-if os.environ.get("HEP_TEST_MANAGER_TASK_COPY_CONFLICT"):
-    (root / ".local").mkdir()
+if os.environ.get("HEP_TEST_MANAGER_TASK_PREPARE_FAILURE"):
+    raise RuntimeError("fixture prepare failure")
 `)
   const outputs = ['lib/index.js', 'lib/client.js', 'lib/platform-mcp-manager.js', 'lib/hep-gateway.js', 'lib/hep-business-control.js',
     'lib/hep-evaluation.js', 'lib/hep-assistant-tools.js', 'lib/platform-database-browser.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
@@ -554,7 +554,7 @@ const path = new URL(name,import.meta.url); mkdirSync(new URL('./',path),{recurs
   return { program, data, business, assetsDir, arch, git, repository }
 }
 
-test('五仓 ZIP 交付固定业务制品，更新恢复现场任务、阻断未知文件并在恢复失败后回滚', async t => {
+test('五仓 ZIP 交付固定业务制品，任务文件仅留在升级回滚目录，准备失败时恢复原目录', async t => {
   const fixture = fiveRepoArtifactSource()
   const { program, business, data, assetsDir, arch, git, repository } = fixture
   const candidate = 'agents/fixture', assets = 'dsh/managed/voice/assets'
@@ -613,6 +613,8 @@ test('五仓 ZIP 交付固定业务制品，更新恢复现场任务、阻断未
   const secondTask = join(manager, '.local/tasks/22222222-2222-4222-8222-222222222222')
   mkdirSync(join(secondTask, 'tmp'), { recursive: true })
   write(join(secondTask, 'out/deliverable.txt'), '现场任务交付')
+  const modernTask = '.tmp/33333333-3333-4333-8333-333333333333/out/result.txt'
+  write(join(manager, modernTask), '新任务结果')
   write(join(onSite.dataRoot, '.local/artifacts/research/site-state'), '保留现场')
   const oldWorkspaceId = JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id
 
@@ -695,13 +697,15 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   write(unsafeMedia, '夹具：错误打入介质的现场任务文件')
   assert.throws(() => install({ ...fresh, dryRun: true }), /安装包管理工作区含有越界条目.*\.local/)
   rmSync(join(current.media, 'manager-workspace/.local'), { recursive: true })
+  write(join(current.media, 'manager-workspace', modernTask), '误打入安装包的临时文件')
+  assert.throws(() => install({ ...fresh, dryRun: true }), /安装包管理工作区含有越界条目.*\.tmp/)
+  rmSync(join(current.media, 'manager-workspace/.tmp'), { recursive: true })
   assert.equal(install(fresh).prepare, 'ok')
   assert.equal(existsSync(join(fresh.dataRoot, '../.local')), false)
+  assert.equal(existsSync(join(fresh.dataRoot, '../.tmp')), false)
 
   const update = { ...onSite, bundleRoot: current.media }
   const preview = await updateBundle({ ...update, dryRun: true })
-  assert.equal(preview.managerTasks.count, 2)
-  assert.match(preview.managerTasks.sha256, /^[a-f0-9]{64}$/)
   assert.equal(existsSync(preview.backups.workspace), false)
   for (const [path, pattern] of [
     ['handoff-fixture/legacy.md', /无法自动保留的管理工作区条目.*handoff-fixture/],
@@ -714,34 +718,40 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
     assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
     rmSync(join(manager, path, '..'), { recursive: true })
   }
-  const unsafeLink = join(manager, tasks, 'out/legacy-link')
-  symlinkSync(taskFile, unsafeLink)
-  await assert.rejects(() => updateBundle(update), /未知的本地状态.*legacy-link/)
-  rmSync(unsafeLink)
+  for (const path of ['.tmp', '.local/tasks']) {
+    const directory = join(manager, path)
+    renameSync(directory, directory + '-original')
+    symlinkSync(directory + '-original', directory)
+    await assert.rejects(() => updateBundle(update), /管理工作区条目|未知的本地状态/)
+    rmSync(directory)
+    renameSync(directory + '-original', directory)
+  }
   assert.equal(readdirSync(root).some(name => name.startsWith('artifact-update-target.backup-')), false)
 
-  const previousConflict = process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT
-  process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT = '1'
-  try { await assert.rejects(() => updateBundle(update), /更新失败，已恢复原安装.*任务恢复目标已存在/) }
+  const previousFailure = process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE
+  process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE = '1'
+  try { await assert.rejects(() => updateBundle(update), /更新失败，已恢复原安装/) }
   finally {
-    if (previousConflict === undefined) delete process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT
-    else process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT = previousConflict
+    if (previousFailure === undefined) delete process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE
+    else process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE = previousFailure
   }
   assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
+  assert.equal(readFileSync(join(manager, modernTask), 'utf8'), '新任务结果')
   assert.equal(readdirSync(root).some(name => name.startsWith('artifact-update-target.backup-')), false)
-  assert.deepEqual((await updateBundle({ ...update, dryRun: true })).managerTasks, preview.managerTasks)
   const updated = await updateBundle({ ...onSite, bundleRoot: current.media })
   assert.equal(updated.status, 'updated')
   assert.equal(updated.prepare, 'ok')
-  assert.deepEqual(updated.managerTasks, preview.managerTasks)
-  assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
-  for (const [path, before] of [[taskFile, taskStat], [managerLocal, managerLocalStat]]) {
-    const after = statSync(path)
+  assert.equal(existsSync(join(manager, '.local/tasks')), false)
+  assert.equal(existsSync(join(manager, '.tmp')), false)
+  const rollbackManager = join(updated.backups.dataRoot, '..')
+  for (const [path, before] of [[join(tasks, 'tmp/draft.txt'), taskStat], ['.local', managerLocalStat]]) {
+    const after = statSync(join(rollbackManager, path))
     assert.deepEqual([after.uid, after.gid, after.mode], [before.uid, before.gid, before.mode])
   }
-  assert.deepEqual(readdirSync(join(manager, tasks, 'out')), [])
-  assert.equal(readFileSync(join(secondTask, 'out/deliverable.txt'), 'utf8'), '现场任务交付')
-  assert.equal(readFileSync(join(updated.backups.dataRoot, '..', tasks, 'tmp/draft.txt'), 'utf8'), '原任务草稿')
+  assert.deepEqual(readdirSync(join(rollbackManager, tasks, 'out')), [])
+  assert.equal(readFileSync(join(rollbackManager, '.local/tasks', basename(secondTask), 'out/deliverable.txt'), 'utf8'), '现场任务交付')
+  assert.equal(readFileSync(join(rollbackManager, tasks, 'tmp/draft.txt'), 'utf8'), '原任务草稿')
+  assert.equal(readFileSync(join(rollbackManager, modernTask), 'utf8'), '新任务结果')
   for (const target of [fresh, onSite]) {
     const installedBusiness = join(target.dataRoot, '../business-agents')
     assert.equal(git(installedBusiness, 'rev-parse', 'HEAD'), lockedCommit)
@@ -779,6 +789,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.ok(hashes(older).every(sha => existsSync(join(onSite.dataRoot, store, sha))))
 
   const canonical = deploy(current.media, 'isolated-account/hep-lab')
+  write(join(manager, modernTask), '迁移前结果')
   mkdirSync(join(canonical.prefix, '..'), { recursive: true })
   const migration = { ...canonical, port: undefined, fromPrefix: onSite.prefix, fromDataRoot: onSite.dataRoot }
   const unrelated = join(canonical.prefix, '../other-workspace')
@@ -793,16 +804,18 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   try {
     const preview = await updateBundle({ ...migration, dryRun: true })
     assert.equal(preview.installationRoot, join(canonical.prefix, '..'))
-    assert.deepEqual(preview.managerTasks, updated.managerTasks)
     assert.deepEqual(preview.migratedFrom, { root: join(onSite.prefix, '..'), prefix: onSite.prefix, dataRoot: onSite.dataRoot })
     write(join(onSite.prefix, '.local/applied-components.json'), '旧代际证据')
     write(join(onSite.prefix, '.local/applied-platform.json'), '旧平台快照')
     write(join(onSite.prefix, '.local/component-updates/receipt.json'), '旧回执')
     write(join(onSite.prefix, 'config/hep-platform.env'), `HEP_DATA_ROOT=${onSite.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
-    process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT = '1'
-    try { await assert.rejects(() => updateBundle(migration), /已恢复原安装.*任务恢复目标已存在/) }
-    finally { delete process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT }
-    assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
+    process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE = '1'
+    try { await assert.rejects(() => updateBundle(migration), /已恢复原安装/) }
+    finally {
+      if (previousFailure === undefined) delete process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE
+      else process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE = previousFailure
+    }
+    assert.equal(readFileSync(join(manager, modernTask), 'utf8'), '迁移前结果')
     assert.deepEqual(readdirSync(join(canonical.prefix, '..')), [])
     const migrated = await updateBundle(migration)
     assert.equal(migrated.status, 'updated')
@@ -811,7 +824,8 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
     assert.equal(readFileSync(join(migrated.backups.prefix, '.local/component-updates/receipt.json'), 'utf8'), '旧回执')
     assert.equal(existsSync(join(canonical.prefix, '.local/applied-components.json')), false)
     assert.equal(readFileSync(join(canonical.prefix, 'config/hep-platform.env'), 'utf8'), `HEP_DATA_ROOT=${canonical.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
-    assert.equal(readFileSync(join(canonical.dataRoot, '..', tasks, 'tmp/draft.txt'), 'utf8'), '原任务草稿')
+    assert.equal(existsSync(join(canonical.dataRoot, '..', '.tmp')), false)
+    assert.equal(readFileSync(join(migrated.backups.dataRoot, '..', modernTask), 'utf8'), '迁移前结果')
     const relocatedIdentity = JSON.parse(readFileSync(join(canonical.dataRoot, 'workspace.json')))
     assert.equal(relocatedIdentity.id, oldWorkspaceId)
     assert.ok(relocatedIdentity.legacyRoots.includes(onSite.dataRoot))

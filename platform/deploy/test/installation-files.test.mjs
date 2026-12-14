@@ -53,6 +53,30 @@ test('归档摘要不符时预检中止，恢复目标保持原状', t => {
   assert.equal(existsSync(f.dataRoot), false)
 })
 
+test('灾备只排除管理工作区两处任务目录，仍可恢复旧版归档的任务文件', t => {
+  const f = fixture(t, true)
+  const excluded = ['manager-workspace/.tmp/task/tmp/scratch', 'manager-workspace/.local/tasks/task/out/report']
+  const kept = ['manager-workspace/.local/other', 'manager-workspace/.tmp-keep/file',
+    join(bundlePaths.data, '.local/tasks/keep'), join(bundlePaths.data, '.tmp/keep')]
+  const write = path => {
+    mkdirSync(join(f.installed, path, '..'), { recursive: true })
+    writeFileSync(join(f.installed, path), path)
+  }
+  kept.forEach(write)
+  const originalBytes = backupCapacity(f.location, f.backup).fileBytes
+  excluded.forEach(write)
+  assert.equal(backupCapacity(f.location, f.backup).fileBytes, originalBytes)
+  const current = archiveDirectory('workspace', f.installed, f.backup)
+  const legacy = { ...archiveDirectory('prechange', f.installed, f.backup), id: 'workspace' }
+  for (const [archive, expected, absent] of [[current, kept, excluded], [legacy, [...kept, ...excluded], []]]) {
+    rmSync(f.installed, { recursive: true })
+    restoreDirectories(f.location, f.backup, [archive])
+    for (const path of expected) assert.equal(readFileSync(join(f.installed, path), 'utf8'), path)
+    for (const path of absent) assert.equal(existsSync(join(f.installed, path)), false)
+    assert.equal(readFileSync(f.session, 'utf8'), 'local fixture session')
+  }
+})
+
 test('归档大小回执不符时不改动恢复目标', t => {
   const f = fixture(t)
   const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))

@@ -14,6 +14,7 @@ import { createPlatformModules } from './modules/service.ts'
 import { databaseRpc } from './database/rpc.ts'
 import type {} from './database/config.ts'
 import type {} from './branding-config.ts'
+import { registerTaskFilePrune } from './task-file-prune.ts'
 
 export { createInventoryHandler, createPlatformHandler, inventory } from './platform-rpc.ts'
 export { background } from './modules/service.ts'
@@ -79,4 +80,5 @@ export async function apply(ctx: Context, config: Config) {
   registerShell(ctx, assetRoot, startup, () => databaseEnabled?.() === true)
   await WebApp.apply(ctx, { ...config, publicUrl })
   finishPlatformBootstrap(assetRoot, publicUrl)
+  registerTaskFilePrune(ctx, assetRoot)
 }

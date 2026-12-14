@@ -28,7 +28,7 @@ import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompo
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
-import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory, type ManagerTaskState } from './manager-workspace-state.mts'
+import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './manager-workspace-state.mts'
 import type { FreshDatabaseReport } from './fresh-database.mts'
 
 export interface InstallOptions {
@@ -70,7 +70,6 @@ export interface InstallReport {
   pendingInstances: string[]
   sensitive: boolean
   backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string; database?: string }
-  managerTasks?: ManagerTaskState
   repositories?: Array<{ path: string; declared?: string; actual: string }>
 }
 

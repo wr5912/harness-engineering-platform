@@ -73,6 +73,7 @@ test('C-SSOT-06 只允许控制仓跟踪工作区标记，拒绝强制暂存助�
   write('.hep-lab/sources.json', '{}')
   write('manager-workspace/.manager-workspace', '管理工作区')
   write('manager-workspace/.local/tasks/sample/out/report.md', '临时交付')
+  write('manager-workspace/.tmp/sample/out/report.md', '临时交付')
   write('manager-workspace/handoff/report.md', '根层交接稿')
   write('tests/fixtures/input.pdf', '固定输入')
   git('add', '-f', '.hep-lab/sources.json', 'manager-workspace', 'tests/fixtures/input.pdf')
@@ -80,6 +81,7 @@ test('C-SSOT-06 只允许控制仓跟踪工作区标记，拒绝强制暂存助�
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(item => item.path).sort(), [
     'manager-workspace/.local/tasks/sample/out/report.md',
+    'manager-workspace/.tmp/sample/out/report.md',
     'manager-workspace/handoff/report.md',
   ])
 })

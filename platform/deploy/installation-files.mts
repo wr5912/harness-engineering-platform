@@ -10,6 +10,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { verifyFrozenLfxSources } from '../plugin/src/mcp/lfx-assets.ts'
 import { workspaceLocalPath } from '../paths.mts'
+import { legacyManagerTasksRelativePath, managerTasksRelativePath } from '../manager-task-paths.mts'
 
 export interface InstallationLocation {
   prefix: string
@@ -54,9 +55,15 @@ export function repositoryState(location: InstallationLocation) {
   }))
 }
 
-export function pathBytes(root: string): number {
+function archiveExclusions(id: string): string[] {
+  if (id !== 'workspace') return []
+  return [managerTasksRelativePath, legacyManagerTasksRelativePath].map(path => `./${dirname(bundlePaths.data)}/${path}`)
+}
+
+export function pathBytes(root: string, excluded = new Set<string>()): number {
+  if (excluded.has(root)) return 0
   const stat = lstatSync(root)
-  if (stat.isDirectory()) return readdirSync(root).reduce((total, file) => total + pathBytes(join(root, file)), 0)
+  if (stat.isDirectory()) return readdirSync(root).reduce((total, file) => total + pathBytes(join(root, file), excluded), 0)
   return stat.isFile() ? stat.size : 0
 }
 
@@ -68,7 +75,8 @@ export function backupCapacity(location: InstallationLocation, directory: string
   const canonical = resolve(realpathSync(parent), target.slice(parent.length).replace(/^\//, ''))
   if (canonical !== target) throw new Error('备份目录路径不能包含符号链接')
   const { bsize, bavail } = statfsSync(parent)
-  return { backupDir: target, availableBytes: bsize * bavail, fileBytes: location.roots.reduce((sum, root) => sum + pathBytes(root.path), 0) }
+  const fileBytes = location.roots.reduce((sum, root) => sum + pathBytes(root.path, new Set(archiveExclusions(root.id).map(path => join(root.path, path)))), 0)
+  return { backupDir: target, availableBytes: bsize * bavail, fileBytes }
 }
 
 function compression() {
@@ -82,8 +90,9 @@ export function archiveDirectory(id: string, source: string, destination: string
   const codec = compression()
   const file = `${id}.tar.${codec.extension}`, archive = join(destination, file)
   writeFileSync(archive, '', { mode: 0o600, flag: 'wx' })
+  const exclusions = archiveExclusions(id).map(path => `--exclude=${path}`)
   run('tar', ['--create', '--sparse', '--numeric-owner', '--acls', '--xattrs', '--use-compress-program', codec.program,
-    '--file', archive, '--directory', source, '--', '.'], { timeout: 0 })
+    '--file', archive, '--directory', source, '--anchored', '--no-wildcards', ...exclusions, '--', '.'], { timeout: 0 })
   return { id, file, bytes: lstatSync(archive).size, sha256: sha256File(archive) }
 }
 

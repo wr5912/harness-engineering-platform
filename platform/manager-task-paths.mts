@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, type Stats } from 'node:fs'
 
-export const managerTasksRelativePath = '.local/tasks'
+export const managerTasksRelativePath = '.tmp'
+export const legacyManagerTasksRelativePath = '.local/tasks'
 export const managerTaskSections = ['tmp', 'out'] as const
 
 export function isManagerTaskId(value: unknown): value is string {
