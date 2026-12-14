@@ -31,7 +31,7 @@ assert.ok(mounts.some(item => item.target === '/var/lib/dsh' && item.options.inc
 // 适配层脚本以只读 bind 提供，脚本改动不需要重建镜像；这里核对只读且不可写。
 assert.ok(mounts.some(item => item.target === '/opt/dsh-adapter' && item.options.includes('ro')),
   '/opt/dsh-adapter must be an exact read-only bind mount')
-for (const name of ['verify-load.mjs', 'tree-digest.mjs', 'prepare-verification-home.mjs']) {
+for (const name of ['verify-load.mjs', 'tree-digest.mjs', 'prepare-verification-home.mjs', 'verification-presets.mjs']) {
   assert.ok(existsSync(`/opt/dsh-adapter/${name}`), `${name} must be provided by the adapter mount`)
 }
 assert.throws(() => writeFileSync('/opt/dsh-adapter/.probe', 'forbidden'),

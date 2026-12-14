@@ -8,6 +8,7 @@ import { decodeMountPath, fileSnapshot } from './tree-digest.mjs'
 import { runtimeInstallationClosure, validateFallback } from './prepare-verification-home.mjs'
 import { managedProfileBundles } from './profile-bundles.mjs'
 import { verifyManagedProfileBundles } from './profile-bundle-load.mjs'
+import { verifyEvaluationPresets } from './verification-presets.mjs'
 
 const mode = process.env.DSH_HARNESS_MODE
 if (mode !== 'verification') {
@@ -72,6 +73,7 @@ for (const script of [
   { key: 'verify_load', path: '/opt/dsh-adapter/verify-load.mjs', expected: process.env.DSH_EXPECT_VERIFY_SCRIPT_SHA },
   { key: 'prepare_home', path: '/opt/dsh-adapter/prepare-verification-home.mjs', expected: process.env.DSH_EXPECT_PREPARE_SCRIPT_SHA },
   { key: 'tree_digest', path: '/opt/dsh-adapter/tree-digest.mjs', expected: process.env.DSH_EXPECT_TREE_SCRIPT_SHA },
+  { key: 'verification_presets', path: '/opt/dsh-adapter/verification-presets.mjs', expected: process.env.DSH_EXPECT_PRESETS_SCRIPT_SHA },
 ]) {
   const digest = fileSha(script.path, 64 * 1024)
   if (!script.expected || digest !== script.expected) {
@@ -249,8 +251,10 @@ const closure = runtimeInstallationClosure()
 const linkedFallback = validateFallback(fallbackPath, closure, true)
 const profileRequire = createRequire('/var/lib/dsh/profiles/web/cordis.yml')
 const installAnchor = '/opt/dsh/apps/cli/package.json'
+const installRequire = createRequire(installAnchor)
+const bootPackage = installRequire.resolve('@deepseek-ai/dsh-app-boot')
 const nativeBoot = !linkedFallback || managedBundles.length
-  ? await import(createRequire(installAnchor).resolve('@deepseek-ai/dsh-app-boot')) : undefined
+  ? await import(bootPackage) : undefined
 if (managedBundles.length) {
   const parent = pathToFileURL(manifestPath).href
   const resolved = verifyManagedProfileBundles(manifestPath, managedBundles, {
@@ -325,17 +329,16 @@ for (const marker of source.config_markers) {
     throw new Error(`DSH composed config missing expected marker: ${marker}`)
   }
 }
-for (const preset of ['evaluation-judge', 'scenario-analysis']) {
-  if (!dump.stdout.includes(`preset-${preset}`)) {
-    throw new Error(`declarative ${preset} preset missing from evaluation composition`)
-  }
+const { entryListSchema: schema } = installRequire('@deepseek-ai/cordis-plugin-include')
+const { load } = createRequire(bootPackage)('js-yaml')
+let entries
+try {
+  entries = load(dump.stdout, { schema })
+} catch {
+  // YAML 解析错误可能附带包含凭据的配置片段。
+  throw new Error('DSH composed config could not be parsed with the native entry-list schema')
 }
-
-// 评测组合不开放出厂或用户 Preset 根。
-if (/\bincludeShippedRoot:\s*true\b/.test(dump.stdout) || /\bincludeUserRoot:\s*true\b/.test(dump.stdout)
-  || /\bdefault:\s*cordis\b/.test(dump.stdout)) {
-  throw new Error('verification composition must not expose the shipped cordis preset or a writable preset root')
-}
+const evaluationPresets = verifyEvaluationPresets(entries, source.preset_id, process.env.DSH_EVAL_TARGET_PRESET)
 
 // --dump-config 只展开全局 Profile，不展开每个 Agent Preset 的 agent.cordis.yml。
 // 因此 Guard 仅能在本探针里核对 Preset 声明与挂载文件；实际插件激活须另取证。
@@ -367,6 +370,7 @@ console.log(JSON.stringify({
   controlled_module_resolution: moduleEvidence,
   composed_config_sha256: `sha256:${createHash('sha256').update(dump.stdout).digest('hex')}`,
   expected_markers_present: source.config_markers.length,
+  evaluation_presets: evaluationPresets,
   preset_guard_declaration_present: guardPresent,
   limitations: 'Read-only HOME/Module/.env controls and a locked startup manifest prove only mount and resolution identity, not Plugins/MCP or Preset actually activated; no Agent session, real protocol, final business state, or Release acceptance was tested.',
 }))

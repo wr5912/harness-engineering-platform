@@ -74,6 +74,7 @@ export DSH_WEB_ADAPTER_HOST="$(cd "$task_adapter_dir/../dsh-web" && pwd -P)"
 task_profile_manifest="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field profile_manifest)"
 DSH_WEB_PROFILE_MANIFEST_HOST="$("$task_node" "$task_adapter_dir/profile-compat.ts" "$task_profile_manifest" "$task_temporary_root/web-profile-manifest/package.json")"
 export DSH_WEB_PROFILE_MANIFEST_HOST
+export DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST="$DSH_WEB_PROFILE_MANIFEST_HOST"
 export DSH_WEB_PROFILE_SEED_DIR_HOST="$(dirname -- "$task_profile_manifest")"
 task_seed="$DSH_WEB_PROFILE_SEED_DIR_HOST/web-profile.seed.patch.yml"
 if [[ -f "$task_seed" ]]; then
@@ -99,11 +100,11 @@ if [[ ! -f "$DSH_EVALUATION_WAIT_HOST" ]]; then
   exit 1
 fi
 export DSH_WORKSPACE_HOST="$task_temporary_root/workspace"
+export DSH_WORKSPACE_PATH=/work/harness/workspace
 export DSH_PRESETS_HOST="$task_candidate_root/presets"
 export DSH_MANAGED_HOST="$task_candidate_root/managed"
-task_profile_projection="$(mktemp -d)"
-trap 'rm -rf -- "$task_profile_projection"' EXIT
-chmod 755 "$task_profile_projection"
+task_profile_projection="$task_temporary_root/profile-modules"
+mkdir -m 755 -- "$task_profile_projection"
 task_profile_modules="$("$task_node" "$task_adapter_dir/profile-compat.ts" --profile-bundles \
   "$DSH_WEB_PROFILE_MANIFEST_HOST" "$task_profile_projection")"
 DSH_WEB_PROFILE_MODULES_HOST="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1]).get("directory", ""))' "$task_profile_modules")"
@@ -121,6 +122,7 @@ task_module_deny_sha=""
 task_prepare_script_sha=""
 task_verify_script_sha=""
 task_tree_script_sha=""
+task_presets_script_sha=""
 
 task_user_patch_sha="sha256:$(sha256sum "$task_adapter_dir/verification-home-controls/locked-user.patch.yml" | cut -d ' ' -f 1)"
 task_web_manifest_sha="sha256:$(sha256sum "$DSH_WEB_PROFILE_MANIFEST_HOST" | cut -d ' ' -f 1)"
@@ -130,6 +132,7 @@ task_module_deny_sha="sha256:$(sha256sum "$task_adapter_dir/verification-home-co
 task_prepare_script_sha="sha256:$(sha256sum "$task_adapter_dir/prepare-verification-home.mjs" | cut -d ' ' -f 1)"
 task_verify_script_sha="sha256:$(sha256sum "$task_adapter_dir/verify-load.mjs" | cut -d ' ' -f 1)"
 task_tree_script_sha="sha256:$(sha256sum "$task_adapter_dir/tree-digest.mjs" | cut -d ' ' -f 1)"
+task_presets_script_sha="sha256:$(sha256sum "$task_adapter_dir/verification-presets.mjs" | cut -d ' ' -f 1)"
 
 "$task_python" "$task_adapter_dir/preflight-access.py" \
   "$DSH_WORKSPACE_HOST" "$DSH_PRESETS_HOST" "$DSH_MANAGED_HOST"
@@ -159,18 +162,20 @@ export DSH_IMAGE_TAG="$task_image_ref"
 "$task_node" "$DSH_WEB_ADAPTER_HOST/build.mjs"
 "${task_compose_prefix[@]}" docker compose -f "$task_adapter_dir/verification.compose.yaml" config --quiet
 
-# 先在无卷、无网络的容器中核挂载进来的三脚本身份：脚本来自本目录的只读 bind，
+# 先在无卷、无网络的容器中核对挂载脚本身份：脚本来自本目录的只读 bind，
 # 因此这里核对的是"容器实际读到的字节"与"宿主审查过的字节"一致，而不是镜像是否过期。
 task_mounted_script_hashes="$(docker run --pull never --rm --platform "$task_image_platform_expected" --network none --read-only --user 1000:1000 \
   --mount "type=bind,src=$task_adapter_dir,dst=/opt/dsh-adapter,readonly" \
   --entrypoint sha256sum "$task_image_ref" \
   /opt/dsh-adapter/prepare-verification-home.mjs \
   /opt/dsh-adapter/verify-load.mjs \
-  /opt/dsh-adapter/tree-digest.mjs)"
+  /opt/dsh-adapter/tree-digest.mjs \
+  /opt/dsh-adapter/verification-presets.mjs)"
 for task_script_record in \
   "${task_prepare_script_sha#sha256:} /opt/dsh-adapter/prepare-verification-home.mjs" \
   "${task_verify_script_sha#sha256:} /opt/dsh-adapter/verify-load.mjs" \
-  "${task_tree_script_sha#sha256:} /opt/dsh-adapter/tree-digest.mjs"; do
+  "${task_tree_script_sha#sha256:} /opt/dsh-adapter/tree-digest.mjs" \
+  "${task_presets_script_sha#sha256:} /opt/dsh-adapter/verification-presets.mjs"; do
   if ! awk -v wanted="$task_script_record" '{ if (($1 " " $2) == wanted) found=1 } END { exit !found }' \
     <<<"$task_mounted_script_hashes"; then
     printf 'Mounted adapter scripts differ from the reviewed files in this directory.\n' >&2
@@ -195,5 +200,6 @@ done
   -e "DSH_EXPECT_PREPARE_SCRIPT_SHA=$task_prepare_script_sha" \
   -e "DSH_EXPECT_VERIFY_SCRIPT_SHA=$task_verify_script_sha" \
   -e "DSH_EXPECT_TREE_SCRIPT_SHA=$task_tree_script_sha" \
+  -e "DSH_EXPECT_PRESETS_SCRIPT_SHA=$task_presets_script_sha" \
   -e "DSH_EXPECT_SOURCE_JSON=$task_source_json" \
   --entrypoint node dsh /opt/dsh-adapter/verify-load.mjs

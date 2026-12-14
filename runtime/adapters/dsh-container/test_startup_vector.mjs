@@ -17,6 +17,7 @@ const required = {
   DSH_ADAPTER_HOST: '/tmp/placeholder/adapter',
   DSH_WEB_ADAPTER_HOST: '/tmp/placeholder/dsh-web',
   DSH_WEB_PROFILE_MANIFEST_HOST: '/tmp/placeholder/web-profile.package.json',
+  DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST: '/tmp/placeholder/web-runtime-profile.package.json',
   DSH_WEB_PROFILE_SEED_DIR_HOST: '/tmp/placeholder/profile-seed',
   DSH_MANAGED_PATCH: '/opt/dsh-managed/placeholder.patch.yml',
   DSH_EVALUATION_PATCH: '/opt/dsh-adapter/evaluation-registry.patch.yml',
@@ -61,6 +62,12 @@ for (const mode of ['verification']) {
   assert.ok(config.services.dsh.command.includes('/opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml'))
   assert.ok(config.services.dsh.volumes.some(volume =>
     volume.target === '/opt/dsh-web' && volume.source === required.DSH_WEB_ADAPTER_HOST && volume.read_only))
+  assert.ok(config.services['home-init'].volumes.some(volume =>
+    volume.target === '/opt/dsh-verification-controls/web-profile.package.json'
+      && volume.source === required.DSH_WEB_PROFILE_MANIFEST_HOST && volume.read_only))
+  assert.ok(config.services.dsh.volumes.some(volume =>
+    volume.target === '/var/lib/dsh/profiles/web/package.json'
+      && volume.source === required.DSH_WEB_PROFILE_RUNTIME_MANIFEST_HOST && volume.read_only))
   for (const service of [config.services.dsh, config.services['home-init']]) assert.ok(service.volumes.some(volume =>
     volume.target === evaluationWait && volume.source === required.DSH_EVALUATION_WAIT_HOST && volume.read_only))
   const managedModules = config.services.dsh.volumes.find(volume => volume.target === '/opt/node_modules')

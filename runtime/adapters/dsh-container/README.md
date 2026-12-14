@@ -325,7 +325,7 @@ bash runtime/adapters/dsh-container/verify-load.sh verification
 bash runtime/adapters/dsh-container/verify-load.sh verification --source 'business:<agent-id>@<tag-or-commit>'
 ```
 
-适配层脚本不烘焙进镜像：`prepare-verification-home.mjs`、`verify-load.mjs`、`tree-digest.mjs` 由 Compose 只读挂载到 `/opt/dsh-adapter`。脚本先比对宿主与容器脚本 SHA-256，再比对三棵 Candidate 资产树，并断言 `/work/reference` 与未声明的 `/work/eval-input` 不存在；同时核对挂载模式、HOME 卷、受控 Patch、零字节全局指令、注释 `.env`、module deny-layer、镜像内模块解析与 DSH 配置标识。它只证明挂载身份、模块解析和配置组合，不证明 Plugin 激活、MCP 连接、模型行为或 Research Release 复现。
+Compose 将适配层脚本只读挂载到 `/opt/dsh-adapter`。探针比对受控脚本与三棵资产树的宿主和容器 SHA-256，检查被测容器没有挂载评分材料，并核对 HOME、启动配置及模块解析。它使用 DSH 原生 YAML Schema 读取 `--dump-config`，核对唯一启用的 Preset 注册表、被测来源的默认 Preset 及两个评审 Preset。插件激活、MCP 连接和模型行为由运行态验证取证。
 
 取得一棵精确资产树摘要时，使用 `mutation-receipt.py digest <路径>`。
 
