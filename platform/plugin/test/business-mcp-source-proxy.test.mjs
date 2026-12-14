@@ -7,14 +7,16 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { resolveBusinessInstance } from '@harness-engineering-platform/harness-platform/business-entry-contract'
+import { linkPlatformFixtureModules } from '../../../tests/support/testkit.mts'
 import { Client, StreamableHTTPClientTransport, UriTemplate } from '@modelcontextprotocol/client'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
-import { setEnvironment } from '../../env/config.mts'
-import { writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
-import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../testkit/mcp.mts'
+import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
+import { writeMcpAuthorityProjection } from '@harness-engineering-platform/hep-mcp/credential-projection'
+import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../../tests/support/mcp.mts'
 import { publishedMcpServices } from './fixtures/published-mcp.mjs'
-import { bindPlatformEntry } from '../src/platform-entry.ts'
+import { bindPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 
@@ -22,19 +24,21 @@ const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 async function sourceManager(t) {
   const directory = mkdtempSync(join(tmpdir(), 'business-source-proxy-module-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
-  const { managerSources } = await import('../build.mjs')
+  await linkPlatformFixtureModules(directory)
+  const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
   const output = join(directory, 'bundle', 'manager.mjs')
   await build({ stdin: { contents: [
-    "export * from './src/mcp/manager.ts'",
-    "export { apply as applyPlatform } from './src/mcp/platform-manager.ts'",
-    "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from './src/business-control/core.ts'",
-    "export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
-    "export { BusinessConnection } from '../../packages/business-host/src/runtime.ts'",
-    "export { platformSourceUrl } from './src/business-control/group-link.ts'",
-    "export { McpConfigStore, readMcpSharedToken } from './src/mcp/store.ts'",
+    "export * from '../../packages/host/hep-mcp/src/manager-assembly.ts'",
+    "export { apply as applyPlatform } from '../../packages/host/hep-mcp/src/index.ts'",
+    "export { createPlatformContext } from '../../packages/host/hep-context/src/index.ts'",
+    "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'",
+    "export { BusinessConnection } from '../../packages/runtime/hep-business-runtime/src/index.ts'",
+    "export { platformSourceUrl } from '../../packages/host/hep-mcp/contracts/platform-links.ts'",
+    "export { McpConfigStore } from '../../packages/host/hep-mcp/contracts/configuration-store.ts'",
+    "export { platformMcpConfigurationScope, readPlatformMcpSharedToken as readMcpSharedToken } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'",
   ].join('\n'), resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
   bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
+  alias: { '@harness-engineering-platform/hep-business-control/managed-rpc': fileURLToPath(new URL('../../../packages/host/hep-business-control/src/managed-rpc.ts', import.meta.url)) },
   define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-proxy') } })
   return import(pathToFileURL(output).href)
 }
@@ -114,7 +118,7 @@ async function fixture(t, options = {}) {
     groups: options.compositions ? [{ id: 'inspection-compositions', members: [{
       serverId: 'platform-compositions', names: ['get_composition_details'],
     }] }] : [] }
-  let store = new manager.McpConfigStore(root, () => {})
+  let store = new manager.McpConfigStore(manager.platformMcpConfigurationScope(root), () => {})
   const save = (servers = { source: { apiKey: fixtureState.credential } }) => {
     writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), platformConfig, { schemaVersion: 1, sharedToken: token, servers })
     store.prepareRuntimeCatalog()
@@ -131,7 +135,7 @@ async function fixture(t, options = {}) {
       revision: createHash('sha256').update(JSON.stringify(sourceTokenDigests ?? {})).digest('hex') })
     projectSourceGrants(options.sourcePublication)
     setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
-    store = new manager.McpConfigStore(root, () => {})
+    store = new manager.McpConfigStore(manager.platformMcpConfigurationScope(root), () => {})
     store.prepareRuntimeCatalog()
   }
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
@@ -143,7 +147,7 @@ async function fixture(t, options = {}) {
     source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/source-instance/',
     business_control: { runtime_generation: 'generation-1', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
-  const { binding } = await manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'source-instance' })
+  const { binding } = await resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'source-instance' })
   manager.configureBusinessControlStateRoot(root, join(root, 'state'))
   const control = manager.getBusinessControl(root)
   control.registerInstance(binding)
@@ -163,7 +167,7 @@ async function fixture(t, options = {}) {
     } }, connection: { requestRejection: () => undefined, admit: request => ({ peer: {
       principal: { kind: request.headers['x-test-role'] === 'visitor' ? 'user' : 'owner' },
     } }) }, effect: create => create(), on() {}, provide(name, value) { this[name] = value } })
-  const platform = { ...context(), ...publishedMcpServices(root) }
+  const platform = { ...context(), ...publishedMcpServices(root, manager.createPlatformContext(root)) }
   manager.applyPlatform(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => token } })
   const connection = Object.assign(Object.create(manager.BusinessConnection.prototype), { businessConfig: { assetRoot: root, binding }, control })
   const runtime = { binding, sourceUrl: id => manager.platformSourceUrl(root, id),

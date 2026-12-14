@@ -6,15 +6,18 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
-import { discoverTaskCapabilities } from '../src/tasks/capabilities.ts'
-import { applyTaskAssembly, previewTaskAssembly } from '../src/tasks/assembly.ts'
-import { candidateDigest, sha256 } from '../src/tasks/files.ts'
-import { isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
+import { platformPluginTypeSources } from '../../../packages/host/hep-context/contracts/plugin-catalog.ts'
+import { candidateDigest as evaluationCandidateDigest } from '../../../runtime/adapters/dsh-container/run-record-files.mts'
+import { applyTaskAssembly, previewTaskAssembly } from '../../../packages/host/hep-assets/src/task-assembly.ts'
+import { discoverTaskCapabilities } from '../../../packages/host/hep-assets/src/task-capabilities.ts'
+import { sha256 } from '../../../packages/host/hep-assets/contracts/asset-files.ts'
+import { candidateDigest } from '../../../packages/host/hep-assets/contracts/candidate-files.ts'
+import { isolateBusinessEnvironment, workspaceSnapshot } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
 const program = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
-const adapter = join(program, 'runtime/adapters/dsh-container'), python = process.env.HARNESS_PYTHON || 'python3'
+const adapter = join(program, 'runtime/adapters/dsh-container')
 const sourceId = 'inspection-source', targetId = 'inspection-target'
 const candidate = (root, id) => join(root, 'business-agents/agents', id)
 function write(root, path, body) { const file = join(root, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, body); return file }
@@ -58,6 +61,11 @@ test('装配拒绝退休研究来源，固定 Git 业务资产可复用但不能
   await assert.rejects(previewTaskAssembly(root, { ...input, target_source: `business:${targetId}@capability%2Fv1` }), /只读/)
   write(candidate(root, sourceId), input.files[0].path, '当前未提交草稿。\n')
   const fixed = { ...input, files: [{ ...input.files[0], source: `business:${sourceId}@capability%2Fv1` }] }
+  const controller = new AbortController()
+  const cancelled = applyTaskAssembly(root, fixed, controller.signal)
+  controller.abort()
+  await assert.rejects(cancelled, { code: 'aborted' })
+  assert.equal(existsSync(join(candidate(root, targetId), fixed.files[0].path)), false)
   const receipt = await applyTaskAssembly(root, fixed)
   assert.equal(receipt.source, `business:${targetId}`)
   assert.match(readFileSync(join(candidate(root, targetId), input.files[0].path), 'utf8'), /完整性/)
@@ -74,7 +82,7 @@ test('能力目录读取实际来源和原生 MCP，区分发现与验证并过�
   assert.ok(result.sources[0].plugins.some(plugin => plugin.verification === 'discovered' && plugin.plugin_names.includes('/opt/dsh-managed/local-tool.mjs') && plugin.plugin_ids.includes('inspection-local')))
   assert.equal(result.mcp[0].verification, 'configured'); assert.deepEqual(result.mcp[0].tools, ['list_devices'])
   assert.doesNotMatch(JSON.stringify(result), /do-not-output|private.invalid/)
-  const digest = execFileSync(python, ['-c', 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from run_record import candidate_digest; print(candidate_digest(Path(sys.argv[2])))', adapter, candidate(root, sourceId)], { encoding: 'utf8', env: { ...process.env, HARNESS_PROGRAM_ROOT: program } }).trim()
+  const digest = evaluationCandidateDigest(candidate(root, sourceId))
   assert.equal(result.sources[0].candidate_sha256, digest)
   assert.equal(result.sources[0].candidate_sha256_basis, 'run-content-path-mode')
 })
@@ -98,10 +106,17 @@ test('原生handler从active业务能力发现到装配预览应用及真实文�
   const output = join(root, '.local/handler.mjs')
   mkdirSync(join(root, 'plugin'))
   symlinkSync(join(program, 'platform/plugin/node_modules'), join(root, 'plugin', 'node_modules'), 'dir')
-  await build({ entryPoints: [join(program, 'platform/plugin/src/agents/index.ts')], outfile: output,
+  const publicSources = platformPluginTypeSources(program)
+  await build({ entryPoints: [join(program, 'apps/cli/agent-management.mts')], outfile: output,
+    plugins: [{ name: 'platform-public-sources', setup(build) {
+      build.onResolve({ filter: /^@harness-engineering-platform\// }, ({ path }) => {
+        const source = publicSources[path]?.[0]
+        return source ? { path: source } : undefined
+      })
+    } }],
     bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-  const { createAgentsHandler } = await import(output)
-  const sourceBefore = workspaceSnapshot(candidate(root, sourceId)), handler = createAgentsHandler(root)
+  const { createBusinessAgentsHandler } = await import(output)
+  const sourceBefore = workspaceSnapshot(candidate(root, sourceId)), handler = createBusinessAgentsHandler(root)
   const call = async (action, payload) => {
     const result = await handler(action, payload, new AbortController().signal)
     assert.equal(result.ok, true, JSON.stringify(result))

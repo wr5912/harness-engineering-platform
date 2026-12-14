@@ -1,23 +1,18 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
+import { probeExternal } from '@harness-engineering-platform/hep-instances/instance-access'
+import { discoverExternal } from '../../../packages/host/hep-instances/src/external/discovery.ts'
+import * as registry from '../../../packages/host/hep-instances/src/external/registry.ts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
 
-const buildRoot = mkdtempSync(join(tmpdir(), 'external-discovery-build-'))
-await Promise.all(['registry', 'discovery', 'adapters'].map(name => build({ entryPoints: [`src/instances/external/${name}.ts`], outfile: join(buildRoot, `${name}.mjs`), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })))
-const registry = await import(`file://${join(buildRoot, 'registry.mjs')}`)
-const { discoverExternal } = await import(`file://${join(buildRoot, 'discovery.mjs')}`)
-const { probeExternal } = await import(`file://${join(buildRoot, 'adapters.mjs')}`)
 const require = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-gateway/package.json'))
 const { WebSocketServer } = require('ws')
-process.on('exit', () => rmSync(buildRoot, { recursive: true, force: true }))
 const signal = () => new AbortController().signal
 let serial = 0
 function dataRoot(t) {

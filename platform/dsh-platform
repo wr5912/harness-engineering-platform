@@ -4,7 +4,9 @@ root=$(dirname -- "$0")
 scope=all
 case "${1:-}" in
   ''|-h|--help|status|stop|autostart) scope=--node-only ;;
+  start|restart) scope=--platform-start ;;
   prepare)
+    scope=--platform-prepare
     for arg in "$@"; do
       if [ "$arg" = --build-only ] || [ "$arg" = --business-only ]; then scope=--node-only; fi
     done
@@ -14,4 +16,4 @@ load_hep_tools() {
   . "$root/tool-env.sh"
 }
 load_hep_tools "$scope"
-exec "$HEP_NODE" "$HEP_ROOT/platform/lifecycle.mts" "$@"
+exec "$HEP_NODE" "$HEP_ROOT/apps/cli/platform.mts" "$@"

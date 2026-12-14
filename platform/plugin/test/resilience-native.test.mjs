@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../test/resilience-program.mts'
+import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))

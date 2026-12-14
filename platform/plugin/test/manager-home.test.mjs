@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { managerHome } from '../src/manager-home.ts'
+import { managerHome } from '@harness-engineering-platform/hep-context/manager-home'
 
 test('环境中的管理 HOME 只覆盖所属数据根，跨工作区安装与备份按目标解析', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-home-scope-'))

@@ -7,16 +7,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { build } from 'esbuild'
-
-const bundled = mkdtempSync(join(tmpdir(), 'models-handler-module-'))
-mkdirSync(join(bundled, 'node_modules'))
-symlinkSync(new URL('../node_modules/zod', import.meta.url), join(bundled, 'node_modules/zod'), 'dir')
-await build({ entryPoints: [new URL('../src/models/index.ts', import.meta.url).pathname], outfile: join(bundled, 'index.mjs'),
-  bundle: true, platform: 'node', format: 'esm' })
-const { createModelsHandler } = await import(`file://${join(bundled, 'index.mjs')}`)
-import { readEnv } from '../../env/config.mts'
-test.after(() => rmSync(bundled, { recursive: true, force: true }))
+import { createModelsHandler } from '../../../packages/host/hep-instances/src/model-rpc.ts'
+import { acquireManagedModelPolicyLock } from '../../../runtime/adapters/dsh-container/managed-instance-host-lock.mts'
+import { readEnv } from '@harness-engineering-platform/hep-context/environment'
 
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 const one = { provider: 'provider-a', model: 'model-one' }
@@ -32,15 +25,20 @@ const catalog = { default: one, routableProviders: ['provider-a', 'provider-b', 
   { id: 'disabled-provider', name: 'Disabled', models: [{ id: 'disabled-model' }] },
 ] }
 
-async function holdLock(t, file) {
-  const child = spawn('python3', ['-c', `import fcntl,sys
-with open(sys.argv[1], 'a+') as stream:
- fcntl.flock(stream, fcntl.LOCK_EX)
- print('locked', flush=True)
- sys.stdin.read()
-`, file])
+async function holdLock(t, path, mode = 'config') {
+  const policy = new URL('../../../runtime/adapters/dsh-container/managed-instance-host-lock.mts', import.meta.url).href
+  const fileLock = import.meta.resolve('@harness-engineering-platform/hep-context/config-lock')
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { acquireManagedModelPolicyLock } from ${JSON.stringify(policy)}
+    import { openConfigLock, tryConfigLock } from ${JSON.stringify(fileLock)}
+    const [path, mode] = process.argv.slice(1)
+    if (mode === 'policy') await acquireManagedModelPolicyLock(path, 3000, new AbortController().signal)
+    else if (!tryConfigLock(openConfigLock(path))) throw new Error('fixture lock busy')
+    console.log('locked')
+    process.stdin.resume()
+  `, path, mode])
   t.after(() => child.kill('SIGKILL'))
-  await once(child.stdout, 'data')
+  await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(([code]) => assert.fail(`锁进程提前退出 ${code}`))])
   return child
 }
 
@@ -162,6 +160,8 @@ test('配置额外字段、超大文件和符号链接拒绝加载；持锁不�
   assert.equal((await fx.rpc('list')).error.code, 'invalid_asset')
   writeFileSync(fx.file, JSON.stringify({ schema_version: '1.2', default: { ...one, hidden: 'value' } }))
   assert.equal((await fx.rpc('list')).error.code, 'invalid_asset')
+  writeFileSync(fx.file, `{"schema_version":"1.2","default":null,"default":${JSON.stringify(one)}}`)
+  assert.equal((await fx.rpc('list')).error.code, 'invalid_asset')
   writeFileSync(fx.file, `${' '.repeat(16 * 1024)}\n`)
   assert.equal((await fx.rpc('list')).error.code, 'invalid_asset')
   rmSync(fx.file)
@@ -180,11 +180,13 @@ test('配置额外字段、超大文件和符号链接拒绝加载；持锁不�
   assert.equal((await fx.rpc('list')).ok, true)
 })
 
-test('平台保存与 Python 启动共用内核锁，持有者崩溃后自动继续且不删除文件', async t => {
+test('平台保存与原生启动共用内核锁，持有者崩溃后自动继续且不删除文件', async t => {
   const fx = fixture(t)
   mkdirSync(dirname(fx.file), { recursive: true })
   const lock = join(fx.root, 'config/.business-model-policy.lock')
-  const holder = await holdLock(t, lock)
+  const holder = await holdLock(t, fx.root, 'policy')
+  const signal = new AbortController().signal
+  await assert.rejects(acquireManagedModelPolicyLock(fx.root, 5, signal), /业务模型设置/)
   let finished = false
   const saving = fx.rpc('saveBusinessDefault', { selection: one, revision: sha256('') }).then(value => { finished = true; return value })
   await delay(100)
@@ -193,6 +195,8 @@ test('平台保存与 Python 启动共用内核锁，持有者崩溃后自动继
   await once(holder, 'close')
   assert.equal((await saving).ok, true)
   assert.equal(existsSync(lock), true)
+  const release = await acquireManagedModelPolicyLock(fx.root, 10, signal)
+  release()
   assert.deepEqual((await fx.rpc('list')).value.business_default, one)
 })
 
@@ -202,8 +206,7 @@ test('并发进程用同一修订版保存默认模型时只有一方成功', as
   writeFileSync(script, `import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-const [bundle, root, revision, label, hold] = process.argv.slice(2)
+const [source, root, revision, label, hold] = process.argv.slice(2)
 if (hold === 'hold') {
   const original = fs.renameSync
   fs.renameSync = (...args) => {
@@ -215,7 +218,7 @@ if (hold === 'hold') {
   }
   syncBuiltinESMExports()
 }
-const { createModelsHandler } = await import(pathToFileURL(bundle).href)
+const { createModelsHandler } = await import(source)
 const selected = { provider: 'provider-a', model: 'model-' + label }
 const catalog = { default: selected, routableProviders: ['provider-a'], failures: [], groups: [
   { id: 'provider-a', models: [{ id: 'model-a' }, { id: 'model-b' }] },
@@ -225,8 +228,9 @@ const call = createModelsHandler(root, { modelCatalog: async () => catalog, prov
 const response = await call('saveBusinessDefault', { selection: selected, revision }, new AbortController().signal)
 console.log(JSON.stringify(response))
 `)
+  const source = new URL('../../../packages/host/hep-instances/src/model-rpc.ts', import.meta.url).href
   const run = (label, hold) => {
-    const child = spawn(process.execPath, [script, join(bundled, 'index.mjs'), fx.root, sha256(''), label, hold ? 'hold' : 'free'])
+    const child = spawn(process.execPath, ['--experimental-transform-types', script, source, fx.root, sha256(''), label, hold ? 'hold' : 'free'])
     let output = '', errors = ''
     child.stdout.on('data', data => { output += data })
     child.stderr.on('data', data => { errors += data })

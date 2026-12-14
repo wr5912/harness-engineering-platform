@@ -9,10 +9,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { McpConfigStore } from '../../src/mcp/store.ts'
-import { writeMcpFixture } from '../../../testkit/mcp.mts'
-import { managerSources } from '../../build.mjs'
-import { openApiEvidencePath } from '../../../testkit/acceptance-evidence.mts'
+import { McpConfigStore } from '../../../../packages/host/hep-mcp/contracts/configuration-store.ts'
+import { platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
+import { writeMcpFixture } from '../../../../tests/support/mcp.mts'
+import { managerSources } from '../../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
+import { openApiEvidencePath } from '../../../../tests/support/acceptance-evidence.mts'
 
 const { chromium } = await import(pathToFileURL(process.env.HEP_BROWSER_DRIVER).href)
 const output = openApiEvidencePath('browser', process.env.HEP_BROWSER_EVIDENCE)
@@ -26,7 +27,7 @@ try {
   await mkdir(output, { recursive: true })
   await symlink(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(directory, 'node_modules'), 'dir')
   process.env.HARNESS_DSH_ENTRY ??= fileURLToPath(new URL('../../package.json', import.meta.url))
-  await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'ts' },
+  await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'ts' },
     outfile: join(directory, 'server.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const manager = await import(pathToFileURL(join(directory, 'server.mjs')))
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=local-browser-acceptance',
@@ -46,11 +47,11 @@ try {
   const asset = join(directory, 'data')
   await mkdir(join(asset, 'config'), { recursive: true })
   writeMcpFixture(join(asset, 'mcp/manager.json'), { servers: [], groups: [], sharedToken: 'a'.repeat(64) })
-  const store = new McpConfigStore(asset, () => {})
+  const store = new McpConfigStore(platformMcpConfigurationScope(asset), () => {})
   const routes = [], context = { webServer: { register: route => { routes.push(route); return () => {} }, publicPath: path => '/hep' + path },
     connection: { requestRejection: () => undefined }, effect(fn) { const dispose = fn(); if (dispose) disposers.push(dispose) }, on: () => {}, provide(name, value) { this[name] = value } }
   manager.apply(context, { servers: { get: () => store.view().value.servers }, groups: { get: () => [] }, sharedToken: { get: () => store.view().value.sharedToken } })
-  await build({ stdin: { contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import { Manager } from 'harness-mcp-manager-client';
+  await build({ stdin: { contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import { Manager } from '@harness-engineering-platform/hep-mcp/manager-client';
     function Host() { const [state,setState]=React.useState(null); const read=async()=>{const value=await(await fetch('/form')).json();setState({status:'ready',writable:true,...value})};
       React.useEffect(()=>{void read()},[]); const write=async(ops,revision)=>{const result=await(await fetch('/form',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ops,revision})})).json();await read();return result};
       return <Manager form={{state}} write={write}/> }

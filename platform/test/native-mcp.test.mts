@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 const program = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '')
 const adapter = join(program, 'runtime/adapters/dsh-container')
 const entry = join(program, 'platform/hep')
+const deploy = join(program, 'platform/dsh-deploy')
 const execute = promisify(execFile)
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
 
@@ -58,7 +59,8 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
     }
     if (existsSync(join(data, 'workspace.json'))) {
       rmSync(join(data, '.local/runtime-images/registry.json'), { force: true })
-      await live(['runtime-image-sync'])
+      const { stdout } = await execute(deploy, ['runtime-image-sync', '--program-root', program, '--data-root', data], { env, cwd: program, timeout: 180_000 })
+      assert.deepEqual(JSON.parse(stdout), { protected_image_ids: [], warnings: [] }, '本次工作区镜像引用已清理')
     }
     rmSync(root, { recursive: true, force: true })
   })
@@ -348,7 +350,7 @@ fi
 exec "${dockerPath}" "$@"
 `, { mode: 0o700 })
   const confirmed = [...migrate, '--replace', '--expected-native-mcp-home-digest', planned.digest]
-  const failure = run(process.execPath, [join(program, 'platform/hep.mts'), 'instance', '--repo', data, ...confirmed], 90_000,
+  const failure = run(process.execPath, [join(program, 'apps/cli/hep.mts'), 'instance', '--repo', data, ...confirmed], 90_000,
     { ...env, PATH: dirname(shim) + ':' + env.PATH })
   assert.notEqual(failure.status, 0)
   assert.match(failure.stderr, /fixture-compose-up-failure/)

@@ -32,6 +32,7 @@
     "C-DEP-03",
     "C-DEP-04",
     "C-DEP-06",
+    "C-DEP-07",
     "C-CON-07",
     "C-CFG-01",
     "C-CFG-02",
@@ -41,18 +42,30 @@
   ],
   "test_suites": {
     "test-unit": [
-      "platform/store/test/migration-rule.test.mts",
-      "platform/check/plugin-catalog.test.mts",
-      "platform/test/task-files.test.mts",
+      "scripts/check/migration-rule.test.mts",
+      "scripts/check/plugin-catalog.test.mts",
+      "scripts/check/quality-dependencies.test.mts",
+      "scripts/check/distribute.test.mts",
+      "scripts/check/language-boundary.test.mts",
+      "scripts/check/lfx-python.test.mts",
+      "scripts/check/storage-boundary.test.mts",
+      "packages/tooling/hep-deploy/test/profile/prepare.test.mts",
+      "apps/cli/tests/task-files.test.mts",
+      "tests/correction-log.test.mjs",
+      "packages/host/hep-compute-variants/tests/kev-data/test_platform_export.mts",
+      "packages/host/hep-compute-variants/tests/kev-data/test_kev_native_input.mts",
+      "runtime/adapters/dsh-container/test-managed-launch-environment.mts",
+      "runtime/adapters/dsh-container/test-image-*.mts",
+      "runtime/adapters/dsh-container/test-runtime-fonts.mts",
       "platform/mcp/security-operations/src/diagnostic-atoms.test.mjs",
       "platform/mcp/security-operations/src/reports/conclusion.test.mjs",
-      "platform/mcp/security-operations/src/controlled-diagnostic-proposal.test.mjs",
       "platform/mcp/security-operations/src/reports/real-run-render.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{chat-artifact,no-match-report,operations}.offline.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/soc-discovery-errors.test.mjs"
     ],
     "test-composition-contract": [
-      "platform/plugin/test/mcp-composition-providers.test.mjs",
+      "packages/host/hep-mcp/tests/mcp-composition-providers.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/compositions/troubleshooting-business-access/tests/controlled-diagnostic-proposal.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/asset-alerts.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/evaluation-source.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
@@ -60,7 +73,11 @@
       "../manager-workspace/harness-engineering-platform-data/mcp/shared/threat-judgement/tests/published.test.mjs"
     ],
     "test-composition-runtime": [
-      "platform/plugin/test/mcp-composition-version.test.mjs",
+      "tests/platform/hep-mcp/mcp-composition-version.test.mjs",
+      "packages/host/hep-mcp/tests/mcp-lfx-worker-lifecycle.test.mts",
+      "packages/host/hep-mcp/tests/mcp-lfx-worker.test.mts",
+      "../manager-workspace/harness-engineering-platform-data/mcp/compositions/asset-discovery/tests/discovery-graph.test.mts",
+      "../manager-workspace/harness-engineering-platform-data/mcp/compositions/asset-discovery/tests/discovery-native.offline.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/policy-response.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/shared/threat-judgement/tests/{published,incident}.test.mjs"
@@ -69,43 +86,62 @@
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-report-browser.offline.test.mjs"
     ],
     "test-store": [
-      "platform/store/test/core.test.mjs",
-      "platform/store/test/store.test.mjs"
+      "packages/tooling/hep-deploy/test/postgres/core.test.mjs",
+      "tests/platform/hep-persistence-postgres/store.test.mjs"
     ],
-    "test-python": [
-      "platform/test_dsh_platform.py",
-      "platform/test_prebuilt_prepare.py",
-      "tests/**/test_*.py",
-      "runtime/adapters/dsh-container/**/test_*.py",
-      "runtime/research/kev-data/tests/**/test_*.py",
-      "runtime/research/test_evaluation_contract.py",
-      "platform/mcp/lfx/test_runtime.py"
+    "test-lfx-native": [
+      "packages/host/hep-mcp/tests/lfx/native-{graph,component}.test.mts"
     ],
     "test-deploy": [
-      "platform/deploy/test/*.test.mjs"
+      "packages/tooling/hep-deploy/test/*.test.mjs"
     ],
     "test-runtime": [
+      "apps/cli/tests/*.test.mjs",
+      "packages/host/hep-context/tests/{listen-address,runtime-environment}.test.mjs",
       "runtime/adapters/dsh-container/test_*.mjs",
-      "platform/test_lifecycle.mjs",
+      "runtime/adapters/dsh-container/test-sdk-native-model-guard.mts",
+      "tests/platform/lifecycle.test.mjs",
+      "tests/support/testkit.test.mjs",
       "platform/test/*.test.mjs",
       "platform/test/mcp-parity.test.mts",
       "platform/test/native-mcp.test.mts",
       "platform/test/compose-rules.test.mts",
       "platform/test/storage-gc.test.mts",
-      "platform/bootstrap/*.test.mjs",
+      "packages/tooling/hep-deploy/test/{bootstrap,profile}/*.test.mjs",
+      "packages/tooling/hep-deploy/test/dsh/*.test.mjs",
       "runtime/adapters/dsh-web/test/*.test.mjs"
     ],
     "test-plugin": [
+      "examples/cross-framework/tests/*.test.mjs",
       "platform/plugin/test/*.test.mjs",
+      "tests/platform/hep-assets/*.test.mjs",
+      "tests/platform/hep-assistant-tools/*.test.mjs",
+      "tests/platform/hep-business-control/*.test.mjs",
+      "tests/platform/hep-client/*.test.mjs",
+      "tests/platform/hep-compute-variants/training-provider-entry.test.mjs",
+      "tests/platform/hep-document-parser/*.test.mjs",
+      "tests/platform/hep-engineering/*.test.mjs",
+      "tests/platform/hep-evaluation/*.test.mjs",
+      "tests/platform/hep-feedback/*.test.mjs",
+      "tests/platform/hep-instances/*.test.mjs",
+      "tests/platform/hep-mcp/*.test.mjs",
+      "tests/platform/hep-persistence-postgres/platform-persistence-postgres.test.mjs",
+      "tests/platform/hep-sdk/*.test.mjs",
+      "tests/platform/hep-web/*.test.mjs",
+      "tests/delivery/*.test.mjs",
+      "packages/{host,provider,client,runtime}/*/tests/**/*.test.mjs",
+      "packages/{host,provider,client,runtime}/*/tests/**/*.test.mts",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-soc-body.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-bridge.test.mjs"
     ],
     "test-feedback": [
-      "platform/plugin/test/feedback.test.mjs",
-      "platform/plugin/test/evaluation-cases.test.mjs",
-      "platform/plugin/test/evaluation-cases-client.test.mjs",
-      "platform/plugin/test/assistant-action-catalog.test.mjs",
-      "platform/plugin/test/assistant-business-assets.test.mjs"
+      "tests/platform/hep-feedback/*.test.mjs",
+      "tests/platform/hep-evaluation/cases.test.mjs",
+      "packages/runtime/hep-business-feedback/tests/plugin.test.mjs",
+      "packages/client/hep-business-feedback-client/tests/client.test.mjs",
+      "packages/client/hep-platform-client/tests/evaluation-cases-client.test.mjs",
+      "packages/host/hep-assistant-tools/tests/assistant-action-catalog.test.mjs",
+      "packages/host/hep-assistant-tools/tests/assistant-business-assets.test.mjs"
     ],
     "resilience": [
       "platform/test/resilience-supervisor.test.mts",
@@ -113,7 +149,18 @@
       "platform/test/resilience-postgres.test.mts"
     ],
     "test-research": [
-      "runtime/research/test_*.mjs"
+      "runtime/research/test_*.mjs",
+      "runtime/research/test_*.mts",
+      "scripts/check/validate-repository.test.mjs",
+      "packages/host/hep-evaluation/tests/test_evaluation_contract.mjs",
+      "tests/platform/hep-evaluation/test_validate_experiment.mjs",
+      "packages/host/hep-evaluation/tests/test_ir_review.mjs",
+      "packages/host/hep-evaluation/tests/test_ir_review_evidence.mjs",
+      "packages/host/hep-evaluation/tests/test_platform_replay_input.mjs",
+      "packages/host/hep-compute-variants/tests/test_kev_serving.mjs",
+      "packages/host/hep-compute-variants/tests/test_kev_training_provider.mjs",
+      "packages/host/hep-compute-variants/tests/test_training_ssh.mjs",
+      "packages/host/hep-compute-variants/tests/kev-data/test_*.mts"
     ]
   }
 }

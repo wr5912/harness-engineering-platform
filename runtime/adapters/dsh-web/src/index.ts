@@ -1,11 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Worker } from 'node:worker_threads'
-import { isSitePath } from '../../../../platform/paths.mts'
+import { isSitePath } from '../../../../packages/host/hep-context/contracts/paths.ts'
 export { transformClientUrls } from './client-urls.ts'
 
-type Handler = (req: IncomingMessage, res: ServerResponse) => any
+type Handler = (req: IncomingMessage, res: ServerResponse, peer?: unknown) => void | Promise<void>
+type AuthPolicy = 'anonymous' | 'required' | 'deny'
+type AuthRequest = { url: URL }
+type Authorization = AuthPolicy | ((request: AuthRequest) => AuthPolicy)
+type Fallback = { auth?: Authorization } & ({ handler: Handler } | { resource: (request: Request, peer?: any) => Promise<Response> })
 
-/** 在原生注册边界挂载站点；协议、路由所有者与流式响应继续由 DSH 执行。 */
 export function createMountedWebServer(NativeWebServer: any, basePath: string, productTitle?: string, configSchema = NativeWebServer.Config): any {
   if (!isSitePath(basePath)) throw new Error(`无效 Web 基址：${basePath}`)
   const prefix = basePath.slice(0, -1)
@@ -37,7 +40,6 @@ export function createMountedWebServer(NativeWebServer: any, basePath: string, p
       this.clientRequests.clear()
     }
 
-    /** 大插件包的 AST 解析不占用承载业务租约与控制握手的主线程。 */
     private transformClient(source: string): Promise<string> {
       if (this.clientClosed) return Promise.reject(new Error('Web 服务已关闭'))
       if (!this.clientWorker) {
@@ -71,41 +73,61 @@ export function createMountedWebServer(NativeWebServer: any, basePath: string, p
       req.url = (req.url ?? '/').slice(prefix.length) || '/'
     }
 
+    private logicalUrl(input: URL): URL {
+      const url = new URL(input)
+      url.pathname = url.pathname.slice(prefix.length) || '/'
+      return url
+    }
+
+    private routeAuth(auth: Authorization | undefined): Authorization | undefined {
+      if (typeof auth !== 'function') return auth
+      return request => auth({ ...request, url: this.logicalUrl(request.url) })
+    }
+
     private resource(resource: (request: Request, peer?: any) => Promise<Response>) {
-      return (request: Request, peer?: any) => {
-        const url = new URL(request.url)
-        url.pathname = url.pathname.slice(prefix.length) || '/'
-        return resource(new Request(url, request), peer)
-      }
+      return (request: Request, peer?: any) => resource(new Request(this.logicalUrl(new URL(request.url)), request), peer)
+    }
+
+    readResource(request: Request, peer: unknown): Promise<Response> {
+      const url = new URL(request.url)
+      url.pathname = this.publicPath(url.pathname)
+      return super.readResource(new Request(url, request), peer)
     }
 
     register(route: any): () => void {
+      const mounted = { ...route, path: this.publicPath(route.path), auth: this.routeAuth(route.auth) }
       if (route.resource) {
         const resource = route.kind === 'prefix' && route.path === '/plugins'
           ? async (request: Request, peer?: any) => this.clientResponse(request, await route.resource(request, peer))
           : route.resource
-        return super.register({ ...route, path: this.publicPath(route.path), resource: this.resource(resource) })
+        return super.register({ ...mounted, resource: this.resource(resource) })
       }
       const handler: Handler = route.kind === 'prefix' && route.path === '/plugins'
         ? (req, res) => this.serveClients(req, res)
         : route.handler
-      return super.register({ ...route, path: this.publicPath(route.path), handler: (req: IncomingMessage, res: ServerResponse) => {
+      return super.register({ ...mounted, handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => {
         this.logical(req)
-        return handler(req, res)
+        return handler(req, res, peer)
       } })
     }
 
     registerUpgrade(route: any): () => void {
-      return super.registerUpgrade({ ...route, path: this.publicPath(route.path), handler: (req: IncomingMessage, socket: any, head: Buffer) => {
+      return super.registerUpgrade({ ...route, path: this.publicPath(route.path), auth: this.routeAuth(route.auth), handler: (req: IncomingMessage, socket: any, head: Buffer, peer?: unknown) => {
         this.logical(req)
-        return route.handler(req, socket, head)
+        return route.handler(req, socket, head, peer)
       } })
     }
 
-    registerFallback(handler: Handler | { resource: (request: Request, peer?: any) => Promise<Response> }): () => void {
-      if (typeof handler !== 'function') {
-        const resource = this.resource(handler.resource)
-        return super.registerFallback({ resource: (request: Request, peer?: any) => {
+    registerFallback(input: Handler | Fallback): () => void {
+      const fallback: Fallback = typeof input === 'function' ? { handler: input } : input
+      const mappedAuth = this.routeAuth(fallback.auth)
+      const auth = (request: AuthRequest): AuthPolicy => {
+        if (!request.url.pathname.startsWith(basePath)) return 'anonymous'
+        return typeof mappedAuth === 'function' ? mappedAuth(request) : mappedAuth ?? 'required'
+      }
+      if ('resource' in fallback) {
+        const resource = this.resource(fallback.resource)
+        return super.registerFallback({ auth, resource: (request: Request, peer?: any) => {
           const url = new URL(request.url)
           if ((url.pathname === '/' || url.pathname === prefix) && ['GET', 'HEAD'].includes(request.method)) {
             return new Response(null, { status: 302, headers: { location: basePath + url.search, 'cache-control': 'no-store' } })
@@ -114,7 +136,7 @@ export function createMountedWebServer(NativeWebServer: any, basePath: string, p
           return resource(request, peer)
         } })
       }
-      return super.registerFallback((req: IncomingMessage, res: ServerResponse) => {
+      return super.registerFallback({ auth, handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => {
         const raw = req.url ?? '/'
         const at = raw.indexOf('?')
         const path = at < 0 ? raw : raw.slice(0, at)
@@ -125,15 +147,13 @@ export function createMountedWebServer(NativeWebServer: any, basePath: string, p
         }
         if (!path.startsWith(basePath)) { res.writeHead(404); res.end(); return }
         this.logical(req)
-        return handler(req, res)
-      })
+        return fallback.handler(req, res, peer)
+      } })
     }
 
-    /** 原生 Fetch 与旧 Node 路由共用客户端出口，其他资源与失败响应保持原合同。 */
     private async clientResponse(request: Request, response: Response): Promise<Response> {
       if (!response.ok || !/(?:javascript|ecmascript)/.test(response.headers.get('content-type') ?? '')) return response
       const headers = new Headers(response.headers)
-      // 新入口不复用旧 immutable 响应，转换器重启或 HMR 后均重新取实际字节。
       headers.set('cache-control', 'no-store')
       headers.delete('content-length')
       let body: string | undefined
@@ -143,7 +163,6 @@ export function createMountedWebServer(NativeWebServer: any, basePath: string, p
         let code = this.clientSources.get(key)
         if (code === undefined) {
           code = this.transformClient(source).then(code => {
-            // 当前原生布局在构建时固定产品名；平台沿原有标题投影更换品牌。
             return productTitle === undefined ? code : code.replace('const productTitle = "DeepSeek Harness";', `const productTitle = ${JSON.stringify(productTitle)};`)
           })
           this.clientSources.set(key, code)
@@ -166,7 +185,6 @@ export function createMountedWebServer(NativeWebServer: any, basePath: string, p
   }
 }
 
-/** 保留既有明确配置的 IPv4 LAN 监听；未来网关私网部署使用原生具体地址。 */
 export function legacyLanConfig(NativeWebServer: any, z: any): any {
   return z.object({
     ...NativeWebServer.Config.dict,

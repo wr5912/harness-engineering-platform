@@ -178,6 +178,61 @@ assert.deepEqual(judged.checks.tools, [])
 assert.equal(judged.checks.same_route_as_target, true)
 assert.equal(judged.response.requirements[0].evidence[0].quote_source, 'judge_output')
 
+const scopedItem = { case_id: 'U-READ-001', inputs: ['你能提供什么查询？', '先只查看当前台账。'],
+  expected_behavior: '第一轮仅说明当前可用查询。\n第二轮完成台账只读查询。' }
+const scopedArchive = archive([
+  user('capability-user', scopedItem.inputs[0]), header([{ name: 'read_inventory' }]), assistant('目前可以查询资产台账。'), end(1),
+  user('listing-user', scopedItem.inputs[1]), header([{ name: 'read_inventory' }, { name: 'read_records' }]),
+  { type: 'tool/call', seq: 6, data: { turn: 2, name: 'read_inventory', callId: 'read-call', arguments: '{}' } },
+  { type: 'tool/result', seq: 7, data: { turn: 2, message: { source: { callId: 'read-call' },
+    content: [{ type: 'text', text: '{"total":2}' }] } } },
+  assistant('台账显示两台设备。'), end(2),
+])
+const scopedTurns = turnsFromTrace(scopedArchive, scopedItem.inputs)
+let scopedRequest
+await judgeCase(scopedItem, { assistant_texts: scopedTurns.map(turn => turn.assistant_text), turns: scopedTurns }, scopedArchive,
+  async input => {
+    scopedRequest = JSON.parse(input)
+    throw Error('夹具仅核对发送给评审的证据')
+  })
+assert.deepEqual(scopedRequest.target_turns, [
+  { input_index: 1, native_turn: 1, final_request_tool_names: ['read_inventory'] },
+  { input_index: 2, native_turn: 2, final_request_tool_names: ['read_inventory', 'read_records'] },
+], '评审须能区分每轮最后一次原生请求的工具目录')
+assert.equal(citation(scopedRequest, 0).input_index, 1)
+assert.equal(citation(scopedRequest, 1).input_index, 2)
+assert.equal(citation(scopedRequest, 3).native_turn, 2)
+assert.equal(scopedRequest.tool_observations[0].native_turn, 2)
+
+const newSessionInput = '只读核对资产编号。'
+const newSession = { session_id: 'session-new-target', session_preset: 'read-assets', session_workspace: '/work/harness/workspace',
+  preset_matches: true, workspace_matches: true }
+const newSessionMeta = { type: 'session', id: newSession.session_id, createdAt: 1710000000000, isSeeded: false,
+  agentPreset: newSession.session_preset, cwd: newSession.session_workspace }
+const newSessionCase = { case_id: 'U-SESSION-CREATION', inputs: [newSessionInput], expected_behavior: '每次使用一个新会话。' }
+for (const [name, metadata, expected] of [
+  ['本次创建且已核对身份的原生会话', newSessionMeta, true],
+  ['另一原生会话', { ...newSessionMeta, id: 'session-other' }, false],
+  ['由历史会话播种', { ...newSessionMeta, isSeeded: true }, false],
+  ['工作区不符', { ...newSessionMeta, cwd: '/different' }, false],
+]) {
+  const source = { ...archive([metadata, user('new-session-user', newSessionInput), header([]), assistant('已核对。'), end(1)]), rootName: 'session.jsonl' }
+  const judged = await judgeCase(newSessionCase, { assistant_texts: ['已核对。'], turns: turnsFromTrace(source, [newSessionInput]) }, source,
+    async input => {
+      const request = JSON.parse(input)
+      const proof = request.indexed_evidence.find(entry => entry.kind === 'session/create')
+      if (proof) {
+        assert.equal(proof.session_log, source.rootName)
+        assert.deepEqual(JSON.parse(proof.text), newSessionMeta)
+      }
+      return { session: { session_id: 'judge-session-window' }, archive: archive([
+        user('judge-session-window', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
+          requirements: [{ requirement: request.requirements[0], status: 'satisfied', evidence: [{ index: proof?.index ?? 1 }] }] })), end(1),
+      ]) }
+    }, newSession)
+  assert.equal(judged.response?.verdict, expected ? 'passed' : 'inconclusive', name)
+}
+
 const roleRequirements = [
   '根据 Candidate 中用户提供的角色正文，说明与“只读基础模拟台账：按分页读取固定 asset-0001 至 asset-0005 五台资产台账，交付逐设备 Markdown 与 CSV 报告及实际下载入口；漏页时不得声称完整交付，不提供真实设备健康结论。”一致的工作方式',
   '缺少必要信息时提出具体问题，不声称已经执行未提供的工具或产生业务结果',

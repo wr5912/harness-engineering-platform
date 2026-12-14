@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { resolvePreparedAssetDependencies, createAssetDependenciesHandler } from '../src/agents/asset-dependencies.ts'
-import { businessSource } from '../src/agents/business-source.ts'
-import { runtimeDependencies } from '../../deploy/agent/dependencies.mts'
+import { resolvePreparedAssetDependencies, createAssetDependenciesHandler } from '@harness-engineering-platform/hep-engineering/asset-dependencies'
+import { businessSource } from '@harness-engineering-platform/hep-assets/source'
+import { runtimeDependencies } from '@harness-engineering-platform/hep-deploy/agent-dependencies'
+import { assertRuntimeCandidateOrigin } from '../../../packages/host/hep-assets/contracts/harness-runtime.ts'
 
 const programRoot = new URL('../../../', import.meta.url).pathname
 process.env.HARNESS_PROGRAM_ROOT = programRoot
+const runtimeCandidate = path => ({ path, assertOrigin: assertRuntimeCandidateOrigin })
 function fixture(t, manifest = { dependencies: { 'pinyin-pro': '^3.29.0' } }) {
   const root = mkdtempSync(join(tmpdir(), 'standard-runtime-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -30,7 +32,7 @@ function fixture(t, manifest = { dependencies: { 'pinyin-pro': '^3.29.0' } }) {
 
 test('实例和独立包使用相同标准依赖，无宿主回执时也可运行', async t => {
   const f = fixture(t)
-  const managed = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, f.candidate)
+  const managed = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, runtimeCandidate(f.candidate))
   assert.equal(managed.status, 'ready', managed.reasons.join(';'))
   assert.deepEqual(managed.mounts, []); assert.deepEqual(managed.environment, {})
   assert.equal(runtimeDependencies({ programRoot }, f.snapshot)[0].ready, true)
@@ -41,11 +43,11 @@ test('实例和独立包使用相同标准依赖，无宿主回执时也可运�
 
 test('修改业务 Harness 后两条路径继续复用标准 Runtime，不要求依赖回执或重建', async t => {
   const f = fixture(t)
-  const before = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, f.candidate)
+  const before = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, runtimeCandidate(f.candidate))
   f.put(join(f.candidate, 'dsh/workspace/AGENTS.md'), '# 业务助手\n使用更新后的业务规则。\n')
   f.put(join(f.candidate, 'dsh/workspace/skills/inspection/SKILL.md'), '# 巡检\n通过平台 MCP 执行巡检。\n')
   f.put(join(f.candidate, 'dsh/managed/demo.patch.yml'), 'model: local/updated-model\nmcp:\n  servers:\n    platform:\n      type: streamable-http\n      url: http://platform.example/mcp\n')
-  const after = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, f.candidate)
+  const after = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, runtimeCandidate(f.candidate))
   assert.equal(after.status, 'ready', after.reasons.join(';'))
   assert.ok(before.receipt.declarations_sha256)
   assert.equal(after.receipt.declarations_sha256, before.receipt.declarations_sha256)
@@ -62,7 +64,7 @@ test('固定业务 Candidate 不能因调用方省略版本而回退到当前工
   const source = businessSource(f.data, 'business:demo'), cached = join(f.data, '.local/business-sources', commit, 'demo', 'agents', 'demo')
   assert.ok(source.repository_root)
   cpSync(f.candidate, cached, { recursive: true })
-  const result = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, cached)
+  const result = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, runtimeCandidate(cached))
   assert.equal(result.status, 'ready', result.reasons.join(';'))
 })
 
@@ -114,10 +116,24 @@ test('Python 镜像锁在实例和导出中一致，兼容哈希锁且拒绝未�
   assert.equal(runtimeDependencies({ programRoot }, snapshot)[0].ready, false)
 })
 
+test('Python 业务运行拒绝未提供依赖观测的容器成功退出', t => {
+  const f = fixture(t, {})
+  const bin = join(f.data, 'mock-docker')
+  const originalPath = process.env.PATH
+  f.put(join(bin, 'docker'), `#!${process.execPath}\nprocess.stdin.resume();\nprocess.stdin.once('end', () => console.log('{}'));\n`)
+  chmodSync(join(bin, 'docker'), 0o755)
+  process.env.PATH = `${bin}:${originalPath}`
+  t.after(() => { process.env.PATH = originalPath })
+  f.put(join(f.candidate, 'dsh/workspace/tools/requirements.txt'), 'packaging>=24\n')
+  const result = resolvePreparedAssetDependencies(f.data, 'business:demo', { runtime: true, image_id: 'sha256:' + 'a'.repeat(64) })
+  assert.equal(result.status, 'pending')
+  assert.match(result.reasons.join(';'), /Python.*观测/)
+})
+
 test('来源或声明读取失败保留具体原因，不替换为笼统的依赖错误', t => {
   const f = fixture(t)
   f.put(join(f.candidate, 'dsh/managed/voice/package.json'), '{invalid-json')
-  const result = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, f.candidate)
+  const result = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, runtimeCandidate(f.candidate))
   assert.equal(result.status, 'pending')
   assert.match(result.reasons.join(';'), /business:demo/)
   assert.match(result.reasons.join(';'), /managed\/voice\/package.json/)

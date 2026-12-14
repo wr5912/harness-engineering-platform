@@ -1,0 +1,36 @@
+{
+  "name": "@harness-engineering-platform/hep-assistant-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "管理助手工具",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./business-cases": "./contracts/business-cases.ts",
+    "./assistant-view": "./contracts/assistant-view.ts",
+    "./repositories": "./contracts/repositories.ts"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-fs": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-assets": "0.1.0",
+    "@harness-engineering-platform/hep-compute-variants": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-document-parser": "0.1.0",
+    "@harness-engineering-platform/hep-evaluation": "0.1.0",
+    "@harness-engineering-platform/hep-mcp": "0.1.0",
+    "@harness-engineering-platform/hep-web": "0.1.0",
+    "zod": "4.6.6"
+  }
+}

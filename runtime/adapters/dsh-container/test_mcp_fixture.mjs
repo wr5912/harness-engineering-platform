@@ -1,4 +1,4 @@
-import { bindPlatformEntry } from '../../../platform/plugin/src/platform-entry.ts'
+import { bindPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { projectMcpFixture, renderMcpFixtureCompose, validateMcpFixture } from './mcp-fixture.mts'
-import { createBusinessRepository, isolateBusinessEnvironment } from '../../../platform/plugin/test/fixtures/business-workspace.mjs'
+import { projectMcpFixture, renderMcpFixtureCompose } from './mcp-fixture.mts'
+import { validateMcpFixture } from '../../../packages/host/hep-evaluation/contracts/mcp-fixture.ts'
+import { createBusinessRepository, isolateBusinessEnvironment } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 

@@ -5,27 +5,22 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { apply as applyNativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
-import { build } from 'esbuild'
-import { overrideProgramRoot } from '../../testkit/index.mts'
-import { createAssistant, redactAssistant } from '../src/assistant/index.ts'
-import { managementSkills } from '../src/assistant/business-assets.ts'
-import { assistantMcp } from '../src/assistant/mcp.ts'
-import { sha256 } from '../src/tasks/files.ts'
-import { workspaceLocalPath } from '../../paths.mts'
-import { assistantActions, assistantActionContract } from '../src/assistant/tool-contracts.ts'
-import { DECISION_EXTRACTION_CONTRACT } from '../src/evaluation/decision-dataset-contract.ts'
-import { businessCasesSchema } from '../src/agents/business-cases.ts'
-import { workspaceIdentity } from '../src/workspace.ts'
-
-const instancesBuild = mkdtempSync(join(tmpdir(), 'assistant-instances-build-'))
-symlinkSync(new URL('../node_modules', import.meta.url), join(instancesBuild, 'node_modules'), 'dir')
-await build({ entryPoints: ['src/instances/index.ts'], outfile: join(instancesBuild, 'instances.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-const { createInstancesHandler } = await import(`file://${join(instancesBuild, 'instances.mjs')}`)
-test.after(() => rmSync(instancesBuild, { recursive: true, force: true }))
+import { apply as applyNativeToolExecutor } from '@deepseek-ai/dsh-tool-registry-native'
+import { createInstancesHandler } from '../../../packages/host/hep-instances/tests/fixtures/entrypoints.mjs'
+import { overrideProgramRoot } from '../../../tests/support/testkit.mts'
+import { createAssistant } from '../../../packages/host/hep-assistant-tools/src/assistant.ts'
+import { redactAssistant } from '../../../packages/host/hep-assistant-tools/src/assistant-output.ts'
+import { managementSkills } from '../../../packages/host/hep-assistant-tools/src/business-assets.ts'
+import { assistantMcp } from '../../../packages/host/hep-assistant-tools/src/mcp.ts'
+import { sha256 } from '../../../packages/host/hep-assets/contracts/asset-files.ts'
+import { workspaceLocalPath } from '../../../packages/host/hep-context/contracts/paths.ts'
+import { assistantActions, assistantActionContract } from '../../../packages/host/hep-assistant-tools/src/tool-contracts.ts'
+import { DECISION_EXTRACTION_CONTRACT } from '@harness-engineering-platform/hep-evaluation/decision-contract'
+import { businessCasesSchema } from '@harness-engineering-platform/hep-assistant-tools/business-cases'
+import { workspaceIdentity } from '../../../packages/host/hep-context/contracts/workspace.ts'
 
 const expressionFixture = '先说明结果、影响和用户需要采取的行动。保留失败与未知事实。'
 function fixture(t, responder, root) {
@@ -708,16 +703,10 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   let handler
   const f = fixture(t, (endpoint, input, signal) => endpoint.startsWith('instances/')
     ? handler(endpoint.slice('instances/'.length), input, signal) : undefined)
-  const previousHepPython = process.env.HEP_PYTHON
-  const previousPython = process.env.HARNESS_PYTHON
   const previousState = process.env.HARNESS_INSTANCE_STATE_ROOT
   t.after(overrideProgramRoot(f.root))
-  process.env.HEP_PYTHON = process.execPath
-  process.env.HARNESS_PYTHON = process.execPath
   process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.local/instances')
   t.after(() => {
-    if (previousHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = previousHepPython
-    if (previousPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = previousPython
     if (previousState === undefined) delete process.env.HARNESS_INSTANCE_STATE_ROOT; else process.env.HARNESS_INSTANCE_STATE_ROOT = previousState
   })
   mkdirSync(join(f.root, 'config'), { recursive: true })
@@ -726,13 +715,13 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   writeFileSync(join(f.root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
     host: '127.0.0.1', port: 53105, publicOrigin: 'http://127.0.0.1:53105', instances: [],
   } }))
-  const callsPath = join(f.root, 'dsh-dev.calls')
+  const callsPath = join(f.root, 'managed-instance.calls')
   mkdirSync(adapter, { recursive: true })
   const versionRoot = join(f.root, 'business-agents/agents/real-agent')
   mkdirSync(versionRoot, { recursive: true })
   writeFileSync(join(versionRoot, 'harness.yaml'), 'agent: {id: real-agent}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: real-agent\n  profile_patch: dsh/managed/real.patch.yml\n')
-  writeFileSync(join(adapter, 'dsh-dev'), `const fs = require('node:fs')
-const args = process.argv.slice(2)
+  writeFileSync(join(adapter, 'managed-instance-fixture.cjs'), `const fs = require('node:fs')
+const args = process.argv[2] === '--repo' ? process.argv.slice(4) : process.argv.slice(2)
 fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + '\\n')
 const option = key => args[args.indexOf(key) + 1]
 if (args[0] === 'up') {
@@ -756,6 +745,7 @@ else if (args[0] === 'ps') console.log(JSON.stringify({ instances: [{ name: 'exi
 else if (args[0] === 'url') console.log('http://127.0.0.1:53105/agents/real-agent/instances/' + args[1] + '/')
 else throw new Error('unexpected command')
 `)
+  for (const operation of ['up', 'ps', 'url']) symlinkSync('managed-instance-fixture.cjs', join(adapter, `managed-instance-${operation}.mts`))
   mkdirSync(join(f.root, '.local/instances/existing'), { recursive: true })
   writeFileSync(join(f.root, '.local/instances/existing/instance.json'), JSON.stringify({
     name: 'existing', source_id: 'business:real-agent', agent_id: 'real-agent', asset_root: f.root, port: 3198,
@@ -1926,8 +1916,8 @@ test('停用研究动作在管理助手入口直接报未知，不向业务接�
 })
 
 test('原生管理任务核对代表 Run，并只将已授权草稿固定和自动登记', async t => {
-  const { createBusinessRepository } = await import('./fixtures/business-workspace.mjs')
-  const { businessAsset, businessEdit } = await import('../src/agents/business-source.ts')
+  const { createBusinessRepository } = await import('../../../tests/support/business-workspace.mjs')
+  const { businessAsset, businessEdit } = await import('@harness-engineering-platform/hep-assets/source')
   const environment = { ...process.env }
   const root = mkdtempSync(join(tmpdir(), 'assistant-variant-generation-'))
   let f
@@ -1950,7 +1940,7 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
     if (endpoint === 'agents/edit/read') return { ok: true, value: businessAsset(root, input.experiment_id, input.path) }
     if (endpoint === 'agents/edit/apply') return { ok: true, value: await businessEdit(root, input.experiment_id, input.edits, false, signal) }
     if (endpoint === 'agents/compute-variants/resolve') {
-      const { businessVariantPath } = await import('../src/agents/variant-generation.ts')
+      const { businessVariantPath } = await import('@harness-engineering-platform/hep-compute-variants/variant-generation')
       return { ok: true, value: businessVariantPath(root, input) }
     }
   }, root)

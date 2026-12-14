@@ -5,18 +5,14 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from './fixtures/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 import { unzipSync } from 'fflate'
 
-const plugin = new URL('../', import.meta.url).pathname
 const runId = 'run-11111111-1111-4111-8111-111111111111'
 const relativeRun = `evolution/runs/${runId}`
-const built = mkdtempSync(join(tmpdir(), 'run-files-build-'))
-await build({ entryPoints: [join(plugin, 'src/agents/run-files.ts')], outfile: join(built, 'server.mjs'), bundle: true, platform: 'node', format: 'esm' })
-const api = await import(`file://${join(built, 'server.mjs')}`)
+import * as api from '@harness-engineering-platform/hep-evaluation/runs'
 
 function write(file, content) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content) }
 function fixture(status = 'completed') {

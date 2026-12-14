@@ -1,4 +1,4 @@
-import { runtimeModule, runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { runtimeModule, runtimeRequire } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
 import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -7,15 +7,16 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
-import * as OfflineKnowledge from '../src/standalone-knowledge/index.ts'
-import { generateProfile } from '../src/standalone/bootstrap.ts'
-import { writeStandaloneConfig } from '../src/standalone/config.ts'
-import { collectKnowledge } from '../../deploy/knowledge/index.mts'
-import { managementKnowledgeRoots } from '../../deploy/knowledge/platform.mts'
+import * as OfflineKnowledge from '../../../packages/host/hep-delivery/src/offline-knowledge.ts'
+import { standaloneBootstrap } from './fixtures/standalone-bootstrap.mjs'
+import { writeStandaloneConfig } from '../../../runtime/adapters/dsh-container/standalone/config.mts'
+import { collectKnowledge } from '../../../packages/tooling/hep-deploy/knowledge/index.mts'
+import { managementKnowledgeRoots } from '../../../packages/tooling/hep-deploy/knowledge/platform.mts'
 import { installationClosure, projectRuntimePackages } from '../../../runtime/adapters/dsh-container/runtime-packages.mjs'
 
 // 与独立 Runtime 的其他原生接缝验收共用锁定安装来源，不替换 Web 或工具注册表。
 const sdk = runtimeRequire('@deepseek-ai/dsh/package.json')
+const { generateProfile } = standaloneBootstrap
 const lock = JSON.parse(await readFile(new URL('../../../runtime/adapters/dsh-container/source.lock.json', import.meta.url), 'utf8'))
 assert.equal(JSON.parse(await readFile(sdk.resolve('@deepseek-ai/dsh/package.json'), 'utf8')).version, lock.cli_version, '原生 SDK 的 CLI 版本须与 Runtime 来源锁一致')
 const [{ Context }, { default: WebRuntime }, { default: ToolRuntime }, { default: SystemPrompt }, HttpFetch, ToolWeb] = await Promise.all([
@@ -69,7 +70,7 @@ async function mountNative(t, indexPath, config) {
     ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-tool-executor-native'))
+    await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-tool-registry-native'))
     await ctx.plugin(WebRuntime, config)
   } finally { if (previous === undefined) delete process.env.DSH_WEB_FETCH_PROVIDER; else process.env.DSH_WEB_FETCH_PROVIDER = previous }
   t.after(() => ctx.fiber.dispose())

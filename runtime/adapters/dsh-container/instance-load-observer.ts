@@ -2,13 +2,12 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { digest, verifyFiles } from './instance-assets.ts'
-import { managedProfileBundles } from './profile-bundles.mjs'
-import { verifyManagedProfileBundles } from './profile-bundle-load.mjs'
+import { managedProfileBundles } from './profile-bundles.mts'
+import { verifyManagedProfileBundles } from './profile-bundle-load.mts'
 
 export const name = 'harness-instance-load-observer'
 export const inject = ['agentPresets']
 
-/** 由本次 DSH 进程核对挂载字节、Preset 登记和本地插件装载；不调用模型、工具或外部 MCP。 */
 export function apply(ctx: any) {
   const expected = JSON.parse(readFileSync('/opt/harness-asset-load/expected.json', 'utf8'))
   const optional = (expected.optional_plugins ?? []) as { id: string; path: string; reason?: string }[]
@@ -39,7 +38,6 @@ export function apply(ctx: any) {
     failRequired(error.message)
     return []
   })
-  // 与锁定 Cordis 的启动审计使用相同的 FiberState 值。
   const active = 2, failed = 3, disposed = 4
   function localPath(name: string, base = 'file:///') {
     return name.startsWith('/') ? name : name.startsWith('file:') || name.startsWith('.') ? fileURLToPath(new URL(name, base)) : ''
@@ -102,7 +100,6 @@ export function apply(ctx: any) {
       })
       completed = true
     } catch {
-      // 启动期间 Preset 可能尚未登记；由 CLI 的有界等待给出未核验结果。
     } finally { checking = false }
   }
   ctx.effect(() => {

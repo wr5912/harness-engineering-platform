@@ -1,0 +1,63 @@
+{
+  "name": "@harness-engineering-platform/hep-context",
+  "version": "0.1.0",
+  "description": "绑定管理助手的真实工作区、业务仓和锁定 Runtime 身份",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./background": "./contracts/background.ts",
+    "./dsh-runtime": "./contracts/dsh-runtime.ts",
+    "./source-lock": "./contracts/source-lock.ts",
+    "./repository-remotes": "./contracts/repository-remotes.ts",
+    "./plugin-catalog": "./contracts/plugin-catalog.ts",
+    "./plugin-catalog-data": "./resources/plugin-catalog.json",
+    "./plugin-retirement": "./contracts/plugin-retirement.ts",
+    "./http-response": "./contracts/http-response.ts",
+    "./platform-rpc": "./contracts/platform-rpc.ts",
+    "./platform-web": "./contracts/platform-web.ts",
+    "./rpc-result": "./contracts/rpc-result.ts",
+    "./mcp-group-reference": "./contracts/mcp-group-reference.ts",
+    "./platform-entry": "./contracts/platform-entry.ts",
+    "./applied-platform": "./contracts/applied-platform.ts",
+    "./workspace": "./contracts/workspace.ts",
+    "./paths": "./contracts/paths.ts",
+    "./program-io": "./contracts/program-io.ts",
+    "./sha256-file": "./contracts/sha256-file.ts",
+    "./file-entries": "./contracts/file-entries.ts",
+    "./source-tree-digest": "./contracts/source-tree-digest.ts",
+    "./strict-json": "./contracts/strict-json.ts",
+    "./environment": "./contracts/environment.ts",
+    "./environment-schema": "./contracts/environment-schema.ts",
+    "./docker-process-environment": "./contracts/docker-process-environment.ts",
+    "./listen-address": "./contracts/listen-address.ts",
+    "./runtime-environment": "./contracts/runtime-environment.ts",
+    "./business-default": "./contracts/business-default.ts",
+    "./model-credential": "./contracts/model-credential.ts",
+    "./config-lock": "./contracts/config-lock.ts",
+    "./migration-file": "./contracts/migration-file.ts",
+    "./profile-files": "./contracts/profile-files.ts",
+    "./manager-home": "./contracts/manager-home.ts",
+    "./manager-task-files": "./contracts/manager-task-files.ts",
+    "./manager-task-retention": "./contracts/manager-task-retention.ts",
+    "./redaction": "./contracts/redaction.ts",
+    "./module-state": "./contracts/module-state.ts",
+    "./model-catalog": "./contracts/model-catalog.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "contracts",
+    "resources"
+  ],
+  "dependencies": {
+    "zod": "4.6.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-settings-controller": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1"
+  }
+}

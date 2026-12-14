@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
-import { composeProcessEnvironment } from './instance-compose.mts'
+import { composeProcessEnvironment } from '../../../packages/host/hep-context/contracts/docker-process-environment.ts'
 
 export type SdkContainerObservation = { state: string; stopped: boolean | null }
 

@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { DEFAULT_LIMITS, decodeMountPath, fileSnapshot } from './tree-digest.mjs'
+import { snapshotMount, verificationWorkspace } from './mutation-receipt.mts'
 
 const adapter = fileURLToPath(new URL('.', import.meta.url))
-test('Node and Python produce the same exact mount tree digest', () => {
+test('评测挂载工具和实例锁使用相同的文件树摘要', () => {
   const candidate = mkdtempSync(join(tmpdir(), 'dsh-mount-identity-'))
   try {
     for (const name of ['workspace', 'presets', 'managed']) {
@@ -19,18 +19,33 @@ test('Node and Python produce the same exact mount tree digest', () => {
       writeFileSync(join(root, '中文 子目录', 'a.bin'), Buffer.from([0, 1, 127, 255]))
       chmodSync(join(root, 'z.txt'), 0o755)
       const nodeDigest = fileSnapshot(root).tree_sha256
-      const pythonDigest = execFileSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', ['-c', [
-        'import runpy,sys', 'from pathlib import Path',
-        'sys.path.insert(0,sys.argv[1])',
-        'module=runpy.run_path(str(Path(sys.argv[1])/"mutation-receipt.py"))',
-        'root=Path(sys.argv[2])',
-        'print(module["snapshot"](root,allowed_roots={root})["tree_sha256"])',
-      ].join('\n'), adapter, root], {
-        encoding: 'utf8',
-      }).trim()
-      assert.equal(nodeDigest, pythonDigest)
+      const snapshot = snapshotMount(root)
+      assert.equal(nodeDigest, snapshot.tree_sha256)
+      assert.deepEqual(snapshot.directories.map(item => item.path), ['.', '中文 子目录'])
     }
   } finally { rmSync(candidate, { recursive: true, force: true }) }
+})
+
+test('评测预检只在受控副本补齐启动标记并拒绝不完整资产', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-mount-verification-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'workspace'), destination = join(root, 'verification-workspace')
+  mkdirSync(source)
+  const file = join(source, 'AGENTS.md')
+  writeFileSync(file, '只读样例\n')
+  const original = snapshotMount(source)
+  assert.equal(verificationWorkspace(source, destination), snapshotMount(destination).tree_sha256)
+  assert.deepEqual(snapshotMount(source), original)
+  assert.equal(readFileSync(join(destination, 'AGENTS.md'), 'utf8'), '只读样例\n')
+  assert.equal(readFileSync(join(destination, '.env')).equals(readFileSync(join(adapter, 'verification-home-controls/locked-bootstrap.env'))), true)
+  linkSync(file, join(root, 'other-inode-reference'))
+  assert.throws(() => snapshotMount(source), /hardlinked/)
+  rmSync(join(root, 'other-inode-reference'))
+  mkdirSync(join(source, 'empty'))
+  assert.throws(() => snapshotMount(source), /empty asset directory/)
+  rmSync(join(source, 'empty'), { recursive: true })
+  writeFileSync(join(source, '.env'), 'UNCONTROLLED=fixture')
+  assert.throws(() => verificationWorkspace(source, join(root, 'other-copy')), /controlled comment-only sentinel/)
 })
 
 test('Linux mountinfo escapes are decoded before exact target matching', () => {

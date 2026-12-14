@@ -1,9 +1,9 @@
 import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
-import { runningPlatformEntry } from '../../../platform/plugin/src/platform-entry.ts'
-import { bindPlatformGroupConnection, isPlatformGroupReference } from '../../../platform/plugin/src/mcp/connections.ts'
+import { platformGroupUrl } from '../../../packages/host/hep-mcp/contracts/platform-links.ts'
+import { runningPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
+import { bindPlatformGroupConnection, isPlatformGroupReference } from '../../../packages/host/hep-mcp/contracts/connections.ts'
 import { managedMcpDeclarations } from './managed-mcp-seed.mts'
 
 type Yaml = typeof import('js-yaml')
@@ -31,14 +31,11 @@ export function projectNativeMcpServer(server: Server, assetRoot?: string): Serv
   return { ...settings, enabled: false }
 }
 
-function projectNativeMcpSeed(source: string, assetRoot: string): string | undefined {
+export function projectNativeMcpSeedText(source: string, assetRoot: string): string | undefined {
   const yaml: Yaml = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('js-yaml')
   const schema = nativePatchSchema(yaml)
-  const status = lstatSync(source)
-  // 不投影的历史种子继续由原生 home-init 执行原有读取检查。
-  if (!status.isFile() || status.size > 64 * 1024) return undefined
   let rows: unknown
-  try { rows = yaml.load(readFileSync(source, 'utf8'), { schema }) }
+  try { rows = yaml.load(source, { schema }) }
   catch { return undefined }
   if (!Array.isArray(rows)) return undefined
   let changed = false
@@ -52,9 +49,16 @@ function projectNativeMcpSeed(source: string, assetRoot: string): string | undef
     })
   }
   if (!changed) return undefined
-  if (status.nlink !== 1) throw new Error('需要投影的 Web Profile 种子必须是单链接普通文件')
   const options = { schema, lineWidth: -1, noRefs: true }
   return yaml.dump(rows, options)
+}
+
+function projectNativeMcpSeed(source: string, assetRoot: string) {
+  const status = lstatSync(source)
+  if (!status.isFile() || status.size > 64 * 1024) return
+  const result = projectNativeMcpSeedText(readFileSync(source, 'utf8'), assetRoot)
+  if (result !== undefined && status.nlink !== 1) throw new Error('需要投影的 Web Profile 种子必须是单链接普通文件')
+  return result
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

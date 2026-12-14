@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { appliedFiles, assetStatus, evaluationInstance, sourceAssets, type AssetFileCache } from './instance-assets.ts'
 import { managedSourceOverlay } from './managed-artifacts.mts'
 
-function inspectAssets(input: any, operation: string) {
+export function inspectAssets(input: any, operation: string) {
   const cache: AssetFileCache = Object.create(null)
   const cachePath = input.cache !== false && input.directory && join(input.directory, 'asset-file-cache.json')
   if (operation === 'status' && cachePath) {
@@ -27,7 +27,7 @@ function inspectAssets(input: any, operation: string) {
   return value
 }
 
-try {
+if (import.meta.main) try {
   const input = JSON.parse(readFileSync(0, 'utf8'))
   const operation = process.argv[2]!
   const result = operation === 'statuses' ? input.map((item: unknown) => {

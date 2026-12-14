@@ -1,18 +1,73 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { createServer } from 'node:net'
 import { Context } from '@deepseek-ai/cordis'
-import { build } from 'esbuild'
-import { platformEntryUrl, platformGroupUrl, platformSourceUrl } from '../src/business-control/group-link.ts'
-import { validateBusinessGateway } from '../src/business-control/configuration.ts'
-import { prepareBusinessRuntimeFile } from '../src/business-control/secret-file.ts'
-import { effectiveBusinessAccess, platformAddressArgs } from '../src/business-control/runtime-address.ts'
-import { bindPlatformEntry, bindPlatformEntryProjection, platformEntryProjectionPath, processBirth, publishPlatformEntry, runningPlatformEntry } from '../src/platform-entry.ts'
-import { defaultProgramRoot } from '../../paths.mts'
+import { platformEntryUrl, platformGroupUrl, platformSourceUrl } from '../../../packages/host/hep-mcp/contracts/platform-links.ts'
+import { validateBusinessGateway } from '@harness-engineering-platform/hep-business-control/configuration'
+import { prepareBusinessRuntimeFile } from '@harness-engineering-platform/hep-business-control/secret-file'
+import { effectiveBusinessAccess } from '../../../packages/host/hep-instances/contracts/business-access.ts'
+import { bindPlatformEntry, bindPlatformEntryProjection, platformAddressArgs, platformEntryProjectionPath, processBirth, publishPlatformEntry, runningPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
+import { defaultProgramRoot } from '../../../packages/host/hep-context/contracts/paths.ts'
+
+test('冻结程序无 H02、包链接或编译制品时可发布 H01 入口并解析 H03 地址', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-cold-entry-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const program = join(root, 'program with spaces'), data = join(root, 'data')
+  const entry = 'packages/host/hep-context/contracts/platform-entry.ts'
+  const links = 'packages/host/hep-mcp/contracts/platform-links.ts'
+  for (const path of [
+    entry, 'packages/host/hep-context/package.json', 'packages/host/hep-context/contracts/paths.ts', 'packages/host/hep-context/contracts/applied-platform.ts',
+    links, 'packages/host/hep-mcp/package.json',
+    'packages/host/hep-context/contracts/workspace.ts',
+  ]) {
+    const target = join(program, path)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(new URL('../../../' + path, import.meta.url), target)
+  }
+  mkdirSync(join(data, 'config'), { recursive: true })
+  writeFileSync(join(data, 'config/sites.json'), '{"platform":"/fixture/hep/"}')
+  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-cold-entry"}')
+  const env = { ...process.env }
+  for (const key of ['HEP_ROOT', 'HARNESS_PROGRAM_ROOT', 'HARNESS_PLATFORM_SERVICE_ROOT']) delete env[key]
+  const command = `
+    import assert from 'node:assert/strict'
+    import { existsSync, readFileSync } from 'node:fs'
+    import { bindPlatformEntryProjection, platformEntryProjectionPath, publishPlatformEntry, runningPlatformEntry } from './${entry}'
+    import { platformEntryUrl, platformGroupUrl, platformSourceUrl } from './${links}'
+    import { programRoot, workspaceIdentity } from './packages/host/hep-context/contracts/workspace.ts'
+    const data = process.argv[1]
+    const program = process.cwd()
+    const url = 'https://proxy.example/fixture/hep/'
+    assert.equal(existsSync('node_modules'), false)
+    assert.equal(existsSync('platform/plugin/lib'), false)
+    assert.equal(existsSync('packages/host/hep-assets'), false)
+    process.chdir(data)
+    assert.equal(programRoot(), program)
+    process.env.HARNESS_PROGRAM_ROOT = data
+    assert.equal(programRoot(), data)
+    process.env.HEP_ROOT = program
+    assert.equal(programRoot(), program)
+    delete process.env.HEP_ROOT
+    delete process.env.HARNESS_PROGRAM_ROOT
+    assert.deepEqual(workspaceIdentity(data), { id: 'workspace-cold-entry', root: data, legacyRoots: [] })
+    publishPlatformEntry(data, url)
+    bindPlatformEntryProjection(data, 'workspace-cold-entry')
+    assert.equal(runningPlatformEntry(data), url)
+    assert.equal(platformEntryUrl(data), url)
+    assert.equal(platformGroupUrl(data, 'fixture'), url + 'mcp/groups/fixture/v2')
+    assert.equal(platformSourceUrl(data, 'fixture'), url + 'mcp/servers/fixture/v2')
+    assert.deepEqual(JSON.parse(readFileSync(platformEntryProjectionPath(data), 'utf8')), {
+      schemaVersion: 1, workspaceId: 'workspace-cold-entry', publicUrl: url,
+    })
+  `
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', command, data], { cwd: program, env, encoding: 'utf8', timeout: 5000 })
+  if (result.error) throw result.error
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+})
 
 test('原生启动和明确恢复使用已解析的监听和公开地址', () => {
   const address = { host: '127.0.0.1', port: 18121 }
@@ -62,12 +117,7 @@ for (const enabled of [true, false]) test(`业务控制${enabled ? '开启' : '�
   assert.notEqual(port, 18120)
   const ctx = new Context()
   t.after(async () => { await ctx.fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
-  symlinkSync(new URL('../node_modules', import.meta.url), join(root, 'node_modules'), 'dir')
-  symlinkSync(new URL('..', import.meta.url), join(root, 'plugin'), 'dir')
-  const bundle = join(root, 'store/gateway.mjs')
-  await build({ entryPoints: [fileURLToPath(new URL('../src/business-control/index.ts', import.meta.url))],
-    outfile: bundle, bundle: true, platform: 'node', format: 'esm', packages: 'external' })
-  const { applyBusinessGateway } = await import(pathToFileURL(bundle).href)
+  const { applyBusinessGateway } = await import('@harness-engineering-platform/hep-gateway/gateway')
   const file = join(root, 'config/business-access.json')
   mkdirSync(join(root, 'config'))
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled, agents: [], gateway: {

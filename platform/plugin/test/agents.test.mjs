@@ -8,61 +8,50 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { sha256File } from '../../deploy/manifest.mts'
+import { sha256File } from '@harness-engineering-platform/hep-deploy/manifest'
 import { load as loadYaml } from 'js-yaml'
-import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { isolateBusinessEnvironment } from '../../../tests/support/business-workspace.mjs'
 
 const repo = new URL('../../../', import.meta.url).pathname
 const plugin = new URL('../', import.meta.url).pathname
 
-async function loadServer() {
-  const outdir = mkdtempSync(join(tmpdir(), 'agents-build-'))
-  test.after(() => rm(outdir, { recursive: true, force: true }))
-  const outfile = join(outdir, 'agents-server.mjs')
-  await build({
-    entryPoints: [join(plugin, 'src/agents/index.ts')],
-    outfile,
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    external: ['@deepseek-ai/dsh-client-connection'],
-    plugins: [{
-      name: 'store-package-origin',
-      setup(builder) {
-        builder.onLoad({ filter: /platform\/store\/[^/]+\.mts$/ }, ({ path }) => ({
-          loader: 'ts', resolveDir: dirname(path), contents: readFileSync(path, 'utf8')
-            .replaceAll("new URL('../plugin/package.json', import.meta.url)", JSON.stringify(join(plugin, 'package.json'))),
-        }))
-      },
-    }],
-  })
-  // platform/env/schema.mts uses the platform package as the require anchor
-  // for zod. Keep that anchor stable while the temporary bundle is imported.
-  const previousProgramRoot = process.env.HARNESS_PROGRAM_ROOT
-  process.env.HARNESS_PROGRAM_ROOT = repo
-  try { return await import(`file://${outfile}`) }
-  finally {
-    if (previousProgramRoot === undefined) delete process.env.HARNESS_PROGRAM_ROOT
-    else process.env.HARNESS_PROGRAM_ROOT = previousProgramRoot
-  }
-}
+const loadServer = () => import('./fixtures/agent-handlers.ts')
 
 function run(cwd, command, args) {
-  const result = spawnSync(command === 'python3' ? process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || command : command, args, { cwd, encoding: 'utf8' })
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8' })
   assert.equal(result.status, 0, `${command} ${args.join(' ')}\n${result.stderr}\n${result.stdout}`)
   return result.stdout.trim()
 }
 
-function versionCli(root, action, input = {}) {
-  const result = spawnSync(process.execPath, ['--experimental-transform-types', join(plugin, 'src/agents/cli.ts'), action, '--asset-root', root, '--input', '-'], {
+function versionCli(root, action, input = {}, expectedError) {
+  const result = spawnSync(process.execPath, ['--experimental-transform-types', join(repo, 'apps/cli/agent.mts'), action, '--asset-root', root, '--input', '-'], {
     cwd: repo, input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, HARNESS_PROGRAM_ROOT: root, HARNESS_ASSET_ROOT: root },
   })
-  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`)
+  assert.equal(result.status, expectedError ? 1 : 0, `${result.stderr}\n${result.stdout}`)
   const response = JSON.parse(result.stdout)
+  if (expectedError) {
+    assert.equal(response.ok, false)
+    assert.equal(response.error?.code, expectedError)
+    return
+  }
   assert.equal(response.ok, true)
   return response.value
 }
+
+test('业务资产入口拒绝评测用例动作，评测入口拒绝业务资产动作', async () => {
+  const server = await loadServer()
+  const { root } = fixture()
+  const business = server.createBusinessAgentsHandler(root)
+  const evaluation = server.createEvaluationAgentsHandler(root)
+  const signal = new AbortController().signal
+  assert.equal((await business('cases/read', {}, signal)).error?.code, 'not_found')
+  assert.equal((await evaluation('assets/build', {}, signal)).error?.code, 'not_found')
+  assert.equal((await business('sdk/guide', {}, signal)).error?.code, 'not_found')
+  assert.equal((await business('detail', { agent_id: 'test-agent' }, signal)).ok, true)
+  const result = await evaluation('cases/list', { agent_id: 'test-agent' }, signal)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.deepEqual(result.value.cases.map(({ id }) => id), ['U-CASE-001'])
+})
 
 function write(file, body) {
   mkdirSync(dirname(file), { recursive: true })
@@ -95,22 +84,23 @@ function fixture({ actualProgram = false } = {}) {
   mkdirSync(process.env.HOME, { recursive: true })
   mkdirSync(process.env.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   for (const rel of [
-    'runtime/adapters/dsh-container/dsh-eval', 'runtime/adapters/dsh-container/dsh-dev',
-    'runtime/adapters/dsh-container/source_contract.py', 'runtime/adapters/dsh-container/version-source.mts',
-    'platform/plugin/src/agents/version-source.ts', 'platform/plugin/src/agents/business-source.ts',
-    'platform/plugin/src/agents/asset-text.ts', 'platform/plugin/src/agents/asset-syntax.ts',
-    'platform/plugin/src/tasks/files.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/tasks/llm-key.ts', 'platform/plugin/src/tasks/asset-error.ts',
-    'platform/paths.mts', 'platform/paths-cli.mts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/models/harness-runtime.ts', 'platform/plugin/src/version-id.ts',
-    'runtime/adapters/dsh-container/workspace_paths.py', 'runtime/adapters/dsh-container/scenario_analysis.py', 'runtime/adapters/dsh-container/instance_startup.py',
-    'runtime/adapters/dsh-container/run_record.py', 'runtime/adapters/dsh-container/evaluation_asset.py',
-    'runtime/adapters/dsh-container/mutation-receipt.py',
+    'runtime/adapters/dsh-container/dsh-eval.mts', 'runtime/adapters/dsh-container/version-source.mts',
+    'packages/host/hep-assets/contracts/version-source.ts', 'packages/host/hep-assets/contracts/version-id.ts',
+    'packages/host/hep-assets/contracts/candidate-files.ts', 'packages/host/hep-context/contracts/redaction.ts',
+    'packages/host/hep-assets/contracts/asset-error.ts', 'packages/host/hep-assets/contracts/asset-files.ts',
+    'packages/host/hep-context/contracts/paths.ts', 'apps/cli/package.json', 'apps/cli/paths.mts',
+    'packages/host/hep-assets/contracts/harness-runtime.ts', 'packages/host/hep-assets/contracts/harness-preset-projection.ts',
+    'packages/host/hep-assets/contracts/harness-runtime-config.ts',
+    'packages/host/hep-assets/contracts/business-identity.ts', 'packages/host/hep-assets/contracts/candidate-path.ts',
+    'packages/host/hep-context/contracts/workspace.ts',
+    'runtime/adapters/dsh-container/instance-startup.json',
     'runtime/adapters/dsh-container/mcp-fixture.mts', 'runtime/adapters/dsh-container/instance-assets.mts',
     'runtime/adapters/dsh-container/verification-home-controls/locked-bootstrap.env',
-    'runtime/research/evaluation_contract.py', 'runtime/research/validate_experiment.py',
-    'runtime/research/validate_repository.py', 'runtime/research/inspect_source.py',
     'runtime/adapters/dsh-container/source.lock.json',
   ]) copyFixtureFile(root, rel)
+  mkdirSync(join(root, 'platform/plugin'), { recursive: true })
   symlinkSync(join(plugin, 'node_modules'), join(root, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'dir')
   write(join(root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   write(join(root, 'config/sites.json'), JSON.stringify({ assistant: '/assistant/' }))
   write(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: `workspace-${randomUUID()}`, legacyRoots: [] }))
@@ -156,8 +146,8 @@ function snapshot(root) {
 }
 
 async function assertRetired(endpoints, payload) {
-  const { createAgentsHandler } = await loadServer(), fx = fixture()
-  const handler = createAgentsHandler(fx.root), before = snapshot(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture()
+  const handler = createTestAgentsHandler(fx.root), before = snapshot(fx.root)
   const statuses = [run(fx.root, 'git', ['status', '--porcelain']), run(fx.business, 'git', ['status', '--porcelain'])]
   for (const endpoint of endpoints) {
     const result = await handler(endpoint, payload, new AbortController().signal)
@@ -189,8 +179,8 @@ async function rpc(handler, endpoint, payload = {}) {
 }
 
 test('评测 RPC 封闭独立评测选择及私有工作区证据读取', async () => {
-  const { createAgentsHandler } = await loadServer(), { root } = fixture()
-  const handler = createAgentsHandler(root)
+  const { createTestAgentsHandler } = await loadServer(), { root } = fixture()
+  const handler = createTestAgentsHandler(root)
   await assert.rejects(rpc(handler, 'eval/preview', {
     source: 'business:test-agent', independent_evaluation: 'a'.repeat(64),
   }), /forbidden.*专用私有工作区/)
@@ -203,47 +193,48 @@ test('评测 RPC 封闭独立评测选择及私有工作区证据读取', async 
 
 // 隔离模型与CLI执行结果，真实写入本次控制器需要核对的Run提交文件。
 function evaluationScript(body) {
-  return [
-    'import json,os,sys,pathlib',
-    '_fixture_run=None',
-    '_fixture_state="planned"',
-    'def _fixture_commit(state,instance_stopped=True):',
-    ' global _fixture_state',
-    ' _fixture_state=state',
-    ' if _fixture_run:',
-    '  manifest={"schema_version":"2.0","run_id":_fixture_id,"experiment_id":_fixture_experiment,"agent_id":"test-agent","source_id":_fixture_source,"kind":"research","baseline_ref":"none:first-business-run","evaluation_ref":"agents/test-agent/evaluation.md","status":state,"created_at":"2026-11-04T00:00:00Z"}',
-    '  temporary=_fixture_run/".run.yaml.tmp"',
-    '  temporary.write_text("".join(key+": "+json.dumps(value)+"\\n" for key,value in manifest.items()))',
-    '  temporary.replace(_fixture_run/"run.yaml")',
-    '  execution=_fixture_run/"execution.json"',
-    '  if execution.exists():',
-    '   value=json.loads(execution.read_text());value.update(status=state,instance_stopped=instance_stopped)',
-    '   temporary=_fixture_run/".execution.json.tmp";temporary.write_text(json.dumps(value));temporary.replace(execution)',
-    'if "--dry-run" not in sys.argv:',
-    ' _fixture_id=sys.argv[sys.argv.index("--run-id")+1]',
-    ' _fixture_source=sys.argv[sys.argv.index("--source")+1]',
-    ' _fixture_experiment=_fixture_source',
-    ' _fixture_run=pathlib.Path.cwd()/"evolution/runs"/_fixture_id',
-    ' _fixture_run.mkdir(parents=True,exist_ok=False)',
-    ' _fixture_cases=[sys.argv[index+1] for index,argument in enumerate(sys.argv) if argument=="--case"] or ["U-CASE-001"]',
-    ' _fixture_inputs={"schema_version":"2.0","run_id":_fixture_id,"source_id":_fixture_source,"evaluation_cases":[{"case_id":case,"inputs":["ping"],"expected_behavior":"返回 pong。"} for case in _fixture_cases]}',
-    ' for key,flag in [("source_ref","--source-ref"),("evaluation_source","--evaluation-source")]:',
-    '  if flag in sys.argv: _fixture_inputs[key]=sys.argv[sys.argv.index(flag)+1]',
-    ' (_fixture_run/"inputs.lock.json").write_text(json.dumps(_fixture_inputs))',
-    ' _fixture_commit("planned")',
-    ' (_fixture_run/"execution.json").write_text(json.dumps({"run_id":_fixture_id,"pid":os.getpid(),"status":"running"}))',
-    ' print("Research Run: "+_fixture_id,file=sys.stderr,flush=True)',
-    'try:',
-    ` exec(${JSON.stringify(body)},globals())`,
-    'except SystemExit as error:',
-    ' if _fixture_run and _fixture_state=="planned": _fixture_commit("failed" if error.code else "completed")',
-    ' raise',
-    'except BaseException:',
-    ' if _fixture_run: _fixture_commit("failed")',
-    ' raise',
-    'else:',
-    ' if _fixture_run: _fixture_commit("completed")',
-  ].join('\n')
+  return `import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+const args = process.argv.slice(2), value = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : null
+const print = value => console.log(JSON.stringify(value))
+const dry = args.includes('--dry-run'), id = value('--run-id'), source = value('--source')
+const run = dry ? null : join(process.cwd(), 'evolution/runs', id)
+let state = 'planned'
+function save(name, text) {
+  const target = join(run, name), temp = target + '.tmp'
+  writeFileSync(temp, text)
+  renameSync(temp, target)
+}
+function commit(status, instance_stopped = true) {
+  state = status
+  const manifest = { schema_version: '2.0', run_id: id, experiment_id: source, agent_id: 'test-agent', source_id: source,
+    kind: 'research', baseline_ref: 'none:first-business-run', evaluation_ref: 'agents/test-agent/evaluation.md',
+    status, created_at: '2026-11-04T00:00:00Z' }
+  save('run.yaml', Object.entries(manifest).map(([key, value]) => key + ': ' + JSON.stringify(value) + '\\n').join(''))
+  const execution = join(run, 'execution.json')
+  if (existsSync(execution)) {
+    save('execution.json', JSON.stringify({ ...JSON.parse(readFileSync(execution, 'utf8')), status, instance_stopped }))
+  }
+}
+if (run) {
+  mkdirSync(join(run, '..'), { recursive: true })
+  mkdirSync(run)
+  const cases = args.flatMap((arg, index) => arg === '--case' ? [args[index + 1]] : [])
+  const lock = { schema_version: '2.0', run_id: id, source_id: source,
+    evaluation_cases: (cases.length ? cases : ['U-CASE-001']).map(case_id => ({ case_id, inputs: ['ping'], expected_behavior: '返回 pong。' })) }
+  for (const [key, flag] of [['source_ref', '--source-ref'], ['evaluation_source', '--evaluation-source']]) {
+    if (value(flag)) lock[key] = value(flag)
+  }
+  save('inputs.lock.json', JSON.stringify(lock))
+  commit('planned')
+  save('execution.json', JSON.stringify({ run_id: id, pid: process.pid, status: 'running' }))
+  console.error('Research Run: ' + id)
+}
+process.on('exit', code => { if (run && state === 'planned') commit(code ? 'failed' : 'completed') })
+${Array.isArray(body) ? body.join('\n') : body}
+`
 }
 
 async function startEvaluation(handler, payload) {
@@ -261,7 +252,7 @@ async function waitForJob(handler, runId) {
 }
 
 test('业务来源读取当前工作树与真实 Git tag，旧研究选择器明确不可用', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   run(fx.business, 'git', ['tag', 'release/v1'])
   const current = await rpc(handler, 'detail', { agent_id: 'test-agent' })
   assert.equal(current.source_id, 'business:test-agent')
@@ -277,7 +268,7 @@ test('业务来源读取当前工作树与真实 Git tag，旧研究选择器明
 })
 
 test('目录枚举只使用业务索引，历史研究目录不成为当前来源，损坏资产按智能体报告', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   write(join(fx.root, 'evolution/experiments/EXP-test-agent-007/candidate/node_modules/cache.js'), 'ignored\n')
   write(join(fx.root, 'evolution/experiments/EXP-test-agent-008/hypothesis.md'), '# 历史研究\n')
   const listed = await rpc(handler, 'list')
@@ -292,8 +283,8 @@ test('目录枚举只使用业务索引，历史研究目录不成为当前来�
 })
 
 test('身份目录仅投影已登记的当前 Harness 名称，独立于 Git 和其他资产', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture()
-  const handler = createAgentsHandler(fx.root, undefined, {}, undefined, undefined, 'business')
+  const { createBusinessAgentsHandler } = await loadServer(), fx = fixture()
+  const handler = createBusinessAgentsHandler(fx.root)
   write(join(fx.business, 'manifest.yaml'), [
     'schema_version: 1', 'agents:',
     '- {agent_id: test-agent, path: agents/test-agent, status: active}',
@@ -318,8 +309,8 @@ test('身份目录仅投影已登记的当前 Harness 名称，独立于 Git 和
 })
 
 test('智能体详情投影业务 Harness、真实 Case、Git 来源与可编辑资产', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture()
-  const detail = await rpc(createAgentsHandler(fx.root), 'detail', { agent_id: 'test-agent' })
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture()
+  const detail = await rpc(createTestAgentsHandler(fx.root), 'detail', { agent_id: 'test-agent' })
   assert.equal(detail.agent.id, 'test-agent')
   assert.equal(detail.agent.name, 'test')
   assert.equal(detail.repository, fx.business)
@@ -334,14 +325,14 @@ test('智能体详情投影业务 Harness、真实 Case、Git 来源与可编辑
 })
 
 test('智能体描述来自所选业务工作树或 tag，Skill 发现不冒充运行装载', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture()
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture()
   const file = join(fx.agent, 'harness.yaml')
   write(file, readFileSync(file, 'utf8').replace('name: test}', 'name: 当前业务, notes: 当前补充说明}'))
   write(join(fx.agent, 'dsh/presets/test-agent/preset.yml'), 'description: 业务资产说明\n')
   write(join(fx.agent, 'dsh/workspace/.agents/skills/check-state/SKILL.md'), '---\nname: 状态核对\ndescription: 查询当前状态\n---\n\n# 状态核对\n')
   run(fx.business, 'git', ['add', '.']); run(fx.business, 'git', ['commit', '-m', '业务描述'])
   run(fx.business, 'git', ['tag', 'described'])
-  const handler = createAgentsHandler(fx.root)
+  const handler = createTestAgentsHandler(fx.root)
   const description = await rpc(handler, 'description', { agent_id: 'test-agent' })
   assert.equal(description.source.experimentId, 'business:test-agent')
   assert.equal(description.name, '当前业务'); assert.equal(description.description, '业务资产说明'); assert.equal(description.notes, '当前补充说明')
@@ -425,7 +416,7 @@ test("停用研究入口：融合必须有封存 Run 的目标来源、资产 ha
 })
 
 test('详情默认当前工作树，显式 tag 保持固定资产并只读', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   run(fx.business, 'git', ['tag', 'v1'])
   const file = join(fx.agent, 'harness.yaml')
   write(file, readFileSync(file, 'utf8').replace('name: test}', 'name: changed}'))
@@ -475,7 +466,7 @@ for (const changedLock of [false, true]) test(`停用研究派生不读取${chan
 })
 
 test('新建源码以 null 固定不存在状态，空文件并发创建后拒绝旧预览', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent', path = 'dsh/managed/workflow.ts', actual = join(fx.agent, path)
   const missing = await rpc(handler, 'edit/read', {source_id, path})
   assert.equal(missing.kind, 'missing'); assert.equal(missing.sha256, null)
@@ -492,11 +483,11 @@ test('新建源码以 null 固定不存在状态，空文件并发创建后拒�
 })
 
 test('移动源码和更新引用同批完成，保留权限并拒绝摘要冲突、覆盖与交叉路径', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture(), experiment_id = 'business:test-agent'
   const root = fx.agent
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const path = 'dsh/managed/adapter.ts', move_to = 'dsh/managed/compute-workflow/models/adapter.ts'
     const entry = 'dsh/managed/compute-workflow/index.ts'
     write(join(root, path), 'export const ready = true\n'); chmodSync(join(root, path), 0o755)
@@ -532,11 +523,11 @@ test('移动源码和更新引用同批完成，保留权限并拒绝摘要冲�
 })
 
 test('删除资产按原摘要预览并与引用同批保存，空正文保持写入语义', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture(), experiment_id = 'business:test-agent'
   const root = fx.agent
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const path = 'dsh/workspace/.agents/skills/unused/SKILL.md', entry = 'dsh/managed/skills.json'
     const binary = 'dsh/managed/unused.bin', empty = 'dsh/managed/notes.txt', bytes = Buffer.alloc(1024 * 1024 + 1, 0xff)
     write(join(root, path), '# unused\n'); write(join(root, entry), '["unused"]\n'); write(join(root, binary), bytes); write(join(root, empty), 'notes\n')
@@ -570,7 +561,7 @@ test('删除资产按原摘要预览并与引用同批保存，空正文保持�
 })
 
 test('删除后同批写入失败恢复二进制原文、文件权限与引用', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent', path = 'dsh/managed/obsolete.bin', second = 'dsh/managed/readonly/entry.ts', bytes = Buffer.from([0,255,1,128])
   write(join(fx.agent, path), bytes); chmodSync(join(fx.agent, path), 0o755)
   write(join(fx.agent, second), "export const path = '../obsolete.bin'\n")
@@ -583,7 +574,7 @@ test('删除后同批写入失败恢复二进制原文、文件权限与引用',
 })
 
 test('移动后同批写入失败恢复源文件、执行位与旧引用并清理新增空目录', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent', path = 'dsh/managed/script.sh', move_to = 'dsh/managed/new-module/script.sh', second = 'dsh/managed/entry.ts'
   write(join(fx.agent,path),'#!/bin/sh\necho before\n'); chmodSync(join(fx.agent,path),0o755)
   write(join(fx.agent,second),"export const path = './script.sh'\n")
@@ -597,12 +588,12 @@ test('移动后同批写入失败恢复源文件、执行位与旧引用并清�
 })
 
 test('编辑保留普通文件权限和无变更权限，多文件失败恢复正文与执行位', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture(), experiment_id = 'business:test-agent'
   const base = join(fx.agent, 'dsh/managed')
   let lockedDirectory
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     for (const mode of [0o755, 0o644]) {
       const path = `dsh/managed/script-${mode.toString(8)}.sh`, file = join(fx.agent, path)
       write(file, '#!/bin/sh\necho before\n'); chmodSync(file, mode)
@@ -634,7 +625,7 @@ test('编辑保留普通文件权限和无变更权限，多文件失败恢复�
 })
 
 test('业务 Harness 身份错配时拒绝编辑与 Case 写入，不影响其他智能体资产', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const file = join(fx.agent, 'harness.yaml'), before = readFileSync(file, 'utf8')
   const evaluation = readFileSync(join(fx.agent, 'evaluation.md'), 'utf8')
   const other = join(fx.business, 'agents/other-agent/evaluation.md'); write(other, evaluation)
@@ -653,7 +644,7 @@ test('业务 Harness 身份错配时拒绝编辑与 Case 写入，不影响其�
 })
 
 test('编辑按原摘要预览与保存，拒绝越界路径且不改写 Run', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent', path = 'harness.yaml'
   const read = await rpc(handler, 'edit/read', {source_id, path})
   assert.equal(loadYaml(read.content).agent.id, 'test-agent')
@@ -679,7 +670,7 @@ test('编辑按原摘要预览与保存，拒绝越界路径且不改写 Run', a
 })
 
 test('资产目录保留嵌套结构，二进制与大文件只读，运行目录和凭据不进入列表', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent'
   write(join(fx.agent, 'dsh/workspace/.dsh/skills/nested/SKILL.md'), '# Nested\n')
   write(join(fx.agent, 'image.bin'), Buffer.from([0, 255, 1]))
@@ -700,7 +691,7 @@ test('资产目录保留嵌套结构，二进制与大文件只读，运行目�
 })
 
 test('保存检查本次 YAML 草稿及 Harness 身份，失败不写入或执行 !!js', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent', path = 'harness.yaml'
   const original = await rpc(handler, 'edit/read', {source_id, path})
   for (const content of ['agent: [invalid\n', original.content.replace('id: test-agent', 'id: other-agent'), original.content+'config: !!js |\n  (() => { throw new Error("must not execute") })()\n']) {
@@ -712,10 +703,10 @@ test('保存检查本次 YAML 草稿及 Harness 身份，失败不写入或执�
 })
 
 test('源码变量式凭据引用原样读写，错误语法与脱敏预览不能覆盖文件', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const handler = createAgentsHandler(fx.root), experiment_id = 'business:test-agent'
+    const handler = createTestAgentsHandler(fx.root), experiment_id = 'business:test-agent'
     const path = 'dsh/managed/bridge.ts'
     const file = join(fx.agent, path)
     const content = 'export const auth = (options: { token: string }) => `Bearer ${options.token}`;\n'
@@ -742,10 +733,10 @@ test('源码变量式凭据引用原样读写，错误语法与脱敏预览不�
 })
 
 test('声明文件可以预览和保存，语法错误仍拒绝写入', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const handler = createAgentsHandler(fx.root), experiment_id = 'business:test-agent'
+    const handler = createTestAgentsHandler(fx.root), experiment_id = 'business:test-agent'
     for (const extension of ['d.ts', 'd.mts', 'd.cts']) {
       const path = `dsh/managed/types.${extension}`
       const content = 'export function readWorkbook(id?: string): Promise<Record<string, unknown>>\n'
@@ -763,10 +754,10 @@ test('声明文件可以预览和保存，语法错误仍拒绝写入', async ()
 })
 
 test('JS 草稿预览和直接保存拒绝真实 Guard 属性片段，同批资产保持原样', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const experiment_id = 'business:test-agent'
     const harness = await rpc(handler, 'edit/read', { experiment_id, path: 'harness.yaml' })
     // 真实生成失败形态：把完整 Guard 模块替换成一个对象属性片段。
@@ -798,10 +789,10 @@ test('JS 草稿预览和直接保存拒绝真实 Guard 属性片段，同批资�
 })
 
 test('JS 草稿只做语法检查，不执行顶层写入或解析未编辑 vendor 和历史模块', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const experiment_id = 'business:test-agent'
     const base = join(fx.agent, 'candidate')
     const marker = join(fx.root, 'must-not-execute')
@@ -830,10 +821,10 @@ test('JS 草稿只做语法检查，不执行顶层写入或解析未编辑 vend
 })
 
 test('edit apply rejects traversal, duplicate paths and concurrent same-hash writes', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     await assert.rejects(() => rpc(handler, 'detail', { agent_id: '../../bad' }), /invalid_request:/)
     await assert.rejects(() => rpc(handler, 'cases/list', { agent_id: '../../bad' }), /invalid_request:/)
     await assert.rejects(() => rpc(handler, 'edit/read', { experiment_id: '../../bad', path: 'harness.yaml' }), /retired:/)
@@ -856,15 +847,14 @@ test('edit apply rejects traversal, duplicate paths and concurrent same-hash wri
 })
 
 test('eval preview, case list, run index and decision update use existing backend contracts', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture({ actualProgram: true })
   try {
-    copyFixtureFile(fx.root, 'runtime/adapters/dsh-container/dsh-dev')
     copyFixtureFile(fx.root, 'runtime/adapters/dsh-container/runtime-model.patch.yml')
     write(join(fx.root, 'config/business-model-default.json'), JSON.stringify({
       schema_version: '1.2', default: { provider: 'deepseek-official', model: 'deepseek-flash' },
     }))
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const cases = await rpc(handler, 'cases/list', { agent_id: 'test-agent' })
     assert.deepEqual(cases.cases.map(item => item.id), ['U-CASE-001'])
     const preview = await rpc(handler, 'eval/preview', { source: 'business:test-agent', mode: 'fast', executor: 'api', review: 'none', cases: ['U-CASE-001'] })
@@ -919,7 +909,7 @@ test('eval preview, case list, run index and decision update use existing backen
 })
 
 test('相同 Case ID 的定义、Harness 或 Runtime 在预览后变化时拒绝创建 Run', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   for (const [relative, before, after] of [
     ['evaluation.md', '返回 pong。', '返回改动后的结果。'],
     ['dsh/workspace/input.txt', 'workspace', 'changed workspace'],
@@ -931,7 +921,7 @@ test('相同 Case ID 的定义、Harness 或 Runtime 在预览后变化时拒绝
     }))
     const runtime = relative.startsWith('.local/'), path = join(runtime ? fx.root : fx.agent, relative)
     if (runtime) write(path, JSON.stringify({ schemaVersion: 1, selected: { tag: before, arch: 'amd64' } }))
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const input = { source: 'business:test-agent', cases: ['U-CASE-001'] }
     const reservation = await rpc(handler, 'eval/preview', input)
     assert.match(reservation.result.inputs_sha256, /^[a-f0-9]{64}$/)
@@ -946,22 +936,23 @@ test('相同 Case ID 的定义、Harness 或 Runtime 在预览后变化时拒绝
 })
 
 test('隔离程序评测的预览与任务共用来源、模型投影和凭据，不改变平台程序根', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   const isolated = mkdtempSync(join(tmpdir(), 'isolated-evaluation-'))
   try {
-    write(join(isolated, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
-      'import json,os,sys',
-      'policy=json.load(open(sys.argv[sys.argv.index("--model-policy")+1]))',
-      'print(json.dumps({"program_root":os.environ["HEP_ROOT"],"compat_root":os.environ["HARNESS_PROGRAM_ROOT"],"script":sys.argv[0],"key_present":bool(os.environ.get("MODEL_API_KEY")),"model":policy["default"]["model"],"selected_instance":sys.argv[sys.argv.index("--instance-name")+1],"required_tool":sys.argv[sys.argv.index("--required-mcp-tool")+1]}))',
+    write(join(isolated, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript([
+      `const policy = JSON.parse(readFileSync(value('--model-policy'), 'utf8'))`,
+      `print({ program_root: process.env.HEP_ROOT, compat_root: process.env.HARNESS_PROGRAM_ROOT, script: process.argv[1],
+        key_present: Boolean(process.env.MODEL_API_KEY), model: policy.default.model, selected_instance: value('--instance-name'),
+        required_tool: value('--required-mcp-tool') })`,
     ].join('\n')))
-    const handler = createAgentsHandler(fx.root, undefined, {}, async () => ({
+    const handler = createTestAgentsHandler(fx.root, { modelPolicy: async () => ({
       policy: { default: { model: 'actual-model' } }, environment: { MODEL_API_KEY: 'private-fixture-key' },
-    }))
+    }) })
     const payload = { source: 'business:test-agent', program_root: isolated, instance_name: 'selected-instance',
       required_mcp_tools: ['mcp__mock__read_asset'] }
     const preview = await rpc(handler, 'eval/preview', payload)
-    assert.equal(preview.command[1], join(isolated, 'runtime/adapters/dsh-container/dsh-eval'))
+    assert.equal(preview.command[1], join(isolated, 'runtime/adapters/dsh-container/dsh-eval.mts'))
     const started = await rpc(handler, 'eval/start', { ...payload, run_id: preview.run_id })
     const finished = await waitForJob(handler, started.run_id)
     assert.equal(finished.status, 'completed')
@@ -995,29 +986,25 @@ test('隔离程序评测的预览与任务共用来源、模型投影和凭据�
 })
 
 test('平台评测预览和 Job 共用当前模型投影，策略文件随任务退出清理，凭据仅进子进程环境', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   const secret = 'fixture-model-secret-938104'
   const policyRoot = join(fx.root, '.local/evaluation-jobs/model-policies')
   try {
-    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
-      'import json,os,sys,time',
-      'path=sys.argv[sys.argv.index("--model-policy")+1]',
-      'policy=json.load(open(path))',
-      'if "--dry-run" in sys.argv:',
-      ' print(json.dumps({"case_ids":["U-CASE-001"],"agent_id":policy["agent_id"],"key_present":bool(os.environ.get("MODEL_API_KEY")),"key_in_policy":os.environ.get("MODEL_API_KEY") in open(path).read(),"policy_mode":oct(os.stat(path).st_mode & 0o777)}))',
-      ' sys.exit(0)',
-      'if "U-CASE-FAIL" in sys.argv: sys.exit(2)',
-      'print("started",file=sys.stderr,flush=True)',
-      'print(os.environ.get("MODEL_API_KEY"),file=sys.stderr,flush=True)',
-      'time.sleep(.35)',
-      'print(json.dumps({"policy_exists_at_exit":os.path.exists(path),"agent_id":policy["agent_id"]}))',
+    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript([
+      `const path = value('--model-policy'), raw = readFileSync(path, 'utf8'), policy = JSON.parse(raw), key = process.env.MODEL_API_KEY`,
+      `if (dry) { print({ case_ids: ['U-CASE-001'], agent_id: policy.agent_id, key_present: Boolean(key),
+        key_in_policy: raw.includes(key), policy_mode: '0o' + (statSync(path).mode & 0o777).toString(8) }); process.exit(0) }`,
+      `if (args.includes('U-CASE-FAIL')) process.exit(2)`,
+      `console.error('started'); console.error(key)`,
+      `await sleep(350)`,
+      `print({ policy_exists_at_exit: existsSync(path), agent_id: policy.agent_id })`,
     ].join('\n')))
     const projected = []
-    const handler = createAgentsHandler(fx.root, undefined, {}, async agentId => {
+    const handler = createTestAgentsHandler(fx.root, { modelPolicy: async agentId => {
       projected.push(agentId)
       return { policy: { agent_id: agentId, default: { provider: 'example', model: 'flash' } }, environment: { MODEL_API_KEY: secret } }
-    })
+    } })
     const payload = { source: 'business:test-agent', cases: ['U-CASE-001'] }
     const preview = await rpc(handler, 'eval/preview', payload)
     assert.equal(preview.result.agent_id, 'test-agent')
@@ -1047,10 +1034,9 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
     const failed = await startEvaluation(handler, { ...payload, cases: ['U-CASE-FAIL'] })
     assert.equal((await waitForJob(handler, failed.run_id)).status, 'failed')
     assert.deepEqual(readdirSync(policyRoot), [])
-    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), [
-      'import os,sys',
-      'print(os.environ["MODEL_API_KEY"][:12],file=sys.stderr)',
-      'sys.exit(2)',
+    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), [
+      'console.error(process.env.MODEL_API_KEY.slice(0, 12))',
+      'process.exitCode = 2',
     ].join('\n'))
     const rejected = await handler('eval/preview', payload, new AbortController().signal)
     assert.equal(rejected.ok, false)
@@ -1062,18 +1048,18 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
 })
 
 test('评测预览和执行只沿用显式原生或本次投影的模型环境', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture()
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture()
   const key = 'XIAOMI_TOKEN_PLAN_CN_API_KEY', marker = 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF'
-  write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
-    `key=os.environ.get("${key}")`,
-    `print(json.dumps({"inherited":key=="fixture-platform-key","explicit":key=="fixture-explicit-key",`,
-    ` "projected":key=="fixture-evaluation-key","marker":"${marker}" in os.environ}))`,
+  write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript([
+    `const key = process.env[${JSON.stringify(key)}]`,
+    `print({ inherited: key === 'fixture-platform-key', explicit: key === 'fixture-explicit-key',`,
+    `  projected: key === 'fixture-evaluation-key', marker: ${JSON.stringify(marker)} in process.env })`,
   ].join('\n')))
   let projectedEnvironment = {}
-  const handler = createAgentsHandler(fx.root, undefined, {}, async agentId => ({
+  const handler = createTestAgentsHandler(fx.root, { modelPolicy: async agentId => ({
     policy: { agent_id: agentId, default: { provider: 'deepseek-official', model: 'fixture-model' } },
     environment: projectedEnvironment,
-  }))
+  }) })
   const input = { source: 'business:test-agent', cases: ['U-CASE-001'] }
   const observations = []
   const environmentFacts = ({ inherited, explicit, projected, marker }) => ({ inherited, explicit, projected, marker })
@@ -1102,23 +1088,20 @@ test('评测预览和执行只沿用显式原生或本次投影的模型环境',
 })
 
 test('公开评测固定历史来源并给预览和Job传递同字节Mock映射，模型读取固定角色资产', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture(), policyRoot = join(fx.root, '.local/evaluation-jobs/model-policies')
   try {
     write(join(fx.root, 'business-agents/agents/test-agent/roles/analyst/AGENTS.md'), '当前工作树的新角色\n')
-    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
-      'import hashlib,json,sys',
-      'ref=sys.argv[sys.argv.index("--source-ref")+1]',
-      'evaluation_source=sys.argv[sys.argv.index("--evaluation-source")+1]',
-      'path=sys.argv[sys.argv.index("--mcp-fixture")+1]',
-      'raw=open(path,"rb").read()',
-      'print(json.dumps({"source_ref":ref,"evaluation_source":evaluation_source,"fixture":json.loads(raw),"fixture_sha256":hashlib.sha256(raw).hexdigest()}))',
+    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript([
+      `const raw = readFileSync(value('--mcp-fixture'))`,
+      `print({ source_ref: value('--source-ref'), evaluation_source: value('--evaluation-source'), fixture: JSON.parse(raw),
+        fixture_sha256: createHash('sha256').update(raw).digest('hex') })`,
     ].join('\n')))
     const selected = []
-    const handler = createAgentsHandler(fx.root, undefined, {}, async (agentId, _model, candidate) => {
+    const handler = createTestAgentsHandler(fx.root, { modelPolicy: async (agentId, _model, candidate) => {
       selected.push({ agentId, candidate, role: readFileSync(join(candidate, 'roles/analyst/AGENTS.md'), 'utf8') })
       return { policy: { agent_id: agentId, default: { provider: 'fixture', model: 'fixture' } }, environment: {} }
-    })
+    } })
     const mcp_fixture = { schema_version: 1, mode: 'mock', connections: [{ server_id: 'readonly', original_url: 'http://original.test/mcp', url: 'http://mock.test/mcp' }] }
     const payload = { source: `business:test-agent@${fx.commit}`, source_ref: 'git:' + fx.commit, evaluation_source: 'current', mcp_fixture, cases: ['U-CASE-001'] }
     const preview = await rpc(handler, 'eval/preview', payload)
@@ -1143,23 +1126,22 @@ test('公开评测固定历史来源并给预览和Job传递同字节Mock映射�
 })
 
 test('未配置模型投影且未选扩展参数时，评测仍保留原CLI来源解析入口', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture()
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture()
   try {
-    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), 'import json,sys\nprint(json.dumps({"source":sys.argv[sys.argv.index("--source")+1]}))\n')
-    const value = await rpc(createAgentsHandler(fx.root), 'eval/preview', { source: 'business:test-agent', cases: ['U-CASE-001'] })
+    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), `console.log(JSON.stringify({ source: process.argv[process.argv.indexOf('--source') + 1] }))`)
+    const value = await rpc(createTestAgentsHandler(fx.root), 'eval/preview', { source: 'business:test-agent', cases: ['U-CASE-001'] })
     assert.equal(value.result.source, 'business:test-agent', '来源是否可装载仍交由既有CLI判断，不增加前置缩窄')
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 
 test('开发对照的按需源码诊断绑定预览和启动，正式评测默认不改', async t => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture()
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture()
   t.after(() => rm(fx.root, { recursive: true, force: true }))
   const inputsSha256 = '7'.repeat(64)
-  write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
-    'def value(flag): return sys.argv[sys.argv.index(flag)+1] if flag in sys.argv else None',
-    `print(json.dumps({"source_diagnosis":value("--source-diagnosis"),"inputs_sha256":"${inputsSha256}","expected":value("--expected-inputs-sha256")}))`,
+  write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript([
+    `print({ source_diagnosis: value('--source-diagnosis'), inputs_sha256: '${inputsSha256}', expected: value('--expected-inputs-sha256') })`,
   ].join('\n')))
-  const handler = createAgentsHandler(fx.root), signal = new AbortController().signal
+  const handler = createTestAgentsHandler(fx.root), signal = new AbortController().signal
   const request = { source: 'business:test-agent', cases: ['U-CASE-001'], mode: 'full', executor: 'api', review: 'ai' }
   const formal = await rpc(handler, 'eval/preview', request)
   assert.equal(formal.command.includes('--source-diagnosis'), false)
@@ -1190,13 +1172,13 @@ test('开发对照的按需源码诊断绑定预览和启动，正式评测默�
 })
 
 test('从 Run 转入的用例经过普通编辑仍保留来源引用，注释不进入输入与预期', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
     const path = join(fx.root, 'business-agents/agents/test-agent/evaluation.md')
     const provenance = '<!-- source_run_id: run-11111111-1111-4111-8111-111111111111; source_case_id: U-ORIGINAL-001 -->'
     write(path, readFileSync(path, 'utf8').replace('**用户输入**', provenance + '\n\n**用户输入**'))
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const document = await rpc(handler, 'cases/read', { experiment_id: 'business:test-agent', case_id: 'U-CASE-001' })
     const saved = await rpc(handler, 'cases/update', { experiment_id: 'business:test-agent', case_id: 'U-CASE-001', title: '编辑后名称', inputs: ['ping'], expected_behavior: '返回 pong。', fast: true, expected_sha256: document.sha256 })
     assert.ok(readFileSync(path, 'utf8').includes(provenance), '普通用例编辑不应静默删除运行来源')
@@ -1205,7 +1187,7 @@ test('从 Run 转入的用例经过普通编辑仍保留来源引用，注释不
 })
 
 test('评测列表只展示冻结业务 Run，旧清单无法从可变 Experiment 补足身份', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   t.after(() => rm(fx.root, { recursive: true, force: true }))
   const workspace = JSON.parse(readFileSync(join(fx.root, 'workspace.json'), 'utf8'))
@@ -1231,7 +1213,7 @@ test('评测列表只展示冻结业务 Run，旧清单无法从可变 Experimen
   seed(historicalRun, historicalSource, { experiment_id: historicalId })
   seed(incompleteRun, businessSource, {})
   const before = snapshot(fx.root)
-  const list = await rpc(createAgentsHandler(fx.root), 'eval/list')
+  const list = await rpc(createTestAgentsHandler(fx.root), 'eval/list')
   assert.deepEqual(list.runs.map(({ run_id, agent_id, experiment_id }) => ({ run_id, agent_id, experiment_id })), [
     { run_id: businessRun, agent_id: 'test-agent', experiment_id: businessSource },
   ])
@@ -1242,11 +1224,11 @@ test('评测列表只展示冻结业务 Run，旧清单无法从可变 Experimen
 })
 
 test('eval job status parses redacted stdout result', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript('import json\nprint(json.dumps({"status":"ok","token":"secret-value","api_key":"key-value"}))\n'))
-    const handler = createAgentsHandler(fx.root)
+    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript(`print({ status: 'ok', token: 'secret-value', api_key: 'key-value' })`))
+    const handler = createTestAgentsHandler(fx.root)
     const started = await startEvaluation(handler, { source: 'business:test-agent', mode: 'fast', executor: 'api', review: 'none' })
     const status = await waitForJob(handler, started.run_id)
     assert.equal(status.status, 'completed')
@@ -1258,7 +1240,7 @@ test('eval job status parses redacted stdout result', async () => {
     assert.equal(status.result.api_key, '[REDACTED]')
     assert.equal(status.stdout.includes('key-value'), false)
     assert.match(status.log_note, /截断显示/)
-    const listed = await rpc(createAgentsHandler(fx.root), 'eval/list')
+    const listed = await rpc(createTestAgentsHandler(fx.root), 'eval/list')
     assert.equal(listed.runs[0].run_id, started.run_id)
     assert.equal(listed.runs[0].agent_id, 'test-agent')
     assert.equal(listed.runs[0].experiment_id, 'business:test-agent')
@@ -1273,18 +1255,18 @@ test('eval job status parses redacted stdout result', async () => {
 })
 
 test('评测预览预留统一 Run ID，未预览和参数漂移不能启动，创建失败清除且旧提交不重放', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const script = join(fx.root, 'runtime/adapters/dsh-container/dsh-eval')
+    const script = join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts')
     write(script, [
-      'import json,sys,pathlib',
-      'if "--dry-run" in sys.argv: print(json.dumps({"case_ids":["U-CASE-001"]}));sys.exit(0)',
-      '(pathlib.Path.cwd()/"attempts.log").open("a").write("attempt\\n")',
-      'print("fixture-initialization-failed",file=sys.stderr)',
-      'sys.exit(2)',
+      `import { appendFileSync } from 'node:fs'`,
+      `if (process.argv.includes('--dry-run')) { console.log(JSON.stringify({ case_ids: ['U-CASE-001'] })); process.exit(0) }`,
+      `appendFileSync('attempts.log', 'attempt\\n')`,
+      `console.error('fixture-initialization-failed')`,
+      'process.exitCode = 2',
     ].join('\n'))
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const payload = { source: 'business:test-agent', mode: 'fast', executor: 'api', review: 'none' }
     const absent = await handler('eval/start', { ...payload, run_id: `run-${randomUUID()}` }, new AbortController().signal)
     assert.equal(absent.ok, false)
@@ -1328,22 +1310,21 @@ test('评测预览预留统一 Run ID，未预览和参数漂移不能启动，�
 })
 
 for (const stopped of [true, false]) test(`取消评测等待 CLI 收尾；实例停止${stopped ? '已确认才显示 cancelled' : '未确认显示 failed'}`, async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
-      'import signal,time,json,sys',
-      'if "--dry-run" in sys.argv: print(json.dumps({"case_ids":["U-CASE-001"]}));sys.exit(0)',
-      'def cancelled(*_args):',
-      '    time.sleep(.15)',
-      `    _fixture_commit(${stopped ? '"cancelled",True' : '"failed",False'})`,
-      `    print(json.dumps({"cancelled":True,"instance_stopped":${stopped ? 'True' : 'False'},"run_id":_fixture_id}),flush=True)`,
-      '    raise SystemExit(2)',
-      'signal.signal(signal.SIGTERM,cancelled)',
-      'print("cancellation-ready",file=sys.stderr,flush=True)',
-      'time.sleep(30)',
+    write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript([
+      `if (dry) { print({ case_ids: ['U-CASE-001'] }); process.exit(0) }`,
+      `const timer = setTimeout(() => {}, 30_000)`,
+      `process.once('SIGTERM', async () => {`,
+      `  await sleep(150)`,
+      `  commit(${stopped ? `'cancelled', true` : `'failed', false`})`,
+      `  print({ cancelled: true, instance_stopped: ${stopped}, run_id: id })`,
+      `  clearTimeout(timer); process.exitCode = 2`,
+      `})`,
+      `console.error('cancellation-ready')`,
     ].join('\n')))
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const started = await startEvaluation(handler, { source: 'business:test-agent' })
     for (let attempt = 0; attempt < 40; attempt++) {
       if ((await rpc(handler, 'eval/status', { run_id: started.run_id })).stderr.includes('cancellation-ready')) break
@@ -1367,7 +1348,7 @@ for (const stopped of [true, false]) test(`取消评测等待 CLI 收尾；实�
 })
 
 test('Run 摘要按冻结范围分页并保留判定，不读取任一 Case 的响应或轨迹', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   const runId = 'run-11111111-1111-4111-8111-111111111111'
   const base = join(fx.root, 'evolution/runs', runId)
@@ -1376,7 +1357,7 @@ test('Run 摘要按冻结范围分页并保留判定，不读取任一 Case 的�
     write(join(base, 'summary.json'), JSON.stringify({ run_id: runId, effective_verdict: 'failed' }))
     write(join(base, 'evidence/U-CASE-002/response.json'), 'unparseable payload from another case')
     write(join(base, 'evidence/U-CASE-003/trace.jsonl'), 'unparseable trace from another case')
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     for (const count of [12, 60, 120]) {
       const cases = Array.from({ length: count }, (_, index) => ({
         case_id: `U-CASE-${String(index + 1).padStart(3, '0')}`, title: '代表业务说明'.repeat(180), inputs: ['原文'.repeat(300)]
@@ -1419,7 +1400,7 @@ test('Run 摘要按冻结范围分页并保留判定，不读取任一 Case 的�
 })
 
 for (const legacy of [false, true]) test(`Run evidence reads ${legacy ? 'legacy selection with unknown contract' : 'frozen case'}, redacts and never rewrites records`, async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   const runId = 'run-11111111-1111-4111-8111-111111111111'
   const base = join(fx.root, 'evolution/runs', runId)
@@ -1432,7 +1413,7 @@ for (const legacy of [false, true]) test(`Run evidence reads ${legacy ? 'legacy 
     write(join(base, 'summary.json'), '{"status":"completed"}')
     const trace = JSON.stringify({ event: { type: 'session/created', createdAt: 1, data: { token: 'fixture-secret-value' } } }) + '\n'
     write(join(base, 'evidence/U-CASE-001/trace.jsonl'), trace)
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const shown = await rpc(handler, 'runs/show', { run_id: runId })
     assert.equal(shown.cases[0].case_id, 'U-CASE-001')
     if (legacy) {
@@ -1470,8 +1451,8 @@ for (const legacy of [false, true]) test(`Run evidence reads ${legacy ? 'legacy 
 })
 
 test('Run 单例证据只读冻结范围和指定文件，拒绝不一致身份及越界目录', async () => {
-  const { createAgentsHandler } = await loadServer(), { root } = fixture()
-  const handler = createAgentsHandler(root)
+  const { createTestAgentsHandler } = await loadServer(), { root } = fixture()
+  const handler = createTestAgentsHandler(root)
   const runId = 'run-11111111-1111-4111-8111-111111111111'
   const base = join(root, 'evolution/runs', runId)
   const manifest = 'run_id: ' + runId + '\nsource_id: business:test-agent\nagent_id: test-agent\nstatus: running\n'
@@ -1506,8 +1487,8 @@ test('Run 单例证据只读冻结范围和指定文件，拒绝不一致身份�
 })
 
 test('Run 详情与对照核对封存字节、历史来源、复核和工具回执，再展示差异', async () => {
-  const { createAgentsHandler } = await loadServer(), { root, agent } = fixture()
-  const handler = createAgentsHandler(root), ids = ['run-11111111-1111-4111-8111-111111111111', 'run-22222222-2222-4222-8222-222222222222']
+  const { createTestAgentsHandler } = await loadServer(), { root, agent } = fixture()
+  const handler = createTestAgentsHandler(root), ids = ['run-11111111-1111-4111-8111-111111111111', 'run-22222222-2222-4222-8222-222222222222']
   const caseId = 'U-CASE-001', ref = 'evidence/' + caseId + '/'
   const base = id => join(root, 'evolution/runs', id)
   const lock = id => join(base(id), 'inputs.lock.json')
@@ -1572,8 +1553,8 @@ test('Run 详情与对照核对封存字节、历史来源、复核和工具回�
 test('Run 读取不阻塞服务，取消和失败返回明确错误', async t => {
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
-  const { createAgentsHandler } = await loadServer()
-  const handler = createAgentsHandler(root)
+  const { createTestAgentsHandler } = await loadServer()
+  const handler = createTestAgentsHandler(root)
   let settled = false
   const pending = handler('runs/index', { agent_id: 'test-agent' }, new AbortController().signal).then(result => { settled = true; return result })
   assert.equal(settled, false)
@@ -1590,8 +1571,8 @@ test('Run 读取不阻塞服务，取消和失败返回明确错误', async t =>
 })
 
 test('智能体详情异步解析真实评测合同，损坏业务 Harness 返回失败且不读历史目录', async () => {
-  const { root, agent } = fixture(), { createAgentsHandler } = await loadServer()
-  const handler = createAgentsHandler(root)
+  const { root, agent } = fixture(), { createTestAgentsHandler } = await loadServer()
+  const handler = createTestAgentsHandler(root)
   let settled = false
   const pending = handler('detail', {agent_id: 'test-agent'}, new AbortController().signal).then(result => {settled = true; return result})
   assert.equal(settled, false)
@@ -1603,7 +1584,7 @@ test('智能体详情异步解析真实评测合同，损坏业务 Harness 返�
 })
 
 test('业务 Harness 缺失、目录代替文件与 YAML 语法错误均拒绝详情读取', async () => {
-  const { root, agent } = fixture(), { createAgentsHandler } = await loadServer(), handler = createAgentsHandler(root)
+  const { root, agent } = fixture(), { createTestAgentsHandler } = await loadServer(), handler = createTestAgentsHandler(root)
   const file = join(agent, 'harness.yaml')
   await rm(file)
   const missing = await handler('detail', {agent_id: 'test-agent'}, new AbortController().signal)
@@ -1617,14 +1598,14 @@ test('业务 Harness 缺失、目录代替文件与 YAML 语法错误均拒绝�
 })
 
 test('用例按选中区块保存，多轮与档位回读一致，冲突和无效内容不改源文件', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'business-agents/agents/test-agent/evaluation.md')
   const first = readFileSync(file, 'utf8')
   const following = '\n## 第二场景\n\n#### U-CASE-002 保留原文\n\n**用户输入**\n\n> untouched\n\n**预期**\n\n原样保留。\n'
   write(file, first + following)
-  const handler = createAgentsHandler(root)
+  const handler = createTestAgentsHandler(root)
   const base = { experiment_id: 'business:test-agent', case_id: 'U-CASE-001' }
   const before = await rpc(handler, 'cases/read', base)
   assert.deepEqual(await rpc(handler, 'cases/read', { agent_id: 'test-agent', case_id: base.case_id }), before)
@@ -1646,14 +1627,14 @@ test('用例按选中区块保存，多轮与档位回读一致，冲突和无�
 })
 
 test('反馈补充已有用例复用文件摘要确认，保留邻接用例和来源证据', async t => {
-  const { createAgentsHandler, updateCaseFromFeedback } = await loadServer()
+  const { createTestAgentsHandler, updateCaseFromFeedback } = await loadServer()
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'business-agents/agents/test-agent/evaluation.md')
   const following = '\n## 第二场景\n\n#### U-CASE-002 保留原文\n\n**用户输入**\n\n> untouched\n\n**预期**\n\n原样保留。\n'
   const content = readFileSync(file, 'utf8') + following
   write(file, content)
-  const handler = createAgentsHandler(root), signal = new AbortController().signal
+  const handler = createTestAgentsHandler(root), signal = new AbortController().signal
   const base = { experiment_id: 'business:test-agent', case_id: 'U-CASE-001' }
   const before = await rpc(handler, 'cases/read', base)
   const input = { ...base, title: before.case.title, inputs: before.case.inputs,
@@ -1677,10 +1658,10 @@ test('反馈补充已有用例复用文件摘要确认，保留邻接用例和�
 })
 
 test('带反馈来源的用例写入只能经反馈复核入口', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
-  const handler = createAgentsHandler(root), signal = new AbortController().signal
+  const handler = createTestAgentsHandler(root), signal = new AbortController().signal
   const experiment_id = 'business:test-agent'
   const before = await rpc(handler, 'cases/create-context', { experiment_id })
   const draft = { ...before.draft, title: '复测目录', inputs: ['查询示例目录'], expected_behavior: '返回示例条目。', expected_sha256: before.sha256 }
@@ -1694,7 +1675,7 @@ test('带反馈来源的用例写入只能经反馈复核入口', async t => {
 })
 
 test('删除用例沿用 dry 保存和摘要校验，Run 删除只移除选中证据', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'business-agents/agents/test-agent/evaluation.md'), first = readFileSync(file, 'utf8')
@@ -1704,7 +1685,7 @@ test('删除用例沿用 dry 保存和摘要校验，Run 删除只移除选中�
   const frozen = JSON.stringify({ run_id: runId, evaluation_cases: [{ case_id: 'U-CASE-002', inputs: ['second'], expected_behavior: '保留第一条。' }] })
   write(join(runPath, 'run.yaml'), `run_id: ${runId}\nagent_id: test-agent\nsource_id: business:test-agent\nexperiment_id: business:test-agent\nstatus: completed\n`)
   write(join(runPath, 'inputs.lock.json'), frozen)
-  const handler = createAgentsHandler(root), target = { experiment_id: 'business:test-agent', case_id: 'U-CASE-002' }
+  const handler = createTestAgentsHandler(root), target = { experiment_id: 'business:test-agent', case_id: 'U-CASE-002' }
   const before = await rpc(handler, 'cases/read', target)
   await assert.rejects(() => rpc(handler, 'cases/delete', { ...target, expected_sha256: 'a'.repeat(64) }), /conflict:/)
   await rpc(handler, 'cases/delete', { ...target, expected_sha256: before.sha256 })
@@ -1718,11 +1699,11 @@ test('删除用例沿用 dry 保存和摘要校验，Run 删除只移除选中�
 })
 
 test('用例解析与摘要来自同一次读取，解析期间的外部修改不会混入口径', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'business-agents/agents/test-agent/evaluation.md')
-  const handler = createAgentsHandler(root)
+  const handler = createTestAgentsHandler(root)
   const pending = rpc(handler, 'cases/read', { experiment_id: 'business:test-agent', case_id: 'U-CASE-001' })
   write(file, readFileSync(file, 'utf8').replace('> ping', '> changed'))
   const read = await pending
@@ -1731,13 +1712,13 @@ test('用例解析与摘要来自同一次读取，解析期间的外部修改�
 })
 
 test('用例保存保留预期中的普通四级小节，其他 Case 原文不变', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'business-agents/agents/test-agent/evaluation.md')
   const following = '\n#### U-CASE-002 原样保留\n\n**用户输入**\n\n> second\n\n**预期**\n\n不变。\n'
   write(file, readFileSync(file, 'utf8') + '\n#### 判定细节\n\n旧的详细标准。\n' + following)
-  const handler = createAgentsHandler(root)
+  const handler = createTestAgentsHandler(root)
   const base = { experiment_id: 'business:test-agent', case_id: 'U-CASE-001' }
   const before = await rpc(handler, 'cases/read', base)
   assert.match(before.case.expected_behavior, /#### 判定细节/)
@@ -1751,21 +1732,19 @@ test('用例保存保留预期中的普通四级小节，其他 Case 原文不�
 })
 
 test('预分配 Run ID 不被 stderr 跨数据块输出的另一编号改写', async t => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const { root } = fixture()
   t.after(() => rm(root, { recursive: true, force: true }))
   const otherRunId = 'run-11111111-1111-4111-8111-111111111111'
-  write(join(root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
-    'import sys,time,json',
-    'if "--dry-run" in sys.argv: print(json.dumps({"case_ids":["U-CASE-001"]}));sys.exit(0)',
-    'sys.stderr.write("Research Run: run-11111111-1111-");sys.stderr.flush()',
-    'time.sleep(0.08)',
-    'sys.stderr.write("4111-8111-111111111111\\n");sys.stderr.flush()',
-    'time.sleep(0.25)',
-    'print(json.dumps({"run_id":_fixture_id}))',
-    '',
+  write(join(root, 'runtime/adapters/dsh-container/dsh-eval.mts'), evaluationScript([
+    `if (dry) { print({ case_ids: ['U-CASE-001'] }); process.exit(0) }`,
+    `process.stderr.write('Research Run: run-11111111-1111-')`,
+    `await sleep(80)`,
+    `console.error('4111-8111-111111111111')`,
+    `await sleep(250)`,
+    `print({ run_id: id })`,
   ].join('\n')))
-  const handler = createAgentsHandler(root)
+  const handler = createTestAgentsHandler(root)
   const started = await startEvaluation(handler, { source: 'business:test-agent', mode: 'fast', executor: 'api', review: 'none' })
   let observed
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -1788,7 +1767,7 @@ test("停用研究入口：特性证据读取拒绝程序路径、凭据、跨 A
 })
 
 test('当前业务 Git 提交与 dirty 资产摘要分别呈现，未提交修改仍可编辑', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const before = await rpc(handler, 'detail', { agent_id: 'test-agent' })
   write(join(fx.agent, 'roles/analyst/AGENTS.md'), '# 工作树说明\n')
   const changed = await rpc(handler, 'detail', { agent_id: 'test-agent' })
@@ -1801,10 +1780,10 @@ test('当前业务 Git 提交与 dirty 资产摘要分别呈现，未提交修�
 
 
 test('研究资料按固定主题从管理助手 HOME 读取，拒绝任意路径、链接与过大资料', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const home = join(fx.root, '.local/platform-home')
     const path = 'docs/harness-research/controlled-improvement.md'
     write(join(home, path), '# 受控改进\n\n先固定来源，再比较任务效果。\n')
@@ -1821,37 +1800,19 @@ test('研究资料按固定主题从管理助手 HOME 读取，拒绝任意路�
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 
-test('研究检查返回真实校验失败，旧来源清点只读且保留 review_required 和 fail', async () => {
-  const { createAgentsHandler } = await loadServer()
+test('已退役的研究校验入口返回 retired', async () => {
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const validation = await handler('research/validate', { experiment_id: 'EXP-test-agent-001' }, new AbortController().signal)
     assert.equal(validation.ok, false)
     assert.equal(validation.error.code, 'retired')
-    const source = 'evolution/history/imports/basic'
-    write(join(fx.root, source, 'README.md'), '# 基础资产\n')
-    const passed = await rpc(handler, 'legacy/inspect', { path: source })
-    assert.equal(passed.status, 'pass')
-    assert.equal(passed.exit_code, 0)
-    write(join(fx.root, source, '.env'), 'BASIC_LABEL=demo\n')
-    const review = await rpc(handler, 'legacy/inspect', { path: source })
-    assert.equal(review.status, 'review_required')
-    assert.equal(review.exit_code, 1)
-    assert.ok(!JSON.stringify(review).includes('BASIC_LABEL'))
-    symlinkSync(join(fx.root, 'business-agents/agents/test-agent'), join(fx.root, source, 'linked'))
-    const failed = await rpc(handler, 'legacy/inspect', { path: source })
-    assert.equal(failed.status, 'fail')
-    assert.equal(failed.exit_code, 1)
-    assert.equal(readFileSync(join(fx.root, source, 'README.md'), 'utf8'), '# 基础资产\n')
-    for (const path of ['agents/test-agent', '../outside', 'evolution/history/imports', `${source}/linked`]) {
-      await assert.rejects(() => rpc(handler, 'legacy/inspect', { path }), /path_rejected|not_found/)
-    }
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 
 test('业务仓研究说明作为普通资产编辑，旧研究写入选择器明确拒绝', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const experiment = join(fx.root, 'evolution/experiments/EXP-test-agent-001')
   const historical = '# 历史观察\n'
   write(join(experiment, 'hypothesis.md'), historical)
@@ -1900,10 +1861,10 @@ test("停用研究入口：持久融合跨 CLI、RPC 续办；评测漂移拒绝
 })
 
 test('完整 evaluation.md 的预览和保存共用编号校验，不能绕过新增用例入口', async () => {
-  const { createAgentsHandler } = await loadServer()
+  const { createTestAgentsHandler } = await loadServer()
   const fx = fixture(), experiment_id = 'business:test-agent'
   try {
-    const handler = createAgentsHandler(fx.root)
+    const handler = createTestAgentsHandler(fx.root)
     const current = await rpc(handler, 'edit/read', { experiment_id, path: 'evaluation.md' })
     for (const id of ['U-NEW-001', 'U-XXX-001', 'U-POL-002']) {
       const block = `\n#### ${id} 新增用例\n\n**用户输入**\n\n> 新的输入\n\n**预期**\n\n说明结果。\n`
@@ -1915,7 +1876,7 @@ test('完整 evaluation.md 的预览和保存共用编号校验，不能绕过�
 })
 
 test('异步语法检查期间的并行修改与取消都保留现场正文', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent', path = 'dsh/managed/concurrent.mjs', file = join(fx.agent, path)
   write(file, 'export const version = 1\n')
   const before = await rpc(handler, 'edit/read', {source_id, path})
@@ -1932,7 +1893,7 @@ test('异步语法检查期间的并行修改与取消都保留现场正文', as
 })
 
 test('UTF-8 BOM 原样进入摘要和保存，非 UTF-8 字节不作为可编辑文本', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id = 'business:test-agent', path = 'dsh/managed/notes.txt', file = join(fx.agent,path)
   const original = Buffer.from('\uFEFF中文说明\n', 'utf8'); write(file,original)
   const asset = await rpc(handler,'edit/read',{source_id,path})
@@ -1947,7 +1908,7 @@ test('UTF-8 BOM 原样进入摘要和保存，非 UTF-8 字节不作为可编辑
 })
 
 test('删除含凭据的只读文本时预览脱敏，不把遮盖文本保存回源码', async () => {
-  const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
   const source_id='business:test-agent',path='dsh/managed/local-token.txt',file=join(fx.agent,path),secret='fixture-secret-private-value'
   write(file,`token = '${secret}'\n`)
   const asset=await rpc(handler,'edit/read',{source_id,path})
@@ -1971,6 +1932,8 @@ test('本地 agents CLI 与 RPC 读取同一业务仓并预览编辑，工作树
   assert.equal(asset.content, '# 尚未提交的说明\n')
   const preview = versionCli(fx.root, 'edit/preview', {source_id: 'business:test-agent', edits: [{path: asset.path, content: asset.content + '附注\n', expected_sha256: asset.sha256}]})
   assert.equal(preview.dry_run, true)
+  versionCli(fx.root, 'business/detail', { agent_id: '../unlisted' }, 'invalid_request')
+  versionCli(fx.root, 'edit/read', { source_id: 'business:test-agent', path: '../notes.md' }, 'path_rejected')
   assert.equal(readFileSync(join(fx.agent, 'notes.md'), 'utf8'), asset.content)
   assert.deepEqual(versionCli(fx.root, 'cases/list', {agent_id: 'test-agent'}).cases.map(value => value.id), ['U-CASE-001'])
 })

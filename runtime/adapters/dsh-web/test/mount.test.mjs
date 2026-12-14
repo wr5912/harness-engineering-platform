@@ -22,14 +22,14 @@ test('原生 Fetch 资源保留查询、请求头和 Peer，并与资源型页�
   await root.plugin(createMountedWebServer(NativeWebServer, '/hep/'), { host: '127.0.0.1', port: 0 })
   const server = root.webServer, base = `http://127.0.0.1:${server.port}`
   const peer = { fixture: true }
-  server.register({ kind: 'prefix', path: '/assets', resource: async (request, admitted) => {
+  server.register({ kind: 'prefix', path: '/assets', auth: 'anonymous', resource: async (request, admitted) => {
     if (admitted) assert.equal(admitted, peer)
     return new Response(JSON.stringify({ path: new URL(request.url).pathname, query: new URL(request.url).search, header: request.headers.get('x-fixture') }))
   } })
-  server.registerFallback({ resource: async request => new Response(new URL(request.url).pathname) })
+  server.registerFallback({ auth: 'anonymous', resource: async request => new Response(new URL(request.url).pathname) })
   const response = await fetch(base + '/hep/assets/file?q=a%2Fb', { headers: { 'x-fixture': 'kept' } })
   assert.deepEqual(await response.json(), { path: '/assets/file', query: '?q=a%2Fb', header: 'kept' })
-  const internal = await server.readResource(new Request(base + '/hep/assets/file'), peer)
+  const internal = await server.readResource(new Request(base + '/assets/file'), peer)
   assert.equal(internal.status, 200)
   for (const path of ['/', '/hep']) {
     const redirect = await fetch(base + path + '?q=a%2Fb', { redirect: 'manual' })

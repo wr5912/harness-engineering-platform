@@ -7,7 +7,15 @@ hep_env_absolute() {
     *) printf '%s/%s\n' "$PWD" "$1" ;;
   esac
 }
+hep_clear_alternate_python_environment() {
+  if [ -f "$(dirname -- "$HEP_PYTHON")/../pyvenv.cfg" ]; then unset PYTHONHOME PYTHONPATH; fi
+  case "$HEP_PYTHON" in
+    "${HEP_LAB_ROOT:-$HEP_ROOT}"/.hep/toolchain/python/*|"${HEP_LAB_ROOT:-$HEP_ROOT}"/.local/toolchain/python/*) unset PYTHONHOME PYTHONPATH ;;
+  esac
+}
 HEP_ENV_SOURCE=${BASH_SOURCE:-$0}
+hep_tool_scope=${1:-all}
+if [ "$hep_tool_scope" = --platform-prepare ]; then unset HEP_PYTHON HARNESS_PYTHON; fi
 HEP_ROOT=$(CDPATH= cd -- "$(dirname -- "$HEP_ENV_SOURCE")/.." && pwd -P)
 export HEP_ROOT
 # 源码工作区中程序根和数据根是同一套上下文；入口脚本不应要求调用方重复导出。
@@ -29,7 +37,9 @@ export HARNESS_PROGRAM_ROOT HARNESS_ASSET_ROOT HARNESS_MANAGER_DSH_HOME HEP_PROG
 if [ -f "$HEP_ROOT/bin/hep-env.sh" ]; then
   HEP_ENV_FILE="$HEP_ROOT/bin/hep-env.sh"
   export HEP_ENV_FILE
-  hep_installed_tool_scope="${1:-all}" . "$HEP_ENV_FILE" --inherit || { return 2 2>/dev/null || exit 2; }
+  hep_installed_scope=$hep_tool_scope
+  case "$hep_tool_scope" in --platform-prepare|--platform-start) hep_installed_scope=--node-only ;; esac
+  hep_installed_tool_scope="$hep_installed_scope" . "$HEP_ENV_FILE" --inherit || { return 2 2>/dev/null || exit 2; }
 fi
 if [ -z "${HEP_NODE:-}" ]; then HEP_NODE="${HARNESS_NODE:-}"; fi
 if [ -n "${HEP_NODE:-}" ] && { [ ! -f "$HEP_NODE" ] || [ ! -x "$HEP_NODE" ]; }; then
@@ -44,11 +54,21 @@ if [ -z "${HEP_NODE:-}" ]; then
   fi
 fi
 HEP_NODE=$(hep_env_absolute "$HEP_NODE")
-if [ -z "$HEP_NODE" ] || ! "$HEP_NODE" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)'; then
-  echo "hep: 需要可执行的 Node.js 24.9 或更新版本" >&2
+if ! hep_interpreter_compatible node "$HEP_NODE"; then
+  echo "hep: 需要可执行的 Node.js ^24.22.3 || >=26.13.1" >&2
   return 2 2>/dev/null || exit 2
 fi
-if [ "${1:-}" != --node-only ]; then
+if [ "$hep_tool_scope" = --platform-start ]; then
+  HEP_PYTHON=$(hep_select_optional_python || true)
+  if [ -n "$HEP_PYTHON" ]; then
+    export HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON"
+    if [ -f "$HEP_ROOT/bin/hep-env.sh" ]; then hep_installed_python_environment
+    else hep_clear_alternate_python_environment
+    fi
+  else
+    unset HEP_PYTHON HARNESS_PYTHON
+  fi
+elif [ "$hep_tool_scope" != --node-only ] && [ "$hep_tool_scope" != --platform-prepare ]; then
   if [ -z "${HEP_PYTHON:-}" ]; then HEP_PYTHON="${HARNESS_PYTHON:-}"; fi
   if [ -n "${HEP_PYTHON:-}" ] && { [ ! -f "$HEP_PYTHON" ] || [ ! -x "$HEP_PYTHON" ]; }; then
     echo "hep: HEP_PYTHON 指向的文件不可执行：$HEP_PYTHON" >&2
@@ -61,16 +81,12 @@ if [ "${1:-}" != --node-only ]; then
     fi
   fi
   HEP_PYTHON=$(hep_env_absolute "$HEP_PYTHON")
-  if [ -n "$HEP_PYTHON" ]; then
-    if [ -f "$(dirname -- "$HEP_PYTHON")/../pyvenv.cfg" ]; then unset PYTHONHOME PYTHONPATH; fi
-    case "$HEP_PYTHON" in
-      "${HEP_LAB_ROOT:-$HEP_ROOT}"/.local/toolchain/python/*) unset PYTHONHOME PYTHONPATH ;;
-    esac
-  fi
+  if [ -n "$HEP_PYTHON" ]; then hep_clear_alternate_python_environment; fi
   if [ -z "$HEP_PYTHON" ] || ! "$HEP_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
     echo "hep: 需要可执行的 Python 3.10 或更新版本" >&2
     return 2 2>/dev/null || exit 2
   fi
+  export HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON"
 fi
 if [ -n "${HEP_PNPM:-}" ] && [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; then
   unset HEP_PNPM
@@ -82,12 +98,12 @@ if [ -n "${HEP_PNPM:-}" ]; then
   fi
 else
   HEP_PNPM="$HEP_ROOT/runtime/pnpm/bin/pnpm"
-  if { [ ! -x "$HEP_PNPM" ] || [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; } && [ -f "$HEP_ROOT/platform/build-env.mts" ]; then
+  if { [ ! -x "$HEP_PNPM" ] || [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; } && [ -f "$HEP_ROOT/packages/tooling/hep-deploy/build/build-env.mts" ]; then
     HEP_PNPM=$(HEP_NODE="$HEP_NODE" PATH="$(dirname -- "$HEP_NODE"):$PATH" "$HEP_NODE" --input-type=module -e '
       const { pathToFileURL } = await import("node:url")
-      const { preparedPnpm } = await import(pathToFileURL(process.argv[1]))
-      process.stdout.write(typeof preparedPnpm === "function" ? preparedPnpm(process.argv[2]) ?? "" : "")
-    ' "$HEP_ROOT/platform/build-env.mts" "$HEP_ROOT")
+      const { preparedPnpm, preparedNativePnpm } = await import(pathToFileURL(process.argv[1]))
+      process.stdout.write(preparedPnpm?.(process.argv[2]) ?? preparedNativePnpm?.(process.argv[2]) ?? "")
+    ' "$HEP_ROOT/packages/tooling/hep-deploy/build/build-env.mts" "$HEP_ROOT")
   fi
   if [ ! -x "$HEP_PNPM" ]; then HEP_PNPM="$(command -v pnpm || true)"; fi
   if [ -n "$HEP_PNPM" ] && [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; then HEP_PNPM=; fi
@@ -95,8 +111,9 @@ fi
 HEP_PNPM=$(hep_env_absolute "${HEP_PNPM:-}")
 hash -r 2>/dev/null || true
 export HEP_NODE HARNESS_NODE="$HEP_NODE" HEP_PNPM HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
-if [ "${1:-}" != --node-only ]; then export HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON"; fi
 # pnpm 会按 PATH 委托 npm。先保留所选 Node 和 pnpm 的工具目录，再加入 Python 目录。
-PATH="$(dirname -- "$HEP_NODE")${HEP_PNPM:+:$(dirname -- "$HEP_PNPM")}:${HEP_PYTHON:+$(dirname -- "$HEP_PYTHON"):}$HEP_ROOT/bin:${PATH:-}"
+hep_python_path=
+if [ "$hep_tool_scope" != --node-only ] && [ -n "${HEP_PYTHON:-}" ]; then hep_python_path=":$(dirname -- "$HEP_PYTHON")"; fi
+PATH="$(dirname -- "$HEP_NODE")${HEP_PNPM:+:$(dirname -- "$HEP_PNPM")}$hep_python_path:$HEP_ROOT/bin:${PATH:-}"
 export PATH
-. "$HEP_ROOT/platform/runtime-env.sh" "${1:-all}" || { return 2 2>/dev/null || exit 2; }
+. "$HEP_ROOT/platform/runtime-env.sh" "$hep_tool_scope" || { return 2 2>/dev/null || exit 2; }

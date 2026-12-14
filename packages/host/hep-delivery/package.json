@@ -1,0 +1,28 @@
+{
+  "name": "@harness-engineering-platform/hep-delivery",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "业务智能体独立交付",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./offline-knowledge": "./lib/offline-knowledge.js",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "zod": "4.6.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-assets": "0.1.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-instances": "0.1.0",
+    "@harness-engineering-platform/hep-mcp": "0.1.0",
+    "@harness-engineering-platform/hep-deploy": "0.1.0"
+  }
+}

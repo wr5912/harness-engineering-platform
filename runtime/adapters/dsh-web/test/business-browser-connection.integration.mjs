@@ -2,16 +2,16 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { selectedRuntimeImage } from '../../../../platform/deploy/runtime-image.mts'
-import { defaultAssetRoot } from '../../../../platform/paths.mts'
-import { createBusinessRuntimePatch } from '../../../../platform/plugin/src/business-control/patch.ts'
+import { selectedRuntimeImage } from '@harness-engineering-platform/hep-deploy/runtime-image'
+import { defaultAssetRoot } from '../../../../packages/host/hep-context/contracts/paths.ts'
+import { createBusinessRuntimePatch } from '../../../../packages/runtime/hep-business-runtime/contracts/boot.ts'
 
-const sourceContract = fileURLToPath(new URL('../../dsh-container/source_contract.py', import.meta.url))
+const imageIdentity = fileURLToPath(new URL('../../dsh-container/image-identity.mts', import.meta.url))
 
 test('业务 Profile 的客户端入口进入锁定 DSH 的浏览器启动清单', () => {
   let image = selectedRuntimeImage(defaultAssetRoot())?.id
   if (!image) {
-    const resolved = spawnSync(process.env.HEP_PYTHON ?? 'python3', [sourceContract, '--runtime-role', 'managed', '--image-metadata'], { encoding: 'utf8' })
+    const resolved = spawnSync(process.env.HEP_NODE ?? process.execPath, [imageIdentity, '--image-metadata'], { encoding: 'utf8' })
     assert.equal(resolved.status, 0, resolved.stderr || resolved.error?.message)
     image = JSON.parse(resolved.stdout).local_image_tag
   }
@@ -33,7 +33,7 @@ const require = createRequire(baseUrl)
 const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')))
 const name = ${JSON.stringify(name)}
 const connectionRequire = createRequire('/opt/dsh/packages/client/connection/package.json')
-assert.equal(name, connectionRequire.resolve('@deepseek-ai/dsh-client-connection/client'))
+assert.match(connectionRequire.resolve(name), /lib\/index\.js$/)
 const ctx = new Context()
 ctx.provide('loader', { entries: () => [{ options: { name }, parent: { tree: { ctx: { baseUrl } } }, fiber: {} }] })
 const registry = new ClientModuleRegistry(ctx)

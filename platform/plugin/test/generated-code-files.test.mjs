@@ -6,10 +6,13 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
-import { publishCompositionVersion } from '../src/mcp/compositions.ts'
-import { freezeLfxBundle, lfxDigest } from '../src/mcp/lfx-assets.ts'
-import { compositionCodeSource } from '../src/mcp/source.ts'
-import { codeCatalog, readCode, CODE_PREVIEW_CHARACTERS } from '../src/components/generated-code-files.ts'
+import { publishCompositionVersion } from '../../../packages/host/hep-mcp/contracts/composition-catalog.ts'
+import { freezeLfxBundle, loadLfxBundle } from '../../../packages/host/hep-mcp/src/lfx-assets.ts'
+import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
+import { compositionCodeSource as readCompositionSource } from '../../../packages/host/hep-mcp/src/composition-source.ts'
+import { codeCatalog, readCode, CODE_PREVIEW_CHARACTERS } from '../../../packages/host/hep-mcp/src/composition-source-files.ts'
+
+const compositionCodeSource = (root, catalog, request) => readCompositionSource(root, catalog, request, loadLfxBundle)
 
 const sha = text => createHash('sha256').update(text).digest('hex')
 function fixture() {
@@ -119,7 +122,8 @@ test('MCP公开handler仅读取所选编排执行资产，拒绝目录外路径�
   const program = fileURLToPath(new URL('../../../', import.meta.url))
   try {
     symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(f.root, 'node_modules'), 'dir')
-    await build({ entryPoints: [fileURLToPath(new URL('../src/mcp/index.ts', import.meta.url))], outfile: output, bundle: true, packages: 'external', platform: 'node', format: 'esm', define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify(loaded) } })
+    const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
+    await build({ entryPoints: [fileURLToPath(new URL('../../../packages/host/hep-mcp/src/composition-handler.ts', import.meta.url))], outfile: output, bundle: true, packages: 'external', platform: 'node', format: 'esm', plugins: [managerSources], define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify(loaded) } })
     f.put('workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-source-test', extensions: [{ id: 'selected', path: 'extensions/selected' }] }))
     f.put('extensions/selected/src/index.ts', 'export const main=true')
     f.put('extensions/selected/src/context.ts', 'export const context=true')

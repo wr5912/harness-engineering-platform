@@ -1,0 +1,21 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
+import type { ModuleStatus, PlatformModuleId } from './module-state.ts'
+import type { PlatformStartup } from './platform-entry.ts'
+import type { PlatformDomain } from './platform-rpc.ts'
+
+export type PlatformRoute = 'agents' | 'assistant' | 'control' | 'database' | 'delivery' | 'sdk' | 'engineering' | 'computeVariants' | 'evaluation' | 'feedback' | 'instances' | 'mcp' | 'models'
+
+export interface PlatformModules {
+  assetRoot: string
+  startup: PlatformStartup
+  dispatch: ConnectionRpcHandler
+  notify: (domains: readonly PlatformDomain[], ids?: readonly string[]) => void
+  register(ctx: Context, route: PlatformRoute, handler: ConnectionRpcHandler): void
+  snapshot(): ModuleStatus[]
+  degraded(id: PlatformModuleId, reason: string): void
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context { platformWeb: PlatformModules }
+}

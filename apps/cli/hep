@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+APP_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+ROOT=$(CDPATH= cd -- "$APP_ROOT/../../platform" && pwd -P)
+if [ "${1:-}" = deploy ]; then
+  shift
+  cd -- "$ROOT/.."
+  exec "$ROOT/dsh-deploy" "$@"
+fi
+case "${1:-}:${2:-}" in
+  platform:start|platform:restart) . "$ROOT/tool-env.sh" --platform-start ;;
+  eval:*|instance:*|agent:cases/*|agent:runs/*|agent:eval/*|agent:datasets/*) . "$ROOT/tool-env.sh" --node-only ;;
+  platform:prepare)
+    hep_tool_scope=--platform-prepare
+    for arg in "$@"; do
+      if [[ "$arg" == --build-only || "$arg" == --business-only ]]; then hep_tool_scope=--node-only; fi
+    done
+    . "$ROOT/tool-env.sh" "$hep_tool_scope"
+    ;;
+  test:check|test:test-unit) . "$ROOT/tool-env.sh" --node-only ;;
+  test:*) . "$ROOT/tool-env.sh" ;;
+  *) . "$ROOT/tool-env.sh" --node-only ;;
+esac
+exec "$HEP_NODE" "$APP_ROOT/hep.mts" "$@"

@@ -1,0 +1,97 @@
+import { join } from 'node:path'
+import { parse } from 'yaml'
+import { imageBuildFingerprint, imageInputDigests } from '../../runtime/adapters/dsh-container/image-identity.mts'
+import { sharedRuntimeDeploymentErrors } from '../../packages/tooling/hep-deploy/deployment-environment.mts'
+import type { Check, Context, Finding } from './types.mts'
+
+const adapter = 'runtime/adapters/dsh-container/'
+const dockerfile = adapter + 'Dockerfile'
+const buildScript = adapter + 'build-image.sh'
+const deployConfig = 'config/deployment.yaml'
+const dependencyContracts = [adapter + 'standard-dependencies.mts', 'packages/tooling/hep-deploy/agent/dependencies.mts']
+
+function inspectRecipe(text: string) {
+  const instructions = text.split(/\r?\n/).filter(line => !/^\s*#/.test(line)).join('\n').replace(/\\\r?\n/g, ' ')
+  const stages = [...instructions.matchAll(/^\s*FROM\s+([^\n]+)$/gmi)].map(match => match[1].trim())
+  const local = new Set(['Dockerfile'])
+  for (const [, line] of instructions.matchAll(/^\s*COPY\s+([^\n]+)$/gmi)) {
+    const words = line.trim().split(/\s+/)
+    if (words[0] === '--from=build' || words[0] === '--from=dsh_source') continue
+    const sources = words.slice(0, -1).filter(word => !word.startsWith('--chmod='))
+    for (const name of sources) local.add(name)
+  }
+  const mounts = [...instructions.matchAll(/^\s*RUN\s+((?:--\S+\s+)+)/gmi)]
+    .flatMap(([, flags]) => [...flags.matchAll(/--mount=([^\s]+)/g)].map(([, value]) => value.split(',')))
+  const inputs = mounts.filter(options => !options.includes('type=cache'))
+  for (const options of inputs) local.add(options.find(value => /^(?:source|src)=/.test(value))?.split('=')[1] ?? '.')
+  return { instructions, stages, local: [...local].sort(), mounts, inputs }
+}
+
+function lockedInstall(instructions: string) {
+  const installs = instructions.split('\n').filter(line => /\bapt-get\s+.*\binstall -y\b/.test(line))
+  return installs.length === 2 && installs.every(line =>
+    /apt-get\s+.*\bupdate\b.*sha256sum -c \/tmp\/debian\.sha256.*apt-get\s+.*\binstall -y\b/.test(line))
+    && /\bpnpm install --frozen-lockfile\b/.test(instructions)
+    && /\bnpm ci --omit=dev\b/.test(instructions)
+    && /\bpip install [^\n]+--require-hashes -r requirements\.txt\b/.test(instructions)
+    && !/--allow-unauthenticated|AllowInsecureRepositories/i.test(instructions)
+}
+
+function checkImageRecipe(root: string, read: Context['read']): Finding[] {
+  const { instructions, stages, local, mounts, inputs } = inspectRecipe(read(dockerfile)?.toString('utf8') ?? '')
+  const builder = read(buildScript)?.toString('utf8') ?? ''
+  const issues: Finding[] = []
+  if (stages.join('\n') !== ['${DSH_NODE_BASE} AS build', '${DSH_NODE_BASE} AS runtime'].join('\n')
+    || /^\s*(?:ADD|ONBUILD)\s|io\.hep\.runtime-role|<<|--from=(?!(?:dsh_source|build)\s)/mi.test(instructions)
+    || mounts.some(options => options.some(value => value.startsWith('from=')))
+    || inputs.some(options => !options.includes('type=bind') || !options.includes('ro'))) {
+    issues.push({ path: dockerfile, message: '标准 Runtime 仅允许一个最终目标，构建输入来自锁定的 DSH 和本地依赖配方' })
+  }
+  if (!lockedInstall(instructions)) {
+    issues.push({ path: dockerfile, message: '标准 Runtime 须在安装前校验 Debian 签名索引摘要，并按锁定的 pnpm、npm 与 Python 依赖安装' })
+  }
+  if (!builder.includes('--stage-context "$task_context"') || !builder.includes('"$task_context/Dockerfile"') ||
+      /--target\b|--runtime-role\b|--build-context\s+(?!"dsh_source=)/.test(builder)) {
+    issues.push({ path: buildScript, message: '标准 Runtime 构建只接受固定依赖上下文和锁定的 DSH 源码' })
+  }
+  for (const path of dependencyContracts) {
+    const content = read(path)?.toString('utf8')
+    if (!content || /\bRuntimeRole\b|runtime-role|\brole\s*(?:\?|:|===)/.test(content)) {
+      issues.push({ path, message: '标准 Runtime 的依赖锁和依赖校验须由托管与独立入口共用' })
+    }
+  }
+  try {
+    const inputs = imageInputDigests(join(root, adapter), name => {
+      const bytes = read(adapter + name)
+      if (!bytes) throw new Error('缺少标准 Runtime 构建输入：' + name)
+      return bytes
+    })
+    if (local.join('\n') !== Object.keys(inputs).sort().join('\n')) {
+      issues.push({ path: dockerfile, message: '指纹文件须与实际 COPY 和挂载的构建输入一致' })
+    }
+    const lock = JSON.parse(read(adapter + 'source.lock.json')?.toString('utf8') ?? '{}')
+    const reference = imageBuildFingerprint(lock, 'linux/amd64', inputs)
+    const unrelated = { ...lock, repository: 'transport-only', local_image_tag: 'different-tag',
+      runtime_role: 'managed', profile: 'web', workspace: '.hep', web_assets: 'other-output' }
+    if (reference !== imageBuildFingerprint(unrelated, 'linux/amd64', inputs)) {
+      issues.push({ path: adapter + 'image-identity.mts', message: '镜像指纹受宿主、装配角色或来源展示字段影响' })
+    }
+  } catch (error) {
+    issues.push({ path: dockerfile, message: (error as Error).message })
+  }
+  return issues
+}
+
+export const standardRuntimeCheck: Check = {
+  id: 'C-DEP-07', mode: 'block', scope: 'files', points: ['H', 'L', 'B'],
+  run({ root, read }) {
+    if (read(dockerfile) || read(buildScript)) return checkImageRecipe(root, read)
+    try {
+      const config = read(deployConfig)
+      if (!config) return [{ path: deployConfig, message: '缺少共享标准 Runtime 的部署配置' }]
+      return sharedRuntimeDeploymentErrors(parse(config.toString('utf8'))).map(message => ({ path: deployConfig, message }))
+    } catch (error) {
+      return [{ path: deployConfig, message: (error as Error).message }]
+    }
+  },
+}

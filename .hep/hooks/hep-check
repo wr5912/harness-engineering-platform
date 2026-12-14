@@ -1,20 +1,53 @@
 #!/usr/bin/env bash
 set -euo pipefail
-repository="$(git rev-parse --show-toplevel)"
+hook_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+repository="$(git -C "$hook_dir/../.." rev-parse --show-toplevel)"
+case "$(basename -- "$0")" in
+  pre-commit) set -- --point H ;;
+  commit-msg) set -- --point H --commit-msg "$1" ;;
+  pre-push) set -- --point L ;;
+  hep-check)
+    for argument do
+      case "$argument" in
+        --root|--root=*) echo 'hep check: 仓库入口固定检查所属 Git 仓库' >&2; exit 2 ;;
+      esac
+    done ;;
+  *) echo 'hep check: 不支持的 Git hook' >&2; exit 2 ;;
+esac
 cursor="$repository"
 check_program="${HEP_CHECK_PROGRAM_ROOT:-}"
+check_entry="scripts/check/runner.mts"
+if [[ -n "$check_program" && ! -f "$check_program/$check_entry" && -f "$check_program/platform/check/runner.mts" ]]; then
+  check_entry="platform/check/runner.mts"
+fi
 while [[ -z "$check_program" ]]; do
-  if [[ -f "$cursor/platform/check/runner.mts" ]]; then
+  if [[ -f "$cursor/$check_entry" ]]; then
     check_program="$cursor"
-  elif [[ -f "$cursor/.hep-lab/sources.json" && -f "$cursor/harness-engineering-platform/platform/check/runner.mts" ]]; then
+  elif [[ -f "$cursor/.hep/sources.json" && -f "$cursor/harness-engineering-platform/$check_entry" ]]; then
     check_program="$cursor/harness-engineering-platform"
   elif [[ "$cursor" == / ]]; then
-    echo 'hep check: 找不到程序仓，请在五仓工作区执行，或设置 HEP_CHECK_PROGRAM_ROOT' >&2
+    check_home="${HEP_CHECK_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/hep-check/current}"
+    if [[ -f "$check_home/release.json" && -x "$check_home/bin/hep-check" ]]; then
+      check_report="$("$check_home/bin/hep-check" --version)"
+      check_version="${check_report#hep-check }"
+      check_minimum=1.0.5
+      if [[ "$check_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+         [[ "$(printf '%s\n' "$check_minimum" "$check_version" | sort -V | head -n 1)" == "$check_minimum" ]]; then
+        exec "$check_home/bin/hep-check" --root "$repository" "$@"
+      fi
+      echo "hep check: 独立检出需要 hep-check $check_minimum 或更新版本" >&2
+      exit 2
+    fi
+    echo 'hep check: 找不到程序仓或已安装的 hep-check，请设置 HEP_CHECK_HOME 或 HEP_CHECK_PROGRAM_ROOT' >&2
     exit 2
   else
     cursor="$(dirname -- "$cursor")"
   fi
 done
+if [[ ! -f "$check_program/$check_entry" ]]; then
+  echo 'hep check: 指定的 HEP_CHECK_PROGRAM_ROOT 缺少检查入口' >&2
+  exit 2
+fi
 HARNESS_PROGRAM_ROOT="$check_program"
 . "$check_program/platform/interpreters.sh"
 check_node="${HEP_NODE:-$(hep_find_interpreter node || true)}"
@@ -22,9 +55,4 @@ if ! hep_interpreter_compatible node "$check_node"; then
   echo 'hep check: 需要 Node.js 24.9+' >&2
   exit 2
 fi
-case "$(basename -- "$0")" in
-  pre-commit) exec "$check_node" "$check_program/platform/check/runner.mts" --root "$repository" --point H ;;
-  commit-msg) exec "$check_node" "$check_program/platform/check/runner.mts" --root "$repository" --point H --commit-msg "$1" ;;
-  pre-push) exec "$check_node" "$check_program/platform/check/runner.mts" --root "$repository" --point L ;;
-  *) echo 'hep check: 不支持的 Git hook' >&2; exit 2 ;;
-esac
+exec "$check_node" "$check_program/$check_entry" --root "$repository" "$@"

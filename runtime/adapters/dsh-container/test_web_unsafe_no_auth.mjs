@@ -2,38 +2,26 @@ import assert from 'node:assert/strict'
 import { apply } from './web-unsafe-no-auth/index.js'
 import { readFileSync } from 'node:fs'
 
-const original = {
+let provider
+const listeners = new Map()
+const connection = {
   admit: () => ({ rejection: 403 }),
   browserPeer: { id: 'native-owner-peer' },
-  requestRejection: () => 403,
-  authorizeIndex: () => false,
-  authenticatedUrl: (url) => `${url}?token=existing`,
 }
-const connection = Object.create(original)
-let dispose
-let injectIndex
-apply({ connection, on: (event, listener) => {
-  assert.equal(event, 'webserver/index-inject')
-  injectIndex = listener
-}, effect: (setup) => { dispose = setup() } })
+apply({ connection, 'connection.authentication': { register(value) { provider = value } },
+  webServer: { publicPath: path => path.startsWith('/assistant/') ? path : '/assistant' + path },
+  on: (event, listener) => listeners.set(event, listener) })
 const rows = []
-injectIndex(rows)
+listeners.get('webserver/index-inject')(rows)
 assert.deepEqual(rows, [{ kind: 'global', name: '__DSH_TRANSPORT__', value: { ownsHost: true } }])
-assert.equal(connection.requestRejection({ headers: { host: 'evil.invalid' } }), undefined)
-assert.deepEqual(connection.admit({ headers: { host: 'evil.invalid' } }), { peer: original.browserPeer })
-assert.equal(connection.authorizeIndex({}, {}), true)
-assert.equal(connection.authenticatedUrl('http://127.0.0.1:3080/'), 'http://127.0.0.1:3080/')
-dispose()
-assert.equal(connection.requestRejection({}), 403)
-assert.deepEqual(connection.admit({}), { rejection: 403 })
-assert.equal(connection.authorizeIndex({}, {}), false)
-assert.equal(connection.authenticatedUrl('http://127.0.0.1:3080/'), 'http://127.0.0.1:3080/?token=existing')
+assert.equal(provider.authenticate(), connection.browserPeer)
+assert.deepEqual(connection.admit({ headers: { host: 'untrusted.example' } }), { rejection: 403 })
 
-apply({ connection, webServer: { publicPath: path => path.startsWith('/assistant/') ? path : '/assistant' + path },
-  on: () => {}, effect: setup => { dispose = setup() } })
-assert.equal(connection.authenticatedUrl('http://127.0.0.1:3080/'), 'http://127.0.0.1:3080/assistant/')
-assert.equal(connection.authenticatedUrl('http://127.0.0.1:3080/assistant/'), 'http://127.0.0.1:3080/assistant/')
-dispose()
+for (const url of ['http://127.0.0.1:3080/', 'http://127.0.0.1:3080/assistant/']) {
+  const entries = []
+  listeners.get('webserver/entry-url')(url, entries)
+  assert.deepEqual(entries, [{ label: 'dsh web', url: 'http://127.0.0.1:3080/assistant/', open: true }])
+}
 
 const manifest = JSON.parse(readFileSync(new URL('./web-unsafe-no-auth/package.json', import.meta.url)))
 assert.ok(manifest.name && manifest.version)

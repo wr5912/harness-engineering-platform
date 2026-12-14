@@ -1,20 +1,23 @@
-# ADR-0008 保留 dsh-dev 执行器并收敛运行事实入口
+# ADR-0008 托管实例生命周期与运行事实入口
 
-> 状态 **过渡中**。本决定适用于仍由 `dsh-dev` 执行容器生命周期的版本。v4.1 的 M6 将非 LFX 的平台 Python 执行器迁到 TypeScript；新入口完成同批安装、实例全生命周期、失败恢复和回滚验收后，将本文从现行入口移至归档。运行事实归属继续以 [ADR-0001](0001-data-ownership.md) 为准。
+> 托管实例 CLI 和管理 RPC 按操作使用 TypeScript 适配器。独立安装和受管 Compose 镜像探针继续调用 `dsh-dev.mts` 的对应入口。现役换代按同批装载、失败恢复和回滚证据验收。 [托管实例 CLI](../../apps/cli/hep.mts) · [管理 RPC](../../packages/host/hep-instances/src/commands.ts) · [运行事实归属 ADR-0001](0001-data-ownership.md)
 
-托管实例的 `hep instance` 路由到 `dsh-dev` 执行器，由它协调 Docker 生命周期、实例装载、端口核对和 SDK 启动。Python 的 `InstanceRegistry` 和 TypeScript SDK 执行器均通过内部 Node 入口 `platform/store/instance-io-cli.mts` 访问 PostgreSQL 实例登记。程序按工作区配置选择后端，启用数据库后通过该入口调用 `@hep/store` 的事务，切换前从原登记文件读取和写入。DSH 原生 HOME、会话及 Docker 卷的归属见 [ADR-0001](0001-data-ownership.md)。
+产品 CLI 按操作分派到托管适配器。SDK 公共命令和管理 Worker 共用 TypeScript 宿主准备入口，由同一 SDK 执行器承接启动和终态登记。启用 PostgreSQL 的工作区通过 `@hep/store` 事务更新实例登记。实例适配器按选定服务根调用应用的 Node 登记入口。文件模式仍使用当前数据根中的登记。 [托管 SDK 准备](../../runtime/adapters/dsh-container/managed-instance-sdk-run.mts) · [SDK 执行器](../../runtime/adapters/dsh-container/sdk-instance.mts) · [Node 登记入口](../../apps/cli/instance-io.mts)
 
-现有执行器负责 Docker 与持久状态之间的补偿、HOME 恢复和真实监听确认，完整重写会扩大验证面。采用 JSON 接口能复用这些行为，并把平台、CLI 和 Python 的并发写入汇合到同一个事务入口。每次跨进程调用传入结构化请求和操作标识，保存失败阶段；端口占用和实例状态同时核对登记与实际宿主观察。
+CLI 和管理入口的重载预览、确认摘要和逐项回执由同一 TypeScript 适配器维护。普通重载的受管投影和启动补偿继续复用 `up/replace`，由私有单实例协议转交，并在宿主锁内核对同一 TypeScript 观察结果。按已装载目录复启通过现有登记权威核对原 HOME、镜像、装载回执和只读目录。[普通重载](../../runtime/adapters/dsh-container/managed-instance-reload.mts) · [保留目录复启](../../runtime/adapters/dsh-container/managed-instance-retained-reload.mts)
+
+托管适配器经 JSON 接口把 CLI 和管理请求汇合到同一个事务入口，执行 Docker 失败补偿、HOME 恢复和真实监听确认。跨进程调用使用结构化请求与操作标识核对登记代次。端口占用和实例状态同时核对登记与实际宿主观察。
 
 ```mermaid
 graph LR
-  Up[up / reload] --> Register[prepare_up / write_instance]
+  Up[up / reload] --> Register[实例登记与代次检查]
   Register --> Wait[Docker Compose 与就绪探测]
   Switch[image-switch] --> Wait
-  SDK[sdk-run] --> Worker[TS SDK 执行器]
-  Stop[stop / delete / adopt] --> Docker[Docker 与原生 HOME]
+  SDK[sdk-run 与管理 Worker] --> PrepareSDK[managed-instance-sdk-run.mts]
+  PrepareSDK --> Worker[sdk-instance.mts]
+  Stop[stop / delete / adopt / compose] --> Docker[Docker 与原生 HOME]
   List[ps / url / logs] --> Observe[实际容器观察]
-  Register --> State[instance-io-cli.mts]
+  Register --> State[apps/cli/instance-io.mts]
   Switch --> State
   Worker --> State
   Stop --> State
@@ -33,9 +36,9 @@ graph LR
 | `write_instance` | 1263, 1289, 1296, 1330, 1331, 1333, 1338, 1339, 1342, 1343, 1351, 1419 | 目录和 HOME 仍在文件系统。Compose、Patch 和 env 由装配器生成。1419 的实例登记及端口归实例事务 |
 | `instance_startup_lock`、`model_policy_start_lock` | 1607, 1634, 1638 | 宿主级监听与 Docker 生命周期互斥保留，记录更新使用数据库事务与版本检查 |
 | `record_reload_attempt`、`prepare_load_expectation`、`verify_load_receipt`、`reload_one` | 2091, 2103, 2104, 2143, 2189 | 装载状态和代次由实例事务保存。预期文件和 Mock Patch 是单次装配输入 |
-| `write_runtime_image_registry`、`command_runtime_image_prune` | 2375, 2376, 2378–2380, 2382, 2584 | 已选择与回退镜像、引用和清理记录归 store；可从镜像与记录重建的证明归缓存 |
-| `_command_image_switch` | 2683–2685, 2705 | 保存镜像切换操作及前后登记版本，Docker 回退成功后再提交恢复状态 |
-| `_command_sdk_run`、`command_stop` | 2966, 2967, 3006, 3007, 3620 | SDK 调用目录、锁和装配文件保留；状态与执行记录经同一 store |
+| `write_runtime_image_registry`、`command_runtime_image_prune` | 2375, 2376, 2378–2380, 2382, 2584 | TypeScript 按同一宿主锁维护本工作区的默认镜像登记、引用和证明。实例及回退引用从当前登记权威读取 |
+| `_command_image_switch` | 2683–2685, 2705 | 公开实例切换、部署工具更新与回退共用 TypeScript 状态机，在同一宿主锁内核对实际前态，保存装载与恢复回执。[镜像切换](../../runtime/adapters/dsh-container/managed-instance-switch.mts) |
+| `_command_sdk_run`、`command_stop` | 2966, 2967, 3006, 3007, 3620 | 宿主准备使用 `managed-instance-sdk-run.mts`，运行使用 `sdk-instance.mts`。停止使用 `managed-instance-stop.mts`。保留 SDK 私有调用目录、锁、文件归属和登记代次 |
 | `command_adopt` | 3677–3679, 3708, 3710, 3712 | Compose 与原生 HOME 迁移备份保留；登记换代和回执写事务 |
 | `delete_instance` | 3777–3780, 3782 | 标记实例删除，清理生成文件，保留原生会话与 HOME，核对容器实际移除 |
 | `preflight_new_instance` | 3889, 3891, 3893 | 临时验证文件保留，预检执行后释放 |

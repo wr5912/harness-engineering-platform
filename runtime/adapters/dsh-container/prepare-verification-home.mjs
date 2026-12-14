@@ -5,7 +5,7 @@ import { runtimeInstallationClosure, projectRuntimePackages } from './runtime-pa
 export { installationClosure, runtimeInstallationClosure } from './runtime-packages.mjs'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { managedProfileBundles, profileWithoutManagedBundles } from './profile-bundles.mjs'
+import { managedProfileBundles, profileWithoutManagedBundles } from './profile-bundles.mts'
 
 const home = '/var/lib/dsh'
 const controls = '/opt/dsh-verification-controls'

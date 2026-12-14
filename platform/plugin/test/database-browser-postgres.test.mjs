@@ -6,33 +6,14 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { setEnvironment } from '../../env/config.mts'
-import { runDatabaseBrowser } from '../../store/database-browser.mts'
-import { supportsDatabaseSql } from '../../store/database-browser-query.mts'
-import { corePostgresPaths, initializeCorePostgres, purgeCorePostgres, startCorePostgres, stopCorePostgres } from '../../store/core.mts'
-import { createStore, readDatabaseUrl } from '../../store/store.mts'
-import { isolatedWorkspace } from '../../testkit/index.mts'
+import { runDatabaseBrowser } from '../../../packages/host/hep-database-browser/src/store/database-browser.mts'
+import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
+import { corePostgresPaths, initializeCorePostgres, purgeCorePostgres, startCorePostgres, stopCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
+import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
+import { isolatedWorkspace } from '../../../tests/support/testkit.mts'
 
 const { sql } = createRequire(import.meta.url)('kysely')
 const objects = [{ schema: 'fixture', name: 'readings' }]
-
-test('工作台 SQL 接受单条只读查询并验证嵌套对象、函数及类型', async () => {
-  for (const query of [
-    'SELECT 1;', 'SELECT count(*) FROM fixture.readings',
-    'WITH view_rows AS (SELECT id FROM fixture.readings) SELECT * FROM view_rows ORDER BY id',
-    'SELECT a.id, avg(b.id) FROM fixture.readings a JOIN fixture.readings b ON a.id = b.id GROUP BY a.id',
-    'SELECT id::integer FROM fixture.readings WHERE id IN (SELECT id FROM fixture.readings)',
-    'SELECT $$有分号;仍是一个值$$', 'SELECT 1 UNION ALL SELECT 2', 'SELECT CURRENT_DATE',
-  ]) assert.equal(await supportsDatabaseSql(query, objects), true, query)
-  for (const query of [
-    'SELECT FROM', 'SELECT FROM fixture.readings; SELECT 1', 'SELECT * FROM readings',
-    'SELECT * FROM fixture.readings FOR UPDATE', 'SELECT * INTO fixture.another FROM fixture.readings',
-    'WITH input AS (UPDATE fixture.readings SET id = 1 RETURNING id) SELECT * FROM input',
-    'SELECT * FROM fixture.readings UNION ALL SELECT * FROM fixture.other',
-    'SELECT count(*) FROM pg_catalog.pg_class', 'SELECT fixture.count(1)',
-    'SELECT pg_catalog.pg_sleep(1)', 'SELECT 1::fixture.custom_type', 'SELECT * FROM generate_series(1, 2)',
-  ]) assert.equal(await supportsDatabaseSql(query, objects), false, query)
-})
 
 const pgImage = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
 const cachedPostgres = spawnSync('docker', ['image', 'inspect', pgImage], { stdio: 'ignore', timeout: 2000 }).status === 0
@@ -46,6 +27,7 @@ test('隔离 PostgreSQL 按专用账号授权执行读取与变更，失败后�
   const call = (endpoint, payload = {}, signal = new AbortController().signal) => runDatabaseBrowser(program, endpoint, payload, signal)
   await assert.rejects(call('catalog'), { code: 'database_unconfigured' })
   const local = corePostgresPaths(data, workspaceId)
+  t.diagnostic(JSON.stringify({ workspaceId, project: local.project }))
   t.after(() => purgeCorePostgres(local, pgImage))
   const initialized = await initializeCorePostgres(program, data, pgImage)
   assert.equal(initialized.status.state, 'ready')

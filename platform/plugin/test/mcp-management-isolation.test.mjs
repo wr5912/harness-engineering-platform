@@ -2,24 +2,13 @@ import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session'
-import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { createAssistant } from '../src/assistant/index.ts'
-import { managementSkills } from '../src/assistant/business-assets.ts'
-import { useFileMcpRegistries, writeMcpFixture } from '../../testkit/mcp.mts'
-
-const require = createRequire(import.meta.url)
-const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
-const [{ ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }] = await Promise.all([
-  '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope',
-].map(name => import(pathToFileURL(sdkRequire.resolve(name)).href)))
+import { managementSkills } from '../../../packages/host/hep-assistant-tools/src/business-assets.ts'
+import { useFileMcpRegistries, writeMcpFixture } from '../../../tests/support/mcp.mts'
+import { createPlatformContext } from '../../../packages/host/hep-context/lib/index.js'
+import { runtimeModule } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
 
 test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具', { timeout: 8000 }, async t => {
   useFileMcpRegistries(t)
@@ -49,6 +38,11 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
     else process.env.HARNESS_DSH_ENTRY = previousEntry
     rmSync(root, { recursive: true, force: true })
   })
+  const [{ Context }, { SessionStore }, { SessionProjectionRegistry }, { SystemPrompt }, { ToolRuntime },
+    { apply: applyNativeToolExecutor }, { createScope }] = await Promise.all([
+    '@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-system-prompt',
+    '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope',
+  ].map(name => runtimeModule(name)))
   mkdirSync(join(root, 'config'), { recursive: true })
   writeFileSync(join(root, 'AGENTS.md'), '管理当前测试数据工作区。')
   for (const name of managementSkills) {
@@ -63,7 +57,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
 
   const ctx = new Context(), agents = new Map(), scopes = [], platformCalls = [], preset = {}
   const services = ctx.plugin({ name: 'mcp-management-test-services', apply(inner) {
-    inner.provide('platformContext', {dataRoot:root})
+    inner.provide('platformContext', createPlatformContext(root))
     inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
     inner.provide('connection', { requestRejection: () => undefined })
     new SessionStore(inner)
@@ -72,7 +66,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
   } })
   await services
-  const manager = await import('../lib/mcp.js')
+  const manager = await import('../../../packages/host/hep-mcp/lib/index.js')
   const loaded = ctx.plugin({ name: 'mcp-management-test-manager', inject: ['webServer', 'connection', 'tools', 'platformContext'], apply(inner) {
     manager.apply(inner, { servers: { get: () => [offlineServer] }, groups: { get: () => [] },
       sharedToken: { get: () => 'a'.repeat(64) } })
@@ -99,16 +93,35 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
     const path = join(root, 'skills', name, 'SKILL.md')
     return { name, path, content: readFileSync(path, 'utf8'), invocation: { modelInvocable: true } }
   } }
-  const assistant = createAssistant(root, async (endpoint, input) => {
-    platformCalls.push({ endpoint, input })
-    return { ok: true, value: { endpoint } }
-  }, { controller, skills, projections: ctx.sessionProjections, systemPrompt: ctx.systemPrompt,
-    record(session, type, value) { appendPluginRecord(session, type, value) }, notify() {} })
-  assistant.registerTools(ctx.tools)
+  let assistantHandler
+  const assistantPorts = ctx.plugin({ name: 'mcp-management-test-assistant-ports', apply(inner) {
+    inner.provide('platformWeb', { notify() {}, degraded(_id, reason) { assert.fail(reason) },
+      async dispatch(endpoint, input) {
+        platformCalls.push({ endpoint, input })
+        return { ok: true, value: { endpoint } }
+      },
+      register(owner, route, handler) {
+        assert.equal(route, 'assistant')
+        owner.effect(() => { assistantHandler = handler; return () => { assistantHandler = undefined } })
+      },
+    })
+    inner.provide('sessionController', controller)
+    inner.provide('agents', agents)
+    inner.provide('skills', skills)
+    inner.provide('sessionPersistence', { async list() { return [] } })
+    inner.provide('sessionProjectionCache', {})
+    inner.provide('sessionQuery', {})
+    inner.provide('attachments', {})
+    inner.provide('fs', {})
+  } })
+  await assistantPorts
+  const assistant = ctx.plugin(await import('@harness-engineering-platform/hep-assistant-tools'))
+  await assistant
   t.after(async () => {
     await assistant.dispose()
     for (const scope of scopes) await scope.dispose()
     await loaded.dispose()
+    await assistantPorts.dispose()
     await services.dispose()
     await ctx.fiber.dispose()
   })
@@ -116,7 +129,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
   const deadline = AbortSignal.timeout(1500)
   const started = performance.now()
   const created = await Promise.race([
-    assistant.handler('session', { task: '检查平台状态' }, new AbortController().signal),
+    assistantHandler('session', { task: '检查平台状态' }, new AbortController().signal),
     new Promise((_, reject) => deadline.addEventListener('abort', () => reject(new Error('管理 Session 等待外部 MCP 超时')), { once: true })),
   ])
   assert.equal(created.ok, true, JSON.stringify(created))

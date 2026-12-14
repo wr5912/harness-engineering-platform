@@ -1,6 +1,5 @@
-/** Web 评测复用官方 SDK 的任务树等待语义；会话、输入与任务归属由原生服务维护。 */
-import { runtimeModule } from '../dsh-web/src/resolve-runtime.ts'
-import { redactText } from '../../../platform/plugin/src/redact.ts'
+import { runtimeModule } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
+import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
 
 export const name = 'harness-evaluation-wait'
 export const inject = ['agents', 'connection', 'sessions', 'tools']
@@ -26,7 +25,6 @@ function publicFailure(error: unknown) {
   return JSON.parse(redactText(JSON.stringify({ ...fields(error), ...(cause === undefined ? {} : { cause: fields(cause) }) })))
 }
 
-/** 完成条件来自原生任务树等待；定期导出仅用于保留超时、取消前的部分证据。 */
 export async function waitForSessionTree(connection: EvaluationWaitConnection, sessionId: string, timeoutMs: number,
   signal?: AbortSignal, checkpoint?: () => Promise<void>): Promise<void> {
   const controller = new AbortController()
@@ -43,7 +41,7 @@ export async function waitForSessionTree(connection: EvaluationWaitConnection, s
         try {
           const value = (await response.json()).error
           if (value && typeof value === 'object' && typeof value.message === 'string') diagnostic = publicFailure(value)
-        } catch { /* 非结构化正文不进入错误或证据。 */ }
+        } catch {   }
         throw Object.assign(new Error('task-tree-wait-failed'), {
           rpc_method: 'evaluation.wait', http_status: response.status,
           error_code: diagnostic?.code ?? 'task-tree-wait-failed',
@@ -58,7 +56,6 @@ export async function waitForSessionTree(connection: EvaluationWaitConnection, s
       throw error
     } finally { settled = true }
   })()
-  // checkpoint 失败时仍会中止等待；拒绝回执始终由下面的 await 或 catch 消费。
   void waiting.catch(() => {})
   try {
     while (!settled) {
@@ -69,7 +66,6 @@ export async function waitForSessionTree(connection: EvaluationWaitConnection, s
   } finally { controller.abort() }
 }
 
-/** 只读检查本次评测会话所需的工具注册。 */
 export async function waitForSessionTools(connection: EvaluationWaitConnection, sessionId: string, requiredTools: string[],
   timeoutMs: number, signal?: AbortSignal): Promise<void> {
   const timeout = AbortSignal.timeout(Math.min(timeoutMs, toolReadinessMs))
@@ -107,8 +103,6 @@ async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 async function liveAgent(ctx: any, sessionId: string, signal: AbortSignal): Promise<any> {
   const agent = ctx.agents?.get(sessionId)
   if (agent) return agent
-  // session/create/session/prompt 的成功回执可能先于 Agent 注册发布；等待
-  // 这段原生注册窗口，避免把可恢复的启动竞态误报为 task-tree-wait-failed。
   const session = ctx.sessions?.get?.(sessionId)
   if (!session) throw new Error('evaluation-session-not-live')
   while (true) {
@@ -120,7 +114,6 @@ async function liveAgent(ctx: any, sessionId: string, signal: AbortSignal): Prom
   }
 }
 
-/** 与锁定版 SDK session/wait 一致，子任务回报后重新等待根会话和事件序列稳定。 */
 export async function waitForEvaluationTree(ctx: any, sessionId: string, signal: AbortSignal): Promise<void> {
   const agent = await liveAgent(ctx, sessionId, signal)
   const assertLive = () => {
@@ -148,7 +141,6 @@ async function waitForEvaluationTools(ctx: any, sessionId: string, requiredTools
   }
 }
 
-/** 只归档评测目标在唯一已打开原生命令中收到的 DSH 最终工具回执。 */
 export function observeCommandTools(ctx: any, target: string, append: (session: any, type: string, data: unknown) => unknown) {
   type Session = { header: { agentPreset?: string } }
   const active = new WeakMap<Session, Set<string>>()
@@ -179,10 +171,9 @@ export function observeCommandTools(ctx: any, target: string, append: (session: 
 
 export async function apply(ctx: any): Promise<void> {
   if (process.env.DSH_EVAL_TARGET_PRESET) {
-    const native = await runtimeModule('@deepseek-ai/dsh-session', '/opt/dsh/apps/cli/package.json')
+    const native = await runtimeModule('@deepseek-ai/dsh-session-store', '/opt/dsh/apps/cli/package.json')
     observeCommandTools(ctx, process.env.DSH_EVAL_TARGET_PRESET, native.appendPluginRecord)
   }
-  // 认证、Host、Origin 和连接策略继续由原生 connection 处理。
   ctx.connection.fetch.register({
     path: EVALUATION_WAIT_PATH, methods: ['GET'], requestBody: 'buffered',
     fetch: async (request: Request) => {

@@ -19,6 +19,5 @@
     "timeout": "5s",
     "retries": 3,
     "start_period": "90s"
-  },
-  "dockerEnvironmentKeys": ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"]
+  }
 }

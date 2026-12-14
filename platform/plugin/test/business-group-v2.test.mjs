@@ -1,5 +1,5 @@
 import { publishedMcpServices } from './fixtures/published-mcp.mjs'
-import { bindPlatformEntry } from '../src/platform-entry.ts'
+import { bindPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,10 +9,13 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control-core.js'
-import { businessAssertionHeaders, businessRpcDigest, resolveBusinessInstance, signBusinessAssertion, verifyBusinessAssertion } from '../lib/business-gateway.js'
-import { useFileMcpRegistries, writeMcpFixture } from '../../testkit/mcp.mts'
-import { runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { startBusinessGateway } from '@harness-engineering-platform/hep-gateway/gateway'
+import { resolveBusinessInstance } from '@harness-engineering-platform/harness-platform/business-entry-contract'
+import { sharedInstanceIdentity, getBusinessControl, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'
+import { businessAssertionHeaders, businessRpcDigest, signBusinessAssertion, signBusinessControlAssertion,
+  verifyBusinessAssertion, verifyBusinessControlAssertion } from '@harness-engineering-platform/hep-business-control/runtime-transport'
+import { useFileMcpRegistries, writeMcpFixture } from '../../../tests/support/mcp.mts'
+import { runtimeRequire } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
 
 test('业务 RPC 摘要递归忽略对象键顺序，保留数组顺序与 JSON 序列化语义', () => {
   const first = { method: 'tools/call', params: { name: 'source__echo', arguments: { nested: { z: 1, a: 2 }, values: [1, 2] },
@@ -38,7 +41,7 @@ test('匿名 Runtime 保留 Bearer，并将实际调用模型连同工具请求�
   const binding = { workspaceId: 'workspace', agentId: 'soc', instanceId: 'soc-instance',
     runtimeGeneration: 'generation', sourceDigest: 'source' }
   const session = { scope: { ...binding, sessionId: 'session-model' }, sourceDigest: binding.sourceDigest }
-  const { BusinessConnection } = await import('../lib/business-runtime.js')
+  const { BusinessConnection } = await import('../business/packages/hep-business-runtime/lib/index.js')
   const request = { method: 'tools/call', params: { name: 'submit', arguments: { decision: 'original' } } }
   const server = createServer((_req, res) => res.end('{}'))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -76,7 +79,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     rmSync(root, { recursive: true, force: true }) })
   // 先完成原生 SDK 的同步冷装载，避免阻塞事件循环后复用已过期的 HTTP 连接。
   const nativeMcp = createRequire(runtimeRequire('@deepseek-ai/dsh-mcp-client').resolve('@deepseek-ai/dsh-mcp-client'))('@modelcontextprotocol/client')
-  const { apply } = await import('../lib/mcp.js')
+  const { apply } = await import('../../../packages/host/hep-mcp/lib/index.js')
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
   const secret = randomBytes(48), secretFile = join(root, 'business.secret')
@@ -177,7 +180,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   }
   const allowed = await connect(new StreamableHTTPClientTransport(url, { fetch: signed(business) }))
   assert.equal((await allowed.listResources()).resources.length, 1)
-  const { BusinessConnection } = await import('../lib/business-runtime.js')
+  const { BusinessConnection } = await import('../business/packages/hep-business-runtime/lib/index.js')
   control.bindSession(base, 'session-A')
   const runtimeFetch = BusinessConnection.prototype.groupFetch.call({ businessConfig: { assetRoot: root, binding, sharedSecretFile: secretFile },
     control, secret }, 'soc-tools', 'session-A')
@@ -277,6 +280,71 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   access.gateway.instances[0].sourceDigest = sourceDigest
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   assert.deepEqual((await startupOnly.listTools()).tools.map(tool => tool.name), expectedNames)
+
+  // 同一真实网关和上游固定读操作使用两个已登记的 Session，逐一核对原生 SDK 发出的请求。
+  Object.assign(access.gateway, { host: '127.0.0.1', port: 0, publicOrigin: 'http://127.0.0.1' })
+  access.agents[0].subjects.push('B')
+  access.operations[0].kind = 'read'
+  writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
+  const gateway = await startBusinessGateway(root, access.gateway)
+  t.after(() => gateway.close())
+  const gatewayUrl = `http://127.0.0.1:${gateway.server.address().port}`
+  const productUrl = new URL('/hep/mcp/business/groups/soc-tools/v2', url)
+  const second = control.createContext({ ...identity,
+    subject: { ...identity.subject, id: 'B' }, evidence: { ...identity.evidence, externalSubject: 'B' } }, binding)
+  const sessionB = control.bindSession(second, 'session-other-B')
+  async function issue(session, suppliedSecret = secret) {
+    const path = `/control/${binding.instanceId}`
+    const assertion = { binding, context: session, issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url'),
+      mcpAdmission: { kind: 'bind', groupIds: ['soc-tools'] } }
+    const response = await fetch(gatewayUrl + path, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(signBusinessControlAssertion(suppliedSecret, assertion, 'POST', path)) })
+    if (!response.ok) return { status: response.status }
+    const reply = verifyBusinessControlAssertion(secret, await response.json(), 'RESPONSE', path, binding, new Map())
+    assert.equal(reply.requestDigest, assertion.nonce)
+    return { status: response.status, bindings: reply.mcpBindings }
+  }
+  const beforeProduct = sourceCalls.length
+  assert.notEqual((await issue(business, randomBytes(48))).status, 200)
+  assert.deepEqual((await issue({ ...business, scope: { ...business.scope, sessionId: sessionB.scope.sessionId } })).bindings, [])
+  const productA = await issue(business), productB = await issue(sessionB)
+  assert.equal(productA.bindings.length, 1)
+  assert.equal(productB.bindings.length, 1)
+  assert.notEqual(productA.bindings[0].credential, productB.bindings[0].credential)
+  const connectProduct = async credential => {
+    const client = new nativeMcp.Client({ name: 'native-product-test', version: '1' }, { versionNegotiation: { mode: 'auto' } })
+    t.after(() => client.close())
+    await client.connect(new nativeMcp.StreamableHTTPClientTransport(productUrl,
+      { requestInit: { headers: { Authorization: `Bearer ${credential}` } } }))
+    return client
+  }
+  await assert.rejects(connectProduct(token))
+  const [buyerA, buyerB] = await Promise.all([productA, productB].map(value => connectProduct(value.bindings[0].credential)))
+  access.operations[0].method = 'TOOLS/CALL'
+  writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
+  assert.deepEqual((await buyerA.listTools()).tools, [], 'MCP tools/call 登记不能用于实际 HTTP GET')
+  await assert.rejects(buyerA.callTool({ name: 'echo', arguments: {} }))
+  assert.equal(sourceCalls.length, beforeProduct)
+  access.operations[0].method = 'GET'
+  writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
+  for (const client of [buyerA, buyerB]) {
+    assert.equal(client.getServerCapabilities().resources, undefined)
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['echo'])
+    assert.deepEqual((await client.callTool({ name: 'echo', arguments: {} })).content, [{ type: 'text', text: '{"reached":true}' }])
+  }
+  assert.equal(sourceCalls.length, beforeProduct + 2)
+  assert.deepEqual(control.status().events.filter(event => event.action === 'read' && event.operationId === 'echo' && event.outcome === 'completed')
+    .map(event => [event.subjectId, event.sessionId, event.scope.serverId]).sort(), [['A', 'session-A', 'source'], ['B', sessionB.scope.sessionId, 'source']])
+  access.agents[0].subjects = ['B']
+  writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
+  await assert.rejects(buyerA.listTools())
+  assert.deepEqual((await buyerB.listTools()).tools.map(tool => tool.name), ['echo'])
+  access.agents[0].subjects = ['A']
+  access.operations[0].kind = 'resource'
+  delete access.gateway.host
+  delete access.gateway.port
+  delete access.gateway.publicOrigin
+  writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   // 同一连接、同一工具与参数切换为开发模式；删除密钥并等待超过旧签名窗口。
   access.gateway.instances[0].identityMode = 'development'
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))

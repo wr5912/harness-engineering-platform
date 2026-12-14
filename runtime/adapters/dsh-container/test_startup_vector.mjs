@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -86,26 +85,4 @@ for (const mode of ['verification']) {
     assert.ok(volumeTargets.has(target), `${mode}: ${target} must be controlled`)
   }
 }
-const fixture = mkdtempSync(join(tmpdir(), 'hep-compose-bridge-'))
-try {
-  const docker = join(fixture, 'docker')
-  writeFileSync(docker, `#!${process.execPath}
-const fs = require('node:fs')
-const args = process.argv.slice(2)
-console.log(JSON.stringify({ args, marker: process.env.DSH_PROBE_VALUE, input: fs.readFileSync(0, 'utf8') }))
-if (args.includes('exec')) process.exit(17)
-`)
-  chmodSync(docker, 0o700)
-  const probe = (mode, args, input = '') => spawnSync(process.execPath,
-    [join(adapterDir, 'dsh-dev.mts'), mode, fixture, 'dsh-dev-fixture', ...args], {
-      input, encoding: 'utf8', env: { ...process.env, PATH: `${fixture}:${process.env.PATH ?? ''}`, DSH_PROBE_VALUE: 'owned-compose' },
-    })
-  const prefix = ['compose', '--env-file', '/dev/null', '--project-directory', fixture, '-p', 'dsh-dev-fixture', '-f', join(fixture, 'compose.yaml')]
-  const logs = probe('--managed-logs', ['20'])
-  assert.equal(logs.status, 0, logs.stderr)
-  assert.deepEqual(JSON.parse(logs.stdout), { args: [...prefix, 'logs', '--no-color', '--tail', '20', 'dsh'], marker: 'owned-compose', input: '' })
-  const custom = probe('--managed-compose', ['exec', '-T', 'dsh', 'fixture'], 'stdin passthrough')
-  assert.equal(custom.status, 17, custom.stderr)
-  assert.deepEqual(JSON.parse(custom.stdout), { args: [...prefix, 'exec', '-T', 'dsh', 'fixture'], marker: 'owned-compose', input: 'stdin passthrough' })
-} finally { rmSync(fixture, { recursive: true, force: true }) }
 console.log(JSON.stringify({ status: 'exact-main-dsh-startup-vectors-verified', modes: 1 }))

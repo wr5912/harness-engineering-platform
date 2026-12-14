@@ -9,12 +9,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { once } from 'node:events'
 import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { serviceFetch, closeOpenApiTransports } from '../../src/mcp/openapi-http.ts'
-import { closeHttpTransports } from '../../src/mcp/http.ts'
-import { loadOpenApi, callOpenApiOperation } from '../../src/mcp/openapi.ts'
-import { managerSources } from '../../build.mjs'
+import { serviceFetch, closeOpenApiTransports } from '@harness-engineering-platform/hep-mcp/openapi-http'
+import { closeHttpTransports } from '@harness-engineering-platform/hep-mcp/http'
+import { loadOpenApi, callOpenApiOperation } from '../../../../packages/host/hep-mcp/src/openapi-connection.ts'
+import { managerSources } from '../../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
 import { verifyMcpConsumer } from './springfox-mcp-consumer.mjs'
-import { openApiEvidencePath } from '../../../testkit/acceptance-evidence.mts'
+import { openApiEvidencePath } from '../../../../tests/support/acceptance-evidence.mts'
 
 const jar = resolve(process.env.HEP_SPRINGFOX_JAR ?? 'test/fixtures/springfox-2.9.2/target/springfox-https-fixture-1.0.jar')
 const output = openApiEvidencePath('springfox', process.env.HEP_SPRINGFOX_EVIDENCE)
@@ -78,7 +78,7 @@ print(json.dumps({'passed': True, 'dependencies': result}))
   }
   await symlink(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(directory, 'node_modules'), 'dir')
   process.env.HARNESS_DSH_ENTRY ??= fileURLToPath(new URL('../../package.json', import.meta.url))
-  await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'ts' },
+  await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'ts' },
     outfile: join(directory, 'manager.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const manager = await import(pathToFileURL(join(directory, 'manager.mjs')))
   const routes = [], token = 'b'.repeat(64), context = { webServer: { register: route => { routes.push(route); return () => {} }, publicPath: path => path },
@@ -121,7 +121,7 @@ print(json.dumps({'passed': True, 'dependencies': result}))
   const response = await callOpenApiOperation(legacy, postName, { body }, new AbortController().signal)
   assert.equal(response.status, 201); assert.deepEqual(response.json, body)
   if (protocol === 'https') {
-    const script = `import assert from 'node:assert/strict'; import { loadOpenApi, callOpenApiOperation } from ${JSON.stringify(new URL('../../src/mcp/openapi.ts', import.meta.url).href)};
+    const script = `import assert from 'node:assert/strict'; import { loadOpenApi, callOpenApiOperation } from ${JSON.stringify(new URL('../../../../packages/host/hep-mcp/src/openapi-connection.ts', import.meta.url).href)};
     const source = await loadOpenApi(${JSON.stringify({ id: 'springfox-ca', specUrl, insecureSkipVerify: false, authHeader: 'X-API-Key', credentialRef: { kind: 'file', path: credential } })});
     const result = await callOpenApiOperation(source, ${JSON.stringify(postName)}, {body:${JSON.stringify(body)}}, new AbortController().signal);
     assert.equal(result.status,201); assert.deepEqual(result.json,${JSON.stringify(body)}); console.log('strict-private-ca-pass');`

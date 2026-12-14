@@ -8,7 +8,8 @@ import test from 'node:test'
 import { build } from 'esbuild'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
-import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { runtimeModule } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
+import { mcpCatalogPolicy } from '../../../packages/host/hep-mcp/contracts/contract-catalog.ts'
 
 const [{ Context }, { SystemPrompt }, { ToolRuntime }, { createScope }] = await Promise.all([
   '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-scope',
@@ -19,9 +20,9 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
   symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
-  const { managerSources } = await import('../build.mjs')
+  const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
   const output = join(directory, 'manager.mjs')
-  await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: pluginRoot, loader: 'ts' },
+  await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: pluginRoot, loader: 'ts' },
     outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const manager = await import(pathToFileURL(output).href)
   const routes = [], warnings = [], scopes = [], ctx = new Context(), preset = {}
@@ -172,10 +173,11 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   await t.test('隔离 PostgreSQL 保存的 LKG 进入实际 Agent，工具不可达时不发送调用', {
     skip: !process.env.HEP_TEST_MCP_POSTGRES_FILE,
   }, async () => {
-    const [{ createMcpContractStore }, { probeMcpContract, contractService }, { contractTools: createContractTools }] = await Promise.all([
-      import('../../store/mcp-contracts.mts'), import('../src/mcp/contract-probe.ts'), import('../src/mcp/contract-tools.ts'),
+    const [{ openMcpContractStore }, { probeMcpContract, contractService }, { contractTools: createContractTools }] = await Promise.all([
+      import('../../../packages/host/hep-persistence-postgres/contracts/mcp-contract-store.ts'), import('@harness-engineering-platform/hep-mcp/contract-probe'), import('../../../packages/host/hep-mcp/src/contract-tools.ts'),
     ])
-    const contracts = createMcpContractStore(directory, process.env.HEP_TEST_MCP_POSTGRES_FILE)
+    const contracts = await openMcpContractStore(fileURLToPath(new URL('../../../', import.meta.url)), directory,
+      mcpCatalogPolicy, process.env.HEP_TEST_MCP_POSTGRES_FILE)
     contractTools = createContractTools(contracts)
     const healthy = servers[0]
     assert.equal((await contracts.observe(contractService(healthy), await probeMcpContract(healthy))).state, 'ready')

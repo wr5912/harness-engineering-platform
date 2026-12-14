@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { docRules } from '../check/doc-rules.mts'
+import { docRules } from '../../scripts/check/doc-rules.mts'
 
 function run(id, files) {
   const map = new Map(Object.entries(files))

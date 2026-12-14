@@ -15,7 +15,6 @@ const DIGEST = /^[0-9a-f]{64}$/
 const fields = ['provider', 'model', 'reasoning_effort'] as const
 const artifacts = ['checkpoint_sha256', 'state_constructor_sha256', 'calibration_sha256'] as const
 
-/** 角色绑定在运行前固定；决策服务的权重、状态构造器及校准同属模型身份。 */
 export function validateWorkflowModelRoles(value: any): value is WorkflowModelRoles {
   return !!value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).sort().join(',') === 'decision,language'

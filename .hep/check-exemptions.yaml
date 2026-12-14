@@ -1,204 +1,52 @@
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/README.md
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/baseline-tests.log
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/browser/result.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/build.log
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/consumer-tests.log
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/http-tests.log
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/regression-tests.log
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-http/generated-swagger.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-http/resolved-dependencies.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-http/result.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-http/runtime-consumer.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-https/generated-swagger.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-https/resolved-dependencies.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-https/result.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/springfox-https/runtime-consumer.json
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/standalone-tests.log
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-SSOT-06
-  path: platform/plugin/test/evidence/mcp-http-ports-20261119/typecheck.log
-  reason: 保留从主线合入的已冻结传输验收记录，供原提交对照复查
-  expires: '2026-12-09'
-
-- id: C-TS-01
-  path: runtime/adapters/dsh-container/omit-dsh-mcp-test-deps.mjs
-  reason: 沿用主线原生 Node 引导入口及其固定产物路径，供离线安装和镜像构建
-  expires: '2026-12-09'
-
-- id: C-TS-01
-  path: runtime/adapters/dsh-container/profile-bundles.mjs
-  reason: 沿用主线原生 Node 引导入口及其固定产物路径，供离线安装和镜像构建
-  expires: '2026-12-09'
-
-- id: C-TS-01
-  path: runtime/adapters/dsh-container/evaluation_asset.py
-  reason: 独立评测资产读取和字节核验由现有 Python 评测与 Run 校验共同调用，随评测适配器迁移时转换。
-  expires: '2026-12-09'
-
-- id: C-TS-01
-  path: runtime/adapters/dsh-container/instance_startup.py
-  reason: 将既有 Python 启动队列常量固定在实例与评测共同引用的位置，随启动队列迁移时转换。
-  expires: '2026-12-09'
-
-- id: C-TS-01
-  path: runtime/adapters/dsh-container/profile-bundle-load.mjs
-  reason: 供容器固定挂载路径上的原生装载核验共享，与现有 profile-bundles.mjs 一起迁移。
-  expires: '2026-12-09'
-
-- id: C-REV-01
-  path: platform/plugin/package.json
-  reason: 本轮 Knip 报告同时覆盖由构建入口、运行投影和程序仓外层源码装载的依赖。暂保留声明，待按各运行入口逐个复核消费者。
-  expires: '2026-12-09'
-
-- id: C-REV-01
-  path: platform/plugin/src/agents/migrations-source.ts
-  reason: 历史迁移来源兼容实现仍有嵌套和入口识别报告。暂保留读回路径，待统一核对现行迁移入口与历史资产恢复。
-  expires: '2026-12-09'
-
-- id: C-REV-01
-  path: platform/plugin/src/assistant/index.ts
-  reason: 管理助手现有工具注册仍包括重复注册结构、超长入口及嵌套。先交付当前工具合同，随后按业务与评测工具拆分核对。
-  expires: '2026-12-09'
-
 - id: C-REV-01
   path: platform/plugin/src/business-control/gateway.ts
   reason: 原生日程试点复用签名控制入口，签名信封与匿名实例校验增加一处嵌套。保留拒绝顺序，限期与现有控制入口复杂度一起复核。
   expires: '2026-12-15'
 
 - id: C-REV-01
-  path: packages/business-host/src/runtime.ts
-  reason: 业务网关运行模块由独立构建入口装载。暂保留现有启动、来源及权限链路，后续一起核对静态入口识别和复杂度。
-  expires: '2026-12-09'
+  path: platform/plugin/src/workflows/runtime.ts
+  reason: 现役旧 H05 编译器按物理地址读取该 SDK 根。固定原文件并仅识别与 H05 新 SDK 根的兼容重复。对应制品切换验证后删除旧根和本登记。
+  expires: '2026-12-24'
+  frozenCompatibility:
+    sha256: 19886fe4272a8b945b66612357643a1e2d59d0931d1962e2df37629e89986d32
+    currentPath: packages/host/hep-engineering/src/workflow-runtime.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/evaluation/datasets.ts
-  reason: 评测数据集的既有解析、证据引用和状态分支产生深度报告。暂保留原输入输出合同，后续按数据集和引用链分段验证。
-  expires: '2026-12-09'
+  path: platform/plugin/src/workflows/graph.ts
+  reason: 现役旧 H05 SDK 读取旧顺序图，保留原件至制品切换。
+  expires: '2026-12-24'
+  frozenCompatibility:
+    sha256: 875a76a86ef7e697441588a3e546589e7ec915fe8895973ba0daa15d78e757b2
+    currentPath: packages/host/hep-mcp/contracts/workflow-sequence.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/instances/index.ts
-  reason: 实例入口本批含算力变体切换与现有启停恢复路径。暂保留原调用链，待按预检、派发、回执分层复核复杂度。
-  expires: '2026-12-09'
+  path: platform/plugin/src/workflows/fixed-composition.ts
+  reason: 现役旧 H05 SDK 读取旧固定组合客户端，保留原件至制品切换。
+  expires: '2026-12-24'
+  frozenCompatibility:
+    sha256: c93193808362d47b6ff3520850e42f2319f96a2d50675242bec9d56aa0e6d0f3
+    currentPath: packages/host/hep-mcp/contracts/fixed-composition.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/mcp/manager.ts
-  reason: MCP 管理器现有分组、单来源和运行适配导出存在静态消费者识别及复杂度报告。暂保留发布凭据和运行合同，后续逐一复核。
-  expires: '2026-12-09'
+  path: platform/plugin/src/workflows/code-only-route.ts
+  reason: 现役旧 H05 SDK 读取旧本地路由，保留原件至制品切换。
+  expires: '2026-12-24'
+  frozenCompatibility:
+    sha256: 1c78bfb7f32365e4f4f534b333962cb6b4de200c03af9bcd93a52c1e8556074e
+    currentPath: packages/host/hep-evaluation/contracts/workflow-model-route.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/mcp/openapi-client.ts
-  reason: OpenAPI 客户端的现有调用与响应处理产生复杂度和导出报告。暂保留回执合同，后续按调用、转换和失败路径检查。
-  expires: '2026-12-09'
+  path: platform/plugin/src/evaluation/model-attempts.ts
+  reason: 现役旧 H05 SDK 读取旧模型观测，保留原件至制品切换。
+  expires: '2026-12-24'
+  frozenCompatibility:
+    sha256: 67af8dbc001e12127357a2c6980df5e2c9340046029a56f066a2c10fd2438953
+    currentPath: packages/host/hep-evaluation/contracts/model-attempts.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/modules/mcp-routes.ts
-  reason: MCP 路由接入以平台模块装载为边界。暂保留现有临时入口与路由状态，后续复核装载入口和复杂度。
-  expires: '2026-12-09'
-
-- id: C-REV-01
-  path: runtime/adapters/dsh-container/dsh-dev
-  reason: 实例适配器含受管启动、切换、重载及 SDK 路径，Ruff 与 Vulture 报告仍高于基线。先保留既有适配行为，后续按实际消费者核对复杂度与未使用声明。
-  expires: '2026-12-09'
-
-- id: C-REV-01
-  path: platform/deploy/update.mts
-  reason: 主线增加定向制品校验和装载回滚，暂保留事务流程的函数长度和嵌套，待独立拆分更新阶段。
-  expires: 2026-12-11
-
-- id: C-REV-01
-  path: platform/lifecycle.mts
-  reason: 主线接入托管服务就绪超时和恢复路径，暂保留跨模式回退流程，待拆分启动与恢复验证。
-  expires: 2026-12-11
-
-- id: C-TEST-02
-  path: platform/deploy/test/security-operations-extension.test.mjs
-  reason: 定向更新回归检查临时制品字节与回滚内容，暂保留被源码断言规则命中的行为断言。
-  expires: 2026-12-11
-
-- id: C-TEST-02
-  path: runtime/adapters/dsh-container/test_retained_managed.mjs
-  reason: 受管工作区测试断言临时导出文件的原始内容，暂保留被源码断言规则命中的行为断言。
-  expires: 2026-12-11
-
-- id: C-CON-06
-  path: platform/deploy/cli.mts
-  reason: 主线带来定向安全运营扩展更新参数，暂保留已交付命令，待迁移为通用扩展登记。
-  expires: 2026-12-11
-
-- id: C-CON-06
-  path: platform/deploy/update.mts
-  reason: 主线带来定向扩展更新与运行验证，暂保留已交付入口，待迁移为通用扩展装载合同。
-  expires: 2026-12-11
-
-- id: C-CON-06
-  path: platform/deploy/security-operations-extension.mts
-  reason: 主线带来安全运营扩展的制品校验和可回滚替换，待迁移为通用扩展合同。
-  expires: 2026-12-11
-
-- id: C-CON-06
-  path: platform/deploy/test/security-operations-extension.test.mjs
-  reason: 定向扩展更新的现有行为测试与交付入口一起保留，待迁移通用合同后同步测试。
-  expires: 2026-12-11
+  path: platform/plugin/src/workflows/model-roles.ts
+  reason: 现役旧 H05 SDK 读取旧模型角色校验，保留原件至制品切换。
+  expires: '2026-12-24'
+  frozenCompatibility:
+    sha256: 2a563bb583a17f985ddd26a28e75ca5cb74d84e93e8855f1cbd24f5428abcdca
+    currentPath: packages/host/hep-engineering/src/workflow-model-roles.ts

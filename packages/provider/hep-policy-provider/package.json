@@ -1,0 +1,23 @@
+{
+  "name": "@harness-engineering-platform/hep-policy-provider",
+  "version": "0.1.0",
+  "description": "业务访问授权提供方",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./http-policy": "./contracts/http-policy.ts",
+    "./local-policy-settings": "./contracts/local-policy-settings.ts",
+    "./local-policy": "./lib/local-policy.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "contracts"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0"
+  }
+}

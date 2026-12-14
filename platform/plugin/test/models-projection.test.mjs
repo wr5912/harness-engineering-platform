@@ -1,25 +1,29 @@
 import { Context } from '@deepseek-ai/cordis'
-import { overrideProgramRoot } from '../../testkit/index.mts'
+import { overrideProgramRoot } from '../../../tests/support/testkit.mts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { build } from 'esbuild'
 import { dump } from 'js-yaml'
+import { platformPluginTypeSources } from '../../../packages/host/hep-context/contracts/plugin-catalog.ts'
+import { createBusinessRepository } from '../../../tests/support/business-workspace.mjs'
 
-const bundled = mkdtempSync(join(tmpdir(), 'models-projection-module-'))
-const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON
-assert.ok(python, '请通过统一环境入口运行测试，先选择 Python 解释器')
-await build({ stdin: { resolveDir: new URL('../src', import.meta.url).pathname, loader: 'ts',
-  contents: "export * from './models/projection.ts'; export { platformModelProjection } from './modules/model-projection.ts'" },
-  outfile: join(bundled, 'projection.mjs'),
-  bundle: true, platform: 'node', format: 'esm' })
-const { modelProviderReadiness, projectModelPolicy, platformModelProjection } = await import(`file://${join(bundled, 'projection.mjs')}`)
-import { ensurePlatformEnvironment, instanceEnvPath, setEnvironment } from '../../env/config.mts'
-test.after(() => rmSync(bundled, { recursive: true, force: true }))
+const sources = platformPluginTypeSources(new URL('../../../', import.meta.url).pathname)
+const projection = '@harness-engineering-platform/hep-instances/model-projection'
+const inputs = new Set([projection, '@harness-engineering-platform/hep-assets/source'])
+const sourceHook = registerHooks({ resolve(specifier, context, next) {
+  return inputs.has(specifier)
+    ? { url: pathToFileURL(sources[specifier][0]).href, shortCircuit: true }
+    : next(specifier, context)
+} })
+test.after(() => sourceHook.deregister())
+const { modelProviderReadiness, projectModelPolicy, platformModelProjection } = await import(projection)
+import { ensurePlatformEnvironment, instanceEnvPath, setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 
 test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', async t => {
   const selected = { provider: 'deepseek-official', model: 'sample-model' }
@@ -31,7 +35,7 @@ test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', 
     ensurePlatformEnvironment(source.root, { HEP_LLM_PROVIDER: selected.provider, HEP_LLM_MODEL: selected.model,
       HEP_LLM_API_KEY_FILE: key, HEP_LLM_API_KEY_PROVIDER: selected.provider })
     const services = {
-      sessionController: { modelCatalog: async () => ({ default: selected, routableProviders: [selected.provider], failures: [], groups: [{ id: selected.provider, models: [{ id: selected.model }] }] }) },
+      modelController: { catalog: async () => ({ default: selected, routableProviders: [selected.provider], failures: [], groups: [{ id: selected.provider, models: [{ id: selected.model }] }] }) },
       settingsController: { describe: () => ({ namespaces: [] }) },
       credentials: { resolve: async () => undefined },
       llm: { listConfigurableProviders: () => [] },
@@ -66,18 +70,14 @@ test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', 
 function assertDshPolicyAccepted(policy, root) {
   const policyFile = join(root, 'model-policy-preview.json')
   writeFileSync(policyFile, JSON.stringify(policy), { mode: 0o600 })
-  const script = `import importlib.util, pathlib, sys
-from importlib.machinery import SourceFileLoader
-spec = importlib.util.spec_from_loader('dsh_dev_model_contract', SourceFileLoader('dsh_dev_model_contract', sys.argv[1]))
-dev = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(dev)
-root = pathlib.Path(sys.argv[3])
-dev.ADAPTER = root / 'runtime/adapters/dsh-container'
-dev.read_model_policy(sys.argv[2], 'example-agent', repo=root)
-`
-  const command = spawnSync(python, ['-c', script, new URL('../../../runtime/adapters/dsh-container/dsh-dev', import.meta.url).pathname, policyFile, root],
-    { encoding: 'utf8' })
+  const reader = new URL('../../../runtime/adapters/dsh-container/run-record-policy.mts', import.meta.url).href
+  const script = `const { readModelPolicy } = await import(process.argv[1]);
+    console.log(JSON.stringify(readModelPolicy(process.argv[2], 'example-agent', process.argv[3])));`
+  const command = spawnSync(process.execPath, ['--input-type=module', '--eval', script, reader, root, policyFile], {
+    encoding: 'utf8', timeout: 15_000,
+    env: { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: root } })
   assert.equal(command.status, 0, command.stderr || command.stdout)
+  assert.deepEqual(JSON.parse(command.stdout).default, policy.default)
 }
 
 function fixture(access) {
@@ -99,6 +99,38 @@ function fixedCandidate(root, id) {
   return join(snapshot, 'evolution/experiments', id, 'candidate')
 }
 
+test('模型投影校验业务声明并保留标准 Runtime 的纯模型环境', async t => {
+  const selected = { provider: 'deepseek-official', model: 'sample-model' }
+  const source = fixture({ default: selected })
+  const keys = ['HARNESS_ASSET_ROOT', 'HARNESS_BUSINESS_AGENTS_ROOT', 'HARNESS_MANAGER_DSH_HOME']
+  const saved = keys.map(key => [key, process.env[key]])
+  t.after(() => {
+    source.cleanup()
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+
+  const { agent } = createBusinessRepository(source.root, { id: 'example-agent' })
+  const dependencyFile = join(agent, 'dsh/workspace/requirements.txt')
+  const services = {
+    modelController: { catalog: async () => ({ default: selected, routableProviders: [selected.provider], failures: [], groups: [{ id: selected.provider, models: [{ id: selected.model }] }] }) },
+    settingsController: { describe: () => ({ namespaces: [] }) },
+    credentials: { resolve: async () => ({ value: 'fixture-model-reference' }) },
+    llm: { listConfigurableProviders: () => [] },
+  }
+  const project = () => projectModelPolicy(source.root, 'example-agent', services, undefined, agent, source.root)
+
+  writeFileSync(dependencyFile, 'packaging>=24\n')
+  const result = await project()
+  assert.equal(result.policy.asset_dependencies, undefined)
+  assert.deepEqual(result.environment, { DEEPSEEK_API_KEY: 'fixture-model-reference' })
+
+  writeFileSync(dependencyFile, 'packaging @ file:/tmp/forbidden-test-dependency\n')
+  await assert.rejects(project(), /业务依赖尚未准备：业务来源 business:example-agent 的标准 Runtime 依赖检查失败：Python 依赖含本地/)
+})
+
 test('版本主模型优先业务默认，显式运行覆盖主模型且保留来源与独立子模型', async t => {
   const global = { provider: 'deepseek-official', model: 'global' }, main = { provider: 'deepseek-official', model: 'source', reasoningEffort: 'high' }
   const override = { provider: 'deepseek-official', model: 'override', reasoningEffort: 'off' }, reviewer = { provider: 'deepseek-official', model: 'reviewer' }
@@ -113,7 +145,7 @@ test('版本主模型优先业务默认，显式运行覆盖主模型且保留�
   writeFileSync(join(candidate, 'harness.yaml'), dump(harness))
   let defaultEffort
   const services = {
-    sessionController: { modelCatalog: async () => ({ default: global, routableProviders: ['deepseek-official'], failures: [], groups: [{ id: 'deepseek-official', models: ['global', 'source', 'override', 'reviewer'].map(id => ({ id, reasoning: { efforts: [{ id: 'off' }, { id: 'high' }], ...(defaultEffort ? { defaultEffort } : {}) } })) }] }) },
+    modelController: { catalog: async () => ({ default: global, routableProviders: ['deepseek-official'], failures: [], groups: [{ id: 'deepseek-official', models: ['global', 'source', 'override', 'reviewer'].map(id => ({ id, reasoning: { efforts: [{ id: 'off' }, { id: 'high' }], ...(defaultEffort ? { defaultEffort } : {}) } })) }] }) },
     settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-deepseek', value: {} }] }) },
     credentials: { resolve: async () => ({ value: 'fixture-key' }) },
     llm: { listConfigurableProviders: () => [] },
@@ -164,7 +196,7 @@ test('Candidate 声明的本地路由进入实例目录，不投影虚假外部�
   const matrix = join(candidate, 'dsh/managed/role-tool-matrix.yaml')
   const selected = { ...hybrid, reasoningEffort: 'off' }
   const services = {
-    sessionController: { modelCatalog: async () => ({ default: external, routableProviders: ['deepseek-official'], failures: [],
+    modelController: { catalog: async () => ({ default: external, routableProviders: ['deepseek-official'], failures: [],
       groups: [{ id: 'deepseek-official', models: [{ id: external.model }] }] }) },
     settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-deepseek', value: {} }] }) },
     credentials: { resolve: async ref => { assert.equal(ref, 'DEEPSEEK_API_KEY'); return { value: 'fixture-key' } } },
@@ -198,7 +230,7 @@ test('平台投影从当前目录派生业务可选模型与凭据引用，忽�
   try {
     const credentials = []
     const result = await projectModelPolicy(source.root, 'example-agent', {
-      sessionController: { modelCatalog: async () => ({ default: { provider: 'deepseek-official', model: 'deepseek-flash' }, routableProviders: ['deepseek-official', 'acme'], failures: [], groups: [
+      modelController: { catalog: async () => ({ default: { provider: 'deepseek-official', model: 'deepseek-flash' }, routableProviders: ['deepseek-official', 'acme'], failures: [], groups: [
         { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'Flash' }, { id: 'deepseek-v4-pro', name: 'Pro' }] },
         { id: 'acme', name: 'Acme', models: [{ id: 'small', name: 'Small' }, { id: 'large', name: 'Large' }] },
       ] }) },
@@ -224,7 +256,7 @@ test('实例显式模型覆盖统一默认，未标记模型与缺省选择均�
   const pro = { provider: 'deepseek-official', model: 'deepseek-pro' }
   const source = fixture({ allowed: [flash, pro], default: flash })
   const services = {
-    sessionController: { modelCatalog: async () => ({ default: flash, routableProviders: ['deepseek-official'], failures: [], groups: [
+    modelController: { catalog: async () => ({ default: flash, routableProviders: ['deepseek-official'], failures: [], groups: [
       { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash' }, { id: 'deepseek-pro' }] },
     ] }) },
     settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-deepseek', value: {} }] }) },
@@ -246,7 +278,7 @@ test('统一默认修订变化进入实例投影，即使实例显式模型未�
   const pro = { provider: 'deepseek-official', model: 'deepseek-pro' }
   const source = fixture({ allowed: [flash, pro], default: flash })
   const services = {
-    sessionController: { modelCatalog: async () => ({ default: flash, routableProviders: ['deepseek-official'], failures: [], groups: [
+    modelController: { catalog: async () => ({ default: flash, routableProviders: ['deepseek-official'], failures: [], groups: [
       { id: 'deepseek-official', models: [{ id: flash.model }, { id: pro.model }] },
     ] }) },
     settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-deepseek', value: {} }] }) },
@@ -269,7 +301,7 @@ test('旧 1.0 默认不会为新实例生效，即使显式指定模型也须先
   try {
     writeFileSync(source.defaultFile, `${JSON.stringify({ schema_version: '1.0', default: selected })}\n`)
     const services = {
-      sessionController: { modelCatalog: async () => ({ default: selected, routableProviders: ['deepseek-official'], failures: [], groups: [
+      modelController: { catalog: async () => ({ default: selected, routableProviders: ['deepseek-official'], failures: [], groups: [
         { id: 'deepseek-official', models: [{ id: selected.model }] },
       ] }) },
       settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-deepseek', value: {} }] }) },
@@ -285,7 +317,7 @@ test('未选提供方缺密钥或动态端点不阻断已就绪默认模型，�
   const other = { provider: 'acme', model: 'small' }
   const source = fixture({ allowed: [ready, other], default: ready })
   const base = {
-    sessionController: { modelCatalog: async () => ({ default: ready, routableProviders: ['deepseek-official', 'acme'], failures: [], groups: [
+    modelController: { catalog: async () => ({ default: ready, routableProviders: ['deepseek-official', 'acme'], failures: [], groups: [
       { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash' }] },
       { id: 'acme', name: 'Acme', models: [{ id: 'small' }] },
     ] }) },
@@ -326,7 +358,7 @@ test('OpenAI 兼容思考模型必须声明协议格式，且投影保留该声�
   const source = fixture({ allowed: [selected], default: selected })
   try {
     const base = {
-      sessionController: { modelCatalog: async () => ({ default: selected, routableProviders: ['qwen-local'], failures: [], groups: [
+      modelController: { catalog: async () => ({ default: selected, routableProviders: ['qwen-local'], failures: [], groups: [
         { id: 'qwen-local', models: [{ id: selected.model, reasoning: { efforts: [{ id: 'high' }], defaultEffort: 'high' } }] },
       ] }) },
       settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-pi-ai', value: { providers: {
@@ -337,15 +369,15 @@ test('OpenAI 兼容思考模型必须声明协议格式，且投影保留该声�
     }
     await assert.rejects(projectModelPolicy(source.root, 'example-agent', base), /缺少 compat\.thinkingFormat/)
     const healthy = { provider: selected.provider, model: 'healthy' }
-    const originalCatalog = base.sessionController.modelCatalog
-    base.sessionController.modelCatalog = async () => ({ default: healthy, routableProviders: [selected.provider], failures: [], groups: [
+    const originalCatalog = base.modelController.catalog
+    base.modelController.catalog = async () => ({ default: healthy, routableProviders: [selected.provider], failures: [], groups: [
       { id: selected.provider, models: [{ id: selected.model }, { id: healthy.model }] },
     ] })
     const usable = await projectModelPolicy(source.root, 'example-agent', base, healthy)
     assert.deepEqual(usable.policy.allowed, [healthy])
     assert.deepEqual(usable.policy.patch.find(row => row.id === 'llm-pi-ai').config.providers[selected.provider].models, [{ id: healthy.model }])
     await assert.rejects(projectModelPolicy(source.root, 'example-agent', base, selected), /缺少 compat\.thinkingFormat/)
-    base.sessionController.modelCatalog = originalCatalog
+    base.modelController.catalog = originalCatalog
 
     const configured = { ...base,
       settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-pi-ai', value: { providers: {
@@ -364,7 +396,7 @@ test('模型从平台目录移除时拒绝生成业务启动投影', async () =>
   const source = fixture({ allowed: [{ provider: 'acme', model: 'small' }], default: { provider: 'acme', model: 'small' } })
   try {
     await assert.rejects(projectModelPolicy(source.root, 'example-agent', {
-      sessionController: { modelCatalog: async () => ({ default: { provider: 'other', model: 'one' }, groups: [], routableProviders: [], failures: [] }) },
+      modelController: { catalog: async () => ({ default: { provider: 'other', model: 'one' }, groups: [], routableProviders: [], failures: [] }) },
       settingsController: { describe: () => ({ namespaces: [] }) },
       credentials: { resolve: async () => undefined },
       llm: { listConfigurableProviders: () => [] },
@@ -376,7 +408,7 @@ test('DSH 内置提供方的空配置仍能投影所选模型，并按原生凭�
   const source = fixture({ allowed: [{ provider: 'xiaomi-token-plan-cn', model: 'mimo-v2-flash' }], default: { provider: 'xiaomi-token-plan-cn', model: 'mimo-v2-flash' } })
   try {
     const services = {
-      sessionController: { modelCatalog: async () => ({ default: { provider: 'xiaomi-token-plan-cn', model: 'mimo-v2-flash' }, routableProviders: ['xiaomi-token-plan-cn'], failures: [], groups: [
+      modelController: { catalog: async () => ({ default: { provider: 'xiaomi-token-plan-cn', model: 'mimo-v2-flash' }, routableProviders: ['xiaomi-token-plan-cn'], failures: [], groups: [
         { id: 'xiaomi-token-plan-cn', name: 'MiMo', models: [{ id: 'mimo-v2-flash', name: 'MiMo Flash' }] },
       ] }) },
       settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-pi-ai', value: { providers: { 'xiaomi-token-plan-cn': {} } } }] }) },
@@ -396,7 +428,7 @@ test('动态端点变量随模型环境投影，连接状态保留实际调用�
   const source = fixture({ allowed: [{ provider: 'azure', model: 'gpt-4o' }], default: { provider: 'azure', model: 'gpt-4o' } })
   try {
     const services = {
-      sessionController: { modelCatalog: async () => ({ default: { provider: 'azure', model: 'gpt-4o' }, routableProviders: ['azure'], failures: [], groups: [
+      modelController: { catalog: async () => ({ default: { provider: 'azure', model: 'gpt-4o' }, routableProviders: ['azure'], failures: [], groups: [
         { id: 'azure', name: 'Azure', models: [{ id: 'gpt-4o', name: 'GPT-4o' }] },
       ] }) },
       settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-pi-ai', value: { providers: { azure: {} } } }] }) },
@@ -487,7 +519,7 @@ test('凭据解析失败返回未知状态，缺密钥时业务启动投影拒�
   const source = fixture({ allowed: [{ provider: 'deepseek-official', model: 'deepseek-flash' }], default: { provider: 'deepseek-official', model: 'deepseek-flash' } })
   try {
     const services = {
-      sessionController: { modelCatalog: async () => ({ default: { provider: 'deepseek-official', model: 'deepseek-flash' }, groups: [
+      modelController: { catalog: async () => ({ default: { provider: 'deepseek-official', model: 'deepseek-flash' }, groups: [
         { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'Flash' }] },
       ], failures: [], routableProviders: ['deepseek-official'] }) },
       settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-deepseek', value: {} }] }) },

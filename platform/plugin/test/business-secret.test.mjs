@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
-import { ensureBusinessSecret, prepareBusinessRuntimeFile, resolveBusinessSecretFile } from '../src/business-control/secret-file.ts'
+import { ensureBusinessSecret, prepareBusinessRuntimeFile, resolveBusinessSecretFile } from '@harness-engineering-platform/hep-business-control/secret-file'
 
 test('业务共享密钥按当前数据根解析，缺失时初始化且不覆盖已有文件', t => {
   const root = mkdtempSync(join(tmpdir(), 'business-secret-'))

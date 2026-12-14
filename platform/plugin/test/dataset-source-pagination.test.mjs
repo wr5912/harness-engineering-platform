@@ -5,14 +5,14 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createDecisionDatasetHandler } from '../../../packages/host/hep-evaluation/src/datasets.ts'
 import { build } from 'esbuild'
-import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'dataset-source-pagination-build-'))
-await build({ entryPoints: [new URL('../src/evaluation/datasets.ts', import.meta.url).pathname], outfile: join(buildRoot, 'datasets.mjs'), bundle: true, platform: 'node', format: 'esm' })
-const { createDecisionDatasetHandler } = await import(`file://${join(buildRoot, 'datasets.mjs')}`)
 after(() => rm(buildRoot, { recursive: true, force: true }))
 
 const identity = { agent_id: 'alpha', experiment_id: 'business:alpha', run_id: 'run-11111111-1111-4111-8111-111111111111' }
@@ -261,8 +261,12 @@ test('inputs.lock声明的Run、Agent及版本身份必须与实际Run及清单�
 test('解码合同版本变化使完整来源身份过期，原始trace摘要保持不变', async t => {
   const f = fixture(t, { count: 1 }), first = await source(f, { path: f.path(0), limit: 1 })
   const output = join(buildRoot, 'datasets-next-decoder.mjs')
-  await build({ entryPoints: [new URL('../src/evaluation/datasets.ts', import.meta.url).pathname], outfile: output, bundle: true, platform: 'node', format: 'esm',
-    plugins: [{ name: 'fixture-next-decoder-version', setup(builder) { builder.onLoad({ filter: /evaluation[\\/]trace\.ts$/ }, args => {
+  await build({ entryPoints: [new URL('../../../packages/host/hep-evaluation/src/datasets.ts', import.meta.url).pathname], outfile: output, bundle: true, platform: 'node', format: 'esm',
+    plugins: [{ name: 'fixture-next-decoder-version', setup(builder) {
+      builder.onResolve({ filter: /(?:hep-evaluation\/runs|harness-platform\/evaluation-foundation)$/ }, args => ({
+        path: fileURLToPath(import.meta.resolve(args.path)), external: true,
+      }))
+      builder.onLoad({ filter: /hep-evaluation[\\/]src[\\/]trace\.ts$/ }, args => {
       const content = readFileSync(args.path, 'utf8'), declaration = /export const DECISION_TRACE_DECODER_VERSION = '[^']+'/
       assert.ok(declaration.test(content))
       return { contents: content.replace(declaration, "export const DECISION_TRACE_DECODER_VERSION = 'unit-fixture-next-decoder'"), loader: 'ts', resolveDir: dirname(args.path) }

@@ -1,8 +1,9 @@
-import { workspaceLocalPath } from '../../../platform/paths.mts'
+import { workspaceLocalPath } from '../../../packages/host/hep-context/contracts/paths.ts'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { projectHarnessPresets } from '../../../platform/plugin/src/models/harness-runtime.ts'
-import { VERSION_ID } from '../../../platform/plugin/src/version-id.ts'
+import { assertRuntimeCandidateOrigin } from '../../../packages/host/hep-assets/contracts/harness-runtime.ts'
+import { projectHarnessPresets } from '../../../packages/host/hep-assets/contracts/harness-preset-projection.ts'
+import { VERSION_ID } from '../../../packages/host/hep-assets/contracts/version-id.ts'
 
 try {
   const [candidate, destination, runtimeFile] = process.argv.slice(2)
@@ -27,17 +28,29 @@ try {
       process.stdout.write(JSON.stringify(files.length ? [{ source: folder, target: '/var/lib/dsh/private', read_only: true }] : []))
     }
   } else if (candidate === '--build-evidence') {
-    const { assetBuildReviewEvidence } = await import('../../../platform/plugin/src/agents/asset-build.ts')
+    const [{ assetBuildReviewEvidence }, { resolvePreparedAssetDependencies }] = await Promise.all([
+      import('@harness-engineering-platform/hep-engineering/asset-build'),
+      import('@harness-engineering-platform/hep-engineering/asset-dependencies'),
+    ])
     if (!destination || !runtimeFile) throw new Error('缺少构建审读来源参数')
     // 子进程通过管道返回完整证据。由事件循环写完后退出，避免截断较大的 JSON。
-    process.stdout.write(JSON.stringify(assetBuildReviewEvidence(destination, runtimeFile)))
+    process.stdout.write(JSON.stringify(assetBuildReviewEvidence(destination, runtimeFile, resolvePreparedAssetDependencies)))
   } else if (candidate === '--dependencies') {
-    const { resolvePreparedAssetDependencies } = await import('../../../platform/plugin/src/agents/asset-dependencies.ts')
+    const { resolvePreparedAssetDependencies } = await import('@harness-engineering-platform/hep-engineering/asset-dependencies')
     const [, root, id, imageId, candidatePath] = process.argv.slice(2)
     if (!root || !id) throw new Error('缺少依赖来源参数')
-    const result = resolvePreparedAssetDependencies(root, id, { runtime: true, image_id: imageId }, candidatePath)
+    const selected = candidatePath ? { path: candidatePath, assertOrigin: assertRuntimeCandidateOrigin } : undefined
+    const result = resolvePreparedAssetDependencies(root, id, { runtime: true, image_id: imageId }, selected)
     process.stdout.write(JSON.stringify(result))
     process.exitCode = result.status === 'ready' ? 0 : 1
+  } else if (candidate === '--launch-dependencies') {
+    if (!destination) throw new Error('缺少启动依赖工作区')
+    const { launchAssetDependencies } = await import('./managed-launch-dependencies.mts')
+    process.stdout.write(JSON.stringify(launchAssetDependencies(destination, JSON.parse(readFileSync(0, 'utf8')), runtimeFile) ?? null))
+  } else if (candidate === '--launch-presets') {
+    const { prepareManagedLaunchPresets } = await import('./managed-launch-presets.mts')
+    const { program, directory, contract, policy } = JSON.parse(readFileSync(0, 'utf8'))
+    process.stdout.write(JSON.stringify(prepareManagedLaunchPresets(program, contract, policy, directory) ?? null))
   } else {
     if (!candidate || !destination || !runtimeFile) throw new Error('缺少运行投影参数')
     projectHarnessPresets(candidate, destination, JSON.parse(readFileSync(runtimeFile, 'utf8')))

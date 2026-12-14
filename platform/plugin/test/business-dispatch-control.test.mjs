@@ -2,15 +2,21 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { realpathSync } from 'node:fs'
 import { Loader } from '@deepseek-ai/cordis-plugin-loader'
-import { createControlClient } from '../../../packages/business-control/src/core.ts'
-import { digest, managedBinding } from '../../../packages/business-control/src/contracts.ts'
-import { installDispatchControl } from '../../../packages/business-control/src/dsh-adapter.ts'
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
+import { toNodeHandler } from '@modelcontextprotocol/node'
+import { createControlClient } from '../../../packages/runtime/hep-business-control-client/lib/core.js'
+import { digest, managedBinding } from '../../../packages/runtime/hep-business-control-client/contracts/binding.ts'
+import { installDispatchControl } from '../../../packages/runtime/hep-business-control-client/lib/dsh-adapter.js'
+import { createNativeMcpSessions, loadNativeMcpClient } from '../../../packages/runtime/hep-business-runtime/src/native-mcp.ts'
 
 const require = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-session-controller'))
 const sdk = name => import(pathToFileURL(require.resolve(name)).href)
 const [{Context},{ToolRuntime},{ToolExecutionPipeline},{apply: native},{SystemPrompt},{createScope}] = await Promise.all(
-  ['@deepseek-ai/cordis','@deepseek-ai/dsh-tools','@deepseek-ai/dsh-tools/pipeline','@deepseek-ai/dsh-tool-executor-native','@deepseek-ai/dsh-system-prompt','@deepseek-ai/dsh-scope'].map(sdk))
+  ['@deepseek-ai/cordis','@deepseek-ai/dsh-tools','@deepseek-ai/dsh-tools/pipeline','@deepseek-ai/dsh-tool-registry-native','@deepseek-ai/dsh-system-prompt','@deepseek-ai/dsh-scope'].map(sdk))
 const identity = {workspaceId:'workspace-a',instanceId:'instance-a',agentId:'notes',runtimeGeneration:'run-1',sourceDigest:'sha256:'+'1'.repeat(64)}
 const binding = managedBinding(identity,'rev-1',{},true)
 async function fixture(t) {
@@ -29,7 +35,7 @@ async function fixture(t) {
     execute(args) { calls.push(args); return {count:1} }})
   const releaseTool = tool()
   const mount = async () => {
-    const id = await ctx.loader.create({id:'hep-business-control-client',name:new URL('../../../packages/business-control/src/runtime.ts',import.meta.url).pathname,config:binding})
+    const id = await ctx.loader.create({id:'hep-business-control-client',name:new URL('../../../packages/runtime/hep-business-control-client/lib/index.js',import.meta.url).pathname,config:binding})
     await ctx.loader.await()
     return id
   }
@@ -92,6 +98,37 @@ test('原生 guard 后等待期间撤权、取消、主体变化和后装派发�
   assert.deepEqual(f.rejectedPrechecks,['listener-order'])
   assert.deepEqual(f.calls,[])
 })
+
+test('启动期原生派发包装在 R02 宿主之后装载时仍受实际派发检查', async t => {
+  const f = await fixture(t)
+  const waiting = Promise.withResolvers(), release = Promise.withResolvers()
+  let wait = false
+  f.ctx.on('tools/execute', async (_exec, next) => {
+    if (wait) { waiting.resolve(); await release.promise }
+    return next()
+  })
+  const initial = await f.execute()
+  assert.equal(initial.isError, false, JSON.stringify(initial))
+  assert.equal(initial.value.count, 1)
+  wait = true
+  const queued = f.execute()
+  await Promise.race([waiting.promise, queued.then(result => assert.fail(JSON.stringify(result)))])
+  f.state.restrictionVersion++
+  release.resolve()
+  assert.equal((await queued).isError, true)
+  assert.equal(f.calls.length, 1)
+})
+
+test('派发监听注册未生效时后续调用也无法进入工具正文', async t => {
+  const f = await fixture(t)
+  const removeBlock = f.ctx.on('internal/listener', event => event === 'tools/execute' ? true : undefined)
+  assert.equal((await f.execute()).isError, true)
+  removeBlock()
+  assert.equal((await f.execute()).isError, true)
+  assert.deepEqual(f.rejectedPrechecks, ['listener-order', 'listener-order'])
+  assert.deepEqual(f.calls, [])
+})
+
 test('独立核心拒绝篡改配置、不可无损参数和过期检查，能取消未响应的检查',async () => {
   assert.equal(digest({z:1,a:2}),digest({a:2,z:1}))
   assert.throws(()=>digest({n:Infinity}))
@@ -106,4 +143,131 @@ test('独立核心拒绝篡改配置、不可无损参数和过期检查，能�
   client.dispose()
   await assert.rejects(pending)
   assert.equal(client.verifyCurrent(handle,action),false)
+})
+
+test('两个 Session 通过原生 MCP 客户端各自使用宿主绑定的身份', async t => {
+  const dshEntry = process.env.HARNESS_DSH_ENTRY ?? new URL('../dsh', pathToFileURL(process.execPath + '/')).pathname
+  const requireHost = createRequire(realpathSync(dshEntry))
+  const requireClient = createRequire(requireHost.resolve('@deepseek-ai/dsh-mcp-client'))
+  const [{ Context: HostContext }, { SystemPrompt: HostPrompt }, { ToolRuntime: HostTools }, { createScope: hostScope },
+    { default: HostResources }, { apply: hostExecutor }] = await Promise.all([
+    ...['@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-mcp-resources']
+      .map(name => import(pathToFileURL(requireClient.resolve(name)).href)),
+    import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-tool-registry-native')).href),
+  ])
+  const ctx = new HostContext()
+  new HostPrompt(ctx, {})
+  new HostTools(ctx)
+  hostExecutor(ctx)
+  await ctx.plugin(HostResources)
+  ctx.mcpResources.register('legacy-notes', { async request() { return { resources: [] } } })
+  const legacyResourceTool = ctx.tools.get('list_mcp_resources')
+  assert.ok(legacyResourceTool)
+  const seen = []
+  let delayedReady = false
+  const server = createServer(async (req, res) => {
+    const subject = { 'Bearer fixture-a': 'member-a', 'Bearer fixture-a-renewed': 'member-a-renewed',
+      'Bearer fixture-b': 'member-b', 'Bearer fixture-c': 'member-c' }[req.headers.authorization]
+    if (!subject) { res.writeHead(401).end(); return }
+    if (subject === 'member-c' && !delayedReady) { res.writeHead(503).end(); return }
+    const handler = createMcpHandler(() => {
+      const mcp = new McpServer({ name: 'notes-fixture', version: '1.0.0' }, { capabilities: { tools: {} } })
+      mcp.server.setRequestHandler('tools/list', () => ({ tools: [{ name: 'count', inputSchema: { type: 'object' } }] }))
+      mcp.server.setRequestHandler('tools/call', () => {
+        seen.push(subject)
+        return { content: [{ type: 'text', text: subject }] }
+      })
+      return mcp
+    })
+    try { await toNodeHandler(handler)(req, res) } finally { await handler.close() }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(async () => { await ctx.fiber.dispose(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
+  let now = Date.now()
+  const client = createNativeMcpSessions(ctx.tools, () => loadNativeMcpClient(dshEntry), () => now)
+  const scoped = id => {
+    const agent = { session: { id } }
+    const scope = hostScope(ctx, agent)
+    agent.ctx = scope.ctx
+    return { agent, scope }
+  }
+  const a = scoped('session-a'), b = scoped('session-b')
+  const signal = new AbortController().signal
+  const url = `http://127.0.0.1:${server.address().port}/mcp/business/groups/notes/v2`
+  const settings = { serverName: 'notes', url, expiresAt: now + 10_000 }
+  assert.deepEqual(await Promise.all([[a, 'fixture-a'], [b, 'fixture-b']].map(([row, credential]) =>
+    client.mount(row.agent, [{ ...settings, credential, ...(row === b ? { expiresAt: now + 60_000 } : {}) }], signal))), [[], []])
+  const name = 'mcp__notes__count'
+  const definitionA = ctx.tools.get(name, a.agent), definitionB = ctx.tools.get(name, b.agent)
+  assert.notEqual(definitionA, definitionB)
+  assert.equal(ctx.tools.get(name), undefined)
+  assert.equal(client.owns(a.agent, name, definitionA), true)
+  assert.equal(client.owns(b.agent, name, definitionB), true)
+  assert.equal(client.owns(a.agent, name, definitionB), false)
+  for (const row of [a, b]) {
+    assert.equal(ctx.tools.get('list_mcp_resources', row.agent), legacyResourceTool,
+      '业务原生连接不应为当前 Session 重复注册资源工具')
+    const run = await ctx.tools.execute({ agent: row.agent, signal, calls: [{ id: 'fixture-count', name, arguments: '{}' }] })
+    assert.equal(run.results[0].result.isError, false)
+  }
+  assert.deepEqual(seen, ['member-a', 'member-b'])
+  const activation = { agent: a.agent, modelSelection: { provider: 'fixture', model: 'fixture' }, signal }
+  const originalStep = await ctx.tools.resolve(activation)
+  assert.equal(ctx.tools.executable(name, a.agent, originalStep), definitionA)
+  let issues = 0
+  const renew = async () => {
+    issues++
+    assert.equal(ctx.tools.get(name, a.agent), undefined, '签发新凭据前须退出旧连接')
+    return [{ ...settings, credential: 'fixture-a-renewed', expiresAt: now + 30_000 }]
+  }
+  assert.deepEqual(await client.refresh(a.agent, renew, signal), [])
+  assert.equal(issues, 0, '每步骤应复用仍受信的原生连接')
+  now = settings.expiresAt
+  assert.equal(client.owns(a.agent, name, definitionA), false)
+  assert.deepEqual(await Promise.all([client.refresh(a.agent, renew, signal), client.refresh(a.agent, renew, signal)]), [[], []])
+  assert.equal(issues, 1, '同一会话并发换发只签发一次')
+  const renewed = ctx.tools.get(name, a.agent)
+  assert.ok(renewed && renewed !== definitionA && client.owns(a.agent, name, renewed))
+  assert.equal(ctx.tools.executable(name, a.agent, originalStep), undefined, '已有步骤的旧准入不能执行新连接')
+  const newStep = await ctx.tools.resolve(activation)
+  assert.equal(ctx.tools.executable(name, a.agent, newStep), renewed)
+  originalStep.dispose()
+  newStep.dispose()
+  assert.equal(client.owns(b.agent, name, definitionB), true)
+  const refreshedCall = await ctx.tools.execute({ agent: a.agent, signal, calls: [{ id: 'fixture-renewed', name, arguments: '{}' }] })
+  assert.equal(refreshedCall.results[0].result.isError, false)
+  assert.deepEqual(seen, ['member-a', 'member-b', 'member-a-renewed'])
+  await client.refresh(a.agent, undefined, signal)
+  assert.equal(ctx.tools.get(name, a.agent), undefined, '信任撤除后移除原生工具目录')
+  assert.equal(client.owns(a.agent, name, renewed), false)
+  assert.equal(client.owns(b.agent, name, definitionB), true)
+  const issued = Promise.withResolvers(), refreshing = Promise.withResolvers()
+  const obsolete = client.refresh(a.agent, async () => {
+    refreshing.resolve()
+    return issued.promise
+  }, signal)
+  const cancelled = assert.rejects(obsolete, { name: 'AbortError' })
+  await refreshing.promise
+  await client.refresh(a.agent, undefined, signal)
+  issued.resolve([{ ...settings, credential: 'fixture-a-renewed', expiresAt: now + 30_000 }])
+  await cancelled
+  assert.equal(ctx.tools.get(name, a.agent), undefined, '迟到的换发回执不能恢复已撤除的工具')
+  const delayed = scoped('session-delayed')
+  assert.deepEqual(await client.mount(delayed.agent, [{ ...settings, credential: 'fixture-c', expiresAt: now + 60_000 }], signal), ['notes'])
+  assert.equal(ctx.tools.get(name, delayed.agent), undefined)
+  delayedReady = true
+  const retryDeadline = Date.now() + 5000
+  while (!ctx.tools.get(name, delayed.agent) && Date.now() < retryDeadline) await new Promise(resolve => setTimeout(resolve, 30))
+  const recovered = ctx.tools.get(name, delayed.agent)
+  assert.ok(client.owns(delayed.agent, name, recovered), '原生客户端应在同一 Session 首次短暂连接失败后恢复')
+  assert.equal(client.owns(a.agent, name, recovered), false)
+  const recoveredCall = await ctx.tools.execute({ agent: delayed.agent, signal, calls: [{ id: 'fixture-recovered', name, arguments: '{}' }] })
+  assert.equal(recoveredCall.results[0].result.isError, false)
+  assert.deepEqual(seen, ['member-a', 'member-b', 'member-a-renewed', 'member-c'])
+  await client.dispose()
+  assert.equal(ctx.tools.get(name, a.agent), undefined)
+  assert.equal(ctx.tools.get(name, b.agent), undefined)
+  assert.equal(ctx.tools.get(name, delayed.agent), undefined)
+  assert.equal(ctx.tools.get('list_mcp_resources'), legacyResourceTool)
 })

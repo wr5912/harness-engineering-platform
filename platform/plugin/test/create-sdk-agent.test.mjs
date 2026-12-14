@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 const buildRoot = mkdtempSync(join(tmpdir(), 'sdk-create-build-'))
@@ -12,13 +12,14 @@ test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const entry = join(buildRoot, 'build', 'create.mjs')
 mkdirSync(join(buildRoot, 'plugin'))
 symlinkSync(new URL('../node_modules', import.meta.url), join(buildRoot, 'plugin', 'node_modules'), 'dir')
-await build({ stdin: { contents: "export { createAgentsHandler } from './src/agents/index.ts';export { runtimeSource } from './src/agents/business-source.ts';", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, bundle: true, outfile: entry, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-const { createAgentsHandler, runtimeSource } = await import(entry)
+symlinkSync(new URL('../../../node_modules', import.meta.url), join(buildRoot, 'node_modules'), 'dir')
+await build({ stdin: { contents: "export { createTestAgentsHandler } from './test/fixtures/agent-handlers.ts';export { runtimeSource } from '@harness-engineering-platform/hep-assets/source';", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, bundle: true, outfile: entry, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection', '@harness-engineering-platform/hep-sdk/operations'] })
+const { createTestAgentsHandler, runtimeSource } = await import(entry)
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'sdk-create-fixture-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const handler = createAgentsHandler(root)
+  const handler = createTestAgentsHandler(root)
   return { root, rpc: (action, payload) => handler(action, payload, new AbortController().signal) }
 }
 

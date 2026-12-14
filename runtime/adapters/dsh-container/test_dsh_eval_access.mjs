@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from '../../../platform/plugin/test/fixtures/business-workspace.mjs'
+import { pathToFileURL } from 'node:url'
+import { createBusinessRepository, isolateBusinessEnvironment, runManifest, workspaceSnapshot } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
@@ -32,112 +33,192 @@ test('API 评测执行器支持免认证入口并保留历史 Token 握手校验
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   try {
     const origin = `http://127.0.0.1:${server.address().port}`
-    for (basePath of ['/', '/assistant/', '/agents/test/instances/test-eval/']) {
-      for (mode of ['plain', 'token', 'missing-cookie', 'denied', 'token-without-redirect']) {
-        rpcCalls = 0
-        const child = spawn(process.execPath, [new URL('./dsh-eval-api.mjs', import.meta.url).pathname], { stdio: ['pipe', 'pipe', 'pipe'] })
-        let stdout = '', stderr = ''
-        child.stdout.on('data', chunk => { stdout += chunk })
-        child.stderr.on('data', chunk => { stderr += chunk })
-        child.stdin.end(JSON.stringify({ auth_url: origin + basePath + (mode === 'plain' || mode === 'denied' ? '' : '?token=test-only'), workspace: '/work/harness/workspace', preset_id: 'test', judge_preset_id: 'test-judge', evidence_root: '/tmp/unused-eval-access-evidence', cases: [], timeout_ms: 1000 }))
-        const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve) })
-        assert.equal(code, ['plain', 'token'].includes(mode) ? 0 : 2, mode + ': ' + stderr)
-        assert.equal(rpcCalls, ['plain', 'token'].includes(mode) ? 1 : 0, mode)
-        if (code === 0) assert.deepEqual(JSON.parse(stdout).rows, [])
-      }
+    const modes = ['plain', 'token', 'missing-cookie', 'denied', 'token-without-redirect']
+    const paths = ['/', '/assistant/', '/agents/test/instances/test-eval/']
+    for ([basePath, mode] of paths.flatMap(path => modes.map(mode => [path, mode]))) {
+      rpcCalls = 0
+      const child = spawn(process.execPath, [new URL('./dsh-eval-api.mjs', import.meta.url).pathname], { stdio: ['pipe', 'pipe', 'pipe'] })
+      let stdout = '', stderr = ''
+      child.stdout.on('data', chunk => { stdout += chunk })
+      child.stderr.on('data', chunk => { stderr += chunk })
+      child.stdin.end(JSON.stringify({ auth_url: origin + basePath + (mode === 'plain' || mode === 'denied' ? '' : '?token=test-only'),
+        workspace: '/work/harness/workspace', preset_id: 'test', judge_preset_id: 'test-judge',
+        evidence_root: join(process.env.HOME, 'api-evidence'), cases: [], timeout_ms: 1000 }))
+      const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve) })
+      assert.equal(code, ['plain', 'token'].includes(mode) ? 0 : 2, mode + ': ' + stderr)
+      assert.equal(rpcCalls, ['plain', 'token'].includes(mode) ? 1 : 0, mode)
+      if (code === 0) assert.deepEqual(JSON.parse(stdout).rows, [])
     }
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
 })
 
-test('统一 CLI 的业务编辑、Run 查询、评测与实例调度沿用生效的 Node 和 Python', t => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-interpreter-'))
+const program = resolve(import.meta.dirname, '../../..')
+const launcher = join(program, 'platform/hep')
+const application = join(program, 'apps/cli/hep.mts')
+const historical = ['run-11111111-1111-4111-8111-111111111111', 'run-22222222-2222-4222-8222-222222222222']
+const fresh = 'run-33333333-3333-4333-8333-333333333333'
+const sha256 = text => createHash('sha256').update(text).digest('hex')
+
+function writeHistoricalRun(data, source, runId) {
+  const run = join(data, 'evolution/runs', runId)
+  mkdirSync(run, { recursive: true })
+  const files = {
+    results: ['results.jsonl', ''], summary: ['summary.json', '{}\n'],
+    analysis: ['analysis.json', '{}\n'], report: ['report.md', '# 固定用例回执\n'],
+  }
+  const digests = Object.fromEntries(Object.entries(files).map(([key, [file, content]]) => {
+    writeFileSync(join(run, file), content)
+    return [`${key}_sha256`, sha256(content)]
+  }))
+  writeFileSync(join(run, 'inputs.lock.json'), JSON.stringify({ run_id: runId, source_id: source, evaluation_cases: [] }))
+  writeFileSync(join(run, 'run.yaml'), runManifest(runId, { source, agentId: 'fixture', ...digests }))
+}
+
+function addEvaluationAssets(data, agent) {
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture' }))
+  writeFileSync(join(data, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2', default: {
+    provider: 'fixture-direct', model: 'fixture-model', reasoningEffort: 'off',
+  } }))
+  writeFileSync(join(agent, 'evaluation.md'), '# 评测\n\n#### U-BASIC-001 核对\n\n**用户输入**\n\n> 核对固定材料。\n\n**预期**\n\n回读固定记录。\n')
+  writeFileSync(join(agent, 'dsh/managed/main.patch.yml'), [
+    '- id: agent-default-model', '  config:', '    provider: fixture-direct', '    model: fixture-model',
+    '- id: llm-pi-ai', '  config:', '    providers:', '      fixture-direct:', '        models:', '          - id: fixture-model', '',
+  ].join('\n'))
+}
+
+function selectedNode(root, bin) {
+  const node = join(bin, 'selected-node'), trace = join(root, 'node.jsonl')
+  writeFileSync(node, `#!${process.execPath}
+import { appendFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args) + '\\n')
+const child = spawnSync(process.execPath, args, { stdio: 'inherit' })
+if (child.error) throw child.error
+process.exitCode = child.status ?? 1
+`, { mode: 0o700 })
+  return { node, calls: () => readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)) }
+}
+
+function actualCli(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-eval-access-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const adapter = join(root, 'runtime/adapters/dsh-container'), platform = join(root, 'platform')
-  const bin = join(root, 'bin'), log = join(root, 'calls.jsonl')
-  const cli = join(platform, 'plugin/src/agents')
-  for (const directory of [adapter, cli, bin]) mkdirSync(directory, { recursive: true })
-  copyFileSync(new URL('../../../platform/hep.mts', import.meta.url), join(platform, 'hep.mts'))
-  const python = execFileSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).trim()
-  writeFileSync(join(bin, 'python3'), '#!/bin/sh\necho unavailable-python3 >&2\nexit 77\n', { mode: 0o755 })
-  writeFileSync(join(bin, 'node'), '#!/bin/sh\necho unavailable-node >&2\nexit 78\n', { mode: 0o755 })
-  // 业务编辑和 Run 查询使用真实代码。临时 Python 入口记录评测、实例调用及意外的旧 Run 查询。
-  writeFileSync(join(cli, 'cli.ts'), `import {appendFileSync} from 'node:fs';
-appendFileSync(process.env.INTERPRETER_TEST_LOG,JSON.stringify({script:'cli.ts',node:process.execPath,args:process.argv.slice(2)})+'\\n');
-await import(${JSON.stringify(new URL('../../../platform/plugin/src/agents/cli.ts', import.meta.url).href)});
-`)
-  const child = `import json,os,sys
-from pathlib import Path
-with open(os.environ["INTERPRETER_TEST_LOG"],"a") as output:
-    output.write(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:],"python":sys.executable})+"\\n")
-print(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:]}))
-`
-  for (const name of ['run_record.py', 'dsh-eval', 'dsh-dev']) writeFileSync(join(adapter, name), child)
-  const data = join(root, 'data')
+  const data = join(root, 'data'), bin = join(root, 'bin'), dockerTrace = join(root, 'docker.log')
   const business = createBusinessRepository(data, { id: 'fixture' })
-  const left = 'run-11111111-1111-4111-8111-111111111111', right = 'run-22222222-2222-4222-8222-222222222222'
-  for (const runId of [left, right]) {
-    const run = join(data, 'evolution/runs', runId)
-    mkdirSync(run, { recursive: true })
-    const files = [
-      ['results_sha256', 'results.jsonl', ''],
-      ['summary_sha256', 'summary.json', '{}\n'],
-      ['analysis_sha256', 'analysis.json', '{}\n'],
-      ['report_sha256', 'report.md', '# 固定用例回执\n'],
-    ]
-    const digests = Object.fromEntries(files.map(([key, file, content]) => {
-      writeFileSync(join(run, file), content)
-      return [key, createHash('sha256').update(content).digest('hex')]
-    }))
-    writeFileSync(join(run, 'inputs.lock.json'), JSON.stringify({ run_id: runId, source_id: business.source, evaluation_cases: [] }))
-    writeFileSync(join(run, 'run.yaml'), runManifest(runId, { source: business.source, agentId: 'fixture', ...digests }))
+  addEvaluationAssets(data, business.agent)
+  mkdirSync(bin)
+  const { node, calls } = selectedNode(root, bin), python = join(bin, 'missing-python')
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$EVAL_TEST_DOCKER_TRACE"\nexit 91\n`, { mode: 0o700 })
+  const privateProgram = process.env.HARNESS_PROGRAM_ROOT
+  const persistence = 'packages/host/hep-persistence-postgres'
+  for (const file of ['apps/cli/package.json', 'apps/cli/paths.mts', 'apps/cli/evaluation-io.mts', 'apps/cli/instance-io.mts',
+    'packages/host/hep-context/contracts/paths.ts', `${persistence}/package.json`,
+    `${persistence}/contracts/evaluation-registration.ts`, `${persistence}/contracts/evaluation-runs.ts`, `${persistence}/contracts/evaluation-artifacts.ts`]) {
+    const target = join(privateProgram, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(join(program, file), target)
   }
-  const environment = { ...process.env }
-  for (const key of Object.keys(environment)) {
-    if (/^(?:HARNESS_|HEP_|DSH_|XDG_)/.test(key) || /(?:_API_KEY|_TOKEN)$/.test(key)) delete environment[key]
+  symlinkSync(join(program, 'node_modules'), join(privateProgram, 'node_modules'), 'dir')
+  const sourceLoader = join(root, 'program-sources.mjs')
+  writeFileSync(sourceLoader, `import { registerProgramPluginSources } from ${JSON.stringify(new URL('../../../tests/support/program-plugin-sources.mjs', import.meta.url).href)}
+registerProgramPluginSources(new URL(${JSON.stringify(new URL('../../../', import.meta.url).href)}))
+`)
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HEP_NODE: node, HARNESS_NODE: node,
+    HEP_PYTHON: python, HARNESS_PYTHON: python, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HEP_ROOT: privateProgram, HARNESS_PLATFORM_SERVICE_ROOT: privateProgram,
+    NODE_OPTIONS: `--import=${pathToFileURL(sourceLoader).href} --disable-warning=MODULE_TYPELESS_PACKAGE_JSON`,
+    DOCKER_HOST: `unix://${join(root, 'unused-docker.sock')}`, EVAL_TEST_DOCKER_TRACE: dockerTrace }
+  function execute(command, args, status = 0) {
+    const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: 35000, env })
+    assert.ifError(result.error)
+    assert.equal(result.status, status, `${args[0]}: ${result.stderr}\n${result.stdout}`)
+    return result
   }
-  Object.assign(environment, { HOME: join(root, 'home'), PATH: `${bin}:${process.env.PATH}`,
-    HEP_NODE: process.execPath, HARNESS_NODE: process.execPath, HEP_PYTHON: python, HARNESS_PYTHON: python,
-    HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: root,
-    HARNESS_MANAGER_DSH_HOME: join(root, 'home'), HARNESS_BUSINESS_AGENTS_ROOT: business.business,
-    INTERPRETER_TEST_LOG: log })
-  mkdirSync(environment.HOME, { recursive: true })
-  const run = (args, payload) => {
+  function agent(action, payload) {
     const input = join(root, 'input.json')
-    if (payload) writeFileSync(input, JSON.stringify(payload))
-    const result = spawnSync(process.execPath, [join(platform, 'hep.mts'), ...args,
-      ...(payload ? ['--asset-root', data, '--input', input, '--json'] : [])], {
-      cwd: root, encoding: 'utf8', timeout: 15000, env: environment,
-    })
-    assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}\n${result.stdout}`)
-    const value = JSON.parse(result.stdout)
-    if (args[0] === 'agent') assert.equal(value.ok, true, JSON.stringify(value))
-    return value.value ?? value
+    writeFileSync(input, JSON.stringify(payload))
+    const reply = JSON.parse(execute(node, [application, 'agent', action, '--asset-root', data, '--input', input, '--json']).stdout)
+    assert.equal(reply.ok, true, JSON.stringify(reply))
+    return reply.value
   }
-  const detail = run(['agent', 'business/detail'], { source: business.source })
+  return { root, data, business, calls, execute, agent, assertNoDocker: () => assert.equal(existsSync(dockerTrace), false) }
+}
+
+test('真实 agent 与 H06 预览和拒绝路径使用选定 Node，保留已确认 Run', t => {
+  const { data, business, calls, execute, agent, assertNoDocker } = actualCli(t)
+  const [left, right] = historical, runs = join(data, 'evolution/runs')
+  for (const runId of historical) writeHistoricalRun(data, business.source, runId)
+  const frozen = workspaceSnapshot(runs)
+  const detail = agent('business/detail', { source: business.source })
   assert.equal(detail.id, 'fixture')
   const asset = { experiment_id: business.source, path: 'dsh/workspace/AGENTS.md' }
-  const previous = run(['agent', 'edit/read'], asset), content = '# 固定公开CLI回读示例\n'
+  const previous = agent('edit/read', asset), content = '# 固定公开 CLI 回读示例\n'
   const edits = { experiment_id: business.source, edits: [{ path: asset.path, expected_sha256: previous.sha256, content }] }
-  run(['agent', 'edit/preview'], edits)
+  agent('edit/preview', edits)
   assert.equal(readFileSync(join(business.agent, asset.path), 'utf8'), previous.content)
-  run(['agent', 'edit/apply'], edits)
-  const edited = run(['agent', 'edit/read'], asset)
+  agent('edit/apply', edits)
+  const edited = agent('edit/read', asset)
   assert.equal(edited.content, content)
-  assert.equal(edited.sha256, createHash('sha256').update(content).digest('hex'))
-  run(['agent', 'runs/index'], { agent_id: 'fixture' })
-  const comparison = run(['agent', 'runs/compare'], { left, right })
+  assert.equal(edited.sha256, sha256(content))
+  const index = agent('runs/index', { agent_id: 'fixture' })
+  assert.deepEqual(index.experiments[0].runs.map(run => run.run_id).sort(), historical)
+  const comparison = agent('runs/compare', { left, right })
   assert.equal(comparison.left_run, left)
   assert.equal(comparison.right_run, right)
-  for (const args of [
-    ['eval', '--source', business.source, '--case', 'U-BASIC-001', '--review', 'ai', '--dry-run'],
-    ['instance', 'ps', '--all'],
-    ['instance', 'up', '--source', business.source, '--mode', 'eval', '--name', 'fixture', '--replace'],
-  ]) assert.deepEqual(run(args).args, args.slice(1))
-  const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(new Set(calls.map(call => call.script)), new Set(['cli.ts', 'dsh-eval', 'dsh-dev']))
-  assert.deepEqual(new Set(calls.filter(call => call.python).map(call => call.python)), new Set([python]))
-  assert.deepEqual(new Set(calls.filter(call => call.node).map(call => call.node)), new Set([process.execPath]))
-  assert(calls.some(call => call.script === 'dsh-dev' && call.args[0] === 'up'))
+  const args = ['eval', '--repo', data, '--source', business.source, '--case', 'U-BASIC-001', '--review', 'ai']
+  const source = JSON.parse(execute(launcher, [...args, '--dry-run', '--source-check']).stdout)
+  assert.equal(source.preflight_scope, 'source-and-cases')
+  assert.deepEqual(source.case_ids, ['U-BASIC-001'])
+  const plan = JSON.parse(execute(launcher, [...args, '--dry-run', '--run-id', left]).stdout)
+  assert.equal(plan.preflight_scope, 'source-cases-and-model-policy')
+  assert.equal(plan.review_mode, 'ai')
+  assert.match(plan.inputs_sha256, /^[a-f0-9]{64}$/)
+  const browser = execute(launcher, [...args, '--executor', 'browser', '--dry-run'], 2)
+  assert.match(browser.stderr, /浏览器通道仅执行 UI 冒烟/)
+  const stale = execute(launcher, [...args, '--run-id', fresh, '--expected-inputs-sha256', '0'.repeat(64)], 2)
+  assert.match(stale.stderr, /在预览后已变化/)
+  const existing = execute(launcher, [...args, '--run-id', left, '--expected-inputs-sha256', plan.inputs_sha256], 2)
+  assert.match(existing.stderr, /EEXIST/)
+  assert.deepEqual(workspaceSnapshot(runs), frozen)
+  for (const script of ['../../../apps/cli/agent.mts', './dsh-eval.mts', './run-record.mts']) {
+    assert(calls().some(call => call.includes(resolve(import.meta.dirname, script))), script)
+  }
+  assert(calls().some(call => call.includes(join(process.env.HARNESS_PROGRAM_ROOT, 'apps/cli/evaluation-io.mts'))))
+  assertNoDocker()
+})
+
+test('H06 通过选定 Node 启动原生评测子工具并拒绝不受控目录与访问模式', t => {
+  const { root, data, business, calls, execute, assertNoDocker } = actualCli(t)
+  const name = 'zz-test-eval-access', id = 'f'.repeat(32)
+  const instanceRoot = join(data, '.local/instances'), foreign = join(root, 'protected')
+  mkdirSync(instanceRoot, { recursive: true })
+  mkdirSync(foreign)
+  writeFileSync(join(foreign, 'marker'), '固定内容\n')
+  symlinkSync(foreign, join(instanceRoot, name), 'dir')
+  const before = [instanceRoot, foreign].map(workspaceSnapshot)
+  const runtime = new URL('./evaluation-execution-runtime.mts', import.meta.url).href
+  const missing = execute(process.execPath, ['--input-type=module', '--eval', `
+import { EvaluationRuntime } from ${JSON.stringify(runtime)}
+await new EvaluationRuntime(process.argv[1], new AbortController().signal).existingIdentity(process.argv[2], {})
+`, data, `${name}-missing`], 1)
+  assert.match(missing.stderr, /未找到实例.*登记.*hep instance up/)
+  const failed = execute(process.execPath, ['--input-type=module', '--eval', `
+import { EvaluationRuntime } from ${JSON.stringify(runtime)}
+const [repo, source, name, instanceId] = process.argv.slice(1)
+await new EvaluationRuntime(repo, new AbortController().signal).startInstance(source, name, { instanceId })
+`, data, business.source, name, id], 1)
+  assert.match(failed.stderr, /实例目录必须为实体目录/)
+  const script = resolve(import.meta.dirname, 'evaluation-instance.mts')
+  const args = ['up', '--source', business.source, '--mode', 'eval', '--name', name, '--startup-progress', '--evaluation-startup',
+    '--instance-id', id, '--business-control', join(data, 'config/business-access.json'), '--business-identity-mode', 'development',
+    '--business-access-mode', 'anonymous']
+  assert.deepEqual(calls().find(call => call.includes(script)), ['--experimental-transform-types', script, ...args])
+  const denied = execute(process.execPath, [script, 'up', '--source', business.source, '--mode', 'eval', '--name', `${name}-denied`,
+    '--instance-id', id, '--business-control', join(data, 'config/business-access.json'), '--business-identity-mode', 'development',
+    '--business-access-mode', 'authenticated'], 1)
+  assert.match(denied.stderr, /评测实例业务访问方式不受支持/)
+  assert.deepEqual([instanceRoot, foreign].map(workspaceSnapshot), before)
+  assertNoDocker()
 })

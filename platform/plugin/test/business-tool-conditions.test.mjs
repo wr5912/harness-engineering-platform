@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
-import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
+import { managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'business-tool-conditions-build-'))
-await build({ stdin: { contents: "export * from './src/business-control/management.ts'; export * from './src/business-control/core.ts'", resolveDir: process.cwd(), loader: 'ts' }, outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
+await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-business-control/management'; export * from '@harness-engineering-platform/hep-business-control/runtime-control'", resolveDir: process.cwd(), loader: 'ts' }, outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', plugins: [managerSources] })
 const { createBusinessControlHandler, getBusinessControl, withBusinessContext } = await import(`file://${join(buildRoot, 'control.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const future = () => new Date(Date.now() + 60000).toISOString()

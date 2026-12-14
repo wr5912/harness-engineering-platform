@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
+import * as access from '../../../packages/host/hep-instances/src/external/access.ts'
+import { conversationReply } from '../../../packages/host/hep-instances/src/external/conversation.ts'
+import * as registry from '../../../packages/host/hep-instances/src/external/registry.ts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
 
-const local = resolve('.local/external-conversation-tests'); mkdirSync(local, { recursive: true })
-const compiled = mkdtempSync(join(local, 'build-')); symlinkSync(resolve('node_modules'), join(compiled, 'node_modules'), 'dir')
-await build({ entryPoints: { access: 'src/instances/external/access.ts', registry: 'src/instances/external/registry.ts', adapter: 'src/instances/external/adapters.ts', conversation: 'src/instances/external/conversation.ts' }, outdir: compiled, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-const access = await import(`file://${join(compiled, 'access.mjs')}`), registry = await import(`file://${join(compiled, 'registry.mjs')}`)
-const { conversationReply } = await import(`file://${join(compiled, 'conversation.mjs')}`)
-test.after(() => rmSync(compiled, { recursive: true, force: true }))
 const caller = (subjectId = 'A') => ({ subjectId, source: 'test-provider', expiresAt: new Date(Date.now() + 60000).toISOString() })
 const signal = () => new AbortController().signal
 

@@ -5,11 +5,9 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Loader } from '@deepseek-ai/cordis-plugin-loader'
-import { readDshSourceLock } from '../../../runtime/adapters/dsh-container/source-lock.mts'
-import { programRoot } from '../src/workspace.ts'
-import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
-
-isolateBusinessEnvironment(test)
+import { readDshSourceLock } from '../../../packages/host/hep-context/contracts/source-lock.ts'
+import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
+import { overrideProgramRoot } from '../../../tests/support/testkit.mts'
 
 test('原生 Loader 管理同一作用域的可信平台上下文', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'hep-context-'))
@@ -17,16 +15,22 @@ test('原生 Loader 管理同一作用域的可信平台上下文', async t => {
   const dataRoot = join(managerWorkspace, 'harness-engineering-platform-data')
   const business = join(managerWorkspace, 'business-agents')
   const home = join(directory, 'platform-manager-dsh-home')
+  const program = join(directory, 'program')
   for (const path of [dataRoot, business, home]) mkdirSync(path, { recursive: true })
+  mkdirSync(program)
+  symlinkSync(new URL('../../../runtime', import.meta.url), join(program, 'runtime'), 'dir')
+  const restoreProgramRoot = overrideProgramRoot(program)
   const descriptor = join(dataRoot, 'workspace.json')
   const writeWorkspace = id => writeFileSync(descriptor, JSON.stringify({ schemaVersion: 1, id }))
   writeWorkspace('workspace-main')
-  const env = { HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home }
+  const env = { HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home,
+    HARNESS_MANAGER_WORKSPACE_ROOT: '', HARNESS_BUSINESS_AGENTS_ROOT: '', XDG_CONFIG_HOME: join(directory, 'xdg') }
   const backup = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
   Object.assign(process.env, env)
   const root = new Context()
   t.after(async () => {
     await root.fiber.dispose()
+    restoreProgramRoot()
     rmSync(directory, { recursive: true, force: true })
     for (const key of Object.keys(env)) {
       if (backup[key] === undefined) delete process.env[key]
@@ -35,11 +39,11 @@ test('原生 Loader 管理同一作用域的可信平台上下文', async t => {
   })
   await root.plugin(Loader)
   const loaded = await root.loader.create({
-    id: 'hep-context', name: new URL('../lib/context.js', import.meta.url).pathname,
+    id: 'hep-context', name: new URL('../../../packages/host/hep-context/lib/index.js', import.meta.url).pathname,
   })
   await root.loader.await()
   assert.equal(root.loader.resolve(loaded).fiber.state, 2)
-  const { createPlatformContext } = await import('@harness-engineering-platform/harness-platform/context')
+  const { createPlatformContext } = await import('../../../packages/host/hep-context/lib/index.js')
   assert.throws(() => createPlatformContext('manager-workspace'), /绝对路径/)
   const current = root.platformContext
   assert.equal(current.dataRoot, dataRoot)

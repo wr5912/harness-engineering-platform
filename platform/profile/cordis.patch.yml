@@ -13,52 +13,48 @@
         compressionLevel: 1
         compressionThresholdBytes: 1024
     - id: hep-web
-      name: '@harness-engineering-platform/harness-platform'
+      name: '@harness-engineering-platform/hep-web'
       inject: [webStartup]
       disabled: false
       config:
         openBrowser: false
         publicUrl: !!js ctx.webStartup.publicUrl
+    - id: hep-platform-client
+      name: '@harness-engineering-platform/hep-platform-client'
     - id: hep-feedback
-      name: '@harness-engineering-platform/harness-platform/feedback'
+      name: '@harness-engineering-platform/hep-feedback'
     - id: hep-instances
-      name: '@harness-engineering-platform/harness-platform/instances'
+      name: '@harness-engineering-platform/hep-instances'
     - id: hep-delivery
-      name: '@harness-engineering-platform/harness-platform/delivery'
+      name: '@harness-engineering-platform/hep-delivery'
     - id: hep-sdk
-      name: '@harness-engineering-platform/harness-platform/sdk'
+      name: '@harness-engineering-platform/hep-sdk'
     - id: hep-assets
-      name: '@harness-engineering-platform/harness-platform/assets'
+      name: '@harness-engineering-platform/hep-assets'
     - id: hep-context
-      name: '@harness-engineering-platform/harness-platform/context'
+      name: '@harness-engineering-platform/hep-context'
     - id: hep-persistence-postgres
-      name: '@harness-engineering-platform/harness-platform/persistence-postgres'
+      name: '@harness-engineering-platform/hep-persistence-postgres'
     - id: hep-compute-variants
-      name: '@harness-engineering-platform/harness-platform/compute-variants'
+      name: '@harness-engineering-platform/hep-compute-variants'
     - id: hep-engineering
-      name: '@harness-engineering-platform/harness-platform/engineering'
+      name: '@harness-engineering-platform/hep-engineering'
     - id: hep-gateway
-      name: '@harness-engineering-platform/harness-platform/gateway'
+      name: '@harness-engineering-platform/hep-gateway'
     - id: hep-mcp
-      name: '@harness-engineering-platform/harness-platform/mcp'
+      name: '@harness-engineering-platform/hep-mcp'
     - id: hep-business-control
-      name: '@harness-engineering-platform/harness-platform/business-control'
-    - id: hep-identity-local
-      name: '@harness-engineering-platform/harness-platform/identity-local'
-    - id: hep-assessment-local
-      name: '@harness-engineering-platform/harness-platform/assessment-local'
-    - id: hep-policy-local
-      name: '@harness-engineering-platform/harness-platform/policy-local'
-    - id: hep-identity-http
-      name: '@harness-engineering-platform/harness-platform/identity-http'
-    - id: hep-assessment-http
-      name: '@harness-engineering-platform/harness-platform/assessment-http'
-    - id: hep-policy-http
-      name: '@harness-engineering-platform/harness-platform/policy-http'
+      name: '@harness-engineering-platform/hep-business-control'
+    - id: hep-identity-provider
+      name: '@harness-engineering-platform/hep-identity-provider'
+    - id: hep-assessment-provider
+      name: '@harness-engineering-platform/hep-assessment-provider'
+    - id: hep-policy-provider
+      name: '@harness-engineering-platform/hep-policy-provider'
     - id: hep-evaluation
-      name: '@harness-engineering-platform/harness-platform/evaluation'
+      name: '@harness-engineering-platform/hep-evaluation'
     - id: hep-assistant-tools
-      name: '@harness-engineering-platform/harness-platform/assistant-tools'
+      name: '@harness-engineering-platform/hep-assistant-tools'
     # security-operations-compositions 由工作区 extensions 登记附加。
 # 原生必需条目负责 WebApp 的唯一装载。平台登录和路由须先就绪。
 - id: web-runtime

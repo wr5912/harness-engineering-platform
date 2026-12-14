@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
-import type { ModelAttemptContext } from '../evaluation/model-attempts.ts'
+import type { ModelAttemptContext } from '../../../../packages/host/hep-evaluation/contracts/model-attempt.ts'
 
 export type FixedCompositionBinding = {
   group_id: string; group_target_digest: string; tool_name: string
@@ -12,7 +12,6 @@ const GROUP_TARGET_META_KEY = 'io.deepseek.dsh/mcp-group-target'
 const canonical = (value: any): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
 
-/** 此名称须与工作流一起加入 Candidate 的原生工具路由/可见范围。 */
 export function fixedCompositionToolName(name: string, binding: FixedCompositionBinding): string {
   return `hep_fixed_${createHash('sha256').update(name).update('\0').update(canonical(binding)).digest('hex').slice(0, 32)}`
 }
@@ -21,17 +20,16 @@ export function withFixedCompositionExecution<T>(execution: ModelAttemptContext,
 function graphExecution(value: any): any {
   if (value.structuredContent?.graph_execution) return value.structuredContent.graph_execution
   for (const block of value.content ?? []) if (block.type === 'text') {
-    try { const graph = JSON.parse(block.text)?.graph_execution; if (graph) return graph } catch { /* 普通工具文字不是图事实。 */ }
+    try { const graph = JSON.parse(block.text)?.graph_execution; if (graph) return graph } catch {   }
   }
 }
 function decodedResult(value: any): any {
   if (value.structuredContent) return value.structuredContent
   for (const block of value.content ?? []) if (block.type === 'text') {
-    try { return JSON.parse(block.text) } catch { /* 普通文字结果不能证明实际版本。 */ }
+    try { return JSON.parse(block.text) } catch {   }
   }
 }
 
-/** 注册固定版本的原生子工具；实际派发仍必须使用 ctx.tools.execute，保留 Guard 与取消。 */
 export function registerFixedCompositionTools(ctx: any, bindings: Record<string, FixedCompositionBinding>): Map<string, string> {
   const aliases = new Map<string, string>()
   for (const [name, supplied] of Object.entries(bindings)) {
@@ -71,13 +69,11 @@ export function registerFixedCompositionTools(ctx: any, bindings: Record<string,
                 expectedImplementationDigest: binding.expectedImplementationDigest, execution },
               ...(listed._meta?.[GROUP_TARGET_META_KEY] ? { [GROUP_TARGET_META_KEY]: listed._meta[GROUP_TARGET_META_KEY] } : {}) }, exec)
           } catch {
-            // 派发后丢失回执不能推成零调用，保留身份让资源比较明确阻断。
             return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: '固定组合回执未知',
               graph_execution: { ...execution, complete: false, model_attempts: [], unknown_reasons: ['fixed-composition-receipt-missing'] } }) }] }
           }
           const actual = decodedResult(value)
           const matches = actual?.version?.versionId === binding.versionId && actual?.version?.implementationDigest === binding.expectedImplementationDigest
-          // 原始MCP错误也保留图用量；调用方据isError将工作流结论置失败。
           return matches || value.isError ? value : { ...value, isError: true }
         } catch (error) {
           if (exec.signal.aborted) throw error

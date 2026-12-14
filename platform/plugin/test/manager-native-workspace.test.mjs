@@ -44,10 +44,10 @@ test('真实宿主管理 cwd 保留两个 Git 子仓、原生管理 Skill 和写
       console.log(JSON.stringify({cwd,ino:statSync(cwd).ino, path:skill.path, content:skill.content, repos}))
     } finally { await fs.dispose(); await ctx.fiber.dispose() }
   `
-  // 安装及韧性环境将 env 通过目录链接提供；Node 解析模块后仍须执行主入口。
-  const programEnv = join(directory, '程序环境')
-  symlinkSync(fileURLToPath(new URL('../../env', import.meta.url)), programEnv, 'dir')
-  const launch = join(programEnv, 'manager-process.mts')
+  // 通过目录链接访问安装后的 CLI，Node 解析模块后仍须执行主入口。
+  const programCli = join(directory, '程序命令')
+  symlinkSync(fileURLToPath(new URL('../../../apps/cli', import.meta.url)), programCli, 'dir')
+  const launch = join(programCli, 'manager-process.mts')
   const result = spawnSync(process.execPath, [launch, process.execPath, '--input-type=module', '-e', script], {
     cwd: manager, env: { ...process.env, DSH_HOME: home, DSH_AGENTS_HOME: shared }, encoding: 'utf8', timeout: 30000,
   })

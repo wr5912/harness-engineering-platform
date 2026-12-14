@@ -1,0 +1,96 @@
+import { assertStandardRuntimeDependencies, platformMcpServerPackages } from './agent/dependencies.mts'
+import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifySharedRuntimeImage } from './image.mts'
+import { run } from './fsutil.mts'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../../runtime/adapters/dsh-container/python-dependency-probe.mts'
+import { readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
+import type { Arch } from './manifest.mts'
+
+export type RuntimeDependencyContract = ReturnType<typeof assertStandardRuntimeDependencies>
+
+function pythonRequirements(contract: RuntimeDependencyContract) {
+  return contract.agentReports?.some(agent => agent.python.length) ? contract.python : []
+}
+
+/** 在镜像自己的 Node/Python 中执行，禁止用宿主依赖或联网安装掩盖缺失。 */
+export function runtimeDependencyProbe(contract: RuntimeDependencyContract, dshVersion?: string) {
+  return `import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+${runtimeProbeCommand}
+const contract = ${JSON.stringify(contract)};
+const runtime = '/opt/dsh-standalone';
+const dependencyRoot = runtime + '/dependencies';
+const nodeModules = dependencyRoot + '/node_modules/';
+const node = Object.create(null);
+for (const [name, expected] of Object.entries(contract.node)) {
+  const actual = JSON.parse(readFileSync(nodeModules + name + '/package.json', 'utf8')).version;
+  if (!contract.reuseDefault && actual !== expected) throw new Error(name + ': expected ' + expected + ', got ' + actual);
+  node[name] = actual;
+}
+for (const specifier of contract.imports) await import(specifier);
+if (!contract.reuseDefault) {
+  const installed = check('npm', ['ls', '--omit=dev', '--all', '--parseable', '--prefix', dependencyRoot]).trim().split('\\n');
+  for (const name of ${JSON.stringify(platformMcpServerPackages)}) {
+    if (installed.some(path => path.endsWith('/node_modules/' + name))) throw new Error('共享标准 Runtime 扩展依赖树不允许包含 MCP 服务端依赖：' + name);
+  }
+  const nativeStore = readdirSync('/opt/dsh/node_modules/.pnpm');
+  for (const name of ['@modelcontextprotocol/node', '@modelcontextprotocol/server-everything', '@modelcontextprotocol/server-filesystem']) {
+    if (nativeStore.some(entry => entry.startsWith(name.replace('/', '+') + '@'))) {
+      throw new Error('共享标准 Runtime 的原生 DSH 不允许包含 MCP 服务端测试依赖：' + name);
+    }
+  }
+}
+${!contract.reuseDefault && pythonRequirements(contract).length ? "check('python3', ['-m', 'pip', 'check']);" : ''}
+${pythonDependencyQuery(pythonRequirements(contract))}
+if (${JSON.stringify(Boolean(dshVersion))}) {
+  const version = check(process.execPath, ['/opt/dsh/apps/cli/lib/bin.js', '--version']).trim();
+  if (version !== ${JSON.stringify(dshVersion ?? '')}) throw new Error('DSH CLI version: ' + version + ', expected ' + ${JSON.stringify(dshVersion ?? '')});
+  check('chromium', ['--version']);
+}
+createRequire('/opt/dsh/apps/cli/package.json').resolve('@deepseek-ai/dsh-sdk-client');
+console.log(JSON.stringify({ status: 'passed', agents: contract.agents, node, imports: contract.imports, python: contract.python, pythonObservations }));
+`
+}
+
+/** 每次调用都执行；包括已有归档、缓存镜像和直接 pack 入口，不存在跳过选项。 */
+export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; tag?: string; archive?: string; reuseDefault?: boolean }, source?: string) {
+  if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位业务仓')
+  const reference = image.tag || (image.id || image.archive ? '' : expectedImage(programRoot, arch).tag)
+  let info = image.archive ? inspectImageArchive(image.archive, reference, arch) : inspectImage(image.id || reference)
+  const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch, reuseDefault: image.reuseDefault })
+  const fingerprint = image.reuseDefault ? undefined : expectedImage(programRoot, arch).fingerprint
+  const problems = verifySharedRuntimeImage(info, { arch, fingerprint, id: image.id })
+  if (problems.length) throw new Error(`标准 Runtime 校验失败：${problems.join('；')}`)
+  if (image.archive) {
+    const archiveId = info.id
+    let available = false
+    try { available = inspectImage(info.id).id === info.id } catch { /* 在打包机导入归档进行真实离线验证。 */ }
+    if (!available) info = loadImageArchive(image.archive, { id: info.id, arch, fingerprint })
+    const loadedProblems = verifySharedRuntimeImage(info, { arch, fingerprint, id: archiveId })
+    if (loadedProblems.length) throw new Error(loadedProblems.join('；'))
+  }
+  console.error(`标准 Runtime 依赖校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
+  // 工作目录保证 ESM 从标准 Runtime 解析依赖，标准输入支持本地和远程 Docker。
+  const output = run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--env', 'npm_config_cache=/tmp/npm', '--env', 'PYTHONDONTWRITEBYTECODE=1', '--platform', `linux/${arch}`,
+    '--workdir', '/opt/dsh-standalone', '--entrypoint', 'node', info.id, '--input-type=module', '-'],
+    { input: runtimeDependencyProbe(contract, readDshSourceLock(programRoot).cli_version), timeout: image.reuseDefault ? 120_000 : 0 })
+  const { pythonObservations, ...receipt } = readRuntimeDependencyProbeReceipt(output)
+  if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
+  const pythonProbe = verifyPythonDependencyObservations(pythonRequirements(contract), pythonObservations)
+  if (image.reuseDefault) assertInstalledRanges(programRoot, contract.node as Record<string, string[]>, receipt.node)
+  console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
+  return { image: info.id, fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], ...receipt, pythonProbe, scope: contract.scope, agentReports: contract.agentReports }
+}
+
+function assertInstalledRanges(programRoot: string, declared: Record<string, string[]>, installed?: Record<string, string>) {
+  const { satisfies } = createRequire(join(programRoot, 'platform/plugin/package.json'))('semver')
+  for (const [name, ranges] of Object.entries(declared)) {
+    const actual = installed?.[name]
+    if (typeof actual !== 'string' || ranges.some(range => !satisfies(actual, range, { includePrerelease: true }))) {
+      throw new Error(`${name} 的运行版本 ${actual ?? '缺失'} 不满足 ${ranges.join('、') || '镜像依赖要求'}`)
+    }
+  }
+}

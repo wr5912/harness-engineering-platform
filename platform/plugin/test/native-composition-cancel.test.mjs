@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -28,11 +28,17 @@ async function managerModule(t) {
   t.after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry })
   const directory = await mkdtemp(join(tmpdir(), 'native-composition-manager-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  await symlink(join(process.cwd(), 'node_modules'), join(directory, 'node_modules'), 'dir')
-  // 仅载入生产构建插件的定义，不执行 build.mjs 顶层的整套构建。
-  const { managerSources } = await import('../build.mjs')
+  const nodeModules = join(directory, 'node_modules')
+  const platformDependencies = fileURLToPath(new URL('../node_modules/', import.meta.url))
+  const workspaceScope = '@harness-engineering-platform'
+  const workspacePackages = fileURLToPath(new URL(`../../../node_modules/${workspaceScope}/`, import.meta.url))
+  await mkdir(nodeModules)
+  await Promise.all((await readdir(platformDependencies)).filter(name => !name.startsWith('.') && name !== workspaceScope)
+    .map(name => symlink(join(platformDependencies, name), join(nodeModules, name))))
+  await symlink(workspacePackages, join(nodeModules, workspaceScope), 'dir')
+  const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
   const outfile = join(directory, 'manager.mjs')
-  await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'; export { createMcpHandler } from './src/mcp/index.ts'", resolveDir: process.cwd(), loader: 'ts' },
+  await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'; export { createMcpHandler } from '../../packages/host/hep-mcp/src/composition-handler.ts'", resolveDir: process.cwd(), loader: 'ts' },
     outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   return import(pathToFileURL(outfile).href)
 }
@@ -76,7 +82,8 @@ test('真实原生 MCP 分组把 SDK 取消传入平台组合客户端，组合�
     return route.handler(request, response)
   })
   const token = '0'.repeat(64)
-  const service = { id: 'platform-compositions', serverName: 'compositions', platformComposition: true, enabled: true, tools: { mode: 'all', names: ['wait'] } }
+  const service = { id: 'platform-compositions', serverName: 'compositions', platformComposition: true, enabled: true,
+    publishedTools: [{ toolName: 'wait' }], tools: { mode: 'all', names: ['wait'] } }
   const context = { webServer: { port: server.address().port, register: route => { routes.push(route); return () => {} } },
     connection: { requestRejection: () => undefined }, effect: create => create(), on: () => {}, provide(name, value) { this[name] = value } }
   manager.apply(context, { servers: { get: () => [service] }, groups: { get: () => [{ id: 'composed', members: [{ serverId: service.id, names: ['wait'] }] }] },

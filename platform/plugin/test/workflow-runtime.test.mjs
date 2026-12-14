@@ -1,18 +1,28 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { measureModelUsage } from '../src/evaluation/model-usage.ts'
+import { compileManagedAsset } from '../../../packages/host/hep-engineering/src/asset-compiler.ts'
+import { measureModelUsage } from '../../../packages/host/hep-evaluation/src/model-usage.ts'
 
 const directory = mkdtempSync(join(tmpdir(), 'workflow-runtime-test-'))
 const file = join(directory, 'runtime.mjs')
-await build({ entryPoints: [new URL('../src/workflows/runtime.ts', import.meta.url).pathname], outfile: file, bundle: true,
-  platform: 'node', format: 'esm', banner: { js: `import { createRequire as __createRequire } from 'node:module'; const require=__createRequire(import.meta.url);` } })
+try {
+  const entry = join(directory, 'runtime.ts')
+  writeFileSync(entry, "export * from '@harness-platform/workflow-runtime'\n")
+  const { artifact } = await compileManagedAsset({
+    program: fileURLToPath(new URL('../../../', import.meta.url)),
+    candidate: directory, entry, output: file, standardDependencyIssues: () => [],
+  })
+  writeFileSync(file, artifact)
+} catch (error) {
+  rmSync(directory, { recursive: true, force: true })
+  throw error
+}
 const { defineWorkflow, registerWorkflowTool, registerCodeOnlyWorkflowAgent, registerHybridWorkflowAgent, runWorkflow, LlmError, attributionHeaders } = await import(`file://${file}`)
 const modelRoles = {
   language: { provider: 'qwen', model: 'qwen3.5-2b', reasoning_effort: 'off' },
@@ -23,7 +33,7 @@ const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
 const sdk = name => import(pathToFileURL(sdkRequire.resolve(name)).href)
 const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { SystemPrompt }, { createScope }, { LlmRuntime }] = await Promise.all([
-  sdk('@deepseek-ai/cordis'), sdk('@deepseek-ai/dsh-tools'), sdk('@deepseek-ai/dsh-tool-executor-native'), sdk('@deepseek-ai/dsh-system-prompt'), sdk('@deepseek-ai/dsh-scope'), sdk('@deepseek-ai/dsh-llm'),
+  sdk('@deepseek-ai/cordis'), sdk('@deepseek-ai/dsh-tools'), sdk('@deepseek-ai/dsh-tool-registry-native'), sdk('@deepseek-ai/dsh-system-prompt'), sdk('@deepseek-ai/dsh-scope'), sdk('@deepseek-ai/dsh-llm'),
 ])
 test.after(() => rmSync(directory, { recursive: true, force: true }))
 test('生成适配器复用锁定Runtime的真实Provider错误事实和归属头', () => {
@@ -58,6 +68,41 @@ function fixture(dispatch, llm) {
   identity.agent.ctx = createScope(ctx, identity.agent).ctx
   return { ctx, identity, tool: () => tool }
 }
+
+test('生成 SDK 将固定组合注册和执行绑定到同一原生调用上下文', async () => {
+  const f = fixture(() => assert.fail('固定组合不得回退到普通工具'))
+  const versionId = 'b'.repeat(64), implementationDigest = 'c'.repeat(64)
+  const name = 'read_sample', inputSchema = { type: 'object' }, calls = []
+  f.ctx.tools.register({ name, description: '样例台账', parameters: inputSchema,
+    output: { schema: { type: 'object' }, render: () => [] },
+    async execute() { assert.fail('不得使用未固定的原工具') } })
+  f.ctx.provide('mcpSessionManager', {
+    async listGroupTools() {
+      return { tools: [{ name, _meta: { 'io.deepseek.dsh/mcp-group-tool': {
+        serverId: 'platform-compositions', kind: 'tool', sourceName: name,
+      } } }] }
+    },
+    async callGroupTool(group, version, tool, args, meta) {
+      calls.push({ group, version, tool, args, execution: meta.harness.execution })
+      return { content: [], structuredContent: { version: { versionId, implementationDigest } } }
+    },
+  })
+  registerWorkflowTool(f.ctx, defineWorkflow({
+    id: 'fixed-sample', toolName: 'workflow_sample', description: '读取固定台账', inputSchema,
+    fixedCompositions: { [name]: { group_id: 'samples', group_link_version: 2, group_target_digest: 'a'.repeat(64),
+      tool_name: name, compositionId: 'sample', versionId, expectedImplementationDigest: implementationDigest, input_schema: inputSchema } },
+    run: context => context.callTool(name, { key: 'record' }),
+  }))
+  const result = await f.tool().execute({}, { ...f.identity, parent_run_id: 'run-sample', case_id: 'U-SAMPLE-001' })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].args, { key: 'record' })
+  assert.deepEqual([calls[0].group, calls[0].version, calls[0].tool], ['samples', 2, name])
+  assert.equal(calls[0].execution.parent_run_id, 'run-sample')
+  assert.equal(calls[0].execution.case_id, 'U-SAMPLE-001')
+  assert.equal(calls[0].execution.session_id, f.identity.agent.session.id)
+})
+
 test('真实 LangGraph 执行两步原生子工具，传递参数和身份并保留ESM来源', async () => {
   const calls = [], f = fixture(async input => {
     calls.push(input)
@@ -806,7 +851,7 @@ for (const mode of ['code-only', 'hybrid']) test(`${mode}：原生大结果落�
     saved.push(input)
     return { locator: '/tmp/controlled-workflow-spill.txt', retrievalHint: 'Use read with offset/limit.' }
   } })
-  await f.ctx.plugin(await sdk('@deepseek-ai/dsh-spill-policy'), { maxInlineTokens: 256 })
+  await f.ctx.plugin(await import('@deepseek-ai/dsh-spill-policy'), { maxInlineTokens: 256 })
   f.register('large_catalog', () => ({ schema: '真实目录字段'.repeat(20000) }))
   let entered = await f.enter(1, '查询'), first = await f.stream(1); entered.commit()
   const executed = await f.execute(1, first)

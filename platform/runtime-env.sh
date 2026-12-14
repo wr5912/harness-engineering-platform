@@ -16,7 +16,33 @@ export HEP_PIP_INDEX_URL PIP_INDEX_URL HEP_APT_MIRROR
 case "$(uname -m)" in aarch64|arm64) HEP_RUNTIME_ARCH=arm64 ;; *) HEP_RUNTIME_ARCH=amd64 ;; esac
 
 # 解释器已选定。直接调用 paths 入口，避免经 tool-env 再次初始化。
-HEP_PROGRAM_LOCAL=$(HEP_ROOT="$HARNESS_PROGRAM_ROOT" "$HEP_NODE" "$HARNESS_PROGRAM_ROOT/platform/paths-cli.mts" --program-local) || { return 2 2>/dev/null || exit 2; }
+HEP_PROGRAM_LOCAL=$(HEP_ROOT="$HARNESS_PROGRAM_ROOT" "$HEP_NODE" --input-type=module -e '
+  import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+  import { isAbsolute, join, relative, sep } from "node:path";
+  import { pathToFileURL } from "node:url";
+  try {
+    const root = process.argv[1], physicalRoot = realpathSync(root);
+    const file = join(root, "apps/cli/package.json"), modern = join(root, "apps/cli/paths.mts");
+    const ownFile = path => {
+      const location = relative(physicalRoot, realpathSync(path));
+      if (location === ".." || location.startsWith(".." + sep) || isAbsolute(location)) {
+        throw new Error("路径 CLI 文件超出选定程序根：" + path);
+      }
+      return path;
+    };
+    const manifest = lstatSync(file, { throwIfNoEntry: false }) ? JSON.parse(readFileSync(ownFile(file), "utf8")) : undefined;
+    const declared = manifest?.exports?.["./paths"];
+    if (declared === undefined && lstatSync(modern, { throwIfNoEntry: false })) throw new Error("路径 CLI 入口缺少声明");
+    if (declared !== undefined && declared !== "./paths.mts") throw new Error("路径 CLI 入口声明无效");
+    const entry = declared === undefined ? join(root, "platform/paths-cli.mts") : modern;
+    if (!statSync(entry, { throwIfNoEntry: false })?.isFile()) throw new Error("路径 CLI 入口缺失：" + entry);
+    process.argv.splice(1, 1, entry, "--program-local");
+    await import(pathToFileURL(declared === undefined ? entry : ownFile(entry)).href);
+  } catch (error) {
+    console.error("hep paths: " + error.message);
+    process.exitCode = 2;
+  }
+' "$HARNESS_PROGRAM_ROOT") || { return 2 2>/dev/null || exit 2; }
 export HEP_PROGRAM_LOCAL
 
 # 同一 DSH 安装同时提供 CLI 和模块；不能混用 PATH 中的另一版本。
@@ -68,10 +94,15 @@ if [ "${1:-}" != --node-only ]; then
   if [ -n "${HEP_LFX_PYTHON:-}" ]; then
     case "$HEP_LFX_PYTHON" in /*) ;; *) HEP_LFX_PYTHON="$PWD/$HEP_LFX_PYTHON" ;; esac
     if [ ! -f "$HEP_LFX_PYTHON" ] || [ ! -x "$HEP_LFX_PYTHON" ]; then
-      echo "hep: HEP_LFX_PYTHON 指向的文件不可执行：$HEP_LFX_PYTHON" >&2
-      return 2 2>/dev/null || exit 2
+      if [ "${1:-}" = --platform-start ]; then
+        unset HEP_LFX_PYTHON
+      else
+        echo "hep: HEP_LFX_PYTHON 指向的文件不可执行：$HEP_LFX_PYTHON" >&2
+        return 2 2>/dev/null || exit 2
+      fi
     fi
-  else
+  fi
+  if [ -z "${HEP_LFX_PYTHON:-}" ]; then
     for HEP_LFX_CANDIDATE in \
       "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" \
       "$HEP_PROGRAM_LOCAL/lfx-runtime/$HEP_RUNTIME_ARCH/python/bin/python3" \

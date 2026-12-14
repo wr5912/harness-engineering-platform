@@ -95,12 +95,11 @@ test('旧提交预览只读、不使用当前工作树、环境覆盖或 replace
   assert.deepEqual(success({ ...input, destination: target }, process.env,
     ['--import', 'data:text/javascript,process.umask(0o077)']), preview)
   assert.equal(lstatSync(target).mode & 0o777, 0o755)
-  assert.deepEqual(Object.fromEntries(readDirectory(target)), Object.fromEntries(
-    Object.entries(contents).map(([path, bytes]) => [path, Buffer.from(bytes)]),
-  ))
+  const expected = Object.fromEntries(Object.entries(contents).map(([path, bytes]) => [path, Buffer.from(bytes)]))
+  assert.deepEqual(Object.fromEntries(readDirectory(target)), expected)
   assert.deepEqual(gitFiles.map(path => readFileSync(path)), originals)
   reject({ ...input, destination: target }, /EEXIST/)
-  assert.equal(readFileSync(join(target, 'main.js'), 'utf8'), contents['main.js'])
+  assert.deepEqual(Object.fromEntries(readDirectory(target)), expected)
 })
 
 test('仅接受对象身份为 commit 的完整 40 位 SHA', t => {

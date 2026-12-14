@@ -4,10 +4,19 @@ hep_interpreter_compatible() (
   [ -f "$2" ] && [ -x "$2" ] || exit 1
   [ ! "$2" -ef "$HARNESS_PROGRAM_ROOT/platform/bin/$1" ] || exit 1
   case "$1" in
-    node) "$2" -e 'const [a,b] = process.versions.node.split(".").map(Number); process.exit(a > 24 || a === 24 && b >= 9 ? 0 : 1)' ;;
+    node) "$2" -e '
+      const [major, minor, patch] = process.versions.node.split(".").map(Number)
+      const supported = major === 24 && (minor > 22 || minor === 22 && patch >= 3)
+        || major === 26 && (minor > 13 || minor === 13 && patch >= 1) || major > 26
+      process.exit(supported ? 0 : 1)
+    ' ;;
     python3) unset PYTHONHOME PYTHONPATH; "$2" -c 'import sys; sys.exit(sys.version_info < (3, 10))' ;;
   esac
 ) >/dev/null 2>&1
+
+hep_deployment_tools_directory() {
+  printf '%s\n' "$HARNESS_PROGRAM_ROOT/.local/deploy-platform-assets/$1"
+}
 
 hep_find_interpreter() (
   hep_kind=$1
@@ -16,7 +25,7 @@ hep_find_interpreter() (
   for hep_candidate in \
     "$HARNESS_PROGRAM_ROOT/runtime/$hep_runtime/bin/$hep_kind" \
     "$HARNESS_PROGRAM_ROOT/.local/lfx-runtime/$hep_arch/$hep_runtime/bin/$hep_kind" \
-    "$HARNESS_PROGRAM_ROOT/.local/deploy-platform-assets/$hep_arch/$hep_runtime/bin/$hep_kind"; do
+    "$(hep_deployment_tools_directory "$hep_arch")/$hep_runtime/bin/$hep_kind"; do
     if hep_interpreter_compatible "$hep_kind" "$hep_candidate"; then printf '%s\n' "$hep_candidate"; exit 0; fi
   done
   # 遍历每个 PATH 目录，不能被排在首位的旧版本或本平台转发脚本遮蔽。
@@ -36,3 +45,32 @@ hep_find_interpreter() (
   done
   exit 1
 )
+
+hep_select_optional_python() (
+  case "$(uname -m)" in aarch64|arm64) hep_arch=arm64 ;; *) hep_arch=amd64 ;; esac
+  for hep_candidate in "${HEP_PYTHON:-}" "${HARNESS_PYTHON:-}" \
+    "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" \
+    "$(hep_deployment_tools_directory "$hep_arch")/python/bin/python3"; do
+    case "$hep_candidate" in
+      '') continue ;;
+      /*) ;;
+      '~/'*) hep_candidate="$HOME/${hep_candidate#??}" ;;
+      *) hep_candidate="$PWD/$hep_candidate" ;;
+    esac
+    if [ -f "$hep_candidate" ] && [ -x "$hep_candidate" ] && [ ! "$hep_candidate" -ef "$HARNESS_PROGRAM_ROOT/platform/bin/python3" ]; then
+      printf '%s\n' "$hep_candidate"
+      exit 0
+    fi
+  done
+  exit 1
+)
+
+hep_installed_python_environment() {
+  if [ "$HEP_PYTHON" = "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" ]; then
+    export PYTHONHOME="$HARNESS_PROGRAM_ROOT/runtime/python"
+    export PYTHONPATH="$HARNESS_PROGRAM_ROOT/runtime/python-site${PYTHONPATH:+:$PYTHONPATH}"
+  else
+    unset PYTHONHOME PYTHONPATH
+  fi
+  export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/runtime/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+}

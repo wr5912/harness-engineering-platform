@@ -5,12 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { createEvaluationJobs, EvaluationJobError } from '../../../packages/host/hep-evaluation/src/jobs.ts'
+import { createBusinessRepository, isolateBusinessEnvironment } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
-const plugin = new URL('../', import.meta.url).pathname
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const source = 'business:test-agent'
 const base = { source, cases: ['U-CASE-001'] }
@@ -27,9 +26,6 @@ async function fixture(t, body = "finish('completed');console.log(JSON.stringify
   const root = mkdtempSync(join(tmpdir(), 'eval-runs-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const business = createBusinessRepository(root, { id: 'test-agent' })
-  const outfile = join(root, 'jobs.mjs')
-  await build({ entryPoints: [join(plugin, 'src/evaluation/jobs.ts')], outfile, bundle: true, platform: 'node', format: 'esm' })
-  const { createEvaluationJobs, EvaluationJobError } = await import(`file://${outfile}`)
   const script = join(root, 'dsh-eval')
   writeFileSync(script, (raw ? '' : childPrefix) + body)
   const options = { command: () => ({ executable: process.execPath, args: [script] }), environment: () => process.env, redact: text => text.replaceAll('secret-value', '[REDACTED]') }

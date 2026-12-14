@@ -5,11 +5,11 @@ import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'nod
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { gitleaksCommand } from '../check/rules.mts'
-import { temporaryDirectory } from '../testkit/index.mts'
+import { gitleaksCommand } from '../../scripts/check/rules.mts'
+import { temporaryDirectory } from '../../tests/support/testkit.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
-const runner = join(project, 'platform/check/runner.mts')
+const runner = join(project, 'scripts/check/runner.mts')
 
 function fixture(t) {
   const root = temporaryDirectory(t, 'hep-check-test-')
@@ -70,12 +70,12 @@ test('C-SSOT-06 拒绝生成目录中的改动，并检查暂存忽略规则', t
 
 test('C-SSOT-06 只允许控制仓跟踪工作区标记，拒绝强制暂存助手文件', t => {
   const { write, git, check } = fixture(t)
-  write('.hep-lab/sources.json', '{}')
+  write('.hep/sources.json', '{}')
   write('manager-workspace/.manager-workspace', '管理工作区')
   write('manager-workspace/.local/tasks/sample/out/report.md', '临时交付')
   write('manager-workspace/handoff/report.md', '根层交接稿')
   write('tests/fixtures/input.pdf', '固定输入')
-  git('add', '-f', '.hep-lab/sources.json', 'manager-workspace', 'tests/fixtures/input.pdf')
+  git('add', '-f', '.hep/sources.json', 'manager-workspace', 'tests/fixtures/input.pdf')
   const result = check('C-SSOT-06', '--point', 'H')
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(item => item.path).sort(), [
@@ -87,7 +87,7 @@ test('C-SSOT-06 只允许控制仓跟踪工作区标记，拒绝强制暂存助�
 test('C-SSOT-01 只允许在工作区锁维护当前提交，保留 Run 事件的提交来源', t => {
   const { write, check } = fixture(t)
   const commit = 'a'.repeat(40)
-  for (const path of ['config/repositories.json', '.hep-lab/sources.json', '.hep-lab/workspace.lock.yaml']) {
+  for (const path of ['config/repositories.json', '.hep/sources.json', '.hep/workspace.lock.yaml']) {
     write(path, JSON.stringify({ repositories: { business: { commit } } }))
   }
   write('locks/repositories.yaml', 'repositories: {}\n')
@@ -95,7 +95,7 @@ test('C-SSOT-01 只允许在工作区锁维护当前提交，保留 Run 事件�
   const result = check('C-SSOT-01')
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(({ path }) => path).sort(),
-    ['.hep-lab/sources.json', 'config/repositories.json', 'locks/repositories.yaml'])
+    ['.hep/sources.json', 'config/repositories.json', 'locks/repositories.yaml'])
 })
 
 test('真实 Git 提交经过 pre-commit 和 commit-msg，可用完整说明提交修复', t => {
@@ -119,7 +119,7 @@ test('真实 Git 提交经过 pre-commit 和 commit-msg，可用完整说明提�
 test('C-SEC-01 用 gitleaks 检测暂存日志中的合成凭据并只输出位置', t => {
   const { write, git, check } = fixture(t)
   const binary = spawnSync(gitleaksCommand(), ['version'], { encoding: 'utf8' })
-  assert.equal(binary.status, 0, '请先运行 platform/check/bootstrap-gitleaks.sh')
+  assert.equal(binary.status, 0, '请先运行 scripts/check/bootstrap-gitleaks.sh')
   const fake = 'ghp_' + 'ABCDEFGHIJKLMNOP0123456789abcdefghij'
   write('logs/test.log', `token=${fake}\n`)
   git('add', 'logs/test.log')
@@ -132,7 +132,7 @@ test('C-SEC-01 用 gitleaks 检测暂存日志中的合成凭据并只输出位�
 
 test('C-PORT-01 拦截普通源码中的已登记端口，允许 env schema', t => {
   const { write, check } = fixture(t)
-  write('platform/env/schema.mts', 'export const port = 18120\n')
+  write('packages/host/hep-context/contracts/environment-schema.ts', 'export const port = 18120\n')
   write('platform/service.mts', 'export const port = 18120\n')
   const result = check('C-PORT-01')
   assert.equal(result.status, 1)
@@ -266,6 +266,40 @@ test('C-REV-01 检测增加，自动下调基线，拒绝手工抬高计数', t 
   assert.equal(check('C-REV-01').status, 1)
 })
 
+test('C-REV-01 盘点保留基线内的位置并且不更新基线', t => {
+  const { root, write, git, check } = fixture(t)
+  const nested = 'export function evaluate(value) { if (value) { if (value) { if (value) { if (value) { return true } } } } }\n'
+  write('platform/first.mts', nested)
+  write('platform/second.mts', nested)
+  assert.equal(check('C-REV-01', '--init-ratchet').rule.counts['max-depth'], 2)
+  const baseline = readFileSync(join(root, '.hep/ratchet.json'), 'utf8')
+  git('add', '.')
+  git('commit', '-qm', '记录质量盘点测试基线', '-m', '保留两处嵌套便于验证通过时的命中位置。')
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+  write('.hep/check-exemptions.yaml', JSON.stringify([
+    { id: 'C-REV-01', path: 'platform/second.mts', reason: '有效豁免夹具', expires: tomorrow },
+    { id: 'C-REV-01', path: 'platform/first.mts', reason: '过期豁免夹具', expires: yesterday },
+    { id: 'C-DOC-02', path: 'README.md', reason: '其他规则的过期豁免夹具', expires: yesterday },
+  ]))
+  const { status, rule, report } = check('C-REV-01', '--inventory')
+  assert.equal(status, 0)
+  assert.deepEqual(rule.findings, [])
+  assert.equal(rule.inventory.baseline['max-depth'], 2)
+  assert.ok(rule.inventory.unexemptedFindings.some(item => item.path === 'platform/first.mts' && item.metric === 'max-depth'))
+  assert.equal(rule.inventory.byFile['platform/first.mts'], rule.inventory.unexempted)
+  assert.equal(rule.inventory.exempted, rule.accepted.length)
+  assert.ok(rule.inventory.exempted > 0)
+  assert.equal(rule.inventory.total, rule.inventory.unexempted + rule.inventory.exempted)
+  assert.equal(rule.inventory.expiredExemptions, 1)
+  assert.equal(report.expiredExemptions.length, 1)
+  assert.equal(report.source.commit, git('rev-parse', 'HEAD').trim())
+  assert.equal(report.source.dirty, true)
+  assert.match(report.source.worktreeSha256, /^[a-f0-9]{64}$/)
+  assert.equal(report.changedBaseline, false)
+  assert.equal(readFileSync(join(root, '.hep/ratchet.json'), 'utf8'), baseline)
+})
+
 test('C-REV-01 用 jscpd 检测新增重复块', t => {
   const { write, check } = fixture(t)
   const program = `export function report(values) {
@@ -283,6 +317,33 @@ test('C-REV-01 用 jscpd 检测新增重复块', t => {
   assert.ok(result.rule.findings.some(item => item.metric === 'duplicate-blocks'))
 })
 
+test('C-REV-01 对三种 TypeScript 声明扩展名采用同一源码度量范围', t => {
+  const { write, check } = fixture(t)
+  const declaration = `export interface Report {
+    result: string;
+    score: number;
+    total: number;
+    accepted: number;
+    rejected: number;
+    names: string[];
+    notes: Record<string, string>;
+    warnings: Array<{ name: string; level: 'info' | 'error'; reason: string }>;
+    metrics: Record<string, { count: number; first: string; last: string }>;
+    metadata: { source: string; version: string; labels: string[] };
+  }\n`
+  write('platform/first.ts', declaration)
+  assert.equal(check('C-REV-01', '--init-ratchet').status, 0)
+  for (const suffix of ['ts', 'mts', 'cts']) write(`platform/report.d.${suffix}`, declaration)
+  const declarations = check('C-REV-01', '--changed')
+  assert.equal(declarations.status, 0)
+  assert.equal(declarations.rule.counts['duplicate-blocks'], 0)
+  write('platform/second.ts', declaration)
+  const source = check('C-REV-01', '--changed')
+  assert.equal(source.status, 1)
+  assert.ok(source.rule.findings.some(item => item.metric === 'duplicate-blocks'
+    && [item.path, item.relatedPath].sort().join('|') === 'platform/first.ts|platform/second.ts'))
+})
+
 test('C-REV-01 用 Ruff 检测新增 Python 函数复杂度', t => {
   const { write, check } = fixture(t)
   write('platform/simple.py', 'def name():\n    return "sample"\n')
@@ -292,6 +353,57 @@ test('C-REV-01 用 Ruff 检测新增 Python 函数复杂度', t => {
   const result = check('C-REV-01')
   assert.equal(result.status, 1)
   assert.ok(result.rule.findings.some(item => item.metric === 'ruff-complexity'))
+})
+
+test('C-REV-01 冻结源码仅豁免登记的重复文件对，并校验旧源码摘要', t => {
+  const { write, check } = fixture(t)
+  assert.equal(check('C-REV-01', '--init-ratchet').status, 0)
+  const old = 'platform/previous.ts', current = 'platform/current.ts', other = 'platform/other.ts'
+  const common = `export function check(value) {
+    if (value) {
+      if (value.ready) {
+        if (value.enabled) {
+          if (value.available) { return { permitted: true, message: String(value.name).trim() } }
+        }
+      }
+    }
+    return { permitted: false, message: 'missing' }
+  }\n`
+  const extra = `export function totals(rows) {
+    const lengths = rows.map(row => row.values.length)
+    const min = Math.min(...lengths)
+    const max = Math.max(...lengths)
+    const sum = lengths.reduce((total, length) => total + length, 0)
+    return { min, max, sum, average: sum / lengths.length }
+  }\n`
+  write(old, common + extra)
+  write(current, common)
+  write(other, extra)
+  const register = (path, currentPath, content) => write('.hep/check-exemptions.yaml', JSON.stringify([{
+    id: 'C-REV-01', path, reason: '旧编译器按摘要读取兼容源码', expires: new Date().toISOString().slice(0, 10),
+    frozenCompatibility: { currentPath, sha256: createHash('sha256').update(content).digest('hex') },
+  }]))
+  const pair = (finding, a, b) => finding.metric === 'duplicate-blocks'
+    && [finding.path, finding.relatedPath].sort().join('|') === [a, b].sort().join('|')
+  for (const [frozen, canonical, content] of [[old, current, common + extra], [current, old, common]]) {
+    register(frozen, canonical, content)
+    const { rule } = check('C-REV-01')
+    assert.ok(rule.accepted.some(f => pair(f, old, current)))
+    assert.ok(rule.accepted.some(f => f.path === frozen && f.metric === 'max-depth'))
+    assert.ok(rule.findings.some(f => f.path === canonical && f.metric === 'max-depth'))
+    assert.ok(rule.findings.some(f => pair(f, old, other)))
+  }
+  write(current, common + '// 已改变\n')
+  const drift = check('C-REV-01')
+  assert.equal(drift.status, 1)
+  assert.match(drift.rule.findings[0].message, /冻结兼容源码.*摘要/)
+  write('fixtures/current.ts', common)
+  for (const path of ['fixtures/current.ts', 'platform/missing.ts']) {
+    register(old, path, common + extra)
+    const result = check('C-REV-01')
+    assert.equal(result.status, 1)
+    assert.match(result.rule.findings[0].message, /现行源码均须纳入 C-REV-01/)
+  }
 })
 
 test('有效豁免仅覆盖登记路径，到期后恢复检查', t => {

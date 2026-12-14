@@ -7,13 +7,19 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { setEnvironment } from '../env/config.mts'
-import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '../store/core.mts'
-import { activateInstanceDatabase, importInstances, planInstanceImport } from '../store/instances.mts'
-import { readInstanceRegistration } from '../store/registration.mts'
-import { prepareResilienceProgram } from './resilience-program.mts'
+import { standardImage } from '../../runtime/adapters/dsh-container/image-identity.mts'
+import { setEnvironment } from '../../packages/host/hep-context/contracts/environment.ts'
+import { linkNativeManagementPackagePeers } from '../../packages/tooling/hep-deploy/profile/native-package-links.mts'
+import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
+import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
+import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
+import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
+import { readInstanceRegistration } from '../../packages/host/hep-persistence-postgres/contracts/instance-registration.ts'
+import { prepareResilienceProgram } from '../../tests/support/resilience-program.mts'
 
-const sourceProgram = process.env.HARNESS_PROGRAM_ROOT || fileURLToPath(new URL('../../', import.meta.url))
+const programRoot = fileURLToPath(new URL('../../', import.meta.url))
+const sourceProgram = process.env.HARNESS_PROGRAM_ROOT || programRoot
+const { activateInstanceDatabase } = createPostgresRegistry(programRoot)
 const adapter = join(sourceProgram, 'runtime/adapters/dsh-container')
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
 const instanceStartupTimeoutMs = 300_000
@@ -27,6 +33,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   const name = 'resilience-plugins-' + randomUUID().slice(0, 8)
   const postgres = corePostgresPaths(data, workspace)
   const postgresImage = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
+  t.diagnostic(`隔离项目 ${postgres.project}，业务实例 ${name}`)
   let postgresAllocated = false, registryReady = false
   const env: NodeJS.ProcessEnv = { ...process.env, HEP_ROOT: program, HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_BUSINESS_AGENTS_ROOT: business,
     HEP_DATA_ROOT: data, HARNESS_MANAGER_WORKSPACE_ROOT: root, DSH_TELEMETRY_DISABLED: '1' }
@@ -46,8 +53,15 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   }
   t.after(async () => {
     try {
-      if ((registryReady && await readInstanceRegistration(program, data, name)) || scopedContainers()) {
-        checked(instance(['delete', name], 125_000), '清理隔离实例')
+      const registration = registryReady ? await readInstanceRegistration(program, data, name) : undefined
+      if (registration) {
+        assert.equal(registration.workspace_id, workspace)
+        assert.match(registration.instance_id, /^[a-f0-9]{32}$/)
+        checked(instance(['delete', name, '--evaluation-cleanup', '--expected-instance-id', registration.instance_id], 125_000), '清理隔离实例及派生卷')
+        const references = JSON.parse(checked(run(join(program, 'platform/dsh-deploy'), ['runtime-image-sync',
+          '--program-root', program, '--data-root', data], 125_000), '清理隔离实例的镜像引用'))
+        assert.deepEqual(references.protected_image_ids, [])
+        assert.deepEqual(references.warnings, [])
       }
       assert.equal(scopedContainers(), '', '本次容器必须已清理')
     } finally {
@@ -71,10 +85,9 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   }
 
   prepareResilienceProgram(program, sourceProgram)
+  linkNativeManagementPackagePeers(program)
   const arch = process.arch === 'x64' ? 'amd64' : process.arch
-  const tag = env.HARNESS_TEST_DSH_IMAGE || JSON.parse(checked(run(env.HEP_PYTHON || '/usr/bin/python3.10', [
-    join(adapter, 'source_contract.py'), '--image-identity-for', `linux/${arch}`,
-  ]), '解析标准镜像')).tag
+  const tag = env.HARNESS_TEST_DSH_IMAGE || standardImage({ adapter, platform: `linux/${arch}` }).local_image_tag
   const [image] = JSON.parse(checked(docker('image', 'inspect', tag), '本机标准镜像'))
   const fingerprint = image.Config.Labels['org.harness-engineering-platform.dsh.image-build-fingerprint']
   assert.ok(fingerprint && image.Os === 'linux' && image.Architecture === arch)

@@ -1,46 +1,58 @@
 import { publishedMcpServices } from './fixtures/published-mcp.mjs'
-import { bindPlatformEntry } from '../src/platform-entry.ts'
+import { bindPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
 import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../testkit/mcp.mts'
+import { resolveBusinessInstance } from '@harness-engineering-platform/harness-platform/business-entry-contract'
+import { linkPlatformFixtureModules } from '../../../tests/support/testkit.mts'
+import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../../tests/support/mcp.mts'
 import { load } from 'js-yaml'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { harnessMcpConnections } from '../src/mcp/connections.ts'
+import { toNodeHandler } from '@modelcontextprotocol/node'
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
+import { harnessMcpConnections, harnessProfileSchema } from '@harness-engineering-platform/hep-mcp/harness-connections'
 
 // 沿用现有MCP测试的来源夹具，只在临时目录转译待测模块，不写lib/business制品。
 async function sourceManager(t) {
   const directory = mkdtempSync(join(tmpdir(), 'business-manager-source-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
-  symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
-  const { managerSources } = await import('../build.mjs')
+  await linkPlatformFixtureModules(directory)
+  const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
   const output = join(directory, 'bundle', 'manager.mjs')
-  await build({ stdin: { contents: "export * from './src/mcp/manager.ts'; export { apply as applyPlatform } from './src/mcp/platform-manager.ts'; export { BusinessConnection } from '../../packages/business-host/src/runtime.ts'; export { platformSourceUrl } from './src/business-control/group-link.ts'; export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
+  await build({ stdin: { contents: [
+    "export * from '../../packages/host/hep-mcp/src/manager-assembly.ts'",
+    "export { apply as applyPlatform } from '../../packages/host/hep-mcp/src/index.ts'",
+    "export { createPlatformContext } from '../../packages/host/hep-context/src/index.ts'",
+    "export { BusinessConnection } from '../../packages/runtime/hep-business-runtime/src/index.ts'",
+    "export { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'",
+    "export { platformSourceUrl } from '../../packages/host/hep-mcp/contracts/platform-links.ts'",
+  ].join('\n'),
     resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
     bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
+    alias: { '@harness-engineering-platform/hep-business-control/managed-rpc': fileURLToPath(new URL('../../../packages/host/hep-business-control/src/managed-rpc.ts', import.meta.url)) },
     define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-module') } })
   return import(pathToFileURL(output).href)
 }
-import { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control-core.js'
-import { resolveBusinessInstance } from '../lib/business-gateway.js'
-import { McpConfigStore, mcpRuntimeCatalogPath } from '../src/mcp/store.ts'
-import { businessAgentPath, workspaceConfigPath, workspaceIdentity } from '../src/workspace.ts'
-import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { McpConfigStore } from '../../../packages/host/hep-mcp/contracts/configuration-store.ts'
+import { mcpRuntimeCatalogPath } from '../../../packages/host/hep-mcp/contracts/runtime-catalog.ts'
+import { platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
+import { businessAgentsRoot, workspaceConfigPath, workspaceIdentity } from '../../../packages/host/hep-context/contracts/workspace.ts'
+import { runtimeModule } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
 
 const [{ Context }, { SystemPrompt }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope, scopeParentOf }] = await Promise.all([
-  '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope',
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 
-async function platformProxy(t, apply, observe = () => {}) {
+async function platformProxy(t, { applyPlatform, createPlatformContext }, observe = () => {}) {
   const routes = []
   const server = createServer((request, response) => {
     observe(request)
@@ -54,10 +66,11 @@ async function platformProxy(t, apply, observe = () => {}) {
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
-  const context = { ...publishedMcpServices(process.env.HARNESS_ASSET_ROOT), effect: create => create(), on() {}, provide(name, value) { this[name] = value },
+  const root = process.env.HARNESS_ASSET_ROOT
+  const context = { ...publishedMcpServices(root, createPlatformContext(root)), effect: create => create(), on() {}, provide(name, value) { this[name] = value },
     webServer: { publicPath: path => `/hep${path}`, register: route => { routes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
     connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
-  apply(context, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
+  applyPlatform(context, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
   return `http://127.0.0.1:${server.address().port}/hep/`
 }
 
@@ -78,6 +91,8 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   mkdirSync(join(root, 'config'))
   const stateRoot = mkdtempSync(join(tmpdir(), 'business-mcp-state-'))
   t.after(() => rmSync(stateRoot, { recursive: true, force: true }))
+  const manager = await sourceManager(t)
+  const { apply, configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity } = manager
   configureBusinessControlStateRoot(root, stateRoot)
   const binding = { workspaceId: workspaceIdentity(root).id, agentId: 'soc', instanceId: 'soc-instance',
     runtimeGeneration: 'generation-1', sourceDigest: `sha256:${'a'.repeat(64)}` }
@@ -125,7 +140,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   ]
   const candidateGroups = [{ id: 'candidate-group', members: [{ serverId: 'source', names: ['echo'] }] }]
   const events = []
-  const manager = await sourceManager(t), { apply } = manager, platformUrl = await platformProxy(t, manager.applyPlatform)
+  const platformUrl = await platformProxy(t, manager)
   bindPlatformEntry(root, platformUrl)
   const connection = { businessConfig: { assetRoot: root, binding }, control }
   const businessRuntime = { binding, groupUrl: id => new URL(`mcp/groups/${id}/v2`, platformUrl).href,
@@ -154,7 +169,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.equal(projected[0].apiKey, undefined, '上游凭据只留平台宿主')
   assert.equal(context.mcpSessionManager.currentGroup('platform-only-group', 2), undefined)
   const oldDigest = context.mcpSessionManager.currentGroup('candidate-group', 2).targetDigest
-  const store = new McpConfigStore(root, () => {})
+  const store = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
   let view = store.view()
   view = store.mutate([{ op: 'set', path: ['servers', '0', 'specUrl'], value: sourceB },
     { op: 'set', path: ['servers', '0', 'apiKey'], value: 'fixture-replaced-credential' }], view.revision)
@@ -267,9 +282,10 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   writeFileSync(join(root, 'config', 'sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(directory, 'business.secret'), randomBytes(48))
+  const businessManager = await sourceManager(t)
   const { binding } = await resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'soc-instance' })
-  configureBusinessControlStateRoot(root, join(directory, 'business-state'))
-  const control = getBusinessControl(root)
+  businessManager.configureBusinessControlStateRoot(root, join(directory, 'business-state'))
+  const control = businessManager.getBusinessControl(root)
   control.setAvailable(true)
   control.registerInstance(binding)
   control.recordAgentAuthentication(binding)
@@ -281,8 +297,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   const base = control.createContext(identity, binding)
   const candidate = [{ id: 'source', serverName: 'candidate-name', enabled: true,
     specUrl: 'http://127.0.0.1:1/old.json', tools: { mode: 'selected', names: ['echo'] } }]
-  const businessManager = await sourceManager(t)
-  const platformUrl = await platformProxy(t, businessManager.applyPlatform)
+  const platformUrl = await platformProxy(t, businessManager)
   bindPlatformEntry(root, platformUrl)
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
   const runtimeConnection = { businessConfig: { assetRoot: root, binding, sharedSecretFile: join(directory, 'business.secret') }, control }
@@ -336,7 +351,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   assert.ok(ctx.tools.get(name, first), `首个 Session 装载 Candidate 固定工具名，当前工具=${JSON.stringify(ctx.tools.schemas(first).map(tool => tool.name))}`)
   assert.equal(ctx.tools.get('mcp__platform-name__echo', first), undefined)
   assert.equal(ctx.tools.get('mcp__extra__echo', first), undefined)
-  const store = new McpConfigStore(root, () => {})
+  const store = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
   const previousTool = ctx.tools.get(name, first)
   let view = store.view()
   heartbeat()
@@ -427,18 +442,19 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const save = () => {
     const servers = platform.servers.length ? { member: { apiKey: 'fixture-private' } } : {}
     writeConvertedMcpFixture(file, platform, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers })
-    new McpConfigStore(root, () => {}).prepareRuntimeCatalog()
+    new McpConfigStore(platformMcpConfigurationScope(root), () => {}).prepareRuntimeCatalog()
   }
   save()
-  const manager = await sourceManager(t), { apply, validateConfiguration } = manager
+  const manager = await sourceManager(t)
+  const { apply, getBusinessControl, sharedInstanceIdentity, validateConfiguration, withBusinessContext } = manager
   assert.throws(() => validateConfiguration({ servers: [], groups: [group], sharedToken: '' }), /分组成员/,
     '孤立旧种子在缺成员连接时确实非法，不能单独部署')
   mkdirSync(join(root, '.local/instances/fixture'), { recursive: true })
   writeFileSync(join(root, '.local/instances/fixture/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc', agent_id: 'soc',
     web_base_path: '/agents/soc/instances/fixture/', business_control: { runtime_generation: 'one', source_digest: 'fixed', origin: 'http://127.0.0.1:44001' } }))
-  const platformUrl = await platformProxy(t, manager.applyPlatform)
+  const platformUrl = await platformProxy(t, manager)
   bindPlatformEntry(root, platformUrl)
-  const control = getBusinessControl(root), { binding } = await manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'fixture' })
+  const control = getBusinessControl(root), { binding } = await resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'fixture' })
   control.registerInstance(binding)
   control.bindSession(control.createContext(sharedInstanceIdentity(binding), binding), 'fixture-session')
   const connection = { businessConfig: { assetRoot: root, binding }, control }
@@ -512,10 +528,83 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   assert.deepEqual(fetches, [])
 })
 
-test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源，空 selected 不放行', async t => {
+test('托管分组装载禁止混合组的资源注册，普通组保留原生资源', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'business-mixed-mcp-'))
+  const previousRoot = process.env.HARNESS_ASSET_ROOT
+  process.env.HARNESS_ASSET_ROOT = root
+  t.after(() => {
+    if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT
+    else process.env.HARNESS_ASSET_ROOT = previousRoot
+    rmSync(root, { recursive: true, force: true })
+  })
+  useFileMcpRegistries(t)
+  const protocol = createMcpHandler(() => {
+    const remote = new McpServer({ name: 'managed-publication-fixture', version: '1' }, {
+      capabilities: { tools: {}, resources: {} },
+    })
+    remote.server.setRequestHandler('tools/list', async () => ({
+      tools: [{ name: 'read_sample', inputSchema: { type: 'object' } }],
+    }))
+    remote.server.setRequestHandler('resources/list', async () => ({
+      resources: [{ name: '样例', uri: 'sample:/ordinary' }],
+    }))
+    return remote
+  })
+  const endpoint = createServer(toNodeHandler(protocol))
+  await new Promise(resolve => endpoint.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    await protocol.close()
+    endpoint.closeAllConnections()
+    await new Promise(resolve => endpoint.close(resolve))
+  })
+  const base = `http://127.0.0.1:${endpoint.address().port}/hep/`
+  bindPlatformEntry(root, base)
+  const leaf = { serverId: 'fixture-source', names: ['read_sample'], resourceUris: ['sample:/ordinary'] }
+  const groups = [
+    { id: 'mixed', members: [leaf, { serverId: 'platform-compositions', names: ['read_composed_sample'] }] },
+    { id: 'ordinary', members: [leaf] },
+  ]
+  writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), { schemaVersion: 1,
+    groups, servers: [{ id: leaf.serverId, enabled: true, url: base, tools: { mode: 'all', names: [] } }],
+  }, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} })
+  new McpConfigStore(platformMcpConfigurationScope(root), () => {}).prepareRuntimeCatalog()
+  const manager = await sourceManager(t)
+  const { McpResourceRuntime } = await runtimeModule('@deepseek-ai/dsh-mcp-resources')
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const resourceServers = new Set()
+  const groupUrl = id => new URL(`mcp/groups/${id}/v2`, base).href
+  await ctx.plugin({ name: 'managed-group-fixture', apply(inner) {
+    inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
+    inner.provide('connection', { requestRejection: () => undefined })
+    inner.provide('businessRuntime', { groupUrl, groupFetch: () => fetch, resourceServers })
+    new SystemPrompt(inner, {})
+    new ToolRuntime(inner)
+    new McpResourceRuntime(inner, {})
+  } })
+  const declared = groups.map(({ id }) => ({ id, enabled: true, url: groupUrl(id), tools: { mode: 'all', names: [] } }))
+  await ctx.plugin({ name: 'managed-group-mount', inject: ['businessRuntime', 'webServer', 'connection', 'tools'], apply(inner) {
+    manager.apply(inner, { servers: { get: () => declared }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
+  } })
+  const agent = { id: 'managed-group-agent', session: { id: 'managed-group-agent' } }
+  const scope = createScope(ctx, agent, { parent: {} })
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  await ctx.serial('agent/created', { agent })
+  const deadline = AbortSignal.timeout(4000)
+  for (const id of ['mixed', 'ordinary']) {
+    while (!ctx.tools.get(`mcp__${id}__read_sample`, agent)) {
+      deadline.throwIfAborted()
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+  assert.deepEqual([...resourceServers].sort(), ['ordinary'])
+})
+
+test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源，空 selected 不放行', async t => {
   const assetRoot = process.env.HARNESS_ASSET_ROOT
   assert.ok(assetRoot, '专项测试通过 source platform/tool-env.sh 定位真实业务仓与平台配置')
-  const agentRoot = dirname(businessAgentPath(assetRoot, 'security-operations-expert', 'harness.yaml'))
+  const agentRoot = join(businessAgentsRoot(assetRoot), 'agents/security-operations-expert')
   const harness = load(readFileSync(join(agentRoot, 'harness.yaml'), 'utf8'))
   const managed = join(agentRoot, harness.loadable_assets.managed_root)
   const preset = load(readFileSync(join(agentRoot, harness.loadable_assets.preset_root, harness.loadable_assets.preset_file), 'utf8'))
@@ -532,11 +621,10 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
   const saved = JSON.parse(readFileSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'), 'utf8'))
   const savedGroup = saved.groups.find(group => group.id === selected.id)
   const member = savedGroup.members.find(row => row.serverId === 'ai-soc-master'), source = saved.servers.find(server => server.id === member.serverId)
-  assert.deepEqual(savedGroup.members.find(row => row.serverId === 'platform-compositions')?.names,
-    ['discover_assets', 'get_composition_run', 'get_composition_artifact'])
+  assert.deepEqual(savedGroup.members.find(row => row.serverId === 'platform-compositions')?.names, ['discover_assets'])
   assert.equal(member.serverId, 'ai-soc-master')
-  assert.deepEqual(member.names, writes)
-  assert.equal(member.resourceTemplates.length, 4)
+  assert.ok(writes.every(operation => member.names.includes(operation)))
+  assert.ok(member.resourceTemplates?.length === reads.length || reads.every(operation => member.names.includes(operation)))
 
   const root = mkdtempSync(join(tmpdir(), 'asset-harness-overlay-'))
   const previousEntry = process.env.HARNESS_DSH_ENTRY
@@ -559,7 +647,8 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
     '/soc/discovery/tasks/{taskId}/start', '/soc/discovery/tasks/{taskId}/adopt', '/soc/asset']
   const readPaths = ['/soc/discovery/tasks/{taskId}', '/soc/discovery/tasks/{taskId}/scope', '/soc/asset/{assetId}', '/soc/asset/list']
   const hidden = 'fixture_unselected_asset_write', calls = [], routing = []
-  const listParameters = member.resourceTemplates[3].match(/\{\?([^}]+)\}$/)[1].split(',')
+  const listTemplate = member.resourceTemplates?.find(uri => uri.includes('/soc/asset/list{?'))
+  const listParameters = listTemplate?.match(/\{\?([^}]+)\}$/)?.[1].split(',') ?? ['pageNum', 'pageSize', 'ip']
   const parameters = path => [...(path.includes('{taskId}') ? [{ name: 'taskId', in: 'path', required: true, schema: { type: 'integer', format: 'int64' } }] : []),
     ...(path.includes('{assetId}') ? [{ name: 'assetId', in: 'path', required: true, schema: { type: 'integer' } }] : [])]
   const paths = Object.fromEntries([...writes, hidden].map((operationId, index) => {
@@ -590,11 +679,12 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
   t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   const origin = `http://127.0.0.1:${upstream.address().port}`
+  const legacyTemplates = readPaths.map((path, index) => origin + path + (index === 3 ? `{?${listParameters.join(',')}}` : ''))
   mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
   const platformConfig = { schemaVersion: 1,
     servers: [{ id: source.id, enabled: source.enabled, specUrl: `${origin}/openapi.json`, tools: source.tools }],
-    groups: [{ ...savedGroup, members: [{ ...member, resourceTemplates: member.resourceTemplates.map(uri => uri.replace(/^https?:\/\/[^/]+/, origin)) }] }] }
+    groups: [{ ...savedGroup, members: [{ ...member, names: writes, resourceTemplates: legacyTemplates }] }] }
   writeConvertedMcpFixture(join(root, 'mcp/manager.json'), platformConfig, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} })
   const sourceDigest = `sha256:${'c'.repeat(64)}`, sessionId = 'asset-harness-session', instanceId = 'asset-harness-instance'
   const access = { schemaVersion: 1, enabled: false, agents: [], riskAssessment: { endpoint: origin, testRunId: 'asset-harness-fixture' },
@@ -605,14 +695,15 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
   writeFileSync(join(root, '.local/instances', instanceId, 'instance.json'), JSON.stringify({ asset_root: root,
     source_id: `business:${harness.agent.id}`, agent_id: harness.agent.id, web_base_path: `/agents/${harness.agent.id}/instances/${instanceId}/`,
     business_control: { runtime_generation: 'one', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
-  configureBusinessControlStateRoot(root, join(root, 'business-state'))
   const manager = await sourceManager(t)
-  const platformUrl = await platformProxy(t, manager.applyPlatform, request => {
+  const { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity } = manager
+  configureBusinessControlStateRoot(root, join(root, 'business-state'))
+  const platformUrl = await platformProxy(t, manager, request => {
     const encoded = request.headers['x-harness-business-context']
     if (encoded) routing.push(JSON.parse(Buffer.from(encoded, 'base64url').toString()).routing)
   })
   bindPlatformEntry(root, platformUrl)
-  const control = getBusinessControl(root), { binding } = await manager.resolveBusinessInstance(root, { agentId: harness.agent.id, instanceId })
+  const control = getBusinessControl(root), { binding } = await resolveBusinessInstance(root, { agentId: harness.agent.id, instanceId })
   control.registerInstance(binding)
   const business = control.createContext(sharedInstanceIdentity(binding), binding)
   control.bindSession(business, sessionId)
@@ -673,7 +764,7 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
   })
   candidate = native // 正向严格消费真实 seed；不在测试内补齐正确 names。
   await t.test('修复后的真实 seed 唯一绑定六写四模板且 status 不发起业务写入', async () => {
-    assert.deepEqual(selected.tools, { mode: 'selected', names: ['discover_assets', 'get_composition_run', 'get_composition_artifact', ...writes, ...reads] })
+    assert.deepEqual(selected.tools, { mode: 'selected', names: ['discover_assets', ...writes, ...reads] })
     assert.equal(context.platformMcp.servers.get().find(server => server.id === selected.id).url, runtime.groupUrl(selected.id))
     assert.equal(context.mcpSessionManager.currentGroup(selected.id, 2), undefined, '此路径必须经过远程连接，而非本地组捷径')
     const directory = await context.mcpSessionManager.listGroupTools(selected.id, 2)
@@ -692,6 +783,17 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
     assert.equal(status.task_scope_template_count, 1)
     assert.ok(status.readonly_bindings.every(item => item.count === 1))
     assert.deepEqual(calls, [], '目录和 status 不启动扫描，也不自动纳管')
+  })
+  await t.test('业务 overlay 和远程 v2 均拒绝调用平台组合管理工具', async () => {
+    const before = calls.length
+    for (const [name, args] of [
+      ['get_composition_run', { run_id: 'fixture-run' }],
+      ['get_composition_artifact', { run_id: 'fixture-run', artifactId: 'report' }],
+    ]) {
+      await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, name, args, remote._meta, exec(name)), /不属于当前 MCP 范围/)
+      await assert.rejects(client.callTool({ name, arguments: args, _meta: remote._meta }), /不属于当前 MCP 范围/)
+    }
+    assert.equal(calls.length, before)
   })
   await t.test('四资源经真实 backend 与远程 MCP 读派发', async () => {
     const wire = await client.callTool({ name: reads[0], arguments: { taskId: 8001 }, _meta: remote._meta })
@@ -768,12 +870,69 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
     assert.ok(routing.some(value => value.sessionId === sessionId && value.invocationId === `runtime-${writes[0]}`))
   })
   await t.test('远端新增工具不扩大真实 seed 的 selected 范围', async () => {
-    const store = new McpConfigStore(root, () => {})
+    const store = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
     store.mutate([{ op: 'set', path: ['groups', '0', 'members', '0', 'names'], value: [...member.names, hidden] }], store.view().revision)
     assert.ok((await client.listTools()).tools.some(tool => tool.name === hidden), '外部远程目录真实提供反例工具')
     assert.ok(!(await context.mcpSessionManager.listGroupTools(selected.id, 2)).tools.some(tool => tool.name === hidden))
     const before = calls.length
     await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, hidden, { body: { autoAdopt: false } }, undefined, exec('unselected')), /不属于当前 MCP 范围/)
     assert.equal(calls.length, before, '未选工具在本地范围边界拒绝，不向上游派发')
+  })
+  await t.test('正式与 Mock 的实际种子经混合发布各调用四项具名资产读取', async () => {
+    const mockRoot = join(dirname(agentRoot), 'security-operations-expert-mock')
+    const mock = load(readFileSync(join(mockRoot, 'harness.yaml'), 'utf8'))
+    const mockManaged = join(mockRoot, mock.loadable_assets.managed_root)
+    const mockPreset = load(readFileSync(join(mockRoot, mock.loadable_assets.preset_root, mock.loadable_assets.preset_file), 'utf8'),
+      { schema: harnessProfileSchema(value => value) })
+    const mockEntry = mockPreset.find(plugin => plugin.id === 'asset-onboarding-runtime' && plugin.disabled !== true)
+    assert.ok(mockEntry)
+    const mockOutput = join(root, 'mock-asset-reader.mjs')
+    await build({ stdin: { contents: `export { createAssetGroupBackend } from ${JSON.stringify(`./${basename(mockEntry.name)}`)}`,
+      resolveDir: mockManaged, loader: 'js' }, outfile: mockOutput, bundle: true, treeShaking: true,
+    platform: 'node', format: 'esm', packages: 'external' })
+    const { createAssetGroupBackend: createMockBackend } = await import(pathToFileURL(mockOutput).href)
+
+    const published = savedGroup.members.map(row => row.serverId === member.serverId
+      ? { ...row, names: [...new Set([...row.names, ...reads])], resourceTemplates: [] } : row)
+    const store = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
+    store.mutate([{ op: 'set', path: ['groups', '0', 'members'], value: published }], store.view().revision)
+    const mockNative = harnessMcpConnections(mockManaged, basename(mock.loadable_assets.profile_patch))
+    candidate = mockNative
+    const directory = await context.mcpSessionManager.listGroupTools(selected.id, 2)
+    const target = 'io.deepseek.dsh/mcp-group-target'
+    assert.notEqual(directory._meta[target].digest, remote._meta[target].digest)
+    const beforeStaleCall = calls.length
+    await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, reads[0], { taskId: 8001 },
+      remote._meta, exec('named-mock-old-digest')), /MCP 分组目标已变化/)
+    assert.equal(calls.length, beforeStaleCall)
+    for (const [index, name] of reads.entries()) {
+      const entry = directory.tools.find(tool => tool.name === name)
+      assert.deepEqual(entry?._meta['io.deepseek.dsh/mcp-group-tool'], {
+        serverId: member.serverId, kind: 'tool', sourceName: name, httpOperation: { method: 'GET', path: readPaths[index] },
+      })
+    }
+    const taskId = '9223372036854775807'
+    const expectedReads = [
+      ['GET', `/soc/discovery/tasks/${taskId}`], ['GET', `/soc/discovery/tasks/${taskId}/scope`],
+      ['GET', '/soc/asset/9106'], ['GET', '/soc/asset/list?pageNum=1&pageSize=10'],
+    ]
+    for (const { label, seed, reader } of [
+      { label: 'formal', seed: native, reader: backend },
+      { label: 'mock', seed: mockNative, reader: createMockBackend(context) },
+    ]) {
+      candidate = seed
+      const server = candidate.servers.find(entry => entry.id === selected.id)
+      assert.ok(reads.every(operation => server?.tools.names.includes(operation)), label)
+      const before = calls.length
+      const task = await reader.resource(taskId, exec(`named-${label}-task`), reads[0])
+      const scope = await reader.resource(taskId, exec(`named-${label}-scope`), reads[1])
+      const asset = await reader.readAsset(reads[2], { assetId: 9106 }, exec(`named-${label}-asset`))
+      const page = await reader.readAsset(reads[3], { pageNum: 1, pageSize: 10 }, exec(`named-${label}-list`))
+      assert.equal(task.taskId, taskId, label)
+      assert.equal(scope.taskId, taskId, label)
+      assert.equal(asset.assetId, 9106, label)
+      assert.equal(page.rows[0].assetId, 9106, label)
+      assert.deepEqual(calls.slice(before).map(call => [call.method, call.path]), expectedReads, label)
+    }
   })
 })

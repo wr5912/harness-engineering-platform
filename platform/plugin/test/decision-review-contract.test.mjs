@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { validateDecisionTargets } from '../src/evaluation/decision-dataset-contract.ts'
+import { validateDecisionTargets } from '@harness-engineering-platform/hep-evaluation/decision-contract'
 
 const questions = { route: { type: 'choice', instructions: '下一步？', criteria: { read: '读取', ask: '澄清' } } }
 const review = { kind: 'ai_delegated', session_id: 'synthetic-review-session', model: { provider: 'fixture', model: 'reviewer', reasoningEffort: null }, reviewed_at: '2026-10-29T00:00:00.000Z', purpose: 'functional_validation' }

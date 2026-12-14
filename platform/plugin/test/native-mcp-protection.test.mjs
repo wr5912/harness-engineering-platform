@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { NodeStreamableHTTPServerTransport, toNodeHandler } from '@modelcontextprotocol/node'
-import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { runtimeModule } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
+import { buildBusinessNode, nativeBusinessRuntimeSource } from '../../../packages/tooling/hep-deploy/build/business-packages.mts'
+
+const program = fileURLToPath(new URL('../../../', import.meta.url))
 
 const [
   { Context }, { default: Loader }, { default: SessionStore }, { SystemPrompt }, { ToolRuntime },
   executor, { McpResourceRuntime }, { default: McpManager }, { createScope },
 ] = await Promise.all([
   '@deepseek-ai/cordis', '@deepseek-ai/cordis-plugin-loader', '@deepseek-ai/dsh-session',
-  '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native',
+  '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native',
   '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-mcp-manager', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 
@@ -181,3 +189,67 @@ for (const [state, legacy] of [['uninstalled', false], ['disabled', false], ['en
     assert.deepEqual([...mcp.protocolSessions], legacy ? [protocolSession] : [])
   })
 }
+
+
+test('仅组合运行时隐藏迟到和重连的平台接口，保留其他 Agent 和资源服务', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'zz-test-business-tool-visibility-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await symlink(new URL('../node_modules', import.meta.url).pathname, join(directory, 'node_modules'), 'dir')
+  const runtime = join(directory, 'index.js')
+  await buildBusinessNode(program, build, nativeBusinessRuntimeSource(program), runtime)
+  const { registerCompositionMcpVisibility } = await import(pathToFileURL(runtime).href)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  for (const plugin of [SystemPrompt, ToolRuntime, executor, McpResourceRuntime]) await ctx.plugin(plugin)
+  const policy = await ctx.plugin({ name: 'composition-resource-visibility', inject: ['tools'], apply: registerCompositionMcpVisibility })
+  const agent = { id: 'zz-test-composition-tools' }, other = { id: 'zz-test-resource-consumer' }
+  const preset = {}
+  let a, b, providers
+  await ctx.plugin({ name: 'composition-agent-scopes', inject: ['tools', 'systemPrompt', 'mcpResources'], apply(inner) {
+    a = createScope(inner, agent, { parent: preset })
+    b = createScope(inner, other, { parent: preset })
+    providers = createScope(inner, preset)
+  } })
+  agent.ctx = a.ctx
+  other.ctx = b.ctx
+  t.after(async () => { await a.dispose(); await b.dispose(); await providers.dispose() })
+  const definition = name => ({ name, description: '固定夹具', parameters: { type: 'object' }, execute: () => 'fixture',
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] } })
+  ctx.tools.register(definition('read_inventory'))
+  ctx.tools.register(definition('unrelated_tool'))
+  a.ctx.tools.restrict({ deny: ['unrelated_tool'] })
+  ctx.emit('agent/created', { agent })
+  const platformQueries = ['list_compositions', 'mcp__legacy__get_composition_details']
+  const reserved = ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource', ...platformQueries]
+  for (const name of platformQueries) providers.ctx.tools.register(definition(name))
+  const requests = []
+  const resources = { request: async request => {
+    requests.push(request.method)
+    return { contents: [{ uri: inventoryUri, text: inventoryText }] }
+  } }
+  const first = providers.ctx.mcpResources.register('inventory-fixture', resources)
+  assert.deepEqual(ctx.tools.schemas(agent).map(row => row.name), ['read_inventory'])
+  assert.ok(reserved.every(name => ctx.tools.get(name, other)))
+  const model = await ctx.systemPrompt.assemble({ scope: agent })
+  assert.deepEqual(model.tools.map(row => row.name), ['read_inventory'])
+  assert.ok(model.sections.every(section => section.name !== 'mcp-resource-servers'))
+
+  first()
+  providers.ctx.mcpResources.register('inventory-fixture', resources)
+  assert.deepEqual(ctx.tools.schemas(agent).map(row => row.name), ['read_inventory'])
+  const scopedQuery = 'mcp__legacy__get_composition_run'
+  const releaseLocal = a.ctx.tools.register(definition(scopedQuery))
+  assert.ok(ctx.tools.get(scopedQuery, agent), '同层原生工具不会被全局过滤器屏蔽')
+  const next = async () => ({ kind: 'enter', messages: [] })
+  assert.deepEqual(await ctx.waterfall('agent/pre-step', { agent }, next), { kind: 'reject' })
+  releaseLocal()
+  assert.deepEqual(await ctx.waterfall('agent/pre-step', { agent }, next), { kind: 'enter', messages: [] })
+  const calls = [{ id: 'read-resource-fixture', name: 'read_mcp_resource', arguments: JSON.stringify({ server: 'inventory-fixture', uri: inventoryUri }) }]
+  const result = await ctx.tools.execute({ agent: other, calls, signal: AbortSignal.timeout(2000) })
+  assert.equal(result.results[0].result.isError, false)
+  assert.deepEqual(requests, ['resources/read'])
+
+  await policy.dispose()
+  assert.ok(reserved.every(name => ctx.tools.get(name, agent)), '释放本插件的限制')
+  assert.equal(ctx.tools.get('unrelated_tool', agent), undefined, '其它入口设置的限制必须保留')
+})

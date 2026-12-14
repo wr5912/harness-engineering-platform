@@ -591,7 +591,7 @@ async function runCase(connection, payload, item, workspace, signal, traceState)
       }
       throw error
     }
-  })
+  }, session)
   checks.judge = judge.checks
   if (signal?.aborted) throw new Error('case-hard-timeout')
   await saveEvidence(payload.evidence_root, item, response, archive, checks, judge)

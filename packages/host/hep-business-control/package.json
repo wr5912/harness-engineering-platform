@@ -1,0 +1,53 @@
+{
+  "name": "@harness-engineering-platform/hep-business-control",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "业务访问与运行控制",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./authority-projection": "./contracts/authority-projection.ts",
+    "./authorization-binding": "./contracts/authorization-binding.ts",
+    "./configuration": "./contracts/configuration.ts",
+    "./contract": "./contracts/contract.ts",
+    "./http-assessment-wire": "./contracts/http-assessment-wire.ts",
+    "./http-identity-wire": "./contracts/http-identity-wire.ts",
+    "./http-policy-wire": "./contracts/http-policy-wire.ts",
+    "./legacy-business-control": "./contracts/legacy-business-control.ts",
+    "./local-assessment-settings": "./contracts/local-assessment-settings.ts",
+    "./local-identity-settings": "./contracts/local-identity-settings.ts",
+    "./local-policy-settings": "./contracts/local-policy-settings.ts",
+    "./local-provider-settings": "./contracts/local-provider-settings.ts",
+    "./managed-rpc": "./lib/managed-rpc.js",
+    "./management": "./lib/management.js",
+    "./mcp-access": "./lib/mcp-access.js",
+    "./mcp-operation": "./lib/mcp-operation.js",
+    "./mcp-sessions": "./lib/mcp-sessions.js",
+    "./postgres-authority": "./contracts/postgres-authority.ts",
+    "./postgres-maintenance": "./contracts/postgres-maintenance.ts",
+    "./runtime-address": "./contracts/runtime-address.ts",
+    "./runtime-control": "./lib/runtime-control.js",
+    "./runtime-error": "./contracts/runtime-error.ts",
+    "./secret-file": "./contracts/secret-file.ts",
+    "./sdk-machine-fixture": "./contracts/sdk-machine-fixture.ts",
+    "./provider-adapter": "./contracts/provider-adapter.ts",
+    "./provider-http": "./contracts/provider-http.ts",
+    "./runtime-replica": "./contracts/runtime-replica.ts",
+    "./runtime-providers": "./lib/runtime-providers.js",
+    "./runtime-transport": "./contracts/runtime-transport.ts",
+    "./runtime-reports": "./lib/runtime-reports.js",
+    "./runtime-diagnostics": "./contracts/runtime-diagnostics.ts",
+    "./sdk-authority": "./lib/sdk-authority.js",
+    "./package.json": "./package.json",
+    "./management-view": "./contracts/management-view.ts"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-persistence-postgres": "0.1.0"
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "name": "@harness-engineering-platform/hep-evaluation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "评测与比较",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./comparison": "./lib/comparison.js",
+    "./contract": "./lib/contract.js",
+    "./evaluation": "./lib/evaluation.js",
+    "./evaluation-file": "./contracts/evaluation-file.ts",
+    "./experiment-validation": "./contracts/experiment-validation.ts",
+    "./frozen-input": "./lib/frozen-input.js",
+    "./legacy-evaluation": "./contracts/legacy-evaluation.ts",
+    "./ir-review": "./contracts/ir-review.ts",
+    "./model-usage": "./lib/model-usage.js",
+    "./model-attempt": "./contracts/model-attempt.ts",
+    "./model-attempts": "./contracts/model-attempts.ts",
+    "./mcp-fixture": "./contracts/mcp-fixture.ts",
+    "./platform-replay-input": "./contracts/platform-replay-input.ts",
+    "./workflow-model-route": "./contracts/workflow-model-route.ts",
+    "./postgres-maintenance": "./contracts/postgres-maintenance.ts",
+    "./run-evidence-files": "./contracts/run-evidence-files.ts",
+    "./run-owner": "./lib/run-owner.js",
+    "./run-report": "./lib/run-report.js",
+    "./runs": "./lib/runs.js",
+    "./scenario-analysis": "./lib/scenario-analysis.js",
+    "./source": "./lib/source.js",
+    "./workspace": "./lib/workspace.js",
+    "./review-state": "./lib/review-state.js",
+    "./decision-contract": "./lib/decision-contract.js",
+    "./decision-source-group": "./lib/decision-source-group.js",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "fflate": "0.8.3",
+    "js-yaml": "4.3.2"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-assets": "0.1.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-instances": "0.1.0",
+    "@harness-engineering-platform/hep-persistence-postgres": "0.1.0"
+  }
+}

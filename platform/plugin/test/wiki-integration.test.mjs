@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { load as loadYaml } from 'js-yaml'
-import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
@@ -50,9 +50,9 @@ test('Wiki经真实business资产接口形成独立副本，Git tag与其他Agen
   const outfile = join(root, '.local', 'agents.mjs')
   mkdirSync(join(root, 'plugin'))
   symlinkSync(join(plugin, 'node_modules'), join(root, 'plugin', 'node_modules'), 'dir')
-  await build({ entryPoints: [join(plugin, 'src/agents/index.ts')], outfile, bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-  const { createAgentsHandler } = await import(pathToFileURL(outfile).href)
-  const handler = createAgentsHandler(root)
+  await build({ entryPoints: [new URL('../../../apps/cli/agent-management.mts', import.meta.url).pathname], outfile, bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
+  const { createBusinessAgentsHandler } = await import(pathToFileURL(outfile).href)
+  const handler = createBusinessAgentsHandler(root)
   const targets = [{ id: business.source, agent: 'agent-one', candidate: business.agent }, { id: 'business:agent-two', agent: 'agent-two', candidate: other }]
   const management = join(root, 'knowledge/maintenance')
   const original = '检修前确认设备停机，等待 30 分钟。\n', originalSha = hash(original)
@@ -100,7 +100,8 @@ test('Wiki经真实business资产接口形成独立副本，Git tag与其他Agen
   assert.equal(readonly.tag, 'wiki-v1')
   const rejected = await handler('edit/apply', { experiment_id: fixed.id, edits: [{ path: 'dsh/workspace/knowledge/maintenance/wiki/guide.md', content: '# 不能覆盖固定来源', expected_sha256: fixed.snapshot.get('dsh/workspace/knowledge/maintenance/wiki/guide.md') }] }, new AbortController().signal)
   assert.equal(rejected.ok, false); assert.equal(rejected.error.code, 'read_only')
-  const planResult = spawnSync(process.env.HEP_PYTHON, [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--source', targets[0].id, '--repo', root, '--mount-plan', 'subject'], { cwd: root, encoding: 'utf8' })
+  const planResult = spawnSync(process.execPath, [join(repo, 'runtime/adapters/dsh-container/source-contract.mts'),
+    '--source', targets[0].id, '--repo', root, '--mount-plan', 'subject'], { cwd: root, encoding: 'utf8' })
   assert.equal(planResult.status, 0, planResult.stderr)
   const workspaceMount = JSON.parse(planResult.stdout).mounts.find(item => item.purpose === 'harness-workspace')
   assert.deepEqual(workspaceMount, { host: targets[0].workspace, container: '/work/harness/workspace', mode: 'ro', purpose: 'harness-workspace' })

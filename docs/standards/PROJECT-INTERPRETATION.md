@@ -88,7 +88,7 @@ Harness 资产说明“要装载什么”，DSH Runtime 负责实际装载和执
 
 Runtime 的 Session、设置、缓存和附件位于独立数据根，不进入 Candidate 或 Research Release。平台和实例凭据（包括 LLM API Key）可以随所属配置纳入 Git，并由环境或凭据文件注入；不按凭据类型或文件名设置提交禁令，具体遵循根级规则。
 
-当前平台通过系统全局 DSH 装载 Cordis 扩展，提供首页、管理对话、智能体管理、评测中心、实例管理及 MCP 管理。页面从业务 Harness 和固定 Run 读取事实，运行操作复用 `dsh-dev`、`dsh-eval` 与 Run 工具。组合、启动、插件和独立 HOME 见[平台设计方案](../platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)，验证入口见[当前套件](../acceptance.md)。
+当前平台通过系统全局 DSH 装载 Cordis 扩展，提供首页、管理对话、智能体管理、评测中心、实例管理及 MCP 管理。页面从业务 Harness 和固定 Run 读取事实，运行操作复用 `dsh-dev`、`platform/hep eval` 与 Run 工具。组合、启动、插件和独立 HOME 见[平台设计方案](../platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)，验证入口见[当前套件](../acceptance.md)。
 
 ## 6. 三层验证
 

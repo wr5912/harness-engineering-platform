@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { instanceDesiredSource, versionSource } from '../src/agents/version-source.ts'
-import { assetText } from '../src/agents/asset-text.ts'
-import { VERSION_ID, isVariantIdentity, validVersionId, versionRole } from '../src/version-id.ts'
+import { versionSource } from '../../../packages/host/hep-assets/contracts/version-source.ts'
+import { assetText } from '@harness-engineering-platform/hep-assets/assets'
+import { VERSION_ID, isVariantIdentity, validVersionId, versionRole } from '../../../packages/host/hep-assets/contracts/version-id.ts'
 
 const id = 'EXP-test-agent-001'
 const manifest = 'loadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: test-agent\n  profile_patch: dsh/managed/test.patch.yml\ncredential_environment_keys: [TEST_TOKEN]\n'
@@ -158,7 +158,7 @@ test('固定提交不借用工作树，旧版装载登记仅从同一提交读�
   assert.throws(() => versionSource(root, id, invalidIdentity), /身份不一致/)
 })
 
-test('旧实例登记投影为业务来源，固定旧版本和 Run 原文仍可读取', t => {
+test('固定旧版本和 Run 原文仍可读取', t => {
   const root = mkdtempSync(join(tmpdir(), 'historical-instance-source-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const agent = 'security-operations-expert', legacyId = 'EXP-security-operations-expert-027-reab20c48f610'
@@ -174,9 +174,6 @@ test('旧实例登记投影为业务来源，固定旧版本和 Run 原文仍可
   rmSync(candidate, { recursive: true })
   writeFileSync(change, `${identity}current_version_id: EXP-security-operations-expert-027-m-reab20c48f610\narchived_ref: git:${fixed}\n`)
 
-  const source_id = `experiment:${legacyId}`
-  assert.equal(instanceDesiredSource(root, { source_id }), `business:${agent}`)
-  assert.equal(instanceDesiredSource(root, { source_id, source_ref: `git:${fixed}` }), `business:${agent}`)
   assert.throws(() => versionSource(root, legacyId), /旧版本须指定 40 位固定 Git 提交/)
   const archived = versionSource(root, legacyId, fixed)
   assert.equal(archived.agent_id, agent)

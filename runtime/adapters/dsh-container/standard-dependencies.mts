@@ -1,14 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { runtimeDependenciesForRole } from './runtime-role.mts'
-import type { RuntimeRole } from './runtime-role.mts'
 
 /** 实例准备和独立导出共用标准镜像的依赖锁。 */
-export function standardDependencies(programRoot: string, role: RuntimeRole = 'standalone') {
+export function standardDependencies(programRoot: string) {
   const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
   const manifest = existsSync(join(directory, 'package.json')) ? JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) : {}
-  const catalog = runtimeDependenciesForRole(manifest.dependencies ?? {}, role)
+  const catalog = manifest.dependencies ?? {}
   const { satisfies } = createRequire(join(programRoot, 'platform/plugin/package.json'))('semver')
   const normalize = (line: string) => line.split(' --hash=')[0].trim().toLowerCase().replace(/[-_.]+/g, '_')
   const python = new Set((existsSync(join(directory, 'requirements.txt')) ? readFileSync(join(directory, 'requirements.txt'), 'utf8') : '').split(/\r?\n/)
@@ -22,20 +20,3 @@ export function standardDependencies(programRoot: string, role: RuntimeRole = 's
     python(requirements: string[]) { return requirements.filter(line => !python.has(normalize(line))) },
   }
 }
-
-export const pythonRuntimeProbe = `import importlib, importlib.metadata as md, json, sys
-from packaging.requirements import Requirement
-for line in json.loads(sys.argv[1]):
-    r = Requirement(line.split(' --hash=')[0])
-    if r.marker and not r.marker.evaluate():
-        continue
-    actual = md.version(r.name)
-    if actual not in r.specifier:
-        raise RuntimeError(f'{r.name}: expected {r.specifier}, got {actual}')
-    distribution = md.distribution(r.name)
-    modules = distribution.read_text('top_level.txt')
-    if modules:
-        for module in modules.splitlines():
-            if module.strip():
-                importlib.import_module(module.strip())
-`

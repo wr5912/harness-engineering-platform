@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, webLaunch } from './instance-compose.mts'
+import { fallbackOriginField, fallbackVolumeReference, harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, webLaunch } from './instance-compose.mts'
+import { validateTrustedHost } from './managed-launch-request.mts'
 
 const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
 const { load, dump } = require('js-yaml')
@@ -52,6 +53,7 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   if (analysisWorkspace && lanAccess) throw new Error('归因实例只允许监听 127.0.0.1，不能启用 --lan-access')
   if (analysisWorkspace && options.unsafeNoAuth) throw new Error('归因实例不能启用 --unsafe-no-auth')
   if (options.pluginNodeModules) throw new Error('实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules')
+  validateTrustedHost(trustedHost)
   if (imageFingerprint && !/^sha256:[0-9a-f]{64}$/.test(imageFingerprint)) throw new Error('镜像构建指纹格式无效，不能确定只读安装 fallback 卷')
   const { imageId, fallbackOrigin } = options
   if (imageId && !/^sha256:[0-9a-f]{64}$/.test(imageId)) throw new Error('镜像 ID 格式无效，不能确定只读安装 fallback 卷')
@@ -64,9 +66,9 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   const homeVolume = project + '-home'
   compose.name = project
   compose.services.dsh = service
-  compose.volumes = { [fallbackVolume]: imageId ? { name: '${DSH_FALLBACK_VOLUME:?镜像派生卷由启动器注入}' } : {},
+  compose.volumes = { [fallbackVolume]: imageId ? { name: fallbackVolumeReference } : {},
     ...(!bindHome ? { [homeVolume]: {} } : {}) }
-  if (fallbackOrigin) compose['x-hep-trusted-fallback-origin'] = fallbackOrigin
+  if (fallbackOrigin) compose[fallbackOriginField] = fallbackOrigin
 
   for (const entry of [init, service]) {
     entry.volumes = entry.volumes.flatMap((mount: { source: string; target: string }) => {

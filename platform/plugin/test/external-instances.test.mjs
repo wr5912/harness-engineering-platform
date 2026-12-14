@@ -1,27 +1,19 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { isolatedWorkspace, overrideProgramRoot } from '../../testkit/index.mts'
+import * as access from '../../../packages/host/hep-instances/src/external/access.ts'
+import * as external from '../../../packages/host/hep-instances/src/external/index.ts'
+import * as registry from '../../../packages/host/hep-instances/src/external/registry.ts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
+import { HttpRiskAssessmentProvider } from '../../../packages/provider/hep-assessment-provider/contracts/http-assessment.ts'
 
-const buildRoot = mkdtempSync(join(tmpdir(), 'external-build-'))
-await build({ entryPoints: ['src/instances/external/index.ts'], outfile: join(buildRoot, 'external.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-await build({ entryPoints: ['src/instances/external/registry.ts'], outfile: join(buildRoot, 'registry.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-await build({ entryPoints: ['src/instances/external/access.ts'], outfile: join(buildRoot, 'access.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-await build({ entryPoints: ['src/business-control/providers.ts'], outfile: join(buildRoot, 'providers.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-const external = await import(`file://${join(buildRoot, 'external.mjs')}`)
-const registry = await import(`file://${join(buildRoot, 'registry.mjs')}`)
-const access = await import(`file://${join(buildRoot, 'access.mjs')}`)
-const { HttpRiskAssessmentProvider } = await import(`file://${join(buildRoot, 'providers.mjs')}`)
 const { WebSocketServer } = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-gateway/package.json'))('ws')
-process.on('exit', () => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }, signal = () => new AbortController().signal
 const caller = (subjectId = 'A') => ({ subjectId, source: 'test-provider', expiresAt: new Date(Date.now() + 60000).toISOString() })
 let serial = 0

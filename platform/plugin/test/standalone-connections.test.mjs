@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { bindPlatformGroupConnection, harnessMcpConnections, mountMcpServers } from '../src/mcp/connections.ts'
+import { bindPlatformGroupConnection, mountMcpServers } from '../../../packages/host/hep-mcp/contracts/connections.ts'
+import { harnessMcpConnections } from '@harness-engineering-platform/hep-mcp/harness-connections'
 
 test('托管与独立装配读取相同的原生 Harness MCP 声明，JS 表达式保持数据', t => {
   const managed = mkdtempSync(join(tmpdir(), 'mcp-connections-'))

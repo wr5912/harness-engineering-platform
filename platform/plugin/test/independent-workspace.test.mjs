@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
@@ -16,8 +16,10 @@ after(() => rmSync(built, { recursive: true, force: true }))
 const entry = join(built, 'build', 'agents.mjs')
 mkdirSync(join(built, 'plugin'))
 symlinkSync(join(program, 'platform/plugin/node_modules'), join(built, 'plugin', 'node_modules'), 'dir')
-await build({ entryPoints: [join(program, 'platform/plugin/src/agents/index.ts')], outfile: entry, bundle: true, platform: 'node', format: 'esm' })
-const { createAgentsHandler } = await import(pathToFileURL(entry).href)
+symlinkSync(join(program, 'node_modules'), join(built, 'node_modules'), 'dir')
+await build({ entryPoints: [join(program, 'platform/plugin/test/fixtures/agent-handlers.ts')], outfile: entry, bundle: true, platform: 'node', format: 'esm',
+  external: ['@harness-engineering-platform/hep-sdk/operations'] })
+const { createTestAgentsHandler } = await import(pathToFileURL(entry).href)
 
 function value(response) { assert.equal(response.ok, true, JSON.stringify(response)); return response.value }
 
@@ -26,7 +28,7 @@ test('数据根与业务Git路径含空格且cwd任意时，Case读改与草稿�
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const business = createBusinessRepository(root, { id: 'basic-reader' })
   writeFileSync(join(business.agent, 'evaluation.md'), '# 评测\n\n## 基础\n\n#### U-BUSINESS-001 完整统计设备\n\n**用户输入**\n\n> 读取 TEST-01、TEST-02 两台设备。\n\n**预期**\n\n报告逐台列出两台设备，汇总数为2；声明模拟来源。\n')
-  const handler = createAgentsHandler(root), signal = new AbortController().signal
+  const handler = createTestAgentsHandler(root), signal = new AbortController().signal
   const invoke = async (endpoint, input) => value(await handler(endpoint, input, signal))
   const previousCwd = process.cwd()
   try {

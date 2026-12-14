@@ -1,24 +1,28 @@
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { temporaryDirectory } from '../../../../platform/testkit/index.mts'
-import { stageStandalone, runtimeFiles, sdkFiles } from '../../dsh-container/stage-standalone.mts'
+import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
+import { stageStandalone, runtimeFiles } from '../../dsh-container/stage-standalone.mts'
+import { standardImage } from '../../dsh-container/image-identity.mts'
 
 const root = resolve(import.meta.dirname, '..')
+const pathsContract = 'packages/host/hep-context/contracts/paths.ts'
 
 function copyCheckout(release) {
   const checkout = join(release, 'runtime/adapters/dsh-web')
   mkdirSync(checkout, { recursive: true })
-  mkdirSync(join(release, 'platform'))
-  cpSync(resolve(root, '../../../platform/paths.mts'), join(release, 'platform/paths.mts'))
+  mkdirSync(join(release, 'packages/host/hep-context/contracts'), { recursive: true })
+  for (const contract of [pathsContract, 'packages/host/hep-context/contracts/dsh-runtime.ts']) {
+    cpSync(resolve(root, '../../..', contract), join(release, contract))
+  }
   for (const file of ['src', 'build.mjs', 'package.json']) cpSync(join(root, file), join(checkout, file), { recursive: true })
   symlinkSync(join(root, 'node_modules'), join(checkout, 'node_modules'), 'dir')
   return checkout
 }
 
-test('构建清单可复现，镜像只装入当前输出并保留旧进程文件', t => {
+test('构建清单可复现，适配归档仅携带当前 Web 输出', t => {
   const temporary = temporaryDirectory(t, 'web-build-outputs-')
   const first = join(temporary, 'first'), second = join(temporary, 'second')
   const linkedCheckout = copyCheckout(join(temporary, 'release-checkout'))
@@ -37,14 +41,49 @@ test('构建清单可复现，镜像只装入当前输出并保留旧进程文�
   mkdirSync(adapter, { recursive: true })
   mkdirSync(join(program, 'platform/plugin/lib'), { recursive: true })
   for (const file of runtimeFiles) writeFileSync(join(program, 'platform/plugin/lib', file), 'export {}')
-  for (const file of sdkFiles) writeFileSync(join(adapter, file), '')
-  for (const directory of ['standalone-deps', 'runtime-compat', 'workspace-files']) mkdirSync(join(adapter, directory))
+  mkdirSync(join(adapter, 'runtime-compat'))
+  for (const file of ['runtime-environment.mts', 'sdk-preset.mts', 'sdk-profile.patch.yml', 'runtime-compat/index.ts', 'runtime-compat/package.json']) {
+    writeFileSync(join(adapter, file), '')
+  }
   cpSync(first, join(program, 'runtime/adapters/dsh-web/lib'), { recursive: true })
   const staged = join(temporary, 'staged')
   stageStandalone(staged, program)
   assert.deepEqual(readdirSync(join(staged, 'web')).sort(), ['build.outputs.json', ...manifest.files].sort())
   writeFileSync(join(program, 'runtime/adapters/dsh-web/lib/build.outputs.json'), JSON.stringify({ schemaVersion: 1, files: ['../outside.mjs'] }))
-  assert.throws(() => stageStandalone(join(temporary, 'invalid'), program), /Web 构建输出清单无效.*build.outputs.json/)
+  assert.throws(() => stageStandalone(join(temporary, 'invalid'), program), /Web 构建输出清单无效/)
+})
+
+test('SDK 专用源码留给挂载包，标准镜像只对实际所用输入计算指纹', t => {
+  const program = temporaryDirectory(t, 'runtime-image-sdk-boundary-')
+  const adapter = join(program, 'runtime/adapters/dsh-container')
+  cpSync(resolve(root, '../dsh-container'), adapter, { recursive: true, filter: file => !file.split('/').includes('node_modules') })
+  const web = join(program, 'runtime/adapters/dsh-web/lib')
+  mkdirSync(web, { recursive: true })
+  const outputs = ['container-webserver.mjs', 'container-web-app.mjs']
+  writeFileSync(join(web, 'build.outputs.json'), JSON.stringify({ schemaVersion: 1, files: outputs }))
+  for (const file of outputs) writeFileSync(join(web, file), 'export {}')
+  mkdirSync(join(program, 'platform/plugin/lib'), { recursive: true })
+  const npm = join(program, 'packages/tooling/hep-deploy/build/build-npm.mts')
+  mkdirSync(dirname(npm), { recursive: true })
+  writeFileSync(npm, 'export {}')
+  mkdirSync(join(program, 'packages/host/hep-context/contracts'), { recursive: true })
+  const paths = join(program, pathsContract)
+  cpSync(resolve(root, '../../..', pathsContract), paths)
+  for (const file of runtimeFiles) writeFileSync(join(program, 'platform/plugin/lib', file), 'export {}')
+  const fingerprint = () => standardImage({ adapter }).build_fingerprint
+  const original = fingerprint()
+  const mounted = ['sdk-module-links.mts', 'sdk-preset.mts', 'sdk-profile.patch.yml', 'sdk-runner.mts', 'sdk-task.mts']
+  for (const file of mounted) writeFileSync(join(adapter, file), 'changed bind-mount source')
+  const beforePaths = readFileSync(paths)
+  writeFileSync(paths, Buffer.concat([beforePaths, Buffer.from('\nexport const pathsFixture = true\n')]))
+  assert.equal(fingerprint(), original)
+  const staged = join(program, 'staged')
+  stageStandalone(staged, program)
+  for (const file of ['sdk-preset.mts', 'sdk-profile.patch.yml']) assert.equal(readFileSync(join(staged, file), 'utf8'), 'changed bind-mount source')
+  assert.equal(existsSync(join(staged, 'dependencies')), false)
+  writeFileSync(join(adapter, 'standalone-deps/package-lock.json'), '{}')
+  assert.notEqual(fingerprint(), original)
+
 })
 
 test('重建 Web 制品保留硬链接快照和已发布的旧分块', t => {

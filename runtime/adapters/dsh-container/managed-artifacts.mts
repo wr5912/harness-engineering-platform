@@ -1,10 +1,10 @@
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { workspaceLocalRelativePath } from '../../../platform/paths.mts'
-import { businessArtifacts, copyBusinessArtifact, inspectBusinessArtifact } from '../../../platform/deploy/agent/artifact-groups.mts'
-import { managedBusinessOutputs } from '../../../platform/deploy/business-build.mts'
-import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '../../../platform/deploy/manifest.mts'
-import { dataPath } from '../../../platform/plugin/src/tasks/files.ts'
+import { workspaceLocalRelativePath } from '../../../packages/host/hep-context/contracts/paths.ts'
+import { businessArtifacts, copyBusinessArtifact, inspectBusinessArtifact } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
+import { managedBusinessOutputs } from '@harness-engineering-platform/hep-deploy/business-build'
+import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '@harness-engineering-platform/hep-deploy/manifest'
+import { dataPath } from '../../../packages/host/hep-assets/contracts/asset-files.ts'
 
 export const managedProjectionExcluded = ['.git', '.local', 'node_modules']
 export const managedProjectionDirectory = workspaceLocalRelativePath('business-sources', 'managed-projections')

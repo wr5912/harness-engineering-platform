@@ -21,7 +21,9 @@ description: 实施已授权的 DSH Harness 工程平台、通用 CLI 和 Runtim
 
 优先复用 DSH 和本仓库已有能力。按根级工程语言取向维护源码与构建制品，检查同一变化直接影响的调用方、配置与消费者。
 
-打包、部署、增量更新或安装目录迁移使用[部署入口](../../../platform/deploy/AGENTS.md)。先在真实工作树验证受影响路径，再按固定来源构建和验收受影响的安装或回退路径。
+设计、评审或调试 Cordis 插件时，使用 DSH 官方 `cordis-plugin-development`。调整 Loader 装配、Preset 或 realm 时，使用 `editing-cordis-compositions`，按需查阅 `cordis-composition-reference`。版本及适用范围见 [DSH 插件分包规则](../../../docs/adr/0009-dsh-plugin-packages.md#硬校验与验收)。在目标 Runtime 核对服务键、装载位置和卸载行为。
+
+打包、部署、增量更新或安装目录迁移使用[部署入口](../../../packages/tooling/hep-deploy/AGENTS.md)。先在真实工作树验证受影响路径，再按固定来源构建和验收受影响的安装或回退路径。
 
 涉及 MCP 组合编排资产开发时，通过管理助手 HOME 的 [mcp-composition 公开入口](https://github.com/wr5912/platform-manager-dsh-home/blob/main/skills/mcp-composition/SKILL.md)交接业务目标、允许范围及当前编排身份，由其返回资产变更与分层验证回执。通用执行器、装载或接口缺口由研发处理，再回到管理助手复验；未知回执先查询原结果，不重放调用。接口、组件及执行事实以源码和实际回执为准，不读取业务 Skill 的私有方法或另存一套。
 

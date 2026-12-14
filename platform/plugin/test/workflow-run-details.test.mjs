@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { workflowRuns } from '../src/mcp/workflow-runs.ts'
+import { workflowRuns } from '@harness-engineering-platform/hep-mcp/workflow-runs'
 
 const id = 'run-00000000-0000-4000-8000-000000000001'
 function fixture(t, record) {
@@ -22,8 +22,10 @@ test('组合摘要只公布真正可读的明细节点，结构与进度节点�
     'root/baseline/assets[0]/report': { status: 'completed' },
     'root/baseline/assets[0]/readiness': { status: 'completed' },
     'root/reachability/mode/explicit': { status: 'completed' },
-  }, result: { checks: { baseline: { items: [{ assetId: 9106, status: 'ready' }] } } } })
+  }, version: { versionId: 'v1', definition: { toolName: 'inspection_baseline' } },
+  result: { checks: { baseline: { items: [{ assetId: 9106, status: 'ready' }] } } } })
   const before = readFileSync(f.file, 'utf8'), summary = f.runs.summary(id)
+  assert.equal(summary.version.toolName, 'inspection_baseline')
   assert.equal(summary.nodes_summary.total, 6)
   assert.deepEqual(summary.detail_nodes.baseline, ['root/baseline', 'root/baseline/assets[0]'])
   assert.deepEqual(summary.detail_nodes.reachability, [])

@@ -1,23 +1,24 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import childProcess, { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { linkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { setEnvironment } from '../env/config.mts'
-import { workspaceLocalPath } from '../paths.mts'
-import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '../store/core.mts'
-import { runGc, storageReport } from '../store/gc.mts'
-import { createStore, readDatabaseUrl } from '../store/store.mts'
+import { setEnvironment } from '../../packages/host/hep-context/contracts/environment.ts'
+import { workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
+import { planDocker } from '../../packages/tooling/hep-deploy/gc-docker.mts'
+import { runGc, storageReport } from '@harness-engineering-platform/hep-deploy/storage-gc'
+import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
+import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 
 const require = createRequire(new URL('../plugin/package.json', import.meta.url))
 const { sql } = require('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const postgres = process.env.HEP_TEST_POSTGRES_IMAGE
 const runtime = process.env.HARNESS_TEST_DSH_IMAGE
-const hep = fileURLToPath(new URL('../hep.mts', import.meta.url))
+const hep = fileURLToPath(new URL('../../apps/cli/hep.mts', import.meta.url))
 
 function fixture(t: TestContext, cleanup = true) {
   const root = mkdtempSync(join(tmpdir(), 'hep-gc-runtime-'))
@@ -37,17 +38,25 @@ function put(path: string, text: string) {
 
 test('统一入口按类标注逻辑容量与安装阈值，并保留符号链接和硬链接边界', t => {
   const roots = fixture(t)
-  const evidence = put(join(roots.controlRoot, '.hep-lab/evidence/report.json'), 'evidence')
+  const evidence = put(join(roots.controlRoot, '.hep/evidence/report.json'), 'evidence')
   const run = put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), 'run')
   linkSync(run, join(dirname(run), 'second'))
   symlinkSync(evidence, join(dirname(run), 'link'))
+  const operation = put(join(roots.controlRoot, '.hep/operations/fixture/install/tmp-copy'), 'copy')
+  linkSync(operation, join(dirname(operation), 'duplicate-link'))
+  symlinkSync(dirname(run), join(dirname(operation), 'foreign'))
   put(workspaceLocalPath(roots.dataRoot, 'artifacts', 'mcp-contracts', 'contract.json'), 'lkg')
   setEnvironment({ root: roots.programRoot, entries: ['HEP_STORAGE_WARN_BYTES=10'] })
   const report = storageReport(roots)
   assert.deepEqual(report.classes.evidence, { files: 1, bytes: 8 })
   assert.deepEqual(report.classes.run, { files: 1, bytes: 3 })
   assert.deepEqual(report.classes.lkg, { files: 1, bytes: 3 })
-  assert.equal(report.totalBytes, 14)
+  assert.deepEqual(report.classes.operation, { files: 1, bytes: 4 })
+  assert.equal(report.totalBytes, 18)
+  assert.equal(report.filesystems.length, 1)
+  assert.deepEqual(report.filesystems[0].paths, [roots.programRoot, roots.dataRoot, roots.controlRoot,
+    join(roots.controlRoot, '.hep/operations')])
+  assert.ok(report.filesystems[0].availableBytes >= 0)
   assert.equal(report.warnBytes, 10)
   assert.match(report.warnings[0], /超过阈值/)
   const output = execFileSync(process.execPath, [hep, 'doctor', 'storage', '--root', roots.programRoot, '--data-root', roots.dataRoot,
@@ -56,6 +65,46 @@ test('统一入口按类标注逻辑容量与安装阈值，并保留符号链�
 })
 
 const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+test('GC 保留停止容器引用的无端点网络', t => {
+  const roots = fixture(t)
+  const created = '2026-01-01T00:00:00.000Z'
+  const label = { 'io.hep.workspace': roots.workspace, 'io.hep.retention': 'ephemeral' }
+  const network = (name: string, id: string, flags = {}) => ({ name, id: id.repeat(64), created, labels: { ...label, ...flags }, endpoints: {} })
+  const byId = network('by-id', 'a')
+  const byName = network('by-name', 'b')
+  const detached = network('detached', 'c')
+  const pinned = network('pinned', 'd', { 'io.hep.pin': 'true' })
+  const postgres = network('postgres', 'e', { 'io.hep.component': 'postgres' })
+  const byMode = network('by-mode', '1')
+  const networks = [byId, byName, detached, pinned, postgres, byMode]
+  const stopped = 'f'.repeat(64)
+  const mock = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[]) => {
+    assert.equal(file, 'docker')
+    const [kind, command, ...options] = args
+    if (command === 'ls' && kind === 'network') return networks.map(row => row.id).join('\n')
+    if (command === 'ls' && kind === 'container' && !options.includes('--filter')) {
+      assert.ok(options.includes('--all'))
+      return stopped
+    }
+    if (command === 'ls') return ''
+    if (kind === 'network' && command === 'inspect') return networks.map(row => JSON.stringify(row)).join('\n')
+    if (kind === 'container' && command === 'inspect' && options.includes(stopped)) {
+      return JSON.stringify({ image: 'sha256:fixture', networkMode: byMode.id,
+        networks: { renamed: { NetworkID: byId.id }, 'by-name': { NetworkID: '' } } })
+    }
+    assert.fail(`unexpected Docker call: ${args.join(' ')}`)
+  })
+  syncBuiltinESMExports()
+  try {
+    const candidates = planDocker({ workspace: roots.workspace, dataRoot: roots.dataRoot, registrations: new Set(), references: [],
+      now: Date.parse('2026-01-10T00:00:00.000Z') })
+    assert.deepEqual(candidates.map(row => [row.kind, row.id]), [['network', detached.id]])
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
 
 test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资源', { skip: !postgres || !runtime, timeout: 150_000 }, async t => {
   const roots = fixture(t, false)
@@ -104,9 +153,9 @@ test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资�
   const pinnedReleaseImage = makeImage('pinned-release')
   const pinnedDirectoryImage = makeImage('pinned-directory')
   const releasedImage = makeImage('recent-release-manifest')
-  put(join(roots.controlRoot, '.hep-lab/workspace.lock.previous.yaml'), JSON.stringify({ image: { id: locked.id } }))
+  put(join(roots.controlRoot, '.hep/workspace.lock.previous.yaml'), JSON.stringify({ image: { id: locked.id } }))
   function release(name: string, ageDays: number, image: string, pinned = false) {
-    const directory = join(roots.controlRoot, '.hep-lab/releases', name)
+    const directory = join(roots.controlRoot, '.hep/releases', name)
     put(join(directory, 'release.manifest.yaml'), JSON.stringify({
       status: 'completed', finishedAt: new Date(Date.now() - ageDays * 86_400_000).toISOString(), pinned, image: { id: image },
     }))

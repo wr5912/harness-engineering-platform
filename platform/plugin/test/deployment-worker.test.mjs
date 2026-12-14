@@ -4,11 +4,11 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSyn
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { fixture, write } from '../../deploy/test/agent-fixture.mjs'
-import { pdfBytes } from './document-fixtures.mjs'
-import { zipExtract } from '../../deploy/fsutil.mts'
+import { fixture, write } from '../../../packages/tooling/hep-deploy/test/agent-fixture.mjs'
+import { pdfBytes } from '../../../tests/support/fixtures/document-fixtures.mjs'
+import { zipExtract } from '@harness-engineering-platform/hep-deploy/fsutil'
 
-const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
+const deliveryRoot = fileURLToPath(new URL('../../../packages/host/hep-delivery/', import.meta.url))
 
 function runWorker(worker, command, input) {
   return new Promise((resolve, reject) => {
@@ -35,15 +35,14 @@ function runWorker(worker, command, input) {
 }
 
 test('真实构建的导出 Worker 移动位置后通过 IPC 预览和离线打包，资源按显式程序根装配', async t => {
-  const artifact = join(pluginRoot, 'lib/agent-deployment-worker.js')
-  assert.ok(existsSync(artifact), '请先运行 platform/plugin 的 pnpm build，测试直接使用其真实 Worker 制品')
+  const artifact = join(deliveryRoot, 'lib/worker.js')
+  assert.ok(existsSync(artifact), '请先构建程序，测试直接使用 H08 的真实私有 Worker 制品')
   const f = fixture(t), relocated = join(f.root, 'relocated-worker')
   mkdirSync(relocated)
   write(join(relocated, 'package.json'), '{"type":"module"}\n')
-  symlinkSync(join(pluginRoot, 'node_modules'), join(relocated, 'node_modules'), 'dir')
-  const worker = join(relocated, 'agent-deployment-worker.js')
+  symlinkSync(join(deliveryRoot, 'node_modules'), join(relocated, 'node_modules'), 'dir')
+  const worker = join(relocated, 'worker.js')
   copyFileSync(artifact, worker)
-  copyFileSync(join(pluginRoot, 'lib/document-parser-worker.js'), join(relocated, 'document-parser-worker.js'))
   const reference = 'https://docs.example.test/reference/guide.pdf'
   write(join(f.candidate, 'dsh/workspace/AGENTS.md'), `# 已保存业务\n\n[运行规则](${reference})\n`)
   write(join(f.candidate, 'dsh/workspace/knowledge/guide.pdf'), pdfBytes(['真实构建离线参考资料']))
