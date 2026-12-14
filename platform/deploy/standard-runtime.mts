@@ -53,7 +53,8 @@ if (contract.reuseDefault) {
     if (contract.role === 'managed' && installed.some(path => path.endsWith('/node_modules/' + name))) throw new Error('共享标准 Runtime 不允许包含 MCP 服务端依赖：' + name);
   }
   const nativeStore = readdirSync('/opt/dsh/node_modules/.pnpm');
-  for (const name of [...${JSON.stringify(platformMcpServerPackages)}, '@modelcontextprotocol/server-everything', '@modelcontextprotocol/server-filesystem']) {
+  // @modelcontextprotocol/server 是 DSH 官方可选 cua-mcp 的原生运行依赖。
+  for (const name of ['@modelcontextprotocol/node', '@modelcontextprotocol/server-everything', '@modelcontextprotocol/server-filesystem']) {
     if (nativeStore.some(entry => entry.startsWith(name.replace('/', '+') + '@'))) {
       throw new Error('共享标准 Runtime 的原生 DSH 不允许包含 MCP 服务端测试依赖：' + name);
     }

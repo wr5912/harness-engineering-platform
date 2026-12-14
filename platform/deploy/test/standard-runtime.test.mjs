@@ -118,35 +118,42 @@ test('原生 DSH 交付裁剪只删除 MCP 服务端测试依赖', t => {
   const client = join(root, 'packages/mcp/mcp-client')
   const modules = join(client, 'node_modules/@modelcontextprotocol')
   const store = join(root, 'node_modules/.pnpm')
-  const serverEntry = join(store, '@modelcontextprotocol+server@2.2.0')
-  const clientEntry = join(store, '@modelcontextprotocol+client@2.2.0')
+  const serverEntry = join(store, '@modelcontextprotocol+node@2.0.0')
+  const clientEntry = join(store, '@modelcontextprotocol+client@2.0.0')
+  const nativeServerEntry = join(store, '@modelcontextprotocol+server@2.2.0')
   write(join(serverEntry, 'package.json'), '{}')
   write(join(clientEntry, 'package.json'), '{}')
+  write(join(nativeServerEntry, 'package.json'), '{}')
   write(join(client, 'package.json'), JSON.stringify({
-    dependencies: { '@modelcontextprotocol/client': '2.2.0' },
-    devDependencies: { '@modelcontextprotocol/server': '2.2.0' },
+    dependencies: { '@modelcontextprotocol/client': '2.0.0' },
+    devDependencies: { '@modelcontextprotocol/node': '2.0.0' },
   }))
   write(join(modules, 'client/package.json'), '{}')
-  symlinkSync(serverEntry, join(modules, 'server'), 'dir')
+  symlinkSync(serverEntry, join(modules, 'node'), 'dir')
   write(join(f.root, 'audit-bin/npm'), '#!/bin/sh\nexit 0\n', 0o755)
+  write(join(f.root, 'audit-bin/python3'), '#!/bin/sh\nexit 0\n', 0o755)
   const input = runtimeDependencyProbe({ agents: [], node: {}, imports: [], python: [] })
     .replace("'/opt/dsh/node_modules/.pnpm'", JSON.stringify(store))
-  const probe = spawnSync(process.execPath, ['--input-type=module'], { input, encoding: 'utf8', env: { ...process.env, PATH: join(f.root, 'audit-bin') + ':' + process.env.PATH } })
+  const runProbe = () => spawnSync(process.execPath, ['--input-type=module'], { input, encoding: 'utf8', env: { ...process.env, PATH: join(f.root, 'audit-bin') + ':' + process.env.PATH } })
+  const probe = runProbe()
   assert.equal(probe.status, 1, probe.stderr)
-  assert.match(probe.stderr, /原生 DSH.*@modelcontextprotocol\/server/)
+  assert.match(probe.stderr, /原生 DSH.*@modelcontextprotocol\/node/)
 
   const script = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/omit-dsh-mcp-test-deps.mjs', import.meta.url))
   const prune = () => spawnSync(process.execPath, [script, root], { encoding: 'utf8' })
-  write(join(root, 'package.json'), '{"optionalDependencies":{"@modelcontextprotocol/server":"2.2.0"}}')
-  assert.match(prune().stderr, /运行时依赖.*@modelcontextprotocol\/server/)
+  write(join(root, 'package.json'), '{"optionalDependencies":{"@modelcontextprotocol/node":"2.0.0"}}')
+  assert.match(prune().stderr, /运行时依赖.*@modelcontextprotocol\/node/)
   assert.ok(existsSync(serverEntry))
   write(join(root, 'package.json'), '{}')
   const result = prune()
   assert.equal(result.status, 0, result.stderr)
   assert.ok(!existsSync(serverEntry))
-  assert.ok(!existsSync(join(modules, 'server')))
+  assert.ok(!existsSync(join(modules, 'node')))
   assert.ok(existsSync(clientEntry))
   assert.ok(existsSync(join(modules, 'client')))
+  assert.ok(existsSync(nativeServerEntry))
+  const verified = runProbe()
+  assert.equal(verified.status, 0, verified.stderr)
 })
 
 test('标准依赖版本或完整性摘要未锁定即失败', t => {
@@ -180,6 +187,11 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   write(join(runtime, 'package.json'), JSON.stringify({ version: dshVersion, packageManager }))
   write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies: { '@deepseek-ai/cordis': '4.1.0' } }))
   write(join(runtime, 'node_modules/@deepseek-ai/cordis/package.json'), JSON.stringify({ name: '@deepseek-ai/cordis', version: '4.1.0' }))
+  for (const version of ['18.3.1', '19.3.1']) {
+    write(join(runtime, `node_modules/.pnpm/react@${version}/node_modules/react/package.json`), JSON.stringify({ name: 'react', version }))
+  }
+  write(join(runtime, 'apps/web/node_modules/.keep'), '')
+  symlinkSync(join(runtime, 'node_modules/.pnpm/react@19.3.1/node_modules/react'), join(runtime, 'apps/web/node_modules/react'), 'dir')
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
     commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: dshVersion, repository: 'https://example.test/dsh.git',
     package_manager: packageManager, pnpm_lock_sha256: createHash('sha256').update(lock).digest('hex'),
@@ -188,8 +200,12 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   delete process.env.HEP_DSH_DECLARATIONS_ROOT
   t.after(() => { if (explicit !== undefined) process.env.HEP_DSH_DECLARATIONS_ROOT = explicit })
   symlinkSync(runtime, join(f.program, 'runtime/dsh'))
-  write(join(f.candidate, 'dsh/managed/package.json'), JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4' } }))
+  const plugin = join(f.candidate, 'dsh/managed/package.json')
+  write(plugin, JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4', react: '^19.3.1' } }))
   assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [])
+  write(plugin, JSON.stringify({ peerDependencies: { react: '^18.0.0' } }))
+  assert.match(checkRuntimePeerDependencies(f.program, f.data)[0].message, /react .*锁定 Runtime 19\.3\.1/)
+  write(plugin, JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4' } }))
   const outside = join(f.root, 'foreign-package')
   write(join(outside, 'package.json'), JSON.stringify({ name: '@deepseek-ai/foreign', version: '1.0.0' }))
   symlinkSync(outside, join(runtime, 'node_modules/@deepseek-ai/foreign'))

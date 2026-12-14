@@ -1,4 +1,4 @@
-import { globSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { declarationsRoot, readDshLock } from '../../dsh/source.mts'
@@ -20,14 +20,15 @@ export function runtimePeerDependencyFindings(programRoot: string, candidates: C
     if (versions.has(name)) return versions.get(name)
     if (!name.startsWith('@deepseek-ai/') && name !== 'react' && name !== 'react-dom') return undefined
     dsh ??= realpathSync(declarationsRoot(programRoot, readDshLock(programRoot)))
-    closure ??= installationClosure(join(dsh, 'apps/cli/package.json'), [dsh])
-    const installed = closure.get(name)
-    let version = installed ? json<Package>(join(installed, 'package.json')).version : undefined
-    if (!version && (name === 'react' || name === 'react-dom')) {
-      const browser = new Set(globSync(`node_modules/.pnpm/${name}@*/node_modules/${name}/package.json`, { cwd: dsh })
-        .map(file => json<Package>(join(dsh!, file)).version).filter(Boolean))
-      if (browser.size === 1) version = [...browser][0]
+    let installed: string | undefined
+    if (name === 'react' || name === 'react-dom') {
+      const manifest = join(dsh, 'apps/web/node_modules', name, 'package.json')
+      if (existsSync(manifest)) installed = installationClosure(manifest, [dsh]).get(name)
+    } else {
+      closure ??= installationClosure(join(dsh, 'apps/cli/package.json'), [dsh])
+      installed = closure.get(name)
     }
+    const version = installed ? json<Package>(join(installed, 'package.json')).version : undefined
     versions.set(name, version)
     return version
   }
