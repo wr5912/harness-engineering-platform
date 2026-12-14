@@ -5,6 +5,7 @@ import { retiredResearchAction } from './action-status.ts'
 import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { load as loadYaml } from 'js-yaml'
+import { nativeHarnessBundle } from './version-source.ts'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
@@ -202,12 +203,14 @@ async function agentDescription(root: string, payload: JsonMap, signal?: AbortSi
   const harness = detail.harness
   const asset = harness.agent && typeof harness.agent === 'object' && !Array.isArray(harness.agent) ? harness.agent as JsonMap : {}
   const loadable = harness.loadable_assets && typeof harness.loadable_assets === 'object' && !Array.isArray(harness.loadable_assets) ? harness.loadable_assets as JsonMap : {}
-  const presetRoot = typeof loadable.preset_root === 'string' ? loadable.preset_root : 'dsh/presets'
+  const native = harness.schema_version === '2.0'
+  const presetRoot = native ? `${nativeHarnessBundle(loadable.profile)}/presets`
+    : typeof loadable.preset_root === 'string' ? loadable.preset_root : 'dsh/presets'
   const presetId = typeof loadable.preset_id === 'string' ? loadable.preset_id : agentId
-  const presetFile = dataPath(base, `${presetRoot}/${presetId}/preset.yml`)
+  const presetFile = dataPath(base, `${presetRoot}/${presetId}/${native ? 'agent.cordis.yml' : 'preset.yml'}`)
   const preset = existsSync(presetFile) ? readYamlMap(detail.repository, presetFile) : {}
   const workspace = typeof loadable.workspace === 'string' ? loadable.workspace : 'dsh/workspace'
-  const prefix = `${workspace}/.agents/skills/`
+  const prefix = native ? 'dsh/skills/' : `${workspace}/.agents/skills/`
   const skills = candidateFiles(source.candidate).filter(path => path.startsWith(prefix) && path.endsWith('/SKILL.md')).map(path => {
     const skillId = path.slice(prefix.length, -'/SKILL.md'.length)
     const content = readFileSync(dataPath(base, path), 'utf8')

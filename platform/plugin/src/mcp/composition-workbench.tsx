@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode, type RefObject } from 'react'
 import { Modal, useModalLayer } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** 在原工作面展开，画布与编辑器不随全屏切换重新挂载。 */
-export function useCompositionFullscreen(detail: RefObject<HTMLElement>, active: boolean) {
+export function useCompositionFullscreen(detail: RefObject<HTMLElement | null>, active: boolean) {
   const [fullscreen, setFullscreen] = useState(false)
   useModalLayer(detail, fullscreen && active, () => setFullscreen(false))
   useEffect(() => { if (!active) setFullscreen(false) }, [active])

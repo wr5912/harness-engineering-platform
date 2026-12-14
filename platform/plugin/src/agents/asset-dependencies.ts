@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { candidateDigest, candidateFiles, dataPath } from '../tasks/files.ts'
 import { businessSourceSelector, runtimeSource } from './business-source.ts'
+import { businessPluginDirectory } from './version-source.ts'
 import { businessAssetRootExclusions } from '../business-identity.ts'
 import { programRoot } from '../workspace.ts'
 import { assertRuntimeCandidateOrigin } from '../models/harness-runtime.ts'
@@ -44,7 +45,9 @@ function readNodeManifest(path: string) {
   catch (error) { throw new Error(`无法读取依赖声明 ${path}：${error instanceof Error ? error.message : String(error)}`) }
 }
 function declarations(candidate: string, rootExclusions: string[]): Declaration[] {
-  const files = candidateFiles(candidate, omitted, rootExclusions).filter(path => /^dsh\/(?:managed|workspace)\//.test(path))
+  const pluginPrefix = businessPluginDirectory(candidate) + '/'
+  const files = candidateFiles(candidate, omitted, rootExclusions).filter(path => path.startsWith(pluginPrefix)
+    || (pluginPrefix === 'dsh/managed/' ? path.startsWith('dsh/workspace/') : path.startsWith('dsh/skills/')))
   const folders = new Map<string, string[]>()
   for (const path of files) if (/\/(?:package\.json|requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(path)) {
     const directory = dirname(path), names = folders.get(directory) ?? []; names.push(path); folders.set(directory, names)
@@ -85,7 +88,7 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
     }))
     const root = programRoot()
     if (expected.image_id) {
-      const node = Object.fromEntries(declared.filter(item => item.path.startsWith('dsh/workspace/') && item.manifest)
+      const node = Object.fromEntries(declared.filter(item => /^(?:dsh\/workspace|dsh\/skills)\//.test(item.path) && item.manifest)
         .map(({ path, manifest }) => [path, Object.fromEntries(Object.entries(manifest.dependencies ?? {})
           .filter(([name]) => !Object.hasOwn(manifest.optionalDependencies ?? {}, name)))]))
       const python = [...new Set(declared.flatMap(item => item.requirements))]

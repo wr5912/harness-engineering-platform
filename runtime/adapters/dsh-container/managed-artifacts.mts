@@ -4,14 +4,15 @@ import { workspaceLocalRelativePath } from '../../../platform/paths.mts'
 import { businessArtifacts, copyBusinessArtifact, inspectBusinessArtifact } from '../../../platform/deploy/agent/artifact-groups.mts'
 import { managedBusinessOutputs } from '../../../platform/deploy/business-build.mts'
 import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '../../../platform/deploy/manifest.mts'
+import { businessPluginDirectory } from '../../../platform/plugin/src/agents/version-source.ts'
 import { dataPath } from '../../../platform/plugin/src/tasks/files.ts'
 
 export const managedProjectionExcluded = ['.git', '.local', 'node_modules']
 export const managedProjectionDirectory = workspaceLocalRelativePath('business-sources', 'managed-projections')
-const managedPrefix = 'dsh/managed/'
 
 /** 模型锁缺件与已验证的生成结果共用容器内装载路径。 */
 export function managedPayloads(candidate: string, dataRoot: string, sourceRef?: string, sourcePath?: string) {
+  const managedPrefix = businessPluginDirectory(candidate) + '/'
   const files = new Map<string, { sha256: string; sourcePath: string }>()
   const assets = businessArtifacts(candidate, dataRoot)
   for (const [relative, artifact] of assets) {
@@ -26,12 +27,12 @@ export function managedPayloads(candidate: string, dataRoot: string, sourceRef?:
 }
 
 /** 宿主状态按逻辑路径来核对原始来源，启动时则校验已物化的同一对象。 */
-export function managedSourceOverlay(candidate: string, dataRoot: string, managed: string, sourceRef?: string, sourcePath?: string) {
+export function managedSourceOverlay(candidate: string, dataRoot: string, managed: string, sourceRef?: string, sourcePath?: string, container = '/opt/dsh-managed') {
   const payloads = managedPayloads(candidate, dataRoot, sourceRef, sourcePath)
   if (!payloads.size) return
-  if (managed === join(candidate, 'dsh/managed')) return {
+  if (managed === join(candidate, businessPluginDirectory(candidate))) return {
     excluded: managedProjectionExcluded,
-    files: [...payloads].map(([path, artifact]) => ({ path: '/opt/dsh-managed/' + path, sha256: artifact.sha256 })),
+    files: [...payloads].map(([path, artifact]) => ({ path: container + '/' + path, sha256: artifact.sha256 })),
   }
   for (const [path, artifact] of payloads) {
     const file = dataPath(managed, path)
@@ -46,7 +47,7 @@ function assertProjection(path: string, entries: FileEntry[]) {
 }
 
 export function prepareManagedMount(candidate: string, dataRoot: string, dryRun = false, sourceRef?: string, sourcePath?: string) {
-  const managed = dataPath(candidate, 'dsh/managed')
+  const managed = dataPath(candidate, businessPluginDirectory(candidate))
   const payloads = managedPayloads(candidate, dataRoot, sourceRef, sourcePath)
   if (!payloads.size || dryRun) return { managed }
   const entries = collectEntries(managed, managedProjectionExcluded).filter(entry => !payloads.has(entry.path))

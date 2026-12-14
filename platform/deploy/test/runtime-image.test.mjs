@@ -8,6 +8,7 @@ import { rollbackRuntimeInstance, updateRuntimeInstance } from '../runtime-image
 import { prepareResilienceProgram } from '../../test/resilience-program.mts'
 
 const repo = new URL('../../..', import.meta.url).pathname
+const { cli_version: dshVersion } = JSON.parse(readFileSync(join(repo, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
 const selectedPython = process.env.HEP_PYTHON
 assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运行测试')
 const identityResult = spawnSync(selectedPython, [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', 'linux/amd64'], { encoding: 'utf8' })
@@ -37,7 +38,7 @@ const args = process.argv.slice(2), state = JSON.parse(readFileSync(process.env.
 appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(args)+'\\n')
 if (args[0]==='version') { console.log(JSON.stringify({Os:'linux',Arch:'amd64'})); process.exit(0) }
 if (args[0] === 'run' && args.at(-2) === '/opt/dsh/apps/cli/lib/bin.js' && args.at(-1) === '--version'
-  && state.images.some(image => image.Id === args.at(-3))) { console.log('0.2.2-rc.2'); process.exit(0) }
+  && state.images.some(image => image.Id === args.at(-3))) { console.log(${JSON.stringify(dshVersion)}); process.exit(0) }
 const probeIndex = args.lastIndexOf('-e');
 if (args[0] === 'run' && probeIndex > 0 && state.images.some(image => image.Id === args[probeIndex - 1])) {
   const image = state.images.find(image => image.Id === args[probeIndex - 1]);

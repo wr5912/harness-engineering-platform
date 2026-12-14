@@ -15,7 +15,7 @@ import { defaultProgramRoot } from '../../../paths.mts'
 import { managedModelCredential } from '../../../env/model-credential.mts'
 
 export const name = 'hep-business-control'
-export const inject = ['hepModules', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm', 'agentDefaultModel']
+export const inject = ['hepModules', 'connection', 'webServer', 'modelController', 'settingsController', 'credentials', 'llm', 'agentDefaultModel']
 
 export function apply(ctx: Context) {
   const modules = ctx.hepModules
@@ -71,7 +71,7 @@ export function apply(ctx: Context) {
   modules.register(ctx, 'agents', managedRpc(assetRoot, notify, 'agents', agents))
   modules.register(ctx, 'instances', managedRpc(assetRoot, notify, 'instances', createInstancesHandler(assetRoot, modelProjection)))
   modules.register(ctx, 'models', managedRpc(assetRoot, notify, 'models', createModelsHandler(assetRoot, {
-    modelCatalog: () => ctx.sessionController.modelCatalog(),
+    modelCatalog: () => ctx.modelController.catalog(),
     settingsNamespaces: () => ctx.settingsController.describe().namespaces,
     modelIssues: catalog => modelCompatibilityIssues(catalog, ctx.settingsController),
     providerReadiness: providers => modelProviderReadiness(providers, {

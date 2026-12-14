@@ -44,8 +44,8 @@ if [ -z "${HEP_NODE:-}" ]; then
   fi
 fi
 HEP_NODE=$(hep_env_absolute "$HEP_NODE")
-if [ -z "$HEP_NODE" ] || ! "$HEP_NODE" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)'; then
-  echo "hep: 需要可执行的 Node.js 24.9 或更新版本" >&2
+if ! hep_interpreter_compatible node "$HEP_NODE"; then
+  echo "hep: 需要可执行的 Node.js ^24.22.3 或 >=26.13.1" >&2
   return 2 2>/dev/null || exit 2
 fi
 if [ "${1:-}" != --node-only ]; then

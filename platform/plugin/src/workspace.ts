@@ -60,10 +60,6 @@ export function managementSessionRoots(assetRoot: string): string[] {
   return [...new Set([workspace.root, ...workspace.legacyRoots, ...previousBusinessRoots, ...previousManagerRoots, scope.manager_workspace_root, scope.roots.business_agents])]
 }
 
-export function workspaceOwnsManagementCwd(assetRoot: string, cwd?: string | null): boolean {
-  return Boolean(cwd && isAbsolute(cwd) && managementSessionRoots(assetRoot).includes(resolve(cwd)))
-}
-
 /** 与 CLI 共用登记归属规则；同名来源不是跨工作区接管实例的依据。 */
 export function workspaceOwnsInstance(assetRoot: string, manifest: Record<string, unknown>): boolean {
   const workspace = workspaceIdentity(assetRoot)

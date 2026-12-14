@@ -1,4 +1,5 @@
-import type { ModelCatalog, ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller'
 
 type ModelRoute = Pick<ModelSelection, 'provider' | 'model'>
 
@@ -9,7 +10,7 @@ function record(value: unknown): Record<string, any> {
 }
 
 /**
- * DSH 的 session modelCatalog 只列出原生可路由组；可配置的
+ * DSH 的 models/catalog 只列出原生可路由组；可配置的
  * llm-pi-ai Provider 仍是平台设置的一部分，必须合并进同一目录，
  * 否则保存的业务默认模型无法被实例投影核对。
  */

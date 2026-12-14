@@ -4,22 +4,25 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { currentExternalDetail, currentExternalList, currentExternalInstance, changeExternalManagement } from '../plugin/src/instances/external/management.ts'
 import { probeExternal } from '../plugin/src/instances/external/adapters.ts'
 import { AgentAccessService } from '../plugin/src/agent-access/service.ts'
 import { readSampleEndpoints } from './endpoints.mts'
+import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 
 if (!process.argv[2] || !process.argv[3] || !process.argv[4]) throw new Error('用法：dsh-setup <隔离数据根> <样本状态目录> <DSH专用凭据文件>')
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), credentialFile = resolve(process.argv[4]), id = 'remote-dsh-sample'
 if (!root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('样本只允许使用独立 .local 数据目录')
 const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
-if (target.commit !== 'ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c' || target.version !== '0.2.2-rc.2') throw new Error('DSH 样本版本与锁定来源不一致')
+const locked = readDshSourceLock(fileURLToPath(new URL('../../', import.meta.url)))
+if (target.commit !== locked.commit || target.version !== locked.cli_version) throw new Error('DSH 样本版本与锁定来源不一致')
 const credentials = workspaceLocalPath(root, 'credentials/external'); mkdirSync(credentials, { recursive: true, mode: 0o700 })
 copyFileSync(credentialFile, join(credentials, 'cross-framework-dsh.json'))
 if (!await currentExternalInstance(root, id)) await changeExternalManagement(root, 'save', { revision: (await currentExternalList(root)).revision, requestId: randomUUID(),
   agent: { id: 'remote-dsh-agent', name: 'DSH 原框架接入样本', system: '本机模拟远程部署', owner: '本项目接入验收' },
-  instance: { id, agentId: 'remote-dsh-agent', name: 'DSH rc.5 源码实例', framework: 'dsh', endpoint: target.endpoint,
+  instance: { id, agentId: 'remote-dsh-agent', name: `DSH ${locked.cli_version} 源码实例`, framework: 'dsh', endpoint: target.endpoint,
     selector: target.selector, credentialRef: 'cross-framework-dsh', managementMode: 'externally-managed', usageMode: 'shared', declaredVersion: target.version, location: '独立容器，模拟远程已有服务' },
   policy: { subjects: ['platform-owner', 'sample-user-a', 'sample-user-b'], actions: ['agent:access', 'session:create', 'session:prompt', 'session:read'], enabled: true } })
 let detail = await currentExternalDetail(root, id)

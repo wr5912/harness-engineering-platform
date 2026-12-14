@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
-import { foldSurface, deriveEventMessage } from '@deepseek-ai/dsh-session/surface'
+import { deriveEventMessage } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
+import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { listRunFiles, readRunEvidenceFile, redactRunText, RunFileError } from '../agents/run-files.ts'
 import { decisionSourceGroup } from './decision-source-group.ts'
+
+const { foldSurface } = await runtimeModule<typeof import('@deepseek-ai/dsh-session-store')>('@deepseek-ai/dsh-session-store')
 
 type JsonMap = Record<string, any>
 export type TraceRole = 'target' | 'judge' | 'analysis' | 'unknown'

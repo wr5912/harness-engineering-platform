@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -253,9 +253,13 @@ test('固定业务来源保留自身依赖锁，不混入当前工作树安装�
 
 test('旧 Experiment Run 来源明确拒绝，并要求迁移到 business 来源', t => {
   const f = businessFixture(t)
+  const service = mkdtempSync(join(tmpdir(), 'business-run-service-'))
+  t.after(() => rmSync(service, { recursive: true, force: true }))
+  symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT, 'platform'), join(service, 'platform'), 'dir')
   const before = workspaceSnapshot(f.root)
   const run = spawnSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', [join(adapter, 'run_record.py'), '--repo', f.root, 'init', '--source', 'experiment:' + id,
-    '--source-ref', f.ref, '--case', 'U-BASIC-001', '--executor', 'api'], { encoding: 'utf8' })
+    '--source-ref', f.ref, '--case', 'U-BASIC-001', '--executor', 'api'], { encoding: 'utf8',
+    env: { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: service } })
   assert.notEqual(run.status, 0)
   assert.match(`${run.stderr}\n${run.stdout}`, /Experiment|experiment|business:/i)
   assert.deepEqual(workspaceSnapshot(f.root), before)

@@ -54,8 +54,8 @@ function bundle(name) {
   write(join(path, 'install/offline/python/site/yaml.py'), '# 外部解释器依赖夹具\n')
   write(join(path, 'install/offline/python/bin/python3'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} -S "$@"\n`, true)
   write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/bin/sh\necho 11.28.5\n', true)
-  write(join(path, 'install/offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.2.2-rc.2")\n')
-  write(join(path, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.2.2-rc.2'}}))
+  write(join(path, 'install/offline/dsh/apps/cli/lib/bin.js'), `console.log(${JSON.stringify(bundledDshVersion)})\n`)
+  write(join(path, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':bundledDshVersion}}))
   write(join(path, 'harness-engineering-platform/platform/interpreters.sh'), readFileSync(new URL('../../interpreters.sh', import.meta.url), 'utf8'))
   write(join(path, 'harness-engineering-platform/platform/runtime-env.sh'), readFileSync(new URL('../../runtime-env.sh', import.meta.url), 'utf8'))
   for (const name of ['paths.mts', 'paths-cli.mts']) {
@@ -549,7 +549,7 @@ if os.environ.get("HEP_TEST_MANAGER_TASK_PREPARE_FAILURE"):
     write(join(offlineProject, 'node_modules/.pnpm/lock.yaml'), lock)
   }
   write(join(assetsDir, 'program/platform/plugin/node_modules/@deepseek-ai/dsh-client-connection/package.json'),
-    JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', version: '0.2.2-rc.2' }))
+    JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', version: bundledDshVersion }))
   repository(program, { '.gitignore': '.local/\nnode_modules/\n', 'platform/deploy/install.sh': '#!/bin/sh\n',
     'runtime/adapters/dsh-container/source.lock.json': '{"package_manager":"pnpm@11.28.5"}',
     [standalone + 'package.json']: '{"dependencies":{}}', [standalone + 'package-lock.json']: '{"packages":{"":{"dependencies":{}}}}',
@@ -913,7 +913,7 @@ test('安装包环境入口复用下载代理开关，DSH 包装入口保留选�
   assert.equal(result.status, 0, result.stderr)
   const lines = result.stdout.trim().split('\n')
   assert.deepEqual(JSON.parse(lines[0]), Array(3).fill('http://127.0.0.1:17897'))
-  assert.equal(lines[1], '0.2.2-rc.2')
+  assert.equal(lines[1], bundledDshVersion)
   assert.deepEqual(JSON.parse(lines[2]), Array(3).fill(null))
   assert.match(result.stderr, /已开启/)
   assert.match(result.stderr, /已关闭/)

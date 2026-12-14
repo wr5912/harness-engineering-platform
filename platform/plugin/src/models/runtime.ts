@@ -20,7 +20,7 @@ const analysisWorkspace = '/work/evaluation-run'
 const runtimeAnchor = existsSync(runtimeManifest) ? runtimeManifest : undefined
 const [nativeLlm, nativeSession] = await Promise.all([
   runtimeModule<typeof import('@deepseek-ai/dsh-llm')>('@deepseek-ai/dsh-llm', runtimeAnchor),
-  runtimeModule<typeof import('@deepseek-ai/dsh-session')>('@deepseek-ai/dsh-session', runtimeAnchor),
+  runtimeModule<typeof import('@deepseek-ai/dsh-session-store')>('@deepseek-ai/dsh-session-store', runtimeAnchor),
 ]).catch(() => [undefined, undefined] as const)
 
 interface ModelIdentity { provider: string; model: string }

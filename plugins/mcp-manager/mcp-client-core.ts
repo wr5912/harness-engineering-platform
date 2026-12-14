@@ -1030,12 +1030,9 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
 
   // 业务只消费 MCP 会话服务，管理 HTTP 路由由显式装配传输的入口提供。
   if (registerTransport) ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler: async (req: any, res: any) => {
-    const rejected = ctx.connection.requestRejection(req)
-    if (rejected) return send(res, rejected, { error: 'unauthorized' })
-    if (config.withManagement) {
-      const admission = ctx.connection.admit(req)
-      if ('rejection' in admission || admission.peer.principal.kind !== 'owner') return send(res, 403, { error: 'management owner required' })
-    }
+    const admission = ctx.connection.admit(req)
+    if ('rejection' in admission) return send(res, admission.rejection, { error: 'unauthorized' })
+    if (config.withManagement && admission.peer.principal.kind !== 'owner') return send(res, 403, { error: 'management owner required' })
     const controller = new AbortController(), signal = controller.signal
     const abort = () => { if (!res.writableFinished) controller.abort() }
     req.once('aborted', abort); res.once('close', abort)

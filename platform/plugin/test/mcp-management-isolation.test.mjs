@@ -8,8 +8,9 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createAssistant } from '../src/assistant/index.ts'
 import { managementSkills } from '../src/assistant/business-assets.ts'
@@ -18,7 +19,7 @@ import { writeMcpFixture } from '../../testkit/mcp.mts'
 const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
 const [{ ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }] = await Promise.all([
-  '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope',
+  '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope',
 ].map(name => import(pathToFileURL(sdkRequire.resolve(name)).href)))
 
 test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具', { timeout: 8000 }, async t => {
@@ -64,9 +65,10 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
   const services = ctx.plugin({ name: 'mcp-management-test-services', apply(inner) {
     inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
     inner.provide('connection', { requestRejection: () => undefined })
+    new MemorySessionDataService(inner)
     new SessionStore(inner)
     new SessionProjectionRegistry(inner)
-    new SystemPrompt(inner, {})
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
   } })
   await services
@@ -79,7 +81,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
   const controller = {
     async create() {
       const id = `management-${agents.size + 1}`
-      const session = ctx.sessions.create(id, { meta: { cwd: root } })
+      const session = await createLiveSession(ctx, { id, meta: { cwd: root } })
       const agent = { id, session, status: 'idle' }
       const scope = createScope(ctx, agent, { parent: preset })
       agent.ctx = scope.ctx

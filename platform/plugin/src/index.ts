@@ -23,7 +23,7 @@ export { background } from './modules/service.ts'
 const WebApp: typeof NativeWebApp = await runtimeModule('@deepseek-ai/dsh-web-app')
 
 export const name = 'harness-platform'
-export const inject = ['connection', 'webServer', 'platformBranding', 'credentials', 'workspaceRegistry', 'workspaceController', 'sessionController', 'settingsController', 'workingDirectory']
+export const inject = ['connection', 'connection.authentication', 'webServer', 'platformBranding', 'credentials', 'workspaceRegistry', 'workspaceController', 'sessionController', 'settingsController', 'workingDirectory']
 export const Config = WebApp.Config
 export type Config = NativeWebApp.Config
 
@@ -38,7 +38,7 @@ export function registerShell(ctx: Context, assetRoot: string, startup: Platform
   modules.register(ctx, 'database', databaseRpc(ctx, databaseEnabled))
   registrationContext.connection.rpc.handle(CHANNEL, modules.dispatch)
   for (const path of ['/healthz', '/readyz']) {
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler(req, res) {
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', handler(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return
       }

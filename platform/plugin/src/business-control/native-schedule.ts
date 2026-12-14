@@ -10,6 +10,25 @@ type NativeTask = {
 }
 export type NativeSchedules = { view(request: { id: string }): Promise<NativeTask | { code: string }> }
 type Authority = (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) => Promise<boolean>
+export class ScheduleConfirmationTimeout extends Error {}
+export type ScheduleDeliveryFailure = 'confirmation_timeout' | 'confirmation_unavailable' | 'receipt_missing' | 'rejected'
+
+/** Only the confirmation wait is extended; signed-request freshness remains unchanged. */
+export async function readScheduleConfirmation<T>(kind: ScheduleAdmission['kind'], signal: AbortSignal,
+  read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const timeout = AbortSignal.timeout(kind === 'admit' ? 8000 : 2500)
+  const pending = AbortSignal.any([signal, timeout])
+  try {
+    pending.throwIfAborted()
+    const result = await read(pending)
+    pending.throwIfAborted()
+    return result
+  } catch (error) {
+    if (timeout.aborted && pending.reason === timeout.reason) throw new ScheduleConfirmationTimeout('日程确认超时')
+    throw error
+  }
+}
+
 const scheduleId = /^schedule-[0-9a-f-]{36}$/
 const promptDigest = (prompt: string) => createHash('sha256').update(prompt).digest('hex')
 
@@ -47,26 +66,34 @@ function readOccurrence(message: CurrentMessage) {
 }
 
 export async function admitScheduledMessage(schedule: NativeSchedules | undefined, authority: Authority, sessionId: string,
-  message: CurrentMessage, signal: AbortSignal): Promise<string | undefined> {
+  message: CurrentMessage, signal: AbortSignal, onFailure?: (code: ScheduleDeliveryFailure) => void): Promise<string | undefined> {
+  const fail = (code: ScheduleDeliveryFailure): undefined => { onFailure?.(code); return undefined }
   const occurrence = readOccurrence(message)
   if (!schedule || !occurrence || typeof occurrence.schedule_id !== 'string' || !scheduleId.test(occurrence.schedule_id)
-    || typeof occurrence.occurrence_at !== 'string' || typeof occurrence.reminder_prompt !== 'string') return
+    || typeof occurrence.occurrence_at !== 'string' || typeof occurrence.reminder_prompt !== 'string') return fail('receipt_missing')
   try {
-    // Native starts the Agent before it persists the inbox receipt.
+    // Native starts the Agent before it persists the inbox receipt. Only the read may be polled.
     for (let attempt = 0; attempt < 10; attempt++) {
       signal.throwIfAborted()
       const task = await schedule.view({ id: occurrence.schedule_id })
       if ('code' in task || task.id !== occurrence.schedule_id || task.prompt !== occurrence.reminder_prompt || task.target.kind !== 'session'
-        || task.target.sessionId !== sessionId || !task.updatedAt) return
+        || task.target.sessionId !== sessionId || !task.updatedAt) return fail('receipt_missing')
       const delivery = task.lastDelivery
       if (delivery?.messageId === message.id) {
-        if (delivery.targetSessionId !== sessionId || delivery.scheduledAt !== occurrence.occurrence_at) return
+        if (delivery.targetSessionId !== sessionId || delivery.scheduledAt !== occurrence.occurrence_at) return fail('receipt_missing')
         const nextAt = task.status === 'active' ? task.scheduledAt : null
+        signal.throwIfAborted()
         const authorized = await authority(sessionId, { kind: 'admit', taskId: task.id, revision: task.updatedAt, nextAt,
           occurrenceAt: delivery.scheduledAt, deliveredAt: delivery.deliveredAt, messageId: message.id, promptDigest: promptDigest(task.prompt) }, signal)
-        return authorized ? task.prompt : undefined
+        signal.throwIfAborted()
+        return authorized ? task.prompt : fail('rejected')
       }
       await delay(50, undefined, { signal })
     }
-  } catch { signal.throwIfAborted() }
+    return fail('receipt_missing')
+  } catch (error) {
+    signal.throwIfAborted()
+    // The server may have recorded the occurrence even if its reply did not arrive. Do not resend it.
+    return fail(error instanceof ScheduleConfirmationTimeout ? 'confirmation_timeout' : 'confirmation_unavailable')
+  }
 }

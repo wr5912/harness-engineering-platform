@@ -4,17 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createDocumentReader } from '../src/assistant/documents.ts'
 
-function fixture(t, files = {}) {
+async function fixture(t, files = {}) {
   const root = mkdtempSync(join(tmpdir(), 'wiki-documents-'))
   const ctx = new Context()
+  new MemorySessionDataService(ctx)
   new SessionStore(ctx)
   t.after(async () => { await ctx.fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
   for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text)
-  const agent = id => ({ id, session: ctx.sessions.create(id, { meta: { cwd: root } }) })
-  const owner = agent('owner'), other = agent('other')
+  const agent = async id => ({ id, session: await createLiveSession(ctx, { id, meta: { cwd: root } }) })
+  const owner = await agent('owner'), other = await agent('other')
   const ref = { attachmentId: 'native-content-digest', name: '附件.txt', bytes: 12 }
   owner.session.append('user/message', { id: 'upload', role: 'user', source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] }, { surfaceOp: 'append' })
   const reads = []
@@ -30,7 +32,7 @@ function fixture(t, files = {}) {
 }
 
 test('当前真实 Session 文件块可读，跨 Session 和任意宿主路径不能读取', async t => {
-  const f = fixture(t)
+  const f = await fixture(t)
   const result = await f.read({ path: '/execution/attachments/knowledge' }, f.owner, f.signal)
   assert.equal(result.source_kind, 'attachment')
   assert.equal(result.filename, '附件.txt')
@@ -44,7 +46,7 @@ test('当前真实 Session 文件块可读，跨 Session 和任意宿主路径�
 
 test('长段连续分页重组无丢字，摘要和来源变更拒绝续读', async t => {
   const text = '知识🙂条目'.repeat(420)
-  const f = fixture(t, { 'long.md': text, 'copy.md': text })
+  const f = await fixture(t, { 'long.md': text, 'copy.md': text })
   const before = readdirSync(f.root)
   let result = await f.read({ path: 'long.md', limit: 512 }, f.owner, f.signal)
   const first = result
@@ -72,7 +74,7 @@ test('长段连续分页重组无丢字，摘要和来源变更拒绝续读', as
 })
 
 test('工作区文档支持相对和绝对路径，拒绝逃逸、符号链接和凭据路径', async t => {
-  const f = fixture(t, { 'guide.txt': '业务规范' })
+  const f = await fixture(t, { 'guide.txt': '业务规范' })
   assert.equal((await f.read({ path: join(f.root, 'guide.txt') }, f.owner, f.signal)).blocks[0].text, '业务规范')
   symlinkSync(join(f.root, 'guide.txt'), join(f.root, 'alias.txt'))
   mkdirSync(join(f.root, '.local'))
@@ -84,7 +86,7 @@ test('工作区文档支持相对和绝对路径，拒绝逃逸、符号链接�
 })
 
 test('附件流必须完整通过校验，取消和未映射路径不会产生部分正文', async t => {
-  const f = fixture(t)
+  const f = await fixture(t)
   f.services.attachments.readFileStream = async function* () { yield Buffer.from('看似正常'); throw new Error('附件摘要不匹配') }
   await assert.rejects(f.read({ path: '/execution/attachments/knowledge' }, f.owner, f.signal), /附件摘要不匹配/)
   f.services.fs.processPathFromHostPath = () => undefined

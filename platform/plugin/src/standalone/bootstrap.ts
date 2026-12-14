@@ -100,6 +100,7 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
   const sdkBase = sdk ? load(readFileSync(join(runtimeDirectory(root), 'sdk-profile.patch.yml'), 'utf8'), { schema: patchSchema }) as any[] : []
   const runtimePatch = [
     { id: 'agent-preset-registry', config: { default: config.presetId } },
+    ...(!sdk ? [{ id: 'authentication-token', disabled: true }] : []),
     { insert: [
       { id: 'legacy-prompt-variables', name: join(runtimeDirectory(root), 'runtime-compat/index.ts') },
       { id: 'standalone-agent', name: join(runtimeDirectory(root), 'standalone-plugin.js'), config: { home, root } },

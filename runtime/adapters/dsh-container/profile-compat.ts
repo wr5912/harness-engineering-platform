@@ -66,13 +66,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const names = managedProfileBundles(manifest)
     const defaults = manifest.dsh?.profile?.bundles?.includes(businessDefaults)
     if (defaults && !names.includes(businessDefaults)) names.push(businessDefaults)
-    if (names.length) {
-      const key = createHash('sha256').update(JSON.stringify(names)).digest('hex').slice(0, 16)
+    const nativeRoot = process.argv[5]
+    const links = nativeRoot ? Object.entries(manifest.dependencies ?? {}).filter(([name, reference]) =>
+      /^[a-z0-9][a-z0-9._-]*$|^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/.test(name)
+      && manifest.dsh?.profile?.bundles?.includes(name) && reference === 'link:./harness-bundle')
+      .map(([name]) => [name, nativeRoot]) : []
+    const targets = [
+      ...(nativeRoot ? names.filter(name => name !== businessDefaults).map(name => [name, join(nativeRoot, 'plugins', name)]) : []),
+      ...(defaults ? [[businessDefaults, '/opt/dsh-adapter/business-web-defaults']] : []),
+      ...links,
+    ]
+    if (names.length || targets.length) {
+      const key = createHash('sha256').update(JSON.stringify(nativeRoot ? targets : names)).digest('hex').slice(0, 16)
       const directory = join(process.argv[4], key)
-      linkManagedProfileBundles(directory, names.filter(name => name !== businessDefaults))
-      if (defaults) {
-        const link = join(directory, businessDefaults)
-        const source = '/opt/dsh-adapter/business-web-defaults'
+      if (!nativeRoot) linkManagedProfileBundles(directory, names.filter(name => name !== businessDefaults))
+      for (const [name, source] of targets) {
+        const link = join(directory, name)
         mkdirSync(dirname(link), { recursive: true })
         try {
           symlinkSync(source, link, 'dir')

@@ -311,5 +311,6 @@ export function AssistantConversation({ useSession, useConversation, renderFacto
   const conversation = useConversation(value => value)
   const active = Boolean(session && (session.running || !session.blank || session.promptAttempted)) || Boolean(conversation?.activeTargets.size)
   const hero = !active
-  return renderFactorySlot('conversation.content', { variant: 'embedded', phase: hero ? 'hero' : 'active', hero })
+  return renderFactorySlot('conversation.content', { variant: 'embedded', phase: hero ? 'hero' : 'active', hero,
+    onWorkspaceSelected: async () => { throw new Error('管理助手只能使用绑定的管理工作区') } })
 }

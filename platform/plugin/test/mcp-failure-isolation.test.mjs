@@ -13,6 +13,7 @@ import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-run
 const [{ Context }, { SystemPrompt }, { ToolRuntime }, { createScope }] = await Promise.all([
   '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
+const { apply: applyNativeTools } = await runtimeModule('@deepseek-ai/dsh-tool-registry-native')
 
 test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 Session，修复后新 Session 恢复工具', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'mcp-failure-isolation-'))
@@ -73,9 +74,10 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   await ctx.plugin({ name: 'fixture-services', apply(inner) {
     inner.provide('agents', {})
     inner.provide('webServer', { register: route => { routes.push(route); return () => {} }, getOrigin: () => origin })
-    inner.provide('connection', { requestRejection: () => undefined })
-    new SystemPrompt(inner, {}); new ToolRuntime(inner)
+    inner.provide('connection', { admit: () => ({ peer: { principal: { kind: 'owner' } } }) })
+    new SystemPrompt(inner, SystemPrompt.Config({})); new ToolRuntime(inner)
   } })
+  await ctx.plugin({ name: 'fixture-native-tools', inject: ['tools'], apply: applyNativeTools })
   await ctx.plugin({ name: 'faulty-mcp', inject: ['tools', 'webServer', 'connection'], apply(inner) {
     Object.defineProperty(inner, 'logger', { value: { warn: message => warnings.push(message) } })
     manager.apply(inner, config)
@@ -186,8 +188,7 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
     const tool = ctx.tools.get(name, agent)
     assert.ok(tool, '已探测并落盘的工具应继续注册到真实 ToolRuntime')
     assert.match(tool.description, /unreachable/)
-    const schema = ctx.tools.schemas(agent).find(item => item.name === name)
-    assert.equal(schema.parameters.type, 'object')
+    assert.equal(tool.parameters.type, 'object')
     const execute = () => tool.execute({}, { agent, callId: 'fixture-echo', signal: AbortSignal.timeout(1500) })
     const beforeCall = upstreamRequests
     await assert.rejects(execute, /MCP 上游不可达（unreachable）/)
@@ -202,7 +203,7 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
     for (let i = 0; i < 500 && !ctx.tools.get(name, drifted); i++) await new Promise(resolve => setTimeout(resolve, 10))
     const changedTool = ctx.tools.get(name, drifted)
     assert.match(changedTool.description, /spec_drift/)
-    assert.ok(!ctx.tools.schemas(drifted).find(item => item.name === name).parameters.required?.includes('label'))
+    assert.ok(!changedTool.parameters.required?.includes('label'))
     const beforeDriftedCall = upstreamRequests
     await assert.rejects(() => changedTool.execute({}, { agent: drifted, callId: 'fixture-drift', signal: AbortSignal.timeout(1500) }), /spec_drift/)
     assert.equal(upstreamRequests, beforeDriftedCall)

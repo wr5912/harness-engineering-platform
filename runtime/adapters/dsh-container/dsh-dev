@@ -43,7 +43,7 @@ if sys.version_info < (3, 10):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from instance_startup import EVALUATION_STARTUP_QUEUE_SECONDS
-from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, LOCK, REPO, effective_node, image_platform, instance_desired_source, locked_runtime_image, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
+from source_contract import CONTAINER_NATIVE_TASK, EXPERIMENT, IMAGE_LABEL_KEY, LOCK, REPO, effective_node, image_platform, instance_desired_source, locked_runtime_image, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
 from workspace_paths import InstancePortConflict, InstanceRegistry, business_source_identity, instance_belongs_to_workspace, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
@@ -481,11 +481,9 @@ def assert_direct_model_available(contract: dict, policy: dict) -> None:
         fail("业务统一默认模型未设置；请先在设置 → 模型中配置")
     prefix = "/opt/dsh-managed/"
     patch = contract.get("patch", "")
-    managed = contract.get("managed")
-    source_file = Path(managed) / patch[len(prefix):] if managed and patch.startswith(prefix) else None
     defaults = {_declared_patch_default(ADAPTER / "runtime-model.patch.yml")}
-    if source_file is not None:
-        defaults.add(_declared_patch_default(source_file, require_route=True))
+    if contract.get("native_home") or (contract.get("managed") and patch.startswith(prefix)):
+        defaults.add(_declared_patch_default(Path(source_patch(contract)), require_route=True))
     if (selected["provider"], selected["model"]) not in defaults:
         fail("业务统一默认模型在当前来源中没有可用的直连模型连接；请从平台实例管理启动，或提供当前 --model-policy")
 
@@ -639,7 +637,9 @@ def workspace_to_register(mode: str, analysis_workspace: str | None = None, cont
     normalize_mode(mode)
     if analysis_workspace:
         return CONTAINER_ANALYSIS_WORKSPACE
-    return CONTAINER_PROJECT_WORKSPACE if uses_project_workspace(contract or {}) else CONTAINER_WORKSPACE
+    if uses_project_workspace(contract or {}):
+        return CONTAINER_PROJECT_WORKSPACE
+    return CONTAINER_NATIVE_TASK if (contract or {}).get("native_home") else CONTAINER_WORKSPACE
 
 
 def registered_workspace_path(manifest: dict) -> str:
@@ -973,7 +973,8 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
                    project_workspace: bool = False, dependency_mounts: list[dict] = (),
                    asset_load_directory: str | None = None, workspace_env: bool = False,
                    evaluation_wait: bool = False, health_path: str = "/",
-                   runtime_secret: bool = False, profile_modules: str | None = None) -> str:
+                   runtime_secret: bool = False, profile_modules: str | None = None,
+                   native_home: dict | None = None, native_task: str | None = None) -> str:
     """按 Compose 数据结构添加当前实例的挂载、命令和工作区归属。"""
     normalize_mode(mode)
     scoped_project = scoped_project_name(name)
@@ -993,7 +994,7 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
         "trusted_host", "unsafe_no_auth", "skip_testing_notice", "plugin_node_modules", "bind_home",
         "image_fingerprint", "image_id", "fallback_origin", "schedule_compat", "managed_patch_compat", "harness_runtime",
         "project_workspace", "dependency_mounts", "asset_load_directory", "workspace_env",
-        "evaluation_wait", "health_path", "runtime_secret", "profile_modules",
+        "evaluation_wait", "health_path", "runtime_secret", "profile_modules", "native_home", "native_task",
     )
     def camel(key):
         first, *rest = key.split("_")
@@ -1241,8 +1242,23 @@ def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: 
     """角色读取只读 Candidate。任务工作区仅在实例首次初始化时复制声明的种子。"""
     origin = assert_project_workspace_origin(contract, target)
     projected = dict(contract)
-    if contract.get("harness_runtime"):
+    runtime = contract.get("harness_runtime") or {}
+    if runtime and (not contract.get("native_home") or runtime.get("model_bindings") or runtime.get("role_instructions")):
         projected["runtime_presets_host"] = prepare_runtime_presets(contract, target)
+        if contract.get("native_home"):
+            native = contract["native_home"]
+            projected["native_home"] = {**native, "mounts": [*native["mounts"], {
+                "source": projected["runtime_presets_host"], "target": native["bundle"] + "/presets"}]}
+    if contract.get("native_home") and origin is None:
+        seed = project_workspace_seed(contract)
+        workspace = Path(contract["candidate_source_root"]) / seed if seed else target / "readonly-task"
+        if workspace.is_symlink() or workspace.exists() and not workspace.is_dir():
+            fail("只读任务目录必须是普通目录")
+        if seed and not workspace.is_dir():
+            fail("只读任务目录缺少已声明的种子")
+        if not seed:
+            workspace.mkdir(mode=0o700, exist_ok=True)
+        projected["native_task"] = str(workspace)
     if origin is not None:
         workspace = target / "project-workspace"
         origin_file = target / "project-workspace-source.json"
@@ -1326,10 +1342,10 @@ def runtime_mounts(contract: dict, analysis_workspace: str | None = None,
     return mounts + json.loads(prepared.stdout)
 
 
-def profile_uses_mcp_entry(profile_manifest: str | None, entry_url: str) -> bool:
+def profile_uses_mcp_entry(profile_manifest: str | None, entry_url: str, *, seed: Path | None = None) -> bool:
     if not profile_manifest:
         return False
-    seed = Path(profile_manifest).with_name("web-profile.seed.patch.yml")
+    seed = seed or Path(profile_manifest).with_name("web-profile.seed.patch.yml")
     if not seed.is_file():
         return False
     text = seed.read_text(encoding="utf-8")
@@ -1543,7 +1559,7 @@ def native_mcp_home_target(contract: dict | None, source_ids: set[str]) -> tuple
     source_ref = (contract or {}).get("source_ref")
     if not isinstance(source_ref, str) or not re.fullmatch(r"git:[a-f0-9]{40}", source_ref):
         fail("迁移既有 OpenAPI 连接须选择固定 Git 业务来源")
-    seed = Path(contract["profile_manifest"]).with_name("web-profile.seed.patch.yml")
+    seed = source_profile_seed(contract)
     if seed.parent.resolve() != seed.parent:
         fail("固定来源 seed 的 Profile 目录必须为实体目录")
     seed_bytes, _ = read_native_home_file(seed)
@@ -1680,8 +1696,7 @@ def native_profile_seed_projection(source: Path) -> str:
     return run([NODE_EXECUTABLE, str(ADAPTER / "native-mcp-seed.mts"), str(source), str(REPO)], timeout=30).stdout
 
 
-def project_native_profile_seed(profile: str, target: Path, home_directory: str | None) -> str:
-    source = Path(profile).with_name("web-profile.seed.patch.yml")
+def project_native_profile_seed(source: Path, target: Path, home_directory: str | None) -> str:
     projected = native_profile_seed_projection(source) if source.is_file() else ""
     if not projected:
         return str(source.parent)
@@ -1700,11 +1715,11 @@ def project_native_profile_seed(profile: str, target: Path, home_directory: str 
     return str(directory)
 
 
-def project_profile_modules(profile: str | None, target: Path) -> dict:
+def project_profile_modules(profile: str | None, target: Path, native_home: dict | None = None) -> dict:
     if not profile or not Path(profile).is_file():
         return {}
     projected = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), "--profile-bundles",
-                     profile, str(target / "profile-compat/modules")])
+                     profile, str(target / "profile-compat/modules"), *([native_home["bundle"]] if native_home else [])])
     return json.loads(projected.stdout)
 
 
@@ -1747,8 +1762,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         runtime_profile = projected.stdout.strip()
     contract["runtime_profile_manifest"] = runtime_profile
     business_web_profile = runtime_profile if analysis_workspace else project_business_web_profile(contract, runtime_profile, target)
-    if not analysis_workspace and runtime_profile != original_profile:
-        original_patch = str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed"))
+    if not analysis_workspace and runtime_profile != original_profile and not contract.get("native_home"):
+        original_patch = source_patch(contract)
         projected_patch = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), "--managed", original_patch,
                                str(target / "profile-compat/managed.patch.yml")]).stdout.strip()
         if projected_patch != original_patch:
@@ -1777,7 +1792,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
                  "请保留原数据并修复目录属主或写权限后重试。")
     seed_directory = str(Path(original_profile).parent)
     if not analysis_workspace and not contract.get("business_control"):
-        seed_directory = project_native_profile_seed(original_profile, target, home_directory)
+        seed_directory = project_native_profile_seed(source_profile_seed(contract), target, home_directory)
     contract["runtime_profile_seed_directory"] = seed_directory
     template = (ADAPTER / f"{mode}.compose.yaml").read_text(encoding="utf-8")
     project = project_name(name)
@@ -1811,7 +1826,9 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
         health_path=health_path,
         runtime_secret="runtime_environment_values" in contract,
-        profile_modules=project_profile_modules(business_web_profile, target).get("directory") if not analysis_workspace else None,
+        profile_modules=project_profile_modules(business_web_profile, target, contract.get("native_home")).get("directory") if not analysis_workspace else None,
+        native_home=contract.get("native_home") if not analysis_workspace else None,
+        native_task=contract.get("native_task"),
     )
     business = None
     if contract.get("business_control"):
@@ -1847,7 +1864,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         user = runtime_user(home_directory)
         business_command(["--initialize-web-profile"], {
             "settings": str(Path(home_directory) / "profiles/web/cordis.patch.yml"),
-            "profileManifest": original_profile,
+            "profileManifest": original_profile, "seed": str(source_profile_seed(contract)),
             "uid": int(user["DSH_RUNTIME_UID"]), "gid": int(user["DSH_RUNTIME_GID"]),
         })
     if business:
@@ -1899,10 +1916,11 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "web_profile_runtime_manifest": business_web_profile,
         "web_profile_seed_directory": seed_directory,
         "evaluation_patch": contract["evaluation_patch"],
+        **({"native_home": contract["native_home"]} if contract.get("native_home") and not analysis_workspace else {}),
         "managed_patch": None if analysis_workspace else (
-            "/opt/dsh-profile-compat/managed.patch.yml" if contract.get("runtime_managed_patch") else contract["patch"]),
+            "/opt/dsh-profile-compat/managed.patch.yml" if contract.get("runtime_managed_patch") and not contract.get("native_home") else contract["patch"]),
         **({"runtime_managed_patch_host": contract["runtime_managed_patch"],
-            "original_managed_patch": contract["patch"]} if contract.get("runtime_managed_patch") else {}),
+            "original_managed_patch": contract["patch"]} if contract.get("runtime_managed_patch") and not contract.get("native_home") else {}),
         **({"optional_managed_plugins": contract["optional_managed_plugins"]} if contract.get("optional_managed_plugins") else {}),
         "mounts": ({"analysis_workspace": analysis_workspace} if analysis_workspace else {
             "workspace": contract["workspace"],
@@ -2291,7 +2309,8 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
             fail("已有实例继续使用原提供方绑定，不能通过启动参数覆盖")
         _, manifest = current
         validate_existing_identity(args.name, manifest, contract, args.mode, args.analysis_workspace)
-    selected_native_mcp = not (args.analysis_workspace or business_file) and profile_uses_mcp_entry(contract.get("profile_manifest"), NATIVE_MCP_ENTRY)
+    selected_native_mcp = not (args.analysis_workspace or business_file) and profile_uses_mcp_entry(
+        contract.get("profile_manifest"), NATIVE_MCP_ENTRY, seed=source_profile_seed(contract))
     saved_native_mcp = current is not None and current[1].get("native_mcp")
     expected_mcp_home = getattr(args, "expected_native_mcp_home_digest", None)
     if selected_native_mcp or saved_native_mcp:
@@ -2345,6 +2364,9 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
                                                                      "sourcePath": contract.get("source_path")})
         if prepared["managed"] != contract["managed"]:
             contract["managed_source"] = contract["managed"]
+            if native := contract.get("native_home"):
+                contract["native_home"] = {**native, "mounts": [*native["mounts"], {
+                    "source": prepared["managed"], "target": native["bundle"] + "/plugins"}]}
         contract["managed"] = prepared["managed"]
         if dry_run:
             managed_candidate = candidate
@@ -2363,7 +2385,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
                                                **({"expectedProviderConfigSha256": provider_digest} if provider_digest else {}),
                                                **({"sourceCandidate": managed_candidate, "sourceRef": contract.get("source_ref"),
                                                    "sourcePath": contract.get("source_path")} if managed_candidate else {}),
-                                               "sourcePaths": {key: contract[key] for key in ("workspace", "presets", "managed")}})
+                                               "sourcePaths": business_source_paths(contract)})
         if launch["assetRoot"] != str(REPO):
             fail("业务启动配置的数据根必须与当前 --repo 一致")
         development = identity_mode == "development" if identity_mode else launch.get("development")
@@ -2475,9 +2497,10 @@ def build_plan(args: argparse.Namespace, contract: dict, project_origin: dict | 
         "runtime_environment_changes": contract.get("runtime_environment_changes", []),
         "mounts": ([{"container": CONTAINER_ANALYSIS_WORKSPACE, "mode": "ro"}]
                    if analysis_workspace else [
-            {"container": "/work/harness/workspace", "mode": "ro"},
-            {"container": "/opt/dsh-presets", "mode": "ro"},
-            {"container": "/opt/dsh-managed", "mode": "ro"},
+            *([{"container": mount["target"], "mode": "ro"} for mount in contract["native_home"]["mounts"]]
+              + ([] if uses_project_workspace(contract) else [{"container": CONTAINER_NATIVE_TASK, "mode": "ro"}])
+              if contract.get("native_home") else [{"container": path, "mode": "ro"} for path in
+                                                  (CONTAINER_WORKSPACE, "/opt/dsh-presets", "/opt/dsh-managed")]),
             *([{"container": NATIVE_MCP_CONTAINER, "mode": "ro"}] if contract.get("native_mcp") else []),
             *([{"container": "/opt/harness-candidate", "mode": "ro"}] if contract.get("harness_runtime") else []),
             *([{"container": CONTAINER_PROJECT_WORKSPACE, "mode": "rw"}] if uses_project_workspace(contract) else []),
@@ -2566,6 +2589,36 @@ def business_helper(config_file: str, payload: dict) -> dict:
     return business_command([str(Path(config_file).resolve())], payload)
 
 
+def source_profile_seed(contract: dict) -> Path:
+    if native := contract.get("native_home"):
+        return Path(native["profile_seed"])
+    profile = contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json"))
+    return Path(profile).with_name("web-profile.seed.patch.yml")
+
+
+def source_patch(contract: dict) -> str:
+    if native := contract.get("native_home"):
+        return native["patch_host"]
+    return str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed"))
+
+
+def business_source_paths(contract: dict) -> dict:
+    native = contract.get("native_home")
+    if not native:
+        return {key: contract[key] for key in ("workspace", "presets", "managed")}
+    root = Path(contract["candidate_root"])
+    patch = Path(native["patch_host"])
+    paths = {"instructions": root / "AGENTS.md", "profile": Path(contract["profile_manifest"]),
+             "profile_seed": Path(native["profile_seed"]), "bundle": patch.with_name("package.json"),
+             "bundle_patch": patch, "presets": Path(contract["presets"])}
+    for name, path in (("managed", Path(contract["managed"])), ("skills", root / "skills"),
+                       ("references", root / "references"), ("project", root.parent / "project"),
+                       ("environment", root.parent / "deployment.env.example")):
+        if path.exists() or path.is_symlink():
+            paths[name] = path
+    return {key: str(path) for key, path in paths.items()}
+
+
 def render_business_instance(contract: dict, name: str, port: int, compose: str) -> dict:
     config = contract["business_control"]
     return business_helper(config["config_file"], {
@@ -2576,12 +2629,13 @@ def render_business_instance(contract: dict, name: str, port: int, compose: str)
         **({"expectedProviderConfigSha256": config["expected_provider_config_sha256"]} if config.get("expected_provider_config_sha256") else {}),
         **({"feedbackMode": True} if config.get("feedback_mode") else {}),
         "sourceDigest": config["source_digest"], "runtimeGeneration": config["runtime_generation"],
-        "managedPatch": str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed")),
+        "managedPatch": source_patch(contract),
         "port": port, "compose": compose, "profileManifest": contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")),
+        "profileSeed": str(source_profile_seed(contract)),
         "presetId": session_preset(contract, "verification"),
         "workspacePath": workspace_to_register("verification", contract=contract),
         "runtimeSettings": str(instance_dir(name) / "dsh-home/profiles/web/cordis.patch.yml"),
-        "basePath": f"/agents/{contract['agent_id']}/instances/{name}/", "sourcePaths": {key: contract[key] for key in ("workspace", "presets", "managed")},
+        "basePath": f"/agents/{contract['agent_id']}/instances/{name}/", "sourcePaths": business_source_paths(contract),
     })
 
 
@@ -2868,7 +2922,7 @@ def sync_source_mcp(contract: dict, manifest: dict, apply: bool = False, expecte
     home = Path(manifest.get("home_directory") or instance_dir(manifest["name"]) / "dsh-home")
     return business_command(["--sync-source-mcp"], {
         "settings": str(home / "profiles/web/cordis.patch.yml"),
-        "seed": str(Path(contract["managed"]) / "web-profile.seed.patch.yml"),
+        "seed": str(source_profile_seed(contract)),
         "apply": apply, "expected_digest": expected_digest,
     })
 
@@ -2897,6 +2951,8 @@ def prepare_load_expectation(name: str, contract: dict) -> dict:
                 "source_files": assets["files"], "configuration_digest": assets["configuration_digest"]}
     if manifest.get("optional_managed_plugins"):
         expected["optional_plugins"] = manifest["optional_managed_plugins"]
+    if manifest.get("native_home"):
+        expected["native_bundle"] = manifest["native_home"]["bundle"]
     directory = target / "asset-load"
     directory.mkdir(exist_ok=True)
     # 只读挂载给容器 UID；生成的校验清单不继承宿主私有 umask。
@@ -3034,6 +3090,7 @@ def retained_reload_snapshot(args: argparse.Namespace):
     if (manifest.get("source_kind") != "business" or not manifest.get("source_id", "").startswith("business:")
             or manifest.get("source_ref") or manifest.get("profile") != "web" or manifest.get("mcp_fixture")
             or business.get("access_mode") != "anonymous" or manifest.get("retained_managed")
+            or manifest.get("native_home") or contract.get("native_home")
             or manifest.get("mounts", {}).get("analysis_workspace") or target.resolve() != target):
         fail("保留已装载目录复启只支持未做过此投影的实时来源托管免登录 Web 实例")
     if status["status"] not in {"current", "pending_reload"} or (manifest.get("asset_reload_attempt") or {}).get("status") in {"running", "unknown"}:
@@ -4360,6 +4417,9 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
         check_managed_plugin_dependencies(contract, image_id=identity["image_id"])
         contract.update(prepare_harness_projection(contract, target))
         project_managed_plugin_availability(contract, target)
+        if native := contract.get("native_home"):
+            contract["workspace_path"] = workspace_to_register("verification", contract=contract)
+            contract["sdk_profile_modules"] = project_profile_modules(contract["profile_manifest"], target, native)["directory"]
         _sdk_cancel_checkpoint(args)
         manifest = {"schema_version": INSTANCE_SCHEMA_VERSION, "asset_root": str(REPO),
                     "workspace_id": workspace_id(REPO), "name": args.name, "container_name": container_name(args.name),
@@ -4373,6 +4433,11 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
                     "mounts": {key: contract[key] for key in ("workspace", "presets", "managed")},
                     "mount_modes": {key: "ro" for key in ("workspace", "presets", "managed")},
                     "model_policy": model_policy_summary(policy)}
+        if native:
+            manifest["native_home"] = native
+            manifest["workspace_path"] = contract["workspace_path"]
+            if contract.get("project_workspace_host"):
+                manifest["project_workspace_host"] = contract["project_workspace_host"]
         if contract.get("optional_managed_plugins"):
             manifest["optional_managed_plugins"] = contract["optional_managed_plugins"]
         launch = {"target": str(target), "name": args.name, "project": project_name(args.name),
@@ -5501,7 +5566,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             contract = prepare_harness_projection(dict(contract), root, copy_workspace=False)
             original_profile = contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json"))
             runtime_profile = project_business_web_profile(contract, original_profile, root)
-            profile_modules = project_profile_modules(runtime_profile, root)
+            profile_modules = project_profile_modules(runtime_profile, root, contract.get("native_home"))
             project_managed_plugin_availability(contract, root)
         rendered = render_compose(
             (ADAPTER / f"{args.mode}.compose.yaml").read_text(encoding="utf-8"),
@@ -5529,6 +5594,8 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             health_path=f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path(),
             runtime_secret="runtime_environment_values" in contract,
             profile_modules=profile_modules.get("directory"),
+            native_home=contract.get("native_home") if not analysis_workspace else None,
+            native_task=contract.get("native_task"),
         )
         business = None
         if contract.get("business_control"):
@@ -5609,7 +5676,8 @@ console.log(JSON.stringify(Object.fromEntries(incompatible)));
         if missing and required:
             fail(f"插件 {manifest} 的运行依赖不满足：{'、'.join(missing)}；请为该业务选择兼容的标准 Runtime 镜像 {runtime_image}")
         if not required:
-            optional.append({"id": manifest.parent.name, "path": f"/opt/dsh-managed/{manifest.parent.name}",
+            plugin_root = (contract["native_home"]["bundle"] + "/plugins") if contract.get("native_home") else "/opt/dsh-managed"
+            optional.append({"id": manifest.parent.name, "path": f"{plugin_root}/{manifest.parent.name}",
                              **({"reason": "标准 Runtime 缺少依赖 " + "、".join(missing)} if missing else {})})
     contract["optional_managed_plugins"] = optional
 
@@ -5618,10 +5686,14 @@ def project_managed_plugin_availability(contract: dict, target: Path) -> None:
     unavailable = [item["path"] for item in contract.get("optional_managed_plugins", []) if item.get("reason")]
     if not unavailable:
         return
-    source = contract.get("runtime_managed_patch") or str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed"))
+    source = contract.get("runtime_managed_patch") or source_patch(contract)
     projected = target / "profile-compat/managed-availability.patch.yml"
-    contract["runtime_managed_patch"] = run([NODE_EXECUTABLE, str(ADAPTER / "managed-plugins.mts"), source,
-                                              contract["patch"], str(projected), *unavailable]).stdout.strip()
+    output = run([NODE_EXECUTABLE, str(ADAPTER / "managed-plugins.mts"), source,
+                  contract["patch"], str(projected), *unavailable]).stdout.strip()
+    if native := contract.get("native_home"):
+        contract["native_home"] = {**native, "mounts": [*native["mounts"], {"source": output, "target": contract["patch"]}]}
+    else:
+        contract["runtime_managed_patch"] = output
 
 
 def migrate_existing_instance(args: argparse.Namespace, contract: dict,

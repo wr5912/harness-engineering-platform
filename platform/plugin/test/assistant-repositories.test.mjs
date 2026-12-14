@@ -5,8 +5,9 @@ import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { assistantWorkspaceScope } from '../src/workspace.ts'
 import { currentRepositorySource, resolveRepository, listRepositories } from '../src/assistant/repositories.ts'
 import { createAssistant } from '../src/assistant/index.ts'
@@ -130,11 +131,12 @@ test('管理工作区要求真实业务目录，目录链接不能代替迁移',
 
 test('目标仓库预备会话只创建不投递，续接固定来源且冷恢复不随当前选择漂移', async t => {
   const f = fixture(t), ctx = new Context()
+  new MemorySessionDataService(ctx)
   new SessionStore(ctx); new SessionProjectionRegistry(ctx)
   const sessions = new Map(), prompts = []; let count = 0
   const services = {
     controller: {
-      async create({ cwd }) { const id = `session-${++count}`; sessions.set(id, ctx.sessions.create(id, { meta: { cwd } })); return { sessionId: id } },
+      async create({ cwd }) { const id = `session-${++count}`; sessions.set(id, await createLiveSession(ctx, { id, meta: { cwd } })); return { sessionId: id } },
       async resolveAgent(id) { return { agent: { id, session: sessions.get(id) } } },
       async prompt(request) { prompts.push(request) }, cancel() {},
     },
@@ -176,7 +178,7 @@ test('目标仓库预备会话只创建不投递，续接固定来源且冷恢�
   assert.equal(prompts.length, 2)
   const oldData = join(f.lab, 'old-data')
   writeFileSync(join(f.root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [oldData] }))
-  sessions.set('legacy-session', ctx.sessions.create('legacy-session', { meta: { cwd: oldData } }))
+  sessions.set('legacy-session', await createLiveSession(ctx, { id: 'legacy-session', meta: { cwd: oldData } }))
   const resumed = await call('session', { session_id: 'legacy-session', task: '继续旧任务' })
   assert.equal(resumed.ok, true, JSON.stringify(resumed))
   assert.equal(sessions.get('legacy-session').header.cwd, oldData, '历史会话 cwd 不被改写')

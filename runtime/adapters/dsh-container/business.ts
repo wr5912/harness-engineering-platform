@@ -19,6 +19,7 @@ import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../platform/
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations } from './managed-mcp-seed.mts'
 import { managedProjectionExcluded, managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
+import { businessPluginDirectory } from '../../../platform/plugin/src/agents/version-source.ts'
 import { resourceAddressIdentity } from '../../../plugins/mcp-manager/resource-address.ts'
 import { readBoundedExisting } from './prepare-verification-home.mjs'
 export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
@@ -38,9 +39,9 @@ const containerPatch = '/opt/harness-business/business.patch.yml'
 const businessHeartbeatIntervalMs = 5000
 
 /** 创建实例时更新原生 Web Profile，保留已有 HOME 或来源种子中的其他设置。 */
-export function initializeBusinessWebProfile(settings: string, profileManifest: string, uid: number, gid: number) {
+export function initializeBusinessWebProfile(settings: string, profileManifest: string, uid: number, gid: number,
+  seed = join(dirname(profileManifest), 'web-profile.seed.patch.yml')) {
   const previous = lstatSync(settings, { throwIfNoEntry: false })
-  const seed = join(dirname(profileManifest), 'web-profile.seed.patch.yml')
   const source = previous ? settings : existsSync(seed) ? seed : join(import.meta.dirname, 'verification-home-controls/locked-user.patch.yml')
   const state = previous ?? lstatSync(source)
   if (!state.isFile() || state.nlink !== 1) throw new Error('业务实例 Web Profile 必须是普通文件')
@@ -154,7 +155,7 @@ export interface BusinessRenderInput {
   providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
   feedbackMode?: boolean
   port: number; compose: string; profileManifest: string; basePath: string; presetId?: string; workspacePath?: string; runtimeSettings?: string; managedPatch?: string
-  sourcePaths?: { managed: string }
+  sourcePaths?: { managed?: string }; profileSeed?: string
 }
 
 interface BusinessTarget {
@@ -313,7 +314,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     return managers[0]
   }
   // HOME 可能只有原生个性化设置。没有运行时覆写的 MCP 声明继续从固定来源装配。
-  const sourceManager = readManager(join(dirname(input.profileManifest), 'web-profile.seed.patch.yml'))
+  const sourceManager = readManager(input.profileSeed ?? join(dirname(input.profileManifest), 'web-profile.seed.patch.yml'))
   const manager = readManager(input.runtimeSettings) ?? sourceManager
   const retainedGroups = manager?.config.groups ?? []
   const declaredGroups = sourceManager?.config?.groups ?? []
@@ -471,7 +472,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (process.argv[2] === '--initialize-web-profile') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
-      initializeBusinessWebProfile(input.settings, input.profileManifest, input.uid, input.gid)
+      initializeBusinessWebProfile(input.settings, input.profileManifest, input.uid, input.gid, input.seed)
       console.log('{}')
       process.exit(0)
     }
@@ -553,7 +554,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const config = readBusinessLaunchConfig(resolve(process.argv[2]!), input)
     const access = readRuntimeBusinessAccess(config.assetRoot)
     const modes = businessLaunchModes(access, input)
-    const overlay = input?.sourceCandidate && join(input.sourceCandidate, 'dsh/managed') === input.sourcePaths?.managed
+    const overlay = input?.sourceCandidate && join(input.sourceCandidate, businessPluginDirectory(input.sourceCandidate)) === input.sourcePaths?.managed
       ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef, input.sourcePath) : undefined
     const digest = input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
     if (input?.compose && input?.sourcePaths && digest !== input.sourceDigest) throw new Error('业务资产在计划后已改变')

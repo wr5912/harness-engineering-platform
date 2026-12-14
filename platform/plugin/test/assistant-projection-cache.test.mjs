@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { MemorySessionDataService, checkpointRowsOf, createLiveSession, restoreCheckpoint } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { assistantProjection } from '../src/assistant/index.ts'
 import { TOOL_INPUT_JSON_RETRY_POLICY } from '../src/assistant/tool-input-recovery.ts'
-import { compactAssistantHistory } from '../src/assistant/history-cache.ts'
 import { managerSources } from '../build.mjs'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
@@ -21,17 +21,20 @@ const { createUserMessage } = await import(sdkRequire.resolve('@deepseek-ai/dsh-
 
 test('管理会话的用户输入、重试清理和退役任务记录都可写入原生 JSON 检查点并冷恢复', async t => {
   const ctx = new Context()
+  new MemorySessionDataService(ctx)
   new SessionStore(ctx)
   new SessionProjectionRegistry(ctx)
-  ctx.sessionProjections.register(assistantProjection)
   t.after(() => ctx.fiber.dispose())
-  const session = ctx.sessions.create('session-projection-cache')
-  const state = () => ctx.sessionProjections.stateOf(session, 'harnessPlatformAssistant')
+  const projection = await ctx.sessionProjections.register(assistantProjection)
+  const session = await createLiveSession(ctx, { id: 'session-projection-cache' })
+  const state = () => projection.stateOf(session)
   const check = () => {
-    const checkpoint = ctx.sessionProjections.checkpoint(session)
+    const checkpoint = checkpointRowsOf(ctx, session)
     assert.notEqual(snapshotJsonValue(checkpoint), undefined, '不能让一个投影阻止整份会话缓存写入')
     assert.deepEqual(JSON.parse(JSON.stringify(checkpoint)), checkpoint)
-    const cold = ctx.sessionProjections.restore({}, session.snapshotEvents(), 0, session.header, 0)
+    const cold = restoreCheckpoint(ctx, {}, {
+      header: session.header, events: session.snapshotEvents(), inheritedEventCount: session.inheritedEventCount, eventState: 'shared-frozen',
+    })
     assert.deepEqual(cold.checkpoint.harnessPlatformAssistant.val, state())
   }
   const append = (type, data) => { session.append(type, data); check() }
@@ -65,36 +68,7 @@ test('管理会话的用户输入、重试清理和退役任务记录都可写�
   assert.equal(Object.hasOwn(state(), 'closing_task_id'), false)
 })
 
-test('历史缓存覆盖父工作区、业务仓和旧数据根，排除程序仓会话', async t => {
-  const base = mkdtempSync(join(tmpdir(), 'manager-history-'))
-  t.after(() => rmSync(base, { recursive: true, force: true }))
-  const manager = join(base, 'manager-workspace'), data = join(manager, 'harness-engineering-platform-data')
-  const business = join(manager, 'business-agents'), legacy = join(base, 'old-data')
-  mkdirSync(data, { recursive: true }); mkdirSync(business)
-  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-history', legacyRoots: [legacy] }))
-  const rows = [manager, data, business, legacy, join(base, 'harness-engineering-platform')].map((cwd, index) => ({
-    header: { id: `session-${index}`, cwd }, revision: index, formatStatus: 'ready',
-  }))
-  const written = new Set(), closed = []
-  const services = {
-    sessions: { get() {}, messageProjections: {} }, agents: { get() {} },
-    sessionPersistence: {
-      async list() { return rows }, async stat(id) { return rows.find(row => row.header.id === id) },
-      async open(id) { const row = rows.find(row => row.header.id === id); return {
-        header: row.header, inheritedEventCount: 0, async read() { return { events: [], eventState: {} } }, async close() { closed.push(id) },
-      } },
-    },
-    sessionProjectionCache: {
-      cachedSnapshot(header) { return written.has(header.id) }, hydratePrepared() {}, async write(session) { written.add(session.header.id) },
-    },
-  }
-  const result = await compactAssistantHistory(data, services, (id, events, header) => ({ header }), new AbortController().signal)
-  assert.deepEqual(result, { written: 4, skipped: 1, failed: 0 })
-  assert.deepEqual([...written], rows.slice(0, 4).map(row => row.header.id))
-  assert.equal(closed.length, 4)
-})
-
-test('助手模块启动后能从原生冷会话重建历史缓存', async t => {
+test('助手模块通过原生只读查询读取冷会话且不改写日志', async t => {
   const root = mkdtempSync(join(tmpdir(), 'manager-history-native-'))
   const ctx = new Context()
   t.after(async () => { await ctx.fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
@@ -103,49 +77,38 @@ test('助手模块启动后能从原生冷会话重建历史缓存', async t => 
   await build({ entryPoints: [fileURLToPath(new URL('../src/modules/assistant.ts', import.meta.url))], outfile,
     bundle: true, platform: 'node', format: 'esm', packages: 'external', loader: { '.svg': 'dataurl' }, plugins: [managerSources] })
   const assistantModule = await import(pathToFileURL(outfile).href)
-  const [session, persistence, projections, cache, storage, json, domain] = await Promise.all([
-    'session', 'session-persistence-jsonl', 'session-projection', 'session-projection-cache', 'storage', 'storage-json', 'storage-domain',
+  const [store, data, persistence, projections, query] = await Promise.all([
+    'session-store', 'session-data-persisted', 'session-persistence-jsonl', 'session-projection', 'session-query-sqlite',
   ].map(name => runtimeModule(`@deepseek-ai/dsh-${name}`)))
-  await ctx.plugin(storage.default)
-  await ctx.plugin(json, { root: join(root, 'storage') })
-  await ctx.plugin(domain, { backend: 'json' })
-  await ctx.plugin(session.default)
-  await ctx.plugin(projections.default)
   await ctx.plugin(persistence, { root: join(root, 'sessions'), compression: 'none' })
+  await ctx.plugin(store.default)
+  await ctx.plugin(data.default)
+  await ctx.plugin(projections.default)
+  await ctx.plugin(query.default, { path: join(root, 'query.db'), openAt: 'never' })
 
   const assetRoot = join(root, 'harness-engineering-platform-data')
   mkdirSync(assetRoot)
-  const prepared = ctx.sessions.prepare(session.SessionId('cold-history'), { meta: { cwd: assetRoot } })
-  const detach = ctx.sessions.enter(prepared)
-  ctx.sessions.announce(prepared)
-  const user = createUserMessage({ content: [{ type: 'text', text: '查看现有管理会话' }], source: { kind: 'user' } })
-  prepared.append('user/message', user, { surfaceOp: 'append' })
-  const log = await ctx.sessionPersistence.create(prepared.header)
-  try { await log.append(prepared.snapshotEvents()); await log.flush() }
-  finally { await log.close(); detach() }
-  await ctx.plugin(cache.default, { writeEveryEvents: 100, writeIntervalMs: 60_000 })
-  const rows = await ctx.sessionPersistence.list({ signal: new AbortController().signal })
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].header.id, prepared.id)
-  assert.equal(rows[0].header.cwd, assetRoot)
-  assert.ok(rows[0].revision)
-  assert.equal(rows[0].revision, (await ctx.sessionPersistence.stat(prepared.id)).revision)
-  assert.equal(ctx.sessions.get(prepared.id), undefined)
-  const cached = () => ctx.sessionProjectionCache.cachedSnapshot(rows[0].header, ['harnessPlatformAssistant'])
-  assert.equal(cached(), undefined)
+  const id = 'cold-history'
+  const seed = await ctx.plugin({ name: 'assistant-history-seed', inject: ['sessions', 'sessionData'], async apply(ctx) {
+    const live = await createLiveSession(ctx, { id, meta: { cwd: assetRoot } })
+    store.appendPluginRecord(live, 'plugin:harness-platform/assistant', { kind: 'task', task: '查看现有管理会话', context: {} })
+  } })
+  await seed.dispose()
+  const before = await ctx.sessionPersistence.stat(id)
+  assert.ok(before?.revision)
 
-  const degraded = []
+  let handler
   await ctx.plugin({ name: 'assistant-history-test-ports', apply(ctx) {
-    ctx.provide('hepModules', { assetRoot, notify() {}, register() {}, degraded(...issue) { degraded.push(issue) } })
-    for (const name of ['sessionController', 'sessionQuery', 'skills', 'attachments', 'fs']) ctx.provide(name, {})
+    ctx.provide('hepModules', { assetRoot, notify() {}, register(_ctx, domain, run) { assert.equal(domain, 'assistant'); handler = run } })
+    ctx.provide('sessionController', { resolveAgent() { assert.fail('查询历史不应恢复可写会话') } })
+    for (const name of ['skills', 'attachments', 'fs']) ctx.provide(name, {})
     ctx.provide('tools', { register() {} })
     ctx.provide('agents', new Map())
   } })
   await ctx.plugin(assistantModule)
-  await t.waitFor(() => {
-    assert.deepEqual(degraded, [])
-    assert.ok(cached()?.values.harnessPlatformAssistant)
-  }, { timeout: 1500 })
-  assert.equal(ctx.sessions.get(prepared.id), undefined)
-  assert.equal((await ctx.sessionPersistence.stat(prepared.id)).revision, rows[0].revision)
+  const result = await handler('status', { session_id: id }, new AbortController().signal)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.value.task, '查看现有管理会话')
+  assert.equal(ctx.sessions.get(id), undefined)
+  assert.equal((await ctx.sessionPersistence.stat(id)).revision, before.revision)
 })

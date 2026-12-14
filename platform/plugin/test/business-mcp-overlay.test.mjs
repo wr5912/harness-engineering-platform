@@ -36,7 +36,7 @@ import { businessAgentPath, workspaceConfigPath, workspaceIdentity } from '../sr
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 const [{ Context }, { SystemPrompt }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope, scopeParentOf }] = await Promise.all([
-  '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope',
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 
 async function platformProxy(t, apply, observe = () => {}) {
@@ -292,7 +292,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
       groupFetch: (id, session) => businessManager.BusinessConnection.prototype.groupFetch.call(runtimeConnection, id, session),
       sourceUrl: id => businessManager.platformSourceUrl(root, id),
       sourceFetch: (id, session) => businessManager.BusinessConnection.prototype.sourceFetch.call(runtimeConnection, id, session) })
-    new SystemPrompt(inner, {})
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
   } })
   await services

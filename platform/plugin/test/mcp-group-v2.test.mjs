@@ -68,7 +68,7 @@ test('来源重复返回同一个发现游标时终止分页', async () => {
 test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重发现 Schema', async t => {
   const manager = await managerModule(t)
   const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }, { SystemPrompt }] = await Promise.all([
-    '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-system-prompt',
+    '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-system-prompt',
   ].map(name => runtimeModule(name)))
   const binding = digit => ({ compositionId: 'fixed-note', versionId: digit.repeat(64),
     contractDigest: digit.repeat(64), expectedImplementationDigest: digit.repeat(64) })
@@ -92,8 +92,8 @@ test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重�
   const ctx = new Context(), scopes = [], preset = {}
   const services = ctx.plugin({ name: 'fixed-composition-mount-services', apply(inner) {
     inner.provide('webServer', { register: () => () => {}, publicPath: path => path })
-    inner.provide('connection', { requestRejection() {} })
-    new SystemPrompt(inner, {})
+    inner.provide('connection', { admit: () => ({ peer: { principal: { kind: 'owner' } } }) })
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
   } })
   await services
@@ -125,7 +125,7 @@ test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重�
   assert.deepEqual(calls[0]._meta.harness, first._meta.harness)
 
   const newAgent = await session('new-session')
-  await waitFor(() => ctx.tools.schemas(newAgent).find(item => item.name === name)?.parameters.required?.includes('currentLabel'))
+  await waitFor(() => ctx.tools.get(name, newAgent)?.parameters.required?.includes('currentLabel'))
   await ctx.tools.get(name, newAgent).execute({ currentLabel: '新版本样例' }, { agent: newAgent })
   assert.deepEqual(calls[1]._meta.harness, second._meta.harness)
 
@@ -267,7 +267,7 @@ async function groupServer(t, manager, servers, groups, methods = [], rpcRequest
   })
   const token = '0'.repeat(64)
   const context = { webServer: { register: route => { routes.push(route); return () => {} }, publicPath: path => `/hep${path}` },
-    connection: { requestRejection: () => undefined }, effect: create => create(), on: () => {},
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, effect: create => create(), on: () => {},
     provide(name, value) { this[name] = value } }
   manager.apply(context, { servers: { get: () => servers }, groups: { get: () => groups }, sharedToken: { get: () => token },
     groupUrl: id => new URL(`/mcp/groups/${id}/v2`, origin).href,
@@ -561,7 +561,7 @@ test('v2 分组保留可达来源，标出不可达来源；平台可关闭管�
   assert.deepEqual(listed._meta[manager.GROUP_DISCOVERY_META_KEY], { unavailable: ['unreachable'] })
   const events = []
   const ctx = { effect: callback => callback(), webServer: { register: () => () => {}, publicPath: path => path },
-    connection: { requestRejection: () => undefined }, on: name => events.push(name), provide() {} }
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, on: name => events.push(name), provide() {} }
   manager.apply(ctx, { servers: { get: () => servers }, groups: { get: () => groups },
     sharedToken: { get: () => '0'.repeat(64) }, autoMountServers: false })
   assert.equal(events.includes('agent/created'), false)
@@ -611,7 +611,7 @@ test('业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，
   const manager = await managerModule(t)
   const duplicate = await fixtureMcp(t, 'duplicate', [], false, true)
   const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }, { SystemPrompt }] = await Promise.all([
-    '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-system-prompt',
+    '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-system-prompt',
   ].map(name => runtimeModule(name)))
   const healthy = await serve(t, (req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
     openapi: '3.0.0', info: { title: 'healthy', version: '1' }, paths: {
@@ -644,8 +644,8 @@ test('业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，
   const ctx = new Context(), scopes = new Set(), transitions = []
   const services = ctx.plugin({ name: 'mcp-mount-test-services', apply(inner) {
     inner.provide('webServer', { register: () => () => {}, publicPath: path => path })
-    inner.provide('connection', { requestRejection: () => undefined })
-    new SystemPrompt(inner, {})
+    inner.provide('connection', { admit: () => ({ peer: { principal: { kind: 'owner' } } }) })
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
   } })
   await services
@@ -781,7 +781,7 @@ test('原始 OpenAPI 发现尊重调用方取消信号，包括登录授权过�
 test('原生 MCP 桥沿用 DSH 的非致命启动与无工具注册状态', async t => {
   const manager = await managerModule(t)
   const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }, { SystemPrompt }] = await Promise.all([
-    '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-system-prompt',
+    '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-system-prompt',
   ].map(name => runtimeModule(name)))
   const routes = []
   const denied = await serve(t, (_request, response) => response.writeHead(401).end())
@@ -798,8 +798,8 @@ test('原生 MCP 桥沿用 DSH 的非致命启动与无工具注册状态', asyn
   const services = ctx.plugin({ name: 'native-mcp-mount-services', apply(inner) {
     inner.provide('webServer', { port: Number(new URL(origin).port), getOrigin: () => origin, publicPath: path => path,
       register: route => { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })
-    inner.provide('connection', { requestRejection: () => undefined })
-    new SystemPrompt(inner, {})
+    inner.provide('connection', { admit: () => ({ peer: { principal: { kind: 'owner' } } }) })
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
   } })
   await services

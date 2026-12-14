@@ -48,8 +48,11 @@ export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
   if (harness.model_bindings === undefined && harness.project_workspace === undefined && harness.role_instructions === undefined) return undefined
   const assets = object(harness.loadable_assets), main = assets.preset_id
   if (typeof main !== 'string' || !ID.test(main)) throw new Error('Harness 主 Preset ID 无效')
+  const native = harness.schema_version === '2.0'
+  if (native && !['web', 'sdk'].includes(assets.profile)) throw new Error('原生 DSH HOME Profile 必须是 web 或 sdk')
+  const presetsRoot = native ? `dsh/profiles/${assets.profile}/harness-bundle/presets` : 'dsh/presets'
   const runtime: HarnessRuntime = { harness_sha256: createHash('sha256').update(text).digest('hex'), main_preset: main,
-    preset_files: { [main]: path(`dsh/presets/${assets.preset_file ?? `${main}/agent.cordis.yml`}`) }, role_instructions: {} }
+    preset_files: { [main]: path(`${presetsRoot}/${assets.preset_file ?? `${main}/agent.cordis.yml`}`) }, role_instructions: {} }
   if (harness.model_bindings !== undefined) {
     const bindings = object(harness.model_bindings)
     if (Object.keys(bindings).some(key => !['main', 'presets'].includes(key))) throw new Error('model_bindings 只支持 main 与 presets')
@@ -57,7 +60,7 @@ export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
     for (const [id, value] of Object.entries(bindings.presets === undefined ? {} : object(bindings.presets))) {
       if (!ID.test(id) || id === main) throw new Error('子 Preset 绑定 ID 无效，主模型只在 main 维护')
       presets[id] = model(value)
-      runtime.preset_files[id] = `dsh/presets/${id}/agent.cordis.yml`
+      runtime.preset_files[id] = `${presetsRoot}/${id}/agent.cordis.yml`
     }
     runtime.model_bindings = { main: model(bindings.main), presets }
   }
@@ -69,7 +72,7 @@ export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
   for (const [id, file] of Object.entries(harness.role_instructions === undefined ? {} : object(harness.role_instructions))) {
     if (!ID.test(id)) throw new Error('角色指令的 Preset ID 无效')
     runtime.role_instructions[id] = path(file)
-    runtime.preset_files[id] ??= `dsh/presets/${id}/agent.cordis.yml`
+    runtime.preset_files[id] ??= `${presetsRoot}/${id}/agent.cordis.yml`
   }
   return runtime
 }

@@ -4,12 +4,17 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { AgentAccessService } from '../plugin/src/agent-access/service.ts'
 import { readSampleEndpoints } from './endpoints.mts'
+import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 
 if (!process.argv[2] || !process.argv[3]) throw new Error('用法：dsh-verify <隔离数据根> <DSH样本目录>')
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), instanceId = 'remote-dsh-sample'
 if (!root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('只允许隔离样本目录')
+const locked = readDshSourceLock(fileURLToPath(new URL('../../', import.meta.url)))
+const { sourceCommit, runtimeVersion } = JSON.parse(readFileSync(join(sample, 'setup.json'), 'utf8'))
+assert.ok(sourceCommit === locked.commit && runtimeVersion === locked.cli_version, 'DSH 样本证据与来源锁不一致')
 const credentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const base = `${readSampleEndpoints(root).origin}/api/external-instances/v1/${instanceId}/invoke`
 async function call(operation: string, input: Record<string, unknown> = {}) {
@@ -61,7 +66,7 @@ try {
 } finally { await updateGrant(true) }
 const recovered = await turn('恢复授予后的签名调用', '请用资产工具查询资产 A-1，并依据工具返回回答。')
 assert.match(JSON.stringify(recovered.toolResults), /A-1/); assert.match(JSON.stringify(recovered.toolResults), /正常/); results.push(recovered)
-const proof = { at: new Date().toISOString(), instanceId, runtimeVersion: '0.2.2-rc.2', sourceCommit: 'ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c',
+const proof = { at: new Date().toISOString(), instanceId, runtimeVersion, sourceCommit,
   environment: '本机隔离容器模拟远程已有实例', model: '确定性模拟OpenAI模型；不证明真实模型或业务效果', resource: '模拟业务资源', results }
 writeFileSync(join(sample, 'verification.json'), JSON.stringify(proof, null, 2) + '\n', { mode: 0o600 })
 process.stdout.write(JSON.stringify({ instanceId, passed: results.map(result => result.name), evidence: join(sample, 'verification.json') }) + '\n')

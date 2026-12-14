@@ -28,19 +28,32 @@ function filesAt(host: string, target: string, files: AssetFile[], cache?: Asset
 
 function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: boolean, directory?: string, cache?: AssetFileCache): AssetFile[] {
   const files: AssetFile[] = [], mounts = manifest.mounts ?? {}
-  const workspace = projected ? mounts.workspace : contract.workspace
-  if (workspace) {
-    for (const name of ['AGENTS.md', '.agents/skills']) {
-      if (existsSync(join(workspace, name))) filesAt(join(workspace, name), `/work/harness/workspace/${name}`, files, cache)
+  const native = projected ? manifest.native_home : contract.native_home
+  if (native) {
+    const overlay = projected ? undefined : contract.managed_overlay
+    for (const mount of native.mounts) {
+      const replacements = new Set<string>(native.mounts.filter((other: { target: string }) => other.target.startsWith(mount.target + '/'))
+        .map((other: { target: string }) => other.target))
+      for (const file of overlay?.files ?? []) replacements.add(file.path)
+      filesAt(mount.source, mount.target, files, cache, undefined, overlay?.excluded, replacements)
     }
-  }
-  for (const [key, target] of [['presets', '/opt/dsh-presets'], ['managed', '/opt/dsh-managed']] as const) {
-    const host = projected ? mounts[key] : contract[key]
-    if (!host) throw new Error('实例缺少装载资产路径')
-    const overlay = key === 'managed' && !projected ? contract.managed_overlay : undefined
-    const replacements = overlay && new Set<string>(overlay.files.map((file: AssetFile) => file.path))
-    filesAt(host, target, files, cache, undefined, overlay?.excluded, replacements)
     if (overlay) files.push(...overlay.files)
+    if (!projected) filesAt(native.profile_seed, '/var/lib/dsh/profiles/web/cordis.patch.yml', files, cache)
+  } else {
+    const workspace = projected ? mounts.workspace : contract.workspace
+    if (workspace) {
+      for (const name of ['AGENTS.md', '.agents/skills']) {
+        if (existsSync(join(workspace, name))) filesAt(join(workspace, name), `/work/harness/workspace/${name}`, files, cache)
+      }
+    }
+    for (const [key, target] of [['presets', '/opt/dsh-presets'], ['managed', '/opt/dsh-managed']] as const) {
+      const host = projected ? mounts[key] : contract[key]
+      if (!host) throw new Error('实例缺少装载资产路径')
+      const overlay = key === 'managed' && !projected ? contract.managed_overlay : undefined
+      const replacements = overlay && new Set<string>(overlay.files.map((file: AssetFile) => file.path))
+      filesAt(host, target, files, cache, undefined, overlay?.excluded, replacements)
+      if (overlay) files.push(...overlay.files)
+    }
   }
   for (const mount of (projected ? manifest.asset_dependencies : contract.asset_dependencies)?.mounts ?? []) filesAt(mount.source, mount.target, files, cache)
   if (mounts.plugin_node_modules) filesAt(mounts.plugin_node_modules, '/opt/node_modules', files, cache)

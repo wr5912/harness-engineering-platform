@@ -60,8 +60,7 @@ test('平台页面登录使用现有账号，只返回有效的原生会话 Cook
 const program = new URL('../../../', import.meta.url).pathname.replace(/\/$/, '')
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const selectedId = 'sha256:cba3d76d31dbeb0243f1e56d07293c94d7adc7d66269d03d10612b73add7039a'
-const selectedTag = `hep_standard_image:ddac96760-${arch}-3c354f270ffa`
-const selectedFingerprint = `sha256:${'3'.repeat(64)}`
+const { tag: selectedTag, fingerprint: selectedFingerprint } = expectedImage(program, arch)
 const imageEnvironmentSecret = 'fixture-private-image-environment'
 
 function runtimePlatform(root, calls = []) {

@@ -22,7 +22,7 @@ from unittest import mock
 
 
 PLATFORM = Path(__file__).resolve().parent
-VERSION = "0.2.2-rc.2"
+VERSION = json.loads((PLATFORM.parent / "runtime/adapters/dsh-container/source.lock.json").read_text())["cli_version"]
 
 
 def test_native_manager_presets_only_scope_filesystem_discovery(tmp_path):
@@ -123,7 +123,7 @@ os.execv({str(real_node)!r}, [{str(real_node)!r}, *sys.argv[1:]])
         self.write_executable("dsh", r'''
 import json, os, pathlib, signal, sys, time
 if sys.argv[1:] == ["--version"]:
-    print(os.environ.get("FAKE_DSH_VERSION", "0.2.2-rc.2"))
+    print(__DSH_CLI_VERSION__)
 else:
     first_app_flag = sys.argv.index("--host") if "--host" in sys.argv else sys.argv.index("--port")
     if max(i for i, flag in enumerate(sys.argv) if flag == "--patch") > first_app_flag:
@@ -148,7 +148,7 @@ else:
         pathlib.Path(os.environ["FAKE_DSH_READY"]).touch()
         while True:
             time.sleep(0.05)
-''')
+'''.replace("__DSH_CLI_VERSION__", repr(VERSION)))
         self.write_executable("pnpm", r'''
 import json, os, pathlib, sys
 if sys.argv[1:] == ["--version"]:
@@ -212,6 +212,7 @@ if sys.argv[1:] == ["run", "build"]:
         adapter = self.repo / "runtime/adapters/dsh-container"
         for name in ("source-lock.mts", "source.lock.json"):
             shutil.copyfile(PLATFORM.parent / "runtime/adapters/dsh-container" / name, adapter / name)
+        self.env["HEP_DSH"] = str(self.bin / "dsh")
         self.env["FAKE_PNPM_VERSION"] = "10.30.3"
         native = (self.bin / "pnpm").read_text().replace(
             'print(os.environ.get("FAKE_PNPM_VERSION", "11.28.5"))', 'print("11.28.5")')

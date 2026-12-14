@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, posix, resolve } from 'node:path'
 import { workspaceLocalRelativePath } from '../../paths.mts'
+import { businessPluginDirectory } from '../../plugin/src/agents/version-source.ts'
 import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
 import { assertAssetPath, dataPath } from '../../plugin/src/tasks/files.ts'
 import { sha256File } from '../manifest.mts'
@@ -15,8 +16,8 @@ export interface LockedBusinessArtifact {
   inline: string
 }
 
-function managedPath(candidate: string, path: string): string {
-  if (typeof path !== 'string' || !path.startsWith('dsh/managed/')) throw new Error('业务制品必须位于 dsh/managed')
+function managedPath(candidate: string, path: string, directory: string): string {
+  if (typeof path !== 'string' || !path.startsWith(directory + '/')) throw new Error(`业务制品必须位于 ${directory}`)
   assertAssetPath(path)
   return dataPath(candidate, path)
 }
@@ -38,8 +39,8 @@ export function inspectBusinessArtifact(path: string, artifact: LockedBusinessAr
   return true
 }
 
-function lockedText(candidate: string, path: string, metadata?: Map<string, BusinessArtifact>) {
-  const sourcePath = managedPath(candidate, path)
+function lockedText(candidate: string, path: string, directory: string, metadata?: Map<string, BusinessArtifact>) {
+  const sourcePath = managedPath(candidate, path, directory)
   if (!regularFile(sourcePath)) return
   const bytes = readFileSync(sourcePath)
   metadata?.set(path, { sourcePath, sha256: createHash('sha256').update(bytes).digest('hex') })
@@ -48,16 +49,17 @@ function lockedText(candidate: string, path: string, metadata?: Map<string, Busi
 
 export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>): LockedBusinessArtifact[] {
   const locks = metadata ?? new Map<string, BusinessArtifact>()
-  const content = lockedText(candidate, businessArtifactDeclaration, locks)
+  const plugins = businessPluginDirectory(candidate)
+  const content = lockedText(candidate, plugins + '/artifacts.json', plugins, locks)
   if (content === undefined) return []
   const manifest = JSON.parse(content)
   if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.groups) || !manifest.groups.length) throw new Error('业务制品组声明无效')
   const artifacts = new Map<string, LockedBusinessArtifact>()
   for (const group of manifest.groups) {
-    const checksums = lockedText(candidate, group?.checksums, locks)
+    const checksums = lockedText(candidate, group?.checksums, plugins, locks)
     if (checksums === undefined || !Array.isArray(group.files) || !group.files.length) throw new Error('业务制品组缺少校验清单或文件')
     const directory = group.directory === undefined ? posix.dirname(group.checksums) : group.directory
-    if (typeof directory !== 'string') throw new Error('业务制品组目录必须是 dsh/managed 内的相对路径')
+    if (typeof directory !== 'string') throw new Error('业务制品组目录必须是插件目录内的相对路径')
     const records = checksums.trimEnd().split(/\r?\n/).map(line => /^([a-f0-9]{64}) [ *]([^\r\n]+)$/.exec(line))
     for (const file of group.files) {
       if (typeof file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file)) throw new Error('业务制品组只允许填写文件名')
@@ -65,7 +67,7 @@ export function readBusinessArtifactLocks(candidate: string, metadata?: Map<stri
       const relative = `${directory}/${file}`
       if (matches.length !== 1 || artifacts.has(relative)) throw new Error(`业务制品需要唯一的内容摘要：${relative}`)
       const sha256 = matches[0]![1]!
-      artifacts.set(relative, { path: relative, sha256, inline: managedPath(candidate, relative) })
+      artifacts.set(relative, { path: relative, sha256, inline: managedPath(candidate, relative, plugins) })
     }
   }
   for (const path of locks.keys()) if (artifacts.has(path)) throw new Error(`制品组校验清单不能同时声明为制品：${path}`)

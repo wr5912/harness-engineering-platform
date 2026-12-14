@@ -11,7 +11,7 @@ import { receiveNativeFeedback } from '../evaluation/feedback.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, type FeedbackSelection, type NativeFeedbackItem } from './native-feedback.ts'
 import { businessFeedbackPath } from './contracts.ts'
 import { runningPlatformEntry } from '../platform-entry.ts'
-import { BUSINESS_REQUEST_ID_HEADER, businessSessionAction, logBusinessProxyFailure, logBusinessSessionFailure } from './request-diagnostics.ts'
+import { BUSINESS_REQUEST_ID_HEADER, BusinessStageError, businessRequestId, businessSessionAction, businessStageCause, logBusinessProxyFailure, logBusinessSessionFailure, logBusinessStage, type ScheduleDiagnostic } from './request-diagnostics.ts'
 import { nativeScheduleAuthorityStore } from './authority.ts'
 export { resolveBusinessInstance } from './instance.ts'
 export type { BusinessGatewayInstance, RegisteredBusinessInstance } from './instance.ts'
@@ -46,22 +46,47 @@ async function readControlRequest(req: IncomingMessage): Promise<Record<string, 
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('控制续租信封无效')
   return value
 }
+async function saveObservedOwnership(control: BusinessControl, binding: RegisteredBusinessInstance['binding'],
+  trace: ScheduleDiagnostic, origin: 'background' | 'check') {
+  const started = performance.now()
+  let step: string = `${origin}:collect-sessions`
+  try {
+    const result = await control.persistObservedSessions(binding, name => { step = `${origin}:${name}` })
+    if (trace.kind !== 'background' || result === 'saved')
+      logBusinessStage(trace, 'gateway', 'ownership-save', started, 'ok', undefined, { step: `${origin}:${result}` })
+  } catch (error) {
+    const cause = businessStageCause(error)
+    logBusinessStage(trace, 'gateway', 'ownership-save', started, cause === 'cancelled' ? 'cancelled' : 'failed', cause, { step })
+    throw error
+  }
+}
+
 async function admitNativeSchedule(assetRoot: string, control: BusinessControl, binding: RegisteredBusinessInstance['binding'],
-  context: RuntimeAssertion['context'], request: NonNullable<RuntimeAssertion['scheduleAdmission']>, signal: AbortSignal): Promise<boolean> {
+  context: RuntimeAssertion['context'], request: NonNullable<RuntimeAssertion['scheduleAdmission']>, signal: AbortSignal,
+  trace: ScheduleDiagnostic, stage: (name: string) => void): Promise<boolean> {
   const sessionId = context?.scope.sessionId
+  signal.throwIfAborted()
   const anonymous = control.isAnonymousInstance(binding)
   if (!context || !sessionId || context.subject.kind !== 'human' || control.isSharedContext(context) !== anonymous)
-    throw new Error('原生自动化任务缺少可信的业务会话')
-  if (request.kind === 'check') await control.persistObservedSessions(binding)
+    throw new BusinessStageError('context_invalid')
+  if (request.kind === 'check') { stage('persist-sessions'); await saveObservedOwnership(control, binding, trace, 'check') }
+  signal.throwIfAborted()
+  stage('refresh-authority')
   await control.refreshAuthority()
+  signal.throwIfAborted()
+  stage('verify-identity')
   const current = control.contextForSession(sessionId)
   if (!current || current.scope.runtimeGeneration !== binding.runtimeGeneration || current.scope.workspaceId !== binding.workspaceId
     || current.scope.instanceId !== binding.instanceId || current.scope.agentId !== binding.agentId || current.sourceDigest !== binding.sourceDigest
     || current.subject.id !== context.subject.id || current.subject.identitySource !== context.subject.identitySource
-    || current.subject.kind !== 'human' || control.isSharedContext(current) !== anonymous) throw new Error('原生日程会话归属已变更')
+    || current.subject.kind !== 'human' || control.isSharedContext(current) !== anonymous) throw new BusinessStageError('ownership_changed')
   await control.revalidateIdentity(current, signal)
+  signal.throwIfAborted()
   control.assert(current, 'session:prompt', [{ kind: 'session', id: sessionId }])
+  stage('resolve-store')
   const { store, url } = await nativeScheduleAuthorityStore()
+  signal.throwIfAborted()
+  stage('store-transaction')
   return store.useNativeScheduleAdmission(assetRoot, url, binding, sessionId, current.subject.id, request)
 }
 function escapeHtml(value: unknown): string { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;') }
@@ -182,7 +207,8 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     if (trace) trace.stage = 'gateway-registration'
     const selected = currentInstances().find(instance => instance.agentId === match[1] && instance.instanceId === match[2])
     if (!selected) throw new Error('业务实例未开放')
-    const externalOrigin = selected.accessMode === 'anonymous' ? requestOrigin(req) ?? origin : assertOrigin(req)
+    const verifiedOrigin = selected.accessMode === 'anonymous' ? requestOrigin(req) : assertOrigin(req)
+    const externalOrigin = verifiedOrigin ?? origin
     if (trace) trace.stage = 'gateway-instance'
     const instance = await resolveGatewayInstance(assetRoot, selected)
     const route = match[3] || '/'
@@ -214,7 +240,9 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     req.url = path
     Object.assign(req.headers, control.isUnrestrictedInstance(instance.binding) ? businessAssertionHeaders(assertionFor(instance, context))
       : signBusinessAssertion(readBusinessSecret(config.sharedSecretFile), assertionFor(instance, context), req.method || 'GET', path))
-    req.headers.host = new URL(instance.origin).host
+    const upstream = new URL(instance.origin)
+    req.headers.host = upstream.host
+    if (verifiedOrigin && req.headers.origin) req.headers.origin = upstream.origin
     return { ...instance, sessionId }
   }
   const machineAccess = createAgentAccessHandler(assetRoot)
@@ -342,6 +370,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
       }
       // 开发模式同步会话记录；已发布模式另同步短租约和风险事实。
       if (req.url?.startsWith('/control/') && req.method === 'POST') {
+        const controlStarted = performance.now()
         const instanceId = req.url.slice('/control/'.length)
         const selected = currentInstances().find(item => item.instanceId === instanceId)
         if (!selected) throw new Error('业务实例未登记')
@@ -351,29 +380,74 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         const body = await readControlRequest(req)
         const assertion = unrestricted ? readBusinessAssertionValue(body, instance.binding)
           : verifyBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), body, 'POST', req.url, instance.binding, controlNonces)
+        const requestId = businessRequestId(req.headers[BUSINESS_REQUEST_ID_HEADER])
         if (assertion.scheduleAdmission !== undefined) {
-          const scheduleAdmitted = await admitNativeSchedule(assetRoot, control, instance.binding, assertion.context, assertion.scheduleAdmission, lifetime.signal)
-          const reply = { ...assertionFor(instance), requestDigest: assertion.nonce, scheduleAdmitted }
-          return json(res, 200, unrestricted ? reply : signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
+          const kind = assertion.scheduleAdmission?.kind
+          const diagnostic: ScheduleDiagnostic = { id: requestId ?? randomUUID(),
+            kind: kind === 'check' || kind === 'register' || kind === 'admit' ? kind : 'invalid' }
+          const disconnected = new AbortController()
+          const close = () => disconnected.abort()
+          res.once('close', close)
+          if (res.destroyed) close()
+          const signal = AbortSignal.any([lifetime.signal, disconnected.signal])
+          const marks: [string, number][] = [['instance-and-envelope', controlStarted]]
+          const stage = (name: string) => marks.push([name, performance.now()])
+          let outcome: 'ok' | 'failed' | 'rejected' | 'cancelled' = 'failed'
+          let cause: string | undefined
+          let status: number | undefined
+          try {
+            stage('verify-context')
+            const scheduleAdmitted = await admitNativeSchedule(assetRoot, control, instance.binding, assertion.context, assertion.scheduleAdmission, signal, diagnostic, stage)
+            stage('reply')
+            // A disconnected client may have missed a committed receipt; do not replay the transaction.
+            if (signal.aborted) { outcome = 'cancelled'; cause = 'disconnected_after_store'; return }
+            const reply = { ...assertionFor(instance), requestDigest: assertion.nonce, scheduleAdmitted }
+            json(res, 200, unrestricted ? reply : signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
+            status = 200
+            outcome = scheduleAdmitted ? 'ok' : 'rejected'
+            cause = scheduleAdmitted ? undefined : 'authority_rejected'
+          } catch (error) {
+            if (!signal.aborted) { cause = businessStageCause(error); throw error }
+            outcome = 'cancelled'
+            cause = marks.some(([name]) => name === 'store-transaction') ? 'disconnected_after_store' : 'cancelled_before_store'
+          } finally {
+            res.off('close', close)
+            const end = performance.now()
+            const stages = marks.map(([name, at], index) => `${name}:${Math.round((marks[index + 1]?.[1] ?? end) - at)}`).join(',')
+            logBusinessStage(diagnostic, 'gateway', 'ownership-confirm', controlStarted, outcome, cause,
+              { status, step: marks.at(-1)?.[0], stages })
+          }
+          return
         }
-        control.recordAgentAuthentication(instance.binding)
-        const acknowledgement = assertion.acknowledgement ?? assertion.snapshot
-        if (!unrestricted && acknowledgement) control.acknowledge(instanceId, acknowledgement.restrictionVersion, acknowledgement.leaseId)
-        const synchronization = assertion.batch && await control.importReplicaBatch(instance.binding, assertion.batch, !unrestricted)
-        const complete = synchronization?.complete ?? true
-        if (assertion.observation) {
-          if (unrestricted) control.importReplicaState(instance.binding, assertion.observation)
-          else await control.importSignedReplicaState(instance.binding, assertion.observation)
+        const syncTrace: ScheduleDiagnostic = { id: requestId ?? randomUUID(), kind: requestId ? 'check' : 'background' }
+        try {
+          control.recordAgentAuthentication(instance.binding)
+          const acknowledgement = assertion.acknowledgement ?? assertion.snapshot
+          if (!unrestricted && acknowledgement) control.acknowledge(instanceId, acknowledgement.restrictionVersion, acknowledgement.leaseId)
+          const synchronization = assertion.batch && await control.importReplicaBatch(instance.binding, assertion.batch, !unrestricted)
+          const complete = synchronization?.complete ?? true
+          if (assertion.observation) {
+            if (unrestricted) control.importReplicaState(instance.binding, assertion.observation)
+            else await control.importSignedReplicaState(instance.binding, assertion.observation)
+          }
+          if (complete) {
+            control.recordSynchronization(instance.binding)
+            background('保存已校验业务会话归属', () => saveObservedOwnership(control, instance.binding, syncTrace, 'background'), { onError: () => {} })
+          }
+          const reply = { ...assertionFor(instance), ...(synchronization ? { synchronization } : {}),
+            ...(complete && !unrestricted ? { snapshot: control.issueSnapshot(instanceId) } : {}) }
+          json(res, 200, unrestricted ? { ...reply, synchronized: complete }
+            : body.assertion ? signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url)
+              : signBusinessAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
+          if (requestId) logBusinessStage(syncTrace, 'gateway', 'session-sync', controlStarted, 'ok', undefined,
+            { status: 200, step: complete ? 'complete' : 'batch' })
+        } catch (error) {
+          const cause = businessStageCause(error)
+          logBusinessStage(syncTrace, 'gateway', 'session-sync', controlStarted, cause === 'cancelled' ? 'cancelled' : 'failed', cause,
+            { step: 'import-observation' })
+          throw error
         }
-        if (complete) {
-          control.recordSynchronization(instance.binding)
-          background('保存已校验业务会话归属', () => control.persistObservedSessions(instance.binding), { signal: lifetime.signal })
-        }
-        const reply = { ...assertionFor(instance), ...(synchronization ? { synchronization } : {}),
-          ...(complete && !unrestricted ? { snapshot: control.issueSnapshot(instanceId) } : {}) }
-        return json(res, 200, unrestricted ? { ...reply, synchronized: complete }
-          : body.assertion ? signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url)
-            : signBusinessAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
+        return
       }
       const instance = await prepare(req, 'http', trace)
       if (new URL(req.url || '/', instance.origin).pathname === instance.basePath + businessFeedbackPath) {

@@ -39,13 +39,15 @@ interface ManagedComposeOptions {
   healthPath?: string
   runtimeSecret?: boolean
   profileModules?: string
+  nativeHome?: { mounts: { source: string; target: string }[] }
+  nativeTask?: string
 }
 
 const binding = (source: string, target: string, read_only = true) => ({ type: 'bind', source, target, read_only })
 const literal = (value: string) => value.replaceAll('$', '$$$$')
 
 export function renderManagedCompose(options: ManagedComposeOptions): string {
-  const { name, project, workspaceId, port, analysisWorkspace, lanAccess, trustedHost, imageFingerprint, bindHome,
+  const { name, project, workspaceId, port, analysisWorkspace, nativeHome, nativeTask, lanAccess, trustedHost, imageFingerprint, bindHome,
     evaluationWait, runtimeSecret, assetLoadDirectory, healthPath = '/' } = options
   const legacy = project === 'dsh-dev-' + name
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !legacy && !workspaceId) throw new Error('实例名与 Compose 项目名不匹配')
@@ -59,6 +61,7 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   const compose = load(options.template)
   const init = compose?.services?.['home-init']
   if (!init || !compose.services.dsh) throw new Error('Compose 模板必须定义 home-init 和 dsh 两个服务')
+  if (nativeHome) init.environment.push('DSH_NATIVE_HARNESS_HOME=1')
   const service = runtimeComposeService(compose.services.dsh)
   const fallbackVolume = fallbackOrigin?.volume ?? project + '-fallback' + (!imageId && imageFingerprint ? '-' + imageFingerprint.slice(7, 19) : '')
   const homeVolume = project + '-home'
@@ -72,6 +75,8 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
     entry.volumes = entry.volumes.flatMap((mount: { source: string; target: string }) => {
       const { source, target } = mount
       if (!evaluationWait && target === '/opt/harness-evaluation/evaluation-wait.mjs') return []
+      if (nativeHome && [harnessWorkspacePath, harnessWorkspacePath + '/.env', '/opt/dsh-presets', '/opt/dsh-managed',
+        '/var/lib/dsh/AGENTS.md'].includes(target)) return []
       if (target === harnessWorkspacePath + '/.env' && (!options.workspaceEnv || analysisWorkspace)) return []
       if (analysisWorkspace && ['/opt/dsh-presets', '/opt/dsh-managed'].includes(target)) return []
       if (analysisWorkspace && target === harnessWorkspacePath) {
@@ -106,6 +111,7 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
     binding('${DSH_MODEL_BINDING_HOST:?角色绑定插件由启动器注入}', '/opt/harness-model-runtime/model-binding-runtime.mjs'),
     binding('${DSH_CANDIDATE_SOURCE_HOST:?Candidate 来源由启动器注入}', '/opt/harness-candidate'))
   if (options.managedPatchCompat) service.volumes.push(binding('${DSH_RUNTIME_MANAGED_PATCH_HOST:?兼容 Patch 由启动器注入}', '/opt/dsh-profile-compat/managed.patch.yml'))
+  for (const mount of nativeHome?.mounts ?? []) service.volumes.push(binding(literal(mount.source), literal(mount.target)))
   if (!analysisWorkspace) for (const mount of options.dependencyMounts ?? []) service.volumes.push(binding(literal(mount.source), literal(mount.target)))
 
   service.environment.push('HARNESS_SITES_CONFIG=/opt/harness-config/sites.json')
@@ -119,6 +125,10 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
     service.volumes.push(binding('${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}', projectWorkspacePath, false))
     service.working_dir = projectWorkspacePath
     service.environment[service.environment.indexOf('DSH_PERMISSION_MODE=read-only')] = 'DSH_PERMISSION_MODE=workspace-write'
+  } else if (nativeHome) {
+    if (!nativeTask) throw new Error('原生 HOME 实例缺少只读任务工作区')
+    service.working_dir = '/work/task'
+    service.volumes.push(binding(literal(nativeTask), service.working_dir))
   }
 
   const declared: unknown = compose['x-hep-web-patches']
@@ -127,7 +137,7 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
     throw new Error('Compose 模板的 x-hep-web-patches 声明无效')
   }
   delete compose['x-hep-web-patches']
-  const patches = analysisWorkspace ? declared.filter(path => !path.startsWith('${DSH_MANAGED_PATCH:')) : declared
+  const patches = analysisWorkspace || nativeHome ? declared.filter(path => !path.startsWith('${DSH_MANAGED_PATCH:')) : declared
   if (analysisWorkspace && patches.length !== declared.length - 1) throw new Error('Compose 模板缺少业务 managed patch')
   if (options.scheduleCompat) patches.push('/opt/dsh-adapter/schedule-compat/cordis.patch.yml')
   if (assetLoadDirectory) patches.push('/opt/dsh-adapter/instance-load.patch.yml')

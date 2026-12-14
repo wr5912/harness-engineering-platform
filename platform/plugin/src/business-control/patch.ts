@@ -9,7 +9,7 @@ export interface BusinessRuntimeConfig {
 export const businessRuntimeInject = ['webServer', 'remoteAccess', 'tools', 'approval', 'workspaceRegistry', 'fs', 'typert', 'sessions', 'workingDirectory']
 /** 独立业务 Profile 保留 HOME；原生工具启停由业务来源决定。 */
 export function createBusinessRuntimePatch(config: BusinessRuntimeConfig, runtimePlugin: string, mcpManagerPlugin?: string, mcpManagerConfig: Record<string, unknown> = {}): unknown[] {
-  const disabled = ['connection', 'open-in-app', 'ui-open-in-app', 'ui-agent-preset', 'directory-picker']
+  const disabled = ['connection', 'authentication-token', 'open-in-app', 'ui-open-in-app', 'ui-agent-preset', 'directory-picker']
   if (mcpManagerPlugin) disabled.push('mcp-manager')
   return [...disabled.map(id => ({ id, disabled: true })),
     // DSH 浏览器模块扫描接受包根或文件路径。挂载原生 Node 客户端入口，让扫描找到所属包，同时隔离惰性 ClientHandle。

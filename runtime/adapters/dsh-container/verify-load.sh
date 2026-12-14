@@ -33,6 +33,10 @@ done
 task_runtime_role="${task_runtime_role:-standalone}"
 
 task_source_json="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id")"
+if "$task_python" -c 'import json,sys; sys.exit(not json.load(sys.stdin).get("native_home"))' <<<"$task_source_json"; then
+  printf 'verify-load.sh 仅支持旧版装载目录。原生 DSH HOME v2 请核对托管实例的装载回执。\n' >&2
+  exit 2
+fi
 task_default_env_text="$("$task_python" "$task_adapter_dir/source_contract.py" --allow-missing-assets --env-names)"
 task_selected_env_text="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --env-names)"
 task_default_env_names=()

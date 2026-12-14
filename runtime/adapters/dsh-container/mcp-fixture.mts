@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dataPath } from '../../../platform/plugin/src/tasks/files.ts'
+import { nativeHarnessBundle } from '../../../platform/plugin/src/agents/version-source.ts'
 import { isPlatformGroupReference } from '../../../platform/plugin/src/mcp/connections.ts'
 import { nativePatchSchema, projectNativeMcpServer } from './native-mcp-seed.mts'
 
@@ -37,7 +38,10 @@ export function projectMcpFixture(candidate: string, fixtureBytes: Buffer, asset
   if (fixtureBytes.length > 128 * 1024) throw new Error('MCP fixture 超过 128 KiB')
   const fixture = validateMcpFixture(JSON.parse(fixtureBytes.toString('utf8')))
   const harness = yaml.load(readFileSync(join(candidate, 'harness.yaml'), 'utf8'))
-  const paths = ['dsh/managed/web-profile.seed.patch.yml', harness.loadable_assets.profile_patch]
+  const assets = harness.loadable_assets
+  const paths = harness.schema_version === '2.0'
+    ? [`${nativeHarnessBundle(assets.profile)}/cordis.patch.yml`, `dsh/profiles/${assets.profile}/cordis.patch.yml`]
+    : ['dsh/managed/web-profile.seed.patch.yml', assets.profile_patch]
   let servers: any[] | undefined
   for (const path of [...new Set(paths)]) {
     const file = dataPath(candidate, path)

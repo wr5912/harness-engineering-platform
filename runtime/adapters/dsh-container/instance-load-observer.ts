@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { digest, verifyFiles } from './instance-assets.ts'
 import { managedProfileBundles } from './profile-bundles.mjs'
@@ -29,12 +30,23 @@ export function apply(ctx: any) {
     completed = true
   }
   const profileManifest = '/var/lib/dsh/profiles/web/package.json'
+  const pluginRoot = expected.native_bundle ? expected.native_bundle + '/plugins/' : '/opt/dsh-managed/'
   const bundles = (async () => {
     const names = managedProfileBundles(JSON.parse(readFileSync(profileManifest, 'utf8')))
-    if (!names.length) return []
+    if (!names.length && !expected.native_bundle) return []
     const boot = await import(createRequire('/opt/dsh/apps/cli/package.json').resolve('@deepseek-ai/dsh-app-boot'))
+    if (expected.native_bundle) {
+      const manifest = JSON.parse(readFileSync(join(expected.native_bundle, 'package.json'), 'utf8'))
+      const profile = ctx.get('profileContext')
+      if (!profile?.startedBundles.includes(manifest.name)
+        || realpathSync(boot.resolveBundleDir('dsh', manifest.name, profile.installAnchor, profile.dir)) !== expected.native_bundle) {
+        throw new Error(`必要 Profile Bundle ${manifest.name} 未从实例 HOME 装载`)
+      }
+    }
     const parent = pathToFileURL(profileManifest).href
-    return verifyManagedProfileBundles(profileManifest, names, { resolveEntry: name => boot.resolvePluginResource(name, parent) })
+    return verifyManagedProfileBundles(profileManifest, names, {
+      managedDirectory: pluginRoot.slice(0, -1), resolveEntry: name => boot.resolvePluginResource(name, parent),
+    })
   })().catch((error: Error) => {
     failRequired(error.message)
     return []
@@ -52,7 +64,7 @@ export function apply(ctx: any) {
       if (!unavailable.has(plugin.id)) unavailable.set(plugin.id, 'Cordis 插件装载失败，请查看实例日志')
       return true
     }
-    if (!path.startsWith('/opt/dsh-managed/')) return false
+    if (!bundle && !path.startsWith(pluginRoot)) return false
     failRequired(`${bundle ? `必要 Profile Bundle ${bundle}` : `必要插件 ${path}`} 装载失败，请查看实例日志`)
     return false
   }
@@ -81,7 +93,7 @@ export function apply(ctx: any) {
           continue
         }
         if (entry.disabled) continue
-        const watched = path.startsWith('/opt/dsh-managed/') || path && expected.files.some((file: any) => file.path === path || file.path.startsWith(`${path}/`))
+        const watched = path.startsWith(pluginRoot) || path && expected.files.some((file: any) => file.path === path || file.path.startsWith(`${path}/`))
         if (watched && !settled(path, entry.fiber?.state, loading, unavailable)) return
       }
       const document = await ctx.agentPresets.readDocument(expected.preset_id)

@@ -5,10 +5,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { MemorySessionDataService, checkpointRowsOf, createLiveSession, restoreCheckpoint } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { apply as applyNativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyNativeToolExecutor } from '@deepseek-ai/dsh-tool-registry-native'
 import { build } from 'esbuild'
 import { overrideProgramRoot } from '../../testkit/index.mts'
 import { createAssistant, redactAssistant } from '../src/assistant/index.ts'
@@ -46,20 +47,21 @@ function fixture(t, responder, root) {
   } }
 
   const ctx = new Context()
+  new MemorySessionDataService(ctx)
   new SessionStore(ctx)
   new SessionProjectionRegistry(ctx)
-  new SystemPrompt(ctx, {})
+  new SystemPrompt(ctx, SystemPrompt.Config({}))
   const sessions = new Map(), tools = new Map(), calls = [], peers = [], prompts = []
   let count = 0
   ctx.on('session/event', (session, event) => sessions.get(session.id)?.events.push(event))
-  function addSession(id, cwd = root, seed = [], parentSession) {
+  async function addSession(id, cwd = root, seed = [], parentSession) {
     const row = { events: [...seed], input: {}, session: undefined }
     sessions.set(id, row)
-    row.session = ctx.sessions.create(id, { ...(seed.length ? { seed } : {}), ...(parentSession ? { inheritedEventCount: seed.length } : {}), meta: { cwd, ...(parentSession ? { parentSession, isSeeded: seed.length > 0 } : {}) } })
+    row.session = await createLiveSession(ctx, { id, seed, ...(parentSession ? { inheritedEventCount: seed.length } : {}), meta: { cwd, ...(parentSession ? { parentSession, isSeeded: seed.length > 0 } : {}) } })
     return row.session
   }
   const controller = {
-    async create(input) { assert.ok(!(input.cwd && input.workspaceId)); const id = `session-${++count}`; addSession(id, input.cwd ?? root); sessions.get(id).input = input; return { sessionId: id } },
+    async create(input) { assert.ok(!(input.cwd && input.workspaceId)); const id = `session-${++count}`; await addSession(id, input.cwd ?? root); sessions.get(id).input = input; return { sessionId: id } },
     async resolveAgent(id) { return { agent: { id, session: sessions.get(id).session } } },
     async prompt(request) { prompts.push(request); return { accepted: true } },
     cancel() { return { accepted: true } },
@@ -363,9 +365,9 @@ test('真实 Session 投影隔离上下文、冷恢复固定任务，用户 prom
   assert.equal(a, '')
   assert.equal(b, '')
   assert.equal(f.prompts.length, 1, '页面变化和冷恢复不得触发用户消息')
-  f.addSession('ordinary')
+  await f.addSession('ordinary')
   assert.equal(await f.assemble('ordinary'), '', '普通原生会话不自动注入平台策略')
-  f.addSession('foreign', '/another-project')
+  await f.addSession('foreign', '/another-project')
   assert.equal((await f.rpc('status', { session_id: 'foreign' })).ok, true)
 })
 
@@ -398,19 +400,18 @@ test('旧引导名创建会话后写入规范上下文，配置、describe和模
 test('旧引导会话从原生事件冷恢复并续接，当前投影规范化且历史事件原样保留', async t => {
   const original = fixture(t), id = 'legacy-guided-session'
   const context = { skill: 'harness-guided-workflow', agent_id: 'fixed-agent', experiment_id: 'EXP-fixed-agent-001' }
-  const session = original.addSession(id)
+  const session = await original.addSession(id)
   original.services.record(session, 'plugin:harness-platform/assistant', { kind: 'task', task: '原始需求', context })
   original.services.record(session, 'plugin:harness-platform/assistant', { kind: 'context', context: { skill: 'harness-guided-workflow', page: 'instances' } })
   const history = JSON.parse(JSON.stringify(original.sessions.get(id).events)), historical = JSON.stringify(history)
-  const checkpoint = original.services.projections.checkpoint(session)
+  const checkpoint = checkpointRowsOf(original.ctx, session)
   checkpoint.harnessPlatformAssistant.ver = 5
   checkpoint.harnessPlatformAssistant.val.task_context = context
   checkpoint.harnessPlatformAssistant.val.context = { skill: 'harness-guided-workflow', page: 'instances' }
   const restored = fixture(t, undefined, original.root)
-  restored.addSession(id, original.root, history)
+  await restored.addSession(id, original.root, history)
   const canonical = { ...context, skill: 'workspace-management' }
-  assert.equal(restored.services.projections.restoreFloor(checkpoint), 0, '旧版本缓存必须从原始事件重建')
-  const rebuilt = restored.services.projections.restore(checkpoint, history, 0, session.header, session.inheritedEventCount)
+  const rebuilt = restoreCheckpoint(restored.ctx, checkpoint, { header: session.header, events: history, inheritedEventCount: session.inheritedEventCount, eventState: 'detached' })
   assert.deepEqual(Object.fromEntries(Object.entries(rebuilt.checkpoint.harnessPlatformAssistant.val.task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
   assert.equal(rebuilt.checkpoint.harnessPlatformAssistant.val.context.skill, 'workspace-management')
   assert.deepEqual(Object.fromEntries(Object.entries((await restored.status(id)).task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
@@ -466,7 +467,7 @@ test('原生 Session 事件冷恢复保留上下文，不新增提示词段落�
   const id = (await original.rpc('session', { task: '抽取', context: { skill: 'decision-sample-extraction', run_id: 'run-fixed' } })).value.session_id
   const events = [...original.sessions.get(id).events]
   const restored = fixture(t, undefined, original.root)
-  restored.addSession(id, original.root, events)
+  await restored.addSession(id, original.root, events)
   assert.equal((await restored.status(id)).task_context.run_id, 'run-fixed')
   await restored.reload()
   assert.equal(await restored.assemble(id), '')
@@ -535,7 +536,7 @@ test('已结束操作投影只保留摘要，完整回执可从原生历史冷�
   const receipt = await f.execute(id, 'instances', 'run', { name: 'large', operation: 'stop' })
   assert.equal(receipt.result.value.content, content)
   const session = f.sessions.get(id).session
-  const checkpoint = f.services.projections.checkpoint(session)
+  const checkpoint = checkpointRowsOf(f.ctx, session)
   assert.ok(JSON.stringify(checkpoint.harnessPlatformAssistant).length < 3000)
   assert.ok(JSON.stringify(await f.status(id)).length < 4000)
   const summary = (await f.status(id)).proposals[0]
@@ -546,9 +547,8 @@ test('已结束操作投影只保留摘要，完整回执可从原生历史冷�
   checkpoint.harnessPlatformAssistant.ver = 9
   checkpoint.harnessPlatformAssistant.val.proposals[0] = { ...summary, result: receipt.result }
   const restored = fixture(t, undefined, f.root)
-  restored.addSession(id, f.root, history)
-  assert.equal(restored.services.projections.restoreFloor(checkpoint), 0)
-  const rebuilt = restored.services.projections.restore(checkpoint, history, 0, session.header, session.inheritedEventCount)
+  await restored.addSession(id, f.root, history)
+  const rebuilt = restoreCheckpoint(restored.ctx, checkpoint, { header: session.header, events: history, inheritedEventCount: session.inheritedEventCount, eventState: 'detached' })
   assert.ok(JSON.stringify(rebuilt.checkpoint.harnessPlatformAssistant).length < 3000)
   const confirmed = await restored.rpc('confirm', { session_id: id, proposal_id: summary.id })
   assert.equal(confirmed.value.result.value.content, content)
@@ -827,7 +827,7 @@ test('fork 不注入平台上下文，也不继承父会话提案或确认权', 
     kind: 'proposal', id: 'legacy-parent-proposal', domain: 'instances', action: 'run', input: {}, state: 'awaiting_confirmation',
   })
   const second = (await f.rpc('session', {})).value.session_id
-  f.addSession('forked', f.root, f.sessions.get(parent).events, parent)
+  await f.addSession('forked', f.root, f.sessions.get(parent).events, parent)
   assert.equal(await f.assemble('forked'), '')
   assert.equal((await f.status(parent)).context.experiment_id, 'EXP-parent')
   assert.deepEqual((await f.status('forked')).proposals, [])
@@ -1127,7 +1127,7 @@ test('独立工作区固化助手身份、迁移旧 Session 归属且不改写�
   t.after(() => rmSync(root, { recursive: true, force: true }))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: ['/old-platform'] }))
   const f = fixture(t, undefined, root)
-  f.addSession('legacy', '/old-platform')
+  await f.addSession('legacy', '/old-platform')
   appendPluginRecord(f.sessions.get('legacy').session, 'plugin:harness-platform/assistant', { kind: 'task', task: '读取旧任务', context: { agent_id: 'business-agent' } })
   const before = [...f.sessions.get('legacy').events]
   assert.equal((await f.rpc('status', { session_id: 'legacy' })).ok, true)
@@ -1139,7 +1139,7 @@ test('独立工作区固化助手身份、迁移旧 Session 归属且不改写�
   assert.equal(prompt, '')
   const created = await f.rpc('session', { task: '读取业务数据', context: { agent_id: 'business-agent' } })
   assert.equal(f.sessions.get(created.value.session_id).input.cwd, root)
-  f.addSession('other', '/old-platform/unrelated')
+  await f.addSession('other', '/old-platform/unrelated')
   assert.equal((await f.rpc('status', { session_id: 'other' })).ok, true)
   assert.equal(await f.assemble('other'), '')
 })
@@ -1149,7 +1149,7 @@ test('全新原生子会话、fork 和普通会话不需要平台激活记录即
   const f = fixture(t)
   const parent = (await f.rpc('session', { task: '父任务' })).value.session_id
   for (const [id, seed] of [['fresh-child', []], ['fork', f.sessions.get(parent).events]]) {
-    const child = f.addSession(id, f.root, seed, parent)
+    const child = await f.addSession(id, f.root, seed, parent)
     assert.equal(child.header.parentSession, parent)
     if (!seed.length) assert.equal(child.inheritedEventCount, 0)
     const history = JSON.stringify(f.sessions.get(id).events)
@@ -1159,7 +1159,7 @@ test('全新原生子会话、fork 和普通会话不需要平台激活记录即
     assert.equal((await f.execute(id, 'mcp', 'list')).state, 'completed')
     assert.equal(JSON.stringify(f.sessions.get(id).events), history)
   }
-  f.addSession('ordinary')
+  await f.addSession('ordinary')
   assert.equal((await f.execute('ordinary', 'mcp', 'list')).state, 'completed')
 })
 
@@ -1710,7 +1710,7 @@ test('显式切换固定目标后，旧自动保存只读核实不能代替新�
 
 test('旧额度耗尽会话冷恢复后可继续普通对话和工具操作，保留原始历史', async t => {
   const f = fixture(t), id = 'legacy-budget-session'
-  const session = f.addSession(id)
+  const session = await f.addSession(id)
   const context = { skill: 'task-builder', agent_id: 'fixed-agent', experiment_id: 'EXP-fixed-agent-001' }
   const record = data => f.services.record(session, 'plugin:harness-platform/assistant', data)
   record({ kind: 'task', task: '创建日常聊天助手', context })
@@ -1719,13 +1719,12 @@ test('旧额度耗尽会话冷恢复后可继续普通对话和工具操作，�
   record({ kind: 'proposal', id: 'retired-task', domain: 'task', action: 'start', state: 'awaiting_confirmation', owner_session_id: id })
   record({ kind: 'proposal', id: 'retired-delivery', domain: 'agents', action: 'tasks/delivery', state: 'awaiting_confirmation', owner_session_id: id })
   const history = JSON.parse(JSON.stringify(f.sessions.get(id).events))
-  const checkpoint = f.services.projections.checkpoint(session)
+  const checkpoint = checkpointRowsOf(f.ctx, session)
   checkpoint.harnessPlatformAssistant.ver = 7
   checkpoint.harnessPlatformAssistant.val.execution = { state: 'budget_exhausted' }
   const restored = fixture(t, undefined, f.root)
-  restored.addSession(id, f.root, history)
-  assert.equal(restored.services.projections.restoreFloor(checkpoint), 0)
-  const rebuilt = restored.services.projections.restore(checkpoint, history, 0, session.header, session.inheritedEventCount)
+  await restored.addSession(id, f.root, history)
+  const rebuilt = restoreCheckpoint(restored.ctx, checkpoint, { header: session.header, events: history, inheritedEventCount: session.inheritedEventCount, eventState: 'detached' })
   assert.equal(rebuilt.checkpoint.harnessPlatformAssistant.val.execution, undefined)
   const state = await restored.status(id)
   assert.equal(state.execution, undefined)

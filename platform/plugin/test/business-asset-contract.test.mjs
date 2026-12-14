@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { dump, load } from 'js-yaml'
 import { businessDetail, businessEdit, businessSource, businessSources } from '../src/agents/business-source.ts'
-import { assetContractPath, readBusinessAssetContract, validateBusinessAsset, verifyBusinessAssetCatalog } from '../src/agents/business-asset-contract.ts'
+import { assetContractPath, nativeHarnessContractPath, readBusinessAssetContract, validateBusinessAsset, verifyBusinessAssetCatalog } from '../src/agents/business-asset-contract.ts'
 import { sha256 } from '../src/tasks/files.ts'
 import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
@@ -48,6 +48,30 @@ function workspace(t) {
   writeFileSync(join(f.business, 'release-manifest.yaml'), sample('release-manifest.yaml'))
   return { ...f, schema, harness }
 }
+
+test('原生 HOME 按 Harness 版本和固定提交选择合同', t => {
+  const f = workspace(t)
+  writeFileSync(f.harness, sample('harness-native-home.yaml'))
+  assert.throws(() => businessSource(f.root, f.source), /缺少同版本业务资产合同/)
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '提交缺少原生 HOME 合同的来源'])
+  const incomplete = f.git(['rev-parse', 'HEAD'])
+  const schema = join(f.business, nativeHarnessContractPath)
+  copyFileSync(join(provider, nativeHarnessContractPath), schema)
+  assert.throws(() => businessSource(f.root, `${f.source}@${incomplete}`), /缺少同版本业务资产合同/)
+  writeFileSync(join(f.agent, 'deployment.env.example'), 'EXAMPLE_DEFAULT=project\n')
+  const source = businessSource(f.root, f.source)
+  assert.equal(source.harness_schema_version, '2.0')
+  assert.equal(source.profile_manifest, 'agents/sample-agent/dsh/profiles/web/package.json')
+  assert.deepEqual(source.environment_defaults, { EXAMPLE_DEFAULT: 'project' })
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '补齐原生 HOME 合同'])
+  const pinned = f.git(['rev-parse', 'HEAD'])
+  rmSync(schema)
+  assert.throws(() => businessSource(f.root, f.source), /合同在工作树中缺失/)
+  assert.equal(businessSource(f.root, `${f.source}@${pinned}`).harness_schema_version, '2.0')
+  assert.equal(businessSource(f.root, `${f.source}@${f.commit}`).harness_schema_version, undefined)
+})
 
 test('目录、详情和发布使用业务合同，编辑拒绝类型错误与合同外字段', async t => {
   const f = workspace(t)

@@ -67,7 +67,7 @@ test('原生固定Preset委派在分组内投影完整子模型，保留来源�
 })
 
 test('原生waterfall前置绑定同时校正提示词变量与请求，清除继承推理档位且保持其他参数', async t => {
-  const ctx = new Context(); new SystemPrompt(ctx, {})
+  const ctx = new Context(); new SystemPrompt(ctx, SystemPrompt.Config({}))
   t.after(() => ctx.fiber.dispose())
   ctx.on('system-prompt/assemble', async (assembly, _context, next) => ({ ...await next(), variables: { ...assembly.variables, provider: 'old', model: 'old', other: 'retained' } }))
   ctx.on('agent/request', async (request, next) => ({ ...await next(), provider: 'old', model: 'old', reasoningEffort: 'max' }))

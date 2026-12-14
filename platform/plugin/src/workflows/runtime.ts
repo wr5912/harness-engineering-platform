@@ -23,7 +23,7 @@ const workflowArtifact = {
 const runtimeManifest = '/opt/dsh/apps/cli/package.json'
 const runtimeAnchor = existsSync(runtimeManifest) ? runtimeManifest : undefined
 const { snapshotJsonValue } = await runtimeModule('@deepseek-ai/dsh-util-values', runtimeAnchor)
-const { ToolExecutionPipeline } = await runtimeModule('@deepseek-ai/dsh-tools/pipeline', runtimeAnchor)
+const { ToolExecutionPipeline } = await runtimeModule<typeof import('@deepseek-ai/dsh-tools/pipeline')>('@deepseek-ai/dsh-tools/pipeline', runtimeAnchor)
 const nativeLlm = await runtimeModule('@deepseek-ai/dsh-llm', runtimeAnchor)
 /** 原生 Provider 适配器复用当前 Runtime 的归属头和结构化错误。 */
 export const LlmError: new (message: string, code: string, options?: { status?: number; requestId?: string; cause?: unknown }) => Error & { readonly failure: Record<string, unknown> } = nativeLlm.LlmError
@@ -160,27 +160,33 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
       }
       async function invokeTool(name: string, args: Record<string, any>) {
         exec.signal.throwIfAborted()
-        const callId = `${exec.callId}:workflow:${trace.length}:${randomUUID()}`
+        const callId = nativeLlm.ToolCallId(`${exec.callId}:workflow:${trace.length}:${randomUUID()}`)
         const started = Date.now()
-        const result = await withFixedCompositionExecution(identity, async () => {
-          const pipeline = new ToolExecutionPipeline(ctx.tools.ctx)
+        const { result, phase } = await withFixedCompositionExecution(identity, async () => {
+          const pipeline = new ToolExecutionPipeline(ctx.tools.ctx, { get(toolName, scope, toolStep) {
+            const tool = ctx.tools.get(toolName, scope)
+            return tool && (!toolStep || toolStep.declares(tool)) ? tool : undefined
+          } })
           const prepared = await pipeline.prepare({
             callId, name: aliases.get(name) ?? name, arguments: args,
             agent: exec.agent, signal: exec.signal,
-            rootCallId: exec.rootCallId ?? exec.callId, parent: exec.token,
-            ...(exec.toolSet ? { toolSet: exec.toolSet } : {}),
+            rootCallId: exec.rootCallId ?? exec.callId, parent: { token: exec.token, host: exec.host },
+            toolStep: exec.toolStep,
           })
           const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
-          return pipeline.complete(prepared.exec, outcome)
+          return {
+            result: await pipeline.complete(prepared.exec, outcome),
+            phase: prepared.kind !== 'dispatch' || outcome.kind === 'final-result' ? 'dispatch' : 'response',
+          }
         })
-        const failed = result.isError || result.value?.isError === true
+        const failed = result.isError || Boolean(result.value && typeof result.value === 'object' && !Array.isArray(result.value) && result.value.isError === true)
         trace.push({ node: name, call_id: callId, arguments: args, status: failed ? 'failed' : 'completed',
           elapsed_ms: Date.now() - started, result: result.isError ? {
             ...(result.error !== undefined ? { error: result.error } : {}), ...(result.content !== undefined ? { content: result.content } : {}),
           } : result.value,
           ...(result.meta ? { meta: result.meta } : {}) })
         if (result.additionalContexts?.length && exec.deferContext) for (const value of result.additionalContexts) exec.deferContext(value)
-        return { failed, value: result.value }
+        return { failed, value: result.value, phase }
       }
       const context: WorkflowContext = {
         input, signal: exec.signal, executionId, trace,
@@ -190,7 +196,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
           let phase = 'dispatch'
           try {
             const result = await invokeTool(name, args)
-            phase = 'response'
+            phase = result.phase
             if (result.failed) {
               const receipt = trace.at(-1)?.result
               throw Object.assign(new Error(`工作流工具失败：${name}`), { code: receipt?.error?.code ?? receipt?.code })
@@ -245,13 +251,15 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
           try {
             const result = await invokeTool(name, { ...args, model_execution: invocation })
             const value = result.value
-            const received = value?.model_execution
-            if (!received || Object.keys(received).length !== Object.keys(invocation).length
+            const received = value && typeof value === 'object' && !Array.isArray(value) ? value.model_execution : undefined
+            if (!value || typeof value !== 'object' || Array.isArray(value) || !received || typeof received !== 'object' || Array.isArray(received)
+              || Object.keys(received).length !== Object.keys(invocation).length
               || Object.entries(invocation).some(([key, item]) => received[key] !== item)
               || !Array.isArray(value.model_requests) || !value.model_requests.length) throw new Error('类型化决策缺少模型执行回执')
             const requests = new Map<string, any>()
             for (const request of value.model_requests) {
-              if (!request || typeof request.request_id !== 'string' || !request.request_id.trim() || !['completed', 'failed', 'cancelled'].includes(request.status)
+              if (!request || typeof request !== 'object' || Array.isArray(request) || typeof request.request_id !== 'string' || !request.request_id.trim()
+                || typeof request.status !== 'string' || !['completed', 'failed', 'cancelled'].includes(request.status)
                 || request.model_invocation !== undefined && typeof request.model_invocation !== 'boolean' || !matchesWorkflowModelBinding(request, binding)
                 || request.status === 'completed' && request.model_invocation !== true
                 || request.model_invocation === false && request.usage !== undefined) throw new Error('类型化决策模型回执与绑定不一致')
@@ -261,9 +269,11 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
               const attempt = { ...identity, model_role: 'decision' as const, kind: 'typed_decision' as const, ...binding,
                 attempt_id: `${executionId}:${request.request_id}`, ...(request.model_invocation !== undefined ? { model_invocation: request.model_invocation } : {}), time: Date.now() }
               if (request.model_invocation) attempts.push({ ...attempt, status: 'started' })
-              const usage = request.usage && Object.fromEntries(['inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']
-                .filter(key => typeof request.usage[key] === 'number').map(key => [key, request.usage[key]]))
-              attempts.push({ ...attempt, status: request.status, ...(usage ? { usage } : {}) })
+              const requestUsage = request.usage
+              const usage = requestUsage && typeof requestUsage === 'object' && !Array.isArray(requestUsage)
+                ? Object.fromEntries(['inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']
+                  .filter(key => typeof requestUsage[key] === 'number').map(key => [key, requestUsage[key] as number])) : undefined
+              attempts.push({ ...attempt, status: request.status as 'completed' | 'failed' | 'cancelled', ...(usage ? { usage } : {}) })
             }
             attempts.splice(0, attempts.length, ...attempts.filter(attempt => attempt.attempt_id !== decisionCallId))
             if (result.failed || value.ok === false || [...requests.values()].at(-1)?.status !== 'completed'

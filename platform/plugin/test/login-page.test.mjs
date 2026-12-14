@@ -383,7 +383,7 @@ test('真实登录 HTTP 的 CSP 允许且仅允许当前脚本，错误登录、
     describe: () => ({ namespaces: [{ ns: 'ui-theme', value: { preference } }] }),
     async update(ns, patch) { assert.equal(ns, 'ui-theme'); if (refuseTheme) throw new Error('fixture unavailable'); preference = patch.preference; writes++ },
   }) } })
-  await root.plugin({ name: 'login-test-auth', inject: ['connection', 'credentials', 'webServer', 'settingsController'], apply(ctx) { return applyAuthentication(ctx, assetRoot, () => branding) } })
+  await root.plugin({ name: 'login-test-auth', inject: ['connection', 'connection.authentication', 'credentials', 'webServer', 'settingsController'], apply(ctx) { return applyAuthentication(ctx, assetRoot, () => branding) } })
   const origin = `http://127.0.0.1:${root.webServer.port}`
   const base = origin + root.webServer.publicPath('/')
   const loginUrl = origin + root.webServer.publicPath('/login')

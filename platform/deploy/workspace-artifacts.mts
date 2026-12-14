@@ -11,15 +11,16 @@ import { sha256File, verifyEntries, type FileEntry, type Manifest } from './mani
 
 const mediaDirectory = `${bundlePaths.offline}/business-artifacts`
 const variantMediaDirectory = `${bundlePaths.offline}/business-variant-artifacts`
-const declarationPaths = `agents/*/${businessArtifactDeclaration}`
+const declarationsInAgent = [businessArtifactDeclaration, ...['web', 'sdk']
+  .map(profile => `dsh/profiles/${profile}/harness-bundle/plugins/artifacts.json`)]
 
 function workspaceLocks(business: string, indexedDeclarations: string[] = [], includedFiles?: ReadonlySet<string>) {
-  const declarations = new Set([...globSync(declarationPaths, { cwd: business }), ...indexedDeclarations])
+  const declarations = new Set([...declarationsInAgent.flatMap(path => globSync(`agents/*/${path}`, { cwd: business })), ...indexedDeclarations])
   return [...declarations].sort().filter(path => !includedFiles || includedFiles.has(path)).map(path => {
     const candidate = path.split('/').slice(0, 2).join('/')
     const metadata = new Map<string, BusinessArtifact>()
     const artifacts = readBusinessArtifactLocks(dataPath(business, candidate), metadata)
-    if (!artifacts.length) throw new Error(`五仓业务制品声明缺失：${path}`)
+    if (!artifacts.length || !metadata.has(path.split('/').slice(2).join('/'))) throw new Error(`五仓业务制品声明与所选 Profile 不一致：${path}`)
     return { candidate, artifacts, metadata }
   })
 }
@@ -109,7 +110,7 @@ export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manife
   const prefix = bundlePaths.business + '/'
   const declared = manifest.files.map(file => file.path).filter(path => path.startsWith(prefix))
     .map(path => path.slice(prefix.length))
-    .filter(path => /^agents\/[^/]+\//.test(path) && path.split('/').slice(2).join('/') === businessArtifactDeclaration)
+    .filter(path => /^agents\/[^/]+\//.test(path) && declarationsInAgent.includes(path.split('/').slice(2).join('/')))
   const expected = new Map<string, FileEntry>()
   for (const { candidate, artifacts, metadata } of workspaceLocks(business, declared)) {
     for (const [path, file] of metadata) {

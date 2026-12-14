@@ -60,6 +60,16 @@ test('Mock 按固定分组引用匹配，未映射组保持宿主投影', t => {
   assert.throws(() => projectMcpFixture(f.candidate, Buffer.from(JSON.stringify(wrong)), f.data), /地址无效/)
 })
 
+test('原生 HOME 的 Mock 读取实际 Bundle 和 Profile 路径', t => {
+  const { candidate } = fixture(t)
+  const native = 'dsh/profiles/web'
+  write(candidate, 'harness.yaml', "schema_version: '2.0'\nloadable_assets: {home: dsh, profile: web}\n")
+  write(candidate, `${native}/harness-bundle/cordis.patch.yml`, readFileSync(join(candidate, 'dsh/managed/web-profile.seed.patch.yml')))
+  write(candidate, `${native}/cordis.patch.yml`, '[]\n')
+  const patch = projectMcpFixture(candidate, Buffer.from(JSON.stringify(mapping))).patch
+  assert.equal(yaml.load(patch)[0].config.servers[0].url, mapping.connections[0].url)
+})
+
 test('MCP Mock patch在原生启动命令最后加载，挂载只读且不改变已有来源挂载', () => {
   const original = { services: { dsh: { command: ['--profile', 'web', '--patch', '/original.yml', '--no-open'], volumes: [{ source: '/candidate', target: '/opt/dsh-managed', read_only: true }] } } }
   const projected = yaml.load(renderMcpFixtureCompose(yaml.dump(original), '/instance/fixture.yml'))

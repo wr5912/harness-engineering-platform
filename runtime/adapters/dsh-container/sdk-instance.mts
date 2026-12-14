@@ -1,7 +1,7 @@
 /** 为一次 SDK 应用执行生成无业务监听端口的标准容器。 */
 import { execFileSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chownSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,7 @@ import { observeSdkContainer, sdkExecutionStatus } from './sdk-instance-state.mt
 const adapter = dirname(fileURLToPath(import.meta.url))
 const launch = JSON.parse(readFileSync(process.argv[2], 'utf8'))
 const { target, name, project, contract, identity, manifest } = launch
+const native = contract.native_home
 const containerName = manifest.container_name ?? name
 const labels = manifest.workspace_id && project !== `dsh-dev-${name}`
   ? { 'io.hep.workspace': manifest.workspace_id, 'io.hep.instance': name }
@@ -66,11 +67,26 @@ const writeRegistration = (value: unknown, expected?: string) => {
   else write(join(target, 'instance.json'), value)
 }
 for (const directory of [target, runtime, home, join(home, 'profiles'), join(home, 'profiles/sdk')]) {
-  mkdirSync(directory, { recursive: true }); owned(directory)
+  mkdirSync(directory, { recursive: true })
+  if (native && realpathSync(directory) !== directory) throw new Error('SDK 运行目录必须是普通目录')
+  owned(directory)
 }
 // Profile 是可复现来源，用户的持久设置不随每次调用覆盖。
 const profileManifest = join(home, 'profiles/sdk/package.json')
-copyFileSync(contract.profile_manifest, profileManifest); owned(profileManifest)
+if (native) {
+  const directory = dirname(profileManifest)
+  const patch = join(directory, 'cordis.patch.yml')
+  try {
+    copyFileSync(native.profile_seed, patch, constants.COPYFILE_EXCL)
+    owned(patch)
+  } catch (error: any) {
+    if (error.code !== 'EEXIST') throw error
+  }
+  const state = lstatSync(patch)
+  if (!state.isFile() || state.nlink !== 1) throw new Error('SDK Profile 补丁必须是普通文件')
+} else {
+  copyFileSync(contract.profile_manifest, profileManifest); owned(profileManifest)
+}
 const sharedModules = join(runtime, 'node_modules')
 mkdirSync(join(sharedModules, '@deepseek-ai'), { recursive: true })
 owned(sharedModules); owned(join(sharedModules, '@deepseek-ai'))
@@ -87,7 +103,8 @@ write(join(runtime, 'preset.patch.json'), [{ insert: [{ id: 'harness-sdk-preset'
 const options = {
   profile: 'sdk', dshBin: '/opt/dsh/apps/cli/lib/bin.js', dshHome: '/var/lib/dsh',
   cwd: contract.workspace_path ?? '/work/harness/workspace',
-  patches: ['/opt/dsh-adapter/sdk-profile.patch.yml', contract.runtime_managed_patch ? '/opt/harness-sdk/managed.patch.yml' : contract.patch,
+  patches: ['/opt/dsh-adapter/sdk-profile.patch.yml',
+    ...(!native ? [contract.runtime_managed_patch ? '/opt/harness-sdk/managed.patch.yml' : contract.patch] : []),
     '/opt/harness-sdk/model.patch.json', '/opt/harness-sdk/preset.patch.json'],
   ...launch.selection,
   moduleLinksPath: '/opt/node_modules',
@@ -96,15 +113,23 @@ write(join(runtime, 'options.json'), options)
 writeFileSync(join(runtime, 'model.patch.json'), launch.modelPatch, { mode: 0o644 }); owned(join(runtime, 'model.patch.json'))
 const mount = (source: string, target: string, read_only = true) => ({ type: 'bind', source: resolve(source), target, read_only, bind: { create_host_path: false } })
 const volumes = [mount(adapter, '/opt/dsh-adapter'), mount(runtime, '/opt/harness-sdk'),
-  mount(home, '/var/lib/dsh', false), mount(contract.workspace, '/work/harness/workspace'),
-  mount(contract.runtime_presets_host ?? contract.presets, '/opt/dsh-presets'),
-  mount(contract.managed, '/opt/dsh-managed'),
+  mount(home, '/var/lib/dsh', false),
   mount(launch.modelRuntime, '/opt/harness-model-runtime/model-runtime.mjs'),
   mount(sharedModules, '/opt/node_modules', false),
   mount(contract.candidate_source_root ?? dirname(contract.candidate_root), '/opt/harness-candidate'),
 ]
+if (native) {
+  for (const { source, target } of native.mounts) volumes.push(mount(source, target))
+  volumes.push(mount(contract.profile_manifest, '/var/lib/dsh/profiles/sdk/package.json'))
+  volumes.push(mount(contract.sdk_profile_modules, '/var/lib/dsh/profiles/sdk/node_modules'))
+  if (contract.native_task) volumes.push(mount(contract.native_task, '/work/task'))
+} else {
+  volumes.push(mount(contract.workspace, '/work/harness/workspace'),
+    mount(contract.runtime_presets_host ?? contract.presets, '/opt/dsh-presets'),
+    mount(contract.managed, '/opt/dsh-managed'))
+}
 if (contract.harness_runtime) volumes.push(mount(launch.modelBinding, '/opt/harness-model-runtime/model-binding-runtime.mjs'))
-if (contract.runtime_managed_patch) volumes.push(mount(contract.runtime_managed_patch, '/opt/harness-sdk/managed.patch.yml'))
+if (contract.runtime_managed_patch && !native) volumes.push(mount(contract.runtime_managed_patch, '/opt/harness-sdk/managed.patch.yml'))
 if (contract.project_workspace_host) volumes.push(mount(contract.project_workspace_host, '/work/project', false))
 for (const dependency of launch.dependencyMounts ?? contract.asset_dependencies?.mounts ?? []) volumes.push(mount(dependency.source, dependency.target))
 const environmentNames: string[] = launch.environmentNames

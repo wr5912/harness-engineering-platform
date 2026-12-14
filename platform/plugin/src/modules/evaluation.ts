@@ -10,7 +10,7 @@ import { isPrivateEvaluationWorkspace, privateEvaluationMessage } from '../evalu
 
 export { recentRuns } from '../dashboard.ts'
 export const name = 'hep-evaluation'
-export const inject = ['hepModules', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm']
+export const inject = ['hepModules', 'connection', 'webServer', 'modelController', 'settingsController', 'credentials', 'llm']
 
 export function apply(ctx: Context) {
   const modules = ctx.hepModules

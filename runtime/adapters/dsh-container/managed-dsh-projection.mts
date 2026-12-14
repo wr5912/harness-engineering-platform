@@ -34,9 +34,10 @@ function requireLockedCommand(root: string, command: string, target: string, nam
 }
 
 function playwrightLinks(root: string, installed: string) {
-  // 这些入口由当前 DSH 锁中的 Web、基准测试和实验检查器开发依赖及 pnpm 提升生成。
+  // 这些入口由当前 DSH 锁中的开发依赖及 pnpm 提升生成。
   const modules = ['apps/web/node_modules', 'benchmarks/node_modules',
-    'packages/experimental/inspector/node_modules', 'node_modules/.pnpm/node_modules']
+    'packages/client/ui-device-info/node_modules', 'packages/experimental/inspector/node_modules',
+    'node_modules/.pnpm/node_modules']
   return modules.flatMap(moduleDirectory => {
     const directory = join(root, moduleDirectory)
     const link = join(directory, 'playwright')
@@ -98,9 +99,7 @@ function vite6Backlinks(root: string, store: string, vite: string) {
     }
     return join(root, workspace, 'node_modules/vite')
   })
-  // 当前锁中的 React 构建插件和 Vitest 工具也通过 peer 链接消费此 Vite。
   const peers = [
-    '@vitejs+plugin-react@4.7.0_supports-color@9.4.0_vite@6.4.3_@types+node@22.20.1_jiti@2.7_2e8c976933f6dbe4442b0b687c6dcc30',
     '@vitest+mocker@4.1.11_vite@6.4.3_@types+node@22.20.1_jiti@2.7.0_lightningcss@1.33.0_tsx@4.23.13_yaml@2.9.0_',
     'vitest@4.1.11_@opentelemetry+api@1.9.1_@types+node@22.20.1_@vitest+coverage-v8@4.1.11_h_34df61de08e4e80f92aceb9dc355b02d',
   ].map(context => join(store, context, 'node_modules/vite'))

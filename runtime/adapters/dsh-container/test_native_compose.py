@@ -19,6 +19,24 @@ SPEC.loader.exec_module(dev)
 
 
 class TestNativeCompose:
+    @pytest.mark.parametrize('project_workspace', [False, True])
+    def test_native_home_mounts_only_declared_assets_and_task_workspace(self, project_workspace):
+        template = (ADAPTER / 'verification.compose.yaml').read_text()
+        bundle = '/var/lib/dsh/profiles/web/harness-bundle'
+        rendered = dev.render_compose(template, mode='verification', name='native', project='dsh-dev-native',
+                                      port=3081, project_workspace=project_workspace, native_task='/example/project',
+                                      native_home={'mounts': [{'source': '/source/bundle', 'target': bundle}]})
+        compose = yaml.safe_load(rendered)['services']
+        service = compose['dsh']
+        assert 'DSH_NATIVE_HARNESS_HOME=1' in compose['home-init']['environment']
+        mounts = {item['target']: item for item in service['volumes']}
+        assert mounts[bundle]['read_only']
+        assert not {'/opt/dsh-managed', '/opt/dsh-presets', '/work/harness/workspace'} & mounts.keys()
+        target = '/work/project' if project_workspace else '/work/task'
+        assert service['working_dir'] == target
+        assert mounts[target]['read_only'] is not project_workspace
+        assert not any('DSH_MANAGED_PATCH' in argument for argument in service['command'])
+
     def test_deleted_instance_can_reuse_home_and_asset_cache(self):
         with TemporaryDirectory() as directory:
             target = Path(directory)

@@ -775,8 +775,8 @@ def _locked_harness(inputs: dict, *, repo: Path | None = None) -> list[dict]:
                     raise ValueError("harness-review-source-incomplete")
     candidate = Path(contract["candidate_root"]).parent if review is not None else None
     seen_sources = set()
-    for tree_name in ("workspace", "presets", "managed"):
-        root = Path(contract[tree_name])
+    for tree_name in (("home",) if "home" in inputs["harness_trees"] else ("workspace", "presets", "managed")):
+        root = Path(contract["candidate_root" if tree_name == "home" else tree_name])
         tree = inputs["harness_trees"][tree_name]
         for item in tree["files"]:
             relative = Path(item["path"])

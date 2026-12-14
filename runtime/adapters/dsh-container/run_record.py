@@ -307,6 +307,13 @@ def external_tree_digest(root: Path, exclude_root_names: tuple[str, ...] = ()) -
     return snapshot(root, allowed_roots={root}, exclude_entry=excluded_candidate_entry, exclude_root_names=exclude_root_names)
 
 
+def harness_tree_digest(contract: dict, name: str) -> dict:
+    root = Path(contract["candidate_root" if name == "home" else name])
+    if name == "managed" and contract.get("native_home") and not root.exists() and not root.is_symlink():
+        return {"file_count": 0, "files": []}
+    return external_tree_digest(root)
+
+
 def candidate_digest(root: Path, exclude_root_names: tuple[str, ...] = ()) -> str:
     """与平台版本验证相同：记录 Candidate 文件路径、权限与内容，排除运行状态和依赖。"""
     if root.is_symlink() or not root.is_dir():
@@ -428,9 +435,9 @@ def verify_run_source(repo: Path, manifest: dict, inputs: dict) -> dict:
     def current_tree(name: str) -> str:
         if contract is None:
             raise ValueError("Run source can no longer be resolved")
-        return snapshot_digest(external_tree_digest(Path(contract[name])))
+        return snapshot_digest(harness_tree_digest(contract, name))
 
-    for name in ("workspace", "presets", "managed"):
+    for name in ("home" if isinstance(trees, dict) and "home" in trees else "workspace", "presets", "managed"):
         frozen = trees.get(name) if isinstance(trees, dict) else None
         check(name, snapshot_digest(frozen) if isinstance(frozen, dict) else None,
               lambda name=name: current_tree(name))
@@ -1339,6 +1346,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "asset_root": str(repo.resolve()), "pid": os.getpid(), "parent_pid": os.getppid(), "process_start": process_start,
             "request_sha256": os.environ.get("HARNESS_EVAL_REQUEST_SHA256"),
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        harness_trees = ("home" if contract.get("native_home") else "workspace", "presets", "managed")
         inputs = {
             "schema_version": "2.0",
             "run_id": run_id,
@@ -1350,11 +1358,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "runtime_image": contract.get("image", {}),
             **({"evaluation_instance": contract["evaluation_instance"]} if instance_name else {}),
             "created_at": utc_now(),
-            "harness_trees": {
-                "workspace": external_tree_digest(Path(contract["workspace"])),
-                "presets": external_tree_digest(Path(contract["presets"])),
-                "managed": external_tree_digest(Path(contract["managed"])),
-            },
+            "harness_trees": {name: harness_tree_digest(contract, name) for name in harness_trees},
             "reference_tree": external_tree_digest(Path(contract["reference_root"]), root_exclusions) if contract.get("reference_root") else None,
             "evaluation_sha256": cases_digest(cases),
             "evaluation_cases": cases,
@@ -1425,7 +1429,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             (run_dir / "evidence").mkdir(exist_ok=True)
             (run_dir / "evidence/mcp-fixture.json").write_bytes(frozen_bytes)
         # 固定外部接口边界样本；两侧比较不能仅凭相同用户输入推定工具返回一致。
-        fixture = candidate / "dsh/managed/compute-workflow/fixtures.json"
+        fixture = Path(contract["managed"]) / "compute-workflow/fixtures.json"
         if fixture.exists():
             if fixture.is_symlink() or not fixture.is_file():
                 raise ValueError("外部输入样本必须是 Candidate 内普通文件")

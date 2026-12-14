@@ -2,7 +2,7 @@
 
 在五仓工作区执行 `tools/hep-lab platform dsh check`。程序仓单独运行时用 `platform/hep dsh check --business-root <业务仓>`。同一检查在标准 Runtime 调用 Docker 前执行。
 
-声明默认从锁定版 `runtime/dsh` 或对应架构的离线平台资产读取。构建机可设置 `HEP_DSH_DECLARATIONS_ROOT`，CLI 预演可显式指定 `--declarations`。声明目录包括原生 `package.json`、`pnpm-lock.yaml` 和已生成声明的 DSH 工作区包。候选源码可在验证目录按上游锁执行 `pnpm install --frozen-lockfile`，再执行 DSH 自带的 `pnpm run build --scope typecheck`。
+声明默认从锁定版 `runtime/dsh` 或对应架构的离线平台资产读取。构建机可设置 `HEP_DSH_DECLARATIONS_ROOT`，CLI 预演可显式指定 `--declarations`。声明目录包括原生 `package.json`、`pnpm-lock.yaml` 和已生成声明的 DSH 工作区包。候选源码可在验证目录按上游锁执行 `pnpm install --frozen-lockfile`，再执行 DSH 自带的 `pnpm exec tsx scripts/build.ts --scope typecheck`。
 
 ```bash
 tools/hep-lab platform dsh upgrade --to <TAG> --declarations <候选声明目录> --dry-run > upgrade.json

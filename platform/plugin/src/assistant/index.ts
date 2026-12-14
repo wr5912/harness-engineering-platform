@@ -6,7 +6,7 @@ import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionDefinition, SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
 import { COMPOSITION_SERVICE_ID, compositionConfig } from '../mcp/compositions.ts'
@@ -439,7 +439,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     const found = await services.controller.resolveAgent(id)
     if (found.error) throw found.error
     const session: Session = found.agent.session
-    const state: AssistantState = services.projections.stateOf(session, projectionKey) as AssistantState | undefined ?? assistantProjection.init(session.header, session.inheritedEventCount) as AssistantState
+    const state = (await projectionRegistration).stateOf(session)
     return { session, state, agent: found.agent }
   }
   async function record(id: string, value: MapValue) {
@@ -1010,5 +1010,5 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       },
     })
   }
-  return { handler, registerTools, setMcp: (mcp: typeof services.mcp) => { services.mcp = mcp }, async dispose() { const registration = await projectionRegistration as any; if (typeof registration?.dispose === 'function') await registration.dispose(); else if (typeof registration === 'function') await registration() } }
+  return { handler, ready: projectionRegistration, registerTools, setMcp: (mcp: typeof services.mcp) => { services.mcp = mcp }, async dispose() { await (await projectionRegistration).dispose() } }
 }

@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { workspaceLocalPath } from '../../../paths.mts'
 import { load as loadYaml } from 'js-yaml'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller'
 import { readBusinessDefault } from './business-default.ts'
 import { businessCatalogRoutes, configuredModelCatalog } from './catalog.ts'
 import { assertCandidatePath, resolveHarnessRuntime, type HarnessRuntime } from './harness-runtime.ts'
 import { resolvePreparedAssetDependencies, type PreparedAssetDependencies } from '../agents/asset-dependencies.ts'
+import { businessPluginDirectory } from '../agents/version-source.ts'
 import { parseLocalCapabilities } from '../business-control/local-capabilities.ts'
 import { businessAgentsRoot } from '../workspace.ts'
 import { managedModelCredential, managedModelKeyRef, platformInjectedModelRef } from '../../../env/model-credential.mts'
@@ -19,7 +20,7 @@ type SettingsView = { ns: string; value: unknown }
 type ModelPolicy = { agent_id: string; manifest_sha256: string; business_model_revision: string; allowed: Route[]; default: Selection; patch: unknown[]; credential_refs: string[]; harness_runtime?: HarnessRuntime; resolved_model_bindings?: NonNullable<HarnessRuntime['model_bindings']>; asset_dependencies?: PreparedAssetDependencies }
 export type ProviderReadiness = { state: 'ready' | 'runtime_check' | 'missing_api_key' | 'platform_only' | 'unknown'; message: string }
 type Services = {
-  sessionController: { modelCatalog(): Promise<ModelCatalog> }
+  modelController: { catalog(): Promise<ModelCatalog> }
   settingsController: { describe(): { namespaces: SettingsView[] } }
   credentials: { resolve(ref: any): Promise<{ value: string; source?: string } | undefined> }
   llm: { listConfigurableProviders(): Array<{ provider: string; settingsNs: string; defaultBaseURL?: string; baseURLEnv?: readonly string[]; nativeAuth?: { env: readonly string[]; oauth: boolean }; error?: string }> }
@@ -201,9 +202,9 @@ function checkedManifest(assetRoot: string, agentId: string, candidatePath?: str
 export async function projectModelPolicy(assetRoot: string, agentId: string, services: Services, requestedSelection?: Selection | null, candidatePath?: string, programRoot = assetRoot, instance?: string): Promise<{ policy: ModelPolicy; environment: Record<string, string> }> {
   const { sha256 } = checkedManifest(assetRoot, agentId, candidatePath)
   const runtime = resolveHarnessRuntime(assetRoot, agentId, candidatePath)
-  const matrix = 'dsh/managed/role-tool-matrix.yaml'
+  const matrix = candidatePath && `${businessPluginDirectory(candidatePath)}/role-tool-matrix.yaml`
   let localRoutes: Route[] = []
-  if (candidatePath && existsSync(join(candidatePath, matrix))) {
+  if (candidatePath && matrix && existsSync(join(candidatePath, matrix))) {
     const file = assertCandidatePath(candidatePath, matrix)
     if (lstatSync(file).size > 64 * 1024) throw new Error('业务本地能力声明必须是受控普通文件')
     // 本地路由由 Candidate 插件注册，仍由实际请求轨迹证明调用与用量。
@@ -216,7 +217,7 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
   const selected = selection(requestedSelection === undefined ? runtime?.model_bindings?.main ?? business.default : requestedSelection)
   if (!selected) throw new Error('请为此实例选择默认模型')
   const namespaces = services.settingsController.describe().namespaces
-  const catalog = configuredModelCatalog(await services.sessionController.modelCatalog(), namespaces)
+  const catalog = configuredModelCatalog(await services.modelController.catalog(), namespaces)
   const deepseek = record(namespaces.find(item => item.ns === 'llm-deepseek')?.value)
   const pi = record(namespaces.find(item => item.ns === 'llm-pi-ai')?.value)
   const directory = services.llm.listConfigurableProviders()

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller'
 import { CHANNEL } from '../protocol.ts'
 import type { CompositionConfig, CompositionEntry, CompositionStep, ThreatBindings, ThreatStage } from './compositions.ts'
 import { compositionInputSchema } from './definition.ts'

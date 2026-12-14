@@ -125,7 +125,7 @@ export const registerGroupServer: GroupTransportRegistration = (ctx, config, cur
     })
   }
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', handler: async (req: any, res: any) => {
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', auth: 'anonymous', handler: async (req: any, res: any) => {
     const route = /^\/mcp\/groups\/([A-Za-z0-9_-]{1,32})(?:\/(v2))?$/.exec(new URL(req.url, 'http://localhost').pathname)
     if (!route) return send(res, 404, { error: 'group endpoint not found' })
     const id = route[1], version: GroupVersion = route[2] === 'v2' ? 2 : 1
@@ -140,7 +140,7 @@ export const registerGroupServer: GroupTransportRegistration = (ctx, config, cur
   } }), 'mcp-manager.groups')
 
   // 与已有单 Agent 出口共用协议实现；真实上游连接只在平台宿主执行。
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/servers', handler: async (req: any, res: any) => {
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/servers', auth: 'anonymous', handler: async (req: any, res: any) => {
     const route = /^\/mcp\/servers\/([A-Za-z0-9_-]{1,32})\/v2$/.exec(new URL(req.url, 'http://localhost').pathname)
     if (!route) return send(res, 404, { error: 'server endpoint not found' })
     return serveTransport(req, res, 2, async () => {

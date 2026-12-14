@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Loader } from '@deepseek-ai/cordis-plugin-loader'
-import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import * as Connection from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { background, registerShell } from '../lib/index.js'
 import { platformModuleEntries } from '../src/modules/state.ts'
@@ -30,10 +30,10 @@ async function createShell(t, extensions) {
   }))
   await root.plugin(Loader)
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
-  await root.plugin({ apply(ctx) {
-    new HostConnectionService(ctx, [], {
-      isAuthenticated: request => request.headers.authorization === 'Bearer fixture',
-      authenticateApi: () => undefined,
+  await root.plugin(Connection)
+  await root.plugin({ inject: ['connection', 'connection.authentication'], apply(ctx) {
+    ctx['connection.authentication'].register({
+      authenticate: request => request.headers.authorization === 'Bearer fixture' ? ctx.connection.browserPeer : undefined,
     })
   } })
   root.loader.builtins.shell = {

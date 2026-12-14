@@ -3,19 +3,20 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js'
 import { load } from 'js-yaml'
-import { satisfies, valid } from 'semver'
+import { major, satisfies, valid } from 'semver'
 import metadata from '../package.json' with { type: 'json' }
 import { dataPath, sha256 } from './tasks/files.ts'
 import type { HomeExample } from './protocol.ts'
 
 export const assetContractPath = 'contract/asset-contract.v1.schema.json'
+export const nativeHarnessContractPath = 'contract/asset-contract.v2.schema.json'
 const definitions = ['harness', 'manifest', 'releaseManifest'] as const
 type Definition = typeof definitions[number] | 'variantRegistration'
 type Contract = {
   version: string
   range: string
   sha256: string
-  validators: Record<typeof definitions[number], ValidateFunction> & { variantRegistration?: ValidateFunction }
+  validators: Partial<Record<Definition, ValidateFunction>>
 }
 type BusinessManifest = {
   agents?: Array<{ agent_id: string; status: string; path: string }>
@@ -30,7 +31,7 @@ function git(repository: string, args: string[]): Buffer {
   return result.stdout
 }
 
-function contractBytes(repository: string, commit?: string | null): Buffer | undefined {
+function contractBytes(repository: string, assetContractPath: string, commit?: string | null): Buffer | undefined {
   if (!commit) {
     const file = dataPath(repository, assetContractPath)
     const stat = lstatSync(file, { throwIfNoEntry: false })
@@ -48,30 +49,41 @@ function contractBytes(repository: string, commit?: string | null): Buffer | und
 }
 
 /** 显式传 null 时只读取工作树，适用于不需要 Git 版本信息的展示。 */
-export function readBusinessAssetContract(repository: string, commit?: string | null): Contract | undefined {
-  const bytes = contractBytes(repository, commit)
+export function readBusinessAssetContract(repository: string, commit?: string | null, contractMajor: 1 | 2 = 1): Contract | undefined {
+  const path = contractMajor === 2 ? nativeHarnessContractPath : assetContractPath
+  const bytes = contractBytes(repository, path, commit)
   if (!bytes) return undefined
   const digest = sha256(bytes)
-  const cached = compiled.get(digest)
+  const key = `${contractMajor}:${digest}`
+  const cached = compiled.get(key)
   if (cached) return cached
   const schema = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   if (schema?.$schema !== 'https://json-schema.org/draft/2020-12/schema') throw Error('业务资产合同须使用 JSON Schema Draft 2020-12')
   const id = typeof schema?.$id === 'string' ? schema.$id : ''
   const version = valid(/^https:\/\/schemas\.hep-lab\.invalid\/business\/asset-contract\/([^/]+)\/schema\.json$/.exec(id)?.[1] ?? '')
-  const range = metadata.hepAssetContract
-  if (!version || !satisfies(version, range)) throw Error(`业务资产合同版本不兼容（${id || '缺少 $id'}），平台要求 ${range}`)
+  const range = contractMajor === 2 ? metadata.hepHarnessAssetContract : metadata.hepAssetContract
+  if (!version || major(version) !== contractMajor || !satisfies(version, range)) throw Error(`业务资产合同版本不兼容（${id || '缺少 $id'}），平台要求 ${range}`)
   const ajv = new Ajv2020({ allErrors: true, strict: true })
   ajv.addSchema(schema)
-  const validators = {
-    harness: ajv.compile({ $ref: `${id}#/$defs/harness` }),
-    manifest: ajv.compile({ $ref: `${id}#/$defs/manifest` }),
-    releaseManifest: ajv.compile({ $ref: `${id}#/$defs/releaseManifest` }),
-    ...(schema.$defs?.variantRegistration ? { variantRegistration: ajv.compile({ $ref: `${id}#/$defs/variantRegistration` }) } : {}),
-  }
+  const names: Definition[] = contractMajor === 2 ? ['harness'] : [...definitions]
+  if (contractMajor === 1 && schema.$defs?.variantRegistration) names.push('variantRegistration')
+  const validators = Object.fromEntries(names.map(name => [name, ajv.compile({ $ref: `${id}#/$defs/${name}` })]))
   const contract = { version, range, sha256: digest, validators }
   if (compiled.size >= 16) compiled.delete(compiled.keys().next().value!)
-  compiled.set(digest, contract)
+  compiled.set(key, contract)
   return contract
+}
+
+export function validateBusinessHarness(repository: string, value: unknown, path: string, commit?: string | null): void {
+  const version = (value as { schema_version?: string } | null)?.schema_version
+  if (version !== '2.0') {
+    validateBusinessAsset(readBusinessAssetContract(repository, commit), 'harness', value, path)
+    if (version !== undefined && version !== '1.0') throw Error(`${path} 的 Harness 版本不受支持`)
+    return
+  }
+  const contract = readBusinessAssetContract(repository, commit, 2)
+  if (!contract) throw Error(`${path} 缺少同版本业务资产合同：${nativeHarnessContractPath}`)
+  validateBusinessAsset(contract, 'harness', value, path)
 }
 
 export function validateBusinessAsset(contract: Contract | undefined, definition: Definition, value: unknown, path: string): void {

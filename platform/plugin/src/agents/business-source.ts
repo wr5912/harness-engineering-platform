@@ -9,7 +9,7 @@ import { harnessSource } from './version-source.ts'
 import { assetText } from './asset-text.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
-import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from './business-asset-contract.ts'
+import { readBusinessAssetContract, readBusinessManifest, validateBusinessHarness } from './business-asset-contract.ts'
 
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, businessIdentityPath, businessSelector,
   BUSINESS_AGENT_ID as AGENT_ID, type BusinessIdentity } from '../business-identity.ts'
@@ -47,9 +47,9 @@ export function businessSource(root: string, selector: string, originOverride?: 
   return resolveBusinessSource(root, selector, originOverride).source
 }
 
-function parseBusinessHarness(id: string, text: string, contract: ReturnType<typeof readBusinessAssetContract>, path = `agents/${id}/harness.yaml`) {
+function parseBusinessHarness(id: string, text: string, repository: string, commit?: string | null, path = `agents/${id}/harness.yaml`) {
   const harness = load(text) as Record<string, any>
-  validateBusinessAsset(contract, 'harness', harness, path)
+  validateBusinessHarness(repository, harness, path, commit)
   if (harness?.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
   return harness
 }
@@ -97,7 +97,7 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
     return optional && !existsSync(file) ? undefined : readFileSync(file, 'utf8')
   }
   const path = `${base}/harness.yaml`, text = read(path)!
-  const harness = parseBusinessHarness(id, text, readBusinessAssetContract(origin, commit), `${sourcePath}/harness.yaml`)
+  const harness = parseBusinessHarness(id, text, origin, commit, `${sourcePath}/harness.yaml`)
   const source: Record<string, any> = { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
     ...(harness.loadable_assets ? { preset_id: harness.loadable_assets.preset_id } : {}),
     source_id: businessSelector(identity), source_path: sourcePath, asset_root: base, repository_root: repository,
@@ -145,7 +145,7 @@ export function businessAgentIdentities(root: string, signal: AbortSignal) {
     const path = dataPath(repository, `agents/${id}/harness.yaml`)
     const stat = lstatSync(path)
     if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('Harness 须为不超过 1 MiB 的普通文件')
-    const harness = parseBusinessHarness(id, readFileSync(path, 'utf8'), contract)
+    const harness = parseBusinessHarness(id, readFileSync(path, 'utf8'), repository, null)
     const name = typeof harness.agent.name === 'string' ? harness.agent.name : id
     return { id, name }
   })
@@ -330,7 +330,7 @@ export async function businessEdit(root: string, selector: string, edits: Record
       try { harness = load(row.content!) as Record<string, any> }
       catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: row.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
       if (harness?.agent?.id !== row.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
-      try { validateBusinessAsset(readBusinessAssetContract(row.source.business_repository), 'harness', harness, row.path) }
+      try { validateBusinessHarness(row.source.business_repository, harness, row.path) }
       catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
     }
     const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null

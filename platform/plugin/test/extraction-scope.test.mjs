@@ -11,12 +11,12 @@ const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
 const sdk = async name => import(pathToFileURL(sdkRequire.resolve(name)).href)
 const [{ Context }, { SystemPrompt }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }] = await Promise.all([
-  sdk('@deepseek-ai/cordis'), sdk('@deepseek-ai/dsh-system-prompt'), sdk('@deepseek-ai/dsh-tools'), sdk('@deepseek-ai/dsh-tool-executor-native'), sdk('@deepseek-ai/dsh-scope'),
+  sdk('@deepseek-ai/cordis'), sdk('@deepseek-ai/dsh-system-prompt'), sdk('@deepseek-ai/dsh-tools'), sdk('@deepseek-ai/dsh-tool-registry-native'), sdk('@deepseek-ai/dsh-scope'),
 ])
 
 function fixture(t, { parentPtc = false, actualPlatformTools = false } = {}) {
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
+  new SystemPrompt(ctx, SystemPrompt.Config({}))
   new ToolRuntime(ctx); applyNativeToolExecutor(ctx)
   const calls = []
   const definition = name => ({
@@ -29,7 +29,7 @@ function fixture(t, { parentPtc = false, actualPlatformTools = false } = {}) {
   }
   // 仅装载真实平台工具声明；此夹具不执行平台业务，也不访问模型或实际数据。
   const assistant = actualPlatformTools ? createAssistant('/schema-fixture', async () => assert.fail('声明测试不能调用平台业务'), {
-    projections: { register: () => () => {} },
+    projections: { async register() { return { async dispose() {} } } },
   }) : null
   assistant?.registerTools(ctx.tools)
   const parentKey = { id: 'preset' }

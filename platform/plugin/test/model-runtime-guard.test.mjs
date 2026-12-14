@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { MODEL_DELIVERY_RECEIPT } from '../src/evaluation/model-attempts.ts'
 import { measureModelUsage } from '../src/evaluation/model-usage.ts'
@@ -22,8 +23,9 @@ test.after(() => rmSync(bundled, { recursive: true, force: true }))
 test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助或未结算请求继续未知', async t => {
   const { Context } = await runtimeModule('@deepseek-ai/cordis')
   const { createAssistantMessage, markAgentLoopRequest } = await runtimeModule('@deepseek-ai/dsh-llm')
-  const { default: SessionStore, SessionId } = await runtimeModule('@deepseek-ai/dsh-session')
+  const { default: SessionStore } = await runtimeModule('@deepseek-ai/dsh-session-store')
   const ctx = new Context()
+  new MemorySessionDataService(ctx)
   await ctx.plugin(SessionStore)
   t.after(() => ctx.fiber.dispose())
   const route = { provider: 'test-provider', model: 'test-model' }
@@ -43,7 +45,7 @@ test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助�
   const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 }
   const analysisTraces = []
   for (const variant of ['loop', 'analysis-loop-01', 'analysis-loop-02', 'auto-review', 'concurrent-review', 'no-usage', 'multiple-acceptances']) {
-    const session = ctx.sessions.create(SessionId(`zz-test-${variant}`))
+    const session = await createLiveSession(ctx, { id: `zz-test-${variant}` })
     const position = { turn: 1, step: 1 }
     session.append('turn/start', { turn: 1 })
     session.append('step/start', position)

@@ -1,28 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createServer } from 'node:http'
 import * as standalone from '../lib/standalone-connection.js'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 const { Context } = await runtimeModule('@deepseek-ai/cordis')
+const { default: WebServer } = await runtimeModule('@deepseek-ai/dsh-host-webserver')
 
 test('独立原生连接无需 Token 或 Cookie，保留共享 Peer、二进制传输及请求大小边界', async t => {
-  const routes = [], ctx = new Context()
-  const server = createServer((req, res) => {
-    const route = routes.find(route => req.url.startsWith(route.path))
-    if (!route) return res.writeHead(404).end()
-    Promise.resolve(route.handler(req, res)).catch(() => res.destroy())
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await ctx.fiber.dispose() })
-  await ctx.plugin({ name: 'standalone-carrier-fixture', apply(inner) {
-    inner.provide('webServer', { host: '127.0.0.1', protocol: 'http:', register(route) { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })
-  } })
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await ctx.plugin(standalone, { trustedHosts: [], maxRequestBodyBytes: 8 })
-  const connection = ctx.get('connection'), address = `http://127.0.0.1:${server.address().port}`
+  const connection = ctx.get('connection'), address = `http://127.0.0.1:${ctx.webServer.port}`
   const request = { headers: { host: new URL(address).host } }
-  assert.equal(connection.authorizeIndex(request, {}), true)
-  assert.equal(connection.authenticatedUrl(address), address)
   assert.equal(connection.admit(request).peer.principal.kind, 'owner')
   assert.equal(connection.admit(request).peer, connection.admit(request).peer)
   assert.equal(connection.admit({ headers: { host: 'unexpected.invalid' } }).rejection, 403)

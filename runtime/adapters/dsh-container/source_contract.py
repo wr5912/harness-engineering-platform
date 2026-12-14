@@ -82,6 +82,8 @@ ROLES = ("subject", "scoring")
 # evaluation.md 是判分材料：评分角色可读，被测角色不可读。
 GRADING_ROLES = ("scoring",)
 CONTAINER_WORKSPACE = "/work/harness/workspace"
+CONTAINER_NATIVE_TASK = "/work/task"
+CONTAINER_DSH_HOME = "/var/lib/dsh"
 CONTAINER_REFERENCE = "/work/reference"
 CONTAINER_EVAL_INPUT = "/work/eval-input"
 IMAGE_LABEL_KEY = "org.harness-engineering-platform.dsh.image-build-fingerprint"
@@ -224,21 +226,57 @@ def _business_contract(
     if item["guard"] is not None:
         safe_relative(item["guard"])
     root = business_root / expected
+    profile = item["profile"]
+    if profile not in {"web", "sdk"}:
+        raise ValueError("only the DSH web and sdk profiles are supported")
+    native = item.get("harness_schema_version") == "2.0"
+    profile_path = Path("profiles") / profile
+    bundle_path = profile_path / "harness-bundle"
+    presets = bundle_path / "presets" if native else Path("presets")
+    plugins = bundle_path / "plugins" if native else Path("managed")
+    patch_root = bundle_path if native else plugins
+    runtime = item.get("harness_runtime") or {}
+    workspace = root.parent / "project" if native else root / "workspace"
+    container_bundle = f"{CONTAINER_DSH_HOME}/{bundle_path.as_posix()}"
+    container_presets = f"{container_bundle}/presets" if native else "/opt/dsh-presets"
+    container_plugins = f"{container_bundle}/plugins" if native else "/opt/dsh-managed"
+    container_patch = f"{container_bundle}/{item['patch']}" if native else f"/opt/dsh-managed/{item['patch']}"
     if require_assets:
         for parent in (business_root / Path(*expected.parts[:depth]) for depth in range(1, len(expected.parts) + 1)):
             if parent.is_symlink() or not parent.is_dir():
                 raise ValueError(f"missing or symlinked source ancestor: {parent}")
-        for directory in (root, root / "workspace", root / "presets", root / "managed"):
+        directories = (root / presets,) if native else (workspace, root / presets, root / plugins)
+        for directory in directories:
             if directory.is_symlink() or not directory.is_dir():
                 raise ValueError(f"missing or symlinked source directory: {directory}")
-        for key, folder in (("patch", "managed"), ("preset", "presets"), ("guard", "managed")):
+        for key, folder in (("patch", patch_root), ("preset", presets), ("guard", plugins)):
             if key == "guard" and item[key] is None:
                 continue
             relative = safe_relative(item[key])
-            if not real_file_below(root, Path(folder) / relative):
+            if not real_file_below(root, folder / relative):
                 raise ValueError(f"missing or unsafe source file: {key}")
-    if item["profile"] not in {"web", "sdk"}:
-        raise ValueError("only the DSH web and sdk profiles are supported")
+        if native:
+            for relative in (Path("AGENTS.md"), profile_path / "package.json", profile_path / "cordis.patch.yml",
+                             bundle_path / "package.json"):
+                if not real_file_below(root, relative):
+                    raise ValueError(f"missing or unsafe native HOME file: {relative}")
+            for name in ("workspace", "managed", "presets"):
+                if (root / name).exists() or (root / name).is_symlink():
+                    raise ValueError(f"legacy directory in native HOME: {name}")
+            bundle = strict_json(root / bundle_path / "package.json")
+            manifest = strict_json(profile_manifest)
+            profile_dsh = manifest.get("dsh")
+            bundle_dsh = bundle.get("dsh")
+            profile_config = profile_dsh.get("profile") if isinstance(profile_dsh, dict) else None
+            bundle_config = bundle_dsh.get("bundle") if isinstance(bundle_dsh, dict) else None
+            configured = profile_config.get("bundles") if isinstance(profile_config, dict) else None
+            dependencies = manifest.get("dependencies")
+            name = bundle.get("name")
+            if not isinstance(name, str) or not re.fullmatch(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*", name) \
+                    or not isinstance(dependencies, dict) or dependencies.get(name) != "link:./harness-bundle" \
+                    or not isinstance(configured, list) or configured.count(name) != 1 \
+                    or not isinstance(bundle_config, dict) or bundle_config.get("patch") != "./cordis.patch.yml":
+                raise ValueError("native Profile must select its local Harness Bundle exactly once")
     for key in ("config_markers", "required_env_names", "optional_env_names"):
         values = item.get(key, [])
         if not isinstance(values, list) or (key == "config_markers" and not values) \
@@ -266,9 +304,9 @@ def _business_contract(
         **({"variant_id": variant} if variant else {}),
         "candidate_root": str(root),
         "experiment_root": str(root.parent),
-        "workspace": str(root / "workspace"),
-        "presets": str(root / "presets"),
-        "managed": str(root / "managed"),
+        "workspace": str(workspace),
+        "presets": str(root / presets),
+        "managed": str(root / plugins),
         "profile": item["profile"],
         "profile_manifest": str(profile_manifest),
         "runtime_lock": str(lock_path),
@@ -276,18 +314,32 @@ def _business_contract(
         "asset_root": str(repo),
         "workspace_id": workspace_id(repo),
         "evaluation_patch": "/opt/dsh-adapter/evaluation-registry.patch.yml",
-        "patch": "/opt/dsh-managed/" + item["patch"],
-        "preset": "/opt/dsh-presets/" + item["preset"],
+        "patch": container_patch,
+        "preset": f"{container_presets}/{item['preset']}",
         "preset_id": declared_preset,
-        "guard": "/opt/dsh-managed/" + item["guard"] if item["guard"] else None,
+        "guard": f"{container_plugins}/{item['guard']}" if item["guard"] else None,
         "config_markers": item["config_markers"],
         "required_env_names": item["required_env_names"],
         "optional_env_names": optional_env_names,
         "environment_defaults": item.get("environment_defaults", {}),
         "image": image,
     }
+    if native:
+        selected = [Path("AGENTS.md"), bundle_path]
+        for relative in (Path("skills"), Path("references")):
+            directory = root / relative
+            if directory.is_symlink() or directory.exists() and not directory.is_dir():
+                raise ValueError(f"unsafe native HOME directory: {relative}")
+            if directory.is_dir():
+                selected.append(relative)
+        contract["native_home"] = {
+            "bundle": container_bundle,
+            "patch_host": str(root / patch_root / item["patch"]),
+            "profile_seed": str(root / profile_path / "cordis.patch.yml"),
+            "mounts": [{"source": str(root / relative), "target": f"{CONTAINER_DSH_HOME}/{relative.as_posix()}"}
+                       for relative in selected],
+        }
     if item.get("harness_runtime"):
-        runtime = item["harness_runtime"]
         candidate = root.parent
         if require_assets:
             for file in [*runtime["preset_files"].values(), *runtime["role_instructions"].values()]:
@@ -335,7 +387,9 @@ def _resolve_business(source_id: str, *, repo: Path, lock_path: Path, require_as
     profile_manifest = ADAPTER / "verification-home-controls" / f"{item['profile']}-profile.package.json"
     if "profile_manifest" in item:
         relative = safe_relative(item["profile_manifest"])
-        if relative != agent_root / f"dsh/managed/{item['profile']}-profile.package.json" \
+        expected = (f"dsh/profiles/{item['profile']}/package.json" if item.get("harness_schema_version") == "2.0"
+                    else f"dsh/managed/{item['profile']}-profile.package.json")
+        if relative != agent_root / expected \
                 or not real_file_below(business_root, relative):
             raise ValueError("invalid business profile manifest")
         profile_manifest = business_root / relative
@@ -415,11 +469,13 @@ def mount_plan(contract: dict, role: str, *, task_dir: str = None, output_dir: s
         raise ValueError("role must be subject 或 scoring")
     if eval_input is not None and role != "subject":
         raise ValueError("eval-input 只允许挂载给被测角色（subject）")
-    mounts = [
+    mounts = ([{"host": mount["source"], "container": mount["target"], "mode": "ro", "purpose": "native-home"}
+               for mount in contract["native_home"]["mounts"]]
+              if contract.get("native_home") else [
         {"host": contract["workspace"], "container": CONTAINER_WORKSPACE, "mode": "ro", "purpose": "harness-workspace"},
         {"host": contract["presets"], "container": "/opt/dsh-presets", "mode": "ro", "purpose": "presets"},
         {"host": contract["managed"], "container": "/opt/dsh-managed", "mode": "ro", "purpose": "managed"},
-    ]
+    ])
     grading = role in GRADING_ROLES
     if grading:
         host = contract.get("reference_root")

@@ -4,14 +4,16 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { NodeStreamableHTTPServerTransport, toNodeHandler } from '@modelcontextprotocol/node'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { executeNative } from './fixtures/native-tool.mjs'
 
 const [
-  { Context }, { default: Loader }, { default: SessionStore }, { SystemPrompt }, { ToolRuntime },
+  { Context }, { default: Loader }, { default: SessionStore }, { SessionProjectionRegistry }, { SystemPrompt }, { ToolRuntime },
   executor, { McpResourceRuntime }, { default: McpManager }, { createScope },
 ] = await Promise.all([
-  '@deepseek-ai/cordis', '@deepseek-ai/cordis-plugin-loader', '@deepseek-ai/dsh-session',
-  '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native',
+  '@deepseek-ai/cordis', '@deepseek-ai/cordis-plugin-loader', '@deepseek-ai/dsh-session-store',
+  '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native',
   '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-mcp-manager', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 
@@ -87,12 +89,14 @@ async function serveInventory(t, legacy) {
 async function nativeInstance(t, url, state) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  for (const plugin of [Loader, SessionStore, SystemPrompt, ToolRuntime, executor, McpResourceRuntime]) {
-    await ctx.plugin(plugin)
+  for (const plugin of [Loader, MemorySessionDataService, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, executor, McpResourceRuntime]) {
+    const loaded = ctx.plugin(plugin)
+    await loaded
+    assert.equal(loaded.state, 2, String(plugin?.name))
   }
-  const unbound = ctx.sessions.create('zz-test-unbound')
-  const allowed = ctx.sessions.create('zz-test-allowed')
-  const denied = ctx.sessions.create('zz-test-denied')
+  const unbound = await createLiveSession(ctx, { id: 'zz-test-unbound' })
+  const allowed = await createLiveSession(ctx, { id: 'zz-test-allowed' })
+  const denied = await createLiveSession(ctx, { id: 'zz-test-denied' })
   const approvals = new Map([[allowed, true], [denied, false]])
   const observed = []
   let active = false
@@ -131,8 +135,7 @@ async function nativeInstance(t, url, state) {
       const scope = createScope(ctx, agent)
       agent.ctx = scope.ctx
       try {
-        const invocation = { id: `zz-test-call-${++call}`, name, arguments: JSON.stringify(params) }
-        return (await ctx.tools.execute({ calls: [invocation], agent, signal })).results[0].result
+        return await executeNative(ctx, { callId: `zz-test-call-${++call}`, name, arguments: params, agent, signal })
       } finally {
         await scope.dispose()
       }

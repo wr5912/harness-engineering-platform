@@ -22,28 +22,27 @@ export HEP_PROGRAM_LOCAL
 # 同一 DSH 安装同时提供 CLI 和模块；不能混用 PATH 中的另一版本。
 if [ -n "${HEP_DSH:-}" ]; then HARNESS_DSH_ENTRY=$HEP_DSH; fi
 if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
-  if [ -n "${HEP_DSH:-}" ]; then HARNESS_DSH_ENTRY=$HEP_DSH
-  else
-    for HEP_DSH_CANDIDATE in \
-      "$HARNESS_PROGRAM_ROOT/runtime/dsh/apps/cli/lib/bin.js" \
-      "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/dsh/apps/cli/lib/bin.js" \
-      "$HEP_PROGRAM_LOCAL/dsh-cli/node_modules/.bin/dsh"; do
-      if [ -f "$HEP_DSH_CANDIDATE" ]; then HARNESS_DSH_ENTRY=$HEP_DSH_CANDIDATE; break; fi
-    done
-    if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
-      HEP_DSH_CANDIDATE=$(command -v dsh || true)
-      if [ -f "$HEP_DSH_CANDIDATE" ] && [ -x "$HEP_DSH_CANDIDATE" ]; then
-        # PATH 可能来自上次生效的本仓或其他工作树；工具转发脚本不是 DSH 本体。
-        HARNESS_DSH_ENTRY=$("$HEP_NODE" -e '
-          const fs = require("node:fs");
-          const candidate = fs.realpathSync(process.argv[1]), shim = process.argv[2];
-          if (fs.existsSync(shim) && fs.statSync(candidate).size === fs.statSync(shim).size
-            && fs.readFileSync(candidate).equals(fs.readFileSync(shim))) process.exit(0);
-          process.stdout.write(candidate);
-        ' "$HEP_DSH_CANDIDATE" "$HARNESS_PROGRAM_ROOT/platform/bin/dsh")
-      fi
-    fi
-  fi
+  HEP_DSH_CANDIDATE=$(command -v dsh || true)
+  if [ ! -x "$HEP_DSH_CANDIDATE" ]; then HEP_DSH_CANDIDATE=; fi
+  HARNESS_DSH_ENTRY=$("$HEP_NODE" -e '
+    const fs = require("node:fs"), path = require("node:path");
+    const [lockPath, shim, ...candidates] = process.argv.slice(1);
+    const lock = fs.existsSync(lockPath) ? JSON.parse(fs.readFileSync(lockPath, "utf8")) : undefined;
+    for (const entry of candidates) try {
+      const candidate = fs.realpathSync(entry);
+      if (!fs.statSync(candidate).isFile()) continue;
+      if (lock) {
+        const pkg = JSON.parse(fs.readFileSync(path.resolve(candidate, "../../package.json"), "utf8"));
+        if (pkg.name !== lock.cli_package || pkg.version !== lock.cli_version) continue;
+      } else if (fs.existsSync(shim) && fs.statSync(candidate).size === fs.statSync(shim).size
+        && fs.readFileSync(candidate).equals(fs.readFileSync(shim))) continue;
+      process.stdout.write(candidate);
+      break;
+    } catch {}
+  ' "$HARNESS_PROGRAM_ROOT/runtime/adapters/dsh-container/source.lock.json" "$HARNESS_PROGRAM_ROOT/platform/bin/dsh" \
+    "$HARNESS_PROGRAM_ROOT/runtime/dsh/apps/cli/lib/bin.js" \
+    "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/dsh/apps/cli/lib/bin.js" \
+    "$HEP_PROGRAM_LOCAL/dsh-cli/node_modules/.bin/dsh" "$HEP_DSH_CANDIDATE") || { return 2 2>/dev/null || exit 2; }
 fi
 if [ -n "${HARNESS_DSH_ENTRY:-}" ]; then
   if [ ! -f "$HARNESS_DSH_ENTRY" ]; then

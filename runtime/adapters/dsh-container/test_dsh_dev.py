@@ -684,6 +684,8 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                 "default": {"provider": "local-qwen", "model": "Qwen3.8-27B"}},
                 "example-agent", source="business-config", manifest_sha256=None)
             dev.assert_direct_model_available(contract, local)
+            native = {"native_home": {"patch_host": str(source_patch)}}
+            dev.assert_direct_model_available(native, local)
             deepseek = dev._model_policy({"agent_id": "example-agent", "allowed": [
                 {"provider": "deepseek-official", "model": "deepseek-flash"}],
                 "default": {"provider": "deepseek-official", "model": "deepseek-flash"}},
@@ -696,6 +698,8 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.assert_direct_model_available(contract, mimo)
             assert ("--model-policy") in (error.getvalue())
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+                dev.assert_direct_model_available(native, mimo)
             source_patch.write_text("- id: agent-default-model\n  config:\n"
                                     "    provider: xiaomi-token-plan-cn\n    model: MiMo-V2.6-Flash\n", encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):

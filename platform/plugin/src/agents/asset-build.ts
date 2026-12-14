@@ -9,6 +9,7 @@ import { businessSource } from './business-source.ts'
 import { businessAssetRootExclusions } from '../business-identity.ts'
 import { readBusinessAssetContract, validateBusinessAsset } from './business-asset-contract.ts'
 import { resolvePreparedAssetDependencies } from './asset-dependencies.ts'
+import { businessPluginDirectory } from './version-source.ts'
 import { assetCompiler, AssetCompileError, compileManagedAsset, protectedBuildSource } from './asset-build-core.ts'
 
 type Body = Record<string, any>
@@ -25,7 +26,7 @@ function atomic(file: string, value: string | Uint8Array) { mkdirSync(dirname(fi
 function sourceInfo(root: string, selector: string) {
   if (typeof selector !== 'string' || !selector.startsWith('business:')) throw new BuildError('invalid_request', '请选择 business-agents 中的 Harness 资产')
   const source = businessSource(root, selector), candidate = resolve(source.repository_root, source.candidate_root, '..')
-  return { id: source.source_id as string, candidate, manifest: dataPath(candidate, 'harness.yaml'),
+  return { pluginDirectory: businessPluginDirectory(candidate), id: source.source_id as string, candidate, manifest: dataPath(candidate, 'harness.yaml'),
     repository: source.business_repository as string, commit: source.source_commit as string | undefined, readonly: source.tag !== undefined,
     rootExclusions: businessAssetRootExclusions(source.variant_id) }
 }
@@ -42,7 +43,7 @@ export function inspectAssetBuild(assetRoot: string, experimentId: string, entry
     for (const receipt of selected) {
       const identityKeys = [...buildInputKeys, 'source_inputs_version']
       if (receipt.source_inputs_version !== 1) reasons.push('构建回执未完整记录实际输入，需要重新受控构建')
-      if (typeof receipt.entry_path !== 'string' || !receipt.entry_path.startsWith('dsh/managed/') || !receipt.entry_path.endsWith('.ts')
+      if (typeof receipt.entry_path !== 'string' || !receipt.entry_path.startsWith(source.pluginDirectory + '/') || !receipt.entry_path.endsWith('.ts')
         || receipt.output_path !== receipt.entry_path.replace(/\.ts$/, '.mjs')
         || !Array.isArray(receipt.source_files) || !receipt.source_files.length || !receipt.source_files.some((item: Body) => item.path === receipt.entry_path)
         || receipt.source_inputs_version !== undefined && receipt.source_inputs_version !== 1
@@ -106,10 +107,11 @@ export function createAssetBuildHandler(assetRoot: string) {
     const before = sourceDigest(source)
     if (body.expected_candidate_sha256 && before !== body.expected_candidate_sha256) throw new BuildError('conflict', 'Harness 已变化，请重新预览构建')
     const entryPath = body.entry_path
-    if (typeof entryPath !== 'string' || !entryPath.startsWith('dsh/managed/') || !entryPath.endsWith('.ts') || entryPath.endsWith('.d.ts')) throw new BuildError('invalid_request', '入口必须是 Harness Managed 中的 TypeScript 文件')
+    if (typeof entryPath !== 'string' || !entryPath.startsWith(source.pluginDirectory + '/') || !entryPath.endsWith('.ts') || entryPath.endsWith('.d.ts')) throw new BuildError('invalid_request', '入口必须是 Harness Managed 中的 TypeScript 文件')
     const entry = dataPath(source.candidate, entryPath), outputPath = entryPath.replace(/\.ts$/, '.mjs'), output = dataPath(source.candidate, outputPath)
     const changeFile = source.manifest, changeText = readFileSync(changeFile, 'utf8'), change = load(changeText) as Body
-    const contract = readBusinessAssetContract(source.repository, source.commit)
+    const contractMajor: 1 | 2 = change.schema_version === '2.0' ? 2 : 1
+    const contract = readBusinessAssetContract(source.repository, source.commit, contractMajor)
     const compilerReceipt = assetCompiler().receipt
     let receipts!: Body, buildDigest!: string
     const built = await compileManagedAsset({ candidate: source.candidate, entry, output,
@@ -129,7 +131,8 @@ export function createAssetBuildHandler(assetRoot: string) {
     }
     const value = { experiment_id: source.id, candidate_sha256: before, ...receipt, asset_contract_sha256: contract?.sha256 ?? null,
       notes: ['仅完成固定编译和类型检查；未装载插件、启动实例或验证业务行为。'] }
-    return { source, before, updated, changeFile, changeText, output, artifact: built.artifact, receipt, value: { ...value, preview_sha256: hash(JSON.stringify(value)) } }
+    return { source, before, updated, changeFile, changeText, output, artifact: built.artifact, receipt, contractMajor,
+      value: { ...value, preview_sha256: hash(JSON.stringify(value)) } }
   }
   return async (method: string, body: Body, signal?: AbortSignal): Promise<Result> => {
     if (!['preview', 'build'].includes(method)) return { ok: false, error: { code: 'method_not_found', message: '未知资产构建操作' } }
@@ -142,7 +145,7 @@ export function createAssetBuildHandler(assetRoot: string) {
       if (prepared.source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
       if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== prepared.value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
       if (sourceDigest(prepared.source) !== prepared.before || readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
-      const contractSha256 = readBusinessAssetContract(prepared.source.repository)?.sha256 ?? null
+      const contractSha256 = readBusinessAssetContract(prepared.source.repository, undefined, prepared.contractMajor)?.sha256 ?? null
       if (contractSha256 !== prepared.value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
       const previous = existsSync(prepared.output) ? readFileSync(prepared.output) : null
       atomic(prepared.output, prepared.artifact)

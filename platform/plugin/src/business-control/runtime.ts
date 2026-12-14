@@ -1,12 +1,12 @@
 import { background } from '../background.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
-import type { ConnectionAdmission, ConnectionIndexRequest, ConnectionIndexResponse, ConnectionTrustRequest, PeerAdmission, PeerScope } from '@deepseek-ai/dsh-client-connection'
+import type { ConnectionTrustRequest, PeerAdmission, PeerScope } from '@deepseek-ai/dsh-client-connection'
 import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import type { ApprovalRequest, ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, withBusinessContext, type BusinessControl } from './core.ts'
@@ -21,10 +21,11 @@ import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
 import { bindPlatformEntryProjection } from '../platform-entry.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, readNativeFeedback, type NativeFeedbackServices } from './native-feedback.ts'
 import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorkspaceFileActions, businessWorkspacePathError } from './workspace-files.ts'
-import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessSessionFailure } from './request-diagnostics.ts'
+import { BUSINESS_REQUEST_ID_HEADER, BusinessStageError, businessRequestId, businessSessionAction, businessStageCause, logBusinessSessionFailure, logBusinessStage, type ScheduleDiagnostic } from './request-diagnostics.ts'
 import { businessRuntimeInject } from './patch.ts'
 import type { ScheduleAdmission } from '../../../store/native-schedule.mts'
-import { admitScheduledMessage, registerCreatedSchedule, registrationFor, type NativeSchedules } from './native-schedule.ts'
+import { intervalScheduleTool, intervalScheduleToolName } from './interval-schedule.ts'
+import { admitScheduledMessage, readScheduleConfirmation, registerCreatedSchedule, registrationFor, ScheduleConfirmationTimeout, type NativeSchedules, type ScheduleDeliveryFailure } from './native-schedule.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
@@ -33,7 +34,7 @@ export { createBusinessRuntimePatch } from './patch.ts'
 export type { BusinessRuntimeConfig } from './patch.ts'
 interface BusinessPrincipal { kind: 'harness-business'; context: BusinessContext }
 declare module '@deepseek-ai/dsh-typert-protocol' { interface PrincipalMap { 'harness-business': BusinessPrincipal } }
-const generalReads = ['session/list', 'session/search', 'session/modelCatalog', 'session/control', 'remoteAccess/follow',
+const generalReads = ['session/list', 'session/search', 'models/catalog', 'session/control', 'remoteAccess/follow',
   'settings/describe', 'credentials/describe', 'permissionPresets/catalog', 'llm/listProviders',
   'dynamicCordisRunner/inventory', 'dynamicCordisRunner/syncInspectManifest', 'commands/list', 'skills/list', 'voiceMode/follow',
   'pluginInventory/list', 'pluginManager/listBundles', 'pluginManager/listPlugins']
@@ -49,8 +50,8 @@ function headersOf(request: ConnectionTrustRequest): IncomingMessage['headers'] 
   return request.headers instanceof Headers ? Object.fromEntries(request.headers) : request.headers as IncomingMessage['headers']
 }
 function requestAddress(request: ConnectionTrustRequest): { method: string; path: string } {
-  const node = request as ConnectionIndexRequest
-  return { method: node.method || 'GET', path: node.url || '/' }
+  const url = new URL(request.url || '/', 'http://runtime')
+  return { method: request.method || 'GET', path: url.pathname + url.search }
 }
 
 /** 保留原生 Connection 注册表与 Gateway/mux，仅替换公开的接入认证方法。 */
@@ -66,7 +67,38 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
   private latestSnapshot?: RuntimeAssertion['snapshot']
   constructor(ctx: Context, readonly businessConfig: BusinessRuntimeConfig, readonly control: BusinessControl) {
     // 保留实例路由上下文；无需登录时共享原生 owner Peer。
-    super(ctx, [], { isAuthenticated: () => false, authenticateApi: () => undefined } as never)
+    super(ctx, [])
+    const exchange = new AsyncLocalStorage<{ req: IncomingMessage; res: ServerResponse }>()
+    const prefix = businessConfig.basePath?.replace(/\/$/, '') || ''
+    ctx.on('webserver/request', async (req, res, next) => {
+      const path = new URL(req.url || '/', 'http://runtime').pathname
+      if (path === `${prefix}/` || path === `${prefix}/index.html`) {
+        res.setHeader(BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION)
+        if (businessConfig.providerBindingRevision) res.setHeader(BUSINESS_PROVIDER_REVISION_HEADER, businessConfig.providerBindingRevision)
+      }
+      await exchange.run({ req, res }, next)
+    })
+    ctx.on('webserver/authorize', (request, policy) => {
+      const pathname = request.url.pathname
+      if (prefix && !pathname.startsWith(`${prefix}/`)) return policy === 'anonymous' ? undefined : { kind: 'deny', status: 403 }
+      const path = pathname.slice(prefix.length)
+      if (path === '/connect' || path === '/pairing' || path.startsWith('/pairing/')
+        || ((path === '/' || path === '/index.html') && request.url.searchParams.get('login') === 'qr')) return { kind: 'deny', status: 403 }
+      if (request.transport === 'http' && policy === 'anonymous' && (path === '/api' || path.startsWith('/api/'))) return undefined
+      const http = exchange.getStore()
+      const facts = { ...request, url: request.url.href }
+      const native = super.admit(facts)
+      if ('rejection' in native && native.rejection !== 401) return { kind: 'deny', status: native.rejection }
+      const admitted = this.admit(http?.req ?? facts)
+      if ('rejection' in admitted) return { kind: 'deny', status: admitted.rejection }
+      const release = () => {
+        http?.res.off('close', release).off('finish', release)
+        background('释放业务连接', admitted.release, { signal: this.businessLifetime.signal })
+      }
+      if (http) http.res.once('finish', release).once('close', release)
+      else request.signal?.addEventListener('abort', release, { once: true })
+      return { kind: 'allow', peer: admitted.peer }
+    }, { prepend: true })
     control.registerInstance(businessConfig.binding)
     control.requireSnapshot(businessConfig.binding.instanceId)
     let nextSync = Date.now() + (control.isUnrestrictedInstance(businessConfig.binding) ? 5000 : 500)
@@ -196,33 +228,9 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       return { rejection: 403 }
     }
   }
-  override admitConnection(request: ConnectionTrustRequest): ConnectionAdmission {
-    const admitted = this.admit(request)
-    if ('rejection' in admitted) return admitted
-    return { peer: admitted.peer, release: admitted.release }
-  }
-  override authorizeIndex(request: ConnectionIndexRequest, response: ConnectionIndexResponse): boolean {
-    const actualResponse = response as ServerResponse
-    // 来自已装载模块，挂载目录中的文件更新不能冒充进程已更新。
-    const headers: Record<string, string> = { [BUSINESS_TRANSPORT_HEADER]: BUSINESS_TRANSPORT_VERSION }
-    if (this.businessConfig.providerBindingRevision) headers[BUSINESS_PROVIDER_REVISION_HEADER] = this.businessConfig.providerBindingRevision
-    for (const [key, value] of Object.entries(headers)) actualResponse.setHeader?.(key, value)
-    const admitted = this.admit(request)
-    if ('rejection' in admitted) {
-      response.writeHead(admitted.rejection, headers)
-      response.end('业务访问被拒绝')
-      return false
-    }
-    const release = () => { background('释放业务连接', admitted.release, { signal: this.businessLifetime.signal }) }
-    if (actualResponse.once) actualResponse.once('finish', release)
-    else release()
-    return true
-  }
-  override authorizeConnect(_request: ConnectionIndexRequest, response: ConnectionIndexResponse): void { response.writeHead(403); response.end('业务入口不提供 owner 接入') }
-  override authenticatedUrl(base: string): string { return base }
-  refresh(): Promise<void> {
+  refresh(trace?: ScheduleDiagnostic): Promise<void> {
     if (this.refreshing) return this.refreshing
-    const task = this.refreshOnce().then(() => this.control.recordSynchronization(this.businessConfig.binding), error => {
+    const task = this.refreshOnce(trace).then(() => this.control.recordSynchronization(this.businessConfig.binding), error => {
       this.control.recordSynchronization(this.businessConfig.binding, '控制同步失败；等待下次重试')
       throw error
     }).finally(() => { if (this.refreshing === task) this.refreshing = undefined })
@@ -252,7 +260,19 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     await wait(this.refresh())
     if (facts.some(fact => !this.latestSnapshot?.riskFacts.some(known => known.id === fact.id && known.version >= fact.version))) throw new Error('控制快照未确认本次风险事实')
   }
-  private async refreshOnce(): Promise<void> {
+  async synchronizeSchedule(trace: ScheduleDiagnostic): Promise<void> {
+    const started = performance.now(), reused = Boolean(this.refreshing)
+    try {
+      await this.refresh(trace)
+      logBusinessStage(trace, 'runtime', 'session-sync', started, 'ok', undefined, { step: reused ? 'shared-sync' : 'requested-sync' })
+    } catch (error) {
+      const cause = businessStageCause(error)
+      logBusinessStage(trace, 'runtime', 'session-sync', started, cause === 'cancelled' ? 'cancelled' : 'failed', cause,
+        { status: error instanceof BusinessStageError ? error.status : undefined, step: reused ? 'shared-sync' : 'requested-sync' })
+      throw error
+    }
+  }
+  private async refreshOnce(trace?: ScheduleDiagnostic): Promise<void> {
     if (this.disposedBusiness) return
     const url = new URL(`/control/${this.businessConfig.binding.instanceId}`, this.businessConfig.coordinatorOrigin)
     const unrestricted = this.control.isUnrestrictedInstance(this.businessConfig.binding)
@@ -260,21 +280,25 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     const batches = replicaBatches(observation)
     for (const batch of batches) {
       const assertion: RuntimeAssertion = { binding: this.businessConfig.binding, ...(!unrestricted ? { ...(this.latestSnapshot ? { acknowledgement: { leaseId: this.latestSnapshot.leaseId, restrictionVersion: this.latestSnapshot.restrictionVersion } } : {}), issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}), batch }
-      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}) }, body: JSON.stringify(unrestricted ? assertion : signBusinessControlAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), assertion, 'POST', url.pathname)), signal: AbortSignal.any([this.businessLifetime.signal, AbortSignal.timeout(1000)]) })
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json',
+        ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}),
+        ...(trace ? { [BUSINESS_REQUEST_ID_HEADER]: trace.id } : {}) },
+        body: JSON.stringify(unrestricted ? assertion : signBusinessControlAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), assertion, 'POST', url.pathname)),
+        signal: AbortSignal.any([this.businessLifetime.signal, AbortSignal.timeout(1000)]) })
       if (this.disposedBusiness) return
-      if (!response.ok) throw new Error('控制服务未确认同步')
+      if (!response.ok) throw new BusinessStageError('http_rejected', response.status, '控制服务未确认同步')
       const signed = await response.json() as Record<string, any>
       const updated = unrestricted ? readBusinessAssertionValue(signed, this.businessConfig.binding)
         : verifyBusinessControlAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), signed, 'RESPONSE', url.pathname, this.businessConfig.binding, this.nonces)
       if (updated.synchronization?.id !== batch.id || updated.synchronization.index !== batch.index
         || typeof updated.synchronization.complete !== 'boolean'
-        || batch.index === batch.count - 1 && !updated.synchronization.complete) throw new Error('控制同步回执无效')
+        || batch.index === batch.count - 1 && !updated.synchronization.complete) throw new BusinessStageError('invalid_receipt', undefined, '控制同步回执无效')
       if (!updated.synchronization.complete) continue
       if (unrestricted) {
-        if (signed.synchronized !== true) throw new Error('控制同步回执无效')
+        if (signed.synchronized !== true) throw new BusinessStageError('invalid_receipt', undefined, '控制同步回执无效')
         return
       }
-      if (!updated.snapshot || !this.control.acceptSnapshot(updated.snapshot)) throw new Error('控制服务快照无效')
+      if (!updated.snapshot || !this.control.acceptSnapshot(updated.snapshot)) throw new BusinessStageError('invalid_receipt', undefined, '控制服务快照无效')
       const auditEventIds = updated.synchronization.auditEventIds
       if (auditEventIds !== undefined) this.control.acknowledgePermissionAudit(this.businessConfig.binding, observation.events, auditEventIds)
       this.latestSnapshot = updated.snapshot
@@ -282,23 +306,44 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       return
     }
   }
-  async scheduleAdmission(sessionId: string, scheduleAdmission: ScheduleAdmission, signal: AbortSignal): Promise<boolean> {
+  async scheduleAdmission(sessionId: string, scheduleAdmission: ScheduleAdmission, signal: AbortSignal,
+    trace: ScheduleDiagnostic = { id: randomUUID(), kind: scheduleAdmission.kind }): Promise<boolean> {
     const { binding, coordinatorOrigin, sharedSecretFile } = this.businessConfig
-    const context = this.control.contextForSession(sessionId)
-    if (!context || !matchesInstance(context, binding) || context.subject.kind !== 'human'
-      || this.control.isAnonymousInstance(binding) !== this.control.isSharedContext(context)) return false
-    const unrestricted = this.control.isUnrestrictedInstance(binding)
-    const url = new URL(`/control/${binding.instanceId}`, coordinatorOrigin)
-    const secret = unrestricted ? undefined : readBusinessSecret(sharedSecretFile), nonce = randomBytes(24).toString('base64url')
-    const assertion = { binding, context, scheduleAdmission, nonce, issuedAt: Date.now() }
-    const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json',
-      ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}) },
-      body: JSON.stringify(secret ? signBusinessControlAssertion(secret, assertion, 'POST', url.pathname) : assertion),
-      signal: AbortSignal.any([signal, this.businessLifetime.signal, AbortSignal.timeout(2500)]) })
-    if (!response.ok) return false
-    const value = await response.json() as Record<string, unknown>
-    const reply = secret ? verifyBusinessControlAssertion(secret, value, 'RESPONSE', url.pathname, binding, this.nonces) : readBusinessAssertionValue(value, binding)
-    return reply.requestDigest === nonce && reply.scheduleAdmitted === true
+    const requestSignal = AbortSignal.any([signal, this.businessLifetime.signal]), started = performance.now()
+    let status: number | undefined
+    try {
+      const context = this.control.contextForSession(sessionId)
+      if (!context || !matchesInstance(context, binding) || context.subject.kind !== 'human'
+        || this.control.isAnonymousInstance(binding) !== this.control.isSharedContext(context)) {
+        logBusinessStage(trace, 'runtime', 'ownership-confirm', started, 'rejected', 'context_invalid')
+        return false
+      }
+      const unrestricted = this.control.isUnrestrictedInstance(binding)
+      const url = new URL(`/control/${binding.instanceId}`, coordinatorOrigin)
+      const secret = unrestricted ? undefined : readBusinessSecret(sharedSecretFile), nonce = randomBytes(24).toString('base64url')
+      const assertion = { binding, context, scheduleAdmission, nonce, issuedAt: Date.now() }
+      const reply = await readScheduleConfirmation(scheduleAdmission.kind, requestSignal, async signal => {
+        const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', [BUSINESS_REQUEST_ID_HEADER]: trace.id,
+          ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}) },
+          body: JSON.stringify(secret ? signBusinessControlAssertion(secret, assertion, 'POST', url.pathname) : assertion), signal })
+        status = response.status
+        if (!response.ok) {
+          await response.body?.cancel()
+          throw new BusinessStageError('http_rejected', status)
+        }
+        const value = await response.json() as Record<string, unknown>
+        return secret ? verifyBusinessControlAssertion(secret, value, 'RESPONSE', url.pathname, binding, this.nonces) : readBusinessAssertionValue(value, binding)
+      })
+      if (reply.requestDigest !== nonce || typeof reply.scheduleAdmitted !== 'boolean') throw new BusinessStageError('invalid_receipt')
+      logBusinessStage(trace, 'runtime', 'ownership-confirm', started, reply.scheduleAdmitted ? 'ok' : 'rejected',
+        reply.scheduleAdmitted ? undefined : 'authority_rejected', { status })
+      return reply.scheduleAdmitted
+    } catch (error) {
+      const cause = error instanceof ScheduleConfirmationTimeout ? 'confirmation_timeout'
+        : requestSignal.aborted ? 'cancelled' : businessStageCause(error)
+      logBusinessStage(trace, 'runtime', 'ownership-confirm', started, cause === 'cancelled' ? 'cancelled' : 'failed', cause, { status })
+      throw error
+    }
   }
   private peerTrustKey(context: BusinessContext): string {
     const evidence = context.identity?.evidence
@@ -517,8 +562,13 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   control.setAvailable(true)
   ctx.effect(() => () => control.setAvailable(false), 'business Runtime: authorization lifecycle')
   const managedTools = new Set<string>(), resourceServers = new Set<string>(), localTools = new Set(config.localTools ?? [])
-  const connection = new BusinessConnection(ctx, config, control)
+  const authentication = new NativeConnection.ConnectionAuthentication(ctx)
+  const connection = new BusinessConnection(ctx.extend({ 'connection.authentication': authentication }), config, control)
   const schedule = () => ctx.get('schedule') as NativeSchedules | undefined
+  if (localTools.has(intervalScheduleToolName)) ctx.inject(['schedule'], scope => {
+    const service = scope.get('schedule') as Parameters<typeof intervalScheduleTool>[0] | undefined
+    if (typeof service?.create === 'function') scope.tools.register(intervalScheduleTool(service))
+  })
   const scheduleAuthority = (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) =>
     connection.scheduleAdmission(sessionId, request, signal)
   type BusinessApiHandler = (req: IncomingMessage, res: ServerResponse, context: BusinessContext) => void | Promise<void>
@@ -538,10 +588,13 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   })
   ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }),
     requiresAuthentication: () => !control.isAnonymousInstance(config.binding),
-    authorizeCurrentRequest: async (sessionId: string, message: Parameters<typeof admitScheduledMessage>[3], signal: AbortSignal) => {
+    authorizeCurrentRequest: async (sessionId: string, message: Parameters<typeof admitScheduledMessage>[3], signal: AbortSignal,
+      options?: { reportFailure: true }) => {
       if (message.source?.kind === 'user') return { kind: 'direct' as const }
-      const text = await admitScheduledMessage(schedule(), scheduleAuthority, sessionId, message, signal)
-      return text === undefined ? undefined : { kind: 'deferred' as const, text }
+      let reason: ScheduleDeliveryFailure = 'receipt_missing'
+      const text = await admitScheduledMessage(schedule(), scheduleAuthority, sessionId, message, signal, code => { reason = code })
+      if (text !== undefined) return { kind: 'deferred' as const, text }
+      return options?.reportFailure === true ? { kind: 'denied' as const, reason } : undefined
     },
     basePath: config.basePath ?? `/agents/${config.binding.agentId}/instances/${config.binding.instanceId}/`, managedTools, resourceServers,
     currentIdentity: () => {
@@ -592,26 +645,37 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     return next()
   }, { prepend: true })
   ctx.on('tools/execute', async (exec, next) => {
-    if (exec.name !== 'schedule_create') return next()
+    const relative = exec.name === intervalScheduleToolName
+    if (!relative && exec.name !== 'schedule_create') return next()
     const sessionId = exec.agent?.session.id
     const args = exec.arguments as { target?: string; prompt?: string } | undefined
     const context = sessionId && control.contextForSession(sessionId)
     const failed = (message: string) => ({ isError: true as const, error: { message }, content: [{ type: 'text' as const, text: message }] })
-    if (!sessionId || !context || args?.target !== 'this_session' || typeof args.prompt !== 'string')
+    if (!sessionId || !context || typeof args?.prompt !== 'string' || !relative && args.target !== 'this_session')
       return failed('自动化任务须选择本人当前会话')
+    const trace: ScheduleDiagnostic = { id: randomUUID(), kind: 'check' }
+    const started = performance.now()
     try {
       control.assert(context, 'session:prompt', [{ kind: 'session', id: sessionId }])
       await control.inspect(context, 'input', args.prompt, exec.signal, 'session:prompt')
-      await connection.refresh()
-      if (!await scheduleAuthority(sessionId, { kind: 'check' }, exec.signal)) return failed('未能核对自动化任务的会话归属')
+    } catch (error) {
+      const cause = exec.signal.aborted ? 'cancelled' : businessStageCause(error)
+      logBusinessStage(trace, 'runtime', 'ownership-confirm', started, cause === 'cancelled' ? 'cancelled' : 'rejected', cause, { step: 'input-authorization' })
+      return failed('未能核对自动化任务的会话归属')
+    }
+    try {
+      await connection.synchronizeSchedule(trace)
+      if (!await connection.scheduleAdmission(sessionId, { kind: 'check' }, exec.signal, trace)) return failed('未能核对自动化任务的会话归属')
     } catch {
       return failed('未能核对自动化任务的会话归属')
     }
     const result = await next()
     const task = result.value
     if (result.isError || !task || typeof task !== 'object' || Array.isArray(task) || typeof task.id !== 'string') return result
-    if (!await registerCreatedSchedule(schedule(), scheduleAuthority, sessionId, task.id, args.prompt, exec.signal).catch(() => false))
-      return failed('原生任务已保存，执行归属未登记。请在自动化任务中核对状态')
+    const register: Parameters<typeof registerCreatedSchedule>[1] = (id, request, signal) =>
+      connection.scheduleAdmission(id, request, signal, { id: trace.id, kind: request.kind })
+    if (!await registerCreatedSchedule(schedule(), register, sessionId, task.id, args.prompt, exec.signal).catch(() => false))
+      return failed('原生任务已保存，执行归属登记未确认。请在自动化任务中核对状态')
     return result
   })
   // 所有模型工具先恢复Session真实归属；来源声明仅增加精确本地工具，受管MCP仍走平台授权。
@@ -627,7 +691,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   })
   const approvals = createBusinessApprovalAdapter(ctx, control)
   const fetchHandler = connection.createSharedFetchHandler('/api')
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api', handler: async (req, res) => {
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api', auth: 'anonymous', handler: async (req, res) => {
     const action = req.method === 'POST' ? businessSessionAction(req.url?.split('?', 1)[0]) : undefined
     const id = action && businessRequestId(req.headers[BUSINESS_REQUEST_ID_HEADER])
     const trace = action && id ? { id, action } : undefined
@@ -677,6 +741,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       const args = envelope?.payload?.args
       let checkedSchedule: string | undefined
       let scheduleSession: string | undefined
+      let scheduleTrace: ScheduleDiagnostic | undefined
       if (scheduleWrites.has(endpoint)) {
         const request = args?.request
         if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('缺少日程操作参数')
@@ -694,13 +759,24 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
           body = Buffer.from(JSON.stringify(envelope))
         }
         if (target?.kind !== 'session' || typeof target.sessionId !== 'string') throw new Error('自动化任务须选择本人已有会话')
-        const owner = control.sessionContext(base, target.sessionId)
-        control.assert(owner, 'session:prompt', [{ kind: 'session', id: target.sessionId }])
-        const prompt = endpoint === 'schedule/create' ? request.prompt : request.patch?.prompt
-        if (typeof prompt === 'string') await control.inspect(owner, 'input', prompt, lifetime.signal, 'session:prompt')
-        if (request.action !== 'delete' && request.patch?.active !== false) {
-          await connection.refresh()
-          if (!await scheduleAuthority(target.sessionId, { kind: 'check' }, lifetime.signal)) throw new Error('未能核对自动化任务的会话归属')
+        const confirming = request.action !== 'delete' && request.patch?.active !== false
+        if (confirming) scheduleTrace = { id: randomUUID(), kind: 'check' }
+        const started = performance.now()
+        try {
+          const owner = control.sessionContext(base, target.sessionId)
+          control.assert(owner, 'session:prompt', [{ kind: 'session', id: target.sessionId }])
+          const prompt = endpoint === 'schedule/create' ? request.prompt : request.patch?.prompt
+          if (typeof prompt === 'string') await control.inspect(owner, 'input', prompt, lifetime.signal, 'session:prompt')
+        } catch (error) {
+          if (scheduleTrace) {
+            const cause = lifetime.signal.aborted ? 'cancelled' : businessStageCause(error)
+            logBusinessStage(scheduleTrace, 'runtime', 'ownership-confirm', started, cause === 'cancelled' ? 'cancelled' : 'rejected', cause, { step: 'input-authorization' })
+          }
+          throw error
+        }
+        if (scheduleTrace) {
+          await connection.synchronizeSchedule(scheduleTrace)
+          if (!await connection.scheduleAdmission(target.sessionId, { kind: 'check' }, lifetime.signal, scheduleTrace)) throw new Error('未能核对自动化任务的会话归属')
           scheduleSession = target.sessionId
         }
         checkedSchedule = endpoint
@@ -747,13 +823,14 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       }
       finally { await uploadPeer?.dispose() }
       if (response.status >= 400) logBusinessSessionFailure(trace, stage, response.status)
-      if (scheduleSession && (endpoint === 'schedule/create' || args.request.action === 'update')) {
+      if (scheduleSession && scheduleTrace && (endpoint === 'schedule/create' || args.request.action === 'update')) {
         const { result } = await response.clone().json()
         if (result?.ok && result.value?.status === 'active') {
           const registration = registrationFor(result.value, scheduleSession)
-          const registered = registration && await scheduleAuthority(scheduleSession, registration, lifetime.signal).catch(() => false)
+          const registered = registration && await connection.scheduleAdmission(scheduleSession, registration, lifetime.signal,
+            { id: scheduleTrace.id, kind: 'register' }).catch(() => false)
           if (!registered) {
-            await sendFetch(res, Response.json({ error: '原生任务已保存，执行归属未登记。请在自动化任务中核对状态', taskId: result.value.id }, { status: 502 }))
+            await sendFetch(res, Response.json({ error: '原生任务已保存，执行归属登记未确认。请在自动化任务中核对状态', taskId: result.value.id }, { status: 502 }))
             return
           }
         }

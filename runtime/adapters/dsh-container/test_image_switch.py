@@ -13,6 +13,7 @@ import yaml
 
 
 ADAPTER = Path(__file__).resolve().parent
+DSH_VERSION = json.loads((ADAPTER / "source.lock.json").read_text())["cli_version"]
 OLD_ID = "sha256:" + "1" * 64
 NEW_ID = "sha256:" + "2" * 64
 OLD_FINGERPRINT = "sha256:" + "3" * 64
@@ -86,7 +87,7 @@ def test_identity_validation_inspects_recorded_image_id_instead_of_moved_tag(dev
     def docker(command, **_kwargs):
         inspected.append(command)
         if command[1] == "run":
-            return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
+            return subprocess.CompletedProcess(command, 0, f"{DSH_VERSION}\n", "")
         # 可移动 tag 已指向另一镜像；已登记的 immutable ID 仍然存在且能核验。
         image_id = OLD_ID if command[3] == OLD_ID else NEW_ID
         metadata = {"Id": image_id, "Os": "linux", "Architecture": "amd64",
@@ -244,7 +245,7 @@ def test_readiness_and_launch_share_selected_image_and_warnings(dev, monkeypatch
         calls.append(command[:2])
         if command[:2] == ["docker", "run"]:
             assert command[command.index("--entrypoint") + 2] == OLD_ID
-            return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
+            return subprocess.CompletedProcess(command, 0, f"{DSH_VERSION}\n", "")
         assert command[:4] == ["docker", "image", "inspect", OLD_ID]
         return subprocess.CompletedProcess(command, 0, json.dumps(metadata), "")
 
@@ -318,7 +319,7 @@ def test_native_mcp_uses_platform_default_and_rejects_non_standalone_role(dev, m
     def docker(command, **_):
         if command[:2] == ["docker", "run"]:
             assert command[command.index("--entrypoint") + 2] == NEW_ID
-            return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
+            return subprocess.CompletedProcess(command, 0, f"{DSH_VERSION}\n", "")
         assert command[:4] == ["docker", "image", "inspect", NEW_ID]
         return subprocess.CompletedProcess(command, 0, json.dumps(metadata), "")
 
@@ -346,7 +347,7 @@ def test_managed_create_rejects_effective_image_change_after_preview(dev, monkey
     def docker(command, **_):
         if command[:2] == ["docker", "run"]:
             assert command[command.index("--entrypoint") + 2] in (OLD_ID, NEW_ID)
-            return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
+            return subprocess.CompletedProcess(command, 0, f"{DSH_VERSION}\n", "")
         assert command[:3] == ["docker", "image", "inspect"]
         return subprocess.CompletedProcess(command, 0, json.dumps({
             "Id": command[3], "Os": "linux", "Architecture": "amd64",

@@ -1,5 +1,5 @@
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type JSX } from 'react'
 import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import { background } from '../background.ts'
 

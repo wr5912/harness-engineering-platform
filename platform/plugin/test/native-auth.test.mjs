@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { request as httpRequest } from 'node:http'
 import test from 'node:test'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 
 // 固定 Runtime 的 CJS 和 ESM 包共享依赖，顺序装载避免同一依赖并行初始化。
 const { Context, Service } = await import('@deepseek-ai/cordis')
 const Connection = await import('@deepseek-ai/dsh-client-connection')
-const WebApp = await import('@deepseek-ai/dsh-web-app')
+const WebApp = await runtimeModule('@deepseek-ai/dsh-web-app')
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
 const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
 const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
@@ -23,6 +25,7 @@ const { default: WebServer } = await import('../../../runtime/adapters/dsh-web/l
 test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie 被拒绝且退出可撤销会话', async t => {
   const root = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'harness-native-auth-'))
+  t.after(overrideProgramRoot(join(assetRoot, 'program')))
   const previous = process.env.HARNESS_ASSET_ROOT
   const previousBusiness = process.env.HARNESS_BUSINESS_AGENTS_ROOT
   process.env.HARNESS_ASSET_ROOT = assetRoot
@@ -64,7 +67,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   // 不执行 Session/模型；支撑新依赖，认证与原生投影注册仍运行真实实现。
   await root.plugin({ name: 'test-assistant-services', apply(ctx) {
     new SessionProjectionRegistry(ctx)
-    new SystemPrompt(ctx, {})
+    new SystemPrompt(ctx, SystemPrompt.Config({}))
     const workspace = { id: 'auth-workspace', sessionIds: [] }
     ctx.provide('workspaceRegistry', { async create(path) { assert.equal(path, assetRoot); return workspace }, list: () => [workspace],
       async delete() { assert.fail('认证测试不删除工作区') } })
@@ -76,6 +79,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
     ctx.provide('sessions', {})
     ctx.provide('settingsController', {})
     ctx.provide('agentDefaultModel', {})
+    ctx.provide('modelController', {})
     ctx.provide('llm', { listConfigurableProviders: () => [] })
     ctx.provide('agents', { get: () => undefined })
     ctx.provide('tools', { register() {} })
@@ -94,15 +98,8 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   writeFileSync(join(run, 'run.yaml'), `run_id: ${runId}\nagent_id: auth-agent\nsource_id: business:auth-agent\nexperiment_id: business:auth-agent\nstatus: completed\n`)
   writeFileSync(join(run, 'report.md'), '# 认证报告\n\n前缀路径下载验证。\n')
   const downloadPath = `/api/harness-platform/runs/download?run_id=${runId}&kind=report`
-  // 在新认证安装前取得旧原生会话，证明迁移不会继续接受它。
-  const oldUrl = root.connection.authenticatedUrl(base + '/')
-  const oldCookie = await new Promise(resolve => {
-    root.webServer.register({ kind: 'exact', path: '/old-auth', handler(req, res) {
-      req.url = '/' + new URL(oldUrl).search
-      root.connection.authorizeIndex(req, res)
-    } })
-    fetch(base + '/old-auth', { redirect: 'manual' }).then(response => resolve(response.headers.get('set-cookie').split(';')[0]))
-  })
+  const oldUrl = base + '/?token=previous'
+  const oldCookie = `dsh-auth-${createHash('sha256').update(new URL(base).host).digest('base64url')}=${randomBytes(32).toString('base64url')}`
   const loaded = root.plugin(plugin, { openBrowser: false, printUrl: false, surfaceContext: false })
   await loaded
   assert.equal(loaded.state, 2)
@@ -134,8 +131,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   const oldConnect = await fetch(base + '/connect' + new URL(oldUrl).search, { redirect: 'manual' })
   assert.equal(oldConnect.status, 401)
   assert.equal(oldConnect.headers.get('set-cookie'), null)
-  assert.deepEqual(root.connection.admitConnection({ headers: { host: new URL(base).host, cookie: oldCookie } }), { rejection: 401 })
-  assert.equal(root.connection.authenticatedUrl(base + '/?token=discard'), base + '/')
+  assert.deepEqual(root.connection.admit({ headers: { host: new URL(base).host, cookie: oldCookie } }), { rejection: 401 })
   const login = body => fetch(base + '/login', { method: 'POST', redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded', origin }, body })
   const loginPage = await fetch(base + '/login')
@@ -160,9 +156,11 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   const setCookie = signedIn.headers.get('set-cookie')
   assert.match(setCookie, /Path=\/; HttpOnly; SameSite=Strict; Max-Age=2592000/)
   const cookie = setCookie.split(';')[0]
-  const admission = root.connection.admitConnection({ headers: { host: new URL(base).host, cookie } })
+  const admission = root.connection.admit({ headers: { host: new URL(base).host, cookie } })
   assert.equal(admission.peer, root.connection.browserPeer)
-  await admission.release()
+  const oldEntry = await fetch(oldUrl, { headers: { cookie }, redirect: 'manual' })
+  assert.equal(oldEntry.status, 303)
+  assert.equal(oldEntry.headers.get('location'), '/hep/')
   const storedSession = root.credentials.records.get('harness-platform/browser-sessions')
   assert.ok(storedSession.payload.sessions.every(item => /^[a-f0-9]{64}$/.test(item.digest)))
   assert.ok(!JSON.stringify(storedSession).includes(cookie.split('=')[1]))
@@ -223,7 +221,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.equal(logout.headers.get('location'), '/hep/login')
   assert.match(logout.headers.get('set-cookie'), /Max-Age=0/)
   assert.equal((await request('/harness-platform/inventory', envelope('inventory'), cookie)).status, 401)
-  assert.deepEqual(root.connection.admitConnection({ headers: { host: new URL(base).host, cookie } }), { rejection: 401 })
+  assert.deepEqual(root.connection.admit({ headers: { host: new URL(base).host, cookie } }), { rejection: 401 })
   assert.equal((await fetch(base + downloadPath, { headers: { cookie } })).status, 401)
   const second = await login('username=admin&password=admin123')
   const secondCookie = second.headers.get('set-cookie').split(';')[0]

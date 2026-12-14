@@ -1,4 +1,5 @@
 allowBuilds:
+  protobufjs: false
   esbuild: true
   koffi: false
   # Swagger Client 的 ApiDOM 解析器需要平台侧的原生解析依赖；使用发行包内的预编译文件。

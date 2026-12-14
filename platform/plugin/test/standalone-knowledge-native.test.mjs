@@ -68,7 +68,7 @@ async function mountNative(t, indexPath, config) {
     ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-tool-executor-native'))
+    await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-tool-registry-native'))
     await ctx.plugin(WebRuntime, config)
   } finally { if (previous === undefined) delete process.env.DSH_WEB_FETCH_PROVIDER; else process.env.DSH_WEB_FETCH_PROVIDER = previous }
   t.after(() => ctx.fiber.dispose())

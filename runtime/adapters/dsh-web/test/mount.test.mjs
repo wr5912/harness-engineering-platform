@@ -21,9 +21,10 @@ test('原生 Fetch 资源保留查询、请求头和 Peer，并与资源型页�
   t.after(() => root.fiber.dispose())
   await root.plugin(createMountedWebServer(NativeWebServer, '/hep/'), { host: '127.0.0.1', port: 0 })
   const server = root.webServer, base = `http://127.0.0.1:${server.port}`
-  const peer = { fixture: true }
+  const peer = { signal: new AbortController().signal }
+  root.on('webserver/authorize', () => ({ kind: 'allow', peer }))
   server.register({ kind: 'prefix', path: '/assets', resource: async (request, admitted) => {
-    if (admitted) assert.equal(admitted, peer)
+    assert.equal(admitted, peer)
     return new Response(JSON.stringify({ path: new URL(request.url).pathname, query: new URL(request.url).search, header: request.headers.get('x-fixture') }))
   } })
   server.registerFallback({ resource: async request => new Response(new URL(request.url).pathname) })
@@ -56,6 +57,8 @@ for (const basePath of ['/assistant/', '/hep/', '/Ops/hep_1/', '/agents/security
   const root = new Context()
   t.after(() => root.fiber.dispose())
   const productTitle = basePath === '/hep/' ? 'Harness工程平台' : undefined
+  const peer = { signal: new AbortController().signal }
+  root.on('webserver/authorize', () => ({ kind: 'allow', peer }))
   await root.plugin(createMountedWebServer(NativeWebServer, basePath, productTitle), { host: '127.0.0.1', port: 0, compression: 'gzip', compressionThresholdBytes: 0 })
   const clientModules = { async fetchBundle(request) {
     if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 })
@@ -80,7 +83,7 @@ for (const basePath of ['/assistant/', '/hep/', '/Ops/hep_1/', '/agents/security
     assert.equal(req.url, '/api/socket?query=1')
     socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
   } })
-  server.registerFallback((req, res) => res.end(req.url))
+  server.registerFallback({ handler: (req, res) => res.end(req.url) })
   const origin = `http://127.0.0.1:${server.port}`
   const base = origin + basePath
   assert.equal(server.publicPath('/api/echo'), basePath + 'api/echo')
@@ -135,7 +138,8 @@ test('原生插件 resource 保留请求与 Peer，只有成功脚本经过转�
   t.after(() => root.fiber.dispose())
   await root.plugin(createMountedWebServer(NativeWebServer, '/hep/'), { host: '127.0.0.1', port: 0 })
   const server = root.webServer, origin = `http://127.0.0.1:${server.port}`
-  const peer = { fixture: true }, requests = []
+  const peer = { signal: new AbortController().signal }, requests = []
+  root.on('webserver/authorize', () => ({ kind: 'allow', peer }))
   const source = "fetch('/plugins/dsh-codex-connect/task?sessionId=fixture')"
   server.register({ kind: 'prefix', path: '/plugins', resource: async (request, admitted) => {
     requests.push({ request, peer: admitted })
@@ -222,6 +226,8 @@ test('站点挂载拒绝根路径、空路径段及缺失末尾斜线', () => {
 test('首次大插件转换期间控制请求继续响应，并发同资源共用转换结果', async t => {
   const root = new Context()
   t.after(() => root.fiber.dispose())
+  const peer = { signal: new AbortController().signal }
+  root.on('webserver/authorize', () => ({ kind: 'allow', peer }))
   await root.plugin(createMountedWebServer(NativeWebServer, '/agents/soc/'), { host: '127.0.0.1', port: 0 })
   let requested
   const started = new Promise(resolve => { requested = resolve })

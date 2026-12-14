@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import * as Connection from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -50,13 +50,14 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   })
   mkdirSync(join(assetRoot, 'agents/rpc-agent'), { recursive: true })
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+  await root.plugin(Connection)
   // 只隔离认证持久化；Cordis、Connection 注册、认证判定和 HTTP 桥均执行真实实现。
   await root.plugin({
-    name: 'connection-provider',
+    name: 'test-connection-authentication',
+    inject: ['connection', 'connection.authentication'],
     apply(ctx) {
-      new HostConnectionService(ctx, [], {
-        isAuthenticated: request => request.headers.authorization === 'Bearer fixture',
-        authenticateApi: () => undefined,
+      ctx['connection.authentication'].register({
+        authenticate: request => request.headers.authorization === 'Bearer fixture' ? ctx.connection.browserPeer : undefined,
       })
     },
   })
@@ -64,12 +65,13 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   // 本项不发起 Session 或模型请求；提供平台新依赖，投影与提示词仍使用原生服务。
   await root.plugin({ name: 'test-assistant-services', apply(ctx) {
     new SessionProjectionRegistry(ctx)
-    new SystemPrompt(ctx, {})
+    new SystemPrompt(ctx, SystemPrompt.Config({}))
     ctx.provide('workspaceRegistry', {})
     ctx.provide('workingDirectory', {})
     ctx.provide('platformBranding', () => ({ name: 'Harness 工程平台', subtitle: '' }))
     ctx.provide('workspaceController', {})
     ctx.provide('sessionController', {})
+    ctx.provide('modelController', {})
     ctx.provide('sessionQuery', { async readSession() { assert.fail('注册测试不读取 Session 历史') } })
     ctx.provide('sessionPersistence', {})
     ctx.provide('sessionProjectionCache', {})
@@ -88,7 +90,7 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   } })
   // 此项只验证注册方 Fiber；完整登录入口由 native-auth 与真实全局 DSH 验证。
   const loaded = root.plugin({ name: 'platform-shell-fixture', inject: ['connection', 'webServer'], apply(inner) {
-    registerShell(inner, assetRoot, { fallback: inner.webServer.getOrigin() })
+    registerShell(inner, assetRoot, { fallback: new URL('/hep/', inner.webServer.getOrigin()).href })
   } })
   await loaded
   assert.equal(loaded.state, 2)
@@ -112,8 +114,8 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   // 读取失败也不得发布“数据已变化”，否则页面收到通知后会无限重读。
   const abort = new AbortController()
   // 外壳夹具未挂载 WebApp 的共享 HTTP 载体，直接经过原生 Connection 的共享 Fetch 分发。
-  const events = await root.connection.createSharedFetchHandler('api').fetch(new Request('http://fixture/api/harness-platform/events',
-    { signal: AbortSignal.any([abort.signal, t.signal]) }), { principal: { kind: 'owner' } })
+  const events = await root.connection.createSharedFetchHandler('/api').fetch(new Request('http://fixture/api/harness-platform/events',
+    { signal: AbortSignal.any([abort.signal, t.signal]) }), root.connection.browserPeer)
   assert.equal(events.status, 200, await (events.status === 200 ? Promise.resolve('') : events.text()))
   assert.match(events.headers.get('content-type'), /^text\/event-stream/)
   const reader = events.body.getReader()

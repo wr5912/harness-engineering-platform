@@ -285,7 +285,10 @@ test('嵌入会话只交给原生 Factory，不替换视图、工具回执或输
       renderFactorySlot: (...args) => { calls.push(args); return native },
     })
     assert.equal(result, native)
-    assert.deepEqual(calls, [['conversation.content', { variant: 'embedded', phase, hero: phase === 'hero' }]])
+    const [[slot, { onWorkspaceSelected, ...options }]] = calls
+    assert.equal(typeof onWorkspaceSelected, 'function')
+    assert.equal(calls.length, 1)
+    assert.deepEqual([slot, options], ['conversation.content', { variant: 'embedded', phase, hero: phase === 'hero' }])
   }
 })
 

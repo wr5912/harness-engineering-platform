@@ -351,16 +351,14 @@ import { dirname, join } from 'node:path';
 const [entry, home, profileDir] = process.argv.slice(1);
 const anchor = join(dirname(dirname(entry)), 'package.json');
 const require = createRequire(anchor);
-const bootName = '@deepseek-ai/dsh-app-boot';
-const { composeEntries, loadOptionalPatches, loadProfileDirectory, renderConfigDump } = require(bootName);
-const { entryListSchema: schema } = require('@deepseek-ai/cordis-plugin-include');
-const { dump, load } = createRequire(require.resolve(bootName))('js-yaml');
+const { composeEntries, loadOptionalPatches, loadProfileDirectory, renderConfigDump } = require('@deepseek-ai/dsh-app-boot');
+const { parseEntryYaml, stringifyEntryYaml } = require('@deepseek-ai/cordis-plugin-include');
 const profile = loadProfileDirectory('hep', profileDir, anchor);
 const layers = [...profile.layers, { label: 'profile', patches: profile.patches },
   { label: 'home', patches: loadOptionalPatches('hep', join(home, 'cordis.patch.yml')) ?? [] }];
 const configPath = join(profileDir, 'cordis.yml');
 const rows = existsSync(configPath)
-  ? load(renderConfigDump('hep', configPath, layers.map(layer => ({ ...layer, label: layer.label ?? layer.packageName })), () => {}), { schema })
+  ? parseEntryYaml(renderConfigDump('hep', configPath, layers.map(layer => ({ ...layer, label: layer.label ?? layer.packageName })), () => {}))
   : composeEntries(layers.map(layer => layer.patches), () => {});
 const patches = [];
 for (const id of ['preset-standard', 'preset-ptc', 'preset-cordis']) {
@@ -374,7 +372,7 @@ for (const id of ['preset-standard', 'preset-ptc', 'preset-cordis']) {
     : { ...config, includeDefaultRoots: false };
   patches.push({ id, config: row.config });
 }
-if (patches.length) process.stdout.write(dump(patches, { schema, noRefs: true }));
+if (patches.length) process.stdout.write(stringifyEntryYaml(patches));
 """
     try:
         result = subprocess.run([node_executable(), "--input-type=module", "-e", script,

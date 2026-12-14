@@ -68,7 +68,6 @@ function formBody(req: IncomingMessage): Promise<string> {
 
 export async function applyAuthentication(ctx: Context, assetRoot: string, branding: () => Branding = () => DEFAULT_BRANDING) {
   const connection = ctx.connection
-  const nativeAdmission = connection.admit.bind(connection)
   let active = false
   let sessions = new Map<string, Session>()
   const header = (req: ConnectionTrustRequest, name: string) => {
@@ -90,46 +89,42 @@ export async function applyAuthentication(ctx: Context, assetRoot: string, brand
     return session && session.expires > Date.now() && session.authority === authority(req) ? session : undefined
   }
   const fence = (req: ConnectionTrustRequest) => {
-    const admission = nativeAdmission(req)
+    const admission = connection.admit(req)
     return 'rejection' in admission && admission.rejection === 403
   }
-  const rejection = (req: ConnectionTrustRequest) => fence(req) ? 403 : active && sessionOf(req) ? undefined : 401
   const redirect = (res: ServerResponse, location: string, cookie?: string | string[]) => {
     res.writeHead(303, { 'cache-control': 'no-store', 'referrer-policy': 'same-origin', location,
       ...(cookie ? { 'set-cookie': cookie } : {}) })
     res.end()
   }
-  // rc.2 的 API、RPC 和 WebSocket 都通过 admit 取得 Peer；仅覆盖 requestRejection 会留下旧 Cookie 入口。
-  // 初始化失败或卸载后仍拒绝访问，不退回原生 Token 或 /connect 认证。
-  Object.defineProperties(connection, {
-    admit: { configurable: true, value: (req: ConnectionTrustRequest) => {
-      const status = rejection(req)
-      return status ? { rejection: status } : { peer: connection.browserPeer }
-    } },
-    requestRejection: { configurable: true, value: rejection },
-    authorizeConnect: { configurable: true, value: (req: IncomingMessage, res: ServerResponse) => {
-      res.writeHead(fence(req) ? 403 : 401)
-      res.end()
-    } },
-    authorizeIndex: { configurable: true, value: (req: IncomingMessage, res: ServerResponse) => {
-      if (fence(req)) { res.writeHead(403); res.end(); return false }
-      if (!active || !sessionOf(req)) { redirect(res, ctx.webServer.publicPath('/login')); return false }
-      if (new URL(req.url ?? '/', 'http://platform.invalid').searchParams.has('token')) {
-        redirect(res, ctx.webServer.publicPath('/')); return false
-      }
-      const session = sessionOf(req)
-      if (session && !(header(req, 'cookie') ?? '').includes(`${cookieName(req)}=`)) {
-        redirect(res, ctx.webServer.publicPath('/'), [cookieHeader(req, sessionValue(req)!, Math.max(0, Math.floor((session.expires - Date.now()) / 1000))), cookieHeader(req, '', 0, LEGACY_COOKIE)])
-        return false
-      }
-      res.setHeader?.('cache-control', 'no-store')
-      return true
-    } },
-    authenticatedUrl: { configurable: true, value: (base: string) => {
-      const url = new URL(base)
-      url.searchParams.delete('token')
-      return url.href
-    } },
+  ctx['connection.authentication'].register({ authenticate(req) {
+    return active && header(req, 'host') && sessionOf(req) ? connection.browserPeer : undefined
+  } })
+  const publicPath = (path: string) => ctx.webServer.publicPath(path)
+  const isIndex = (path: string) => path === publicPath('/') || path === publicPath('/index.html')
+  const isPairing = (path: string) => path === publicPath('/connect') || path === publicPath('/pairing') || path.startsWith(publicPath('/pairing/'))
+  ctx.on('webserver/authorize', (request, policy) => {
+    const facts = { ...request, url: request.url.href }
+    if (fence(facts)) return { kind: 'deny', status: 403 }
+    if (isPairing(request.url.pathname)) return { kind: 'deny', status: 401 }
+    if (active && sessionOf(facts)) return { kind: 'allow', peer: connection.browserPeer }
+    return policy === 'anonymous' && !isIndex(request.url.pathname) ? { kind: 'allow' } : { kind: 'deny', status: 401 }
+  }, { prepend: true })
+  ctx.on('webserver/request', async (req, res, next) => {
+    const url = new URL(req.url ?? '/', 'http://platform.invalid')
+    if (isPairing(url.pathname) || isIndex(url.pathname)) {
+      if (fence(req)) { res.writeHead(403); res.end(); return }
+      if (isPairing(url.pathname)) { res.writeHead(401); res.end(); return }
+      if (!active || !sessionOf(req)) { redirect(res, publicPath('/login')); return }
+      if (url.searchParams.has('token') || url.searchParams.get('login') === 'qr') { redirect(res, publicPath('/')); return }
+      const legacy = migrateCookie(req, res)
+      if (legacy) { redirect(res, publicPath('/')); return }
+      res.setHeader('cache-control', 'no-store')
+    }
+    await next()
+  }, { prepend: true })
+  ctx.on('webserver/entry-url', (base, entries) => {
+    entries.push({ label: 'Harness 工程平台', url: new URL(publicPath('/'), base).href, open: true })
   })
   ctx.effect(() => () => { active = false; sessions.clear() })
   const account = accountAt(assetRoot)
@@ -149,6 +144,7 @@ export async function applyAuthentication(ctx: Context, assetRoot: string, brand
     const session = sessionOf(req)
     if (session && !(header(req, 'cookie') ?? '').split(';').some(value => value.trim().startsWith(`${cookieName(req)}=`))) {
       res.setHeader('set-cookie', [cookieHeader(req, sessionValue(req)!, Math.max(0, Math.floor((session.expires - Date.now()) / 1000))), cookieHeader(req, '', 0, LEGACY_COOKIE)])
+      return true
     }
   }
   const html = (res: ServerResponse, status = 200, error = '') => {
@@ -164,7 +160,7 @@ export async function applyAuthentication(ctx: Context, assetRoot: string, brand
       'content-security-policy': `default-src 'none'; script-src 'sha256-${loginThemeScriptHash}' 'sha256-${loginCarouselScriptHash}' 'sha256-${loginBrandingScriptHash}'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` })
     res.end(loginPage(ctx.webServer.publicPath('/login'), error, preference, branding(), ctx.webServer.publicPath('/api/harness-platform/branding')))
   }
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/harness-platform/branding', handler(req, res) {
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/harness-platform/branding', auth: 'anonymous', handler(req, res) {
     if (!active) { res.writeHead(503); res.end(); return }
     if (fence(req)) { res.writeHead(403); res.end(); return }
     if (req.method !== 'GET') { res.writeHead(405, { allow: 'GET' }); res.end(); return }
@@ -173,7 +169,7 @@ export async function applyAuthentication(ctx: Context, assetRoot: string, brand
     res.end(JSON.stringify({ name, subtitle }))
   } }))
   for (const path of ['/login', '/logout']) {
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, async handler(req, res) {
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', async handler(req, res) {
       if (!active) { res.writeHead(503); res.end(); return }
       if (fence(req)) { res.writeHead(403); res.end(); return }
       if (path === '/login' && req.method === 'GET') {

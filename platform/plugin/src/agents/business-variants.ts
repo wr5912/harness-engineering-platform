@@ -7,7 +7,7 @@ import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID, businessIdentity, businessIdent
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { atomicWrite, dataPath, sha256 } from '../tasks/files.ts'
 import { businessAgentsRoot } from '../workspace.ts'
-import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from './business-asset-contract.ts'
+import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset, validateBusinessHarness } from './business-asset-contract.ts'
 import { businessDetail } from './business-source.ts'
 import { harnessSource } from './version-source.ts'
 
@@ -71,7 +71,7 @@ function fixedHarness(repository: string, agent: string, fixed: string, variantI
   const text = read(path)!
   const harness = load(text) as Record<string, any>
   if (!harness || harness.agent?.id !== agent) throw new AssetOperationError('invalid_source', '固定 Harness 的智能体身份不一致')
-  validateBusinessAsset(readBusinessAssetContract(repository, fixed), 'harness', harness, path)
+  validateBusinessHarness(repository, harness, path, fixed)
   return harnessSource(agent, base, harness, read, text)
 }
 

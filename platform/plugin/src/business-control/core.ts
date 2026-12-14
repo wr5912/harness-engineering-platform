@@ -234,16 +234,21 @@ export class BusinessControl {
       return error('postgres_unavailable', 503)
     }
   }
-  async persistObservedSessions(binding: InstanceBinding): Promise<void> {
-    if (!this.postgresAuthority) return
+  async persistObservedSessions(binding: InstanceBinding, stage?: (name: 'resolve-store' | 'write-sessions' | 'refresh-authority') => void):
+    Promise<'not-configured' | 'unchanged' | 'saved'> {
+    if (!this.postgresAuthority) return 'not-configured'
     const sessions = Object.values(this.state.sessions).filter(row => row.instanceId === binding.instanceId
       && row.runtimeGeneration === binding.runtimeGeneration)
     const version = digest([binding.runtimeGeneration, sessions])
-    if (this.persistedSessions.get(binding.instanceId) === version) return
+    if (this.persistedSessions.get(binding.instanceId) === version) return 'unchanged'
+    stage?.('resolve-store')
     const { store, url } = await businessAuthorityStore()
+    stage?.('write-sessions')
     await store.persistBusinessSessions(this.assetRoot, url, binding, sessions)
+    stage?.('refresh-authority')
     await this.refreshAuthority(false)
     this.persistedSessions.set(binding.instanceId, version)
+    return 'saved'
   }
   async commitRestriction(input: Omit<Restriction, 'id'> & { id?: string }, prior?: Restriction): Promise<void> {
     if (!this.postgresAuthority) { this.updateRestriction(input); return }

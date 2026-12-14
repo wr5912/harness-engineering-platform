@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 
 const root = resolve(process.argv[2])
 const client = join(root, 'packages/mcp/mcp-client')
-const names = ['node', 'server', 'server-everything', 'server-filesystem']
+const names = ['node', 'server-everything', 'server-filesystem']
 const scope = '@modelcontextprotocol'
 const runtimeFields = ['dependencies', 'optionalDependencies', 'peerDependencies']
 const readManifest = path => JSON.parse(readFileSync(path, 'utf8'))

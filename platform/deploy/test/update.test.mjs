@@ -311,6 +311,103 @@ test('业务 Runtime 应用失败恢复旧字节与原权限，不启停或覆�
   assert.equal(readFileSync(concurrent.live, 'utf8'), 'parallel-code'); assert.deepEqual(concurrent.events, ['build', 'verify'])
 })
 
+function addRuntimeProjection(f) {
+  const name = 'business-runtime-dependencies.json'
+  const path = join(f.live, '..', name), candidate = join(f.artifact.path, '..', name)
+  const mcp = join(f.live, '..', 'mcp-manager.js')
+  writeFileSync(mcp, 'preserved-mcp')
+  const before = { schemaVersion: 1, artifacts: [
+    { artifact: 'mcp-manager.js', sha256: f.sha('preserved-mcp'), imports: ['mcp-package'] },
+    { artifact: 'business-runtime.js', sha256: f.artifact.baseSha256, imports: ['runtime-package/subpath'] },
+  ] }
+  const next = structuredClone(before)
+  next.artifacts[1].sha256 = sha256File(f.artifact.path)
+  const oldText = JSON.stringify(before, null, 2) + '\n'
+  writeFileSync(path, oldText)
+  writeFileSync(candidate, JSON.stringify(next))
+  return { path, candidate, mcp, before, next, oldText }
+}
+
+test('业务 Runtime 从现场投影衍生单摘要更新，保留其他制品、条目与权限', async t => {
+  const f = businessRuntimeFixture(t), p = addRuntimeProjection(f)
+  chmodSync(p.path, 0o664)
+  writeFileSync(p.candidate, JSON.stringify({ ...p.next, artifacts: [...p.next.artifacts].reverse() }))
+  const paths = ['platform/plugin/lib/business-runtime.js', 'platform/plugin/lib/business-runtime-dependencies.json']
+  const preview = await updatePlatform({ ...f.options, dryRun: true }, f.services)
+  assert.deepEqual(preview.changed, paths)
+  assert.deepEqual(f.events, [])
+  assert.equal(existsSync(join(f.programRoot, '.local/platform-updates')), false)
+  assert.equal(readFileSync(p.path, 'utf8'), p.oldText)
+  const report = await updatePlatform(f.options, f.services)
+  assert.equal(report.activation, 'next-instance-reload')
+  assert.deepEqual(report.changed, paths)
+  assert.deepEqual(f.events, ['build', 'verify'])
+  assert.equal(readFileSync(join(report.stage, 'backup/0'), 'utf8'), 'old-code')
+  assert.equal(readFileSync(join(report.stage, 'backup/1'), 'utf8'), p.oldText)
+  assert.deepEqual(JSON.parse(readFileSync(p.path, 'utf8')), p.next)
+  for (const entry of p.next.artifacts) assert.equal(sha256File(join(p.path, '..', entry.artifact)), entry.sha256)
+  assert.equal(statSync(p.path).mode & 0o777, 0o664)
+  f.artifact.baseSha256 = f.sha('new-code')
+  const repeat = await updatePlatform(f.options, f.services)
+  assert.equal(repeat.status, 'unchanged')
+  assert.deepEqual(repeat.changed, [])
+})
+
+test('业务 Runtime 拒绝缺少或不匹配的构建投影、失效现场投影及额外目标', async t => {
+  for (const mutate of [
+    (_f, p) => rmSync(p.candidate),
+    (_f, p) => { p.next.artifacts[1].sha256 = p.before.artifacts[1].sha256; writeFileSync(p.candidate, JSON.stringify(p.next)) },
+    (_f, p) => { p.next.artifacts[1].imports.push('other-import'); writeFileSync(p.candidate, JSON.stringify(p.next)) },
+    (_f, p) => { p.next.artifacts[0].sha256 = '1'.repeat(64); writeFileSync(p.candidate, JSON.stringify(p.next)) },
+    (_f, p) => { p.next.artifacts.push(p.next.artifacts[0]); writeFileSync(p.candidate, JSON.stringify(p.next)) },
+    (_f, p) => writeFileSync(p.mcp, 'parallel-mcp'),
+    (_f, p) => { rmSync(p.path); symlinkSync(join(p.path, '..', 'missing.json'), p.path) },
+  ]) {
+    const f = businessRuntimeFixture(t), p = addRuntimeProjection(f)
+    mutate(f, p)
+    await assert.rejects(updatePlatform({ ...f.options, dryRun: true }, f.services), /业务 Runtime.*依赖投影/)
+    assert.deepEqual(f.events, [])
+    assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+  }
+  for (const projected of [false, true]) {
+    const f = businessRuntimeFixture(t), build = f.services.build
+    const path = projected ? addRuntimeProjection(f).path : join(f.live, '..', 'business-runtime-dependencies.json')
+    f.services.build = async (...args) => {
+      const entries = await build(...args)
+      return [...entries, { source: entries[0].source, target: path }]
+    }
+    await assert.rejects(updatePlatform(f.options, f.services), /包含其他目标/)
+    assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+  }
+})
+
+test('业务 Runtime 保留准备期间并行变化，回读失败时恢复自己写入且未被替换的制品', async t => {
+  for (const which of ['path', 'candidate', 'mcp', 'newProjection']) {
+    const f = businessRuntimeFixture(t), p = addRuntimeProjection(f), build = f.services.build
+    if (which === 'newProjection') rmSync(p.path)
+    const changed = which === 'newProjection' ? p.path : p[which]
+    f.services.build = async (...args) => {
+      const entries = await build(...args)
+      writeFileSync(changed, 'parallel')
+      return entries
+    }
+    await assert.rejects(updatePlatform(f.options, f.services), /构建期间变化/)
+    assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+    assert.equal(readFileSync(changed, 'utf8'), 'parallel')
+    assert.deepEqual(f.events, ['build'])
+  }
+  for (const concurrent of [false, true]) {
+    const f = businessRuntimeFixture(t, { failVerify: !concurrent }), p = addRuntimeProjection(f), verify = f.services.verify
+    chmodSync(p.path, 0o644)
+    if (concurrent) f.services.verify = async (...args) => { writeFileSync(p.path, 'parallel-projection'); return verify(...args) }
+    await assert.rejects(updatePlatform(f.options, f.services), concurrent ? /依赖投影回读摘要不符；旧制品恢复未确认/ : /旧制品已恢复并核验/)
+    assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+    assert.equal(readFileSync(p.path, 'utf8'), concurrent ? 'parallel-projection' : p.oldText)
+    assert.equal(statSync(p.path).mode & 0o777, 0o644)
+    assert.deepEqual(f.events, concurrent ? ['build', 'verify'] : ['build', 'verify', 'verify'])
+  }
+})
+
 test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发认证或业务请求', async t => {
   const f = businessRuntimeFixture(t), cli = fileURLToPath(new URL('../cli.mts', import.meta.url))
   writeFileSync(f.live, 'export const revision = 1\n')
@@ -353,8 +450,12 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   const invalid = invoke(...artifact); assert.equal(invalid.status, 1, invalid.stderr); assert.match(invalid.stderr, /更新步骤未完成/)
   assert.equal(readFileSync(f.live, 'utf8'), 'export const revision = 1\n')
   writeFileSync(f.artifact.path, 'export const revision = 2\n')
+  const p = addRuntimeProjection(f)
+  const projectedPreview = invoke(...artifact, '--dry-run'); assert.equal(projectedPreview.status, 0, projectedPreview.stderr)
+  assert.deepEqual(JSON.parse(projectedPreview.stdout).changed, ['platform/plugin/lib/business-runtime.js', 'platform/plugin/lib/business-runtime-dependencies.json'])
   const apply = invoke(...artifact); assert.equal(apply.status, 0, apply.stderr)
   const report = JSON.parse(apply.stdout)
+  assert.deepEqual(JSON.parse(readFileSync(p.path, 'utf8')), p.next)
   assert.equal(report.pid, worker.pid); assert.equal(processBirth(worker.pid), state.birth)
   assert.equal(report.activation, 'next-instance-reload'); assert.equal(report.activityChecked, false)
   assert.equal(report.artifact.appliedSha256, f.sha(readFileSync(f.live)))

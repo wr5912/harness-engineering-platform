@@ -4,9 +4,9 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SESSION_FORMAT_VERSION, appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { bindNewConversation, prepareConversation } from '../src/conversation.ts'
 import { bindConversationWorkspace, relocateManagementSession } from '../src/conversation-workspace.ts'
 import { createAssistant } from '../src/assistant/index.ts'
@@ -140,11 +140,10 @@ test('助手写操作直接执行并写入原生记录，失败回执不标记�
     const path = join(assetRoot, '.agents/skills', name, 'SKILL.md')
     return existsSync(path) ? { name, path, content: readFileSync(path, 'utf8'), invocation: { modelInvocable: true } } : undefined
   } }
-  let projections
-  await root.plugin({ name: 'test-projections', apply(ctx) { projections = new SessionProjectionRegistry(ctx) } })
-  const session = Session.create('session-platform-test', undefined, {
-    version: SESSION_FORMAT_VERSION, id: 'session-platform-test', createdAt: 0, isSeeded: false, cwd: assetRoot,
-  })
+  new MemorySessionDataService(root)
+  new SessionStore(root)
+  const projections = new SessionProjectionRegistry(root)
+  const session = await createLiveSession(root, { id: 'session-platform-test', meta: { cwd: assetRoot } })
   const calls = []
   const tools = new Map()
   const assistant = createAssistant(assetRoot, async (endpoint, input) => {
@@ -153,7 +152,6 @@ test('助手写操作直接执行并写入原生记录，失败回执不标记�
   }, {
     controller: { resolveAgent: async () => ({ agent: { session } }) },
     projections, skills,
-    systemPrompt: new SystemPrompt(root, {}),
     record: (target, type, value) => appendPluginRecord(target, type, value),
     notify() {},
   })

@@ -113,7 +113,7 @@ class TestManagedDshProjection:
         alias(store / "node_modules/playwright-core", alpha_core)
         playwright_links = []
         for folder in ("apps/web/node_modules", "benchmarks/node_modules", "packages/experimental/inspector/node_modules",
-                       "node_modules/.pnpm/node_modules"):
+                       "packages/client/ui-device-info/node_modules", "node_modules/.pnpm/node_modules"):
             link = alias(root / folder / "playwright", stable)
             command = link.parent / ".bin/playwright"
             command.parent.mkdir(exist_ok=True)
@@ -137,7 +137,6 @@ class TestManagedDshProjection:
             web_vite_links.append(alias(workspace_root / "node_modules/vite", vite6))
             (workspace_root / "package.json").write_text(json.dumps({"devDependencies": {"vite": "^6.4.3"}}))
         for peer in (
-            "@vitejs+plugin-react@4.7.0_supports-color@9.4.0_vite@6.4.3_@types+node@22.20.1_jiti@2.7_2e8c976933f6dbe4442b0b687c6dcc30",
             "@vitest+mocker@4.1.11_vite@6.4.3_@types+node@22.20.1_jiti@2.7.0_lightningcss@1.33.0_tsx@4.23.13_yaml@2.9.0_",
             "vitest@4.1.11_@opentelemetry+api@1.9.1_@types+node@22.20.1_@vitest+coverage-v8@4.1.11_h_34df61de08e4e80f92aceb9dc355b02d",
         ):
@@ -190,10 +189,13 @@ class TestManagedDshProjection:
             "devDependencies": {"@modelcontextprotocol/server": "2.2.0", "@modelcontextprotocol/node": "2.0.0"},
         }))
         retained_sdk.extend((client, alias(importer / "node_modules/@modelcontextprotocol/client", client)))
-        sdk_links = [alias(base / name, target)
-                     for base in (importer / "node_modules", store / "node_modules")
-                     for name, target in (("@modelcontextprotocol/server", server), ("@modelcontextprotocol/node", adapter))]
-        sdk_links.append(alias(adapter.parents[1] / "@modelcontextprotocol/server", server))
+        cua_mcp = root / "packages/experimental/cua-mcp"
+        cua_mcp.mkdir(parents=True)
+        (cua_mcp / "package.json").write_text(json.dumps({"dependencies": {"@modelcontextprotocol/server": "2.2.0"}}))
+        retained_sdk.extend((server, alias(cua_mcp / "node_modules/@modelcontextprotocol/server", server)))
+        sdk_links = [alias(base / "@modelcontextprotocol/node", adapter)
+                     for base in (importer / "node_modules", store / "node_modules")]
+        alias(adapter.parents[1] / "@modelcontextprotocol/server", server)
         cli = root / "apps/cli/lib/bin.js"
         cli.parent.mkdir(parents=True)
         cli.write_text("#!/usr/bin/env node\n")
@@ -215,7 +217,7 @@ class TestManagedDshProjection:
             "recent_native_link": recent_native_link, "hmr_link": hmr_links[0], "vendor_hmr_link": hmr_links[1],
             "hoisted": hoisted, "hoisted_native": hoisted_native, "recent_command": recent_commands[-1],
             "hmr": hmr, "vite8": vite8,
-            "shared_removed": [server.parents[2], adapter.parents[2], *sdk_links],
+            "shared_removed": [adapter.parents[2], *sdk_links],
             "removed": [stable, stable_core, *playwright_links, old_esbuild, old_native, docs_link, native_link,
                         web_esbuild, web_native, web_esbuild_link, web_native_link,
                         recent_esbuild, recent_native, recent_vite_link, recent_native_link,

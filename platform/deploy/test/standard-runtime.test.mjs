@@ -174,14 +174,15 @@ test('C-DEP-03 按来源检查对等依赖，兼容的可选缺失不影响打�
 
 test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装闭包仍限制实际根', t => {
   const f = fixture(t), runtime = join(f.root, 'locked-dsh')
+  const { cli_version: dshVersion, package_manager: packageManager } = JSON.parse(readFileSync(new URL('../../../runtime/adapters/dsh-container/source.lock.json', import.meta.url), 'utf8'))
   const lock = 'lockfileVersion: 9.0\n'
   write(join(runtime, 'pnpm-lock.yaml'), lock)
-  write(join(runtime, 'package.json'), JSON.stringify({ version: '0.2.2-rc.2', packageManager: 'pnpm@11.28.5' }))
+  write(join(runtime, 'package.json'), JSON.stringify({ version: dshVersion, packageManager }))
   write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies: { '@deepseek-ai/cordis': '4.1.0' } }))
   write(join(runtime, 'node_modules/@deepseek-ai/cordis/package.json'), JSON.stringify({ name: '@deepseek-ai/cordis', version: '4.1.0' }))
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
-    commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: '0.2.2-rc.2', repository: 'https://example.test/dsh.git',
-    package_manager: 'pnpm@11.28.5', pnpm_lock_sha256: createHash('sha256').update(lock).digest('hex'),
+    commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: dshVersion, repository: 'https://example.test/dsh.git',
+    package_manager: packageManager, pnpm_lock_sha256: createHash('sha256').update(lock).digest('hex'),
   }))
   const explicit = process.env.HEP_DSH_DECLARATIONS_ROOT
   delete process.env.HEP_DSH_DECLARATIONS_ROOT

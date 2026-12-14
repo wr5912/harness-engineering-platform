@@ -19,7 +19,7 @@ type CandidatePlan = {
 }
 const programRoot = fileURLToPath(new URL('../..', import.meta.url))
 const digest = (content: string | Buffer) => createHash('sha256').update(content).digest('hex')
-const tagPattern = /^v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$/
+const tagPattern = /^(?:dsh-v|v)?\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$/
 
 function git(directory: string, args: string[], timeout = 8000) {
   const ran = spawnSync('git', ['-C', directory, '-c', 'core.hooksPath=/dev/null', ...args], {
@@ -31,7 +31,7 @@ function git(directory: string, args: string[], timeout = 8000) {
 }
 
 export function sourceAtTag(from: DshLock, tag: string, source?: string): DshLock {
-  if (!tagPattern.test(tag)) throw Error('请使用版本标签，例如 v0.2.2-rc.2')
+  if (!tagPattern.test(tag)) throw Error('请使用版本标签，例如 dsh-v0.3.0-rc.1')
   const temporary = source ? undefined : mkdtempSync(join(tmpdir(), 'hep-dsh-tag-'))
   const directory = resolve(source ?? temporary!)
   try {
@@ -44,7 +44,7 @@ export function sourceAtTag(from: DshLock, tag: string, source?: string): DshLoc
     const tree = git(directory, ['rev-parse', '--verify', commit + '^{tree}']).trim()
     const manifest = JSON.parse(git(directory, ['show', commit + ':package.json']))
     const packageManager = String(manifest.packageManager ?? '').split('+')[0]
-    if (!/^pnpm@\d+\.\d+\.\d+$/.test(packageManager) || manifest.version !== tag.replace(/^v/, '')) {
+    if (!/^pnpm@\d+\.\d+\.\d+$/.test(packageManager) || manifest.version !== tag.replace(/^(?:dsh-)?v/, '')) {
       throw Error('DSH 标签与 package.json 版本或包管理器声明不一致')
     }
     return { ...from, commit, tree, cli_version: manifest.version, package_manager: packageManager,

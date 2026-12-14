@@ -19,4 +19,6 @@ source ./tools/hep-env.sh --inherit
 
 `platform/test.sh test-plugin` 包含数据库导航、端点权限和 SQL 解析回归。使用本机已有 PostgreSQL 17 测试镜像时，同套件还在隔离容器验证目录授权、分页、查询限额、变更事务及断连恢复。
 
+`platform/test.sh test-business-access` 在指定本机已有的 `HEP_TEST_POSTGRES_IMAGE` 时，用原生定时工具、回环网关和隔离数据库验证一次性及固定间隔任务的创建与登记。同一请求编号须关联会话同步、归属保存和归属确认；预检失败不得写入任务。固定间隔入口仅在业务来源声明后装载；传 3 分钟时，首发应为受理后 180 秒，不能接收绝对时间或时区。默认不等待投递；显式设置 `HEP_TEST_SCHEDULE_DELIVERY=1` 时，用固定文本观察两次真实到期投递，不访问模型或业务服务。测试任务在隔离环境中清理。日志解读见[自动化任务归属排查](troubleshooting.md#schedule-ownership)。
+
 当前设计与操作说明见[平台设计入口](platform-design/README.md)，历史验收过程见[文档归档](ARCHIVE.md)。

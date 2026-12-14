@@ -53,7 +53,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
   } else if (existsSync(join(offline, 'node', 'bin', 'node'))) {
     copyTree(join(offline, 'node'), nodeDirectory)
   } else {
-    throw new Error('安装包缺少 Node 24.9 及以上运行时')
+    throw new Error('安装包缺少 Node ^24.22.3 或 >=26.13.1 运行时')
   }
   const node = join(nodeDirectory, 'bin', 'node')
   if (!existsSync(node)) throw new Error('包内 Node 运行时缺少 bin/node')
@@ -151,7 +151,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'case "$HEP_NODE" in /*) ;; *) HEP_NODE="$PWD/$HEP_NODE" ;; esac',
     'export HARNESS_NODE="$HEP_NODE"',
     '. "$HARNESS_PROGRAM_ROOT/platform/interpreters.sh"',
-    'hep_interpreter_compatible node "$HEP_NODE" || { echo "hep-env: HEP_NODE 需要可执行的 Node.js 24.9+：$HEP_NODE" >&2; return 2; }',
+    'hep_interpreter_compatible node "$HEP_NODE" || { echo "hep-env: HEP_NODE 需要可执行的 Node.js ^24.22.3 或 >=26.13.1：$HEP_NODE" >&2; return 2; }',
     'export HEP_PNPM=${HEP_PNPM:-"$HARNESS_PROGRAM_ROOT/runtime/pnpm/bin/pnpm"}',
     'export HEP_ENV_ACTIVE=1',
     'export HEP_ENV_VERSION=1',

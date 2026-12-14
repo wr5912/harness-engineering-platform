@@ -189,7 +189,8 @@ export async function prepareControlledHome() {
 
   const patch = join(controls, 'locked-user.patch.yml')
   ensureTarget(join(home, 'cordis.patch.yml'), patch)
-  const seed = '/opt/dsh-profile-seed/web-profile.seed.patch.yml'
+  const native = process.env.DSH_NATIVE_HARNESS_HOME === '1'
+  const seed = native ? '/opt/dsh-profile-seed/cordis.patch.yml' : '/opt/dsh-profile-seed/web-profile.seed.patch.yml'
   const profilePatch = join(home, 'profiles', 'web', 'cordis.patch.yml')
   ensureTarget(profilePatch, existsSync(seed) ? seed : patch, false, true)
   migrateVerificationMcpClient(profilePatch)
@@ -197,7 +198,8 @@ export async function prepareControlledHome() {
   ensureTarget(join(home, '.env'), join(controls, 'locked-bootstrap.env'))
 
   const profileManifest = join(home, 'profiles', 'web', 'package.json')
-  ensureTarget(profileManifest, join(controls, 'web-profile.package.json'), false, false,
+  // The service mounts the selected manifest over this file, including after rollback.
+  ensureTarget(profileManifest, join(controls, 'web-profile.package.json'), false, native,
     '/opt/dsh-profile-seed/web-profile.package.json')
 
   // 仅 home-init 可写独立 fallback 卷；主 DSH 对这棵树只读挂载。

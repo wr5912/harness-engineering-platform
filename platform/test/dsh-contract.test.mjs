@@ -226,10 +226,12 @@ test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败'
 })
 
 test('标签预演记录完整候选身份，回滚校验来源后只写锁', t => {
-  const { candidate, root, program, native, version, write, run } = testSources(t)
+  const { candidate, root, program, native, version, write, git, run } = testSources(t)
+  const tag = 'dsh-v' + version
+  git(native, 'tag', tag)
   const previous = { ...candidate, commit: 'a'.repeat(40), tree: 'b'.repeat(40), local_image_tag: 'hep_standard_image:aaaaaaaaa' }
   write(program, lockPath, previous)
-  const planned = run('upgrade', '--to', 'v' + version, '--source', native, '--declarations', native, '--dry-run')
+  const planned = run('upgrade', '--to', tag, '--source', native, '--declarations', native, '--dry-run')
   assert.equal(planned.code, 0, JSON.stringify(planned.receipt))
   assert.deepEqual(planned.receipt.previous, previous)
   assert.deepEqual(planned.receipt.candidate, candidate)

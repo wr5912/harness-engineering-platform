@@ -3,6 +3,7 @@ import { basename, delimiter, dirname, join, posix, relative, resolve } from 'no
 import { userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 import { preparedBuildNpm } from '../build-env.mts'
 import { businessSource, runtimeSource } from '../plugin/src/agents/business-source.ts'
+import { businessPluginDirectory } from '../plugin/src/agents/version-source.ts'
 import { businessVariantDeclarations } from '../plugin/src/agents/business-variants.ts'
 import { assertAssetPath, dataPath } from '../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
@@ -60,7 +61,7 @@ function declaredInputs(root: string, paths: string[]): FileEntry[] {
 }
 
 function businessBuilds(candidate: string): BusinessBuild[] {
-  return globSync('dsh/managed/*/package.json', { cwd: candidate }).sort().flatMap(path => {
+  return globSync(businessPluginDirectory(candidate) + '/*/package.json', { cwd: candidate }).sort().flatMap(path => {
     const directory = posix.dirname(path), root = dataPath(candidate, directory)
     const pkg = JSON.parse(readFileSync(dataPath(candidate, path), 'utf8'))
     const build = pkg.hep?.build
@@ -208,7 +209,7 @@ export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: Age
   } else {
     const tree = run('git', ['-C', repository, 'ls-tree', '-r', '--name-only', commit, '--', 'agents']).split('\n')
     const harnesses = new Set(tree.filter(path => /^agents\/[a-z0-9-]+\/harness\.yaml$/.test(path)).map(path => path.split('/')[1]))
-    const manifests = tree.filter(path => /^agents\/[a-z0-9-]+\/dsh\/managed\/[^/]+\/package\.json$/.test(path)
+    const manifests = tree.filter(path => /^agents\/[a-z0-9-]+\/dsh\/(?:managed|profiles\/(?:web|sdk)\/harness-bundle\/plugins)\/[^/]+\/package\.json$/.test(path)
       && harnesses.has(path.split('/')[1]))
     const selected = new Set(manifests.filter(path => JSON.parse(run('git', ['-C', repository, 'show', `${commit}:${path}`])).hep?.build !== undefined)
       .map(path => path.split('/')[1]))

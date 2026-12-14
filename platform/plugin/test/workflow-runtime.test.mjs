@@ -23,7 +23,7 @@ const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
 const sdk = name => import(pathToFileURL(sdkRequire.resolve(name)).href)
 const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { SystemPrompt }, { createScope }, { LlmRuntime }] = await Promise.all([
-  sdk('@deepseek-ai/cordis'), sdk('@deepseek-ai/dsh-tools'), sdk('@deepseek-ai/dsh-tool-executor-native'), sdk('@deepseek-ai/dsh-system-prompt'), sdk('@deepseek-ai/dsh-scope'), sdk('@deepseek-ai/dsh-llm'),
+  sdk('@deepseek-ai/cordis'), sdk('@deepseek-ai/dsh-tools'), sdk('@deepseek-ai/dsh-tool-registry-native'), sdk('@deepseek-ai/dsh-system-prompt'), sdk('@deepseek-ai/dsh-scope'), sdk('@deepseek-ai/dsh-llm'),
 ])
 test.after(() => rmSync(directory, { recursive: true, force: true }))
 test('生成适配器复用锁定Runtime的真实Provider错误事实和归属头', () => {
@@ -38,20 +38,23 @@ const fixtureContexts = []
 test.after(async () => { for (const ctx of fixtureContexts) await ctx.fiber.dispose() })
 function fixture(dispatch, llm) {
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
+  new SystemPrompt(ctx, SystemPrompt.Config({}))
   new ToolRuntime(ctx)
   fixtureContexts.push(ctx)
   let tool
   const register = ctx.tools.register.bind(ctx.tools)
   ctx.tools.register = value => { tool = value; return register(value) }
-  const executable = ctx.tools.executable.bind(ctx.tools)
-  ctx.tools.executable = (name, ...args) => executable(name, ...args) ?? {
-    name, parameters: { type: 'object' },
-    output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-    async execute(args, exec) {
-      const receipt = await dispatch({ ...exec, arguments: args })
-      return receipt.isError ? receipt : receipt.value
-    },
+  const definitions = new Map()
+  ctx.tools.get = name => {
+    if (!definitions.has(name)) definitions.set(name, {
+      name, parameters: { type: 'object' },
+      output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+      async execute(args, exec) {
+        const receipt = await dispatch({ ...exec, arguments: args })
+        return receipt.isError ? receipt : receipt.value
+      },
+    })
+    return definitions.get(name)
   }
   if (llm) ctx.provide('llm', llm)
   const identity = { callId: 'outer', rootCallId: 'outer-root', token: Symbol('native'), agent: { session: { id: 'session-real' } }, signal: new AbortController().signal }
@@ -72,7 +75,7 @@ test('真实 LangGraph 执行两步原生子工具，传递参数和身份并保
   assert.equal(result.ok, true)
   assert.equal(result.result.alerts.alerts[0].id, 'alert-9')
   assert.deepEqual(calls.map(input => input.arguments), [{ asset: '主机' }, { assetId: 'asset-17' }])
-  for (const input of calls) { assert.equal(input.parent, f.identity.token); assert.equal(input.rootCallId, 'outer-root'); assert.equal(input.agent, f.identity.agent); assert.equal(input.signal, f.identity.signal) }
+  for (const input of calls) { assert.equal(input.parent.token, f.identity.token); assert.equal(input.rootCallId, 'outer-root'); assert.equal(input.agent, f.identity.agent); assert.equal(input.signal, f.identity.signal) }
   assert.equal(result.graph_execution.complete, true)
   assert.deepEqual(result.graph_execution.model_attempts, [])
   assert.equal(result.graph_execution.esm_sha256, createHash('sha256').update(readFileSync(file)).digest('hex'))
@@ -109,7 +112,7 @@ test('图内模型请求保留同一次attempt及真实usage，不能隐藏在�
 
 function nativeFixture(t, llm) {
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
+  new SystemPrompt(ctx, SystemPrompt.Config({}))
   new ToolRuntime(ctx); applyNativeToolExecutor(ctx)
   const agent = { id: 'workflow-agent', session: { id: 'workflow-session' } }
   const scope = createScope(ctx, agent)
@@ -166,7 +169,7 @@ test('真实ToolRuntime拒绝业务undefined；工作流返回明确失败并保
   assert.equal(rejected.error.info?.code, 'INVALID_TOOL_OUTPUT', JSON.stringify(rejected))
   assert.match(rejected.error.message, /value is not lossless JSON/)
   for (const name of ['get_asset', 'list_alerts']) f.register(name, (_args, exec) => {
-    calls.push({ name, parent: exec.parent, root: exec.rootCallId }); return { status: 200, json: { code: 200 } }
+    calls.push({ name, parent: exec.parent?.token, root: exec.rootCallId }); return { status: 200, json: { code: 200 } }
   })
   registerWorkflowTool(f.registration, defineWorkflow({ id: 'invalid-result', toolName: 'invalid_workflow', description: '校验业务输出', inputSchema: { type: 'object' },
     async run(context) {
@@ -515,10 +518,10 @@ test('工具返回错误和派发异常均标明具体工具；流程错误不�
       return { reply: '不得伪报成功' }
     })
     if (throws) {
-      const executable = f.ctx.tools.executable.bind(f.ctx.tools)
-      f.ctx.tools.executable = (name, ...args) => {
+      const getTool = f.ctx.tools.get.bind(f.ctx.tools)
+      f.ctx.tools.get = (name, ...args) => {
         if (name === 'inspection_service') throw Object.assign(new Error('private-endpoint'), { code: 'TOOL_TRANSPORT_FAILED' })
-        return executable(name, ...args)
+        return getTool(name, ...args)
       }
     }
     f.register('inspection_service', () => { calls++; return { isError: true, error: { code: 'INSPECTION_UNAVAILABLE' } } })

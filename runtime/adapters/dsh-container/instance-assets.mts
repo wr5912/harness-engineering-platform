@@ -9,9 +9,10 @@ function inspectAssets(input: any, operation: string) {
   if (operation === 'status' && cachePath) {
     try { Object.assign(cache, JSON.parse(readFileSync(cachePath, 'utf8'))) } catch {}
   }
-  const { candidate_source_root: candidate, asset_root: dataRoot, managed } = input.contract
+  const { candidate_source_root: candidate, asset_root: dataRoot, managed, native_home: nativeHome } = input.contract
   if (operation !== 'applied' && candidate && dataRoot && managed && !input.manifest.mounts?.analysis_workspace) {
-    input.contract.managed_overlay = managedSourceOverlay(candidate, dataRoot, managed, input.contract.source_ref, input.contract.source_path)
+    input.contract.managed_overlay = managedSourceOverlay(candidate, dataRoot, managed, input.contract.source_ref, input.contract.source_path,
+      nativeHome ? nativeHome.bundle + '/plugins' : undefined)
   }
   const value = operation === 'evaluation' ? evaluationInstance(input.contract, input.manifest, input.generation, input.directory, input.model)
     : operation === 'applied' ? appliedFiles(input.contract, input.manifest, input.directory)

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,7 @@ import { redactText } from '../plugin/src/redact.ts'
 import { readInstanceRegistration } from '../store/registration.mts'
 import { resolveWorkspaceExtensionEntry } from '../extensions/entries.mts'
 import { extensionReadyTimeout, installSecurityOperationsExtension, planSecurityOperationsExtension, securityOperationsExtension, stageSecurityOperationsExtension, verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionArtifact, type ExtensionPlan } from './security-operations-extension.mts'
+import { businessRuntimeSha, planBusinessRuntimeProjection } from './business-runtime-projection.mts'
 
 export type UpdateOptions = {
   programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean; interruptSessionId?: string; managementOnly?: boolean
@@ -50,14 +51,14 @@ function scopedTarget(options: UpdateOptions) {
   const scope = options.clientOnly ? 'client' : options.preparedArtifact?.scope
   return scope && scope !== 'security-operations-extension' ? join(options.programRoot, 'platform/plugin/lib', scopedFiles[scope]) : undefined
 }
-function businessRuntimeSha(path: string) {
-  return existsSync(path) && lstatSync(path).isFile() && realpathSync(path) === path ? sha(path) : null
-}
-function atomic(path: string, value: string | Uint8Array, mode = 0o644) {
+function atomic(path: string, value: string | Uint8Array, mode = 0o644, beforeRename?: () => void) {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.update-${process.pid}-${randomUUID()}`
-  try { writeFileSync(temporary, value, { mode }); renameSync(temporary, path) }
-  finally { rmSync(temporary, { force: true }) }
+  try {
+    writeFileSync(temporary, value, { mode })
+    if (beforeRename) { chmodSync(temporary, mode); beforeRename() }
+    renameSync(temporary, path)
+  } finally { rmSync(temporary, { force: true }) }
 }
 function files(path: string): string[] {
   if (!existsSync(path)) return []
@@ -95,11 +96,8 @@ function sourceSnapshot(options: UpdateOptions) {
   }
   return hash([...new Set(selected)].sort().map(path => `${path}\0${sha(path)}`).join('\n'))
 }
-function liveSnapshot(options: UpdateOptions) {
-  if (options.preparedArtifact?.scope === 'business-runtime') {
-    const path = scopedTarget(options)!
-    return { [path]: businessRuntimeSha(path) }
-  }
+function liveSnapshot(options: UpdateOptions, businessPaths?: string[]) {
+  if (businessPaths) return Object.fromEntries(businessPaths.map(path => [path, businessRuntimeSha(path)]))
   if (options.clientOnly) {
     const path = join(options.programRoot, 'platform/plugin/lib/client.js')
     return Object.fromEntries(files(path).map(file => [file, sha(file)]))
@@ -433,16 +431,28 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
   const artifactLabel = mcpManagerUpdate ? ' MCP 管理插件' : businessRuntime ? '业务 Runtime' : '客户端'
   const baseError = `${businessRuntime ? '宿主现有' : '运行中的'}${artifactLabel}摘要与预期不符，未应用`
   let artifactIdentity: UpdateReport['artifact']
+  let businessPlan: ReturnType<typeof planBusinessRuntimeProjection> | undefined
   if (artifact && !extensionArtifact) {
-    if (!target || !expectedBase || !/^[a-f0-9]{64}$/.test(expectedBase) || (businessRuntime ? businessRuntimeSha(target) : sha(target)) !== expectedBase) throw new Error(baseError)
+    if (!target || !expectedBase || !/^[a-f0-9]{64}$/.test(expectedBase)
+      || (businessRuntime && (!lstatSync(target, { throwIfNoEntry: false })?.isFile() || realpathSync(target) !== target))
+      || sha(target) !== expectedBase) throw new Error(baseError)
     const path = resolve(artifact.path)
     if (!existsSync(path) || !lstatSync(path).isFile()) throw new Error(`更新${artifactLabel}需要本机常规文件`)
     if (businessRuntime) {
       const candidateSha256 = sha(path)
       if (!candidateSha256) throw new Error('指定业务 Runtime 制品不可读取')
       artifactIdentity = { target: relative(options.programRoot, target), baseSha256: expectedBase, candidateSha256 }
+      businessPlan = planBusinessRuntimeProjection(target, path, expectedBase, candidateSha256)
     }
     options.preparedArtifact = { ...artifact, path }
+  }
+  const businessPaths = businessPlan && Object.keys(businessPlan.before)
+  const matchesBusinessRuntime = (expected: Record<string, string | null>) => sameSnapshot(liveSnapshot(options, businessPaths), expected)
+  const matchesBusinessSource = () => {
+    const projection = businessPlan?.projection, candidate = options.preparedArtifact!.path
+    return existsSync(candidate) && lstatSync(candidate).isFile() && sha(candidate) === artifactIdentity!.candidateSha256
+      && (!projection || (dirname(realpathSync(candidate)) === dirname(projection.evidencePath)
+        && businessRuntimeSha(projection.evidencePath) === projection.evidenceSha256))
   }
   const observed = await services.inspect(options)
   const extensionPlan = extensionArtifact ? planSecurityOperationsExtension(options.programRoot, options.dataRoot, observed.environment, extensionArtifact) : undefined
@@ -456,8 +466,10 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
   const report: UpdateReport = { status: options.dryRun ? 'planned' : 'unchanged', programRoot: options.programRoot, dataRoot: options.dataRoot, workspaceId: observed.workspaceId, pid: observed.state.pid, activation: 'none', busy: observed.busy, changed: [],
     ...(artifactIdentity ? { artifact: artifactIdentity, activityChecked: false } : {}),
     ...(extensionPlan ? { extensionArtifact: { ...extensionPlan.identity, readyTimeoutMs: extensionReadyTimeout } } : {}) }
-  if (businessRuntime && (businessRuntimeSha(target!) !== expectedBase || sha(options.preparedArtifact!.path) !== artifactIdentity?.candidateSha256)) throw new Error('核对进程期间业务 Runtime 制品发生变化，未应用')
+  if (businessPlan && (!matchesBusinessRuntime(businessPlan.before) || !matchesBusinessSource())) throw new Error('核对进程期间业务 Runtime 制品或依赖投影发生变化，未应用')
   if (options.dryRun) {
+    if (businessPlan?.projection) report.changed = Object.keys(businessPlan.before)
+      .filter(path => businessPlan.before[path] !== businessPlan.after[path]).map(path => relative(options.programRoot, path))
     if (extensionPlan) report.changed = extensionPlan.updates.filter(item => item.before !== item.next).map(item => relative(options.programRoot, item.path))
     if ((extensionPlan ? observed.busy.some(isBlocking) : observed.busy.length) && (!target || mcpManagerUpdate)) report.status = 'busy'
     return report
@@ -476,6 +488,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
   let stopped = false, applied = false
   let reloadMcpManager: (() => Promise<void>) | undefined
   const backups: Array<{ target: string; path: string; mode: number; existed: boolean }> = []
+  const writtenBusinessTargets = new Set<string>()
   const verifyApplication = async () => {
     const verified = await services.verify(options)
     if (verified.workspaceId !== observed.workspaceId) throw new Error('更新后工作区身份不符')
@@ -485,23 +498,29 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     return verified
   }
   try {
-    const source = sourceSnapshot(options), live = liveSnapshot(options)
+    const source = sourceSnapshot(options), live = liveSnapshot(options, businessPaths)
+    const sourcesMatch = () => businessPlan ? matchesBusinessSource() : sourceSnapshot(options) === source
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
     if (target && expectedBase && live[target] !== expectedBase) throw new Error(baseError)
-    if (artifactIdentity && source !== artifactIdentity.candidateSha256) throw new Error('指定业务 Runtime 制品在准备期间变化，未应用')
+    if (businessPlan && (!sameSnapshot(live, businessPlan.before) || !matchesBusinessSource())) throw new Error('指定业务 Runtime 制品或依赖投影在准备期间变化，未应用')
     const entries = extensionPlan ? stageSecurityOperationsExtension(extensionPlan, stage) : await services.build(options, stage, observed)
     if (options.managementOnly) validateManagementArtifacts(options.programRoot, entries)
     if (target && entries.some(entry => entry.target !== target)) throw new Error(`仅${artifactLabel.trim()}更新包含其他目标，未应用`)
     if (artifact && !extensionPlan && (entries.length !== 1 || !existsSync(entries[0].source))) throw new Error('定向更新需要一个有效构建制品，未应用')
+    if (businessPlan?.projection) {
+      const projection = businessPlan.projection, source = join(stage, basename(projection.path))
+      writeFileSync(source, projection.bytes, { flag: 'wx' })
+      entries.push({ source, target: projection.path })
+    }
     const staged = entries.map(entry => sha(entry.source)), extensions = extensionSnapshot(observed)
     if (artifact && !extensionPlan && staged[0] !== source) throw new Error('指定制品在准备期间变化，未应用')
-    if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options), live)) throw new Error('源码、Profile或运行制品在构建期间变化；保留构建结果，未应用')
+    if (!sourcesMatch() || !sameSnapshot(liveSnapshot(options, businessPaths), live)) throw new Error('源码、Profile或运行制品在构建期间变化；保留构建结果，未应用')
     const current = await services.inspect(options)
     if (current.state.pid !== observed.state.pid || current.state.birth !== observed.state.birth || current.workspaceId !== observed.workspaceId) throw new Error('受管进程在构建期间变化，未应用')
     report.busy = current.busy
     if (JSON.stringify(current.userPatch) !== JSON.stringify(observed.userPatch) || JSON.stringify(current.overlay) !== JSON.stringify(observed.overlay) || JSON.stringify(current.extensions) !== JSON.stringify(observed.extensions)) throw new Error('生成Profile来源在更新准备期间变化；保留构建结果，未应用')
-    if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options), live) || !sameSnapshot(extensionSnapshot(observed), extensions) || entries.some((entry, index) => sha(entry.source) !== staged[index])) throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
-    const changed = entries.filter(entry => sha(entry.source) !== sha(entry.target))
+    if (!sourcesMatch() || !sameSnapshot(liveSnapshot(options, businessPaths), live) || !sameSnapshot(extensionSnapshot(observed), extensions) || entries.some((entry, index) => sha(entry.source) !== staged[index])) throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
+    const changed = entries.filter(entry => businessPlan ? businessPlan.before[entry.target] !== businessPlan.after[entry.target] : sha(entry.source) !== sha(entry.target))
     report.changed = changed.map(entry => relative(options.programRoot, entry.target))
     if (extensionPlan) checkLoadedExtension(current, extensionPlan.identity.previousDigest)
     const pendingActivation = !extensionPlan && !target && current.pendingActivation
@@ -521,10 +540,6 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }
       backups.push({ target: entry.target, path, mode, existed })
     }
-    const businessBytes = artifactIdentity && readFileSync(changed[0].source)
-    if (businessBytes && artifactIdentity && (hash(businessBytes) !== artifactIdentity.candidateSha256 || businessRuntimeSha(target!) !== expectedBase || sha(backups[0].path) !== expectedBase)) {
-      throw new Error('写入前业务 Runtime 来源、现用制品或备份发生变化，未应用')
-    }
     if (extensionPlan) {
       installSecurityOperationsExtension(extensionPlan)
       verifyExtensionOnDisk(extensionPlan, 'before')
@@ -532,8 +547,25 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     }
     if (report.activation === 'managed-restart') { stopped = true; await services.lifecycle('stop', options, observed) }
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
-    applied = true
-    for (const entry of changed) atomic(entry.target, businessBytes ?? readFileSync(entry.source), backups.find(item => item.target === entry.target)!.mode)
+    if (businessPlan) {
+      const expected = { ...businessPlan.before }
+      if (backups.some(backup => sha(backup.path) !== expected[backup.target])) throw new Error('业务 Runtime 备份摘要不符，未应用')
+      for (const [index, entry] of changed.entries()) {
+        const bytes = readFileSync(entry.source), candidate = businessPlan.after[entry.target]!
+        if (hash(bytes) !== candidate) throw new Error('写入前业务 Runtime 暂存制品摘要变化，未应用')
+        atomic(entry.target, bytes, backups[index].mode, () => {
+          if (!matchesBusinessSource() || !matchesBusinessRuntime(expected) || (statSync(entry.target).mode & 0o777) !== backups[index].mode) {
+            throw new Error('写入前业务 Runtime 来源、现用制品或依赖投影发生变化')
+          }
+        })
+        writtenBusinessTargets.add(entry.target)
+        applied = true
+        expected[entry.target] = candidate
+      }
+    } else {
+      applied = true
+      for (const entry of changed) atomic(entry.target, readFileSync(entry.source), backups.find(item => item.target === entry.target)!.mode)
+    }
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'candidate')
     await reloadMcpManager?.()
     if (stopped) { await services.lifecycle('start', options, observed); stopped = false }
@@ -544,10 +576,9 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       verifyExtensionOnDisk(extensionPlan, 'candidate')
       report.extensionArtifact!.loadedDigest = verified.loadedExtension!.sourceDigest
     }
-    if (artifactIdentity) {
-      const appliedSha256 = businessRuntimeSha(target!)
-      if (appliedSha256 !== artifactIdentity.candidateSha256) throw new Error('业务 Runtime 制品回读摘要不符')
-      artifactIdentity.appliedSha256 = appliedSha256
+    if (businessPlan && artifactIdentity) {
+      if (!matchesBusinessRuntime(businessPlan.after)) throw new Error('业务 Runtime 制品或依赖投影回读摘要不符')
+      artifactIdentity.appliedSha256 = artifactIdentity.candidateSha256
     }
     report.pid = verified.state.pid; report.status = 'applied'
     return report
@@ -566,17 +597,25 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
             restored = true; stopped = false
           } catch { /* 停止已生效时按原参数恢复。 */ }
         }
-        if (artifactIdentity) {
-          const before = businessRuntimeSha(target!)
-          // 只恢复本次写入的候选；不覆盖在锁外发生的并行替换。
-          if (before !== expectedBase) {
-            if (before !== artifactIdentity.candidateSha256) throw new Error('业务 Runtime 制品已被并行替换')
-            const backup = backups[0], bytes = readFileSync(backup.path)
-            if (hash(bytes) !== expectedBase) throw new Error('业务 Runtime 备份摘要不符')
-            atomic(backup.target, bytes, backup.mode)
+        if (businessPlan) {
+          let rollbackConflict = false
+          for (const backup of [...backups].reverse()) {
+            if (!writtenBusinessTargets.has(backup.target)) continue
+            try {
+              // 逐一恢复本次写入的候选，保留锁外的并行替换。
+              if (businessRuntimeSha(backup.target) === businessPlan.before[backup.target]) continue
+              const bytes = readFileSync(backup.path)
+              if (hash(bytes) !== businessPlan.before[backup.target]) throw new Error('业务 Runtime 备份摘要不符')
+              atomic(backup.target, bytes, backup.mode, () => {
+                if (businessRuntimeSha(backup.target) !== businessPlan.after[backup.target]
+                  || (statSync(backup.target).mode & 0o777) !== backup.mode) throw new Error('业务 Runtime 制品或依赖投影已被并行替换')
+              })
+            } catch { rollbackConflict = true }
           }
-          await verifyApplication()
-          restored = businessRuntimeSha(target!) === expectedBase
+          if (!rollbackConflict && matchesBusinessRuntime(businessPlan.before)) {
+            await verifyApplication()
+            restored = matchesBusinessRuntime(businessPlan.before)
+          }
         } else if (!restored) {
           if (extensionPlan) verifyExtensionRollback(extensionPlan)
           if (report.activation === 'managed-restart') { stopped = true; await services.lifecycle('stop', options, observed) }

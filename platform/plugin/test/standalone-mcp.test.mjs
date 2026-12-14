@@ -16,7 +16,7 @@ const previousEntry = process.env.HARNESS_DSH_ENTRY
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
 after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry })
 const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { SystemPrompt }, { McpResourceRuntime }, { createScope }] = await Promise.all([
-  '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-scope',
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 const directory = await mkdtemp(join(tmpdir(), 'standalone-mcp-'))
 after(() => rm(directory, { recursive: true, force: true }))
@@ -68,7 +68,7 @@ async function fixture(t, mcp) {
     return route.handler(request, response)
   }, '127.0.0.2')
   await ctx.plugin({ name: 'standalone-fixture-services', apply(inner) {
-    new SystemPrompt(inner, {})
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner); applyNativeToolExecutor(inner)
     new McpResourceRuntime(inner)
     inner.provide('webServer', { port: gateway.server.address().port, getOrigin: () => gateway.origin, publicPath: path => path,
@@ -106,10 +106,8 @@ test('组合发现、调用、状态、明细和报告全部请求远端平台�
   f.emit()
   await until(() => names.every(name => f.ctx.tools.get(`mcp__business__${name}`, f.agent)), '平台组合工具')
   const signal = new AbortController().signal
-  const admitted = await f.ctx.tools.resolve({ agent: f.agent, modelSelection: {}, signal })
-  t.after(() => admitted.dispose())
-  assert.deepEqual(f.ctx.tools.schemas(f.agent, admitted).filter(tool => tool.name.startsWith('mcp__business__')).map(tool => tool.name).sort(), names.map(name => `mcp__business__${name}`).sort())
-  const call = async name => (await f.ctx.tools.get(`mcp__business__${name}`, f.agent, admitted).execute({ run_id: 'platform-run' }, { agent: f.agent, signal, toolSet: admitted })).structuredContent
+  assert.deepEqual(f.ctx.tools.getAll(f.agent).filter(tool => tool.name.startsWith('mcp__business__')).map(tool => tool.name).sort(), names.map(name => `mcp__business__${name}`).sort())
+  const call = async name => (await f.ctx.tools.get(`mcp__business__${name}`, f.agent).execute({ run_id: 'platform-run' }, { agent: f.agent, signal })).structuredContent
   assert.equal((await call(names[0])).status, 'running')
   assert.equal((await call(names[1])).status, 'completed')
   assert.deepEqual((await call(names[2])).items, ['remote-detail'])

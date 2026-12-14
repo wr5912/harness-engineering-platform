@@ -4,7 +4,7 @@ hep_interpreter_compatible() (
   [ -f "$2" ] && [ -x "$2" ] || exit 1
   [ ! "$2" -ef "$HARNESS_PROGRAM_ROOT/platform/bin/$1" ] || exit 1
   case "$1" in
-    node) "$2" -e 'const [a,b] = process.versions.node.split(".").map(Number); process.exit(a > 24 || a === 24 && b >= 9 ? 0 : 1)' ;;
+    node) "$2" -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); process.exit(major === 24 && (minor > 22 || minor === 22 && patch >= 3) || major === 26 && (minor > 13 || minor === 13 && patch >= 1) || major > 26 ? 0 : 1)' ;;
     python3) unset PYTHONHOME PYTHONPATH; "$2" -c 'import sys; sys.exit(sys.version_info < (3, 10))' ;;
   esac
 ) >/dev/null 2>&1

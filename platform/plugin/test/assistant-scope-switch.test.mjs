@@ -6,9 +6,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import { ConnectionAuthentication, HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
-import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
@@ -16,10 +17,11 @@ import { build } from 'esbuild'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { registerShell } from '../lib/index.js'
 import * as assistantModule from '../lib/hep-assistant-tools.js'
+import { executeNative } from './fixtures/native-tool.mjs'
 
 const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
-const [{ ToolRuntime }, { ToolExecutionPipeline, executeToolBatch }, { createScope }, { createUserMessage }, { SkillRegistry }, { FileSystemSkillProvider }, { SessionQueryEngine }, { WorkingDirectoryService }] = await Promise.all([
+const [{ ToolRuntime }, { NativeToolRegistry }, { createScope }, { createUserMessage }, { SkillRegistry }, { FileSystemSkillProvider }, { SessionQueryEngine }, { WorkingDirectoryService }] = await Promise.all([
   import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-tools')).href),
   import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-tools/pipeline')).href),
   import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-scope')).href),
@@ -75,34 +77,26 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   })
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await ctx.plugin({ name: 'scope-switch-services', apply(inner) {
-    new HostConnectionService(inner, [], {
-      isAuthenticated: request => request.headers.authorization === 'Bearer fixture', authenticateApi: () => undefined,
-    })
+    const authentication = new ConnectionAuthentication(inner)
+    const connection = new HostConnectionService(inner.extend({ 'connection.authentication': authentication }), [])
+    authentication.register({ authenticate: request => request.headers.authorization === 'Bearer fixture' ? connection.browserPeer : undefined })
+    new MemorySessionDataService(inner)
     new SessionStore(inner)
     new ScopeSessionQuery(inner)
     new SessionProjectionRegistry(inner)
-    new SystemPrompt(inner, {})
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new SkillRegistry(inner, {})
     inner.skills.registerProvider(control => skillProvider = new FileSystemSkillProvider(inner, control, {
       includeDefaultRoots: false, customSkillDirs: [join(home, '.agents/skills'), extensionSkills], watch: false,
     }))
     new ToolRuntime(inner)
-    const toolPipeline = new ToolExecutionPipeline(inner)
+    inner.tools.setRoot(new NativeToolRegistry())
     new ApprovalService(inner, { policy: 'never' })
     for (const name of ['skill', 'bash', 'read', 'write', 'spawn_agent']) inner.tools.register({
       name, description: '作用域回归工具', parameters: { type: 'object', additionalProperties: true },
       output: { schema: { type: 'object' }, render: () => [{ type: 'text', text: '{}' }] },
       execute(args, execution) { calls.push({ name, args, agentId: execution.agent.id }); return {} },
     })
-    inner.provide('sessionPersistence', { async list() { return [] } })
-    inner.provide('sessionProjectionCache', { cachedSnapshot() { return undefined } })
-    const disposeToolExecutor = inner.tools.setExecutor({
-      describe(definitions) {
-        return { schemas: definitions.map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })), knownNames: definitions.map(tool => tool.name) }
-      },
-      async execute(input) { return executeToolBatch(input, toolPipeline, () => 1) },
-    })
-    inner.effect(() => disposeToolExecutor)
     const compositions = createMcpHandler(assetRoot, { servers: () => [] })
     inner.provide('platformMcp', { servers: { get: () => [] }, groups: { get: () => [] },
       compositionHandler: compositions,
@@ -116,6 +110,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
     inner.provide('workspaceController', {})
     inner.provide('settingsController', {})
     inner.provide('agentDefaultModel', {})
+    inner.provide('modelController', {})
     inner.provide('attachments', { fileHostPath: () => undefined, async *readFileStream() { throw new Error('此作用域测试未上传附件') } })
     new LocalFileSystem(inner, { cwd: assetRoot, diffBasisMaxBytes: 1024 * 1024 })
     new WorkingDirectoryService(inner, { defaultDirectory: assetRoot })
@@ -126,7 +121,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
     inner.provide('sessionController', {
       async create() {
         const id = `scope-session-${agents.size + 1}`
-        const session = inner.sessions.create(id, { meta: { cwd: assetRoot } })
+        const session = await createLiveSession(inner, { id, meta: { cwd: assetRoot } })
         const agent = { id, session, status: 'idle' }
         const scope = createScope(inner, agent)
         agent.ctx = scope.ctx
@@ -146,7 +141,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
     })
   } })
   loaded = ctx.plugin({ name: 'platform-shell-fixture', inject: ['connection', 'webServer'], apply(inner) {
-    registerShell(inner, assetRoot, { fallback: inner.webServer.getOrigin() })
+    registerShell(inner, assetRoot, { fallback: new URL('/hep/', inner.webServer.getOrigin()).href })
   } })
   await loaded
   assert.equal(loaded.state, 2)
@@ -171,10 +166,9 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   const id = created.session_id, agent = agents.get(id)
   const schemas = async () => (await ctx.systemPrompt.assemble({ scope: agent, agent })).tools.map(tool => tool.name).sort()
   let sequence = 0
-  const execute = async (name, args = {}, target = agent) => {
-    const batch = await ctx.tools.execute({ calls: [{ id: `scope-call-${++sequence}`, name, arguments: JSON.stringify(args) }], agent: target, signal: new AbortController().signal })
-    return batch.results[0]?.result ?? { isError: true }
-  }
+  const execute = (name, args = {}, target = agent) => executeNative(ctx, {
+    name, arguments: args, callId: `scope-call-${++sequence}`, agent: target, signal: new AbortController().signal,
+  })
   const assertManagement = async () => {
     const names = await schemas()
     for (const name of ['platform_agents', 'platform_instances', 'platform_mcp', 'skill', 'bash', 'read', 'write']) assert.ok(names.includes(name), `${name} 应可用`)
@@ -265,7 +259,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   assert.equal(plannedDraft.isError, false, 'plan_only 不增加原生工具拦截；当前业务写入继续由原生权限决定')
   assert.equal(JSON.parse(readFileSync(compositionsFile, 'utf8')).compositions.length, 2, '原生许可后策划上下文的真实草稿只保存一次')
   assert.equal((await execute('platform_agents', { action: 'eval/start', input: {} })).isError, false, 'plan_only 的用户授权由 AGENTS.md 与 Skill 指导')
-  const childSession = ctx.sessions.create('native-fresh-child', { meta: { cwd: assetRoot, parentSession: id, isSeeded: false } })
+  const childSession = await createLiveSession(ctx, { id: 'native-fresh-child', meta: { cwd: assetRoot, parentSession: id, isSeeded: false } })
   const child = { id: childSession.header.id, session: childSession, status: 'idle' }
   const childScope = createScope(ctx, child)
   child.ctx = childScope.ctx
