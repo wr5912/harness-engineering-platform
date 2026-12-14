@@ -75,7 +75,7 @@ function releaseWarnings(programRoot: string, programCommit: string, dirty: bool
   for (const repository of workspace?.repositories ?? []) {
     if (repository.dirty) warnings.push(`工作区仓库 ${repository.name} 存在未提交改动；仅记录 dirty，不阻止打包`)
   }
-  const lockPath = join(dirname(programRoot), '.hep-lab/workspace.lock.yaml')
+  const lockPath = join(dirname(programRoot), '.hep/workspace.lock.yaml')
   if (!existsSync(lockPath)) return warnings
   try {
     const load = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml').load as (text: string) => unknown

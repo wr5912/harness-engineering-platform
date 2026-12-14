@@ -43,7 +43,7 @@ cd harness-engineering-platform
 
 开发四仓时，优先使用独立的[工作区控制仓](https://github.com/wr5912/hep-lab)。其 `tools/hep-lab workspace init` 按固定提交准备四仓与开发 Skill，不需要先安装平台依赖；控制仓忽略四个独立子仓，不使用 submodule。已有工作区用 `workspace sync` 同步开发上下文，用 `workspace status` 查看五仓状态。
 
-Bootstrap 入口获取控制仓，并由控制仓的 `.hep-lab/workspace.lock.yaml` 准备四个子仓。
+Bootstrap 入口获取控制仓，并由控制仓的 `.hep/workspace.lock.yaml` 准备四个子仓。
 
 ```bash
 ./platform/hep-lab-bootstrap.sh --destination "$HOME/hep-lab"

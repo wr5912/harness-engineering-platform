@@ -11,6 +11,7 @@ const repositoryNames = new Set([basename(bundlePaths.data), basename(bundlePath
 const localDirectory = dirname(legacyManagerTasksRelativePath)
 
 export function isControlWorkingFile(path: string): boolean {
+  if (/^(?:\.tmp|\.local|\.pytest_cache|\.hep-lab|skills|hep-lab\.yaml|\.hep\/(?:state|toolchain|operations|evidence|releases|workspace\.lock\.previous\.yaml))(?:\/|$)/.test(path)) return false
   return path === markerPath || (path !== managerWorkspaceRoot && !path.startsWith(`${managerWorkspaceRoot}/`))
 }
 

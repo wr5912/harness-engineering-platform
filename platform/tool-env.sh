@@ -64,7 +64,7 @@ if [ "${1:-}" != --node-only ]; then
   if [ -n "$HEP_PYTHON" ]; then
     if [ -f "$(dirname -- "$HEP_PYTHON")/../pyvenv.cfg" ]; then unset PYTHONHOME PYTHONPATH; fi
     case "$HEP_PYTHON" in
-      "${HEP_LAB_ROOT:-$HEP_ROOT}"/.local/toolchain/python/*) unset PYTHONHOME PYTHONPATH ;;
+      "${HEP_LAB_ROOT:-$HEP_ROOT}"/.hep/toolchain/python/*) unset PYTHONHOME PYTHONPATH ;;
     esac
   fi
   if [ -z "$HEP_PYTHON" ] || ! "$HEP_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then

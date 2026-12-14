@@ -37,7 +37,7 @@ function put(path: string, text: string) {
 
 test('统一入口按类标注逻辑容量与安装阈值，并保留符号链接和硬链接边界', t => {
   const roots = fixture(t)
-  const evidence = put(join(roots.controlRoot, '.hep-lab/evidence/report.json'), 'evidence')
+  const evidence = put(join(roots.controlRoot, '.hep/evidence/report.json'), 'evidence')
   const run = put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), 'run')
   linkSync(run, join(dirname(run), 'second'))
   symlinkSync(evidence, join(dirname(run), 'link'))
@@ -104,9 +104,9 @@ test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资�
   const pinnedReleaseImage = makeImage('pinned-release')
   const pinnedDirectoryImage = makeImage('pinned-directory')
   const releasedImage = makeImage('recent-release-manifest')
-  put(join(roots.controlRoot, '.hep-lab/workspace.lock.previous.yaml'), JSON.stringify({ image: { id: locked.id } }))
+  put(join(roots.controlRoot, '.hep/workspace.lock.previous.yaml'), JSON.stringify({ image: { id: locked.id } }))
   function release(name: string, ageDays: number, image: string, pinned = false) {
-    const directory = join(roots.controlRoot, '.hep-lab/releases', name)
+    const directory = join(roots.controlRoot, '.hep/releases', name)
     put(join(directory, 'release.manifest.yaml'), JSON.stringify({
       status: 'completed', finishedAt: new Date(Date.now() - ageDays * 86_400_000).toISOString(), pinned, image: { id: image },
     }))

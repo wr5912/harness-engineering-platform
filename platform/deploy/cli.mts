@@ -3,7 +3,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
-import { defaultAssetRoot, defaultUserDataRoot, workspaceLocalPath } from '../paths.mts'
+import { isLabRoot, defaultAssetRoot, defaultUserDataRoot, workspaceLocalPath } from '../paths.mts'
 import { DEFAULT_PLATFORM_PORT } from '../env/schema.mts'
 import { resolveFullInstallationTargets } from './workspace.mts'
 
@@ -567,10 +567,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         const { businessAgentsRoot } = await import('../plugin/src/workspace.ts')
         const { readBusinessAssetContract, verifyBusinessAssetCatalog } = await import('../plugin/src/agents/business-asset-contract.ts')
         const business = businessAgentsRoot(dataRoot)
-        if (readBusinessAssetContract(business) || existsSync(join(dirname(programRoot), '.hep-lab/sources.json'))) {
+        if (readBusinessAssetContract(business) || isLabRoot(dirname(programRoot))) {
           verifyBusinessAssetCatalog(business)
         }
-        if (kind !== 'agent' && existsSync(join(dirname(programRoot), '.hep-lab/sources.json'))) {
+        if (kind !== 'agent' && isLabRoot(dirname(programRoot))) {
           const { verifyWorkspaceBusinessArtifacts } = await import('./workspace-artifacts.mts')
           const { verifyFrozenCompositionSources } = await import('./frozen-compositions.mts')
           verifyWorkspaceBusinessArtifacts(business, dataRoot)

@@ -6,7 +6,7 @@ check_program="${HEP_CHECK_PROGRAM_ROOT:-}"
 while [[ -z "$check_program" ]]; do
   if [[ -f "$cursor/platform/check/runner.mts" ]]; then
     check_program="$cursor"
-  elif [[ -f "$cursor/.hep-lab/sources.json" && -f "$cursor/harness-engineering-platform/platform/check/runner.mts" ]]; then
+  elif [[ -x "$cursor/tools/hep-lab" && -f "$cursor/.hep/sources.json" && -f "$cursor/harness-engineering-platform/platform/check/runner.mts" ]]; then
     check_program="$cursor/harness-engineering-platform"
   elif [[ "$cursor" == / ]]; then
     echo 'hep check: 找不到程序仓，请在五仓工作区执行，或设置 HEP_CHECK_PROGRAM_ROOT' >&2

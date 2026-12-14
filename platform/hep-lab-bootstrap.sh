@@ -46,7 +46,7 @@ fi
 cd -- "$destination"
 destination=$(pwd -P)
 [ "$(git rev-parse --show-toplevel)" = "$destination" ] || fail "目标不是控制仓工作树根目录"
-[ -r .hep-lab/workspace.lock.yaml ] && [ -x tools/hep-lab ] || fail "目标控制仓缺少工作区锁或统一入口"
+{ [ -r .hep/workspace.lock.yaml ] || [ -r .hep-lab/workspace.lock.yaml ]; } && [ -x tools/hep-lab ] || fail "目标控制仓缺少工作区锁或统一入口"
 
 # 控制工作区独立装载；调用端所在工作区的根和 DSH 身份不参与新部署。
 unset HARNESS_PROGRAM_ROOT HARNESS_ASSET_ROOT HARNESS_MANAGER_DSH_HOME HARNESS_BUSINESS_AGENTS_ROOT HARNESS_MANAGER_WORKSPACE_ROOT

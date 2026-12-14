@@ -84,8 +84,8 @@ function protectedReleasePaths(root: string) {
 export function releaseLocks(programRoot: string, controlRoot?: string) {
   const paths = [workspaceLocalPath(programRoot, 'installation.json'), join(programRoot, 'runtime/adapters/dsh-container/source.lock.json')]
   if (controlRoot) {
-    const releases = join(controlRoot, '.hep-lab/releases')
-    paths.push(join(controlRoot, '.hep-lab/workspace.lock.yaml'), join(controlRoot, '.hep-lab/workspace.lock.previous.yaml'))
+    const releases = join(controlRoot, '.hep/releases')
+    paths.push(join(controlRoot, '.hep/workspace.lock.yaml'), join(controlRoot, '.hep/workspace.lock.previous.yaml'))
     paths.push(...protectedReleasePaths(releases))
   }
   return paths.map(lockText).filter((source): source is string => source !== undefined)

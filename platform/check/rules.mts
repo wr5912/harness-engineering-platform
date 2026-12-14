@@ -245,12 +245,14 @@ function testReachability(context: Context): Finding[] {
 }
 
 function outputs(context: Context): Finding[] {
-  const control = Boolean(context.read('.hep-lab/sources.json'))
-  const rootFiles = control ? context.files.filter(path => path.startsWith('manager-workspace/') && path !== 'manager-workspace/.manager-workspace') : []
+  const control = Boolean(context.read('.hep/sources.json'))
+  const reserved = /^(?:\.tmp|\.local|\.pytest_cache|\.hep-lab|skills|hep-lab\.yaml|\.hep\/(?:state|toolchain|operations|evidence|releases|workspace\.lock\.previous\.yaml))(?:\/|$)/
+  const rootFiles = control ? context.files.filter(path =>
+    (reserved.test(path) || (path.startsWith('manager-workspace/') && path !== 'manager-workspace/.manager-workspace')) && context.read(path) !== undefined) : []
   const misplaced = new Set(rootFiles)
   const findings = context.files.filter(path => !misplaced.has(path) && generated.test(path))
     .map(path => ({ path, message: '从暂存区移除生成产物、日志、截图或证据' }))
-  findings.push(...rootFiles.map(path => ({ path, message: '控制仓只跟踪管理工作区标记；任务文件和子仓资产保持各自归属' })))
+  findings.push(...rootFiles.map(path => ({ path, message: '控制仓只跟踪管理工作区标记、研发文件和配置，排除旧目录和本地状态' })))
   // 仅当忽略规则受改动时检查暂存版本，避免扫描工作树中的未暂存内容。
   if (!context.files.includes('.gitignore')) return findings
   const ignored = new Set((context.read('.gitignore')?.toString('utf8') ?? '').split(/\r?\n/))
@@ -288,15 +290,15 @@ function businessHookPaths({ root, read }: Context): Finding[] {
 
 function duplicatedRepositoryPins(context: Context): Finding[] {
   const legacy = 'locks/repositories.yaml'
-  const declarations = new Set(['.hep-lab/sources.json', 'config/repositories.json'])
+  const declarations = new Set(['.hep/sources.json', 'config/repositories.json'])
   return context.files.flatMap(path => {
     const content = context.read(path)?.toString('utf8')
     if (content === undefined) return []
-    if (path === legacy) return [{ path, message: '使用控制仓的 .hep-lab/workspace.lock.yaml，移除旧锁' }]
+    if (path === legacy) return [{ path, message: '使用控制仓的 .hep/workspace.lock.yaml，移除旧锁' }]
     if (!declarations.has(path)) return []
     const { repositories = {} } = JSON.parse(content)
     return Object.values(repositories).some(entry => entry && typeof entry === 'object' && 'commit' in entry)
-      ? [{ path, message: '仓库声明仅记录来源与位置。当前提交只写入 .hep-lab/workspace.lock.yaml' }]
+      ? [{ path, message: '仓库声明仅记录来源与位置。当前提交只写入 .hep/workspace.lock.yaml' }]
       : []
   })
 }

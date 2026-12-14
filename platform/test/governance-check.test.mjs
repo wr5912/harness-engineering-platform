@@ -70,26 +70,28 @@ test('C-SSOT-06 拒绝生成目录中的改动，并检查暂存忽略规则', t
 
 test('C-SSOT-06 只允许控制仓跟踪工作区标记，拒绝强制暂存助手文件', t => {
   const { write, git, check } = fixture(t)
-  write('.hep-lab/sources.json', '{}')
+  write('.hep/sources.json', '{}')
   write('manager-workspace/.manager-workspace', '管理工作区')
   write('manager-workspace/.local/tasks/sample/out/report.md', '临时交付')
   write('manager-workspace/.tmp/sample/out/report.md', '临时交付')
   write('manager-workspace/handoff/report.md', '根层交接稿')
-  write('tests/fixtures/input.pdf', '固定输入')
-  git('add', '-f', '.hep-lab/sources.json', 'manager-workspace', 'tests/fixtures/input.pdf')
+  const local = ['.local/a', '.tmp/work/a', '.pytest_cache/a', '.hep-lab/a', 'hep-lab.yaml', 'skills/demo/SKILL.md',
+    ...['state', 'toolchain', 'operations', 'releases', 'evidence'].map(name => `.hep/${name}/a`)]
+  for (const file of [...local, 'tests/fixtures/input.pdf', '.agents/skills/demo/SKILL.md', '.hep/workspace.lock.yaml']) write(file, '固定输入')
+  git('add', '-f', '.hep', '.agents', ...local, 'manager-workspace', 'tests/fixtures/input.pdf')
   const result = check('C-SSOT-06', '--point', 'H')
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(item => item.path).sort(), [
     'manager-workspace/.local/tasks/sample/out/report.md',
     'manager-workspace/.tmp/sample/out/report.md',
-    'manager-workspace/handoff/report.md',
-  ])
+    'manager-workspace/handoff/report.md', ...local,
+  ].sort())
 })
 
 test('C-SSOT-01 只允许在工作区锁维护当前提交，保留 Run 事件的提交来源', t => {
   const { write, check } = fixture(t)
   const commit = 'a'.repeat(40)
-  for (const path of ['config/repositories.json', '.hep-lab/sources.json', '.hep-lab/workspace.lock.yaml']) {
+  for (const path of ['config/repositories.json', '.hep/sources.json', '.hep/workspace.lock.yaml']) {
     write(path, JSON.stringify({ repositories: { business: { commit } } }))
   }
   write('locks/repositories.yaml', 'repositories: {}\n')
@@ -97,7 +99,7 @@ test('C-SSOT-01 只允许在工作区锁维护当前提交，保留 Run 事件�
   const result = check('C-SSOT-01')
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(({ path }) => path).sort(),
-    ['.hep-lab/sources.json', 'config/repositories.json', 'locks/repositories.yaml'])
+    ['.hep/sources.json', 'config/repositories.json', 'locks/repositories.yaml'])
 })
 
 test('真实 Git 提交经过 pre-commit 和 commit-msg，可用完整说明提交修复', t => {

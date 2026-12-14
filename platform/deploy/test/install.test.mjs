@@ -220,15 +220,29 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
   assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
   assert.equal(readFileSync(join(dataRoot, 'config/user.json'), 'utf8'), '{"value":"user-edited"}')
   write(join(path, 'install/install.sh'), readFileSync(new URL('../install.sh', import.meta.url)), true)
-  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
+  const account = join(root, 'account with spaces')
+  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `
+    import os from 'node:os'
+    import { syncBuiltinESMExports } from 'node:module'
+    const account = os.userInfo()
+    os.userInfo = () => ({ ...account, homedir: ${JSON.stringify(account)} })
+    syncBuiltinESMExports()
+    const { main } = await import(${JSON.stringify(new URL('../cli.mts', import.meta.url).href)})
+    process.exitCode = await main()
+  `)
+  const origin = 'https://example.invalid/fixture.git'
+  const { repositories } = snapshotFiveRepos(path, origin)
+  Object.assign(recorded.source, { programOrigin: origin, dataOrigin: origin })
+  recorded.workspace = { sourceRoot: '/original-workspace', repositories }
+  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
   const media = join(root, 'edited ZIP media with spaces'), archive = join(media, 'user edited platform.zip')
   mkdirSync(media)
   zipCreate(path, archive)
   write(archive + '.sha256', `${'0'.repeat(64)}  user edited platform.zip\n`)
   writeZipInstaller(media, 'platform')
-  const zippedPrefix = join(root, 'installed from edited ZIP with spaces')
+  const zippedPrefix = join(account, 'hep-lab/harness-engineering-platform')
   const executed = spawnSync('bash', [join(media, 'install.sh'), '--archive', archive, '--prefix', zippedPrefix,
-    '--data-root', zippedPrefix + '-data', '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
+    '--data-root', join(account, 'hep-lab/manager-workspace/harness-engineering-platform-data'), '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
   assert.equal(executed.status, 0, executed.stderr)
   assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'user-edited' })
   assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
@@ -395,10 +409,8 @@ test('首次安装只初始化新目标实例状态，保留用户配置、凭�
   assert.equal(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
 })
 
-test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订阅授权并采用新 Harness', async () => {
-  const path = bundle('five-repo-no-system-git'), workspace = join(root, 'five repo target with spaces')
-  const prefix = join(workspace, 'harness-engineering-platform'), dataRoot = join(workspace, 'manager-workspace/harness-engineering-platform-data')
-  const home = join(workspace, 'platform-manager-dsh-home'), origin = 'https://example.invalid/fixture.git'
+function snapshotFiveRepos(path, origin) {
+  const scratch = mkdtempSync(join(root, 'installer-snapshot-'))
   const homeIgnore = 'sessions/\n.credentials.yaml\nnode_modules/\n/plugins/subscriptions/\n'
   const gitPath = run('which', ['git']).trim()
   const git = (directory, ...args) => run(gitPath, ['-C', directory, ...args]).trim()
@@ -413,8 +425,8 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
   write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'packaged-workspace', extensions: [] }))
   repository(join(path, 'harness-engineering-platform'), { '.gitignore': 'runtime/\nbin/\n.local/\n' })
   repository(join(path, 'manager-workspace/harness-engineering-platform-data'), {})
-  const program = snapshotRepository(join(path, 'harness-engineering-platform'), join(root, 'snapshot-program'), join(path, 'install/repositories/program.bundle'))
-  const data = snapshotRepository(join(path, 'manager-workspace/harness-engineering-platform-data'), join(root, 'snapshot-data'), join(path, 'install/repositories/data.bundle'))
+  const program = snapshotRepository(join(path, 'harness-engineering-platform'), join(scratch, 'snapshot-program'), join(path, 'install/repositories/program.bundle'))
+  const data = snapshotRepository(join(path, 'manager-workspace/harness-engineering-platform-data'), join(scratch, 'snapshot-data'), join(path, 'install/repositories/data.bundle'))
   rmSync(join(path, 'harness-engineering-platform/.git'), { recursive: true }); rmSync(join(path, 'manager-workspace/harness-engineering-platform-data/.git'), { recursive: true })
   const repositories = []
   for (const [name, relative, files] of [
@@ -422,12 +434,20 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
     ['manager-home', 'platform-manager-dsh-home', { 'AGENTS.md': 'new-harness', '.gitignore': homeIgnore }],
     ['business', 'manager-workspace/business-agents', { 'agents/example/harness.yaml': 'new-business-harness' }],
   ]) {
-    const source = join(root, 'five-repo-source-' + name), target = join(path, relative)
+    const source = join(scratch, 'five-repo-source-' + name), target = join(path, relative)
     repository(source, files)
     const snapshot = snapshotRepository(source, target, join(path, 'install/repositories/' + name + '.bundle'))
     rmSync(join(target, '.git'), { recursive: true })
     repositories.push({ name, path: relative, source, ...snapshot })
   }
+  return { git, repository, program, data, repositories, homeIgnore }
+}
+
+test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订阅授权并采用新 Harness', async () => {
+  const path = bundle('five-repo-no-system-git'), workspace = join(root, 'five repo target with spaces')
+  const prefix = join(workspace, 'harness-engineering-platform'), dataRoot = join(workspace, 'manager-workspace/harness-engineering-platform-data')
+  const home = join(workspace, 'platform-manager-dsh-home'), origin = 'https://example.invalid/fixture.git'
+  const { git, repository, program, data, repositories, homeIgnore } = snapshotFiveRepos(path, origin)
   repository(home, { 'AGENTS.md': 'old-harness', '.gitignore': homeIgnore })
   write(join(home, 'sessions/saved.json'), '{"saved":true}')
   write(join(home, '.credentials.yaml'), 'fixture-secret')
@@ -502,7 +522,7 @@ function fiveRepoArtifactSource() {
     for (const [file, content] of Object.entries(files)) write(join(path, file), content)
     git(path, 'add', '.'); git(path, 'commit', '-m', 'fixture snapshot')
   }
-  repository(source, { '.hep-lab/sources.json': '{}', '.gitignore': 'harness-engineering-platform/\nmanager-workspace/\nplatform-manager-dsh-home/\ninstall/\n' })
+  repository(source, { '.hep/sources.json': '{}', 'tools/hep-lab': 'entry', '.gitignore': 'harness-engineering-platform/\nmanager-workspace/\nplatform-manager-dsh-home/\ninstall/\n' })
   repository(home, { 'AGENTS.md': 'fixture manager',
     'profiles/harness-platform/package.json': '{"name":"harness-platform","version":"0.0.0"}\n' })
   repository(data, { '.gitignore': '.local/\n', 'workspace.json': '{"id":"voice-fixture","extensions":[]}',

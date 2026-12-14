@@ -55,10 +55,22 @@ run_pnpm() {
   "$HEP_PNPM" "$@"
 }
 
+run_pytest() {
+  local cache=()
+  if [[ -n "${HEP_LAB_ROOT:-}" && -f "$HEP_LAB_ROOT/.hep/sources.json" ]]; then
+    local path
+    for path in "$HEP_LAB_ROOT/.tmp" "$HEP_LAB_ROOT/.tmp/cache" "$HEP_LAB_ROOT/.tmp/cache/pytest" "$HEP_LAB_ROOT/.tmp/cache/pytest/platform"; do
+      [[ ! -L "$path" ]] || { echo "pytest 缓存目录不能是链接：$path" >&2; return 1; }
+    done
+    cache=(-o "cache_dir=$HEP_LAB_ROOT/.tmp/cache/pytest/platform")
+  fi
+  run_python -B -m pytest -q "${cache[@]}" "$@"
+}
+
 test_python() {
   cd "$ROOT"
   prepare_research
-  run_python -m pytest -q platform/test_dsh_platform.py platform/test_prebuilt_prepare.py tests runtime/adapters/dsh-container runtime/research/kev-data/tests runtime/research/test_evaluation_contract.py "$@"
+  run_pytest platform/test_dsh_platform.py platform/test_prebuilt_prepare.py tests runtime/adapters/dsh-container runtime/research/kev-data/tests runtime/research/test_evaluation_contract.py "$@"
 }
 
 prepare_research() {
@@ -87,7 +99,7 @@ prepare_research() {
 test_research() {
   prepare_research
   run_node_suite test-research
-  run_python -m pytest -q runtime/research/kev-data/tests/test_native_input.py runtime/research/kev-data/tests/test_platform_export.py -k 'actual_native_render_and_request_mapping or actual_upstream_loader_and_materializer'
+  run_pytest runtime/research/kev-data/tests/test_native_input.py runtime/research/kev-data/tests/test_platform_export.py -k 'actual_native_render_and_request_mapping or actual_upstream_loader_and_materializer'
 }
 
 test_deploy() {

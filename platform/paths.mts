@@ -3,6 +3,10 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+export function isLabRoot(root: string): boolean {
+  return existsSync(join(root, '.hep/sources.json')) && existsSync(join(root, 'tools/hep-lab'))
+}
+
 function expand(value: string, home: string) {
   return value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value
 }

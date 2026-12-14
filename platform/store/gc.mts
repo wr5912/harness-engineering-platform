@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { loadEnvironment } from '../env/config.mts'
-import { defaultAssetRoot, defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
+import { isLabRoot, defaultAssetRoot, defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { withGcAudit } from './gc-audit.mts'
 import { planDocker, removeDocker, type DockerCandidate } from './gc-docker.mts'
@@ -15,7 +15,7 @@ type GcOptions = Roots & { apply?: boolean; now?: number }
 
 function localRoots(programRoot: string, dataRoot: string, controlRoot?: string): Roots {
   const parent = dirname(programRoot)
-  const control = controlRoot ?? (existsSync(join(parent, '.hep-lab/sources.json')) ? parent : undefined)
+  const control = controlRoot ?? (isLabRoot(parent) ? parent : undefined)
   return { programRoot: realpathSync(programRoot), dataRoot: realpathSync(dataRoot), ...(control ? { controlRoot: realpathSync(control) } : {}) }
 }
 
@@ -64,7 +64,7 @@ export async function runGc(options: GcOptions) {
 function retentionPaths({ programRoot, dataRoot, controlRoot }: Roots) {
   const local = (...path: string[]) => workspaceLocalPath(dataRoot, ...path)
   const program = (...path: string[]) => workspaceLocalPath(programRoot, ...path)
-  const control = (path: string) => controlRoot ? [join(controlRoot, '.hep-lab', path)] : []
+  const control = (path: string) => controlRoot ? [join(controlRoot, '.hep', path)] : []
   return {
     ephemeral: [local('tmp'), program('tmp')],
     evidence: [join(dataRoot, 'evolution/evidence'), local('test-evidence'), ...control('evidence')],

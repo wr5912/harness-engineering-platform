@@ -1,3 +1,4 @@
+import { isLabRoot } from '../paths.mts'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
@@ -55,7 +56,7 @@ export function copyManagerState(source: string, target: string, purpose: 'packa
 /** 在标准 hep-lab 工作区打包时，四个独立资产仓与控制仓一起交付。 */
 export function packWorkspace(program: string, data: string, staging: string, workingTree = false): Manifest['workspace'] {
   const root = dirname(program)
-  if (!existsSync(join(root, '.hep-lab/sources.json'))) return undefined
+  if (!isLabRoot(root)) return undefined
   const repositories: NonNullable<Manifest['workspace']>['repositories'] = []
   for (const [name, source, path] of [
     ['control', root, '.'],
