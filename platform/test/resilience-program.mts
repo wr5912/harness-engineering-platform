@@ -1,6 +1,7 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { workspaceLocalPath } from '../paths.mts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
@@ -26,9 +27,10 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   const adapter = 'runtime/adapters/dsh-container'
   // 容器以此目录作为挂载闭包，Node CLI 也按入口自身的位置执行。
   cpSync(join(sourceRoot, adapter), join(program, adapter), { recursive: true, force: false, errorOnExist: true })
-  const prepared = join(sourceRoot, '.hep/state/deploy-platform-assets')
+  const prepared = workspaceLocalPath(sourceRoot, 'deploy-platform-assets')
   if (existsSync(prepared)) {
-    mkdirSync(join(program, '.local'), { recursive: true })
-    symlinkSync(prepared, join(program, '.hep/state/deploy-platform-assets'))
+    const target = workspaceLocalPath(program, 'deploy-platform-assets')
+    mkdirSync(dirname(target), { recursive: true })
+    symlinkSync(prepared, target)
   }
 }

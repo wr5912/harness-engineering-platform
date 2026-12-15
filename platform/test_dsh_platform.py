@@ -856,7 +856,7 @@ entry.chmod(0o755)
         assert self.mcp_store()["servers"][0]["headers"] == [{"name": "Authorization", "value": "Bearer fixture-private-header"}]
         runtime = self.assets / ".hep/state/mcp/runtime/manager.json"
         assert b"fixture-private-header" not in runtime.read_bytes()
-        assert not (self.assets / ".hep/state/credentials/mcp-manager.json").exists()
+        assert not (self.assets / ".local/credentials/mcp-manager.json").exists()
         assert patch.read_text() == "- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n"
         old_home = self.home.with_name("saved-platform-home")
         self.home.rename(old_home)
@@ -887,7 +887,7 @@ entry.chmod(0o755)
         self.prepare()
         self.remove_mcp_store()
         public_path = self.assets / "config/mcp-manager.json"
-        private_path = self.assets / ".hep/state/credentials/mcp-manager/credentials.json"
+        private_path = self.assets / ".local/credentials/mcp-manager/credentials.json"
         public = {"schemaVersion": 1, "servers": [{"id": "saved", "enabled": False,
                  "tools": {"mode": "all", "names": []}}], "groups": []}
         public_path.write_text(json.dumps(public))
@@ -908,7 +908,8 @@ entry.chmod(0o755)
     @pytest.mark.parametrize("dangling", [False, True])
     def test_prepare_blocks_empty_initialization_with_orphaned_mcp_credentials(self, dangling):
         self.configure_versioned_manager_home()
-        retired = self.assets / ".hep/state/credentials/mcp-manager.json"
+        retired = self.assets / ".local/credentials/mcp-manager.json"
+        retired.parent.mkdir(parents=True, exist_ok=True)
         if dangling:
             retired.symlink_to("mcp-manager/credentials.json")
         else:
@@ -931,7 +932,8 @@ entry.chmod(0o755)
         self.prepare()
         canonical = self.assets / "mcp/manager.json"
         original = canonical.read_bytes()
-        retired = self.assets / ".hep/state/credentials/mcp-manager.json"
+        retired = self.assets / ".local/credentials/mcp-manager.json"
+        retired.parent.mkdir(parents=True, exist_ok=True)
         sentinel = self.root / "outside-fixture.json"
         sentinel.write_bytes(b"synthetic historical fixture\n")
         retired.symlink_to(sentinel)
@@ -963,7 +965,7 @@ entry.chmod(0o755)
         assert ("fixture-private") not in (result.stderr)
         assert (patch.read_text()) == (original)
         assert not ((self.assets / "config/mcp-manager.json").exists())
-        assert not ((self.assets / ".hep/state/credentials/mcp-manager.json").exists())
+        assert not ((self.assets / ".local/credentials/mcp-manager.json").exists())
 
     def test_unknown_legacy_mcp_field_is_not_silently_discarded(self):
         self.prepare()

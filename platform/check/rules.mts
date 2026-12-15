@@ -267,7 +267,8 @@ function outputs(context: Context): Finding[] {
   const rootFiles = control ? context.files.filter(path =>
     (reserved.test(path) || (path.startsWith('manager-workspace/') && path !== 'manager-workspace/.manager-workspace')) && context.read(path) !== undefined) : []
   const misplaced = new Set(rootFiles)
-  const findings = context.files.filter(path => !misplaced.has(path) && (generated.test(path) || machineLocal.test(path)))
+  const findings = context.files.filter(path => !misplaced.has(path)
+    && (machineLocal.test(path) || (context.point === 'H' && generated.test(path))))
     .map(path => ({ path, message: '从暂存区移除生成产物、日志、截图或证据' }))
   findings.push(...rootFiles.map(path => ({ path, message: '控制仓只跟踪管理工作区标记、研发文件和配置，排除旧目录和本地状态' })))
   if (context.point === 'L') findings.push(...localStorageFindings(context))

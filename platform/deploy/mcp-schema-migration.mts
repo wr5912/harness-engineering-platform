@@ -117,6 +117,14 @@ export function hasCanonicalMcpSchema(dataRoot: string): boolean {
   return version === 2
 }
 
+function migrationSidecars(root: string, credentialRoot: string) {
+  const sidecars = paths.flatMap(path => entry(credentialRoot, path) ?? [])
+  const legacyLock = sidecars.some(item => item.path === oldLockAlias && 'bytes' in item)
+  const saving = [root, credentialRoot].some(directory => locks.some(path => lstat(join(directory, path))))
+  if (legacyLock || saving) throw new Error('MCP 数据正在保存，未迁移')
+  return sidecars
+}
+
 /** 新路径的 v1 配置只关联同一布局的凭据。其他已知旧路径登记为待归档对象。 */
 export function planMcpSchemaMigration(dataRoot: string, previousRoot = dataRoot): Plan {
   const root = resolve(dataRoot)
@@ -126,13 +134,9 @@ export function planMcpSchemaMigration(dataRoot: string, previousRoot = dataRoot
   const source = manager ?? legacy
   if (!source || !('bytes' in source)) throw new Error('MCP 配置缺失或 JSON 无效')
   const document = json(source, '配置')
-  const sidecars = paths.flatMap(path => entry(credentialRoot, path) ?? [])
+  const sidecars = migrationSidecars(root, credentialRoot)
   // 全量更新从只读备份取凭据，迁移归档只移动新数据根里的文件。
   const retired = credentialRoot === root ? [...sidecars] : []
-  if (sidecars.some(item => item.path === oldLockAlias && 'bytes' in item)
-    || [root, credentialRoot].some(directory => locks.some(path => lstat(join(directory, path))))) {
-    throw new Error('MCP 数据正在保存，未迁移')
-  }
   const digest = createHash('sha256').update(source.bytes)
   if (document?.schemaVersion === 2) {
     decode(document)

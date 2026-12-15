@@ -17,12 +17,18 @@ test('本地存储检查识别被 Git 忽略的旧状态目录', async t => {
     '/.hep/evidence/', '/.hep/releases/', 'dist/', 'lib/', 'artifacts/', 'evidence/', 'screenshots/', '*.log', '*.tsbuildinfo', '',
   ].join('\n'))
   git('add', '.gitignore')
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '初始化检查夹具')
+  const archived = 'reports/evidence/previous.log'
+  mkdirSync(join(root, 'reports/evidence'), { recursive: true })
+  writeFileSync(join(root, archived), '已归档回执')
+  git('add', '-f', archived)
   const check = rules.find(rule => rule.id === 'C-SSOT-06')!
+  const staged = () => check.run(repositoryContext(root, 'H', true, false))
+  assert.deepEqual((await staged()).map(item => item.path), [archived])
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '初始化检查夹具')
   for (const dir of ['.local/check-tools', 'mcp/.local/runtime', '.hep/state/check-tools', '.tmp/work']) {
     mkdirSync(join(root, dir), { recursive: true })
   }
-  assert.deepEqual(await check.run(repositoryContext(root, 'H', true, false)), [])
+  assert.deepEqual(await staged(), [])
   const live = () => check.run(repositoryContext(root, 'L', false, false))
   assert.deepEqual((await live()).map(item => item.path), ['.local', 'mcp/.local'])
   rmSync(join(root, '.local'), { recursive: true })
