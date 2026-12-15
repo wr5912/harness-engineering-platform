@@ -13,6 +13,7 @@ test('按源码结构统计重复路径，并保留制品的相对合同字面�
     ['platform/paths.mts', "return join(root, '.local')"],
     ['runtime/adapters/example.py', 'cache = root / ".local/cache"\nhome = Path.home()'],
     ['platform/tool-wrapper.sh', 'cache="$root/.local/cache"\n# "$root/.local/comment"'],
+    ['mcp/shared/report/verify.mjs', "const scratch = join(root, '.local')\nconst other = join(root, 'mcp/.local')\nconst viaUrl = new URL('../../../.local', import.meta.url)\nconst work = new URL('../../../.tmp/work', import.meta.url)"],
   ])
   const found = pathsCheck.run({ files: [...files.keys()], read: path => Buffer.from(files.get(path)) })
   assert.deepEqual(found.map(({ path, line, metric }) => [path, line, metric]), [
@@ -22,6 +23,9 @@ test('按源码结构统计重复路径，并保留制品的相对合同字面�
     ['runtime/adapters/example.py', 1, 'local-path'],
     ['runtime/adapters/example.py', 2, 'home-root'],
     ['platform/tool-wrapper.sh', 1, 'local-path'],
+    ['mcp/shared/report/verify.mjs', 1, 'local-path'],
+    ['mcp/shared/report/verify.mjs', 2, 'local-path'],
+    ['mcp/shared/report/verify.mjs', 3, 'local-path'],
   ])
 })
 
@@ -51,4 +55,11 @@ test('提交检查只核对暂存基线，本地检查才回写下降的计数',
   assert.equal(report.changedBaseline, false)
   assert.equal(readFileSync(join(root, '.hep/ratchet.json'), 'utf8'), worktree)
   assert.equal(git('show', ':.hep/ratchet.json').toString(), staged)
+
+  write('mcp/shared/report/verify.mjs', "new URL('../../../.local', import.meta.url)\n")
+  git('add', '.hep/ratchet.json', 'mcp/shared/report/verify.mjs')
+  const forbidden = spawnSync(process.execPath, [runner, '--root', root, '--id', 'C-SSOT-02', '--point', 'H', '--strict', '--json'], { encoding: 'utf8' })
+  const [forbiddenReport] = JSON.parse(forbidden.stdout).repositories
+  assert.equal(forbidden.status, 1, forbidden.stderr || forbidden.stdout)
+  assert.ok(forbiddenReport.checks[0].findings.some(finding => finding.path === 'mcp/shared/report/verify.mjs'))
 })

@@ -3,9 +3,9 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import type { Check, Context, Finding } from './types.mts'
 
-const source = /^(?:platform|runtime|plugins)\/.+(?:\.(?:[cm]?[jt]sx?|py|sh)|\/dsh-(?:dev|eval))$/
-const fixture = /(?:^|\/)(?:test|tests|fixtures|dist|lib|node_modules|evidence|\.upstream)(?:\/|$)|(?:^|\/)test[_-][^/]+\.(?:[cm]?[jt]sx?|py)$|\.test\.[cm]?[jt]sx?$/
-const workspaceLiteral = /^\.(?:local|hep-lab)(?:\/|$)/
+const source = /^(?:platform|runtime|plugins|mcp)\/.+(?:\.(?:[cm]?[jt]sx?|py|sh)|\/dsh-(?:dev|eval))$/
+const fixture = /(?:^|\/)(?:test|tests|fixtures|dist|lib|node_modules|evidence|\.upstream)(?:\/|$)|^mcp\/.+\/(?:versions|src\/generated)\/|(?:^|\/)test[_-][^/]+\.(?:[cm]?[jt]sx?|py)$|\.test\.[cm]?[jt]sx?$/
+const workspaceLiteral = /^(?:\.\.?\/)*(?:mcp\/)?\.(?:local|hep-lab)(?:\/|$)/
 const workspaceMatcher = /^\/\^\\\.(?:local|hep-lab)(?:\\\/|\(\?:\\\/|[$/])/
 const homeLiteral = /(?:^|\s)~\/(?:harness-engineering-platform-data|hep-lab)(?:\/|\b)/
 const rootPathCalls = new Set(['join', 'resolve', 'dataPath', 'repoPath'])
@@ -20,14 +20,18 @@ function typescriptPaths(path: string, text: string): Finding[] {
   const findings: Finding[] = []
   const add = (node: ts.Node, metric: string) => findings.push(finding(path, file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, metric))
   const literal = (node: ts.Node) => ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? node.head.text : ''
+  const checkLocalPath = (node: ts.Node) => {
+    if (workspaceLiteral.test(literal(node))) add(node, 'local-path')
+  }
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node)) {
       const name = ts.isIdentifier(node.expression) ? node.expression.text
         : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : ''
-      if (rootPathCalls.has(name)) {
-        for (const argument of node.arguments.slice(1)) if (workspaceLiteral.test(literal(argument))) add(argument, 'local-path')
-      }
+      if (rootPathCalls.has(name)) node.arguments.slice(1).forEach(checkLocalPath)
       if (name === 'homedir' && node.arguments.length === 0) add(node, 'home-root')
+    }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL') {
+      node.arguments?.slice(0, 1).forEach(checkLocalPath)
     }
     if (ts.isRegularExpressionLiteral(node) && workspaceMatcher.test(node.text)) add(node, 'local-path')
     if (homeLiteral.test(literal(node))) add(node, 'home-root')
@@ -82,7 +86,7 @@ export function pathReferences({ files, read, point, git }: Context): Finding[] 
   if (point === 'H') {
     try {
       stagedPaths = new Set(git(['grep', '--cached', '-Ilz', '-E', '\\.(local|hep-lab)|homedir|Path\\.home|~/|\\$HOME|\\$\\{HOME\\}',
-        '--', 'platform', 'runtime', 'plugins']).split('\0').filter(Boolean))
+        '--', 'platform', 'runtime', 'plugins', 'mcp']).split('\0').filter(Boolean))
     } catch (error) {
       if ((error as { status?: number }).status !== 1) throw error
       return []
