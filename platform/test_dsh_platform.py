@@ -1072,6 +1072,19 @@ entry.chmod(0o755)
                 namespace["check_mcp_patch_owner"](self.profile / "cordis.patch.yml")
             assert ("Python 依赖 PyYAML") in (str(error.value))
 
+    def test_source_start_initializes_missing_admin_with_fixed_default(self):
+        self.prepare()
+        account = self.assets / ".hep/state/credentials/admin.json"
+        account.unlink()
+        port = str(self.free_port())
+        preview = self.run_cli("start", "--dry-run", "--port", port)
+        assert preview.returncode == 0, preview.stderr
+        assert not account.exists()
+        result = self.run_cli("start", "--port", port)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(account.read_text(encoding="utf-8")) == {"username": "admin", "password": "admin123"}
+        assert stat.S_IMODE(account.stat().st_mode) == 0o600
+
     @staticmethod
     def legacy_model_key_reference(provider, key):
         expression = (f"process.env.HEP_LLM_API_KEY_PROVIDER === '{provider}' && process.env.HEP_LLM_API_KEY_FILE "

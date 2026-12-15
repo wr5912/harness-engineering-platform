@@ -9,7 +9,7 @@ import { defaultBusinessAccess } from '../plugin/src/business-control/configurat
 
 const execute = promisify(execFile)
 export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
-export const defaultAccount = { username: 'admin', password: 'admin123' }
+export const defaultAccount = Object.freeze({ username: 'admin', password: 'admin123' })
 export type Check = { id: string; label: string; status: 'ok' | 'missing' | 'invalid'; detail: string }
 export type SetupRequest = { action: 'existing' | 'clone' | 'new'; root: string; repositoryUrl?: string; previewRevision?: string; account?: { username: string; password: string } }
 function configurations(root: string): Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> { return {
@@ -65,7 +65,7 @@ export async function inspectWorkspace(rootValue: string) {
   if (existsSync(join(root, accountFile))) {
     try { readable(join(root, accountFile), root); accountStatus = accountValid(JSON.parse(readFileSync(join(root, accountFile), 'utf8'))) ? 'ok' : 'invalid' } catch { accountStatus = 'invalid' }
   }
-  checks.push({ id: 'account', label: '本地平台账号', status: accountStatus, detail: accountStatus === 'ok' ? '已配置，将复用现有账号' : accountStatus === 'invalid' ? '账号文件无效，请先修复；不会覆盖' : '首次初始化使用默认账号，也可修改' })
+  checks.push({ id: 'account', label: '本地平台账号', status: accountStatus, detail: accountStatus === 'ok' ? '已配置，将复用现有账号' : accountStatus === 'invalid' ? '账号文件无效，请先修复；不会覆盖' : '首次初始化使用平台默认账号和密码' })
   let extensions: WorkspaceExtension[] = []
   if (checks.find(c => c.id === 'workspace.json')?.status === 'ok') {
     const declared = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8')).extensions ?? []
@@ -126,6 +126,9 @@ function missingIgnoreRules(root: string) {
 
 export async function previewWorkspace(input: SetupRequest) {
   if (!input || !['existing', 'clone', 'new'].includes(input.action)) throw new Error('请选择已有工作区、克隆仓库或新建工作区')
+  if (input.account !== undefined && (input.account?.username !== defaultAccount.username || input.account?.password !== defaultAccount.password)) {
+    throw new Error('首次初始化统一使用平台默认账号和密码')
+  }
   const state = await inspectWorkspace(input.root)
   const { root } = state
   readable(root, root)
@@ -155,8 +158,8 @@ function writeMissing(root: string, relative: string, value: unknown) {
   if (!existsSync(file)) writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
 }
 
-/** 浏览器初始化和离线安装共用首次账号合同；已有账号只核对，不覆盖。 */
-export function initializeLocalAccount(root: string, account = defaultAccount) {
+/** 浏览器引导、源码启动和离线安装共用首次账号。 */
+export function initializeLocalAccount(root: string) {
   const file = join(root, accountFile)
   readable(file, root)
   if (existsSync(file)) {
@@ -165,15 +168,12 @@ export function initializeLocalAccount(root: string, account = defaultAccount) {
     if (!valid) throw new Error('本地平台账号文件无效，请先修复；不会覆盖')
     return
   }
-  if (!accountValid(account)) throw new Error('请填写有效的首次登录账号与密码')
-  writeMissing(root, accountFile, { username: account.username, password: account.password })
+  writeMissing(root, accountFile, defaultAccount)
 }
 
 export async function initializeWorkspace(input: SetupRequest) {
   const plan = await previewWorkspace(input)
   if (!plan.canApply) throw new Error('已有文件无效或 Git 不可用；请修复后重新预览')
-  const account = input.account ?? defaultAccount
-  if (plan.needsAccount && !accountValid(account)) throw new Error('请填写有效的首次登录账号与密码')
   const { root } = plan
   let working = root, staging: string | undefined
   try {
@@ -195,7 +195,7 @@ export async function initializeWorkspace(input: SetupRequest) {
     })
     const ignore = missingIgnoreRules(working)
     if (ignore.missing.length) appendFileSync(join(working, '.gitignore'), `${ignore.content && !ignore.content.endsWith('\n') ? '\n' : ''}${ignore.missing.join('\n')}\n`)
-    initializeLocalAccount(working, account)
+    initializeLocalAccount(working)
     const prepared = await inspectWorkspace(working)
     if (!prepared.ready) throw new Error('初始化后的工作区仍不完整，请修复后重试')
     if (staging) {

@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage } from 'node:http'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { defaultRepository, extensionDigest, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, type SetupRequest } from './workspace.ts'
+import { defaultRepository, extensionDigest, initializeLocalAccount, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, selectedRoot, type SetupRequest } from './workspace.ts'
 import { managedState } from '../lifecycle.mts'
 
 const execute = promisify(execFile)
@@ -123,10 +123,12 @@ export async function createBootstrapServer(options: BootstrapOptions) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const action = process.argv[2]
   try {
     const [major, minor] = process.versions.node.split('.').map(Number)
     if (major < 24 || (major === 24 && minor < 9)) throw new Error('初始化服务需要 Node.js 24.9 或更新版本')
-    if (process.argv[2] === '--check') console.log(JSON.stringify(await inspectWorkspace(process.argv[3])))
+    if (action === '--check') console.log(JSON.stringify(await inspectWorkspace(process.argv[3])))
+    else if (action === '--initialize-account') initializeLocalAccount(selectedRoot(process.argv[3]))
     else {
       const options = JSON.parse(process.env.HARNESS_BOOTSTRAP_OPTIONS || '{}')
       const instance = await createBootstrapServer(options)
@@ -134,5 +136,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.once('SIGTERM', () => instance.close().then(() => process.exit(0)))
       process.once('SIGINT', () => instance.close().then(() => process.exit(130)))
     }
-  } catch { console.error('初始化入口无法启动，请检查 Node.js 24.9 及以上版本、目录权限和端口状态'); process.exitCode = 1 }
+  } catch (error) {
+    const detail = action === '--initialize-account' && error instanceof Error ? error.message : '初始化入口无法启动，请检查 Node.js 24.9 及以上版本、目录权限和端口状态'
+    console.error(detail)
+    process.exitCode = 1
+  }
 }

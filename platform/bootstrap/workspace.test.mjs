@@ -20,7 +20,8 @@ function fixture(t) {
 
 test('共用账号初始化保留有效文件，拒绝损坏内容和指向外部的链接', t => {
   const f = fixture(t), file = join(f.root, '.hep/state/credentials/admin.json')
-  initializeLocalAccount(f.root, f.account)
+  initializeLocalAccount(f.root)
+  writeFileSync(file, JSON.stringify(f.account))
   const original = readFileSync(file, 'utf8')
   initializeLocalAccount(f.root)
   assert.equal(readFileSync(file, 'utf8'), original)
@@ -35,9 +36,11 @@ test('共用账号初始化保留有效文件，拒绝损坏内容和指向外�
   assert.equal(readFileSync(external, 'utf8'), original)
 })
 
-test('省略账号时使用约定默认值，显式无效账号仍拒绝，已有账号不覆盖', async t => {
+test('首次初始化只使用约定默认账号，拒绝自定义密码，已有账号原样读取', async t => {
   const f = fixture(t)
-  await assert.rejects(() => initializeWorkspace({ action: 'new', root: f.root, account: { username: '', password: '' } }), /有效的首次登录账号/)
+  await assert.rejects(() => initializeWorkspace({
+    action: 'new', root: f.root, account: { username: 'admin', password: 'custom-fixture-password' },
+  }), /初始化.*默认账号/)
   assert.equal(existsSync(f.root), false)
   await initializeWorkspace({ action: 'new', root: f.root })
   const file = join(f.root, '.hep/state/credentials/admin.json')
@@ -50,7 +53,7 @@ test('省略账号时使用约定默认值，显式无效账号仍拒绝，已�
 
 test('新工作区预览无写入，初始化保持空业务并可复用账号，非空目录禁止覆盖', async t => {
   const f = fixture(t)
-  const request = { action: 'new', root: f.root, account: f.account }
+  const request = { action: 'new', root: f.root }
   const plan = await previewWorkspace(request)
   assert.equal(plan.canApply, true)
   assert.equal(plan.needsAccount, true)
@@ -69,7 +72,7 @@ test('新工作区预览无写入，初始化保持空业务并可复用账号�
   assert.equal(statSync(join(f.root, '.hep/state/credentials/admin.json')).mode & 0o777, 0o600)
   await assert.rejects(() => initializeWorkspace(request), /不会覆盖/)
   const original = readFileSync(join(f.root, '.hep/state/credentials/admin.json'), 'utf8')
-  await initializeWorkspace({ action: 'existing', root: f.root, account: { username: 'different', password: 'discard' } })
+  await initializeWorkspace({ action: 'existing', root: f.root })
   assert.equal(readFileSync(join(f.root, '.hep/state/credentials/admin.json'), 'utf8'), original)
 })
 
@@ -98,7 +101,7 @@ test('已有非Git数据预览git init且保留文件，损坏身份不得静默
   const plan = await previewWorkspace({ action: 'existing', root: f.root })
   assert.ok(plan.plannedChanges.some(item => item.includes('git init')))
   assert.ok(plan.plannedChanges.some(item => item.includes('追加必要忽略规则')))
-  await initializeWorkspace({ action: 'existing', root: f.root, account: f.account })
+  await initializeWorkspace({ action: 'existing', root: f.root })
   assert.equal(readFileSync(join(f.root, 'keep.txt'), 'utf8'), 'existing data')
   const finalIgnore = readFileSync(join(f.root, '.gitignore'), 'utf8')
   assert.equal(finalIgnore, originalIgnore + '\n/.hep/state/\n/.tmp/\n')
@@ -121,7 +124,7 @@ test('克隆保留Git来源且允许凭据提交，失败不留下半成品或�
   writeFileSync(join(source, '.gitignore'), 'reports/\n')
   execFileSync('git', ['add', 'source.txt', '.gitignore'], { cwd: source })
   execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'], { cwd: source })
-  await initializeWorkspace({ action: 'clone', root: f.root, repositoryUrl: source, account: f.account })
+  await initializeWorkspace({ action: 'clone', root: f.root, repositoryUrl: source })
   assert.equal(readFileSync(join(f.root, 'source.txt'), 'utf8'), 'fixed source')
   assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), 'reports/\n/.hep/state/\n/.tmp/\n')
   execFileSync('git', ['check-ignore', '--quiet', '--', '.hep/state/credentials/admin.json'], { cwd: f.root })
@@ -133,7 +136,7 @@ test('克隆保留Git来源且允许凭据提交，失败不留下半成品或�
   const committed = execFileSync('git', ['ls-tree', '--name-only', 'HEAD'], { cwd: f.root, encoding: 'utf8' }).trim().split('\n')
   for (const file of credentialFiles) assert.ok(committed.includes(file), `${file} should be committable`)
   const failed = join(f.directory, 'failed')
-  await assert.rejects(() => initializeWorkspace({ action: 'clone', root: failed, repositoryUrl: join(f.directory, 'absent'), account: f.account }), /克隆失败/)
+  await assert.rejects(() => initializeWorkspace({ action: 'clone', root: failed, repositoryUrl: join(f.directory, 'absent') }), /克隆失败/)
   assert.equal(existsSync(failed), false)
   assert.equal(readdirSync(f.directory).some(name => name.startsWith('.harness-clone-')), false)
   await assert.rejects(() => previewWorkspace({ action: 'clone', root: failed, repositoryUrl: 'https://user:private-value@example.invalid/repo' }), error => !error.message.includes('private-value'))
@@ -155,18 +158,28 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   const resultFile = join(f.directory, 'result.json')
   const app = await createBootstrapServer({ root: f.root, host: '127.0.0.1', port: 0, token: 'fixture-once', resultFile, programRoot: '/unused', prepare: async root => { assert.equal(root, f.root); if (++attempts === 1) throw new Error('fixture prepare failure') } })
   t.after(() => app.close())
+  const page = await (await fetch(app.url)).text()
+  assert.match(page, /账号 <code>admin<\/code>，密码 <code>admin123<\/code>/)
+  assert.doesNotMatch(page, /<input[^>]+type="password"/)
   assert.equal((await fetch(app.url + 'bootstrap/status')).status, 401)
   const authorized = await fetch(app.url + '?bootstrap=fixture-once', { redirect: 'manual' })
   assert.equal(authorized.status, 303)
   const cookie = authorized.headers.get('set-cookie').split(';')[0]
   const headers = { cookie, 'content-type': 'application/json', origin: new URL(app.url).origin }
-  const input = { action: 'new', root: f.root, account: f.account, previewRevision: (await previewWorkspace({ action: 'new', root: f.root })).revision }
+  const input = { action: 'new', root: f.root, previewRevision: (await previewWorkspace({ action: 'new', root: f.root })).revision }
   const denied = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers: { ...headers, origin: 'http://elsewhere.invalid' }, body: JSON.stringify(input) })
   assert.equal(denied.status, 403)
   assert.equal(existsSync(f.root), false)
+  const custom = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify({ ...input, account: f.account }) })
+  assert.equal(custom.status, 400)
+  assert.match((await custom.json()).error, /初始化.*默认账号/)
+  assert.equal(existsSync(f.root), false)
+  assert.equal(attempts, 0)
   const failure = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify(input) })
   assert.equal(failure.status, 400)
   assert.equal((await failure.json()).error, 'fixture prepare failure')
+  const file = join(f.root, '.hep/state/credentials/admin.json')
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { username: 'admin', password: 'admin123' })
   assert.equal(existsSync(resultFile), false)
   const state = await (await fetch(app.url + 'bootstrap/status', { headers: { cookie } })).json()
   assert.equal(state.phase, 'idle')
@@ -208,7 +221,7 @@ test('克隆的扩展必须先盘点再确认，预览后源码变化阻止装�
   const post = (endpoint, input) => fetch(app.url + 'bootstrap/' + endpoint, { method: 'POST', headers, body: JSON.stringify(input) })
   const clone = { action: 'clone', root: f.root, repositoryUrl: source }
   const first = await (await post('preview', clone)).json()
-  const cloned = await (await post('apply', { ...clone, previewRevision: first.revision, account: f.account })).json()
+  const cloned = await (await post('apply', { ...clone, previewRevision: first.revision })).json()
   assert.equal(cloned.requiresReview, true)
   assert.equal(cloned.extensions[0].id, 'basic')
   assert.equal(prepared, 0)

@@ -1320,6 +1320,19 @@ def bootstrap_state():
         raise PlatformError("无法检查数据工作区；请核对 Node.js 24.9 及以上版本、Git 与数据目录读取权限。") from None
 
 
+def initialize_login_account():
+    node = node_executable()
+    if not node:
+        raise PlatformError("初始化本地平台账号需要 Node.js 24.9 或更新版本。")
+    try:
+        subprocess.run([node, str(REPO / "platform/bootstrap/server.ts"), "--initialize-account",
+                        str(asset_root())], capture_output=True, text=True, check=True, timeout=15)
+    except subprocess.CalledProcessError as error:
+        raise PlatformError(error.stderr.strip() or "无法初始化本地平台账号，请检查数据目录权限。") from None
+    except (OSError, subprocess.TimeoutExpired):
+        raise PlatformError("无法初始化本地平台账号，请检查 Node.js 与数据目录权限。") from None
+
+
 def initialize_from_browser(host, port):
     check_port(host, port)
     with tempfile.TemporaryDirectory(prefix="harness-platform-initialize-") as temporary:
@@ -1394,6 +1407,7 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         public_url = f"http://{default_host()}:{port}{base_path(boot)}"
     if not dry_run:
         check_port(host, port)
+        initialize_login_account()
     # Launcher 选项必须先于 Web app 选项，否则 DSH 会将其透传给 Web。
     command = [executable, "--profile", PROFILE_NAME, "--patch", str(profile / PLATFORM_PATCH)]
     if host == "0.0.0.0":
