@@ -20,7 +20,7 @@ import { readMcpSharedToken } from '../mcp/store.ts'
 import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
 import { bindPlatformEntryProjection } from '../platform-entry.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, readNativeFeedback, type NativeFeedbackServices } from './native-feedback.ts'
-import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorkspaceFileActions, businessWorkspacePathError } from './workspace-files.ts'
+import { assertBusinessWorkspaceRpc, businessWorkspaceFileActions, businessWorkspacePathError } from './workspace-files.ts'
 import { BUSINESS_REQUEST_ID_HEADER, BusinessStageError, businessRequestId, businessSessionAction, businessStageCause, logBusinessSessionFailure, logBusinessStage, type ScheduleDiagnostic } from './request-diagnostics.ts'
 import { businessRuntimeInject } from './patch.ts'
 import type { ScheduleAdmission } from '../../../store/native-schedule.mts'
@@ -624,14 +624,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     const stored = live ?? (await ctx.get('sessionPersistence')?.stat(sessionId))?.header
     return stored === undefined ? undefined : { sessionId, workspaceRoot: workspacePath }
   })
-  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: NonNullable<ToolExecution['agent']>, signal: AbortSignal): Promise<string> }
   ctx.on('tools/pre-execute', async (exec: ToolExecution, next: () => Promise<PreToolDecision>) => {
-    try {
-      await assertBusinessWorkspaceTool(ctx.fs, workspacePath, exec.name, exec.arguments, async () =>
-        exec.agent ? workingDirectory.ensure(exec.agent, exec.signal) : undefined, exec.signal)
-    } catch {
-      return exec.signal.aborted ? { kind: 'cancel' } : { kind: 'deny', reason: businessWorkspacePathError }
-    }
     if (exec.name === 'schedule_edit' || exec.name === 'schedule_view') {
       const args = exec.arguments as { id?: string; action?: string; active?: boolean; expectedUpdatedAt?: string | null } | undefined
       if (!args?.id || !exec.agent) return { kind: 'deny', reason: '缺少自动化任务标识' }

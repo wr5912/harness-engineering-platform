@@ -207,6 +207,32 @@ test('实际装载清单使用投影而非编辑源，容器字节不符就拒�
   assert.throws(() => verifyFiles([{ path: file, sha256 }]), /挂载内容/)
 })
 
+test('原生 HOME 的 Preset 模型投影只改变实际装载清单', t => {
+  const { root, put, contract, manifest } = fixture(t)
+  const bundle = '/var/lib/dsh/profiles/web/harness-bundle'
+  const preset = 'presets/demo/agent.cordis.yml'
+  put(`native/${preset}`, 'source')
+  const nativeHome = {
+    profile_seed: put('native-profile.patch.yml'),
+    mounts: [{ source: join(root, 'native'), target: bundle }],
+  }
+  const before = sourceAssets({ ...contract, native_home: nativeHome }, manifest, root)
+  const projection = join(root, 'projection')
+  put('projection/demo/agent.cordis.yml', 'projected')
+  const projectedHome = {
+    ...nativeHome,
+    mounts: [...nativeHome.mounts, { source: projection, target: `${bundle}/presets` }],
+  }
+  const projected = { ...contract, runtime_presets_host: projection, native_home: projectedHome }
+  assert.deepEqual(sourceAssets(projected, manifest, root), before)
+  const loaded = appliedFiles(projected, { ...manifest, native_home: projectedHome }, root)
+  assert.deepEqual(loaded.filter(file => file.path === `${bundle}/${preset}`).map(file => file.sha256), [
+    createHash('sha256').update('projected').digest('hex'),
+  ])
+  put(`native/${preset}`, 'new source')
+  assert.notEqual(sourceAssets(projected, manifest, root).digest, before.digest)
+})
+
 test('依赖循环链接可以按有限闭包核验，缺失资产不能冒充相同版本', t => {
   const { root, contract, source } = fixture(t)
   symlinkSync(root, join(root, 'managed/ancestor'), 'dir')

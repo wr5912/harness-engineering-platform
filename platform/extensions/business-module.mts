@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Metafile } from '../plugin/node_modules/esbuild/lib/main.js'
+import { businessPluginDirectory } from '../plugin/src/agents/version-source.ts'
 import { businessIdentity } from '../plugin/src/business-identity.ts'
 import { assertCandidatePath } from '../plugin/src/models/harness-runtime.ts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
@@ -39,7 +40,7 @@ export function businessExport(dataRoot: string, specifier: string, extension: '
   if (imports.length !== 1) throw new Error(`业务模块 ${specifier} 需要唯一的工作区导入登记`)
   const binding = imports[0]
   if (typeof binding?.source !== 'string' || !binding.source.startsWith('business:')
-    || typeof binding.package !== 'string' || !binding.package.startsWith('dsh/managed/')
+    || typeof binding.package !== 'string'
     || typeof binding.export !== 'string' || !binding.export.startsWith('./')
     || typeof binding.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(binding.sha256)) {
     throw new Error(`业务模块 ${specifier} 的来源、包路径、导出或摘要无效`)
@@ -51,6 +52,7 @@ export function businessExport(dataRoot: string, specifier: string, extension: '
   let file: string
   try {
     const agent = assertCandidatePath(repository, `agents/${id}`, true)
+    if (!binding.package.startsWith(businessPluginDirectory(agent) + '/')) throw new Error('包不在 Harness 插件目录内')
     const directory = assertCandidatePath(agent, binding.package, true)
     const pkg = JSON.parse(readFileSync(assertCandidatePath(directory, 'package.json'), 'utf8'))
     const target = pkg.exports && Object.hasOwn(pkg.exports, binding.export) ? pkg.exports[binding.export] : undefined

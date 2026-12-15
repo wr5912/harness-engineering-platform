@@ -36,6 +36,7 @@ import { setEnvironment } from '../../env/config.mts'
 import { createStore, migrateStore, inspectStore, readDatabaseUrl } from '../../store/store.mts'
 import { refreshInstanceGatewayProjection } from '../../store/instances.mts'
 import { refreshBusinessProjection } from '../../store/business-control.mts'
+import { workspaceLocalPath } from '../../paths.mts'
 const stagedBundle = name => process.env.HEP_TEST_GATEWAY_BUNDLE_DIR
   ? pathToFileURL(join(process.env.HEP_TEST_GATEWAY_BUNDLE_DIR, name)) : new URL(`../lib/${name}`, import.meta.url)
 const { getBusinessControl, withBusinessContext, configureBusinessControlStateRoot, sharedInstanceIdentity } = await import(stagedBundle('business-control.js'))
@@ -428,6 +429,7 @@ test('真实 DSH 原生评分经 Runtime 保存和读取所选回复，其他主
 for (const mode of ['development', 'feedback', 'published']) test(`业务文件预览从实例目录读取并保留 Session 归属（${mode}）`, async t => {
   const { ctx, control, context, workspacePath, headers } = await setup(t, {
     development: mode !== 'published', feedbackMode: mode === 'feedback', nativeSessions: true, nativeFilesystem: true,
+    localTools: ['read', 'write'],
   })
   const oldWorkspace = join(workspacePath, '..', 'legacy-workspace')
   mkdirSync(oldWorkspace)
@@ -459,6 +461,19 @@ for (const mode of ['development', 'feedback', 'published']) test(`业务文件�
   assert.match(receipt.result.value.text, /当前任务文档/)
   assert.equal((await read('A', reference)).status, 403)
   assert.equal((await read('B', 'report.md')).status, 403)
+
+  await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-tool-fs'), { readImage: false, edit: false })
+  const { agent, dispose } = await ctx.agents.create({ sessionId: SessionId(`session-${randomUUID()}`), meta: { cwd: workspacePath } })
+  t.after(dispose)
+  control.bindSession(context('A'), agent.session.id)
+  const native = (name, args) => executeNative(ctx, { agent, name, arguments: args,
+    callId: `call-${randomUUID()}`, signal: AbortSignal.timeout(10000) })
+  const outside = await native('read', { file_path: reference })
+  assert.equal(Boolean(outside.isError), false, JSON.stringify(outside))
+  assert.match(outside.content.map(part => part.text).join(''), /历史目录对照文件/u)
+  const write = await native('write', { file_path: 'result.md', content: '原生文件工具写入' })
+  assert.equal(Boolean(write.isError), false, JSON.stringify(write))
+  assert.equal(readFileSync(join(workspacePath, 'result.md'), 'utf8'), '原生文件工具写入')
 })
 
 for (const options of [{ sharedDevelopment: true }, { development: true, noSecret: true }]) test('业务原生 Fetch 首页在拒绝和放行时都报告实际接入版本', async t => {
@@ -519,7 +534,7 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   process.env.HARNESS_ASSET_ROOT = root
   t.after(() => { if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousRoot })
   const manager = await import(stagedBundle('mcp-manager.js'))
-  const platformManager = await import('../lib/platform-mcp-manager.js')
+  const platformManager = await import(stagedBundle('platform-mcp-manager.js'))
   const platform = { get: () => undefined, webServer: { publicPath: path => `/hep${path}`,
     register: route => { sourceRoutes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
     connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
@@ -558,8 +573,8 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
     { agent: { session: { id: sessionId } }, callId: 'projected-real-direct', signal: new AbortController().signal })
   assert.notEqual(result.isError, true, JSON.stringify(result))
   assert.deepEqual(calls.at(-1), { kind: 'direct', path: '/b/echo', currentKey: true })
-  assert.deepEqual(readdirSync(root).sort(), ['config', 'mcp'])
-  assert.deepEqual(readdirSync(join(root, '.hep/state/mcp/runtime')), ['manager.json'])
+  assert.deepEqual(readdirSync(root).sort(), ['.hep', 'config', 'mcp'])
+  assert.deepEqual(readdirSync(workspaceLocalPath(root, 'mcp', 'runtime')), ['manager.json'])
 })
 
 for (const sharedDevelopment of [true, false]) test(`原生二进制上传保留大文件、中文名称及回执，跨会话拒绝发生在存储前（共享开发=${sharedDevelopment}）`, async t => {
@@ -820,7 +835,7 @@ test('业务网关区分回环实例的连接错误与超时，改名请求最�
   const sessionId = result.value.sessionId
   const title = '仅测试请求正文没有进入错误日志'
   const warnings = t.mock.method(console, 'warn', () => {})
-  const registration = join(centerRoot, '.local', 'instances', binding.instanceId, 'instance.json')
+  const registration = workspaceLocalPath(centerRoot, 'instances', binding.instanceId, 'instance.json')
   const manifest = JSON.parse(readFileSync(registration, 'utf8'))
   const received = []
   const upstream = createServer((req) => {

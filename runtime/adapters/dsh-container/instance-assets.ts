@@ -31,8 +31,10 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
   const native = projected ? manifest.native_home : contract.native_home
   if (native) {
     const overlay = projected ? undefined : contract.managed_overlay
-    for (const mount of native.mounts) {
-      const replacements = new Set<string>(native.mounts.filter((other: { target: string }) => other.target.startsWith(mount.target + '/'))
+    // 模型投影只计入实际装载清单，来源摘要始终读取 Profile 中的原始 Preset。
+    const nativeMounts = native.mounts.filter((mount: { source: string }) => projected || mount.source !== contract.runtime_presets_host)
+    for (const mount of nativeMounts) {
+      const replacements = new Set<string>(nativeMounts.filter((other: { target: string }) => other.target.startsWith(mount.target + '/'))
         .map((other: { target: string }) => other.target))
       for (const file of overlay?.files ?? []) replacements.add(file.path)
       filesAt(mount.source, mount.target, files, cache, undefined, overlay?.excluded, replacements)

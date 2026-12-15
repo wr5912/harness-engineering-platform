@@ -1,7 +1,5 @@
-import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
-import { runtimePackageManifest } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 /** 原生 workspaceFileScope lookup 以 Session 标识定位实例任务目录。 */
 export const businessWorkspaceFileActions = [
@@ -10,12 +8,6 @@ export const businessWorkspaceFileActions = [
 ]
 
 const pathActions = new Set(businessWorkspaceFileActions.filter(action => action !== 'workspaceFiles/search'))
-const toolPathKeys = new Map([
-  ['read', 'file_path'], ['write', 'file_path'], ['edit', 'file_path'],
-  ['glob', 'path'], ['grep', 'path'], ['str_replace_editor', 'path'],
-  ['office_render', 'input'], ['office_convert', 'input'], ['office_recalculate', 'input'],
-])
-
 export const businessWorkspacePathError = '文件路径必须位于当前业务实例的任务工作区内'
 
 type BusinessFileSystem = Pick<FileSystem, 'resolve' | 'processPath' | 'contains' | 'lstat' | 'stat'>
@@ -52,30 +44,4 @@ export async function assertBusinessWorkspaceRpc(fs: BusinessFileSystem, workspa
     path = resolve(dirname(fs.processPath(base)), path)
   }
   await workspaceTarget(fs, workspace, path, workspace, signal)
-}
-
-let nativePatchParser: Promise<(input: string) => { path: string; moveTo?: string }[]> | undefined
-
-/** 使用当前锁定 Runtime 的 Patch 解析器，移动的源和目标均进入路径校验。 */
-async function patchPaths(input: string): Promise<string[]> {
-  nativePatchParser ??= (async () => {
-    const requireFromTool = createRequire(runtimePackageManifest('@deepseek-ai/dsh-tool-fs'))
-    const { parsePatch } = await import(requireFromTool.resolve('@deepseek-ai/dsh-fs-patch'))
-    return parsePatch
-  })()
-  return (await nativePatchParser)(input).flatMap(item => item.moveTo === undefined ? [item.path] : [item.path, item.moveTo])
-}
-
-export async function assertBusinessWorkspaceTool(fs: BusinessFileSystem, workspace: string, name: string, args: unknown,
-  cwd: () => Promise<string | undefined>, signal: AbortSignal): Promise<void> {
-  const input = args as Record<string, unknown> | undefined
-  const key = toolPathKeys.get(name)
-  if (key === undefined && name !== 'apply_patch') return
-  // 缺失或类型错误的实参仍由原生工具 Schema 处理。
-  const value = input?.[key ?? 'input']
-  const paths = name === 'apply_patch' && typeof value === 'string' ? await patchPaths(value)
-    : typeof value === 'string' ? [value] : (name === 'grep' || name === 'glob') && value === undefined ? ['.'] : []
-  if (paths.length === 0) return
-  const actualCwd = await cwd() ?? workspace
-  for (const path of paths) await workspaceTarget(fs, workspace, path, actualCwd, signal)
 }
