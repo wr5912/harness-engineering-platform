@@ -20,7 +20,7 @@ const instanceStartupTimeoutMs = 300_000
 
 test('私有业务实例停用缺依赖的可选插件，保留其余插件及原生会话', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-plugins-'))
-  const data = join(root, 'data'), business = join(root, 'business-agents'), agentId = 'resilience-fixture'
+  const data = join(root, 'data'), business = join(root, 'business-agents'), agentId = 'zz-test-resilience'
   const program = join(root, 'program'), entry = join(program, 'platform/hep')
   const agent = join(business, 'agents', agentId), managed = join(agent, 'dsh/managed')
   const workspace = `workspace-resilience-plugins-${randomUUID()}`
@@ -68,6 +68,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
     if (!existsSync(join(path, '.git'))) git('init', '-b', 'main')
     git('add', '.')
     git('-c', 'user.name=Resilience fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '更新私有验收夹具')
+    return git('rev-parse', 'HEAD')
   }
 
   prepareResilienceProgram(program, sourceProgram)
@@ -113,7 +114,9 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const applyPackage = join(managed, 'apply-error/package.json')
   json(applyPackage, { hep: { required: false } })
   write(join(managed, 'apply-error/index.mjs'), 'export function apply() { throw new Error("私有测试的模拟启动故障") }\n')
-  for (const path of [data, business]) { write(join(path, '.gitignore'), '.hep/state/\n'); commit(path) }
+  for (const path of [data, business]) write(join(path, '.gitignore'), '.hep/state/\n')
+  commit(data)
+  const initialSource = commit(business)
 
   postgresAllocated = true
   const initialized = await initializeCorePostgres(program, data, postgresImage)
@@ -126,19 +129,28 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   registryReady = true
   assert.equal(await readInstanceRegistration(program, data, name), null)
 
-  const launch = ['up', '--source', `business:${agentId}`, '--mode', 'eval', '--name', name,
+  const launch = ['--mode', 'eval', '--name', name,
     '--unsafe-no-auth', '--skip-testing-notice', '--image-tag', tag, '--image-id', image.Id,
     '--image-fingerprint', fingerprint, '--image-platform', `${image.Os}/${image.Architecture}`]
-  const initial = JSON.parse(checked(instance(launch, instanceStartupTimeoutMs), '启动含可选故障的实例'))
+  const launchAt = (commit: string, ...args: string[]) => ['up', '--source', `business:${agentId}@${commit}`, ...launch, ...args]
+  const initial = JSON.parse(checked(instance(launchAt(initialSource), instanceStartupTimeoutMs), '启动含可选故障的实例'))
+  assert.equal(initial.source_ref, `git:${initialSource}`)
   assert.equal(initial.dsh_running, true)
   assert.equal(initial.asset_status.status, 'current')
   const pluginRows = initial.asset_status.loaded.unavailable_plugins
   assert.deepEqual(pluginRows.map((plugin: { id: string }) => plugin.id).sort(), ['apply-error', 'no-dependency'])
   assert.match(pluginRows.find((plugin: { id: string }) => plugin.id === 'no-dependency').reason, /缺少依赖/)
   assert.match(pluginRows.find((plugin: { id: string }) => plugin.id === 'apply-error').reason, /装载失败/)
-  assert.deepEqual(await fetch(new URL('api/hep-fixture/status', initial.base_url)).then(response => response.json()), { value: 'ready' })
+  const base = new URL(initial.base_url)
+  const healthyPlugin = () => {
+    // 每次独立连接，避免同步 CLI 阻塞后复用已过期的空闲套接字。
+    const response = run('curl', ['--noproxy', '*', '--silent', '--show-error', '--fail', '--max-time', '8',
+      '--header', `Origin: ${base.origin}`, new URL('api/hep-fixture/status', base).href], 10_000)
+    assert.deepEqual(JSON.parse(checked(response, '读取健康插件状态')), { value: 'ready' })
+  }
+  healthyPlugin()
   const native = async (method: string, args: object) => {
-    const base = new URL(initial.base_url), rpcId = randomUUID()
+    const rpcId = randomUUID()
     const response = await fetch(new URL('api/' + method, base), { method: 'POST', headers: { origin: base.origin, 'content-type': 'application/json' },
       body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }), signal: AbortSignal.timeout(10_000) })
     assert.equal(response.status, 200)
@@ -160,18 +172,19 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   t.diagnostic(`业务容器配置 ${configuration}`)
 
   json(packageFile, { dependencies })
-  commit(business)
-  const missing = instance([...launch, '--replace'], 60_000)
+  const missingSource = commit(business)
+  const missing = instance(launchAt(missingSource, '--replace'), 60_000)
   assert.notEqual(missing.status, 0)
   assert.match(missing.stderr, /hep-fixture-missing-package/)
   assert.equal(scopedContainers(), before, '必要依赖预检失败时保留旧容器')
-  assert.deepEqual(await fetch(new URL('api/hep-fixture/status', initial.base_url)).then(response => response.json()), { value: 'ready' })
+  assert.equal(checked(docker('inspect', '--format', '{{.State.Running}}', initial.container_name), '核对旧容器状态'), 'true')
+  healthyPlugin()
   t.diagnostic('必要依赖缺失在替换预检被拒绝，原容器及健康插件仍可用')
 
   json(packageFile, { hep: { required: false }, dependencies })
   json(applyPackage, { hep: { required: true } })
-  commit(business)
-  const failed = instance([...launch, '--replace'], instanceStartupTimeoutMs)
+  const invalidSource = commit(business)
+  const failed = instance(launchAt(invalidSource, '--replace'), instanceStartupTimeoutMs)
   assert.notEqual(failed.status, 0)
   assert.match(failed.stderr, /必要插件 .*apply-error.*装载失败/)
   const final = JSON.parse(checked(instance(['ps', '--all']), '查询失败实例'))
