@@ -8,6 +8,7 @@ import { createDeploymentSeed } from '../src/deployment/seed.ts'
 import { bindPlatformEntry } from '../src/platform-entry.ts'
 import { writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
 import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../deploy/mcp-schema-migration.mts'
+import migrationLayout from '../../deploy/mcp-migration-layout.json' with { type: 'json' }
 
 const signal = () => new AbortController().signal
 const project = async () => ({ policy: { patch: [] }, environment: {} })
@@ -32,8 +33,9 @@ for (const version of [1, 2]) test(`原生分组从准备后的 v${version} 来�
   const f = fixture(t), token = 'a'.repeat(64)
   if (version === 1) {
     write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
-    write(join(f.data, '.hep/state/mcp/credentials/credentials.json'), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
+    write(join(f.data, migrationLayout.sidecars.previous), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
     applyMcpSchemaMigration(planMcpSchemaMigration(f.data))
+    assert.equal(JSON.parse(readFileSync(join(f.data, 'mcp/manager.json'))).publicationAuth?.bearerToken, token)
   } else {
     write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
   }

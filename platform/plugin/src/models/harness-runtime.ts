@@ -43,6 +43,11 @@ function model(value: unknown): HarnessModelSelection {
     ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }) }
 }
 
+export function nativeHarnessBundle(profile: unknown): string {
+  if (profile !== 'web' && profile !== 'sdk') throw new Error('原生 DSH HOME Profile 必须是 web 或 sdk')
+  return `dsh/profiles/${profile}/harness-bundle`
+}
+
 /** 装载与平台投影共用同一声明解析；不加载来源代码或 Runtime HOME。 */
 export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
   const harness = object(load(text))
@@ -50,8 +55,7 @@ export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
   const assets = object(harness.loadable_assets), main = assets.preset_id
   if (typeof main !== 'string' || !ID.test(main)) throw new Error('Harness 主 Preset ID 无效')
   const native = harness.schema_version === '2.0'
-  if (native && !['web', 'sdk'].includes(assets.profile)) throw new Error('原生 DSH HOME Profile 必须是 web 或 sdk')
-  const presetsRoot = native ? `dsh/profiles/${assets.profile}/harness-bundle/presets` : 'dsh/presets'
+  const presetsRoot = native ? `${nativeHarnessBundle(assets.profile)}/presets` : 'dsh/presets'
   const runtime: HarnessRuntime = { harness_sha256: createHash('sha256').update(text).digest('hex'), main_preset: main,
     preset_files: { [main]: path(`${presetsRoot}/${assets.preset_file ?? `${main}/agent.cordis.yml`}`) }, role_instructions: {} }
   if (harness.model_bindings !== undefined) {
@@ -150,7 +154,7 @@ function assertPlainTree(root: string): void {
 }
 
 /** 生成只读原生 Preset 投影；来源配置和模型绑定均不回写。 */
-export function projectHarnessPresets(candidate: string, destination: string, runtime: HarnessRuntime): void {
+export function projectHarnessPresets(candidate: string, destination: string, runtime: HarnessRuntime, modelBindingPath = MODEL_BINDING_CONTAINER): void {
   const mainFile = runtime.preset_files[runtime.main_preset]
   const presetsRoot = mainFile?.match(/^(dsh\/profiles\/(?:web|sdk)\/harness-bundle\/presets)\//)?.[1] ?? 'dsh/presets'
   const source = assertCandidatePath(candidate, presetsRoot, true)
@@ -193,7 +197,7 @@ export function projectHarnessPresets(candidate: string, destination: string, ru
     if (role || selection) {
       if (projected.some(value => value?.id === 'harness-model-binding')) throw new Error('来源 Preset 不应维护生成的 harness-model-binding 投影')
       const roleText = role ? readFileSync(assertCandidatePath(candidate, role), 'utf8') : undefined
-      projected.push({ id: 'harness-model-binding', name: `file://${MODEL_BINDING_CONTAINER}`, config: {
+      projected.push({ id: 'harness-model-binding', name: `file://${modelBindingPath}`, config: {
         presetId: id, ...(selection ? { selection } : {}), ...(role ? { roleFile: `${CANDIDATE_MOUNT}/${role}`,
           roleSha256: createHash('sha256').update(roleText!).digest('hex') } : {}),
       } })

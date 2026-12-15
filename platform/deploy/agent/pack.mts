@@ -15,7 +15,7 @@ import { platformGroupUrl } from '../../plugin/src/business-control/group-link.t
 import { agentCommand } from './process.mts'
 import { writeRuntimeBundle } from './runtime/index.mts'
 import { nodeForTarget } from './runtime/compact.mts'
-import { copyNativeHarness, harnessDigest, writeExportRecord } from './layout.mts'
+import { copyNativeHarness, harnessDigest, standaloneManifestPaths, writeExportRecord } from './layout.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
 import { deploymentRuntimeEnvironment } from '../release-config.mts'
 import { verifyDockerResourceFiles } from '../docker-resources.mts'
@@ -24,13 +24,17 @@ export { defaultAgentResourcesDir } from './prepare.mts'
 export { agentSeed } from './seed.mts'
 export type { AgentPackageInput, AgentPackageHooks, AgentPackageManifest } from './types.mts'
 
-const knowledgeRoots = (snapshot: AgentSourceSnapshot, staging?: string) => [{
-  root: staging ? join(staging, 'harness') : snapshot.candidate,
-  label: 'candidate',
-  include: snapshot.files.filter(file => file.path.startsWith('assets/'))
+const knowledgeRoots = (snapshot: AgentSourceSnapshot, staging?: string) => {
+  const paths = standaloneManifestPaths(snapshot.source)
+  return [{
+    root: staging ? join(staging, 'harness') : snapshot.candidate,
+    label: 'candidate',
     // 包含原生工作区、Preset、角色及项目扩展；插件研发说明由运行入口明确引用时再递归收集。
-    .map(file => file.sourcePath).filter(path => !path.startsWith('dsh/managed/') || path === `dsh/managed/${snapshot.source.patch}`),
-}]
+    include: snapshot.files.filter(file => file.path.startsWith('assets/')
+      && (!`harness/${file.sourcePath}`.startsWith(paths.managed + '/') || `harness/${file.sourcePath}` === paths.profilePatch))
+      .map(file => file.sourcePath),
+  }]
+}
 
 /** 预览只公开摘要和缺口，不返回连接 Header、模型 Key 或配置种子。 */
 export function previewAgentPackage(input: AgentPackageInput) {
@@ -48,7 +52,9 @@ export function previewAgentPackage(input: AgentPackageInput) {
       arch: input.arch, role: 'standalone', warnings: selection.warnings, localAvailable, archiveAvailable: Boolean(selection.archive) }
     if (localAvailable) {
       try {
-        assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { id: image.id, role: 'standalone', reuseDefault: true }, input.experimentId)
+        assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, {
+          id: image.id, role: 'standalone', reuseDefault: true, nativeHome: snapshot.source.harness_schema_version === '2.0',
+        }, input.experimentId)
         dependenciesReady = true
       } catch (error) { issues.push({ code: 'dependencies_missing', message: `标准 Runtime 镜像依赖校验失败：${(error as Error).message}` }) }
     }
@@ -81,6 +87,18 @@ async function copy(source: string, target: string, hooks: AgentPackageHooks): P
   await agentCommand('/bin/cp', ['-a', '--no-preserve=ownership', '--', source, target], { signal: hooks.signal })
 }
 
+function deploymentSeed(input: AgentPackageInput, snapshot: AgentSourceSnapshot) {
+  const configured = deploymentRuntimeEnvironment(input.assetRoot)
+  const supplied = agentSeed(snapshot, input.seed, configured, id => platformGroupUrl(input.assetRoot, id, input.programRoot))
+  const native = snapshot.source.harness_schema_version === '2.0'
+  const template = join(snapshot.candidate, native ? 'deployment.env.example' : 'dsh/workspace/deployment.env.example')
+  const declared = existsSync(template) ? Object.keys(parseEnv(readFileSync(template, 'utf8'))) : []
+  const publicNames = new Set([...Object.keys(configured), ...declared].filter(name => snapshot.source.optional_env_names?.includes(name)))
+  const entries = Object.entries(supplied.environment ?? {})
+  return { supplied, runtimeEnvironment: Object.fromEntries(entries.filter(([name]) => publicNames.has(name))),
+    environment: Object.fromEntries(entries.filter(([name]) => !publicNames.has(name))) }
+}
+
 function imageArchiveIdentity(path: string): bigint[] {
   const stat = statSync(path, { bigint: true })
   if (!stat.isFile()) throw new Error('标准运行镜像归档必须是普通文件')
@@ -95,6 +113,8 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   hooks.onProgress?.({ stage: 'preview', message: '正在核对版本和运行资源' })
   const runtime = selectAgentRuntime(normalized)
   const snapshot = inspectAgentSnapshot(normalized)
+  const paths = standaloneManifestPaths(snapshot.source)
+  const knowledgeDirectory = paths.home ? 'knowledge/offline' : 'dsh/workspace/knowledge/offline'
   const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
   verifyDockerResourceFiles(hostResources, input.arch)
   const image = runtime.image
@@ -116,16 +136,13 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       await saveAgentRuntimeImage(image.id, imagePath, hooks)
     }
     const imageIdentity = imageArchiveIdentity(imagePath)
-    const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id, role: 'standalone', reuseDefault: true }, input.experimentId)
+    const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, {
+      archive: imagePath, id: image.id, role: 'standalone', reuseDefault: true, nativeHome: Boolean(paths.home),
+    }, input.experimentId)
     writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
     hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
     // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
-    const configuredRuntimeEnvironment = deploymentRuntimeEnvironment(input.assetRoot)
-    const supplied = agentSeed(snapshot, input.seed, configuredRuntimeEnvironment, id => platformGroupUrl(input.assetRoot, id, input.programRoot))
-    const publicTemplate = join(snapshot.candidate, 'dsh/workspace/deployment.env.example')
-    const declaredPublic = existsSync(publicTemplate) ? Object.keys(parseEnv(readFileSync(publicTemplate, 'utf8'))) : []
-    const publicNames = new Set([...Object.keys(configuredRuntimeEnvironment), ...declaredPublic].filter(name => snapshot.source.optional_env_names?.includes(name)))
-    const runtimeEnvironment = Object.fromEntries(Object.entries(supplied.environment ?? {}).filter(([name]) => publicNames.has(name)))
+    const { supplied, runtimeEnvironment, environment } = deploymentSeed(input, snapshot)
     copyNativeHarness(snapshot, staging, hooks.signal)
     hooks.onProgress?.({ stage: 'knowledge', message: input.mode === 'offline' ? '正在收集离线知识引用' : '正在核对已有本地知识' })
     const localSources = (input.knowledgeSources ?? []).map(item => {
@@ -134,17 +151,18 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       return { url: item.url, path: join(staging, 'harness', file.sourcePath) }
     })
     const knowledge = await collectKnowledge({ roots: knowledgeRoots(snapshot, staging), mode: input.mode,
-      outDir: join(staging, 'harness/dsh/workspace/knowledge/offline'), signal: hooks.signal,
+      outDir: join(staging, 'harness', knowledgeDirectory), signal: hooks.signal,
       localSources, allowNetwork: false,
       onProgress: (progress: any) => hooks.onProgress?.({ stage: 'knowledge', message: progress.message ?? '正在收集引用资料' }) })
     const requiredKnowledge = knowledge.missing.filter(item => item.required)
     if (requiredKnowledge.length) throw new Error(`运行必需的离线知识尚未补齐（${requiredKnowledge.length} 项）：\n${requiredKnowledge.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
 
-    const environment = Object.fromEntries(Object.entries(supplied.environment ?? {}).filter(([name]) => !publicNames.has(name)))
     const seed = { ...supplied, environment: undefined, agentId: input.agentId, experimentId: input.experimentId,
       presetId: snapshot.source.preset_id, profilePatch: snapshot.source.patch, profile: snapshot.source.profile ?? 'web',
       environmentKeys: Object.keys(environment), sourceDigest: snapshot.candidateSha256,
-      ...(input.mode === 'offline' && knowledge.indexPath ? { offlineKnowledge: { indexPath: '/work/harness/workspace/knowledge/offline/index.json' } } : {}) }
+      ...(input.mode === 'offline' && knowledge.indexPath ? { offlineKnowledge: {
+        indexPath: paths.home ? `/opt/standalone/harness/${knowledgeDirectory}/index.json` : '/work/harness/workspace/knowledge/offline/index.json',
+      } } : {}) }
     if (/\bsk-[A-Za-z0-9_-]{12,}/.test(JSON.stringify(seed.modelPatch ?? []))) throw new Error('模型凭据须通过专用环境配置引用，不可写入模型 Patch 常量')
     mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
     writeFileSync(join(staging, 'config/seed/standalone.json'), JSON.stringify(seed, null, 2) + '\n', { mode: 0o600 })
@@ -165,10 +183,9 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       source: { agentId: input.agentId, experimentId: input.experimentId, candidateSha256: snapshot.candidateSha256,
         commit: snapshot.git.commit, dirty: snapshot.git.dirty, profile: snapshot.source.profile ?? 'web',
         ...(snapshot.source.variant_id ? { variantId: snapshot.source.variant_id, sourcePath: snapshot.source.source_path } : {}),
-        paths: { workspace: 'harness/dsh/workspace', presets: 'harness/dsh/presets', managed: 'harness/dsh/managed',
-          profilePatch: `harness/dsh/managed/${snapshot.source.patch}`, preset: `harness/dsh/presets/${snapshot.source.preset}` },
+        paths,
         harnessSha256: harnessDigest(join(staging, 'harness')), files: [], omitted: [] },
-      image: { ...actualImage, archive: 'images/dsh-runtime.tar' }, knowledge: { mode: input.mode, local: input.mode === 'offline' && existsSync(join(staging, 'harness/dsh/workspace/knowledge/offline/index.json')) },
+      image: { ...actualImage, archive: 'images/dsh-runtime.tar' }, knowledge: { mode: input.mode, local: input.mode === 'offline' && existsSync(join(staging, 'harness', knowledgeDirectory, 'index.json')) },
       files: [], sensitivePaths: ['config/seed/standalone.json', 'config/seed/environment.llm-api-key'],
     }
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })

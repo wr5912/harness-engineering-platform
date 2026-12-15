@@ -5,7 +5,7 @@ import { declarationsRoot, readDshLock } from '../../dsh/source.mts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { installationClosure } from '../../../runtime/adapters/dsh-container/runtime-packages.mjs'
 
-type Candidate = { id: string; candidate: string; extra?: string }
+type Candidate = { id: string; candidate: string; roots: string[]; rootExclusions: string[] }
 type Package = { version?: string; peerDependencies?: Record<string, string>; peerDependenciesMeta?: Record<string, { optional?: boolean }> }
 const json = <T,>(path: string): T => JSON.parse(readFileSync(path, 'utf8'))
 
@@ -33,10 +33,9 @@ export function runtimePeerDependencyFindings(programRoot: string, candidates: C
     return version
   }
 
-  return candidates.flatMap(({ id, candidate, extra }) => {
-    const roots = ['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])]
-    const manifests = candidateFiles(candidate, ['.venv', 'venv']).filter(file => basename(file) === 'package.json'
-      && roots.some(root => file.startsWith(root)))
+  return candidates.flatMap(({ id, candidate, roots, rootExclusions }) => {
+    const manifests = candidateFiles(candidate, ['.venv', 'venv'], rootExclusions).filter(file => basename(file) === 'package.json'
+      && roots.some(root => file.startsWith(root + '/')))
     return manifests.flatMap(file => {
       const pkg = json<Package>(join(candidate, file))
       return Object.entries(pkg.peerDependencies ?? {}).flatMap(([name, range]) => {

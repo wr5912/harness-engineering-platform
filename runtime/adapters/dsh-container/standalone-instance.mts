@@ -7,6 +7,7 @@ import { DEFAULT_INSTANCE_START } from '../../../platform/env/schema.mts'
 import { openConfigLock, tryConfigLock } from '../../../platform/env/file-lock.mts'
 import { assertCandidatePath, parseHarnessRuntime } from '../../../platform/plugin/src/models/harness-runtime.ts'
 import { redactText } from '../../../platform/plugin/src/redact.ts'
+import { nativeStandaloneProfile, readNativeStandalonePaths } from '../../../platform/plugin/src/standalone/source.ts'
 import { composeProcessEnvironment, dshCliPath } from './instance-compose.mts'
 import sourceLock from './source.lock.json' with { type: 'json' }
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
@@ -14,6 +15,7 @@ import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
 import { readSdkInput } from './sdk-input.mts'
 import { standaloneBootstrap, standaloneCompose, standaloneHome, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
+import { standaloneNativeHomeVersion, standaloneRuntimeManifest } from './runtime-role.mts'
 
 const deploymentFile = 'config/deployment.env'
 const recordFile = 'state/instance.json'
@@ -54,6 +56,19 @@ function runtimeUser(config: Record<string, string>) {
   }
 }
 
+function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
+  const definition = readFileSync(assertCandidatePath(harness, 'harness.yaml'), 'utf8')
+  const nativeHome = readNativeStandalonePaths(definition, profile)
+  if (nativeHome) nativeStandaloneProfile(harness, nativeHome)
+  const directories = nativeHome
+    ? ['dsh/skills', 'dsh/references'].filter(path => existsSync(join(harness, path)))
+    : ['dsh/workspace', 'dsh/managed', 'dsh/presets']
+  for (const path of directories) assertCandidatePath(harness, path, true)
+  const seed = parseHarnessRuntime(definition)?.project_workspace?.path
+  if (seed) assertCandidatePath(harness, seed, true)
+  return { nativeHome, seed }
+}
+
 function readLaunch(root: string, args: Args): Launch {
   const config = readDeployment(root)
   const name = config.AGENT_ID
@@ -61,10 +76,7 @@ function readLaunch(root: string, args: Args): Launch {
   if (config.AGENT_PROFILE !== 'web' && config.AGENT_PROFILE !== 'sdk') throw new Error('AGENT_PROFILE 必须是 web 或 sdk')
   const localHarness = option(args, 'harness-root')
   const harness = realpathSync(localHarness ? resolve(localHarness) : resolve(root, config.AGENT_HARNESS_ROOT || 'harness'))
-  const runtime = parseHarnessRuntime(readFileSync(assertCandidatePath(harness, 'harness.yaml'), 'utf8'))
-  for (const folder of ['dsh/workspace', 'dsh/managed', 'dsh/presets']) assertCandidatePath(harness, folder, true)
-  const seed = runtime?.project_workspace?.path
-  if (seed) assertCandidatePath(harness, seed, true)
+  const { nativeHome, seed } = resolveHarnessLaunch(harness, config.AGENT_PROFILE)
   const owner = createHash('sha256').update(root).digest('hex')
   const project = config.COMPOSE_PROJECT_NAME || 'hep-agent-' + name + '-' + owner.slice(0, 12)
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error('COMPOSE_PROJECT_NAME 无效')
@@ -81,7 +93,7 @@ function readLaunch(root: string, args: Args): Launch {
   const seedConfiguration = join(root, 'config/seed/standalone.json')
   const offlineKnowledge = profile === 'sdk' && existsSync(seedConfiguration)
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
-  return { root, name, harness, project, image, arch: config.AGENT_ARCH, owner, host, profile, writable: profile === 'web' || !!seed, seed, offlineKnowledge,
+  return { root, name, harness, project, image, arch: config.AGENT_ARCH, owner, host, profile, writable: profile === 'web' || !!seed, seed, offlineKnowledge, nativeHome,
     ...runtimeUser(config),
     port: integer(option(args, 'port') ?? config.AGENT_PORT, DEFAULT_INSTANCE_START, 'Web 端口', 1, 65535) }
 }
@@ -121,6 +133,12 @@ function assertDshVersion(launch: Launch, image: string) {
   const actual = result.code === 0 ? result.stdout.trim() : ''
   if (actual !== expected) throw new Error('Runtime 镜像 ' + image + ' 的 DSH 版本不匹配：要求 ' + expected
     + '，实际 ' + (versionFormat.test(actual) ? actual : '无法确认'))
+  if (launch.nativeHome) {
+    const probe = `const fs = require('node:fs'); if (JSON.parse(fs.readFileSync(${JSON.stringify(standaloneRuntimeManifest)}, 'utf8')).nativeHarnessHome !== ${standaloneNativeHomeVersion}) process.exit(1)`
+    const native = docker(launch, ['run', '--rm', '--network', 'none', '--pull', 'never', '--read-only',
+      '--entrypoint', 'node', image, '--eval', probe], true)
+    if (native.code !== 0) throw new Error('Runtime 镜像尚未包含原生 DSH HOME 独立运行适配器')
+  }
 }
 
 function ensureDocker(launch: Launch) {
@@ -183,7 +201,12 @@ function initializeState(launch: Launch) {
   // Compose 在 home-init 运行前创建容器，显式准备其投影目录供只读 bind 使用。
   for (const directory of ['home', 'home/standalone', 'home/standalone/managed', 'home/standalone/presets',
     'home/profiles', 'home/profiles/node_modules']) makeStateDirectory(join(launch.root, 'state', directory), launch)
-  if (!launch.writable) return
+  if (launch.nativeHome) {
+    for (const directory of ['standalone/native-bundle', `profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]) {
+      makeStateDirectory(join(launch.root, 'state/home', directory), launch)
+    }
+  }
+  if (!launch.writable && !launch.nativeHome) return
   initializeWorkspace(join(launch.root, 'state/project-workspace'),
     launch.seed ? join(launch.harness, launch.seed) : undefined, launch)
 }
@@ -225,8 +248,9 @@ function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) 
   if (requiredProfile && launch.profile !== requiredProfile) throw new Error(requiredProfile === 'web'
     ? 'SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务' : '当前运行包不是 SDK 智能体')
   const previous = saved(root)
-  if (previous && (previous.name !== launch.name || previous.project !== launch.project || previous.profile !== launch.profile)) {
-    throw new Error('已安装实例的 Agent、Profile 或 Compose 项目名发生变化，请使用新安装目录')
+  if (previous && (previous.name !== launch.name || previous.project !== launch.project || previous.profile !== launch.profile
+    || Boolean(previous.nativeHome) !== Boolean(launch.nativeHome))) {
+    throw new Error('已安装实例的 Agent、Profile、HOME 布局或 Compose 项目名发生变化，请使用新安装目录')
   }
   launch.image = ensureDocker(launch)
   ownedContainers(launch)
@@ -330,7 +354,8 @@ function install(root: string, args: Args) {
   try {
     if (!tryConfigLock(lock)) throw new Error('该智能体正在安装：' + destination)
     checkDestination()
-    const staged = mkdtempSync(join(parent, '.hep-agent-install-'))
+    const temporary = mkdtempSync(join(parent, '.hep-agent-install-'))
+    const staged = join(temporary, 'installation')
     try {
       cpSync(root, staged, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true, preserveTimestamps: true })
       if (process.getuid?.() === 0) {
@@ -343,7 +368,7 @@ function install(root: string, args: Args) {
       checkDestination()
       renameSync(staged, destination)
       return destination
-    } finally { rmSync(staged, { recursive: true, force: true }) }
+    } finally { rmSync(temporary, { recursive: true, force: true }) }
   } finally { closeSync(lock) }
 }
 

@@ -4,6 +4,12 @@ import { dirname, join } from 'node:path'
 const managedRoot = '/opt/dsh-managed'
 const packageName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const pinnedGitHub = /^github:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9a-f]{40}$/i
+export const legacyScheduleBundle = '@deepseek-ai/dsh-experimental-schedule-bundle'
+
+export function compatibleProfileBundles(bundles) {
+  if (bundles.filter(name => name === legacyScheduleBundle).length > 1) throw new Error('Legacy Schedule bundle occurs more than once')
+  return bundles.filter(name => name !== legacyScheduleBundle)
+}
 
 /** 原生 Profile 依赖用固定 GitHub 来源标识，同名实体包由 Harness managed 提供。 */
 export function managedProfileBundles(manifest) {

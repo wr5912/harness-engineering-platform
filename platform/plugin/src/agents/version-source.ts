@@ -4,11 +4,12 @@ import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
 import { VERSION_ID } from '../version-id.ts'
-import { parseHarnessRuntime, type HarnessRuntime } from '../models/harness-runtime.ts'
+import { nativeHarnessBundle, parseHarnessRuntime, type HarnessRuntime } from '../models/harness-runtime.ts'
+export { nativeHarnessBundle } from '../models/harness-runtime.ts'
 
 /** Web 任务目录由独立运行器装配，角色投影仍按能力拒绝未实现的组合。 */
 export function assertStandaloneVersionSupported(source: { profile?: unknown; harness_runtime?: HarnessRuntime; harness_schema_version?: string }): void {
-  if (source.harness_schema_version === '2.0') throw new Error('当前独立运行包尚未适配原生 DSH HOME v2')
+  if (source.harness_schema_version === '2.0') return
   const runtime = source.harness_runtime
   if (source.profile !== 'sdk' && (runtime?.model_bindings || Object.keys(runtime?.role_instructions ?? {}).length)) {
     throw new Error('此版本包含角色模型绑定或角色指令，当前 Web 独立运行包尚未适配这些投影；请使用平台实例运行。')
@@ -16,11 +17,6 @@ export function assertStandaloneVersionSupported(source: { profile?: unknown; ha
 }
 
 type MapValue = Record<string, any>
-
-export function nativeHarnessBundle(profile: unknown): string {
-  if (profile !== 'web' && profile !== 'sdk') throw new Error('原生 DSH HOME 须声明 web 或 sdk Profile')
-  return `dsh/profiles/${profile}/harness-bundle`
-}
 
 /** 兼容无需 Harness 清单的旧制品源。 */
 export function businessPluginDirectory(candidate: string): string {

@@ -5,7 +5,8 @@ import { spawnSync } from 'node:child_process'
 import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity } from '../../plugin/src/business-identity.ts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
-import { assertStandaloneVersionSupported } from '../../plugin/src/agents/version-source.ts'
+import { assertStandaloneVersionSupported, nativeHarnessBundle } from '../../plugin/src/agents/version-source.ts'
+import { nativeStandalonePaths, nativeStandaloneProfile } from '../../plugin/src/standalone/source.ts'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { isGlibcLibrary } from '../fsutil.mts'
 import { businessArtifacts, type BusinessArtifact } from './artifact-groups.mts'
@@ -77,12 +78,21 @@ function portableDependencyPath(candidate: string, directory: string) {
   return path === '..' || path.startsWith('../') ? `candidate/${relative(candidate, directory).split(sep).join('/')}` : path
 }
 
-export function pythonPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = [], rootExclusions: string[] = []): DependencyPackage[] {
+/** 只检查实际装载的 Harness 目录，Profile 自身由锁定的 DSH 安装解析。 */
+export function runtimeDependencyRoots(schemaVersion: unknown, profile: unknown, project?: string): string[] {
+  const roots = schemaVersion === '2.0'
+    ? [nativeHarnessBundle(profile), 'dsh/skills', 'dsh/references']
+    : ['dsh/managed', 'dsh/workspace']
+  if (project && !roots.some(root => project === root || project.startsWith(root + '/'))) roots.push(project)
+  return roots
+}
+
+export function pythonPackages(candidate: string, input: AgentPackageInput, roots: string[], rootExclusions: string[] = []): DependencyPackage[] {
   const result: DependencyPackage[] = []
   let preparedPackages: Array<{ path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }> = []
   try { preparedPackages = JSON.parse(readFileSync(join(input.resourcesDir!, 'resources.json'), 'utf8')).dependencies ?? [] } catch { /* 未准备的资源保持明确缺口。 */ }
   for (const declaration of candidateFiles(candidate, ['.venv', 'venv'], rootExclusions)) {
-    if ((!/^dsh\/(?:workspace|managed)\//.test(declaration) && !extraDirectories.some(root => declaration.startsWith(root + '/'))) || declaration.split('/').some(name => omittedPart.has(name))) continue
+    if (!roots.some(root => declaration.startsWith(root + '/')) || declaration.split('/').some(name => omittedPart.has(name))) continue
     const filename = declaration.split('/').at(-1)!
     if (!/^(?:requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(filename)) continue
     const path = `python/${portableDependencyPath(candidate, dirname(join(candidate, declaration)))}`
@@ -152,7 +162,7 @@ export function pythonPackages(candidate: string, input: AgentPackageInput, extr
   return result
 }
 
-export function dependencyPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = []): DependencyPackage[] {
+export function dependencyPackages(candidate: string, input: AgentPackageInput, roots: string[]): DependencyPackage[] {
   const result: DependencyPackage[] = []
   let preparedPackages: Array<{ path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }> = []
   if (input.resourcesDir) {
@@ -184,8 +194,7 @@ export function dependencyPackages(candidate: string, input: AgentPackageInput, 
     }
     for (const entry of readdirSync(path, { withFileTypes: true })) if (entry.isDirectory() && !omittedPart.has(entry.name)) walk(join(path, entry.name))
   }
-  for (const name of ['dsh/managed', 'dsh/workspace']) if (existsSync(join(candidate, name))) walk(join(candidate, name))
-  for (const path of extraDirectories) if (!/^dsh\/(?:managed|workspace)(?:\/|$)/.test(path)) walk(join(candidate, path))
+  for (const name of roots) if (existsSync(join(candidate, name))) walk(join(candidate, name))
   return result
 }
 
@@ -199,7 +208,9 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   if (source.variant_id && !source.source_commit) throw new Error('导出算力变体须选择固定 Git 提交')
   if (!source.preset_id) throw new Error('独立运行包需要 Harness 的 preset_id')
   const candidate = resolve(repository, source.candidate_root, '..')
-  if (source.profile === 'sdk' && source.profile_manifest) {
+  const native = source.harness_schema_version === '2.0' ? nativeStandalonePaths(source.profile) : undefined
+  if (native) nativeStandaloneProfile(candidate, native)
+  if (!native && source.profile === 'sdk' && source.profile_manifest) {
     const profile = JSON.parse(readFileSync(join(repository, source.profile_manifest), 'utf8'))
     const bundles = profile.dsh?.profile?.bundles
     if (!Array.isArray(bundles) || JSON.stringify(bundles) !== JSON.stringify(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'])) throw new Error('当前 SDK 独立运行包只支持原生 dsh-base 与 dsh-sdk-app Profile；额外或不同的 bundle 尚未承接，请使用平台实例运行')
@@ -221,23 +232,32 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const runtime = source.harness_runtime
   const projectDirectories = runtime?.project_workspace ? [runtime.project_workspace.path] : []
   const extraRoots = [...projectDirectories, ...Object.values(runtime?.role_instructions ?? {})]
+  const roots = native
+    ? [native.profileDirectory, 'dsh/skills', 'dsh/references'].map(path => [path, path] as const)
+    : [...allowedRoots]
   for (const { path, mode, sha256 } of entries) {
     if (path.split('/').some(part => omittedPart.has(part)) || path.endsWith('.llm-api-key')) { omitted.push(path); continue }
     let target: string | undefined
-    if (path === 'harness.yaml') target = 'assets/harness.yaml'
+    if (path === 'harness.yaml' || native && ['dsh/AGENTS.md', 'deployment.env.example'].includes(path)) target = `assets/${path}`
     if (source.profile === 'sdk' && path.startsWith('sdk/')) target = path
-    for (const [prefix, destination] of allowedRoots) if (path.startsWith(prefix + '/')) target = `assets/${destination}/${path.slice(prefix.length + 1)}`
+    const root = roots.find(([prefix]) => path.startsWith(prefix + '/'))
+    if (root) target = `assets/${root[1]}/${path.slice(root[0].length + 1)}`
     if (!target && extraRoots.some(root => path === root || path.startsWith(root + '/'))) target = `assets/candidate/${path}`
     if (!target) { omitted.push(path); continue }
     files.push({ path: target, sourcePath: path, sha256, mode })
   }
-  for (const [prefix] of allowedRoots) if (!existsSync(join(candidate, prefix)) || !lstatSync(join(candidate, prefix)).isDirectory()) throw new Error(`来源缺少装载目录：${prefix}`)
-  if (!files.some(file => file.sourcePath === `dsh/managed/${source.patch}`) || !files.some(file => file.sourcePath === `dsh/presets/${source.preset}`)) throw new Error('来源缺少实际 Profile Patch 或 Preset')
+  for (const prefix of native ? [] : allowedRoots.keys()) {
+    if (!lstatSync(join(candidate, prefix), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`来源缺少装载目录：${prefix}`)
+  }
+  const required = [native?.bundlePatch ?? `dsh/managed/${source.patch}`, `${native?.presets ?? 'dsh/presets'}/${source.preset}`]
+  if (native && source.guard) required.push(`${native.plugins}/${source.guard}`)
+  if (required.some(path => !files.some(file => file.sourcePath === path))) throw new Error('来源缺少实际 Profile Patch、Preset 或 Guard')
   if (source.profile === 'sdk') for (const path of ['sdk/README.md', 'sdk/example.ts']) {
     if (!files.some(file => file.sourcePath === path)) throw new Error(`SDK 版本缺少接入资产：${path}`)
   }
   for (const path of extraRoots) if (!files.some(file => file.sourcePath === path || file.sourcePath.startsWith(path + '/'))) throw new Error(`Harness 运行资产未包含在快照中：${path}`)
-  const dependencies = [...dependencyPackages(candidate, input, projectDirectories), ...pythonPackages(candidate, input, projectDirectories, rootExclusions)]
+  const dependencyRoots = runtimeDependencyRoots(source.harness_schema_version, source.profile, runtime?.project_workspace?.path)
+  const dependencies = [...dependencyPackages(candidate, input, dependencyRoots), ...pythonPackages(candidate, input, dependencyRoots, rootExclusions)]
   let image: { tag?: string; id?: string } = targetImage ?? {}
   if (!targetImage && input.resourcesDir) try { image = JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).image ?? {} } catch { /* 运行资源缺失由调用方报告。 */ }
   const matchesTarget = (dependency: DependencyPackage) => !dependency.preparedTarget || !image.id || dependency.preparedTarget.imageId === image.id && dependency.preparedTarget.image === image.tag

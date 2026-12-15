@@ -1,0 +1,52 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { load } from 'js-yaml'
+import { managedProfileBundles } from '../../../../runtime/adapters/dsh-container/profile-bundles.mjs'
+import { assertCandidatePath, nativeHarnessBundle } from '../models/harness-runtime.ts'
+
+export function nativeStandalonePaths(profile: unknown) {
+  const bundle = nativeHarnessBundle(profile)
+  const profileDirectory = dirname(bundle)
+  return {
+    bundle, profileDirectory, presets: `${bundle}/presets`, plugins: `${bundle}/plugins`,
+    profileManifest: `${profileDirectory}/package.json`, profilePatch: `${profileDirectory}/cordis.patch.yml`,
+    bundleManifest: `${bundle}/package.json`, bundlePatch: `${bundle}/cordis.patch.yml`,
+  }
+}
+
+export type NativeStandalonePaths = ReturnType<typeof nativeStandalonePaths>
+
+export function readNativeStandalonePaths(harness: string, profile: string) {
+  const declaration = load(harness) as { schema_version?: string; loadable_assets?: { home?: string; profile?: string } } | undefined
+  if (declaration?.schema_version !== '2.0') return undefined
+  if (declaration.loadable_assets?.home !== 'dsh' || declaration.loadable_assets.profile !== profile) {
+    throw new Error('原生 Harness 的 HOME 与 Profile 须匹配独立包登记')
+  }
+  return nativeStandalonePaths(profile)
+}
+
+export function standaloneSourcePatches(root: string, managed: string, patch: string, native?: NativeStandalonePaths): string[] {
+  return native ? [join(root, native.bundlePatch), join(root, native.profilePatch)]
+    : [join(managed, 'web-profile.seed.patch.yml'), join(managed, patch)]
+}
+
+export function nativeStandaloneProfile(root: string, native: NativeStandalonePaths) {
+  for (const path of ['dsh/AGENTS.md', native.profilePatch, native.bundlePatch]) assertCandidatePath(root, path)
+  for (const path of ['dsh/workspace', 'dsh/presets', 'dsh/managed']) {
+    if (existsSync(join(root, path))) throw new Error(`原生 Harness 包含旧装载目录：${path}`)
+  }
+  const manifest = JSON.parse(readFileSync(assertCandidatePath(root, native.profileManifest), 'utf8'))
+  const bundle = JSON.parse(readFileSync(assertCandidatePath(root, native.bundleManifest), 'utf8'))
+  const names = manifest?.dsh?.profile?.bundles
+  const name = bundle?.name
+  const app = basename(native.profileDirectory) === 'sdk' ? '@deepseek-ai/dsh-sdk-app' : '@deepseek-ai/dsh-web-app'
+  if (typeof name !== 'string' || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)
+    || manifest?.dependencies?.[name] !== 'link:./harness-bundle'
+    || !Array.isArray(names) || names.filter(value => value === name).length !== 1
+    || !names.includes('@deepseek-ai/dsh-base') || !names.includes(app)
+    || bundle?.dsh?.bundle?.patch !== './cordis.patch.yml') {
+    throw new Error('原生 Profile 必须装载 DSH Base、对应 App 和唯一的本地 Harness Bundle')
+  }
+  for (const dependency of managedProfileBundles(manifest)) assertCandidatePath(root, `${native.plugins}/${dependency}/package.json`)
+  return { manifest, name }
+}

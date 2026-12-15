@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { collectEntries, writeChecksums } from '../../manifest.mts'
-import { copyNativeHarness, harnessDigest } from '../layout.mts'
+import { copyNativeHarness, harnessDigest, standaloneManifestPaths } from '../layout.mts'
 import { runtimeDependencies } from '../dependencies.mts'
 import type { AgentPackageManifest, AgentSourceSnapshot } from '../types.mts'
 import { withAgentPackageUpdate } from './update.mts'
@@ -22,8 +22,10 @@ function refreshLockedAgentAssets(root: string, programRoot: string, snapshot: A
 }
 
 function refreshNativeHarness(root: string, programRoot: string, snapshot: AgentSourceSnapshot, manifest: AgentPackageManifest) {
-  if (manifest.source.paths.profilePatch !== `harness/dsh/managed/${snapshot.source.patch}`
-    || manifest.source.paths.preset !== `harness/dsh/presets/${snapshot.source.preset}`) throw new Error('运行入口变化，请重新导出安装包')
+  const layout = standaloneManifestPaths(snapshot.source)
+  if (Object.keys({ ...layout, ...manifest.source.paths }).some(key => layout[key as keyof typeof layout] !== manifest.source.paths[key as keyof typeof layout])) {
+    throw new Error('运行入口变化，请重新导出安装包')
+  }
   const configured = parseEnv(readFileSync(join(root, 'config/deployment.env'), 'utf8')).AGENT_HARNESS_ROOT
   if (configured && resolve(root, configured) !== join(root, 'harness')) throw new Error('当前使用外部 Harness，请直接维护该目录；未覆盖外部资产')
   if (harnessDigest(join(root, 'harness')) !== manifest.source.harnessSha256) throw new Error('安装 Harness 有现场修改或冲突，未覆盖')

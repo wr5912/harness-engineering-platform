@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { preparedBuildNpm } from '../../../platform/build-env.mts'
-import { readRuntimeRole, runtimeDependenciesForRole } from './runtime-role.mts'
+import { readRuntimeRole, runtimeDependenciesForRole, standaloneNativeHomeVersion } from './runtime-role.mts'
 import type { RuntimeRole } from './runtime-role.mts'
 
 export const runtimeFiles = ['standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js', 'model-binding-runtime.js']
@@ -26,7 +26,8 @@ export function stageStandalone(target: string, program = resolve(dirname(fileUR
     || !files.every((name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_-]+\.mjs$/.test(name))) throw new Error(`Web 构建输出清单无效：${manifestPath}；请重新构建 Runtime Web 适配器`)
   mkdirSync(join(target, 'web'), { recursive: true })
   for (const file of ['build.outputs.json', ...files]) cpSync(join(web, file), join(target, 'web', file))
-  writeFileSync(join(target, 'package.json'), JSON.stringify({ private: true, type: 'module' }) + '\n')
+  writeFileSync(join(target, 'package.json'), JSON.stringify({ private: true, type: 'module',
+    ...(role === 'standalone' ? { nativeHarnessHome: standaloneNativeHomeVersion } : {}) }) + '\n')
 }
 
 function projectManagedLock(directory: string) {

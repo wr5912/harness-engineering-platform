@@ -10,6 +10,7 @@ import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
 import { prepareSelectedBusinessBuilds } from '../business-build.mts'
+import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
 
 export function defaultAgentResourcesDir(input: Pick<AgentPackageInput, 'programRoot' | 'arch'>): string {
   return workspaceLocalPath(resolve(input.programRoot), 'deploy-assets', input.arch)
@@ -105,6 +106,7 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
   if (existsSync(target) && (lstatSync(target).isSymbolicLink() || !lstatSync(target).isDirectory())) throw new Error('运行资源目标必须是普通目录')
   const { archive: existingArchive, image: info, tag } = selected ?? selectAgentRuntime(input)
   const offline = hooks.offline ?? (input.mode === 'offline')
+  const nativeHome = runtimeSource(input.assetRoot, input.experimentId).harness_schema_version === '2.0'
   await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.prepare-'))
@@ -117,7 +119,9 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
     } else {
       await saveAgentRuntimeImage(info.id, join(staging, imageArchive), hooks)
     }
-    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id, role: 'standalone', reuseDefault: true }, input.experimentId)
+    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, {
+      archive: join(staging, imageArchive), id: info.id, role: 'standalone', reuseDefault: true, nativeHome,
+    }, input.experimentId)
     const manifest: AgentResourceManifest = { schemaVersion: 2, arch: input.arch, createdAt: new Date().toISOString(),
       image: { tag, id: info.id,
         fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: (info.arch ?? input.arch) as AgentResourceManifest['arch'], archive: imageArchive },

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { parseEnv } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
 import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
@@ -21,6 +22,7 @@ import { agentCommand } from '../agent/process.mts'
 import { preparedBuildNpm } from '../../build-env.mts'
 import { candidateDigest, candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { processBirth } from '../../plugin/src/platform-entry.ts'
+import { nativeHarnessContractPath } from '../../plugin/src/business-asset-contract.ts'
 
 import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
 
@@ -417,6 +419,54 @@ test('未承接的迁移运行声明在独立包预览和打包前明确拒绝�
   assert.throws(() => previewAgentPackage(f.input), /当前.*独立运行包尚未适配/)
   await assert.rejects(packAgent(f.input), /当前.*独立运行包尚未适配/)
   assert.equal(existsSync(join(f.out, 'manifest.json')), false)
+})
+
+test('独立包冻结选定的原生 Profile、Bundle、项目和配置种子', async t => {
+  const f = fixture(t)
+  const profile = 'dsh/profiles/web', bundle = `${profile}/harness-bundle`
+  const name = '@hep-business/alpha'
+  rmSync(join(f.candidate, 'dsh'), { recursive: true })
+  const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    ?? fileURLToPath(new URL('../../../../manager-workspace/business-agents/', import.meta.url))
+  write(join(f.business, nativeHarnessContractPath), readFileSync(join(provider, nativeHarnessContractPath)))
+  write(join(f.candidate, 'harness.yaml'), `schema_version: '2.0'
+agent: {id: alpha, name: 测试助手}
+loadable_assets: {home: dsh, profile: web, preset_id: alpha-main, guard: guard.mjs}
+project_workspace: {path: project}
+`)
+  write(join(f.candidate, 'dsh/AGENTS.md'), '# 独立测试助手\n')
+  write(join(f.candidate, 'dsh/skills/read/SKILL.md'), '# 本地资料查询\n')
+  write(join(f.candidate, 'dsh/profiles/sdk/unused.md'), '# 另一个 Profile\n')
+  write(join(f.candidate, 'deployment.env.example'), 'EXAMPLE_ENDPOINT=http://127.0.0.1:18087\n')
+  write(join(f.candidate, 'project/note.md'), '# 本地资料\n')
+  write(join(f.candidate, profile, 'package.json'), JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } }))
+  write(join(f.candidate, bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  write(join(f.candidate, profile, 'cordis.patch.yml'), '- id: mcp-session-manager\n  config:\n    servers: [{id: fixture, url: http://127.0.0.1:18087/mcp}]\n')
+  write(join(f.candidate, bundle, 'cordis.patch.yml'), '- id: agent-default-model\n  config: {provider: fixture, model: example}\n')
+  write(join(f.candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), '[]\n')
+  write(join(f.candidate, bundle, 'plugins/guard.mjs'), 'export const fixture = true\n')
+
+  const result = await packAgent(f.input)
+  const extracted = join(f.root, 'native-web')
+  zipExtract(result.archive, extracted)
+  assert.equal(result.manifest.source.paths.profileManifest, `harness/${profile}/package.json`)
+  assert.equal(result.manifest.source.paths.preset, `harness/${bundle}/presets/alpha-main/agent.cordis.yml`)
+  assert.equal(result.manifest.source.paths.workspace, 'harness/project')
+  for (const file of ['dsh/AGENTS.md', 'dsh/skills/read/SKILL.md', `${bundle}/plugins/guard.mjs`, 'project/note.md']) {
+    assert.deepEqual(readFileSync(join(extracted, 'harness', file)), readFileSync(join(f.candidate, file)))
+  }
+  assert.equal(existsSync(join(extracted, 'harness/dsh/profiles/sdk')), false)
+  const deployed = parseEnv(readFileSync(join(extracted, 'config/deployment.env'), 'utf8'))
+  assert.equal(deployed.EXAMPLE_ENDPOINT, 'http://127.0.0.1:18087')
+  const seed = JSON.parse(readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8'))
+  assert.equal(seed.mcp.servers[0].url, 'http://127.0.0.1:18087/mcp')
+  assert.deepEqual(seed.modelPatch[0].config, { provider: 'fixture', model: 'example' })
+  const runtime = exportedCompose(extracted).services.dsh
+  assert.ok(runtime.volumes.some(mount => mount.target === `/var/lib/dsh/${bundle.slice('dsh/'.length)}` && mount.read_only))
+  assert.ok(runtime.volumes.some(mount => mount.target === '/var/lib/dsh/skills' && mount.read_only))
+  assert.ok(!runtime.volumes.some(mount => mount.target === '/work/harness/workspace'))
+  assert.ok(runtime.volumes.some(mount => mount.target === '/work/project' && !mount.read_only))
 })
 
 test('资源清单缺少镜像 ID 时使用已核验归档中的实际身份', async t => {

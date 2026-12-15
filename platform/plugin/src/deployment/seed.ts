@@ -6,8 +6,9 @@ import { mcpConfigurationSchemaVersion, readMcpSharedToken } from '../mcp/store.
 import { assertStandaloneVersionSupported } from '../agents/version-source.ts'
 import { runtimeSource } from '../agents/business-source.ts'
 import { workspaceConfigPath } from '../workspace.ts'
-import { bindPublishedMcpConnection, harnessMcpConnections } from '../mcp/connections.ts'
+import { bindPublishedMcpConnection, mcpConnectionsFromPatches } from '../mcp/connections.ts'
 import { runningPlatformEntry } from '../platform-entry.ts'
+import { nativeStandalonePaths, standaloneSourcePatches } from '../standalone/source.ts'
 
 type ModelProjection = (agentId: string, selection?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string) => Promise<{ policy: any; environment: Record<string, string> }>
 
@@ -20,9 +21,10 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
     assertStandaloneVersionSupported(source)
     if (source.agent_id !== input.agent_id) throw new Error('所选版本不属于当前智能体')
     const candidate = join(source.repository_root, source.candidate_root)
+    const native = source.harness_schema_version === '2.0' ? nativeStandalonePaths(source.profile) : undefined
     const environment: Record<string, string> = {}
     const envFile = join(candidate, 'workspace/.env')
-    if (existsSync(envFile)) Object.assign(environment, parseEnv(readFileSync(envFile, 'utf8')))
+    if (!native && existsSync(envFile)) Object.assign(environment, parseEnv(readFileSync(envFile, 'utf8')))
     const ambient = withoutPlatformInjectedModelCredential()
     for (const name of source.optional_env_names ?? []) if (ambient[name] !== undefined) environment[name] = ambient[name]!
     const notices: string[] = []
@@ -34,7 +36,7 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
       signal.throwIfAborted()
       notices.push('当前模型连接未能完整导出，可在目标环境通过 ./dsh-dev configure 配置；本地业务 Provider 仍保留。')
     }
-    const mcp = harnessMcpConnections(join(candidate, 'managed'), source.patch)
+    const mcp = mcpConnectionsFromPatches(standaloneSourcePatches(join(candidate, '..'), join(candidate, 'managed'), source.patch, native))
     const target = options.targetEntry
     const separateTarget = target !== undefined && target !== runningPlatformEntry(assetRoot, options.programRoot)
     const groupUrl = target === undefined ? platformGroupUrl : (id: string) => new URL(`mcp/groups/${id}/v2`, target).href

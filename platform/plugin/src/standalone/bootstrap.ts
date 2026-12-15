@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
@@ -8,12 +8,13 @@ import { Writable } from 'node:stream'
 import { dump, load, DEFAULT_SCHEMA, Type } from 'js-yaml'
 import { configPath, configuredServers, readEnvironment, readStandaloneConfig, runtimeRoot, validateStandaloneConfig, writeStandaloneConfig, type StandaloneConfig } from './config.ts'
 import { migrateStandaloneConnections, missingStandaloneMcpServers } from './connections.ts'
-import { harnessMcpConnections } from '../mcp/connections.ts'
+import { mcpConnectionsFromPatches } from '../mcp/connections.ts'
 import { projectStandaloneBoundary } from '../../../deploy/agent/runtime/projections.mts'
 import { parseHarnessRuntime, projectHarnessPresets } from '../models/harness-runtime.ts'
 import { runtimeInstallationClosure, projectRuntimePackages } from '../../../../runtime/adapters/dsh-container/runtime-packages.mjs'
 import { redactText } from '../redact.ts'
-import { linkManagedProfileBundles, managedProfileBundles } from '../../../../runtime/adapters/dsh-container/profile-bundles.mjs'
+import { compatibleProfileBundles, linkManagedProfileBundles, managedProfileBundles } from '../../../../runtime/adapters/dsh-container/profile-bundles.mjs'
+import { nativeStandaloneProfile, readNativeStandalonePaths, standaloneSourcePatches, type NativeStandalonePaths } from './source.ts'
 
 const patchSchema = DEFAULT_SCHEMA.extend(new (Type as any)('tag:yaml.org,2002:js', { kind: 'scalar', construct: (value: string) => ({ __dshExpression: value }), represent: (value: any) => value.__dshExpression, predicate: (value: any) => Boolean(value && typeof value === 'object' && typeof value.__dshExpression === 'string') }))
 const forbidden = /(?:harness-platform|harness-business-runtime|harness-model-runtime|business-runtime\.js|platform-mcp-manager|business\/mcp-manager|\/business-control\/)/
@@ -36,10 +37,19 @@ function nativeDsh(root: string, name: string) { return join(nativeRoot(root), e
 function runtimeDirectory(root: string) { return process.env.STANDALONE_RUNTIME || join(root, 'runtime') }
 function seedDirectory(root: string) { return join(root, existsSync(join(root, 'config/seed')) ? 'config/seed' : 'config-seed') }
 
+function projectStandaloneFile(source: string, target: string, root: string, copyManifest: boolean) {
+  const result = /\.[mc]?js$/.test(source) ? projectStandaloneBoundary(readFileSync(source, 'utf8'), root) : undefined
+  if (result?.changed) write(target, result.content)
+  else if (copyManifest && basename(source) === 'package.json') cpSync(source, target)
+  else symlinkSync(source, target)
+}
+
 /** 只在 HOME 生成装载投影，原生 Harness 保持只读。 */
-function prepareNativeAssets(root: string, home: string) {
+function prepareNativeAssets(root: string, home: string, native?: NativeStandalonePaths) {
   if (!existsSync(join(root, 'harness/harness.yaml'))) return
-  const managed = join(home, 'standalone/managed'), presets = join(home, 'standalone/presets')
+  const bundle = join(home, 'standalone/native-bundle')
+  const managed = join(home, 'standalone/managed')
+  const presets = native ? join(bundle, 'presets') : join(home, 'standalone/presets')
   function project(source: string, target: string) {
     mkdirSync(target, { recursive: true })
     for (const name of readdirSync(target)) rmSync(join(target, name), { recursive: true, force: true })
@@ -47,25 +57,30 @@ function prepareNativeAssets(root: string, home: string) {
       if (entry.name === 'node_modules') continue
       const from = join(source, entry.name), to = join(target, entry.name)
       if (entry.isDirectory()) project(from, to)
-      else if (entry.isFile()) {
-        const result = /\.[mc]?js$/.test(entry.name) ? projectStandaloneBoundary(readFileSync(from, 'utf8'), root) : undefined
-        if (result?.changed) write(to, result.content)
-        else symlinkSync(from, to)
-      }
+      else if (entry.isFile()) projectStandaloneFile(from, to, root, Boolean(native))
     }
   }
-  project(nativeDsh(root, 'managed'), managed)
-  symlinkSync(join(home, 'profiles/node_modules'), join(managed, 'node_modules'), 'dir')
+  if (native) {
+    nativeStandaloneProfile(nativeRoot(root), native)
+    project(join(nativeRoot(root), native.bundle), bundle)
+    const source = readFileSync(join(nativeRoot(root), native.bundlePatch), 'utf8')
+    const patch = join(bundle, 'cordis.patch.yml')
+    rmSync(patch, { force: true })
+    write(patch, dump(projectManagedPatch(source), { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
+  } else {
+    project(nativeDsh(root, 'managed'), managed)
+    symlinkSync(join(home, 'profiles/node_modules'), join(managed, 'node_modules'), 'dir')
+  }
   const contract = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
   if (contract) {
     const prepared = join(home, 'standalone/.preset-build')
     rmSync(prepared, { recursive: true, force: true })
-    projectHarnessPresets(nativeRoot(root), prepared, contract)
+    projectHarnessPresets(nativeRoot(root), prepared, contract, join(runtimeDirectory(root), 'model-binding-runtime.js'))
     mkdirSync(presets, { recursive: true })
     for (const name of readdirSync(presets)) rmSync(join(presets, name), { recursive: true, force: true })
     cpSync(prepared, presets, { recursive: true })
     rmSync(prepared, { recursive: true, force: true })
-  } else project(nativeDsh(root, 'presets'), presets)
+  } else if (!native) project(nativeDsh(root, 'presets'), presets)
 }
 function prepareSdkExample(root: string, home: string) {
   const app = join(home, 'standalone/sdk-app')
@@ -80,12 +95,15 @@ function prepareRuntimePackages(home: string, anchor: string, runtime: string, s
 }
 export function generateProfile(config: StandaloneConfig, home: string, root: string, updateModel = true) {
   const harnessFile = join(nativeRoot(root), 'harness.yaml')
-  const access = existsSync(harnessFile) ? (load(readFileSync(harnessFile, 'utf8')) as any)?.standalone?.web?.access : undefined
+  const harness = existsSync(harnessFile) ? readFileSync(harnessFile, 'utf8') : undefined
+  const access = harness ? (load(harness) as any)?.standalone?.web?.access : undefined
   if (config.profile !== 'sdk' && access !== undefined && access !== 'anonymous-lan') throw new Error('Harness standalone.web.access 只支持 anonymous-lan')
-  const managed = join(nativeDsh(root, 'managed'), config.profilePatch)
-  const business = projectManagedPatch(readFileSync(managed, 'utf8'))
+  const profile = config.profile ?? 'web'
+  const native = harness ? readNativeStandalonePaths(harness, profile) : undefined
+  const runtimeSource = native ? join(nativeRoot(root), native.profilePatch) : join(nativeDsh(root, 'managed'), config.profilePatch)
+  const business = projectManagedPatch(readFileSync(runtimeSource, 'utf8'))
   const sdk = config.profile === 'sdk'
-  const profileDir = join(home, 'profiles', config.profile ?? 'web')
+  const profileDir = join(home, 'profiles', profile)
   const connection = join(home, 'standalone/connection')
   if (!sdk) {
     // 只替换 Host 认证适配；浏览器继续装载同镜像原生连接及其完整依赖声明。
@@ -126,44 +144,58 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
     { id: 'web', config: { fetchProvider: 'harness-offline-knowledge' } } as any,
   )
   write(join(home, 'standalone/runtime.patch.yml'), dump([...sdkBase, ...business, ...runtimePatch], { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
-  const bundles = ['@deepseek-ai/dsh-base', sdk ? '@deepseek-ai/dsh-sdk-app' : '@deepseek-ai/dsh-web-app']
-  let dependencies: Record<string, string> | undefined
-  const sourceManifest = join(nativeDsh(root, 'managed'), 'web-profile.package.json')
-  if (existsSync(sourceManifest)) {
-    const source = JSON.parse(readFileSync(sourceManifest, 'utf8'))
-    const names = managedProfileBundles(source)
-    linkManagedProfileBundles(join(profileDir, 'node_modules'), names)
-    if (names.length) dependencies = Object.fromEntries(names.map(name => [name, source.dependencies[name]]))
-    bundles.push(...names)
+  if (native) {
+    const { manifest, name } = nativeStandaloneProfile(nativeRoot(root), native)
+    manifest.dsh.profile.bundles = compatibleProfileBundles(manifest.dsh.profile.bundles)
+    const installedBundle = join(profileDir, 'harness-bundle')
+    const links = new Map(managedProfileBundles(manifest).map(bundle => [bundle, join(installedBundle, 'plugins', bundle)]))
+    links.set(name, installedBundle)
+    projectRuntimePackages(join(profileDir, 'node_modules'), links)
+    write(join(profileDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
+  } else {
+    const bundles = ['@deepseek-ai/dsh-base', sdk ? '@deepseek-ai/dsh-sdk-app' : '@deepseek-ai/dsh-web-app']
+    let dependencies: Record<string, string> | undefined
+    const sourceManifest = join(nativeDsh(root, 'managed'), 'web-profile.package.json')
+    if (existsSync(sourceManifest)) {
+      const source = JSON.parse(readFileSync(sourceManifest, 'utf8'))
+      const names = managedProfileBundles(source)
+      linkManagedProfileBundles(join(profileDir, 'node_modules'), names)
+      if (names.length) dependencies = Object.fromEntries(names.map(name => [name, source.dependencies[name]]))
+      bundles.push(...names)
+    }
+    write(join(profileDir, 'package.json'), JSON.stringify({
+      name: 'standalone-agent-profile', private: true, dependencies,
+      dsh: { profile: { bundles, patchReload: 'startup' } },
+    }, null, 2) + '\n')
   }
-  write(join(profileDir, 'package.json'), JSON.stringify({
-    name: 'standalone-agent-profile', private: true, dependencies,
-    dsh: { profile: { bundles, patchReload: 'startup' } },
-  }, null, 2) + '\n')
   // 此处是当前原生模型设置；只在 seed 初始化或 configure 时生成，普通重启不重写。
-  if (updateModel) write(join(home, 'profiles', readStandaloneConfig(home).profile ?? 'web', 'cordis.patch.yml'), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
+  if (updateModel) write(join(profileDir, 'cordis.patch.yml'), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
 }
 export function initializeStandalone({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh', installAnchor = '/opt/dsh/apps/cli/package.json' } = {}) {
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  prepareNativeAssets(root, home)
   const seedFile = join(seedDirectory(root), 'standalone.json')
-  if (existsSync(join(home, 'standalone/initialized.json'))) {
-    prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), readStandaloneConfig(home).profile === 'sdk')
-    const previous = JSON.parse(readFileSync(configPath(home), 'utf8'))
-    const current = migrateStandaloneConnections(previous, nativeDsh(root, 'managed'), () =>
+  const initialized = existsSync(join(home, 'standalone/initialized.json'))
+  const value = JSON.parse(readFileSync(initialized ? configPath(home) : seedFile, 'utf8'))
+  const validated = validateStandaloneConfig(value)
+  const harness = join(nativeRoot(root), 'harness.yaml')
+  const native = existsSync(harness) ? readNativeStandalonePaths(readFileSync(harness, 'utf8'), validated.profile ?? 'web') : undefined
+  const sourcePatches = (patch: string) => standaloneSourcePatches(nativeRoot(root), nativeDsh(root, 'managed'), patch, native)
+  prepareNativeAssets(root, home, native)
+  if (initialized) {
+    prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), validated.profile === 'sdk')
+    const current = migrateStandaloneConnections(value, sourcePatches(validated.profilePatch), () =>
       existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, 'utf8')).mcp?.servers ?? [] : [])
-    if (current !== previous || !current.mcp?.sharedToken) writeStandaloneConfig(validateStandaloneConfig(current), home)
+    if (current !== value || !current.mcp?.sharedToken) writeStandaloneConfig(validateStandaloneConfig(current), home)
     if (current.profile === 'sdk') prepareSdkExample(root, home)
     generateProfile(readStandaloneConfig(home), home, root, false)
     return { initialized: false }
   }
-  const packaged = JSON.parse(readFileSync(seedFile, 'utf8'))
-  const initial = validateStandaloneConfig(migrateStandaloneConnections(packaged, nativeDsh(root, 'managed'), () => packaged.mcp?.servers ?? []))
+  const initial = validateStandaloneConfig(migrateStandaloneConnections(value, sourcePatches(validated.profilePatch), () => value.mcp?.servers ?? []))
   const seed = existsSync(configPath(home)) ? readStandaloneConfig(home) : initial
   const modelFile = join(home, 'profiles', seed.profile ?? 'web', 'cordis.patch.yml')
   seed.modelPatch = existsSync(modelFile) ? load(readFileSync(modelFile, 'utf8'), { schema: patchSchema }) as unknown[] : initial.modelPatch
-  const native = harnessMcpConnections(nativeDsh(root, 'managed'), seed.profilePatch)
-  seed.mcp.servers.push(...missingStandaloneMcpServers(native.servers, seed.mcp.servers, () => initial.mcp.servers))
+  const connections = mcpConnectionsFromPatches(sourcePatches(seed.profilePatch))
+  seed.mcp.servers.push(...missingStandaloneMcpServers(connections.servers, seed.mcp.servers, () => initial.mcp.servers))
   prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), seed.profile === 'sdk')
   const saved = writeStandaloneConfig(seed, home)
   const secret = join(seedDirectory(root), 'environment.llm-api-key')

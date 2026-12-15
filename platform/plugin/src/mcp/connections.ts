@@ -7,6 +7,10 @@ export const COMPOSITION_SERVICE_ID = 'platform-compositions'
 
 /** MCP 连接及工具选择来自所选 Harness 的原生 Profile，不从平台执行配置复制。 */
 export function harnessMcpConnections(managed: string, profilePatch: string) {
+  return mcpConnectionsFromPatches([join(managed, 'web-profile.seed.patch.yml'), join(managed, profilePatch)])
+}
+
+export function mcpConnectionsFromPatches(patches: string[]) {
   const config: any = { servers: [], groups: [] }
   function collect(rows: any[]) {
     for (const row of rows) {
@@ -14,8 +18,7 @@ export function harnessMcpConnections(managed: string, profilePatch: string) {
       if (row?.id === 'mcp-session-manager' || /mcp-manager\.(?:m?js|ts)$/.test(row?.name || '')) Object.assign(config, row.config)
     }
   }
-  for (const file of new Set(['web-profile.seed.patch.yml', profilePatch])) {
-    const path = join(managed, file)
+  for (const path of new Set(patches)) {
     if (!existsSync(path)) continue
     const rows = load(readFileSync(path, 'utf8'), { schema })
     if (Array.isArray(rows)) collect(rows)

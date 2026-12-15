@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readlinkSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dump, load, FAILSAFE_SCHEMA, Type } from 'js-yaml'
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
 import { initializeStandalone, configureStandalone, configureMcpConnection, projectManagedPatch, prepareStandaloneSdk } from '../src/standalone/bootstrap.ts'
@@ -61,6 +61,49 @@ test('新 HOME 原生初始化一次，冻结业务配置保留，模型与 MCP 
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, 'b'.repeat(64))
   assert.match(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), /原生UI保存/)
   assert.equal(existsSync(join(f.home, 'profiles/node_modules/@fixture/cli')), true)
+})
+
+test('原生 Bundle 在独立 HOME 按发行清单装载，重启使用现有模型和 MCP 设置', t => {
+  const f = fixture(t), root = join(f.root, 'harness'), name = '@hep-business/demo'
+  const profile = join(root, 'dsh/profiles/web'), bundle = join(profile, 'harness-bundle')
+  mkdirSync(join(bundle, 'presets/demo'), { recursive: true })
+  writeFileSync(join(root, 'harness.yaml'), "schema_version: '2.0'\nloadable_assets: {home: dsh, profile: web, preset_id: demo}\nrole_instructions: {demo: dsh/AGENTS.md}\n")
+  writeFileSync(join(root, 'dsh/AGENTS.md'), '# 样例助手\n')
+  writeFileSync(join(bundle, 'presets/demo/agent.cordis.yml'), '[]\n')
+  writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-experimental-schedule-bundle', name]
+  writeFileSync(join(profile, 'package.json'), JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' }, dsh: { profile: { bundles } } }))
+  const original = '- id: agent-default-model\n  config: {provider: fixture, model: initial}\n- id: demo-ui\n  name: ./demo.mjs\n'
+  writeFileSync(join(bundle, 'cordis.patch.yml'), original)
+  writeFileSync(join(profile, 'cordis.patch.yml'), '- id: mcp-session-manager\n  name: file:///opt/harness-native-mcp/index.mjs\n  config:\n    servers: [{id: demo, url: http://127.0.0.1:18087/test/mcp}]\n')
+  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify({ ...f.seed, profile: 'web', profilePatch: 'cordis.patch.yml' }))
+
+  assert.equal(initializeStandalone(f).initialized, true)
+  const profileHome = join(f.home, 'profiles/web')
+  assert.deepEqual(JSON.parse(readFileSync(join(profileHome, 'package.json'))).dsh.profile.bundles,
+    ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name])
+  assert.equal(readlinkSync(join(profileHome, 'node_modules', name)), join(profileHome, 'harness-bundle'))
+  const installedBundle = join(f.home, 'standalone/native-bundle/cordis.patch.yml')
+  const installedManifest = join(f.home, 'standalone/native-bundle/package.json')
+  assert.equal(realpathSync(installedManifest), installedManifest)
+  const installedPreset = join(f.home, 'standalone/native-bundle/presets/demo/agent.cordis.yml')
+  const [binding] = load(readFileSync(installedPreset, 'utf8'))
+  assert.equal(binding.id, 'harness-model-binding')
+  assert.equal(fileURLToPath(binding.name), join(f.root, 'runtime/model-binding-runtime.js'))
+  assert.equal(binding.config.presetId, 'demo')
+  assert.equal(readFileSync(join(bundle, 'presets/demo/agent.cordis.yml'), 'utf8'), '[]\n')
+  assert.match(readFileSync(installedBundle, 'utf8'), /demo-ui/)
+  assert.doesNotMatch(readFileSync(installedBundle, 'utf8'), /agent-default-model/)
+  assert.equal(readFileSync(join(bundle, 'cordis.patch.yml'), 'utf8'), original)
+  assert.doesNotMatch(readFileSync(join(f.home, 'standalone/runtime.patch.yml'), 'utf8'), /harness-native-mcp|demo-ui/)
+  const config = readStandaloneConfig(f.home)
+  assert.equal(config.mcp.servers[0].url, 'http://127.0.0.1:18087/test/mcp')
+  config.mcp.servers[0].url = 'http://127.0.0.1:18088/test/mcp'
+  writeStandaloneConfig(config, f.home)
+  writeFileSync(join(profileHome, 'cordis.patch.yml'), '# 已保存的模型设置\n[]\n')
+  assert.equal(initializeStandalone(f).initialized, false)
+  assert.equal(readStandaloneConfig(f.home).mcp.servers[0].url, 'http://127.0.0.1:18088/test/mcp')
+  assert.match(readFileSync(join(profileHome, 'cordis.patch.yml'), 'utf8'), /已保存的模型设置/)
 })
 
 test('缺项使用独立包投影，装载后保留既有 HOME 的 MCP 地址及凭据', t => {

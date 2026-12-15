@@ -104,6 +104,33 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/mcp-manager\.js.*jose/s)
 })
 
+test('仅核对选定原生 Profile 的 Bundle、Skill 和项目依赖', t => {
+  const f = fixture(t)
+  const bundle = 'dsh/profiles/web/harness-bundle'
+  const plugin = `${bundle}/plugins/report`
+  write(join(f.candidate, 'harness.yaml'), `schema_version: '2.0'
+agent: {id: alpha}
+loadable_assets: {home: dsh, profile: web, preset_id: alpha}
+project_workspace: {path: project}
+`)
+  write(join(f.candidate, 'dsh/profiles/web/package.json'), '{"dependencies":{"@hep-business/alpha":"link:./harness-bundle"}}')
+  write(join(f.candidate, 'dsh/profiles/sdk/harness-bundle/plugins/other/index.mjs'), "import 'unused-profile-package'\n")
+  write(join(f.candidate, plugin, 'package.json'), JSON.stringify({ peerDependencies: { zod: '^5.0.0' } }))
+  write(join(f.candidate, plugin, 'index.mjs'), "import 'nanoid'\n")
+  write(join(f.candidate, 'project/report/package.json'), JSON.stringify({ dependencies: { yaml: '^2.8.1' } }))
+  write(join(f.candidate, 'dsh/skills/report/requirements.txt'), 'packaging==25.0\n')
+  catalog(f, { zod: '4.6.6', yaml: '2.8.1' }, 'packaging==25.0\n')
+  assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [{
+    path: `alpha/${plugin}/package.json`, message: 'C-DEP-03 zod 要求 ^5.0.0，锁定 Runtime 4.6.6',
+  }])
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /未锁定第三方导入 nanoid/)
+  write(join(f.candidate, plugin, 'package.json'), JSON.stringify({ peerDependencies: { zod: '^4.6.6' } }))
+  catalog(f, { zod: '4.6.6', yaml: '2.8.1', nanoid: '5.1.6' }, 'packaging==25.0\n')
+  assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data).agentReports, [{
+    agent: 'alpha', source: 'business:alpha', imports: ['nanoid', 'yaml', 'zod'], python: ['packaging==25.0'], problems: [],
+  }])
+})
+
 test('断网探针拒绝镜像安装树中的 MCP 服务端包', t => {
   const f = fixture(t), bin = join(f.root, 'audit-bin')
   write(join(bin, 'npm'), '#!/bin/sh\necho /opt/dsh-standalone/dependencies/node_modules/jose/node_modules/@modelcontextprotocol/server\n', 0o755)

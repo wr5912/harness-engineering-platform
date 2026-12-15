@@ -1,6 +1,8 @@
 export type RuntimeRole = 'managed' | 'standalone'
 
 export const runtimeRoleLabel = 'io.hep.runtime-role'
+export const standaloneNativeHomeVersion = 2
+export const standaloneRuntimeManifest = '/opt/dsh-standalone/package.json'
 
 // 只约束平台附加依赖。锁定 DSH 的原生安装树由上游构建提供。
 export const managedExcludedDependencies = [

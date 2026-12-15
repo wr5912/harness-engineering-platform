@@ -2,9 +2,8 @@ import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mjs'
+import { compatibleProfileBundles, legacyScheduleBundle, linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mjs'
 
-const legacyBundle = '@deepseek-ai/dsh-experimental-schedule-bundle'
 const businessDefaults = '@hep/business-web-defaults'
 
 /** 生成实例 Web Profile 的运行清单，保留业务来源原文件。 */
@@ -14,14 +13,10 @@ export function projectProfile(source: string, target: string, businessWeb = fal
   const configured = manifest.dsh?.profile?.bundles
   if (!businessWeb && !Array.isArray(configured)) return source
   const bundles = configured ?? []
-  const legacyCount = bundles.filter((entry: unknown) => entry === legacyBundle).length
-  if (!businessWeb && !legacyCount) return source
-  if (legacyCount > 1) {
-    throw new Error('Legacy Schedule bundle occurs more than once')
-  }
+  if (!businessWeb && !bundles.includes(legacyScheduleBundle)) return source
   manifest.dsh ??= {}
   manifest.dsh.profile ??= {}
-  manifest.dsh.profile.bundles = bundles.filter((entry: string) => entry !== legacyBundle && entry !== businessDefaults)
+  manifest.dsh.profile.bundles = compatibleProfileBundles(bundles).filter((entry: string) => entry !== businessDefaults)
   if (businessWeb) manifest.dsh.profile.bundles.push(businessDefaults)
   const projected = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`)
   mkdirSync(dirname(target), { recursive: true })

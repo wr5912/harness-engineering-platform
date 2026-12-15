@@ -4,7 +4,8 @@ import { businessAssetRootExclusions } from '../../plugin/src/business-identity.
 import { businessVariantDeclarations } from '../../plugin/src/agents/business-variants.ts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../../plugin/src/workspace.ts'
-import { dependencyPackages, pythonPackages } from './snapshot.mts'
+import { parseHarnessRuntime } from '../../plugin/src/models/harness-runtime.ts'
+import { dependencyPackages, pythonPackages, runtimeDependencyRoots } from './snapshot.mts'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { standardDependencies } from '../../../runtime/adapters/dsh-container/standard-dependencies.mts'
@@ -89,11 +90,13 @@ function runtimeCandidates(programRoot: string, assetRoot: string, scope: Runtim
     const resolved = identity.tag || identity.variantId ? businessSource(assetRoot, source) : undefined
     const root = resolved?.repository_root ?? repository
     const candidate = join(root, resolved?.asset_root ?? path)
-    const harness = load(readFileSync(join(candidate, 'harness.yaml'), 'utf8')) as any
+    const text = readFileSync(join(candidate, 'harness.yaml'), 'utf8')
+    const harness = load(text) as any
     if (harness?.agent?.id !== id) throw new Error(`业务 Harness 与智能体 ID 不一致：${id}`)
-    const extra = harness?.project_workspace?.path
+    const runtime = parseHarnessRuntime(text)
+    const roots = runtimeDependencyRoots(harness.schema_version, harness.loadable_assets?.profile, runtime?.project_workspace?.path)
     return { id, source, candidate, repository, fixedCommit: resolved?.source_commit, fixedSourcePath: resolved?.source_path,
-      rootExclusions: businessAssetRootExclusions(identity.variantId), extra, profileManifest: harness.loadable_assets?.profile_manifest as string | undefined }
+      rootExclusions: businessAssetRootExclusions(identity.variantId), roots, profileManifest: harness.loadable_assets?.profile_manifest as string | undefined }
   })
 }
 
@@ -166,13 +169,13 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
     const range = manifest.dependencies?.[name] ?? manifest.peerDependencies?.[name]
     if (typeof range === 'string') (ranges[name] ??= []).push(range)
   }
-  for (const { id, source, candidate, repository, fixedCommit, fixedSourcePath, rootExclusions, extra, profileManifest } of candidates) {
+  for (const { id, source, candidate, repository, fixedCommit, fixedSourcePath, rootExclusions, roots, profileManifest } of candidates) {
     const input = { programRoot, assetRoot, arch: options.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64') } as AgentPackageInput
     const agentImports = new Set<string>()
     const agentPython = new Set<string>()
     const agentProblems: string[] = []
     const replaced = options.role === 'managed' ? replacedManagedMcpEntries(candidate, profileManifest, load) : new Set()
-    const dependencies = [...dependencyPackages(candidate, input, extra ? [extra] : []), ...pythonPackages(candidate, input, extra ? [extra] : [], rootExclusions)]
+    const dependencies = [...dependencyPackages(candidate, input, roots), ...pythonPackages(candidate, input, roots, rootExclusions)]
     for (const dependency of dependencies) {
       if (dependency.kind === 'python') {
         if (options.reuseDefault && dependency.unresolved) agentProblems.push(`${id}/${dependency.path}: 未解析的 Python 环境声明`)
@@ -194,7 +197,7 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
     for (const file of new Set([...candidateFiles(candidate, ['.venv', 'venv'], rootExclusions), ...generated.files.keys()])) {
       if (!/\.(?:[cm]?js|ts)$/.test(file) || /(?:^|\/)(?:test|tests|__tests__)(?:\/)|\.(?:test|spec)\./.test(file)) continue
       if (replaced.has(file) || generated.missing.has(file) || generated.buildInputs.has(file) || /(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
-      if (!['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])].some(root => file.startsWith(root))) continue
+      if (!roots.some(root => file.startsWith(root + '/'))) continue
       for (const specifier of specifiers(generated.files.get(file)?.sourcePath ?? join(candidate, file))) {
         agentImports.add(specifier)
         const name = modulePackage(specifier)

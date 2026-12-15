@@ -1,11 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
-import { harnessMcpConnections, isPlatformGroupReference } from '../mcp/connections.ts'
+import { mcpConnectionsFromPatches, isPlatformGroupReference } from '../mcp/connections.ts'
 
 const modelSchema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => ({ __dshExpression: value }) }))
 
-export function harnessModelPatch(managed: string, profilePatch: string): any[] {
+export function harnessModelPatch(patches: string[]): any[] {
   const models = new Map<string, any>()
   function collect(rows: any[]) {
     for (const row of rows) {
@@ -13,8 +12,7 @@ export function harnessModelPatch(managed: string, profilePatch: string): any[] 
       if (/^(?:agent-default-model|llm-deepseek|llm-deepseek-account|llm-pi-ai)$/.test(row?.id || '')) models.set(row.id, row)
     }
   }
-  for (const file of new Set(['web-profile.seed.patch.yml', profilePatch])) {
-    const path = join(managed, file)
+  for (const path of new Set(patches)) {
     if (!existsSync(path)) continue
     const rows = load(readFileSync(path, 'utf8'), { schema: modelSchema })
     if (Array.isArray(rows)) collect(rows)
@@ -34,10 +32,10 @@ export function missingStandaloneMcpServers(declared: any[], current: any[], rea
 }
 
 /** 更新已有安装时移除内嵌执行配置，保留用户调整过的连接和凭据。 */
-export function migrateStandaloneConnections(value: any, managed: string, readPackaged: () => any[] = () => []) {
+export function migrateStandaloneConnections(value: any, patches: string[], readPackaged: () => any[] = () => []) {
   if (!['compositions', 'extensions', 'fixedBindings'].some(key => key in value)) return value
   const { compositions: _compositions, extensions: _extensions, fixedBindings: _fixedBindings, ...client } = value
-  const native = harnessMcpConnections(managed, value.profilePatch)
+  const native = mcpConnectionsFromPatches(patches)
   const servers = (value.mcp.servers || []).filter((server: any) => server.id !== 'platform-compositions')
   servers.push(...missingStandaloneMcpServers(native.servers, servers, readPackaged))
   const groups = (value.mcp.groups || []).filter((group: any) => !group.members?.some((member: any) => member.serverId === 'platform-compositions'))
