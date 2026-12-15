@@ -30,7 +30,7 @@ export function exportedCompose(root) {
     '--standalone-root', root, 'up', '--dry-run'])).compose
 }
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
-export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {}) {
+export function fixture(t, arch = 'amd64', id = 'business:alpha', { role, taglessArchive = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'standalone-pack-')), program = join(root, 'program'), data = join(root, 'data'), business = join(root, 'business'), resources = join(root, 'resources'), out = join(root, 'out')
   t.after(() => {
     rmSync(root, { recursive: true, force: true })
@@ -68,7 +68,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: labels } })
   const imageId = hash(config)
   write(join(image, imageId + '.json'), config)
-  write(join(image, 'manifest.json'), JSON.stringify([{ Config: imageId + '.json', RepoTags: [tag], Layers: [] }]))
+  write(join(image, 'manifest.json'), JSON.stringify([{ Config: imageId + '.json', RepoTags: taglessArchive ? [] : [tag], Layers: [] }]))
   mkdirSync(join(resources, 'images'), { recursive: true })
   command('tar', ['-C', image, '-cf', join(resources, 'images/dsh-runtime.tar'), 'manifest.json', imageId + '.json'])
   const dockerFiles = join(root, 'docker-files')

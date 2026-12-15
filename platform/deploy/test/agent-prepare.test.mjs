@@ -9,6 +9,19 @@ import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { spawnSync } from 'node:child_process'
 import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 
+test('同一平台镜像的原始归档可再次登记，但重新归档的字节不能替换原件', async t => {
+  const f = fixture(t), original = f.platformArchive
+  const replacement = join(f.root, 'repacked-runtime.tar'), config = `${original.id.slice(7)}.json`
+  command('tar', ['-C', join(f.root, 'image'), '-cf', replacement, config, 'manifest.json'])
+  assert.notDeepEqual(readFileSync(replacement), readFileSync(original.path))
+  assert.equal(retainPlatformRuntimeArchive(f.data, original, original.path).sha256, original.sha256)
+  assert.throws(() => retainPlatformRuntimeArchive(f.data, original, replacement), /已登记的原始归档 SHA-256/)
+
+  const prepared = await prepareAgentResources(f.input)
+  assert.equal(prepared.manifest.image.archiveSha256, original.sha256)
+  await assert.rejects(prepareAgentResources({ ...f.input, imageArchive: replacement }), /原始文件.*SHA-256/)
+})
+
 test('在线独立准备拦截异架构和不同 ID 的归档，缺少平台默认时不触发替代构建', async t => {
   const f = fixture(t), registry = join(f.data, '.hep/state/runtime-images/registry.json')
   const state = JSON.parse(readFileSync(registry, 'utf8'))
@@ -199,11 +212,8 @@ test('实际归档首次准备中取消时保留已下载归档且不留下清�
 })
 
 test('实际ID归档没有RepoTags时准备与独立包仅记录实际ID，不冒用来源或缓存tag', async t => {
-  const f = fixture(t), resourceFile = join(f.resources, 'resources.json'), image = JSON.parse(readFileSync(resourceFile, 'utf8')).image
-  const config = image.id.slice('sha256:'.length) + '.json'
-  write(join(f.root, 'image/manifest.json'), JSON.stringify([{ Config: config, RepoTags: [], Layers: [] }]))
-  command('tar', ['-C', join(f.root, 'image'), '-cf', join(f.resources, image.archive), 'manifest.json', config])
-  retainPlatformRuntimeArchive(f.data, image, join(f.resources, image.archive))
+  const f = fixture(t, 'amd64', 'business:alpha', { taglessArchive: true })
+  const resourceFile = join(f.resources, 'resources.json'), image = JSON.parse(readFileSync(resourceFile, 'utf8')).image
   const prepared = await prepareAgentResources(f.input)
   assert.equal(prepared.manifest.image.id, image.id)
   assert.equal(prepared.manifest.image.tag, image.id)

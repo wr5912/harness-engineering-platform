@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { openConfigLock, tryConfigLock } from '../env/file-lock.mts'
 import { workspaceLocalPath } from '../paths.mts'
 import { agentCommand } from './agent/process.mts'
 import { inspectImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
@@ -10,7 +11,8 @@ const imageIdentity = /^sha256:[a-f0-9]{64}$/
 const fileDigest = /^[a-f0-9]{64}$/
 const fingerprintLabel = 'org.harness-engineering-platform.dsh.image-build-fingerprint'
 
-type ArchiveProof = { id: string; arch: Arch; fingerprint: string; sha256: string }
+type ArchiveIdentity = { id: string; arch: Arch; fingerprint: string }
+type ArchiveProof = ArchiveIdentity & { sha256: string }
 
 function archiveDirectory(dataRoot: string, id: string) {
   if (!imageIdentity.test(id)) throw new Error('必须提供标准 Runtime 的完整 Image ID')
@@ -23,8 +25,19 @@ function assertArchiveFile(path: string, expected: string) {
   }
 }
 
+function readArchiveProof(receipt: string, expected: ArchiveIdentity): ArchiveProof | undefined {
+  const stat = lstatSync(receipt, { throwIfNoEntry: false })
+  if (!stat) return
+  if (!stat.isFile() || realpathSync(receipt) !== receipt) throw new Error('平台标准 Runtime 归档登记须为原始文件')
+  const proof = JSON.parse(readFileSync(receipt, 'utf8')) as ArchiveProof
+  if (proof.id !== expected.id || proof.arch !== expected.arch || proof.fingerprint !== expected.fingerprint || !fileDigest.test(proof.sha256)) {
+    throw new Error('归档登记与平台默认标准 Runtime 的身份不一致')
+  }
+  return proof
+}
+
 /** 平台发布或导入入口保存原归档字节，并按不可变镜像身份登记。 */
-export function retainPlatformRuntimeArchive(dataRoot: string, expected: { id: string; arch: Arch; fingerprint: string },
+export function retainPlatformRuntimeArchive(dataRoot: string, expected: ArchiveIdentity,
   archive: string, manifestSha256?: string) {
   const source = resolve(archive)
   if (!imageIdentity.test(expected.fingerprint) || !lstatSync(source, { throwIfNoEntry: false })?.isFile()
@@ -36,36 +49,42 @@ export function retainPlatformRuntimeArchive(dataRoot: string, expected: { id: s
   if (manifestSha256 !== undefined && sha256 !== manifestSha256) throw new Error('平台镜像归档与随包清单的 SHA-256 不一致')
   const directory = archiveDirectory(dataRoot, expected.id)
   const target = join(directory, `${sha256}.tar`)
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
   const proof: ArchiveProof = { id: expected.id, arch: expected.arch, fingerprint: expected.fingerprint, sha256 }
   const suffix = `.${randomUUID()}.partial`
   const temporaryArchive = target + suffix
   const receipt = join(directory, 'archive.json')
   const temporaryReceipt = receipt + suffix
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const lock = openConfigLock(join(directory, 'archive.lock'))
   try {
-    if (!existsSync(target)) {
+    if (!tryConfigLock(lock)) throw new Error('同一标准 Runtime 的原始归档正在登记，请重试')
+    const registered = readArchiveProof(receipt, expected)
+    if (registered && registered.sha256 !== sha256) {
+      throw new Error(`镜像归档与已登记的原始归档 SHA-256 不一致：${registered.sha256}`)
+    }
+    if (!lstatSync(target, { throwIfNoEntry: false })) {
       copyFileSync(source, temporaryArchive, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
       assertArchiveFile(temporaryArchive, sha256)
       renameSync(temporaryArchive, target)
     } else assertArchiveFile(target, sha256)
-    writeFileSync(temporaryReceipt, JSON.stringify(proof) + '\n', { mode: 0o600, flag: 'wx' })
-    renameSync(temporaryReceipt, receipt)
+    if (!registered) {
+      writeFileSync(temporaryReceipt, JSON.stringify(proof) + '\n', { mode: 0o600, flag: 'wx' })
+      renameSync(temporaryReceipt, receipt)
+    }
   } finally {
-    rmSync(temporaryArchive, { force: true })
-    rmSync(temporaryReceipt, { force: true })
+    try {
+      rmSync(temporaryArchive, { force: true })
+      rmSync(temporaryReceipt, { force: true })
+    } finally { closeSync(lock) }
   }
   return { ...proof, path: target }
 }
 
 /** 独立交付只能使用已登记归档。显式路径可以指向同一份字节的另一份副本。 */
-export function platformRuntimeArchive(dataRoot: string, expected: { id: string; arch: Arch; fingerprint: string }, archive?: string) {
+export function platformRuntimeArchive(dataRoot: string, expected: ArchiveIdentity, archive?: string) {
   const directory = archiveDirectory(dataRoot, expected.id)
-  const receipt = join(directory, 'archive.json')
-  if (!existsSync(receipt)) throw new Error('平台默认标准 Runtime 尚未登记原始归档，请通过平台镜像导入入口登记已有归档')
-  const proof = JSON.parse(readFileSync(receipt, 'utf8')) as ArchiveProof
-  if (proof.id !== expected.id || proof.arch !== expected.arch || proof.fingerprint !== expected.fingerprint || !fileDigest.test(proof.sha256)) {
-    throw new Error('归档登记与平台默认标准 Runtime 的身份不一致')
-  }
+  const proof = readArchiveProof(join(directory, 'archive.json'), expected)
+  if (!proof) throw new Error('平台默认标准 Runtime 尚未登记原始归档，请通过平台镜像导入入口登记已有归档')
   const path = archive ? resolve(archive) : join(directory, `${proof.sha256}.tar`)
   assertArchiveFile(path, proof.sha256)
   return { ...proof, path }
