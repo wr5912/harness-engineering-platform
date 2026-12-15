@@ -112,7 +112,7 @@ test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工�
 test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构建仍可运行', async t => {
   const { program, data, home, env } = isolatedWorkspace(t, 'hep-env-lifecycle-pnpm-')
   const lockDir = join(program, 'runtime/adapters/dsh-container')
-  const service = join(data, '.local/platform-service')
+  const service = join(data, '.hep/state/platform-service')
   for (const directory of [lockDir, service, join(data, 'config')]) mkdirSync(directory, { recursive: true })
   writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-pnpm-lifecycle-test"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')

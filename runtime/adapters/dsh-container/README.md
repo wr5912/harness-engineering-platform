@@ -84,7 +84,7 @@ platform/hep image verify-tools --arch amd64 --json
 | `/opt/dsh-managed` | `dsh/managed` | 只读 |
 | `/work/reference` | `agents/<agent-id>` | 不挂载 |
 | `/work/eval-input` | 显式声明的被测输入根 | 仅在显式声明时只读 |
-| `/var/lib/dsh` | `<数据根>/.local/instances/<name>/dsh-home` | 运行状态可写 |
+| `/var/lib/dsh` | `<数据根>/.hep/state/instances/<name>/dsh-home` | 运行状态可写 |
 | `/opt/harness-config/sites.json` | `<数据根>/config/sites.json` | 只读 |
 
 声明迁移运行配置的来源会额外挂载只读 Candidate 和只读 Preset 投影；`project_workspace` 在实例状态目录生成独立持久可写副本，作为 `/work/project` 的业务 cwd。角色正文仍从只读 Candidate 引用。同来源重启保留项目编辑；跨来源复用持久项目时核对来源回执。模型绑定、角色指令和依赖准备合同统一见[外部智能体迁移](../../../docs/platform-design/02_系统架构与部署设计.md#外部智能体迁移)。
@@ -262,7 +262,7 @@ API 等待或导出失败后，通过原生 `session/cancel` 取消该次提示�
 
 为避开 `read` 的行数、单行和字节上限，适配层在 Run 内生成带原文件路径、字节数和 SHA-256 的 JSON/JSONL 语义无损材料分片，并对重复的大型工具结果按内容摘要引用；效果输入投影另行注明省略源码的范围，不冒称完整锁文件副本。原文件仍是事实源，报告也只引用原文件。执行器核对每次工具调用与原生回执的关联，对两项任务分别验证必读分片的逐行覆盖。read 的原生参数错误只有在同一文件后续成功重读时才允许恢复；失败尝试保留在轨迹与阅读记录中，不计覆盖。其他工具错误、未恢复的读取、漏读或路由漂移使对应任务未完成。缺口可以同时引用支持 Case 与反例 Case 的原始证据；空 `tools.jsonl` 是“未调用工具”的有效证据，其他材料证据必须非空。`evaluation-judge` 与 `scenario-analysis` 都是评测适配层 Harness，不属于被测 Candidate；`.agents/skills/research-eval` 只指导仓库研发流程，不会被 DSH 评审实例装载。技术装载、合同和工具链检查由运行前的项目与 Experiment 校验承担，不是业务 Case。认证 URL 只经进程标准输入交给执行器，不写入 Run 或普通输出；无论成功、失败或中断都清理本次执行；独立评测实例尝试停止，指定的既有实例保持运行，仅清理本次 Case 的会话。
 
-评测可选 `--source-ref git:<40位提交>`，从同一提交读取 Candidate、角色绑定与 Case；固定文件物化到数据根 `.local/evaluation-sources/`，Run 仍写入原 Experiment，不覆盖当前工作树。`--mcp-fixture <JSON文件>` 仅为本次被测 Runtime 提供明确的 Mock 连接映射：`{schema_version:1,mode:"mock",connections:[{server_id,original_url,url,enabled?}]}`。映射必须匹配来源中的原地址，保留工具名称与选择范围，不携带原目标凭据。平台 `eval/preview`、`eval/start` 对应参数为 `source_ref` 和 `mcp_fixture` 对象。Run 保存映射原字节、SHA-256 和源／目标地址；比较必须使用相同映射摘要，报告明确标记 Mock 环境。省略参数时继续使用当前来源和连接。
+评测可选 `--source-ref git:<40位提交>`，从同一提交读取 Candidate、角色绑定与 Case；固定文件物化到数据根 `.hep/state/evaluation-sources/`，Run 仍写入原 Experiment，不覆盖当前工作树。`--mcp-fixture <JSON文件>` 仅为本次被测 Runtime 提供明确的 Mock 连接映射：`{schema_version:1,mode:"mock",connections:[{server_id,original_url,url,enabled?}]}`。映射必须匹配来源中的原地址，保留工具名称与选择范围，不携带原目标凭据。平台 `eval/preview`、`eval/start` 对应参数为 `source_ref` 和 `mcp_fixture` 对象。Run 保存映射原字节、SHA-256 和源／目标地址；比较必须使用相同映射摘要，报告明确标记 Mock 环境。省略参数时继续使用当前来源和连接。
 
 `dsh-eval --run-id run-<UUIDv4>` 将预分配编号传给 Run 初始化；省略时仍自动生成。平台使用方式及创建失败、旧数据和恢复边界统一见[评测运行合同](../../../docs/platform-design/04_核心业务闭环与服务接口.md#评测运行身份与恢复)。
 
@@ -306,7 +306,7 @@ API 通道退出码 `0` 表示锁定 Case 均得到 `passed`；`1` 表示运行�
 
 根页面 `/` 与缺少尾斜杠的基址返回 `302` 并保留查询参数；旧根路径的 API、MCP、插件资源和连接入口返回失败，不重定向协议请求。容器中的 MCP 管理及 MCP 端点随站点基址迁移，现有摸底插件暂时保留；以后由平台统一配置的功能不在本次实现范围。
 
-实例配置与 `instance.json` 默认写在 `<数据根>/.local/instances/<name>/`。显式覆盖按 `HARNESS_INSTANCE_STATE_ROOT`、`$XDG_STATE_HOME/dsh-dev` 的顺序优先；未设置覆盖时始终使用数据工作区。实例状态记录来源、模式、挂载路径、环境变量**名称**、镜像身份及 `web_base_path` 等非秘密元数据，不含 Token。渲染保留只读根文件系统、UID/GID 1000、能力裁剪和无端口发布，只把主 `dsh` 服务切到 host 网络。尚未重启的历史实例按登记的旧基址继续运维；历史 Token 入口只读取本次进程启动后的日志并做 Token→Cookie→站点页面探针。非交互标准输出必须显式加 `--non-interactive`，不把 Token 写进状态文件、普通日志或证据。API 评测执行器支持新站点地址与历史 Token 握手，并保留 URL 中的站点路径。
+实例配置与 `instance.json` 默认写在 `<数据根>/.hep/state/instances/<name>/`。显式覆盖按 `HARNESS_INSTANCE_STATE_ROOT`、`$XDG_STATE_HOME/dsh-dev` 的顺序优先；未设置覆盖时始终使用数据工作区。实例状态记录来源、模式、挂载路径、环境变量**名称**、镜像身份及 `web_base_path` 等非秘密元数据，不含 Token。渲染保留只读根文件系统、UID/GID 1000、能力裁剪和无端口发布，只把主 `dsh` 服务切到 host 网络。尚未重启的历史实例按登记的旧基址继续运维；历史 Token 入口只读取本次进程启动后的日志并做 Token→Cookie→站点页面探针。非交互标准输出必须显式加 `--non-interactive`，不把 Token 写进状态文件、普通日志或证据。API 评测执行器支持新站点地址与历史 Token 握手，并保留 URL 中的站点路径。
 
 需要浏览器麦克风的插件在局域网使用时，页面还须由浏览器认可的 HTTPS 入口提供；局域网 IP 上的纯 HTTP 页面没有麦克风所需的安全上下文。本机 `localhost` 页面可以直接使用麦克风。
 

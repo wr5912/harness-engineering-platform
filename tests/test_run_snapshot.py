@@ -132,7 +132,7 @@ def independent_evaluation_fixture(tmp_path):
         "origin_workspace_id": "workspace-origin-fixture", "authorized_manifests": {asset_id: approval},
     }}
     (tmp_path / "workspace.json").write_text(json.dumps(descriptor), encoding="utf-8")
-    path = tmp_path / ".local/independent-evaluation" / asset_id
+    path = tmp_path / ".hep/state/independent-evaluation" / asset_id
     path.mkdir(mode=0o700, parents=True)
     for name, content in [("manifest.json", manifest), ("evaluation.md", body)]:
         file = path / name

@@ -115,7 +115,7 @@ test('组合发现、调用、状态、明细和报告全部请求远端平台�
   assert.deepEqual(calls.map(call => call.name), names)
   assert.equal(f.ctx.get('platformMcp'), undefined)
   assert.equal(f.ctx.get('standaloneBindings'), undefined)
-  await assert.rejects(readFile(join(f.home, 'mcp/.local/runs/platform-run.json')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(f.home, '.hep/state/mcp/runs/platform-run.json')), { code: 'ENOENT' })
 })
 
 test('按名称选择分组工具时，原生客户端发现与调用使用相同挂载范围', async t => {

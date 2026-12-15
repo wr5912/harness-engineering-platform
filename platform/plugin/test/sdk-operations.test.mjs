@@ -8,7 +8,7 @@ import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures
 isolateBusinessEnvironment(test)
 
 const program = resolve(new URL('../../../', import.meta.url).pathname)
-const base = join(program, '.local/sdk-operation-tests')
+const base = join(program, '.hep/state/sdk-operation-tests')
 mkdirSync(base, { recursive: true })
 const compiled = mkdtempSync(join(base, 'compiled-'))
 await build({ entryPoints: [new URL('../src/sdk/operations.ts', import.meta.url).pathname], outfile: join(compiled, 'operations.mjs'), bundle: true, platform: 'node', format: 'esm' })
@@ -25,7 +25,7 @@ function fixture(t, { slow = false, fail = false, linger = false, modelPolicy } 
   writeFileSync(join(candidate, 'sdk/README.md'), '# SDK 接入\n唯一指南正文。\n')
   writeFileSync(join(candidate, 'sdk/example.ts'), "import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'\n")
   const cli = join(root, 'fake-cli.py')
-  writeFileSync(cli, `import json,sys,time,signal,os\nfrom pathlib import Path\na=sys.argv\nif 'stop' in a: sys.exit(0)\np=Path(${JSON.stringify(root)})/'calls'\np.write_text(p.read_text()+'1' if p.exists() else '1')\nreg=Path(os.environ['HARNESS_ASSET_ROOT'])/'.local/instances/sdk-demo'\nreg.mkdir(parents=True,exist_ok=True)\n(reg/'instance.json').write_text(json.dumps({'profile':'sdk','source_id':'${source}','sdk_operation_id':os.environ.get('HARNESS_SDK_OPERATION_ID'),'asset_root':os.environ['HARNESS_ASSET_ROOT']}))\nprint(json.dumps({'event':'started'}),flush=True)\nsignal.signal(signal.SIGTERM,lambda *_:sys.exit(0))\ntime.sleep(${slow ? '20' : '0.1'})\n${fail ? "print(json.dumps({'profile':'sdk','name':'sdk-demo','status':'failed','message':os.environ.get('SDK_TEST_KEY','failure')}),flush=True);sys.exit(1)" : "print(json.dumps({'name':'sdk-demo','profile':'sdk','status':'completed','session_id':'session-sdk-test','final_response':'SDK调用完成'}),flush=True)"}\n`)
+  writeFileSync(cli, `import json,sys,time,signal,os\nfrom pathlib import Path\na=sys.argv\nif 'stop' in a: sys.exit(0)\np=Path(${JSON.stringify(root)})/'calls'\np.write_text(p.read_text()+'1' if p.exists() else '1')\nreg=Path(os.environ['HARNESS_ASSET_ROOT'])/'.hep/state/instances/sdk-demo'\nreg.mkdir(parents=True,exist_ok=True)\n(reg/'instance.json').write_text(json.dumps({'profile':'sdk','source_id':'${source}','sdk_operation_id':os.environ.get('HARNESS_SDK_OPERATION_ID'),'asset_root':os.environ['HARNESS_ASSET_ROOT']}))\nprint(json.dumps({'event':'started'}),flush=True)\nsignal.signal(signal.SIGTERM,lambda *_:sys.exit(0))\ntime.sleep(${slow ? '20' : '0.1'})\n${fail ? "print(json.dumps({'profile':'sdk','name':'sdk-demo','status':'failed','message':os.environ.get('SDK_TEST_KEY','failure')}),flush=True);sys.exit(1)" : "print(json.dumps({'name':'sdk-demo','profile':'sdk','status':'completed','session_id':'session-sdk-test','final_response':'SDK调用完成'}),flush=True)"}\n`)
   let worker = join(compiled, 'worker.mjs')
   if (linger) {
     const entry = join(root, 'worker.mjs')
@@ -85,7 +85,7 @@ test('调试错误保留失败，模型环境凭据不进入操作记录', async
   await fx.rpc('start', request('sdk-failed-1'))
   const done = await terminal(fx.rpc, 'sdk-failed-1')
   assert.equal(done.status, 'failed'); assert.match(done.error, /REDACTED/)
-  assert.equal(readFileSync(join(fx.root, '.local/sdk-operations/sdk-failed-1/operation.json'), 'utf8').includes(secret), false)
+  assert.equal(readFileSync(join(fx.root, '.hep/state/sdk-operations/sdk-failed-1/operation.json'), 'utf8').includes(secret), false)
 })
 
 test('指南读取所选版本唯一资产并提供工作区身份，无效路径不产生操作', async t => {
@@ -103,11 +103,11 @@ test('Web版本拒绝SDK调用，持久运行记录丢进程后标记未知且�
   const file = join(fx.candidate, 'harness.yaml')
   writeFileSync(file, readFileSync(file, 'utf8').replace('profile: sdk', 'profile: web'))
   assert.equal((await fx.rpc('start', request('sdk-wrong-profile'))).ok, false)
-  const directory = join(fx.root, '.local/sdk-operations/sdk-lost-1')
+  const directory = join(fx.root, '.hep/state/sdk-operations/sdk-lost-1')
   mkdirSync(directory, { recursive: true })
   const guideFile = readFileSync(file, 'utf8').replace('profile: web', 'profile: sdk'); writeFileSync(file, guideFile)
   const guide = await fx.rpc('guide', { source })
-  const instance = join(fx.root, '.local/instances/sdk-demo'); mkdirSync(instance, { recursive: true }); writeFileSync(join(instance, 'instance.json'), JSON.stringify({ profile: 'sdk', source_id: source, sdk_operation_id: 'sdk-lost-1', asset_root: fx.root }))
+  const instance = join(fx.root, '.hep/state/instances/sdk-demo'); mkdirSync(instance, { recursive: true }); writeFileSync(join(instance, 'instance.json'), JSON.stringify({ profile: 'sdk', source_id: source, sdk_operation_id: 'sdk-lost-1', asset_root: fx.root }))
   writeFileSync(join(directory, 'operation.json'), JSON.stringify({ id: 'sdk-lost-1', workspace_id: guide.value.workspace_id, instance_id: 'sdk-demo', source, status: 'running', worker_pid: 99999999, created_at: new Date().toISOString(), events: [] }))
   assert.equal((await fx.rpc('status', { operation_id: 'sdk-lost-1' })).value.status, 'unknown')
   assert.equal((await fx.rpc('start', request('sdk-new-after-lost'))).ok, false)
@@ -118,10 +118,10 @@ test('旧SDK操作不能停止后来同名的Web实例或另一SDK执行代次',
   const fx = fixture(t, { linger: true })
   await fx.rpc('start', request('sdk-old-operation'))
   await terminal(fx.rpc, 'sdk-old-operation')
-  const directory = join(fx.root, '.local/sdk-operations/sdk-old-operation')
+  const directory = join(fx.root, '.hep/state/sdk-operations/sdk-old-operation')
   const operation = JSON.parse(readFileSync(join(directory, 'operation.json'), 'utf8'))
   operation.status = 'unknown'; writeFileSync(join(directory, 'operation.json'), JSON.stringify(operation))
-  const manifestFile = join(fx.root, '.local/instances/sdk-demo/instance.json')
+  const manifestFile = join(fx.root, '.hep/state/instances/sdk-demo/instance.json')
   for (const replacement of [{ profile: 'web', sdk_operation_id: 'sdk-old-operation' }, { profile: 'sdk', sdk_operation_id: 'sdk-new-operation' }]) {
     writeFileSync(manifestFile, JSON.stringify({ ...replacement, source_id: source, asset_root: fx.root }))
     const stopped = await fx.rpc('stop', { operation_id: 'sdk-old-operation' })
@@ -164,7 +164,7 @@ test('执行进程丢失完成回执时保持结果未知，官方自定义Sessi
 
 test('复用已完成实例在准备阶段立即停止，只结束本次CLI而不停止旧代次', async t => {
   const fx = fixture(t)
-  const instance = join(fx.root, '.local/instances/sdk-demo')
+  const instance = join(fx.root, '.hep/state/instances/sdk-demo')
   mkdirSync(instance, { recursive: true })
   const old = { profile: 'sdk', source_id: source, sdk_operation_id: 'old-completed-operation', status: 'completed', asset_root: fx.root }
   writeFileSync(join(instance, 'instance.json'), JSON.stringify(old))
@@ -210,7 +210,7 @@ test('SDK stderr跨UTF8字节解码并在完整诊断上脱敏，不把未知写
   const done = await terminal(fx.rpc, 'sdk-stderr-utf8')
   assert.equal(done.status, 'unknown'); assert.match(done.error, /中文诊断😀/)
   assert.equal(done.error.includes(secret), false)
-  assert.equal(readFileSync(join(fx.root, '.local/sdk-operations/sdk-stderr-utf8/operation.json'), 'utf8').includes(secret), false)
+  assert.equal(readFileSync(join(fx.root, '.hep/state/sdk-operations/sdk-stderr-utf8/operation.json'), 'utf8').includes(secret), false)
 })
 
 

@@ -41,14 +41,14 @@ async function waitFor(fn, accept) {
   assert.fail(JSON.stringify(value))
 }
 const accepted = async (jobs, payload = base) => jobs.start({ ...payload, run_id: jobs.reserve(payload).run_id })
-const statePath = (root, id) => join(root, '.local/evaluation-jobs', `${id}.json`)
+const statePath = (root, id) => join(root, '.hep/state/evaluation-jobs', `${id}.json`)
 function seedLegacy(fx, extra = {}, id = randomUUID()) {
   const identity = { schemaVersion: 1, id: `workspace-${randomUUID()}`, legacyRoots: [] }
   if (!existsSync(join(fx.root, 'workspace.json'))) writeFileSync(join(fx.root, 'workspace.json'), JSON.stringify(identity))
   const workspace = JSON.parse(readFileSync(join(fx.root, 'workspace.json'), 'utf8'))
   const job = { job_id: id, workspace_id: workspace.id, asset_root: fx.root, source, cases: base.cases,
     status: 'failed', started_at: '2026-10-30T00:00:00Z', updated_at: '2026-10-30T00:00:00Z', stdout: '', stderr: '', pid: 2147483647, process_start: '1', exit_code: 2, ...extra }
-  mkdirSync(join(fx.root, '.local/evaluation-jobs'), { recursive: true })
+  mkdirSync(join(fx.root, '.hep/state/evaluation-jobs'), { recursive: true })
   writeFileSync(statePath(fx.root, id), JSON.stringify(job)); return job
 }
 function seedRun(fx, id, { status = 'completed', jobId, inputs = {} } = {}) {
@@ -176,7 +176,7 @@ test('PostgreSQL 切换后使用归档回读终态 Run，旧控制回执保留�
     instance_owned: true, instance_stopped: true, cleanup_complete: true })))
   renameSync(originalRun, join(fx.root, 'already-archived'))
   let owner = 'sealed'
-  const jobs = fx.create({ staging: join(fx.root, '.local/evaluation-staging'), cleanup: () => assert.fail('不能清理既有控制回执'),
+  const jobs = fx.create({ staging: join(fx.root, '.hep/state/evaluation-staging'), cleanup: () => assert.fail('不能清理既有控制回执'),
     archived: async id => {
       assert.equal(id, runId)
       if (owner === 'unavailable') throw new Error('数据库连接不可用')
@@ -291,7 +291,7 @@ test('旧Run与独立CLI Run直接按真实RunID读取，不要求控制记录�
   const fx = await fixture(t), id = `run-${randomUUID()}`, run = seedRun(fx, id)
   const before = readFileSync(join(run, 'run.yaml'))
   assert.equal(fx.create().status(id).run_id, id)
-  assert.equal(existsSync(join(fx.root, '.local/evaluation-jobs')), false)
+  assert.equal(existsSync(join(fx.root, '.hep/state/evaluation-jobs')), false)
   assert.deepEqual(readFileSync(join(run, 'run.yaml')), before)
 })
 
@@ -317,7 +317,7 @@ test('历史Run按显式冻结关联读取，空证据保持未知且不依赖�
   const id = `run-${randomUUID()}`, run = seedRun(fx, id, { status: 'failed', jobId: old.job_id })
   const manifest = JSON.parse(readFileSync(join(run, 'run.yaml'), 'utf8'))
   Object.assign(manifest, { recovery_note: '原冻结输入和执行记录为空，仅恢复身份与失败状态。',
-    recovery_source: `.local/evaluation-jobs/${old.job_id}.json`,
+    recovery_source: `.hep/state/evaluation-jobs/${old.job_id}.json`,
     recovery_source_sha256: createHash('sha256').update(readFileSync(statePath(fx.root, old.job_id))).digest('hex') })
   writeFileSync(join(run, 'run.yaml'), JSON.stringify(manifest))
   for (const name of ['inputs.lock.json', 'execution.json']) writeFileSync(join(run, name), '')
@@ -425,7 +425,7 @@ test('接管已结束的自有初始化组可清理半成品，无终止依据�
   writeFileSync(join(fx.root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-recovery', legacyRoots: [] }))
   state.workspace_id = 'workspace-recovery'
   const folder = join(fx.root, `evolution/runs`, state.run_id)
-  mkdirSync(folder, { recursive: true }); mkdirSync(join(fx.root, '.local/evaluation-jobs'), { recursive: true })
+  mkdirSync(folder, { recursive: true }); mkdirSync(join(fx.root, '.hep/state/evaluation-jobs'), { recursive: true })
   writeFileSync(join(folder, '.initialization.json'), JSON.stringify({ schema_version: '1.0', run_id: state.run_id,
     workspace_id: state.workspace_id, asset_root: fx.root, pid: 2147483647, process_start: '1', request_sha256: state.request_sha256 }))
   writeFileSync(statePath(fx.root, state.run_id), JSON.stringify(state))

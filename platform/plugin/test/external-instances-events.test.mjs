@@ -28,8 +28,8 @@ test('同目录的MCP、接入登记及策略都通知；首次身份目录创�
     assert.equal(JSON.stringify(event).includes('secret'), false)
   }
   const event = await changed(() => {
-    mkdirSync(join(root, '.local/agent-access'), { recursive: true })
-    writeFileSync(join(root, '.local/agent-access/state.json'), JSON.stringify({ secret: 'must-not-be-broadcast' }))
+    mkdirSync(join(root, '.hep/state/agent-access'), { recursive: true })
+    writeFileSync(join(root, '.hep/state/agent-access/state.json'), JSON.stringify({ secret: 'must-not-be-broadcast' }))
   })
   assert.ok(event.domains.includes('instances'))
   assert.equal(JSON.stringify(event).includes('must-not-be-broadcast'), false)

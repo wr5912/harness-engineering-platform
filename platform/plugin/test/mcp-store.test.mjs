@@ -141,10 +141,10 @@ test('MCP 保存原子替换单文件，旧 inode 保持一致，旧版本拒绝
 
 test('Runtime Store 构造和读取不修改目录权限、凭据归属或其他本地文件', t => {
   const { root, secretFile } = fixture(t)
-  for (const directory of [join(root, '.local'), join(root, '.local/credentials')]) chmodSync(directory, 0o700)
-  const admin = join(root, '.local/credentials/admin.json')
+  for (const directory of [join(root, '.local'), join(root, '.hep/state/credentials')]) chmodSync(directory, 0o700)
+  const admin = join(root, '.hep/state/credentials/admin.json')
   writeFileSync(admin, '{}', { mode: 0o600 })
-  const files = [root, join(root, '.local'), join(root, '.local/credentials'), secretFile, admin]
+  const files = [root, join(root, '.local'), join(root, '.hep/state/credentials'), secretFile, admin]
   const snapshot = () => files.map(path => { const state = statSync(path); return [state.mode, state.uid, state.gid, state.mtimeMs] })
   const before = snapshot()
   const store = new McpConfigStore(root, () => {})
@@ -155,8 +155,8 @@ test('Runtime Store 构造和读取不修改目录权限、凭据归属或其他
 
 test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并投影 v2', t => {
   const { root, publicFile, secretFile, store } = fixture(t)
-  const canonicalSidecar = join(root, 'mcp/.local/credentials/credentials.json')
-  mkdirSync(join(root, 'mcp/.local/credentials'), { recursive: true })
+  const canonicalSidecar = join(root, '.hep/state/mcp/credentials/credentials.json')
+  mkdirSync(join(root, '.hep/state/mcp/credentials'), { recursive: true })
   const before = store.view()
   const reader = new McpConfigStore(root, () => {})
   writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
@@ -232,8 +232,8 @@ test('可装载未配置凭据的 v2 服务，GUI 保存时只写同一文件', 
 
 test('旧静态 Header 迁移去除令牌响应路径，换取令牌的服务保留显式路径', t => {
   const { root, publicFile } = fixture(t)
-  const secretFile = join(root, 'mcp/.local/credentials/credentials.json')
-  mkdirSync(join(root, 'mcp/.local/credentials'), { recursive: true })
+  const secretFile = join(root, '.hep/state/mcp/credentials/credentials.json')
+  mkdirSync(join(root, '.hep/state/mcp/credentials'), { recursive: true })
   const openapi = { enabled: true, specUrl: 'https://service.example/spec', tools: { mode: 'all', names: [] } }
   writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, groups: [], servers: [
     { ...openapi, id: 'header', authType: 'credential', authHeader: 'X-API-Key', loginUrl: '', loginTokenPath: 'data.token' },

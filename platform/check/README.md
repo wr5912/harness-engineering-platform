@@ -9,9 +9,9 @@ platform/check/bootstrap-quality.sh
 platform/hep check --json
 ```
 
-打包机可预缓存已锁定的 pnpm 依赖并追加 `--offline`。gitleaks 按系统和架构验证完整制品 SHA-256 后写入 `.local/check-tools/`。现场预备的 gitleaks 可由 `HEP_GITLEAKS` 指定。
+打包机可预缓存已锁定的 pnpm 依赖并追加 `--offline`。gitleaks 按系统和架构验证完整制品 SHA-256 后写入 `.hep/state/check-tools/`。现场预备的 gitleaks 可由 `HEP_GITLEAKS` 指定。
 
-质量工具安装到程序仓的 `.local/check-tools/quality/`。五仓环境同时从业务仓安装合同检查依赖，`C-CON-04` 使用该 Python 运行样例。
+质量工具安装到程序仓的 `.hep/state/check-tools/quality/`。五仓环境同时从业务仓安装合同检查依赖，`C-CON-04` 使用该 Python 运行样例。
 
 `tools/hep-lab workspace init` 为包含检查配置的工作树启用 `.hep/hooks`。`pre-commit` 检查暂存文件，`commit-msg` 检查提交说明，`pre-push` 调用同一全量检查入口。业务仓使用离线发布包，各仓完整工作区检查仍使用同一规则实现。其他子仓单独检出时可通过 `HEP_CHECK_PROGRAM_ROOT` 指定匹配的程序仓。
 
@@ -47,5 +47,5 @@ Python 抽样使用 `mutmut.toml` 作为临时项目的 `pyproject.toml`，将 `
 `node platform/check/distribute.mts --out-dir <新目录> --archive <hep-check.tar.gz>`。
 包目录包含版本、平台来源提交、入口 `bin/hep-check` 以及用于 H、L 检查的同版规则与 Node 依赖。
 检查版本使用 `hep check --version` 或包入口的 `--version`。
-工作区同步按程序提交生成业务缓存，并将 `.local/hep-check/current` 指向已准备版本。
+工作区同步按程序提交生成业务缓存，并将 `.hep/state/hep-check/current` 指向已准备版本。
 独立检出的安装位置和本地检查见业务仓 README。

@@ -31,7 +31,7 @@ const expressionFixture = '先说明结果、影响和用户需要采取的行�
 function fixture(t, responder, root) {
   const ownsRoot = !root
   if (!root) root = mkdtempSync(join(tmpdir(), 'assistant-data-'))
-  const home = join(root, '.local/platform-home')
+  const home = join(root, '.hep/state/platform-home')
   mkdirSync(home, { recursive: true })
   if (!existsSync(join(home, 'AGENTS.md'))) writeFileSync(join(home, 'AGENTS.md'), '你是 Harness 工程平台管理助手。业务工作由数据工作区原则和技能指导。')
   for (const name of managementSkills) {
@@ -713,7 +713,7 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   t.after(overrideProgramRoot(f.root))
   process.env.HEP_PYTHON = process.execPath
   process.env.HARNESS_PYTHON = process.execPath
-  process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.local/instances')
+  process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.hep/state/instances')
   t.after(() => {
     if (previousHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = previousHepPython
     if (previousPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = previousPython
@@ -755,8 +755,8 @@ else if (args[0] === 'ps') console.log(JSON.stringify({ instances: [{ name: 'exi
 else if (args[0] === 'url') console.log('http://127.0.0.1:53105/agents/real-agent/instances/' + args[1] + '/')
 else throw new Error('unexpected command')
 `)
-  mkdirSync(join(f.root, '.local/instances/existing'), { recursive: true })
-  writeFileSync(join(f.root, '.local/instances/existing/instance.json'), JSON.stringify({
+  mkdirSync(join(f.root, '.hep/state/instances/existing'), { recursive: true })
+  writeFileSync(join(f.root, '.hep/state/instances/existing/instance.json'), JSON.stringify({
     name: 'existing', source_id: 'business:real-agent', agent_id: 'real-agent', asset_root: f.root, port: 3198,
     model_policy: { default: { provider: 'fixture', model: 'business' } },
   }))

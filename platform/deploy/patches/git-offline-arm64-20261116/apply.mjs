@@ -30,7 +30,7 @@ try {
   if (process.platform !== 'linux' || process.arch !== 'arm64') throw new Error(`需要 Linux ARM64，当前 ${process.platform}/${process.arch}`)
   const media = mode === 'media'
   if (!media && mode !== 'installation') throw new Error(`未知模式：${mode}`)
-  const manifestPath = join(root, media ? 'install/manifest.json' : '.local/installation.json')
+  const manifestPath = join(root, media ? 'install/manifest.json' : '.hep/state/installation.json')
   if (!existsSync(manifestPath)) throw new Error(`缺少平台清单：${manifestPath}；请检查目标目录层级`)
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   if (manifest.package?.arch !== 'arm64') throw new Error(`目标清单架构为 ${manifest.package?.arch ?? '缺失'}，补丁仅支持 ARM64`)

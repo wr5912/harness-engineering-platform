@@ -19,8 +19,8 @@ export async function verifyExternalStagedImport(adminFile, appFile, image) {
   const admin = createStore(readDatabaseUrl(adminFile))
   try {
     const workspace = 'workspace-staged-' + randomUUID()
-    const stateDirectory = join(root, '.local/business-control')
-    const externalDirectory = join(root, '.local/external-instances')
+    const stateDirectory = join(root, '.hep/state/business-control')
+    const externalDirectory = join(root, '.hep/state/external-instances')
     mkdirSync(stateDirectory, { recursive: true })
     mkdirSync(externalDirectory)
     writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))

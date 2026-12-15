@@ -83,7 +83,7 @@ class TestWorkspacePaths:
     def test_instance_overrides_and_default_use_one_data_workspace(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, {}, clear=True):
             root = Path(temporary)
-            assert (instances_root(root)) == (root / ".local/instances")
+            assert (instances_root(root)) == (root / ".hep/state/instances")
             os.environ["XDG_STATE_HOME"] = str(root / "isolated")
             assert (instances_root(root)) == (root / "isolated/dsh-dev")
             os.environ["HARNESS_INSTANCE_STATE_ROOT"] = str(root / "specific")

@@ -18,7 +18,7 @@ export type PreparedAssetDependencies = { status: 'ready' | 'pending'; reasons: 
 export type AssetCommand = (command: string, args: string[], options: { cwd?: string; signal?: AbortSignal; timeout?: number }) => Promise<string>
 type Declaration = { kind: 'node' | 'python'; path: string; directory: string; files: { path: string; sha256: string }[] }
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
-const omitted = ['.venv', 'venv', '.local', '.env']
+const omitted = ['.venv', 'venv', '.local', '.hep', '.tmp', '.env']
 function sourceInfo(root: string, id: string) {
   if (typeof id !== 'string' || !id) throw new Error('业务来源不能为空')
   const source = runtimeSource(root, id)

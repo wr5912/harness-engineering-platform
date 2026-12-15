@@ -79,7 +79,7 @@ test('工作区文档支持相对和绝对路径，拒绝逃逸、符号链接�
   symlinkSync(join(f.root, 'guide.txt'), join(f.root, 'alias.txt'))
   mkdirSync(join(f.root, '.local'))
   writeFileSync(join(f.root, '.local', 'secret.txt'), '凭据')
-  for (const path of ['../other.txt', 'alias.txt', '.local/secret.txt', 'secret.llm-api-key']) {
+  for (const path of ['../other.txt', 'alias.txt', '.hep/state/secret.txt', 'secret.llm-api-key']) {
     await assert.rejects(f.read({ path }, f.owner, f.signal))
   }
   await assert.rejects(f.read({ path: 'guide.txt', session_id: 'other' }, f.owner, f.signal), /Unrecognized key/)

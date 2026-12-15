@@ -16,7 +16,7 @@ export async function verifyInstanceCutover({ admin, adminFile, appFile, postgre
   try {
     const workspace = (suffix, port, id = 'workspace-' + basename(root) + '-' + suffix) => {
       const data = join(root, suffix)
-      const instances = join(data, '.local/instances')
+      const instances = join(data, '.hep/state/instances')
       const name = 'fixture-' + suffix
       mkdirSync(join(instances, name), { recursive: true })
       writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))

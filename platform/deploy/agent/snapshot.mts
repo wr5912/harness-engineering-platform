@@ -13,7 +13,7 @@ import { preparedBusinessOutputs } from '../business-build.mts'
 import type { AgentPackageInput, AgentSourceSnapshot, DependencyPackage } from './types.mts'
 
 const allowedRoots = new Map([['dsh/workspace', 'workspace'], ['dsh/presets', 'presets'], ['dsh/managed', 'managed']])
-const omittedPart = new Set(['.local', '.env', '.venv', 'venv', 'RuntimeHOME', 'sessions', 'cache', '.git', 'node_modules', '__pycache__'])
+const omittedPart = new Set(['.local', '.hep', '.tmp', '.env', '.venv', 'venv', 'RuntimeHOME', 'sessions', 'cache', '.git', 'node_modules', '__pycache__'])
 const localArch = () => process.arch === 'arm64' ? 'arm64' : 'amd64'
 
 function candidateEntries(candidate: string, artifacts?: ReadonlyMap<string, BusinessArtifact>, rootExclusions: string[] = []) {

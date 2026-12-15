@@ -213,7 +213,7 @@ export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceSc
 }
 
 export function mcpLocalPath(assetRoot: string, area: string, ...parts: string[]): string {
-  if (existsSync(join(assetRoot, 'mcp/manager.json'))) return join(resolve(assetRoot), 'mcp/.local', area, ...parts)
+  if (existsSync(join(assetRoot, 'mcp/manager.json'))) return join(resolve(assetRoot), '.hep/state/mcp', area, ...parts)
   return area === 'executions' ? workspaceLocalPath(assetRoot, 'mcp-composition-executions', ...parts) : workspaceLocalPath(assetRoot, area, ...parts)
 }
 

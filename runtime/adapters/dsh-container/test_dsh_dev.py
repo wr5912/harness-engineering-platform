@@ -199,7 +199,7 @@ def isolated_workspace(tmp_path, monkeypatch):
             "HARNESS_PYTHON": sys.executable, "XDG_CONFIG_HOME": str(tmp_path / "xdg-config")}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(dev, "REPO", root)
-    monkeypatch.setattr(dev, "STATE_ROOT", root / ".local/instances")
+    monkeypatch.setattr(dev, "STATE_ROOT", root / ".hep/state/instances")
     monkeypatch.setattr(dev, "STARTUP_LOCK", tmp_path / "startup.lock")
     # 纯文件夹具也覆盖清空环境的分支，不能在清空后访问现场 PostgreSQL。
     monkeypatch.setattr(dev.InstanceRegistry, "postgres", False)
@@ -301,7 +301,7 @@ class TestRetiredCommands:
 
     def test_retired_creation_preserves_catalog_and_existing_lock(self):
         catalog = dev.REPO / "config/sources.json"
-        lock = dev.REPO / ".local/version-governance/test01.lock"
+        lock = dev.REPO / ".hep/state/version-governance/test01.lock"
         lock.parent.mkdir(parents=True)
         catalog.write_text('{"schema_version":"1.1","sources":{}}\n', encoding="utf-8")
         lock.write_text(str(os.getpid()), encoding="utf-8")
@@ -794,7 +794,7 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
         repo = tmp_path / "data"
         origin = tmp_path / "business-agents"
         current = origin / "agents/example-agent/harness.yaml"
-        snapshot = repo / ".local/business-sources" / ("1" * 40) / "example-agent/agents/example-agent"
+        snapshot = repo / ".hep/state/business-sources" / ("1" * 40) / "example-agent/agents/example-agent"
         snapshot.mkdir(parents=True)
         fixed = snapshot / "harness.yaml"
         fixed.write_text("agent: {id: example-agent}\n", encoding="utf8")
@@ -2540,7 +2540,7 @@ class TestUpCommandState:
         original = seed.read_bytes()
         (root / "config/sites.json").write_text(json.dumps({"assistant": "/assistant/", "platform": "/tenant/"}))
         if entry:
-            service = root / ".local/platform-service"
+            service = root / ".hep/state/platform-service"
             service.mkdir(parents=True, exist_ok=True)
             pid = os.getpid()
             birth = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
@@ -3274,7 +3274,7 @@ class TestUpPortOwnership:
             "groups": [{"checksums": "dsh/managed/assets/SHA256SUMS", "files": ["fixture.wasm"]}]}), encoding="utf-8")
         data.mkdir()
         if digest_error == "摘要不符":
-            stored = data / ".local/artifacts/business-assets" / digest
+            stored = data / ".hep/state/artifacts/business-assets" / digest
             stored.parent.mkdir(parents=True)
             stored.write_bytes(b"damaged object")
         contract = dict(self.contract(), candidate_source_root=str(candidate), managed=str(managed), asset_root=str(data))
@@ -3289,7 +3289,7 @@ class TestUpPortOwnership:
                 dev.command_up(self.args(replace=True))
             assert registration.read_bytes() == previous
         assert f"业务制品{digest_error}" in stderr.getvalue()
-        assert not (data / ".local/business-sources/managed-projections").exists()
+        assert not (data / ".hep/state/business-sources/managed-projections").exists()
         stop.assert_not_called()
         write.assert_not_called()
 
@@ -3329,7 +3329,7 @@ class TestUpPortOwnership:
                 dev.command_up(self.args(replace=True))
         assert "托管业务插件构建产物尚未准备" in stderr.getvalue()
         assert registration.read_bytes() == previous
-        assert not (data / ".local/business-sources/managed-projections").exists()
+        assert not (data / ".hep/state/business-sources/managed-projections").exists()
         stop.assert_not_called()
         write.assert_not_called()
 
@@ -4136,7 +4136,7 @@ class TestDockerRegistrationIdentity:
         self.base = Path(self.temporary.name)
         self.root, self.other = self.base / "workspace-a", self.base / "workspace-b"
         self.root.mkdir()
-        self.state = self.root / ".local/instances"
+        self.state = self.root / ".hep/state/instances"
         self.name = "shared-name"
         self.target = self.state / self.name
         self.target.mkdir(parents=True)
@@ -4159,7 +4159,7 @@ class TestDockerRegistrationIdentity:
 
     @pytest.mark.parametrize('case_index_1', range(7))
     def test_stale_owned_registration_rejects_foreign_container_before_reads_or_mutations(self, case_index_1):
-        metadata = self.labels(self.other / '.local/instances' / self.name)
+        metadata = self.labels(self.other / '.hep/state/instances' / self.name)
         args = types.SimpleNamespace(name=self.name, dry_run=False, mode='verification', analysis_workspace=None, tail=20, non_interactive=True)
         contract = dict(self.manifest, required_env_names=['DEEPSEEK_API_KEY'], optional_env_names=[])
         current = (self.target, self.manifest)
@@ -4201,10 +4201,10 @@ class TestDockerRegistrationIdentity:
     def test_explicit_legacy_root_maps_same_registration_path_only(self):
         legacy = self.base / "old workspace"
         (self.root / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-a", "legacyRoots": [str(legacy)]}))
-        old_target = legacy / ".local/instances" / self.name
+        old_target = legacy / ".hep/state/instances" / self.name
         assert (dev.docker_registration_matches(self.name, [self.labels(old_target)]))
-        assert not (dev.docker_registration_matches(self.name, [self.labels(legacy / ".local/instances/another-name")]))
-        assert not (dev.docker_registration_matches(self.name, [self.labels(self.base / "old workspace-copy/.local/instances" / self.name)]))
+        assert not (dev.docker_registration_matches(self.name, [self.labels(legacy / ".hep/state/instances/another-name")]))
+        assert not (dev.docker_registration_matches(self.name, [self.labels(self.base / "old workspace-copy/.hep/state/instances" / self.name)]))
         (self.root / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-a", "legacyRoots": []}))
         assert not (dev.docker_registration_matches(self.name, [self.labels(old_target)]))
 
@@ -4215,7 +4215,7 @@ class TestDockerRegistrationIdentity:
             assert not (dev.docker_registration_matches(self.name, [self.labels(self.target)]))
 
     def test_batch_list_does_not_report_other_registration_container_as_running(self):
-        foreign = dict(self.labels(self.other / ".local/instances" / self.name),
+        foreign = dict(self.labels(self.other / ".hep/state/instances" / self.name),
                        Name=self.name, Service="dsh", State="running", Status="Up")
         observation = {"projects": {dev.project_name(self.name): [foreign]}, "homes": {}}
         output = io.StringIO()

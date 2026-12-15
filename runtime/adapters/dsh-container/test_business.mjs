@@ -14,7 +14,7 @@ const require = createRequire(new URL('../../../platform/plugin/package.json', i
 const yaml = require('js-yaml')
 
 function legacyFixtureCredential(root) {
-  return join(root, '.local/credentials/mcp-manager/credentials.json')
+  return join(root, '.hep/state/credentials/mcp-manager/credentials.json')
 }
 
 function fixture(t) {
@@ -267,12 +267,12 @@ test('尚未登记的新开发实例在预检和渲染时无需密钥，启动�
 test('业务访问配置中的相对密钥路径按当前数据根解析并用于容器挂载', t => {
   const f = fixture(t)
   const file = join(f.config.assetRoot, 'config/business-access.json')
-  const secret = join(f.config.assetRoot, '.local/business-control-mock/gateway-secret.bin')
+  const secret = join(f.config.assetRoot, '.hep/state/business-control-mock/gateway-secret.bin')
   mkdirSync(dirname(secret), { recursive: true })
   writeFileSync(secret, 'b'.repeat(48))
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [],
     gateway: { host: '127.0.0.1', port: 53105, publicOrigin: 'http://host.docker.internal:53105',
-      sharedSecretFile: '.local/business-control-mock/gateway-secret.bin', instances: [] } }))
+      sharedSecretFile: '.hep/state/business-control-mock/gateway-secret.bin', instances: [] } }))
   const config = readBusinessLaunchConfig(file)
   assert.equal(config.assetRoot, f.config.assetRoot)
   assert.equal(config.sharedSecretFile, secret)
@@ -313,7 +313,7 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
     return [{ payload: ${JSON.stringify(record)} }]
   }`)
   writeGatewayProjection(data, [record])
-  const state = join(data, '.local/platform-service/state.json')
+  const state = join(data, '.hep/state/platform-service/state.json')
   mkdirSync(dirname(state), { recursive: true })
   writeFileSync(state, JSON.stringify({ dataRoot: data, programRoot: authority, pid: process.pid,
     birth: processBirth(process.pid), phase: 'running', host: '172.16.138.228', publicUrl: 'http://172.16.138.228:18121/hep/' }))
@@ -500,7 +500,7 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
   assert.ok(mounted.includes(dirname(projection)))
   assert.deepEqual(compose.services.dsh.volumes.find(item => item.source === dirname(platformEntryProjectionPath(root))),
     { type: 'bind', source: dirname(platformEntryProjectionPath(root)),
-      target: '/opt/harness-business-assets/.local/platform-service/public', read_only: true, bind: { create_host_path: false } })
+      target: '/opt/harness-business-assets/.hep/state/platform-service/public', read_only: true, bind: { create_host_path: false } })
   assert.ok(!mounted.includes(main) && !mounted.includes(dirname(main)) && !mounted.includes(dirname(legacyFixtureCredential(root))))
   assert.ok(!readFileSync(projection, 'utf8').includes('fixture-key'))
 })

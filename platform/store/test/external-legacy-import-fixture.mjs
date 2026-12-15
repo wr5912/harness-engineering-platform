@@ -18,7 +18,7 @@ export async function verifyExternalLegacyImport(adminFile, appFile, image) {
   const db = createStore(readDatabaseUrl(adminFile))
   try {
     const workspace = 'workspace-' + basename(root)
-    const local = join(root, '.local/external-instances')
+    const local = join(root, '.hep/state/external-instances')
     mkdirSync(local, { recursive: true })
     writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
     await db.transaction().execute(async transaction => {

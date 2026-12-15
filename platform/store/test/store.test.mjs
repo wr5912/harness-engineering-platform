@@ -162,7 +162,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.match(stagedPreview.stderr, /实例权威尚未激活/)
     await assert.rejects(activateInstanceDatabase(data, appFile, '0'.repeat(64)), /已变化/)
     assert.equal((await activateInstanceDatabase(data, appFile, preview.source_digest)).status, 'activated')
-    const businessPath = join(data, '.local/business-control/state.json')
+    const businessPath = join(data, '.hep/state/business-control/state.json')
     mkdirSync(join(businessPath, '..'), { recursive: true })
     const legacyBusiness = { schemaVersion: 1, restrictionVersion: 15,
       events: [{ id: 'legacy-read', at: '2026-01-01T00:00:00Z', subjectId: 'sample-owner', action: 'read', outcome: 'completed' }],
@@ -350,7 +350,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       access_mode: 'anonymous', identity_mode: 'development', private_fixture: 'excluded',
     } }
     await saveInstance(data, appFile, projected)
-    const routeCache = join(data, '.local/cache/gateway-routes.json')
+    const routeCache = join(data, '.hep/state/cache/gateway-routes.json')
     assert.equal(statSync(routeCache).mode & 0o777, 0o400)
     assert.equal(JSON.parse(readFileSync(routeCache, 'utf8')).cache, true)
     assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'first')

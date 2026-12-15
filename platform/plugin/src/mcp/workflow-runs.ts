@@ -1,5 +1,5 @@
 import { background } from '../background.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -12,6 +12,23 @@ const roots = new Map<string, { active: Set<string>; queue: (() => Promise<void>
 const admissions = new Map<string, { binding: string; promise: Promise<any> }>()
 const now = () => new Date().toISOString()
 const terminal = new Set(['completed', 'failed', 'interrupted'])
+const artifactPageBytes = 16 * 1024
+
+export function pageWorkflowArtifact(artifact: { filename: string; contentType: string; body: string }, offset = 0, limit = artifactPageBytes) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 4 || limit > artifactPageBytes) {
+    throw new Error('产物分页参数无效')
+  }
+  const bytes = Buffer.from(artifact.body, 'utf8')
+  const isContinuation = (index: number) => index < bytes.length && (bytes[index] & 0xc0) === 0x80
+  if (offset > bytes.length || isContinuation(offset)) throw new Error('产物偏移必须位于 UTF-8 字符边界')
+  let end = Math.min(offset + limit, bytes.length)
+  while (isContinuation(end)) end--
+  return { ...artifact, body: bytes.subarray(offset, end).toString('utf8'), page: {
+    offset, next_offset: end < bytes.length ? end : null,
+    total_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+  } }
+}
+
 function atomic(file: string, value: any) {
   const temporary = `${file}.${randomUUID()}.tmp`
   try {
@@ -24,7 +41,7 @@ function atomic(file: string, value: any) {
 
 /** 运行记录与队列属于平台；业务工作流仅提供准备、执行、汇总与报告。 */
 export function workflowRuns(root: string) {
-  const directory = join(root, 'mcp/.local/runs')
+  const directory = join(root, '.hep/state/mcp/runs')
   const state = roots.get(directory) ?? { active: new Set<string>(), queue: [], running: 0 }
   roots.set(directory, state)
   function file(id: string) {

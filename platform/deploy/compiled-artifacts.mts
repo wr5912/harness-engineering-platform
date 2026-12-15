@@ -46,7 +46,7 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
     const entry = resolveWorkspaceExtensionEntry(programRoot, dataRoot, extension)
     const output = resolve(run(process.execPath, [entry], { cwd: programRoot, env: environment }).trim())
     const outputPath = relative(dataRoot, output)
-    if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => outputPath.startsWith(root))
+    if (!['.hep/state/build-cache/', '.hep/state/mcp/build-cache/'].some(root => outputPath.startsWith(root))
       || !existsSync(join(output, 'plugin.js'))) throw new Error(`扩展 ${extension.id} 没有生成数据根内的运行制品：${output}`)
     // 运行依赖由目标 prepare 指向随包插件，不携带准备机的绝对链接。
     rmSync(join(output, 'node_modules'), { recursive: true, force: true })

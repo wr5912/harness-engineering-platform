@@ -77,7 +77,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   write(join(installed, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: f.business }] }))
   restoreWorkspaceBusinessOutputs(installed, head, verifyWorkspaceBusinessOutputs(media, manifest), f.business)
   restoreWorkspaceBusinessArtifacts(f.business, installed, inspectWorkspaceBusinessArtifacts(media, manifest))
-  write(join(installed, '.local/runtime-images/registry.json'), readFileSync(join(f.data, '.local/runtime-images/registry.json')))
+  write(join(installed, '.hep/state/runtime-images/registry.json'), readFileSync(join(f.data, '.hep/state/runtime-images/registry.json')))
   const input = { ...f.input, assetRoot: installed, experimentId: selector }
   const one = inspectAgentSnapshot(input)
   const two = inspectAgentSnapshot({ ...input, experimentId: `business:alpha/variants/VAR-two@${fixed}` })
@@ -188,7 +188,7 @@ test('业务制品组按相同内容锁发布、恢复工作区和装入独立 Z
   const digest = agentCandidateDigest(f.candidate)
   rmSync(files[1].path)
   assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), /制品缺失/)
-  assert.equal(existsSync(join(f.data, '.local/artifacts/business-assets', files[0].sha256)), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-assets', files[0].sha256)), false)
 
   write(files[1].path, files[1].bytes)
   const published = syncBusinessArtifacts(f.data, f.id, 'publish')
@@ -285,7 +285,7 @@ test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留�
   const source = '- id: mcp-session-manager\n  config:\n    servers:\n      - { id: local, url: /mcp/groups/local/v2 }\n      - { id: inherited, url: /mcp/groups/inherited/v2 }\n      - { id: history, url: "https://legacy.invalid/hep/mcp/groups/history/v2" }\n'
   write(managed, source)
   write(join(f.data, 'config/sites.json'), '{"platform":"/current/"}')
-  write(join(f.data, '.local/platform-service/state.json'), JSON.stringify({
+  write(join(f.data, '.hep/state/platform-service/state.json'), JSON.stringify({
     phase: 'running', pid: process.pid, birth: processBirth(process.pid), dataRoot: f.data, programRoot: f.program,
     publicUrl: 'https://publish.invalid:18400/current/',
   }))
@@ -372,7 +372,7 @@ test('控制仓指定证据目录后，独立包导出记录不回写数据仓',
   const f = fixture(t), evidenceDir = join(f.root, 'release/evidence')
   const result = await packAgent({ ...f.input, evidenceDir })
   assert.equal(existsSync(join(evidenceDir, result.manifest.package.name + '.export.json')), true)
-  assert.equal(existsSync(join(f.input.assetRoot, '.local/artifacts/agent-deployments', result.manifest.package.name + '.export.json')), false)
+  assert.equal(existsSync(join(f.input.assetRoot, '.hep/state/artifacts/agent-deployments', result.manifest.package.name + '.export.json')), false)
 })
 
 test('出包保留原生模型及环境表达式，显式投影覆盖对应配置', t => {

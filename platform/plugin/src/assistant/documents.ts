@@ -52,7 +52,7 @@ export function createDocumentReader(assetRoot: string, services: DocumentServic
       filename = attachment.name
     } else {
       const path = isAbsolute(input.path) ? relative(root, input.path) : input.path
-      if (path.split('/').some(part => ['.git', '.local', '.env'].includes(part) || part.endsWith('.llm-api-key'))) throw new Error('此路径不是可导入的知识文档')
+      if (path.split('/').some(part => ['.git', '.local', '.hep', '.env'].includes(part) || part.endsWith('.llm-api-key'))) throw new Error('此路径不是可导入的知识文档')
       const location = dataPath(root, path)
       const file = await open(location, 'r')
       try {

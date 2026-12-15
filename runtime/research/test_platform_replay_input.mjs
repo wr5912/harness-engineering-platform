@@ -56,13 +56,13 @@ function documents() {
 }
 
 async function fixture(t, mode = {}) {
-  mkdirSync(resolve('.local'), { recursive: true })
-  const root = mkdtempSync(resolve('.local/platform-replay-input-test-'))
-  for (const directory of ['config', '.local/credentials']) mkdirSync(join(root, directory), { recursive: true })
+  mkdirSync(resolve('.hep/state'), { recursive: true })
+  const root = mkdtempSync(resolve('.hep/state/platform-replay-input-test-'))
+  for (const directory of ['config', '.hep/state/credentials']) mkdirSync(join(root, directory), { recursive: true })
   const workspace = { id: 'workspace-unit-collector', root, legacyRoots: [] }
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace.id, legacyRoots: [] }))
   const password = 'UNIT_ONLY_ADMIN_PASSWORD', cookie = 'harness_platform_session=UNIT_ONLY_COOKIE'
-  writeFileSync(join(root, '.local/credentials/admin.json'), JSON.stringify({ username: 'unit-user', password }), { mode: 0o600 })
+  writeFileSync(join(root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'unit-user', password }), { mode: 0o600 })
   const config = { model: { provider: 'unit', model: '/unit/Qwen3.5-2B', repository: 'Qwen/Qwen3.5-2B', source_kind: 'modelscope', source_url: 'https://www.modelscope.cn/models/Qwen/Qwen3.5-2B', revision: 'unit-fixed' },
     constructor: { state_constructor_sha256: '1'.repeat(64), questions_source_sha256: '2'.repeat(64), language_understanding_source_sha256: '3'.repeat(64) },
     replay_source_sha256: '4'.repeat(64), native_tool_names: { inspection_catalog: 'native-inspection-catalog', schedule_list: 'schedule_list' } }
@@ -139,7 +139,7 @@ async function fixture(t, mode = {}) {
   })
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   const url = `http://127.0.0.1:${server.address().port}/hep/`
-  const service = join(root, '.local/platform-service')
+  const service = join(root, '.hep/state/platform-service')
   mkdirSync(service, { recursive: true })
   writeFileSync(join(service, 'state.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid),
     programRoot: defaultProgramRoot(), dataRoot: root, phase: 'running', publicUrl: url }))

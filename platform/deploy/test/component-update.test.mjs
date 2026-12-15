@@ -26,7 +26,7 @@ const descriptor = { schemaVersion: 1, id: 'workspace-fixture', extensions: [
 const build = `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const root = process.env.HARNESS_ASSET_ROOT
-const output = join(root, '.local/build-cache/fixture')
+const output = join(root, '.hep/state/build-cache/fixture')
 mkdirSync(output, { recursive: true })
 writeFileSync(join(output, 'plugin.js'), 'export default ' + JSON.stringify(readFileSync(join(root, 'mcp/revision.txt'), 'utf8')) + '\\n')
 process.stdout.write(output)
@@ -42,7 +42,7 @@ function fixture(t) {
     git(path, 'config', 'user.name', 'Fixture')
     git(path, 'config', 'user.email', 'fixture@example.invalid')
     git(path, 'remote', 'add', 'origin', 'https://example.invalid/' + name + '.git')
-    put(join(path, '.gitignore'), '**/.local/\n')
+    put(join(path, '.gitignore'), '**/.hep/state/\n')
   }
   put(join(program, 'program.txt'), 'immutable program')
   const programCommit = commit(program, 'program')
@@ -70,12 +70,12 @@ function fixture(t) {
     run('git', ['clone', '--quiet', '--', from, to])
     git(to, 'remote', 'set-url', 'origin', git(from, 'remote', 'get-url', 'origin'))
   }
-  const installation = join(prefix, '.local/installation.json')
+  const installation = join(prefix, '.hep/state/installation.json')
   json(installation, { schemaVersion: 1, package: { commit: programCommit, arch: 'amd64' }, files: [],
     data: { commit: dataCommit }, workspace: { repositories: [{ name: 'business', commit: businessCommit }] } })
-  const bootFile = join(prefix, '.local/applied-platform.json')
+  const bootFile = join(prefix, '.hep/state/applied-platform.json')
   json(bootFile, { boot: 'original' })
-  put(join(dataTarget, '.local/postgres/sentinel'), 'runtime state')
+  put(join(dataTarget, '.hep/state/postgres/sentinel'), 'runtime state')
   put(join(dataTarget, 'README.md'), 'local tracked change')
   const pack = (component, selectedCommit, name = component) => packComponent({
     component, commit: selectedCommit, environment: 'fixture-amd64', out: join(root, name + '.zip'), programRoot: program, dataRoot: data,
@@ -115,7 +115,7 @@ test('离线更新分别切换业务和数据 Git 工作树，保留启动快照
   put(module, 'export default "new data"\n')
   assert.equal(state[businessId].commit, businessCommit)
   assert.equal(readFileSync(join(f.dataTarget, 'README.md'), 'utf8'), 'local tracked change')
-  assert.equal(readFileSync(join(f.dataTarget, '.local/postgres/sentinel'), 'utf8'), 'runtime state')
+  assert.equal(readFileSync(join(f.dataTarget, '.hep/state/postgres/sentinel'), 'utf8'), 'runtime state')
   assert.deepEqual(JSON.parse(readFileSync(f.bootFile)), { boot: 'original' })
   assert.equal(JSON.parse(readFileSync(f.installation)).data.commit, f.dataCommit)
 
@@ -145,7 +145,7 @@ test('拒绝改动启动站点、覆盖现场修改和 ZIP 文件清单篡改', 
   const archive = join(f.root, 'tamper.zip')
   zipCreate(unpacked, archive)
   await assert.rejects(updateComponent({ prefix: f.prefix, component: businessId, bundle: archive }), /摘要或权限校验失败/)
-  assert.equal(existsSync(join(f.prefix, '.local/component-updates')), false)
+  assert.equal(existsSync(join(f.prefix, '.hep/state/component-updates')), false)
 })
 
 test('Git 已切换但持久化失败时恢复前一工作树和分支，保留同一更新包可重试', async t => {
@@ -172,6 +172,6 @@ exec /usr/bin/sync "$@"
   assert.equal(git(f.businessTarget, 'rev-parse', 'HEAD'), f.businessCommit)
   assert.equal(readFileSync(join(f.businessTarget, 'README.md'), 'utf8'), 'old')
   assert.deepEqual(readAppliedComponents(f.prefix).components, {})
-  assert.equal(existsSync(join(f.prefix, '.local/component-updates/transaction.json')), false)
+  assert.equal(existsSync(join(f.prefix, '.hep/state/component-updates/transaction.json')), false)
   assert.equal((await updateComponent(options)).status, 'applied')
 })

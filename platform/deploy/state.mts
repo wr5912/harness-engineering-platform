@@ -2,15 +2,15 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { copyTree } from './fsutil.mts'
 import { managerHome } from '../manager-home.mts'
-import { workspaceLocalPath } from '../paths.mts'
+import { workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 
-export const dataStatePaths = ['config', '.local', 'mcp/.local', 'mcp/manager.json'] as const
+export const dataStatePaths = ['config', workspaceLocalRelativePath(), 'mcp/manager.json'] as const
 export const isDataState = (path: string) => path === 'workspace.json'
   || dataStatePaths.some(root => path === root || path.startsWith(root + '/'))
 
-const regenerated = ['.local/build-cache', '.local/cache', '.local/tmp', '.local/platform-service', '.local/platform-runtime', 'mcp/.local/build-cache', 'mcp/.local/cache', 'mcp/.local/runtime', 'mcp/manager.json.lock']
+const regenerated = ['.hep/state/build-cache', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
 const homeTransient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs'])
-export const deploymentInstanceStatePaths = ['.local/instances', '.local/deployment-firewall.json'] as const
+export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state/deployment-firewall.json'] as const
 
 /** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
 export function initializeDeploymentInstanceState(target: string): void {
@@ -60,9 +60,9 @@ export function copyDataState(source: string, target: string, includeHome = true
         try { manifest = JSON.parse(readFileSync(join(file, 'manifest.json'), 'utf8')) } catch { /* 其他数据文件由原有复制流程处理。 */ }
         if (manifest?.kind === 'standalone-agent') return false
       }
-      if (!includeHome && (name === '.local/platform-home' || name.startsWith('.local/platform-home/'))) return false
+      if (!includeHome && (name === '.hep/state/platform-home' || name.startsWith('.hep/state/platform-home/'))) return false
       if (regenerated.some(root => name === root || name.startsWith(root + '/'))) return false
-      return !name.startsWith('.local/platform-home/') || !homeTransient.has(basename(file))
+      return !name.startsWith('.hep/state/platform-home/') || !homeTransient.has(basename(file))
     })
   }
   if (!includeHome) return
@@ -71,5 +71,5 @@ export function copyDataState(source: string, target: string, includeHome = true
   const destination = workspaceLocalPath(target, 'platform-home')
   rmSync(destination, { recursive: true, force: true })
   copyTree(home, destination, path => !homeTransient.has(basename(path))
-    && !isExcluded(`.local/platform-home/${relative(home, path).split('\\').join('/')}`))
+    && !isExcluded(`.hep/state/platform-home/${relative(home, path).split('\\').join('/')}`))
 }

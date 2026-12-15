@@ -223,7 +223,7 @@ class TestHarnessRuntime:
 
     def test_private_runtime_files_mount_readonly_without_copying_home_or_exposing_content(self):
         identifier = "VAR-sample-001-r0123456789ab"
-        parent = self.root / ".local/verification-private-files"
+        parent = self.root / ".hep/state/verification-private-files"
         folder = parent / identifier
         folder.mkdir(parents=True, mode=0o700)
         parent.chmod(0o700)

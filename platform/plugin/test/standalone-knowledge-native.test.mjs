@@ -42,10 +42,10 @@ async function fixture(t) {
   const origin = `http://127.0.0.1:${server.address().port}`
   async function write(path, text) { const file = join(data, path); await mkdir(dirname(file), { recursive: true }); await writeFile(file, text) }
   const managementSkill = `[管理资料](${origin}/docs/management.html)\n`, businessSkill = `[业务资料](${origin}/docs/business.html)\n`
-  await write('.local/platform-home/AGENTS.md', '# 平台管理身份\n')
-  await write('.local/platform-home/.agents/skills/manage/SKILL.md', managementSkill)
+  await write('.hep/state/platform-home/AGENTS.md', '# 平台管理身份\n')
+  await write('.hep/state/platform-home/.agents/skills/manage/SKILL.md', managementSkill)
   await write('workspace.json', JSON.stringify({ extensions: [{ path: 'extensions/declared' }] }))
-  await write('.local/platform-home/.agents/skills/helper/SKILL.md', `[管理扩展](${origin}/docs/extension.html)\n`)
+  await write('.hep/state/platform-home/.agents/skills/helper/SKILL.md', `[管理扩展](${origin}/docs/extension.html)\n`)
   await write('extensions/unselected/skills/helper/SKILL.md', `[不应采集](${origin}/docs/unselected.html)\n`)
   await write('evolution/experiments/EXP-one-001/candidate/dsh/workspace/.agents/skills/business/SKILL.md', businessSkill)
   await write('evolution/experiments/EXP-other-001/candidate/dsh/workspace/.agents/skills/other/SKILL.md', `[其他业务](${origin}/docs/other.html)\n`)
@@ -130,7 +130,7 @@ test('管理助手与选定业务 Skill 独立归档并独立接入原生 Web，
   await assert.rejects(business.ctx.web.fetch({ url: f.origin + '/docs/other.html' }), /未包含/)
   assert.equal(business.networkAttempts() + management.networkAttempts(), 0)
   assert.equal(await readFile(join(f.candidate, 'workspace/.agents/skills/business/SKILL.md'), 'utf8'), f.businessSkill)
-  assert.equal(await readFile(join(f.data, '.local/platform-home/.agents/skills/manage/SKILL.md'), 'utf8'), f.managementSkill)
+  assert.equal(await readFile(join(f.data, '.hep/state/platform-home/.agents/skills/manage/SKILL.md'), 'utf8'), f.managementSkill)
 })
 
 test('原生 provider 生命周期与取消不触发公网兜底；在线投影保持原生 http 配置', async t => {

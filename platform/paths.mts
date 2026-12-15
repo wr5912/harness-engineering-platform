@@ -49,7 +49,7 @@ export function defaultAssetRoot(environment = process.env): string {
 }
 
 export function workspaceLocalRelativePath(...parts: string[]): string {
-  return join('.local', ...parts)
+  return join('.hep', 'state', ...parts)
 }
 
 export function isSitePath(value: unknown): value is string {

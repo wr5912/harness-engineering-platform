@@ -13,8 +13,8 @@ test('程序与数据根按 HEP 根变量独立派生，统一命令输出相同
   const result = paths(environment)
   assert.equal(result.root, '/fixture home/program')
   assert.equal(result.dataRoot, '/fixture home/data')
-  assert.equal(result.instances, '/fixture home/data/.local/instances')
-  assert.equal(result.artifacts, '/fixture home/data/.local/artifacts')
+  assert.equal(result.instances, '/fixture home/data/.hep/state/instances')
+  assert.equal(result.artifacts, '/fixture home/data/.hep/state/artifacts')
   const entry = fileURLToPath(new URL('../hep.mts', import.meta.url))
   const command = spawnSync(process.execPath, [entry, 'paths', '--json'], {
     cwd: tmpdir(), env: { ...process.env, ...environment, HEP_NODE: process.execPath }, encoding: 'utf8',

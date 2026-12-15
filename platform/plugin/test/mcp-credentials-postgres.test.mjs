@@ -169,8 +169,8 @@ test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失�
   const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
   await seedMcpPredecessors(data, installed, urlFile)
   const backup = await mcpCutoverBackup(data, urlFile)
-  const path = join(data, 'mcp/manager.json'), sidecar = join(data, 'mcp/.local/credentials/credentials.json')
-  await mkdir(join(data, 'mcp/.local/credentials'), { recursive: true, mode: 0o700 })
+  const path = join(data, 'mcp/manager.json'), sidecar = join(data, '.hep/state/mcp/credentials/credentials.json')
+  await mkdir(join(data, '.hep/state/mcp/credentials'), { recursive: true, mode: 0o700 })
   const document = JSON.stringify({ schemaVersion: 1, servers: [
     { id: service.id, specUrl: service.url, authType: 'credential', tools: { mode: 'all', names: [] } },
   ], groups: [] })

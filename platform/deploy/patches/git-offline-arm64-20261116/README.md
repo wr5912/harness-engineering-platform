@@ -43,7 +43,7 @@ bash /srv/hep-install-media/install/install.sh \
 bash ./apply.sh --installation /srv/hep-lab/harness-engineering-platform
 ```
 
-参数是包含 `runtime/`、`platform/` 和 `.local/installation.json` 的程序根目录，不是五仓工作区根目录。补丁替换 `runtime/git` 并更新安装来源清单，无需重启。不会修改数据仓、HOME、会话、端口、模型配置或 Runtime 镜像。
+参数是包含 `runtime/`、`platform/` 和 `.hep/state/installation.json` 的程序根目录，不是五仓工作区根目录。补丁替换 `runtime/git` 并更新安装来源清单，无需重启。不会修改数据仓、HOME、会话、端口、模型配置或 Runtime 镜像。
 
 ## 备份与回退
 

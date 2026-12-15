@@ -12,13 +12,13 @@ import { readTrainingServerDirectory, resolveTrainingServerCredentialPath } from
 // 只隔离OpenSSH网络边界；AskPass、命令卡、POSIX runner、/proc身份和文件摘要均执行真实代码。
 const cli = fileURLToPath(new URL('./training-ssh.mts', import.meta.url))
 function fixture(t) {
-  mkdirSync(resolve('.local'), { recursive: true })
-  const root = mkdtempSync(resolve('.local/training-ssh-test-'))
-  for (const path of ['config', '.local/credentials/training-servers', 'remote', 'bin']) mkdirSync(join(root, path), { recursive: true })
+  mkdirSync(resolve('.hep/state'), { recursive: true })
+  const root = mkdtempSync(resolve('.hep/state/training-ssh-test-'))
+  for (const path of ['config', '.hep/state/credentials/training-servers', 'remote', 'bin']) mkdirSync(join(root, path), { recursive: true })
   const server = { id: 'train-123456789abc', name: 'unit local transport', host: 'fixture.invalid', port: 2222, user: 'unit', workDir: join(root, 'remote'), auth: 'password', credentialRef: 'ref:training-server/unit' }
   writeFileSync(join(root, 'config/compute-training-servers.json'), JSON.stringify({ schemaVersion: 1, servers: [server] }))
   const password = 'UNIT_ONLY_PRIVATE_VALUE'
-  writeFileSync(join(root, '.local/credentials/training-servers/unit.json'), JSON.stringify({ schema_version: 1, kind: 'ssh_password', password }), { mode: 0o600 })
+  writeFileSync(join(root, '.hep/state/credentials/training-servers/unit.json'), JSON.stringify({ schema_version: 1, kind: 'ssh_password', password }), { mode: 0o600 })
   writeFileSync(join(root, 'bin/ssh'), `#!${process.execPath}\nconst fs=require('fs'),cp=require('child_process'),args=process.argv.slice(2);const secret=cp.spawnSync(process.env.SSH_ASKPASS,['fixture password:'],{encoding:'utf8'});if(secret.status!==0||secret.stdout.trim()!==${JSON.stringify(password)})process.exit(255);fs.appendFileSync(${JSON.stringify(join(root, 'wire.jsonl'))},JSON.stringify({args,askpass:process.env.SSH_ASKPASS,force:process.env.SSH_ASKPASS_REQUIRE})+'\\n');if(args.includes('-N')){const servers=args.flatMap((value,index)=>value==='-L'?[args[index+1]]:[]).map(value=>{const [host,port]=value.split(':');const s=require('net').createServer(socket=>socket.end('LOCAL_TUNNEL_FIXTURE'));s.on('error',()=>process.exit(255));s.listen(Number(port),host);return s});process.on('SIGTERM',()=>{for(const s of servers)s.close();process.exit(0)})}else{const child=cp.spawn('sh',['-s'],{stdio:['pipe','inherit','inherit']});child.stdin.end(fs.readFileSync(0));child.on('close',code=>process.exit(code??255))}\n`, { mode: 0o700 })
   writeFileSync(join(root, 'bin/scp'), `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2),parts=args.slice(-2).map(x=>x.includes('fixture.invalid:')?x.split('fixture.invalid:')[1]:x);fs.copyFileSync(parts[0],parts[1]);\n`, { mode: 0o700 })
   const env = { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH }
@@ -30,10 +30,10 @@ function fixture(t) {
 test('连接目录保持原保存合同，专用引用只在CLI解析；凭据JSON错误不会反射正文', t => {
   const f = fixture(t)
   assert.deepEqual(readTrainingServerDirectory(f.root).servers, [f.server])
-  assert.equal(resolveTrainingServerCredentialPath(f.root, f.server.credentialRef), join(f.root, '.local/credentials/training-servers/unit.json'))
+  assert.equal(resolveTrainingServerCredentialPath(f.root, f.server.credentialRef), join(f.root, '.hep/state/credentials/training-servers/unit.json'))
   assert.throws(() => resolveTrainingServerCredentialPath(f.root, 'ref:training-server/../outside'), /专用凭据引用/)
   assert.equal(readSshCredential(f.root, f.server.credentialRef).password, f.password)
-  writeFileSync(join(f.root, '.local/credentials/training-servers/unit.json'), '{"password":"' + f.password)
+  writeFileSync(join(f.root, '.hep/state/credentials/training-servers/unit.json'), '{"password":"' + f.password)
   const result = f.run('exec', '--server-id', f.server.id, '--card', join(f.root, 'missing'), '--receipt', join(f.root, 'missing.json'))
   assert.equal((result.stderr + result.stdout).includes(f.password), false)
   assert.throws(() => readSshCredential(f.root, f.server.credentialRef), /^Error: SSH_CREDENTIAL_JSON_INVALID$/)
@@ -211,7 +211,7 @@ fs.readdirSync=function(path,...args) {
       assert.equal(f.run('status', '--receipt', receipt).status, 255)
       assert.notEqual(saved.error, 'LOCAL_FORWARD_PROCESS_IDENTITY_MISMATCH')
     }
-    assert.ok(readdirSync(join(f.root, '.local/training-ssh')).every(name => !name.startsWith('askpass-')))
+    assert.ok(readdirSync(join(f.root, '.hep/state/training-ssh')).every(name => !name.startsWith('askpass-')))
     assert.equal((failed.stdout + failed.stderr + readFileSync(receipt)).includes(f.password), false)
   })
 })

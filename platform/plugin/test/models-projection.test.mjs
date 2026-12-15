@@ -77,7 +77,7 @@ function fixture(access) {
 
 function fixedCandidate(root, id) {
   const commit = 'a'.repeat(40)
-  const snapshot = join(root, '.local/evaluation-sources', commit, id)
+  const snapshot = join(root, '.hep/state/evaluation-sources', commit, id)
   mkdirSync(snapshot, { recursive: true })
   writeFileSync(join(snapshot, 'snapshot.json'), JSON.stringify({ commit, experiment_id: id }))
   return join(snapshot, 'evolution/experiments', id, 'candidate')

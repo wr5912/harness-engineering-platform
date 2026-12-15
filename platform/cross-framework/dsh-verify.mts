@@ -11,7 +11,7 @@ import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-l
 
 if (!process.argv[2] || !process.argv[3]) throw new Error('用法：dsh-verify <隔离数据根> <DSH样本目录>')
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), instanceId = 'remote-dsh-sample'
-if (!root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('只允许隔离样本目录')
+if (!root.includes('/.hep/state/') || !sample.includes('/.hep/state/')) throw new Error('只允许隔离样本目录')
 const locked = readDshSourceLock(fileURLToPath(new URL('../../', import.meta.url)))
 const { sourceCommit, runtimeVersion } = JSON.parse(readFileSync(join(sample, 'setup.json'), 'utf8'))
 assert.ok(sourceCommit === locked.commit && runtimeVersion === locked.cli_version, 'DSH 样本证据与来源锁不一致')

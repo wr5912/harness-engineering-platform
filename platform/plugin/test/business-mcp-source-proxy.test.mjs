@@ -105,7 +105,7 @@ async function fixture(t, options = {}) {
   }
   const platformOrigin = await serve(t, platformHandler)
   mkdirSync(join(root, 'config'))
-  mkdirSync(join(root, '.local/instances/source-instance'), { recursive: true })
+  mkdirSync(join(root, '.hep/state/instances/source-instance'), { recursive: true })
   const token = 'a'.repeat(64), sourceDigest = `sha256:${'a'.repeat(64)}`
   const selectedNames = ['preview_action', 'list_assets', 'get_task']
   const platformConfig = { schemaVersion: 1, servers: [{ id: 'source', serverName: 'platform-source', enabled: true,
@@ -138,7 +138,7 @@ async function fixture(t, options = {}) {
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
     gateway: { instances: [{ agentId: 'soc', instanceId: 'source-instance',
       sourceDigest, identityMode: 'development', accessMode: 'anonymous' }] } }))
-  writeFileSync(join(root, '.local/instances/source-instance/instance.json'), JSON.stringify({ asset_root: root,
+  writeFileSync(join(root, '.hep/state/instances/source-instance/instance.json'), JSON.stringify({ asset_root: root,
     source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/source-instance/',
     business_control: { runtime_generation: 'generation-1', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
@@ -173,12 +173,12 @@ async function fixture(t, options = {}) {
   if (options.projected) {
     businessRoot = join(root, 'business')
     mkdirSync(join(businessRoot, 'config'), { recursive: true })
-    mkdirSync(join(businessRoot, 'mcp/.local'), { recursive: true })
+    mkdirSync(join(businessRoot, '.hep/state/mcp'), { recursive: true })
     for (const file of ['sites.json', 'business-access.json']) {
       copyFileSync(join(root, 'config', file), join(businessRoot, 'config', file))
     }
     bindPlatformEntry(businessRoot, `${platformOrigin}/hep/`)
-    symlinkSync(join(root, 'mcp/.local/runtime'), join(businessRoot, 'mcp/.local/runtime'), 'dir')
+    symlinkSync(join(root, '.hep/state/mcp/runtime'), join(businessRoot, '.hep/state/mcp/runtime'), 'dir')
   }
   process.env.HARNESS_ASSET_ROOT = businessRoot
   try {
@@ -203,7 +203,7 @@ test('业务实例仅挂载生成目录，读到单文件保存后的工具选�
   const client = await f.open()
   assert.ok((await client.listTools()).tools.some(tool => tool.name === 'list_assets'))
   assert.equal(f.manager.readMcpSharedToken(f.businessRoot), f.token)
-  const projection = readFileSync(join(f.businessRoot, 'mcp/.local/runtime/manager.json'), 'utf8')
+  const projection = readFileSync(join(f.businessRoot, '.hep/state/mcp/runtime/manager.json'), 'utf8')
   assert.ok(!projection.includes('fixture-upstream-only'))
   const token = 'c'.repeat(64)
   f.store.mutate([
@@ -276,7 +276,7 @@ test('业务客户端读取含平台虚拟编排成员的登记，仍能调用�
   start()
   assert.ok(warnings.some(message => message.includes('missing-source')))
   rmSync(join(f.root, 'config/mcp-manager.json'))
-  rmSync(join(f.root, 'mcp/.local/runtime/manager.json'))
+  rmSync(join(f.root, '.hep/state/mcp/runtime/manager.json'))
   const missing = start()
   assert.throws(() => missing.platformMcp.servers.get(), /MCP 数据配置.*不存在/)
   assert.ok(warnings.some(message => /MCP 数据配置.*不存在/.test(message)))
@@ -394,7 +394,7 @@ test('两个来源各自的发布凭据可调用固定上游，不能跨源或�
   assert.equal((await request('groups/public-sample/v2', f.token)).status, 200)
 
   const file = readFileSync(join(f.root, 'config/mcp-manager.json'), 'utf8')
-  const runtime = readFileSync(join(f.root, 'mcp/.local/runtime/manager.json'), 'utf8')
+  const runtime = readFileSync(join(f.root, '.hep/state/mcp/runtime/manager.json'), 'utf8')
   for (const document of [file, runtime]) assert.ok(!document.includes(digest(first)) && !document.includes(first))
   f.projectSourceGrants({ other: digest(second) })
   assert.equal((await request('servers/source/v2', first)).status, 401)
@@ -406,7 +406,7 @@ test('两个来源各自的发布凭据可调用固定上游，不能跨源或�
 
 test('同一来源客户端跟随平台上游地址、凭据与管理入口变更', async t => {
   const f = await fixture(t), sourceFetch = f.runtime.sourceFetch('source', 'session-source'), client = await f.open(sourceFetch)
-  const beforeInstance = readFileSync(join(f.root, '.local/instances/source-instance/instance.json'), 'utf8')
+  const beforeInstance = readFileSync(join(f.root, '.hep/state/instances/source-instance/instance.json'), 'utf8')
   const oldUrl = f.runtime.sourceUrl('source')
   await client.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
   const nextOrigin = await f.nextSource()
@@ -427,7 +427,7 @@ test('同一来源客户端跟随平台上游地址、凭据与管理入口变�
   const moved = await f.open(sourceFetch)
   await moved.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
   assert.deepEqual(f.calls.map(call => call.origin), [f.sourceOrigin, nextOrigin, nextOrigin])
-  assert.equal(readFileSync(join(f.root, '.local/instances/source-instance/instance.json'), 'utf8'), beforeInstance,
+  assert.equal(readFileSync(join(f.root, '.hep/state/instances/source-instance/instance.json'), 'utf8'), beforeInstance,
     '地址与凭据更新不重建业务实例')
   assert.equal(readFileSync(accessPath, 'utf8'), access)
   assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))

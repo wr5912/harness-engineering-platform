@@ -8,7 +8,7 @@ import { ensureBusinessSecret, prepareBusinessRuntimeFile, resolveBusinessSecret
 test('业务共享密钥按当前数据根解析，缺失时初始化且不覆盖已有文件', t => {
   const root = mkdtempSync(join(tmpdir(), 'business-secret-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const relative = '.local/business-control-mock/gateway-secret.bin'
+  const relative = '.hep/state/business-control-mock/gateway-secret.bin'
   const expected = resolve(root, relative)
   assert.equal(resolveBusinessSecretFile(root, relative), expected)
   assert.equal(resolveBusinessSecretFile(root, '/var/lib/business-secret'), '/var/lib/business-secret')

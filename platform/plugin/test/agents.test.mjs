@@ -102,7 +102,7 @@ function fixture({ actualProgram = false } = {}) {
   process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
   process.env.HOME = join(root, '.fixture-home')
   process.env.XDG_CONFIG_HOME = join(root, '.fixture-config')
-  process.env.HARNESS_MANAGER_DSH_HOME = join(root, '.local/platform-home')
+  process.env.HARNESS_MANAGER_DSH_HOME = join(root, '.hep/state/platform-home')
   mkdirSync(process.env.HOME, { recursive: true })
   mkdirSync(process.env.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   for (const rel of [
@@ -917,13 +917,13 @@ test('相同 Case ID 的定义、Harness 或 Runtime 在预览后变化时拒绝
   for (const [relative, before, after] of [
     ['evaluation.md', '返回 pong。', '返回改动后的结果。'],
     ['dsh/workspace/input.txt', 'workspace', 'changed workspace'],
-    ['.local/runtime-images/registry.json', 'fixture-stable', 'fixture-changed'],
+    ['.hep/state/runtime-images/registry.json', 'fixture-stable', 'fixture-changed'],
   ]) await t.test(relative, async () => {
     const fx = fixture({ actualProgram: true })
     write(join(fx.root, 'config/business-model-default.json'), JSON.stringify({
       schema_version: '1.2', default: { provider: 'deepseek-official', model: 'deepseek-flash' },
     }))
-    const runtime = relative.startsWith('.local/'), path = join(runtime ? fx.root : fx.agent, relative)
+    const runtime = relative.startsWith('.hep/state/'), path = join(runtime ? fx.root : fx.agent, relative)
     if (runtime) write(path, JSON.stringify({ schemaVersion: 1, selected: { tag: before, arch: 'amd64' } }))
     const handler = createAgentsHandler(fx.root)
     const input = { source: 'business:test-agent', cases: ['U-CASE-001'] }
@@ -992,7 +992,7 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
   const { createAgentsHandler } = await loadServer()
   const fx = fixture()
   const secret = 'fixture-model-secret-938104'
-  const policyRoot = join(fx.root, '.local/evaluation-jobs/model-policies')
+  const policyRoot = join(fx.root, '.hep/state/evaluation-jobs/model-policies')
   try {
     write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
       'import json,os,sys,time',
@@ -1097,7 +1097,7 @@ test('评测预览和执行只沿用显式原生或本次投影的模型环境',
 
 test('公开评测固定历史来源并给预览和Job传递同字节Mock映射，模型读取固定角色资产', async () => {
   const { createAgentsHandler } = await loadServer()
-  const fx = fixture(), policyRoot = join(fx.root, '.local/evaluation-jobs/model-policies')
+  const fx = fixture(), policyRoot = join(fx.root, '.hep/state/evaluation-jobs/model-policies')
   try {
     write(join(fx.root, 'business-agents/agents/test-agent/roles/analyst/AGENTS.md'), '当前工作树的新角色\n')
     write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
@@ -1124,7 +1124,7 @@ test('公开评测固定历史来源并给预览和Job传递同字节Mock映射�
     assert.equal(preview.result.evaluation_source, 'current')
     assert.equal(final.result.evaluation_source, 'current')
     assert.equal(selected.length, 2)
-    assert.ok(selected.every(item => item.role === '# Analyst\n' && item.candidate.includes('.local/business-sources/')))
+    assert.ok(selected.every(item => item.role === '# Analyst\n' && item.candidate.includes('.hep/state/business-sources/')))
     assert.deepEqual(readdirSync(policyRoot), [])
     assert.match(readFileSync(join(fx.root, 'business-agents/agents/test-agent/roles/analyst/AGENTS.md'), 'utf8'), /当前工作树的新角色/)
     const invalid = await handler('eval/preview', { ...payload, source_ref: 'main' }, new AbortController().signal)
@@ -1210,7 +1210,7 @@ test('评测列表只展示冻结业务 Run，旧清单无法从可变 Experimen
     `agent_id: test-agent\nexperiment_id: ${historicalId}\n`)
   function seed(runId, source, manifest) {
     const time = '2026-11-22T00:00:00Z'
-    write(join(fx.root, '.local/evaluation-jobs', `${runId}.json`), JSON.stringify({
+    write(join(fx.root, '.hep/state/evaluation-jobs', `${runId}.json`), JSON.stringify({
       schema_version: '2.0', run_id: runId, source, asset_root: fx.root, workspace_id: workspace.id,
       status: 'completed', started_at: time, updated_at: time, stdout: '', stderr: '',
     }))
@@ -1298,7 +1298,7 @@ test('评测预览预留统一 Run ID，未预览和参数漂移不能启动，�
     assert.equal(failed.ok, false)
     assert.equal(failed.error.code, 'creation_failed')
     assert.match(failed.error.message, /fixture-initialization-failed/)
-    assert.equal(existsSync(join(fx.root, '.local/evaluation-jobs', `${preview.run_id}.json`)), false)
+    assert.equal(existsSync(join(fx.root, '.hep/state/evaluation-jobs', `${preview.run_id}.json`)), false)
     assert.equal(existsSync(join(fx.root, 'evolution/runs', preview.run_id)), false)
     const listed = await rpc(handler, 'eval/list')
     assert.deepEqual(listed.runs, [])
@@ -1707,7 +1707,7 @@ test('研究资料按固定主题从管理助手 HOME 读取，拒绝任意路�
   const fx = fixture()
   try {
     const handler = createAgentsHandler(fx.root)
-    const home = join(fx.root, '.local/platform-home')
+    const home = join(fx.root, '.hep/state/platform-home')
     const path = 'docs/harness-research/controlled-improvement.md'
     write(join(home, path), '# 受控改进\n\n先固定来源，再比较任务效果。\n')
     const value = await rpc(handler, 'research/read-reference', { topic: 'controlled-improvement' })

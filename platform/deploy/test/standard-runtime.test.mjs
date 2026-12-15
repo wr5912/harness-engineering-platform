@@ -278,8 +278,8 @@ test('离线平台准备和计划识别托管归档，独立业务准备保留 s
   const f = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
   const archive = join(f.resources, 'images/dsh-runtime.tar')
   write(join(f.data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'amd64',
-    platform: { assetsDir: 'program:.local/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
-    agent: { resourcesDir: 'program:.local/agent', mode: 'offline' },
+    platform: { assetsDir: 'program:.hep/state/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
+    agent: { resourcesDir: 'program:.hep/state/agent', mode: 'offline' },
   } } }))
   const prepared = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
   assert.equal(prepared.labels['io.hep.runtime-role'], 'managed')

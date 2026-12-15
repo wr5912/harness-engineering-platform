@@ -29,7 +29,7 @@ function files(root: string): string[] {
   return state.isDirectory() ? readdirSync(root).sort().flatMap(name => files(join(root, name))) : [root]
 }
 const fingerprint = (path: string) => createHash('sha256').update(lstatSync(path).isSymbolicLink() ? 'link:' + readlinkSync(path) : readFileSync(path)).digest('hex')
-const originals = 'mcp/.local/migration-originals'
+const originals = '.hep/state/mcp/migration-originals'
 const canonicalManager = 'mcp/manager.json'
 const previousManager = migrationLayout.previousManager
 
@@ -102,22 +102,22 @@ export function planMcpMigration(dataRoot: string) {
   for (const entry of catalog.compositions) write(`mcp/compositions/${entry.id}/composition.json`, entry)
   write('mcp/compositions.json', { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) })
   // 旧总文件保留在本次恢复目录，不再充当可编辑来源。
-  move('config/mcp-compositions.json', 'mcp/.local/migration-originals/compositions.json')
-  move('.local/credentials/mcp-manager', 'mcp/.local/migration-originals/credentials')
-  for (const path of aliases.keys()) move(path, `mcp/.local/migration-originals/legacy-aliases/${path.split('/').at(-1)}`)
-  move('.local/mcp-composition-executions', 'mcp/.local/executions')
-  move('.local/artifacts/security-operations/runs', 'mcp/.local/runs')
-  move('.local/artifacts/security-operations/source', 'mcp/.local/cache/source')
-  move('.local/state/mcp-connections.json', 'mcp/.local/state/mcp-connections.json')
-  move('.local/build-cache/security-operations', 'mcp/.local/build-cache/legacy')
+  move('config/mcp-compositions.json', `${originals}/compositions.json`)
+  move('.local/credentials/mcp-manager', `${originals}/credentials`)
+  for (const path of aliases.keys()) move(path, `${originals}/legacy-aliases/${path.split('/').at(-1)}`)
+  move('.local/mcp-composition-executions', '.hep/state/mcp/executions')
+  move('.local/artifacts/security-operations/runs', '.hep/state/mcp/runs')
+  move('.local/artifacts/security-operations/source', '.hep/state/mcp/cache/source')
+  move('.local/state/mcp-connections.json', '.hep/state/mcp/state/mcp-connections.json')
+  move('.local/build-cache/security-operations', '.hep/state/mcp/build-cache/legacy')
   const extension = 'extensions/security-operations'
   for (const file of files(join(root, extension, 'src'))) {
     if (lstatSync(file).isSymbolicLink()) throw new Error(`业务源码不能是链接：${file}`)
     const part = relative(join(root, extension, 'src'), file)
     if (part === 'index.ts') continue
-    move(`${extension}/src/${part}`, part === 'asset-alerts.ts' ? 'mcp/compositions/security-asset-related-alerts-readonly/src/index.ts' : `mcp/.local/migration-originals/extension/src/${part}`)
+    move(`${extension}/src/${part}`, part === 'asset-alerts.ts' ? 'mcp/compositions/security-asset-related-alerts-readonly/src/index.ts' : `${originals}/extension/src/${part}`)
   }
-  for (const part of ['src/index.ts', 'build.mjs', 'package.json']) move(`${extension}/${part}`, `mcp/.local/migration-originals/extension/${part}`)
+  for (const part of ['src/index.ts', 'build.mjs', 'package.json']) move(`${extension}/${part}`, `${originals}/extension/${part}`)
   const workspace = json(join(root, 'workspace.json'))
   const registrations = workspace.extensions?.filter((item: any) => item?.path === extension) ?? []
   if (registrations.length !== 1) throw new Error('当前业务扩展来源不符或登记不唯一，未迁移')
@@ -176,7 +176,7 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
     }
     // Prepare may refresh the canonical document and projected runtime view before startup succeeds.
     backup('mcp/manager.json')
-    backup('mcp/.local/runtime')
+    backup('.hep/state/mcp/runtime')
     await activate()
     writeFileSync(join(directory, 'receipt.json'), JSON.stringify({ status: 'applied', paths: [...plan.moves.map(item => item.to), ...plan.writes.map(item => item.path)] }, null, 2))
     return directory
@@ -219,7 +219,7 @@ export function migrateMcpForUpgrade(options: Options, previousRoot: string, env
     if (previousCanonical || previousLegacy) {
       if (!hasCanonicalMcpSchema(options.dataRoot)) {
         if (hasMcpHomePatch(options.dataRoot, environment)) migrateNativeMcpHome({ ...options, dryRun: true }, environment)
-        applyMcpSchemaMigration(planMcpSchemaMigration(options.dataRoot), options.programRoot)
+        applyMcpSchemaMigration(planMcpSchemaMigration(options.dataRoot, previousRoot), options.programRoot)
         applied = true
       }
     } else if (hasMcpHomePatch(options.dataRoot, environment)) {
@@ -325,7 +325,7 @@ async function applyWorkspaceMcpUpgrade(plan: ReturnType<typeof planMcpMigration
 /** 迁移成功后才运行增量 prepare。准备失败时仅恢复本次迁移触及的文件。 */
 export async function applyIncrementalMcpUpgrade(programRoot: string, plan: UpgradeMigration, prepare: () => void) {
   if ('workspace' in plan) return applyWorkspaceMcpUpgrade(plan.workspace, prepare)
-  requireRealParents(programRoot, '.local/deploy-updates/receipt.json')
+  requireRealParents(programRoot, '.hep/state/deploy-updates/receipt.json')
   const backup = workspaceLocalPath(programRoot, 'deploy-updates', 'mcp-' + randomUUID())
   const before = plan.files.map(upgradeFileState)
   mkdirSync(backup, { recursive: true, mode: 0o700 })

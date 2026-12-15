@@ -53,7 +53,7 @@ function fixture(t) {
     return { root, before, commit: before, files: [{ path: 'asset', before: hash('old'), content: Buffer.from('new').toString('base64'), mode: 0o644 }] }
   })
   mkdirSync(join(target.prefix, '.local'))
-  writeFileSync(join(target.prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, files: [], package: {}, data: {} }))
+  writeFileSync(join(target.prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, files: [], package: {}, data: {} }))
   return { target, update: { repositories, artifacts: [] } }
 }
 
@@ -162,9 +162,9 @@ function installedActivation(target) {
     symlinkSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), join(prefix, 'platform', path))
   }
   writeFileSync(join(prefix, 'platform/deploy/verify.mts'), 'export const verifyDeployment = async () => ({ok:true,checks:[]})\n')
-  for (const path of ['.local/platform-service', '.local/credentials']) mkdirSync(join(dataRoot, path), { recursive: true })
-  writeFileSync(join(dataRoot, '.local/credentials/admin.json'), '{"username":"fixture","password":"fixed"}')
-  const state = join(dataRoot, '.local/platform-service/state.json')
+  for (const path of ['.hep/state/platform-service', '.hep/state/credentials']) mkdirSync(join(dataRoot, path), { recursive: true })
+  writeFileSync(join(dataRoot, '.hep/state/credentials/admin.json'), '{"username":"fixture","password":"fixed"}')
+  const state = join(dataRoot, '.hep/state/platform-service/state.json')
   const script = join(prefix, 'platform/dsh-platform')
   writeFileSync(script, `#!${process.execPath}
 import { createServer } from 'node:http'
@@ -203,11 +203,11 @@ if (action === 'serve') {
 test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件，同批次重试只迁移一次', t => {
   const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target)
   const manager = join(target.dataRoot, 'mcp/manager.json')
-  const sidecar = join(target.dataRoot, 'mcp/.local/credentials/credentials.json')
-  const catalog = join(target.dataRoot, 'mcp/.local/runtime/manager.json')
+  const sidecar = join(target.dataRoot, '.hep/state/mcp/credentials/credentials.json')
+  const catalog = join(target.dataRoot, '.hep/state/mcp/runtime/manager.json')
   const older = join(target.dataRoot, 'config/mcp-manager.json')
-  const pending = join(target.prefix, '.local/deploy-activation.json')
-  for (const path of ['mcp/.local/runtime', 'mcp/.local/credentials', 'config']) mkdirSync(join(target.dataRoot, path), { recursive: true })
+  const pending = join(target.prefix, '.hep/state/deploy-activation.json')
+  for (const path of ['.hep/state/mcp/runtime', '.hep/state/mcp/credentials', 'config']) mkdirSync(join(target.dataRoot, path), { recursive: true })
   const original = '{"schemaVersion":1,"servers":[],"groups":[]}\n'
   const credentials = '{"schemaVersion":1,"sharedToken":"fixed-example","servers":{}}\n'
   writeFileSync(manager, original, { mode: 0o640 })
@@ -235,7 +235,7 @@ test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件
     assert.equal(statSync(catalog).mode & 0o777, 0o640)
     assert.equal(existsSync(service.state), false)
     assert.deepEqual(JSON.parse(readFileSync(pending)).snapshot.sessions, ['existing-session'])
-    const backupRoot = join(target.prefix, '.local/deploy-updates')
+    const backupRoot = join(target.prefix, '.hep/state/deploy-updates')
     const rollback = readdirSync(backupRoot).find(name => name.startsWith('mcp-'))
     assert.equal(JSON.parse(readFileSync(join(backupRoot, rollback, 'receipt.json'))).status, 'rolled-back')
     assert.equal(statSync(join(backupRoot, rollback)).mode & 0o777, 0o700)
@@ -256,14 +256,14 @@ test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件
 test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原生 Patch 与运行投影', t => {
   const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target)
   symlinkSync(fileURLToPath(new URL('../../dsh-platform-internal.py', import.meta.url)), join(target.prefix, 'platform/dsh-platform-internal.py'))
-  const profile = join(target.dataRoot, '.local/platform-home/profiles/harness-platform')
+  const profile = join(target.dataRoot, '.hep/state/platform-home/profiles/harness-platform')
   const patch = join(profile, 'cordis.patch.yml'), manager = join(target.dataRoot, 'mcp/manager.json')
-  const catalog = join(target.dataRoot, 'mcp/.local/runtime/manager.json')
+  const catalog = join(target.dataRoot, '.hep/state/mcp/runtime/manager.json')
   const priorCatalog = '{"prior":"projection"}\n', remaining = '- id: existing-plugin\n  config: {enabled: true}\n'
   const plugin = 'file://' + join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/platform-mcp-manager.js')
   const original = `- id: mcp-session-manager\n  name: "${plugin}"\n  config:\n    servers: []\n    groups: []\n    sharedToken: '${'a'.repeat(64)}'\n${remaining}`
   mkdirSync(profile, { recursive: true })
-  mkdirSync(join(target.dataRoot, 'mcp/.local/runtime'), { recursive: true })
+  mkdirSync(join(target.dataRoot, '.hep/state/mcp/runtime'), { recursive: true })
   writeFileSync(patch, original, { mode: 0o640 })
   writeFileSync(catalog, priorCatalog)
   const interrupt = join(target.prefix, 'interrupt-prepare')
@@ -288,14 +288,14 @@ test('增量激活联动迁移旧 MCP 分组与编排目录，失败保留原工
   const root = target.dataRoot
   const put = (path, value) => writeFileSync(join(root, path), JSON.stringify(value))
   mkdirSync(join(root, 'config'), { recursive: true })
-  mkdirSync(join(root, '.local/credentials/mcp-manager'), { recursive: true })
+  mkdirSync(join(root, '.hep/state/credentials/mcp-manager'), { recursive: true })
   const workspace = { extensions: [{ id: 'security-operations-compositions', path: 'extensions/security-operations' }] }
   const draft = { kind: 'workflow', workflow: 'lookup', toolName: 'lookup', title: '查询示例', description: '查阅固定资产资料' }
   const compositions = { schema_version: '1.0', compositions: [{ id: 'fixture', draft }] }
   put('workspace.json', workspace)
   put('config/mcp-manager.json', { schemaVersion: 1, servers: [], groups: [] })
   put('config/mcp-compositions.json', compositions)
-  put('.local/credentials/mcp-manager/credentials.json', { schemaVersion: 1, sharedToken: 'fixed-example', servers: {} })
+  put('.hep/state/credentials/mcp-manager/credentials.json', { schemaVersion: 1, sharedToken: 'fixed-example', servers: {} })
   const interrupt = join(target.prefix, 'interrupt-prepare')
   writeFileSync(interrupt, '')
   service.start()
@@ -309,7 +309,7 @@ test('增量激活联动迁移旧 MCP 分组与编排目录，失败保留原工
     assert.equal(JSON.parse(readFileSync(join(root, 'workspace.json'))).extensions[0].path, 'mcp')
     assert.equal(JSON.parse(readFileSync(join(root, 'mcp/manager.json'))).publicationAuth.bearerToken, 'fixed-example')
     assert.deepEqual(JSON.parse(readFileSync(join(root, 'mcp/compositions/fixture/composition.json'))).draft, draft)
-    assert.deepEqual(JSON.parse(readFileSync(join(root, 'mcp/.local/migration-originals/compositions.json'))), compositions)
+    assert.deepEqual(JSON.parse(readFileSync(join(root, '.hep/state/mcp/migration-originals/compositions.json'))), compositions)
   } finally { service.cleanup() }
 })
 
@@ -331,17 +331,17 @@ test('冲突、现场配置、目录越界和符号链接在写入前拒绝', t 
 })
 
 test('Git 推进失败恢复已写文件和安装清单，留下回执并释放锁', t => {
-  const { target, update } = fixture(t), manifest = join(target.prefix, '.local/installation.json'), original = readFileSync(manifest)
+  const { target, update } = fixture(t), manifest = join(target.prefix, '.hep/state/installation.json'), original = readFileSync(manifest)
   update.repositories[1].commit = 'f'.repeat(40)
   assert.throws(() => applyUpdate(target, update), /已回滚/)
   for (const repo of update.repositories) assert.equal(readFileSync(join(repo.root, 'asset'), 'utf8'), 'old')
   assert.deepEqual(readFileSync(manifest), original)
-  assert.equal(existsSync(join(target.prefix, '.local/deploy-update.lock')), false)
+  assert.equal(existsSync(join(target.prefix, '.hep/state/deploy-update.lock')), false)
 })
 
 test('Git 增量包推进两仓 HEAD 并保留现场脏改动', t => {
   const { target, update } = fixture(t)
-  const pending = join(target.prefix, '.local/deploy-activation.json')
+  const pending = join(target.prefix, '.hep/state/deploy-activation.json')
   const snapshot = { state: { pid: 123 }, sessions: ['kept-session'] }
   writeFileSync(pending, JSON.stringify({ ...target, commit: update.repositories[0].before, snapshot }))
   for (const [index, repo] of update.repositories.entries()) {
@@ -542,7 +542,7 @@ test('Web 制品可由现场源码复现即修订清单，暂存、未暂存和�
   execFileSync('git', ['-C', target.prefix, 'add', 'runtime'])
   execFileSync('git', ['-C', target.prefix, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'builder'])
   for (const repo of update.repositories) { repo.before = repo.commit = execFileSync('git', ['-C', repo.root, 'rev-parse', 'HEAD']).toString().trim(); repo.files = [] }
-  const manifest = join(target.prefix, '.local/installation.json')
+  const manifest = join(target.prefix, '.hep/state/installation.json')
   const original = JSON.stringify({ schemaVersion: 1, files: [{ path: `${bundlePaths.program}/${path}`, sha256: hash('packaged-with-other-path'), mode: 0o644 }], package: {}, data: {} })
   writeFileSync(manifest, original)
   writeFileSync(join(adapter, 'source.txt'), 'staged local source')
@@ -623,7 +623,7 @@ test('旧安装清单只按 HEAD 修订；现场源码保留且只在实际覆�
   execFileSync('git', ['-C', target.prefix, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'source update'])
   update.repositories[0].before = update.repositories[0].commit = execFileSync('git', ['-C', target.prefix, 'rev-parse', 'HEAD']).toString().trim()
   update.repositories.forEach(repo => repo.files = [])
-  const manifest = join(target.prefix, '.local/installation.json')
+  const manifest = join(target.prefix, '.hep/state/installation.json')
   writeFileSync(manifest, JSON.stringify({ schemaVersion: 1, files: [{ path: `${bundlePaths.program}/asset`, type: 'file', sha256: hash('old'), mode: 0o644 }], package: { commit: before }, data: {} }))
   writeFileSync(join(target.prefix, 'asset'), 'user staged source'); git(target.prefix, ['add', 'asset'])
   writeFileSync(join(target.prefix, 'asset'), 'committed update')
@@ -647,7 +647,7 @@ test('旧安装清单只按 HEAD 修订；现场源码保留且只在实际覆�
 
 test('离线准备损坏依赖后，从工具备份验证恢复并重建可执行入口', t => {
   const { target, update } = fixture(t), directory = 'platform/plugin'
-  const backup = join(target.prefix, '.local/deploy-updates/previous'), modules = join(backup, 'node_modules-0')
+  const backup = join(target.prefix, '.hep/state/deploy-updates/previous'), modules = join(backup, 'node_modules-0')
   const packagePath = '.pnpm/native/node_modules/native'
   mkdirSync(join(target.prefix, directory, 'node_modules'), { recursive: true })
   mkdirSync(join(modules, packagePath), { recursive: true })
@@ -678,7 +678,7 @@ test('依赖仍可解析但内容被改写时，只复用完整分组并通过�
   symlinkSync(packagePath, join(modules, 'native'))
   writeFileSync(join(modules, packagePath, 'cli.js'), 'original executable')
   const archive = execFileSync('tar', ['-czf', '-', '-C', modules, 'native', packagePath])
-  writeFileSync(join(target.prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, files: [
+  writeFileSync(join(target.prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, files: [
     { path: `${bundlePaths.program}/${directory}/node_modules/${packagePath}/cli.js`, type: 'file', sha256: hash('original executable') },
     { path: `${bundlePaths.program}/${directory}/node_modules/.pnpm-workspace-state-v1.json`, type: 'file', sha256: hash('original state') },
   ], package: {}, data: {} }))

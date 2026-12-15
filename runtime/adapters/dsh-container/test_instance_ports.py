@@ -18,14 +18,14 @@ def dev(monkeypatch, tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "REPO", tmp_path / "data")
-    monkeypatch.setattr(module, "STATE_ROOT", module.REPO / ".local/instances")
+    monkeypatch.setattr(module, "STATE_ROOT", module.REPO / ".hep/state/instances")
     monkeypatch.setattr(module.InstanceRegistry, "postgres", False)
     monkeypatch.setattr(module, "port_in_use", lambda _port: False)
     return module
 
 
 def binding(dev, name, root, port, state="exited", **overrides):
-    target = root / ".local/instances" / name
+    target = root / ".hep/state/instances" / name
     value = {"name": name, "Name": name, "Service": "dsh", "Project": dev.project_name(name), "State": state,
              "ConfigFiles": str(target / "compose.yaml"), "WorkingDir": str(target),
              "port_bindings": {"3000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}}

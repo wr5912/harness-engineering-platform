@@ -33,7 +33,7 @@ export function startOpenCodeSample(options: OpenCodeSampleOptions) {
   const imageId = docker(['image', 'inspect', image, '--format', '{{.Id}}'])
   const args = ['run', '-d', '--name', SAMPLE_NAME, '--label', 'hep.sample=cross-framework-opencode', '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
     '--network', SAMPLE_NETWORK, '--add-host', 'host.docker.internal:host-gateway', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '-p', `127.0.0.1:${port}:4096`, '-e', 'HOME=/home/sample', '-e', 'XDG_DATA_HOME=/home/sample/.local/share', '-e', 'XDG_STATE_HOME=/home/sample/.local/state',
+    '-p', `127.0.0.1:${port}:4096`, '-e', 'HOME=/home/sample', '-e', 'XDG_DATA_HOME=/home/sample/.local/share', '-e', 'XDG_STATE_HOME=/home/sample/.hep/state/state',
     '-e', 'XDG_CONFIG_HOME=/home/sample/.config', '-e', 'XDG_CACHE_HOME=/home/sample/.cache', '-e', 'OPENCODE_CONFIG_DIR=/home/sample/.config/opencode',
     '-v', `${source}:/opt/opencode:ro`, '-v', `${resolve(options.bunBinary ?? '/home/admin/.bun/bin/bun')}:/usr/local/bin/bun:ro`,
     '-v', `${home}:/home/sample`, '-v', `${workspace}:/workspace`, '-v', `${join(state, 'server-credential.json')}:/run/sample/server-credential.json:ro`,

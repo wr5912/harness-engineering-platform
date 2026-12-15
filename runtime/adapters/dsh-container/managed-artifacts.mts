@@ -7,7 +7,7 @@ import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '../..
 import { businessPluginDirectory } from '../../../platform/plugin/src/agents/version-source.ts'
 import { dataPath } from '../../../platform/plugin/src/tasks/files.ts'
 
-export const managedProjectionExcluded = ['.git', '.local', 'node_modules']
+export const managedProjectionExcluded = ['.git', '.local', '.hep', '.tmp', 'node_modules']
 export const managedProjectionDirectory = workspaceLocalRelativePath('business-sources', 'managed-projections')
 
 /** 模型锁缺件与已验证的生成结果共用容器内装载路径。 */

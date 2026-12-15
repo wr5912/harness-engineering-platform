@@ -61,7 +61,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
       requestId: 'weather-archived-audit-request', operation: 'session:read', stage: 'responded', result: 'allow' }
     const createWorkspace = async name => {
       const data = join(root, name), workspace = 'workspace-' + basename(root) + '-' + name
-      const directory = join(data, '.local/external-instances')
+      const directory = join(data, '.hep/state/external-instances')
       mkdirSync(directory, { recursive: true })
       const recordsDirectory = join(directory, 'records')
       mkdirSync(recordsDirectory)

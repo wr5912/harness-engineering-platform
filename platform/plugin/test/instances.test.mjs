@@ -62,7 +62,7 @@ function fixture({ legacyInstance } = {}) {
   writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: 'business-agents' }] }))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
     host: '127.0.0.1', port: 53105, publicOrigin: 'http://business.example:53105',
-    sharedSecretFile: '.local/credentials/business-shared.key', instances: [],
+    sharedSecretFile: '.hep/state/credentials/business-shared.key', instances: [],
   } }))
   mkdirSync(adapter, { recursive: true })
   mkdirSync(join(state, 'dsh-dev/running-one'), { recursive: true })
@@ -97,7 +97,7 @@ const out = value => process.stdout.write(JSON.stringify(value, null, 2) + '\\n'
 if (args[0] === 'ps') {
   const statesFile = require('node:path').join(__dirname,'observed-states.json')
   const observedStates = require('node:fs').existsSync(statesFile) ? JSON.parse(require('node:fs').readFileSync(statesFile)) : {}
-  const stateRoot = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev') : require('node:path').join(process.env.HARNESS_ASSET_ROOT, '.local/instances'))
+  const stateRoot = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev') : require('node:path').join(process.env.HARNESS_ASSET_ROOT, '.hep/state/instances'))
   const newBusinessFile = require('node:path').join(stateRoot, 'new-business', 'instance.json')
   const newManifest = require('node:fs').existsSync(newBusinessFile) ? JSON.parse(require('node:fs').readFileSync(newBusinessFile)) : null
   const newBusiness = require('node:fs').existsSync(newBusinessFile)
@@ -153,7 +153,7 @@ if (args[0] === 'ps') {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
     }
     if (business) {
-      const stateRoot = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev') : require('node:path').join(process.env.HARNESS_ASSET_ROOT, '.local/instances'))
+      const stateRoot = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev') : require('node:path').join(process.env.HARNESS_ASSET_ROOT, '.hep/state/instances'))
       const file = require('node:path').join(stateRoot, name, 'instance.json')
       const prior = require('node:fs').existsSync(file) ? JSON.parse(require('node:fs').readFileSync(file)).business_control : {}
       const accessMode = args.includes('--business-access-mode') ? args[args.indexOf('--business-access-mode')+1] : prior.access_mode || 'authenticated'
@@ -180,7 +180,7 @@ if (args[0] === 'ps') {
   }
   const fs = require('node:fs'), path = require('node:path')
   if (fs.existsSync(path.join(__dirname, 'delay-delete'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
-  const stateRoot = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? path.join(process.env.XDG_STATE_HOME, 'dsh-dev') : path.join(process.env.HARNESS_ASSET_ROOT, '.local/instances'))
+  const stateRoot = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? path.join(process.env.XDG_STATE_HOME, 'dsh-dev') : path.join(process.env.HARNESS_ASSET_ROOT, '.hep/state/instances'))
   const directory = path.join(stateRoot, args[1])
   const file = path.join(directory, 'instance.json')
   if (fs.existsSync(file)) {
@@ -216,7 +216,7 @@ from pathlib import Path
 node = ${JSON.stringify(process.execPath)}
 script = ${JSON.stringify(join(adapter, 'dsh-dev-fixture.cjs'))}
 def load_delete_registration(name, expected=None):
-    state = Path(os.environ['HARNESS_INSTANCE_STATE_ROOT']) if os.environ.get('HARNESS_INSTANCE_STATE_ROOT') else Path(os.environ['XDG_STATE_HOME']) / 'dsh-dev' if os.environ.get('XDG_STATE_HOME') else Path(os.environ['HARNESS_ASSET_ROOT']) / '.local/instances'
+    state = Path(os.environ['HARNESS_INSTANCE_STATE_ROOT']) if os.environ.get('HARNESS_INSTANCE_STATE_ROOT') else Path(os.environ['XDG_STATE_HOME']) / 'dsh-dev' if os.environ.get('XDG_STATE_HOME') else Path(os.environ['HARNESS_ASSET_ROOT']) / '.hep/state/instances'
     raw = (state / name / 'instance.json').read_bytes()
     manifest = json.loads(raw)
     identity = manifest.get('instance_id') or 'legacy:' + hashlib.sha256(raw).hexdigest()
@@ -331,7 +331,7 @@ test('生命周期回执区分未受理、真实失败和查询目标不符，�
   assert.equal(queried.value.result.ok, false)
   assert.match(queried.value.result.error.message, /停止实例失败/)
   assert.equal((await handler('operation', { ...request, name: 'another-target' }, new AbortController().signal)).error.code, 'invalid_request')
-  const saved = readFileSync(join(fx.root, '.local/instance-operations', `${request.operation_id}.json`), 'utf8')
+  const saved = readFileSync(join(fx.root, '.hep/state/instance-operations', `${request.operation_id}.json`), 'utf8')
   assert.equal(saved.includes('secret-token'), false)
 })
 
@@ -1314,7 +1314,7 @@ test('重载沿用业务 Harness 模型绑定，固定业务 Git 提交不混入
   writeFileSync(join(candidate, 'binding.txt'), '工作树已修改的角色绑定')
   const fixed = await handler('preview', request, signal)
   assert.equal(fixed.ok, true, JSON.stringify(fixed))
-  assert.equal(paths[1], join(fx.root, '.local/business-sources', commit, 'real-agent/agents/real-agent'))
+  assert.equal(paths[1], join(fx.root, '.hep/state/business-sources', commit, 'real-agent/agents/real-agent'))
   const run = await handler('run', { ...request, expected_model_policy_hash: fixed.value.model_policy_hash,
     expected_asset_digest: fixed.value.plan.current_asset_digest, expected_generation_digest: fixed.value.plan.generation_digest }, signal)
   assert.equal(run.value.ok, true, JSON.stringify(run))

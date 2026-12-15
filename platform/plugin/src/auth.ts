@@ -42,7 +42,7 @@ function accountAt(assetRoot: string): { username: string; password: string } {
       || typeof account.password !== 'string' || !account.password || account.password.length > 1024) throw new Error()
     return account
   } catch {
-    throw new Error('无法读取平台账号配置，请检查数据工作区 .local/credentials/admin.json。')
+    throw new Error('无法读取平台账号配置，请检查数据工作区 .hep/state/credentials/admin.json。')
   }
 }
 

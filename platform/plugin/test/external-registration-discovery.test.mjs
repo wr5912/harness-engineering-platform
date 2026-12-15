@@ -21,7 +21,7 @@ const signal = () => new AbortController().signal
 let serial = 0
 function dataRoot(t) {
   const root = mkdtempSync(join(tmpdir(), 'external-discovery-'))
-  mkdirSync(join(root, 'config')); mkdirSync(join(root, '.local/credentials/external'), { recursive: true })
+  mkdirSync(join(root, 'config')); mkdirSync(join(root, '.hep/state/credentials/external'), { recursive: true })
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], untouched: { yes: true } }))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   return root
@@ -98,7 +98,7 @@ test('聚焦编辑保留省略的目标及元数据；显式空只清对应字�
 })
 
 test('旧绑定摘要兼容；AS明确连接上下文参与绑定并与凭据头一致', t => {
-  const root = dataRoot(t), credentialPath = join(root, '.local/credentials/external/upstream.json')
+  const root = dataRoot(t), credentialPath = join(root, '.hep/state/credentials/external/upstream.json')
   const material = { Authorization: 'Bearer fixture-only-value' }; writeFileSync(credentialPath, JSON.stringify({ headers: material }))
   const instance = { framework: 'agentscope', endpoint: 'http://native.example', selector: 'agent', credentialRef: 'upstream' }
   const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -128,7 +128,7 @@ test('已有AS连接发现沿用旧上下文，不物化派生用户或改变会
 
 test('DSH同一凭据与Origin发现原生Workspace/Preset，唯一自动选择且取消只读流', { timeout: 2000 }, async t => {
   const f = await upstream(t)
-  writeFileSync(join(f.root, '.local/credentials/external/remote.json'), JSON.stringify({ headers: { Cookie: 'fixture-cookie=discovery-only-value' } }))
+  writeFileSync(join(f.root, '.hep/state/credentials/external/remote.json'), JSON.stringify({ headers: { Cookie: 'fixture-cookie=discovery-only-value' } }))
   const result = await f.discover('dsh', { credentialRef: 'remote' })
   assert.equal(result.status, 'selected'); assert.deepEqual(JSON.parse(result.selector), { workspaceId: 'workspace-one', agentPreset: 'preset-one' })
   assert.equal(result.workspaces.items[0].name, '分析工作区'); assert.equal(result.presets.items[0].description, '处理分析任务')
@@ -189,7 +189,7 @@ test('发现明确区分无权限、未认证、不支持、空列表与响应�
 test('AS从凭据读取真实用户上下文，选择顶层记录ID，不投影内部配置/邀请说明', async t => {
   const f = await upstream(t)
   const credentials = { Authorization: 'Bearer discovery-secret-fixture', 'X-User-ID': 'real-existing-user' }
-  writeFileSync(join(f.root, '.local/credentials/external/remote.json'), JSON.stringify({ headers: credentials }))
+  writeFileSync(join(f.root, '.hep/state/credentials/external/remote.json'), JSON.stringify({ headers: credentials }))
   const result = await f.discover('agentscope', { credentialRef: 'remote' })
   assert.equal(result.status, 'selected'); assert.equal(result.selector, 'native-record-id'); assert.equal(result.connectionUserId, 'real-existing-user')
   assert.deepEqual(result.agents.items, [{ id: 'native-record-id', name: '原生业务助手' }])

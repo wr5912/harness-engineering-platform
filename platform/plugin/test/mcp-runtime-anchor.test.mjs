@@ -17,7 +17,7 @@ test('MCP 从当前 Runtime 原生客户端闭包加载作用域，保留父作�
   const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { SystemPrompt }, { createScope, scopeParentOf }] = await Promise.all([
     '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-scope',
   ].map(name => import(pathToFileURL(native.resolve(name)).href)))
-  const parentDirectory = resolve('.local/mcp-runtime-anchor-tests'); mkdirSync(parentDirectory, { recursive: true })
+  const parentDirectory = resolve('.hep/state/mcp-runtime-anchor-tests'); mkdirSync(parentDirectory, { recursive: true })
   const directory = mkdtempSync(join(parentDirectory, 'build-')); t.after(() => rmSync(directory, { recursive: true, force: true }))
   symlinkSync(resolve('node_modules'), join(directory, 'node_modules'), 'dir')
   const { managerSources } = await import('../build.mjs')

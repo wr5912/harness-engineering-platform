@@ -29,7 +29,7 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   const commit = command('git', ['rev-parse', 'HEAD'], f.business)
   const verify = () => preparePlatformBusinessBuilds(f.data, {}, { offline: true, verifyOnly: true })
   await assert.rejects(verify(), /业务插件构建产物尚未准备/)
-  assert.equal(existsSync(join(f.data, '.local/business-sources')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/business-sources')), false)
 
   const mediaRoot = join(f.root, 'media'), media = join(mediaRoot, bundlePaths.business)
   const restore = (pkg, output) => {
@@ -43,9 +43,9 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   }
   restore(declaration, 'export const weather = "固定准备结果"\n')
   await verify()
-  assert.equal(existsSync(join(f.data, '.local/business-sources')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/business-sources')), false)
   await preparePlatformBusinessBuilds(f.data, { onProgress() { assert.fail('已安装制品不能重新构建') } }, { offline: true })
-  assert.equal(existsSync(join(f.data, '.local/build-cache/business-plugins')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/build-cache/business-plugins')), false)
 
   const packagedWorkingTree = declaration + '\n'
   write(join(plugin, 'package.json'), packagedWorkingTree)
@@ -246,11 +246,11 @@ test('部署解释器尊重已有选择，版本和资源摘要差异只提醒�
   assert.ok(progress.some(value => value.includes('实际版本为 3.10')))
   delete process.env.HEP_PYTHON; delete process.env.HARNESS_PYTHON
   const python = await selectRuntimePython(f.program, 'amd64')
-  assert.ok(python.startsWith(join(f.program, '.local/python-runtimes')))
+  assert.ok(python.startsWith(join(f.program, '.hep/state/python-runtimes')))
   assert.ok(existsSync(python))
   rmSync(join(bin, 'curl'))
   assert.equal(await selectRuntimePython(f.program, 'amd64'), python, '已下载资源无需重新联网')
-  rmSync(join(f.program, '.local/python-runtimes'), { recursive: true })
+  rmSync(join(f.program, '.hep/state/python-runtimes'), { recursive: true })
   metadata.sha256.amd64 = '0'.repeat(64)
   write(declaration, JSON.stringify(metadata))
   write(join(bin, 'curl'), portableCurl, 0o755)
@@ -260,7 +260,7 @@ test('部署解释器尊重已有选择，版本和资源摘要差异只提醒�
 
 test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复用仍执行断网检查', async t => {
   const f = fixture(t)
-  rmSync(join(f.data, '.local/runtime-images/registry.json'))
+  rmSync(join(f.data, '.hep/state/runtime-images/registry.json'))
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
   const configuration = join(f.data, 'config/deployment.yaml')
   const yaml = `schemaVersion: 1\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`
@@ -310,7 +310,7 @@ writeFileSync('lib/revision.js', 'export default ' + JSON.stringify(process.env.
   })
 
   const controller = new AbortController(), stopped = Error('固定构建主机边界')
-  const cache = join(f.data, '.local/build-cache/business-plugins')
+  const cache = join(f.data, '.hep/state/build-cache/business-plugins')
   let host
   assert.equal(existsSync(cache), false)
   await assert.rejects(prepareRuntimeImage(f.program, 'amd64', join(f.root, 'cold-runtime.tar'), undefined, {
@@ -390,7 +390,7 @@ else process.exit(91);
   assert.equal(sha256File(platformArchive), digest)
   assert.equal(existsSync(f.trace), false)
 
-  const registry = join(f.data, '.local/runtime-images/registry.json')
+  const registry = join(f.data, '.hep/state/runtime-images/registry.json')
   const state = JSON.parse(readFileSync(registry, 'utf8'))
   write(registry, JSON.stringify({ ...state, selected: { id: standalone.id, arch, role: 'standalone', tag: tags.standalone } }))
   const conflicting = f.invoke('release-prepare', '--kind', 'all', '--agent-id', 'alpha')
@@ -439,7 +439,7 @@ test('部署显式ARM归档优先于平台AMD默认镜像，计划和准备保�
   t.after(() => { process.env.PATH = originalPath })
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
   write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  lab:\n    arch: arm64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n`)
-  const registry = join(f.data, '.local/runtime-images/registry.json'), selected = { id: other.id, tag: 'dsh:fixture-amd64', arch: 'amd64' }
+  const registry = join(f.data, '.hep/state/runtime-images/registry.json'), selected = { id: other.id, tag: 'dsh:fixture-amd64', arch: 'amd64' }
   write(registry, JSON.stringify({ schemaVersion: 1, selected, previousByInstance: {} }))
   const calls = join(f.root, 'docker-calls.jsonl'), metadata = { Id: actual.id, Architecture: 'arm64', Os: 'linux', Config: { Labels: actual.labels }, RepoTags: ['dsh:fixture-arm64'] }
   write(join(f.root, 'bin/docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');if(args[0]==='image')console.log(JSON.stringify([${JSON.stringify(metadata)}]));else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(amdArchive)},args[args.indexOf('-o')+1]);else process.exit(92)\n`, 0o755)

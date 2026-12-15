@@ -289,7 +289,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
     return { python, warnings }
   }
   const selected = !input.target && process.env.HEP_LFX_PYTHON
-  const managed = ['runtime/python', `.local/lfx-runtime/${input.arch}/python`, `.local/deploy-platform-assets/${input.arch}/python`]
+  const managed = ['runtime/python', `.hep/state/lfx-runtime/${input.arch}/python`, `.hep/state/deploy-platform-assets/${input.arch}/python`]
     .map(path => join(input.programRoot, path))
   const selectedRoot = selected ? dirname(dirname(selected)) : undefined
   const selectedManaged = Boolean(selected && managed.some(path => join(path, 'bin/python3') === join(selected, '.')))
@@ -421,12 +421,12 @@ export async function preparePlatformResources(input: { programRoot: string; dat
       ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}) }
     for (const [pnpm, environment, source, target, installOptions] of [
       ...programDependencyProjects.map(directory => [buildPnpm, process.env, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
-      [nativePnpm, profileEnvironment, join(home, profile), join(staging, 'data/.local/platform-home', profile), [existsSync(join(home, profile, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile']] as const,
+      [nativePnpm, profileEnvironment, join(home, profile), join(staging, 'data/.hep/state/platform-home', profile), [existsSync(join(home, profile, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile']] as const,
     ]) {
       for (const name of dependencyFiles(source)) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
       await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false, env: environment })
     }
-    for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
+    for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.hep/state/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
     assertOfflineProgramDependencies(programRoot, join(staging, 'program'))
     writeFileSync(join(staging, 'prepared.json'), digest())
     replacePlatformResources(assetsDir, staging)

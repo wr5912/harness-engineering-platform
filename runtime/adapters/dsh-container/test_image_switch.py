@@ -63,7 +63,7 @@ def instance(dev, tmp_path):
 
 
 def selected_state(dev, selected):
-    path = dev.REPO / ".local" / "runtime-images" / "registry.json"
+    path = dev.REPO / ".hep" / "state" / "runtime-images" / "registry.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"schemaVersion": 1, "environment": "lab", "selected": selected,
                                 "previousByInstance": {}}), encoding="utf-8")
@@ -704,7 +704,7 @@ def test_two_serialized_switches_record_the_previous_image_from_inside_startup_l
     third = "sha256:" + "5" * 64
     dev.command_image_switch(image_args(image_id=third, image_tag="hep_standard_image:third"))
     second = json.loads(capsys.readouterr().out)
-    registry = json.loads((dev.REPO / ".local/runtime-images/registry.json").read_text())
+    registry = json.loads((dev.REPO / ".hep/state/runtime-images/registry.json").read_text())
     assert first["previous"]["image_id"] == OLD_ID
     assert second["previous"]["image_id"] == NEW_ID
     assert registry["previousByInstance"][instance.manifest["name"]]["id"] == NEW_ID

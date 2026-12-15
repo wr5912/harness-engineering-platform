@@ -15,8 +15,8 @@ hep_find_interpreter() (
   case "$hep_kind" in node) hep_runtime=node ;; python3) hep_runtime=python ;; esac
   for hep_candidate in \
     "$HARNESS_PROGRAM_ROOT/runtime/$hep_runtime/bin/$hep_kind" \
-    "$HARNESS_PROGRAM_ROOT/.local/lfx-runtime/$hep_arch/$hep_runtime/bin/$hep_kind" \
-    "$HARNESS_PROGRAM_ROOT/.local/deploy-platform-assets/$hep_arch/$hep_runtime/bin/$hep_kind"; do
+    "$HARNESS_PROGRAM_ROOT/.hep/state/lfx-runtime/$hep_arch/$hep_runtime/bin/$hep_kind" \
+    "$HARNESS_PROGRAM_ROOT/.hep/state/deploy-platform-assets/$hep_arch/$hep_runtime/bin/$hep_kind"; do
     if hep_interpreter_compatible "$hep_kind" "$hep_candidate"; then printf '%s\n' "$hep_candidate"; exit 0; fi
   done
   # 遍历每个 PATH 目录，不能被排在首位的旧版本或本平台转发脚本遮蔽。

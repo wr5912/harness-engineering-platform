@@ -92,8 +92,8 @@ class TestPlatformLauncher:
         (self.assets / "config/sites.json").write_text(json.dumps({"assistant": "/assistant/", "platform": "/hep/"}))
         (self.assets / "config/sources.json").write_text('{"schema_version":"1.1","sources":{}}')
         (self.assets / "config/mcp-compositions.json").write_text('{"schema_version":"1.0","compositions":[]}')
-        (self.assets / ".local/credentials").mkdir(parents=True)
-        (self.assets / ".local/credentials/admin.json").write_text('{"username":"fixture","password":"fixture-password"}')
+        (self.assets / ".hep/state/credentials").mkdir(parents=True)
+        (self.assets / ".hep/state/credentials/admin.json").write_text('{"username":"fixture","password":"fixture-password"}')
         subprocess.run([shutil.which("git"), "init", "--quiet", str(self.assets)], check=True)
         (self.plugin / "package.json").write_text(json.dumps({
             "name": "@harness-engineering-platform/harness-platform", "peerDependencies": {
@@ -184,7 +184,7 @@ if sys.argv[1:] == ["run", "build"]:
     (web / "platform-webserver.mjs").write_text("export default class WebServer {}\n")
 ''')
         self.env = self.fixture_environment(os.environ)
-        self.home = self.assets / ".local/platform-home"
+        self.home = self.assets / ".hep/state/platform-home"
         self.profile = self.home / "profiles" / "harness-platform"
         self.cwd = self.root / "unrelated-cwd"
         self.cwd.mkdir()
@@ -229,7 +229,7 @@ entry.parent.mkdir(parents=True)
 entry.write_text({native!r})
 entry.chmod(0o755)
 ''')
-        return self.repo / ".local/toolchain/pnpm/11.28.5/node_modules/pnpm/bin/pnpm.cjs"
+        return self.repo / ".hep/state/toolchain/pnpm/11.28.5/node_modules/pnpm/bin/pnpm.cjs"
 
     def run_cli(self, *args, env=None):
         return subprocess.run([sys.executable, str(self.launcher), *args], cwd=self.cwd,
@@ -322,8 +322,8 @@ entry.chmod(0o755)
         return manifest
 
     def remove_mcp_store(self):
-        for path in (self.assets / "mcp/manager.json", self.assets / "config/mcp-manager.json", self.assets / ".local/credentials/mcp-manager.json",
-                     self.assets / ".local/credentials/mcp-manager/credentials.json"):
+        for path in (self.assets / "mcp/manager.json", self.assets / "config/mcp-manager.json", self.assets / ".hep/state/credentials/mcp-manager.json",
+                     self.assets / ".hep/state/credentials/mcp-manager/credentials.json"):
             path.unlink(missing_ok=True)
 
     def mcp_store(self):
@@ -465,18 +465,18 @@ entry.chmod(0o755)
         assert self.migrate_mcp()["status"] == "applied"
         self.prepare()
         active = self.assets / "mcp/manager.json"
-        assert not (self.assets / "mcp/.local/credentials/credentials.json").exists()
-        assert not (self.assets / ".local/credentials/mcp-manager/credentials.json").exists()
+        assert not (self.assets / ".hep/state/mcp/credentials/credentials.json").exists()
+        assert not (self.assets / ".hep/state/credentials/mcp-manager/credentials.json").exists()
         if public_path != active:
             assert not public_path.exists()
         before = preserved.pop(public_path)
-        archived = list((self.assets / ".local/mcp-migrations").glob(f"*/{public_location}"))
+        archived = list((self.assets / ".hep/state/mcp-migrations").glob(f"*/{public_location}"))
         assert any(path.read_bytes() == before for path in archived)
         migrated = json.loads(active.read_text())
         assert migrated["schemaVersion"] == 2
         assert migrated["servers"][0]["auth"] == {"type": "none"}
         assert stat.S_IMODE(active.stat().st_mode) == 0o600
-        assert (self.assets / "mcp/.local/runtime/manager.json").is_file()
+        assert (self.assets / ".hep/state/mcp/runtime/manager.json").is_file()
         migrated["publicationAuth"]["bearerToken"] = "fixture-group-token"
         active.write_text(json.dumps(migrated) + "\n", encoding="utf-8")
         preserved[active] = active.read_bytes()
@@ -563,7 +563,7 @@ entry.chmod(0o755)
         assert ((self.web / "lib/platform-webserver.mjs").is_file())
 
     def test_model_credentials_only_enter_runtime_environment_with_explicit_values_first(self):
-        credentials = self.assets / ".local/credentials/models.llm-api-key"
+        credentials = self.assets / ".hep/state/credentials/models.llm-api-key"
         credentials.parent.mkdir(parents=True, exist_ok=True)
         content = json.dumps({
             "DEEPSEEK_API_KEY": "fixture-file-key",
@@ -593,7 +593,7 @@ entry.chmod(0o755)
         self.assets = moved
         self.env["HARNESS_ASSET_ROOT"] = str(moved)
         self.env.pop("HARNESS_MANAGER_WORKSPACE_ROOT", None)
-        self.home = moved / ".local/platform-home"
+        self.home = moved / ".hep/state/platform-home"
         self.profile = self.home / "profiles/harness-platform"
         (moved / "config/assistant-workspace.json").write_text(json.dumps({"workspaceRoot": ".."}))
         self.prepare()
@@ -656,7 +656,7 @@ entry.chmod(0o755)
         assert manager["servers"][0]["auth"] == {"type": "openapiSecurity", "credential": "fixture-private-value"}
         assert manager["publicationAuth"]["bearerToken"] == "0" * 64
         assert stat.S_IMODE((self.assets / "mcp/manager.json").stat().st_mode) == 0o600
-        assert "fixture-private-value" not in (self.assets / "mcp/.local/runtime/manager.json").read_text()
+        assert "fixture-private-value" not in (self.assets / ".hep/state/mcp/runtime/manager.json").read_text()
         backup = Path(receipt["receipt"]) / "cordis.patch.yml"
         assert (backup.read_bytes()) == (source.encode())
         assert (stat.S_IMODE(backup.stat().st_mode)) == (0o600)
@@ -669,7 +669,7 @@ entry.chmod(0o755)
         self.prepare()
         self.remove_mcp_store()
         manager = self.assets / "mcp/manager.json"
-        runtime = self.assets / "mcp/.local/runtime/manager.json"
+        runtime = self.assets / ".hep/state/mcp/runtime/manager.json"
         old_projection = b'{"fixture":"old-projection"}\n'
         if existing_projection:
             runtime.write_bytes(old_projection)
@@ -702,9 +702,9 @@ entry.chmod(0o755)
             assert runtime.read_bytes() == old_projection
         else:
             assert not runtime.exists()
-        migrations = self.assets / ".local/mcp-migrations"
+        migrations = self.assets / ".hep/state/mcp-migrations"
         assert not list(migrations.glob("home-*"))
-        assert not (self.assets / ".local/mcp-migration.lock").exists()
+        assert not (self.assets / ".hep/state/mcp-migration.lock").exists()
 
     def test_native_mcp_identity_does_not_rewrite_an_unrelated_plugin(self):
         self.prepare()
@@ -737,7 +737,7 @@ entry.chmod(0o755)
         shutil.copytree(self.assets, recovered, symlinks=True)
         self.launcher = replacement / "platform/dsh-platform-internal.py"
         self.env["HARNESS_ASSET_ROOT"] = str(recovered)
-        recovered_profile = recovered / ".local/platform-home/profiles/harness-platform"
+        recovered_profile = recovered / ".hep/state/platform-home/profiles/harness-platform"
         assert self.migrate_mcp()["status"] == "applied"
         self.prepare()
         assert ((recovered_profile / "cordis.patch.yml").read_text()) == ("# 保留全部用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n")
@@ -745,14 +745,14 @@ entry.chmod(0o755)
         assert manager["servers"][0]["id"] == "retained"
         assert manager["groups"][0]["id"] == "retained-group"
         assert manager["servers"][0]["auth"]["credential"] == "fixture-private-value"
-        assert "fixture-private-value" not in (recovered / "mcp/.local/runtime/manager.json").read_text()
+        assert "fixture-private-value" not in (recovered / ".hep/state/mcp/runtime/manager.json").read_text()
         assert ((recovered_profile / "node_modules/@harness-engineering-platform/harness-platform").resolve()) == (replacement / "platform/plugin")
         patch = (recovered_profile / "harness-platform.patch.yml").read_text()
-        assert (str(recovered / ".local/platform-home/.agents/skills")) in (patch)
+        assert (str(recovered / ".hep/state/platform-home/.agents/skills")) in (patch)
         assert (json.dumps(str(recovered / ".agents/skills"))) not in (patch)
         assert ("management-skills") not in (patch)
-        assert not ((recovered / ".local/build-cache/management-skills").exists())
-        assert ((recovered / ".local/platform-home/sessions/retained-session").read_text()) == ("unchanged history")
+        assert not ((recovered / ".hep/state/build-cache/management-skills").exists())
+        assert ((recovered / ".hep/state/platform-home/sessions/retained-session").read_text()) == ("unchanged history")
         assert ((self.profile / "cordis.patch.yml").read_text()) == (original)
         assert (old_bundle.resolve()) == (self.plugin)
         self.prepare()
@@ -854,9 +854,9 @@ entry.chmod(0o755)
         manager_path = self.assets / "mcp/manager.json"
         manager = manager_path.read_bytes()
         assert self.mcp_store()["servers"][0]["headers"] == [{"name": "Authorization", "value": "Bearer fixture-private-header"}]
-        runtime = self.assets / "mcp/.local/runtime/manager.json"
+        runtime = self.assets / ".hep/state/mcp/runtime/manager.json"
         assert b"fixture-private-header" not in runtime.read_bytes()
-        assert not (self.assets / ".local/credentials/mcp-manager.json").exists()
+        assert not (self.assets / ".hep/state/credentials/mcp-manager.json").exists()
         assert patch.read_text() == "- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n"
         old_home = self.home.with_name("saved-platform-home")
         self.home.rename(old_home)
@@ -887,7 +887,7 @@ entry.chmod(0o755)
         self.prepare()
         self.remove_mcp_store()
         public_path = self.assets / "config/mcp-manager.json"
-        private_path = self.assets / ".local/credentials/mcp-manager/credentials.json"
+        private_path = self.assets / ".hep/state/credentials/mcp-manager/credentials.json"
         public = {"schemaVersion": 1, "servers": [{"id": "saved", "enabled": False,
                  "tools": {"mode": "all", "names": []}}], "groups": []}
         public_path.write_text(json.dumps(public))
@@ -908,7 +908,7 @@ entry.chmod(0o755)
     @pytest.mark.parametrize("dangling", [False, True])
     def test_prepare_blocks_empty_initialization_with_orphaned_mcp_credentials(self, dangling):
         self.configure_versioned_manager_home()
-        retired = self.assets / ".local/credentials/mcp-manager.json"
+        retired = self.assets / ".hep/state/credentials/mcp-manager.json"
         if dangling:
             retired.symlink_to("mcp-manager/credentials.json")
         else:
@@ -931,11 +931,11 @@ entry.chmod(0o755)
         self.prepare()
         canonical = self.assets / "mcp/manager.json"
         original = canonical.read_bytes()
-        retired = self.assets / ".local/credentials/mcp-manager.json"
+        retired = self.assets / ".hep/state/credentials/mcp-manager.json"
         sentinel = self.root / "outside-fixture.json"
         sentinel.write_bytes(b"synthetic historical fixture\n")
         retired.symlink_to(sentinel)
-        recovery = self.assets / ".local/mcp-migrations"
+        recovery = self.assets / ".hep/state/mcp-migrations"
         archived = set(recovery.glob('*'))
 
         result = self.run_cli("prepare", "--offline")
@@ -945,7 +945,7 @@ entry.chmod(0o755)
         assert retired.readlink() == sentinel
         assert sentinel.read_bytes() == b"synthetic historical fixture\n"
         assert set(recovery.glob('*')) == archived
-        assert json.loads((self.assets / "mcp/.local/runtime/manager.json").read_text())["schemaVersion"] == "runtime"
+        assert json.loads((self.assets / ".hep/state/mcp/runtime/manager.json").read_text())["schemaVersion"] == "runtime"
 
     def test_sensitive_query_in_legacy_url_is_not_written_to_public_config(self):
         self.prepare()
@@ -963,7 +963,7 @@ entry.chmod(0o755)
         assert ("fixture-private") not in (result.stderr)
         assert (patch.read_text()) == (original)
         assert not ((self.assets / "config/mcp-manager.json").exists())
-        assert not ((self.assets / ".local/credentials/mcp-manager.json").exists())
+        assert not ((self.assets / ".hep/state/credentials/mcp-manager.json").exists())
 
     def test_unknown_legacy_mcp_field_is_not_silently_discarded(self):
         self.prepare()
@@ -1023,7 +1023,7 @@ entry.chmod(0o755)
         if git_home:
             (self.home / '.git').mkdir(parents=True)
         if published:
-            receipt = self.repo / '.local/installation.json'
+            receipt = self.repo / '.hep/state/installation.json'
             receipt.parent.mkdir(parents=True, exist_ok=True)
             receipt.write_text('{}')
         profile = self.home / 'profiles' / 'harness-platform'
@@ -1225,7 +1225,7 @@ entry.chmod(0o755)
 
     @pytest.mark.parametrize('case_index_1', range(3))
     def test_invalid_model_credentials_never_disclose_contents(self, case_index_1):
-        credentials = self.assets / '.local/credentials/models.llm-api-key'
+        credentials = self.assets / '.hep/state/credentials/models.llm-api-key'
         credentials.parent.mkdir(parents=True, exist_ok=True)
         namespace = self.load_launcher()
         content = tuple(('{"DEEPSEEK_API_KEY": "fixture-sensitive"', '["fixture-sensitive"]', '{"DEEPSEEK_API_KEY": 123}'))[case_index_1]
@@ -1310,7 +1310,7 @@ entry.chmod(0o755)
                     process.wait(timeout=5)
         trace = json.loads(self.trace.read_text().splitlines()[-1])
         assert (trace["repository"]) == (str(selected))
-        assert (trace["home"]) == (str(selected / ".local/platform-home"))
+        assert (trace["home"]) == (str(selected / ".hep/state/platform-home"))
         assert trace["pnpm"] == str(locked_pnpm)
         later_env = dict(self.env)
         del later_env["HARNESS_ASSET_ROOT"]
@@ -1446,11 +1446,11 @@ entry.chmod(0o755)
         (data / "config/assistant-workspace.json").write_text(json.dumps({
             "workspaceRoot": "..", "defaultRepositoryId": "manager-workspace",
         }))
-        marker = self.repo / ".local/installation.json"
+        marker = self.repo / ".hep/state/installation.json"
         marker.parent.mkdir()
         marker.write_text(json.dumps({"workspace": {"repositories": []}, "data": {"commit": "fixture"}}))
         self.prepare()
-        applied = self.repo / ".local/applied-platform.json"
+        applied = self.repo / ".hep/state/applied-platform.json"
         snapshot = json.loads(applied.read_text())
         assert snapshot["managerWorkspaceRoot"] == str(manager)
         assert snapshot["platform"] == "/hep/"
@@ -1543,7 +1543,7 @@ entry.chmod(0o755)
         del env["XDG_STATE_HOME"]
         result = self.run_cli("prepare", env=env)
         assert (result.returncode) == (0), result.stderr
-        default_home = self.assets / ".local/platform-home"
+        default_home = self.assets / ".hep/state/platform-home"
         assert ((default_home / "profiles" / "harness-platform" / "package.json").is_file())
         for port in ("0", "65536", "invalid"):
             result = self.run_cli("start", "--port", port)

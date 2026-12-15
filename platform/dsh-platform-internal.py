@@ -436,7 +436,7 @@ def extension_output(extension, path_only=False, outputs=None):
             raise PlatformError(f"扩展 {extension['id']} 缺少已构建制品记录；请运行 prepare 或重新生成完整安装包。")
         output = (asset_root() / records[0]["output"]).resolve()
         root = asset_root()
-        if (not any(output.is_relative_to(path) for path in (workspace_local_path(root, "build-cache"), root / "mcp/.local/build-cache"))
+        if (not any(output.is_relative_to(path) for path in (workspace_local_path(root, "build-cache"), root / ".hep/state/mcp/build-cache"))
                 or not (output / "plugin.js").is_file()):
             raise PlatformError(f"扩展 {extension['id']} 的编译制品不可用：{output}；请运行 prepare 或重新生成完整安装包。")
         return output
@@ -446,7 +446,7 @@ def extension_output(extension, path_only=False, outputs=None):
                                 capture_output=True, text=True, check=True, timeout=120)
         output = Path(result.stdout.strip()).resolve()
         root = asset_root()
-        if not (output.is_relative_to(workspace_local_path(root, "build-cache")) or output.is_relative_to(root / "mcp/.local/build-cache")):
+        if not (output.is_relative_to(workspace_local_path(root, "build-cache")) or output.is_relative_to(root / ".hep/state/mcp/build-cache")):
             raise ValueError()
         return output
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -879,7 +879,7 @@ def restore_mcp_runtime(runtime, snapshot):
 def publish_migrated_mcp_home(root, existing, patch, original, replacement, canonical, mode):
     manager = existing[0]
     local = workspace_local_path(root)
-    runtime = root / "mcp/.local/runtime/manager.json"
+    runtime = root / ".hep/state/mcp/runtime/manager.json"
     for directory in (manager.parent, local, local / "mcp-migrations", runtime.parent.parent, runtime.parent):
         if directory.is_symlink() or directory.exists() and not directory.is_dir():
             raise PlatformError("MCP 迁移目录必须是实体目录。")

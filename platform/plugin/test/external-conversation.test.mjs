@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
 
-const local = resolve('.local/external-conversation-tests'); mkdirSync(local, { recursive: true })
+const local = resolve('.hep/state/external-conversation-tests'); mkdirSync(local, { recursive: true })
 const compiled = mkdtempSync(join(local, 'build-')); symlinkSync(resolve('node_modules'), join(compiled, 'node_modules'), 'dir')
 await build({ entryPoints: { access: 'src/instances/external/access.ts', registry: 'src/instances/external/registry.ts', adapter: 'src/instances/external/adapters.ts', conversation: 'src/instances/external/conversation.ts' }, outdir: compiled, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
 const access = await import(`file://${join(compiled, 'access.mjs')}`), registry = await import(`file://${join(compiled, 'registry.mjs')}`)
@@ -130,7 +130,7 @@ test('prompt已实际执行但首次read连接失败返回unknown并保会话，
   const f = await fixture(t); f.mode('completed')
   f.onRead((path, req, res) => { if (path.endsWith('/message')) { req.socket.destroy(); return false } })
   const result = await f.send(); assert.equal(result.status, 'unknown'); assert.ok(result.sessionId); assert.match(result.note, /读取未完成/); assert.equal(f.writes(), 2)
-  const persisted = JSON.parse(readFileSync(join(f.root, '.local/external-instances/sessions.json')))
+  const persisted = JSON.parse(readFileSync(join(f.root, '.hep/state/external-instances/sessions.json')))
   assert.equal(persisted.requests.find(row => row.id === 'send-one').state, 'accepted')
   assert.equal(f.sessions.get('session-1').some(row => row.type === 'idle'), true)
   const duplicate = await f.send(); assert.equal(duplicate.status, 'unknown'); assert.equal(duplicate.sessionId, result.sessionId); assert.equal(f.writes(), 2)
@@ -179,7 +179,7 @@ test('保留低层DSH invoke的同步授权复核，投影await后提供方变�
   const read = await access.invokeExternal(f.root, caller(), { id: 'remote-one', operation: 'session:read', sessionId: created.sessionId, requestId: 'native-read' }, signal())
   assert.equal(read.stage, 'unknown'); assert.equal(read.value, undefined)
   assert.equal(f.calls.filter(c => c.path === '/api/session/page').length, 0)
-  const state = JSON.parse(readFileSync(join(f.root, '.local/external-instances/sessions.json')))
+  const state = JSON.parse(readFileSync(join(f.root, '.hep/state/external-instances/sessions.json')))
   assert.equal(state.requests.some(r => r.id === 'native-read'), false)
 })
 

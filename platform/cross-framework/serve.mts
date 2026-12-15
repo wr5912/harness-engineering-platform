@@ -7,7 +7,7 @@ import { createAgentAccessHandler } from '../plugin/src/agent-access/index.ts'
 import { createExternalAccessHandler } from '../plugin/src/instances/external/index.ts'
 
 const root = resolve(process.argv[2] ?? '')
-if (!process.argv[2] || !root.includes('/.local/')) throw new Error('请显式提供 .local 下的隔离数据根')
+if (!process.argv[2] || !root.includes('/.hep/state/')) throw new Error('请显式提供 .local 下的隔离数据根')
 const host = process.argv[3] ?? '127.0.0.1'
 mkdirSync(join(root, 'config'), { recursive: true, mode: 0o700 })
 mkdirSync(workspaceLocalPath(root, 'credentials'), { recursive: true, mode: 0o700 })
@@ -21,7 +21,7 @@ const config = { schemaVersion: 1, enabled: true, agents: [], externalInstances:
   authentication: { endpoint: fixture.origin + '/auth' }, identityTrust: { endpoint: fixture.origin + '/trust' },
   riskAssessment: { endpoint: fixture.origin + '/risk' }, accessAuthorization: { endpoint: fixture.origin + '/authorize' },
   agentAccess: { schemaVersion: 1, issuer: origin + '/agent-access', resources: [{ id: 'sample-assets', audience: 'urn:harness:sample-assets',
-    endpoint: fixture.origin, credentialFile: '.local/credentials/resource.key', tools: [
+    endpoint: fixture.origin, credentialFile: '.hep/state/credentials/resource.key', tools: [
       { name: 'get_asset', scope: 'assets:read', method: 'GET', path: '/assets/{id}', objectField: 'id', inputSchema: schema },
       { name: 'update_asset', scope: 'assets:write', method: 'PATCH', path: '/assets/{id}', objectField: 'id', inputSchema: schema },
     ] }], grants: [] } }

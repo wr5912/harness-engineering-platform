@@ -143,8 +143,8 @@ test('过往运行记录和业务配置无法覆盖启动参数及缺省端口',
       managementUrl: 'http://172.16.138.228:18121/hep/', managementUrlMode: 'explicit',
       publicOrigin: 'http://172.16.138.228:53106', publicOriginMode: 'auto', port: 53106,
     }}))
-    mkdirSync(join(root, '.local/platform-service'), { recursive: true })
-    writeFileSync(join(root, '.local/platform-service/state.json'), JSON.stringify({
+    mkdirSync(join(root, '.hep/state/platform-service'), { recursive: true })
+    writeFileSync(join(root, '.hep/state/platform-service/state.json'), JSON.stringify({
       pid: 1, birth: 'stale', dataRoot: root, programRoot: root, host: '172.16.138.228', port: 18121,
       url: 'http://172.16.138.228:18121/hep/', publicUrl: 'http://172.16.138.228:18121/hep/', phase: 'stopped', detached: true,
     }))
@@ -164,8 +164,8 @@ test('过往运行记录和业务配置无法覆盖启动参数及缺省端口',
 test('过期 PID 不归属服务；活动记录必须匹配程序和数据根', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-state-'))
   try {
-    mkdirSync(join(root, '.local/platform-service'), { recursive: true })
-    const file = join(root, '.local/platform-service/state.json')
+    mkdirSync(join(root, '.hep/state/platform-service'), { recursive: true })
+    const file = join(root, '.hep/state/platform-service/state.json')
     const state = { pid: process.pid, birth: 'expired', programRoot: '/other', dataRoot: root }
     writeFileSync(file, JSON.stringify(state))
     assert.equal(managedState(root), undefined)
@@ -179,9 +179,9 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
   const root = mkdtempSync(join(tmpdir(), 'hep-handoff-'))
   const from = join(root, 'old'), to = join(root, 'new'), program = join(root, 'program')
   try {
-    mkdirSync(join(from, '.local/platform-service'), { recursive: true })
+    mkdirSync(join(from, '.hep/state/platform-service'), { recursive: true })
     mkdirSync(join(program, 'bin'), { recursive: true })
-    writeFileSync(join(from, '.local/platform-service/state.json'), JSON.stringify({ pid: process.ppid, birth: processBirth(process.ppid), programRoot: program, dataRoot: from }))
+    writeFileSync(join(from, '.hep/state/platform-service/state.json'), JSON.stringify({ pid: process.ppid, birth: processBirth(process.ppid), programRoot: program, dataRoot: from }))
     writeFileSync(join(program, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${from}'}\n`)
     handoffService(from, to, program)
     assert.equal(managedState(to, program).dataRoot, to)
@@ -259,7 +259,7 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
   const platformEnv = join(repo, 'config/hep-platform.env')
   mkdirSync(dirname(platformEnv), { recursive: true })
   writeFileSync(platformEnv, `HEP_PLATFORM_HOST=127.0.0.1\nHEP_PLATFORM_PORT=${port}\n`)
-  const projection = join(data, '.local/platform-service/public/entry.json')
+  const projection = join(data, '.hep/state/platform-service/public/entry.json')
   const manager = join(root, 'manager-home'), toolHome = join(root, 'tool-home')
   mkdirSync(manager); mkdirSync(toolHome)
   const env = { ...process.env, HOME: toolHome, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', HARNESS_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10' }
@@ -269,7 +269,7 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
   writeFileSync(pnpm, `#!/bin/sh\ntest "$1" = --version && printf '%s\\n' '${package_manager.slice(5)}'\n`, { mode: 0o755 })
   env.HEP_PNPM = pnpm
   env.HEP_ROOT = repo
-  env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.local/instances')
+  env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.hep/state/instances')
   const launcher = join(repo, 'platform/dsh-platform'), lifecycle = join(repo, 'platform/lifecycle.mts')
   const unit = join(toolHome, '.config/systemd/user/harness-engineering-platform.service'), serviceBin = join(root, 'service-bin')
   const serviceEnv = { ...env, PATH: `${serviceBin}:${env.PATH}` }
@@ -329,7 +329,7 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
     assert.equal(failedCheck.status, 0, failedCheck.stderr)
     assert.match(failedCheck.stdout, /^stopped\s+托管实例镜像：暂时无法检查/)
     assert.doesNotMatch(failedCheck.stdout, /fixture Docker failure/)
-    const restored = join(data, '.local/instances/restored/instance.json')
+    const restored = join(data, '.hep/state/instances/restored/instance.json')
     mkdirSync(dirname(restored), { recursive: true })
     writeFileSync(restored, '{}')
     const auditMarker = join(data, 'runtime-audit.json')
@@ -351,7 +351,7 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
       schemaVersion: 1, workspaceId: 'workspace-lifecycle-probe', publicUrl: `http://127.0.0.1:${port}/hep/`,
     })
     assert.equal(readFileSync(file, 'utf8'), authoredAccess, '自动入口不回写版本化配置')
-    const stateFile = join(data, '.local/platform-service/state.json')
+    const stateFile = join(data, '.hep/state/platform-service/state.json')
     const boot = JSON.parse(readFileSync(stateFile, 'utf8'))
     // 模拟后台启动的等待超时后，原进程才开始响应 HTTP。
     writeFileSync(stateFile, JSON.stringify({ ...boot, phase: 'starting' }))
@@ -458,7 +458,7 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
     assert.match(blockedStart.stderr, /扩展尚未按当前来源构建/)
     assert.equal(state().status, 'stopped', '普通启动预检失败不能拉起子进程')
     rmSync(invalid)
-    const log = join(data, '.local/platform-service/platform.log')
+    const log = join(data, '.hep/state/platform-service/platform.log')
     writeFileSync(log, 'old failure token=old-secret\n')
     const failedStart = cliWithEnv({ HEP_FIXTURE_FAIL_START: '78' }, 'start')
     assert.equal(failedStart.status, 78, '实际启动配置错误保留终止重试的退出码')
@@ -654,7 +654,7 @@ test('systemd 显式启动跟踪真实 HTTP，区分 unit 失败、自动重启�
 
 async function restoreFixture(t) {
   const f = await lifecycleFixture(t)
-  const service = join(f.data, '.local/platform-service')
+  const service = join(f.data, '.hep/state/platform-service')
   mkdirSync(service, { recursive: true })
   const snapshot = { pid: 123, birth: 'stale', programRoot: f.repo, dataRoot: f.data, host: '127.0.0.1', port: f.port,
     url: `http://127.0.0.1:${f.port}/hep/`, log: join(service, 'platform.log'), phase: 'running', detached: true }

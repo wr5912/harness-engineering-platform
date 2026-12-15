@@ -17,7 +17,7 @@ const locks = [
   '.local/credentials/mcp-manager/credentials.lock', 'config/mcp-manager.json.lock',
 ]
 type Artifact = { path: string; bytes: Buffer } | { path: string; target: string }
-type Plan = { root: string; source: string; original: Buffer; canonical: unknown; sourceVersion: 1 | 2
+type Plan = { root: string; credentialRoot: string; source: string; original: Buffer; canonical: unknown; sourceVersion: 1 | 2
   sourceDigest: string; retired: Artifact[]; rewrite: boolean }
 
 type LegacyDocument = { schemaVersion: 1; servers: any[]; groups: any[] }
@@ -118,35 +118,39 @@ export function hasCanonicalMcpSchema(dataRoot: string): boolean {
 }
 
 /** 新路径的 v1 配置只关联同一布局的凭据。其他已知旧路径登记为待归档对象。 */
-export function planMcpSchemaMigration(dataRoot: string): Plan {
+export function planMcpSchemaMigration(dataRoot: string, previousRoot = dataRoot): Plan {
   const root = resolve(dataRoot)
+  const credentialRoot = resolve(previousRoot)
   const manager = entry(root, configPath)
   const legacy = manager ? undefined : entry(root, legacyConfigPath)
   const source = manager ?? legacy
   if (!source || !('bytes' in source)) throw new Error('MCP 配置缺失或 JSON 无效')
   const document = json(source, '配置')
-  const retired = paths.flatMap(path => entry(root, path) ?? [])
-  if (retired.some(item => item.path === oldLockAlias && 'bytes' in item) || locks.some(path => lstat(join(root, path)))) {
+  const sidecars = paths.flatMap(path => entry(credentialRoot, path) ?? [])
+  // 全量更新从只读备份取凭据，迁移归档只移动新数据根里的文件。
+  const retired = credentialRoot === root ? [...sidecars] : []
+  if (sidecars.some(item => item.path === oldLockAlias && 'bytes' in item)
+    || [root, credentialRoot].some(directory => locks.some(path => lstat(join(directory, path))))) {
     throw new Error('MCP 数据正在保存，未迁移')
   }
   const digest = createHash('sha256').update(source.bytes)
   if (document?.schemaVersion === 2) {
     decode(document)
     if (legacy) retired.unshift(legacy)
-    return { root, source: source.path, original: source.bytes, canonical: document, sourceVersion: 2, sourceDigest: digest.digest('hex'), retired, rewrite: Boolean(legacy) }
+    return { root, credentialRoot, source: source.path, original: source.bytes, canonical: document, sourceVersion: 2, sourceDigest: digest.digest('hex'), retired, rewrite: Boolean(legacy) }
   }
   if (document?.schemaVersion !== 1) throw new Error('MCP 配置版本不受迁移命令支持')
-  const archivedSidecars = retired.filter(item => (item.path === oldSecret || item.path === alias) && 'bytes' in item)
+  const archivedSidecars = sidecars.filter(item => (item.path === oldSecret || item.path === alias) && 'bytes' in item)
   if (legacy && archivedSidecars.length > 1 && !same(archivedSidecars[0], archivedSidecars[1])) {
     throw new Error('MCP 旧路径的两份凭据文件不同；请核对来源后迁移')
   }
-  const sidecar = legacy ? archivedSidecars[0] : retired.find(item => item.path === activeSecret)
-  const credentials = !sidecar && !retired.length
+  const sidecar = legacy ? archivedSidecars[0] : sidecars.find(item => item.path === activeSecret)
+  const credentials = !sidecar && !sidecars.length
     ? { schemaVersion: 1, sharedToken: '', servers: {} }
     : json(sidecar, '当前布局凭据')
   if (sidecar && 'bytes' in sidecar) digest.update('\0').update(sidecar.bytes)
   if (legacy) retired.unshift(legacy)
-  return { root, source: source.path, original: source.bytes, retired, rewrite: true, sourceVersion: 1,
+  return { root, credentialRoot, source: source.path, original: source.bytes, retired, rewrite: true, sourceVersion: 1,
     canonical: convertLegacyMcpDocument(document, credentials), sourceDigest: digest.digest('hex') }
 }
 
@@ -267,8 +271,8 @@ export function applyMcpSchemaMigration(plan: Plan, programRoot?: string) {
   mkdirSync(lock, { mode: 0o700 })
   let releaseLegacy: (() => void) | undefined
   try {
-    const current = planMcpSchemaMigration(plan.root)
-    if (current.source !== plan.source || !current.original.equals(plan.original) || current.retired.length !== plan.retired.length
+    const current = planMcpSchemaMigration(plan.root, plan.credentialRoot)
+    if (current.source !== plan.source || current.sourceDigest !== plan.sourceDigest || current.retired.length !== plan.retired.length
         || plan.retired.some(item => !same(current.retired.find(candidate => candidate.path === item.path), item))) {
       throw new Error('MCP 迁移来源已变化，未覆盖并行修改')
     }

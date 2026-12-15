@@ -26,7 +26,7 @@ test('平台与CLI的实例状态覆盖均展开HOME并相对于显式数据根�
   const adapter = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/', import.meta.url))
   const python = 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from workspace_paths import instances_root; print(instances_root(Path(sys.argv[2])))'
   const cases = [
-    [{}, join(root, '.local/instances')],
+    [{}, join(root, '.hep/state/instances')],
     [{ HARNESS_INSTANCE_STATE_ROOT: '~' }, home],
     [{ HARNESS_INSTANCE_STATE_ROOT: '~/private instances' }, join(home, 'private instances')],
     [{ HARNESS_INSTANCE_STATE_ROOT: 'state/instances' }, join(root, 'state/instances')],

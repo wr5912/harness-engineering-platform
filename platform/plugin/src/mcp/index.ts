@@ -17,7 +17,7 @@ import { callOpenApiOperation, limitedText, loadOpenApi, normalizeConnection, pu
 import { managedDispatch, managementDispatch, type ManagedDispatch } from './control.ts'
 import { currentBusinessContext, getBusinessControl, hasSignedRuntimeSession } from '../business-control/core.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
-import { workflowRuns } from './workflow-runs.ts'
+import { pageWorkflowArtifact, workflowRuns } from './workflow-runs.ts'
 import { lfxDependencies } from './lfx-assets.ts'
 import { boundDrafts, inspectDraftBinding, saveDraftBinding } from './draft-bindings.ts'
 import { serverFetch } from './http.ts'
@@ -506,7 +506,8 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
           await control.inspect(context, 'report', artifact.body, signal)
           control.assert(context, 'read', [{ kind: 'run', id: request.run_id }])
         }
-        return success(artifact)
+        if (request.offset === undefined && request.limit === undefined) return success(artifact)
+        return success(pageWorkflowArtifact(artifact, request.offset, request.limit))
       }
       if (['saveCompositionDraft', 'publishComposition', 'rollbackComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition'].includes(endpoint)) {
         const indexed = ['callPublishedComposition', 'executeComposition', 'dryRunComposition'].includes(endpoint) ? readCatalog() : undefined

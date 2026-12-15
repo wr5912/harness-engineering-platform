@@ -86,8 +86,8 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
       { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest,
         accessMode: 'anonymous', identityMode: 'published' },
     ] } }))
-  mkdirSync(join(root, '.local/instances/soc-instance'), { recursive: true })
-  writeFileSync(join(root, '.local/instances/soc-instance/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc',
+  mkdirSync(join(root, '.hep/state/instances/soc-instance'), { recursive: true })
+  writeFileSync(join(root, '.hep/state/instances/soc-instance/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-instance/', business_control: {
       runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: 'http://127.0.0.1:44001' } }))
   const control = getBusinessControl(root)
@@ -387,7 +387,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   assert.equal(ctx.tools.get(name, third), undefined, '停用后的新 Session 不得装载工具')
   assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'], '业务读取根仅含真实挂载输入，不含 workspace.json/研究材料')
   assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['instances'])
-  assert.equal(JSON.parse(readFileSync(join(root, '.local/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
+  assert.equal(JSON.parse(readFileSync(join(root, '.hep/state/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
 })
 
 test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session不分发且不新增主子客户端', async t => {
@@ -432,8 +432,8 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const manager = await sourceManager(t), { apply, validateConfiguration } = manager
   assert.throws(() => validateConfiguration({ servers: [], groups: [group], sharedToken: '' }), /分组成员/,
     '孤立旧种子在缺成员连接时确实非法，不能单独部署')
-  mkdirSync(join(root, '.local/instances/fixture'), { recursive: true })
-  writeFileSync(join(root, '.local/instances/fixture/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc', agent_id: 'soc',
+  mkdirSync(join(root, '.hep/state/instances/fixture'), { recursive: true })
+  writeFileSync(join(root, '.hep/state/instances/fixture/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc', agent_id: 'soc',
     web_base_path: '/agents/soc/instances/fixture/', business_control: { runtime_generation: 'one', source_digest: 'fixed', origin: 'http://127.0.0.1:44001' } }))
   const platformUrl = await platformProxy(t, manager.applyPlatform)
   bindPlatformEntry(root, platformUrl)
@@ -600,8 +600,8 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
     gateway: { instances: [{ agentId: harness.agent.id, instanceId, sourceDigest,
       accessMode: 'anonymous', identityMode: 'development' }] } }
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
-  mkdirSync(join(root, '.local/instances', instanceId), { recursive: true })
-  writeFileSync(join(root, '.local/instances', instanceId, 'instance.json'), JSON.stringify({ asset_root: root,
+  mkdirSync(join(root, '.hep/state/instances', instanceId), { recursive: true })
+  writeFileSync(join(root, '.hep/state/instances', instanceId, 'instance.json'), JSON.stringify({ asset_root: root,
     source_id: `business:${harness.agent.id}`, agent_id: harness.agent.id, web_base_path: `/agents/${harness.agent.id}/instances/${instanceId}/`,
     business_control: { runtime_generation: 'one', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
   configureBusinessControlStateRoot(root, join(root, 'business-state'))

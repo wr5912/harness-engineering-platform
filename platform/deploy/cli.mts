@@ -44,6 +44,24 @@ function componentOf(value: string | undefined) {
   return value
 }
 
+async function resolveDeclaredExtensionOptions(options: Options) {
+  const aliases = Object.keys(options).flatMap(key => {
+    const parsed = /^([a-z0-9][a-z0-9-]*-extension)-(artifact|base-sha256|candidate-sha256)$/.exec(key)
+    return parsed ? [{ key, alias: parsed[1], field: `extension-${parsed[2]}` }] : []
+  })
+  if (!aliases.length) return
+  const name = aliases[0].alias
+  if (options['extension-id'] !== undefined || aliases.some(item => item.alias !== name || options[item.field] !== undefined)) {
+    throw new Error('每次仅可使用同一组扩展更新选项')
+  }
+  const { workspaceExtensionForAlias } = await import('./workspace-extension-artifact.mts')
+  options['extension-id'] = workspaceExtensionForAlias(resolve(text(options, 'data-root', defaultAssetRoot())!), name)
+  for (const { key, field } of aliases) {
+    options[field] = options[key]
+    delete options[key]
+  }
+}
+
 function validateOptions(command: string, options: Options): void {
   const values: Record<string, string[]> = {
     'agent-runtime-update': ['prefix', 'program-root'],
@@ -66,7 +84,7 @@ function validateOptions(command: string, options: Options): void {
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
     'pack-component': ['component', 'commit', 'environment', 'out', 'program-root', 'data-root'],
     'validate-component-extensions': ['program-root', 'data-root'],
-    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256', 'business-runtime-artifact', 'business-runtime-base-sha256', 'security-operations-extension-artifact', 'security-operations-extension-base-sha256', 'security-operations-extension-candidate-sha256', 'interrupt-session-id'],
+    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256', 'business-runtime-artifact', 'business-runtime-base-sha256', 'extension-id', 'extension-artifact', 'extension-base-sha256', 'extension-candidate-sha256', 'interrupt-session-id'],
     'mcp-migrate': ['program-root', 'data-root'],
     'runtime-image-readiness': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
@@ -158,9 +176,10 @@ function usage(): string {
     --mcp-manager-base-sha256 <摘要> 核对待替换制品的 SHA-256，须与上述选项同时指定
     --business-runtime-artifact <文件> 仅替换本机源码平台共享的业务 Runtime 制品，不启停平台或实例
     --business-runtime-base-sha256 <摘要> 核对宿主现有制品的 SHA-256，须与上述选项同时指定
-    --security-operations-extension-artifact <目录> 仅切换本机已登记安全运营扩展的原生构建制品
-    --security-operations-extension-base-sha256 <摘要> 旧 plugin.js 的 SHA-256
-    --security-operations-extension-candidate-sha256 <摘要> 候选 plugin.js 的 SHA-256；以上三个参数须同时指定
+    --extension-id <ID> 选择当前数据工作区已登记的 MCP 扩展
+    --extension-artifact <目录> 原生构建制品目录
+    --extension-base-sha256 <摘要> 旧 plugin.js 的 SHA-256
+    --extension-candidate-sha256 <摘要> 候选 plugin.js 的 SHA-256，四项扩展参数须同时指定
     --interrupt-session-id <ID> 定向更新仅允许中断此明确授权的在途原生会话，其他任务仍阻止应用
     定向扩展更新沿用原平台服务、启动与恢复分别等待就绪，不重建其他制品、不发布组合。
     --json                      输出更新回执
@@ -190,7 +209,7 @@ function usage(): string {
     --source business:<ID>[@<tag>]  业务仓当前 Harness 或固定 Git tag
     --arch amd64|arm64          独立包须与平台默认标准 Runtime 架构一致，省略时沿用平台默认
     --mode online|offline      部署方式，默认 online
-    --resources-dir <目录>      目标运行资源，默认 .local/deploy-assets/<arch>
+    --resources-dir <目录>      目标运行资源，默认 .hep/state/deploy-assets/<arch>
     --program-root <目录>       程序根，默认当前仓库
     --data-root <目录>          数据工作区，默认当前关联工作区
     --out <目录>                agent-pack 输出目录
@@ -285,6 +304,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   try {
     const { command, options } = parse(argv)
     if (!command || command === '--help' || flag(options, 'help')) { console.log(usage()); return 0 }
+    if (command === 'update') await resolveDeclaredExtensionOptions(options)
     validateOptions(command, options)
     const { prepareBuildEnvironment } = await import('../build-env.mts')
     if (command === 'docker-resources-prepare') {
@@ -422,11 +442,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         if (!!path !== !!baseSha256) throw new Error(`--${scope}-artifact 和 --${scope}-base-sha256 须同时指定`)
         return path && baseSha256 ? [{ scope, path, baseSha256 }] : []
       })
-      const scope = 'security-operations-extension' as const
-      const extensionPath = text(options, `${scope}-artifact`), extensionBase = text(options, `${scope}-base-sha256`), candidateSha256 = text(options, `${scope}-candidate-sha256`)
+      const extensionId = text(options, 'extension-id'), extensionPath = text(options, 'extension-artifact')
+      const extensionBase = text(options, 'extension-base-sha256'), candidateSha256 = text(options, 'extension-candidate-sha256')
       const interruptSessionId = text(options, 'interrupt-session-id')
-      if ([extensionPath, extensionBase, candidateSha256].some(value => value !== undefined) && (!extensionPath || !extensionBase || !candidateSha256)) throw new Error(`--${scope}-artifact、--${scope}-base-sha256 和 --${scope}-candidate-sha256 须同时指定`)
-      const extensionArtifact = extensionPath && extensionBase && candidateSha256 ? { scope, path: extensionPath, baseSha256: extensionBase, candidateSha256 } : undefined
+      if ([extensionId, extensionPath, extensionBase, candidateSha256].some(value => value !== undefined) && (!extensionId || !extensionPath || !extensionBase || !candidateSha256)) {
+        throw new Error('--extension-id、--extension-artifact、--extension-base-sha256 和 --extension-candidate-sha256 须同时指定')
+      }
+      const extensionArtifact = extensionId && extensionPath && extensionBase && candidateSha256
+        ? { scope: 'extension' as const, extensionId, path: extensionPath, baseSha256: extensionBase, candidateSha256 } : undefined
       if (interruptSessionId !== undefined && !extensionArtifact) throw new Error('--interrupt-session-id 仅适用于定向扩展更新')
       if (prepared.length + Number(!!extensionArtifact) > 1) throw new Error('每次只能更新一个指定制品')
       const preparedArtifact = extensionArtifact ?? prepared[0]

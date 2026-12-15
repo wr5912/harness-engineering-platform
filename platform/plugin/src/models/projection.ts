@@ -184,7 +184,7 @@ function checkedManifest(assetRoot: string, agentId: string, candidatePath?: str
   const candidate = candidatePath ? resolve(candidatePath) : undefined
   const isBusiness = Boolean(candidate && existsSync(join(candidate, 'harness.yaml'))
     && ((businessRoot !== root && existsSync(join(businessRoot, 'manifest.yaml')) && candidate.startsWith(`${businessRoot}/`))
-      || candidate.includes('/.local/business-sources/')))
+      || candidate.includes('/.hep/state/business-sources/')))
   const agentDir = isBusiness ? candidate! : join(root, 'agents', agentId)
   // business-agents 的唯一 Agent 身份声明是各 Agent 目录下的 harness.yaml；
   // data 根的 manifest.yaml 只用于非业务测试/历史来源，不能拿来冒充业务 Harness。
@@ -249,7 +249,7 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
     const candidateAbsolute = resolve(candidatePath)
     const businessRoot = resolve(businessAgentsRoot(assetRoot))
     const businessCandidate = businessRoot !== resolve(assetRoot)
-      && (candidateAbsolute.startsWith(`${businessRoot}/`) || candidateAbsolute.includes('/.local/business-sources/'))
+      && (candidateAbsolute.startsWith(`${businessRoot}/`) || candidateAbsolute.includes('/.hep/state/business-sources/'))
     if (businessCandidate || existsSync(workspaceLocalPath(assetRoot, 'asset-dependencies', id, 'current.json'))) {
       dependencies = resolvePreparedAssetDependencies(assetRoot, id, { runtime: true }, candidatePath)
       if (dependencies.status !== 'ready') throw new Error(`业务依赖尚未准备：${dependencies.reasons.join('；')}`)

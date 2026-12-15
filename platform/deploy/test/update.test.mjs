@@ -14,7 +14,7 @@ import { managedState, processBirth, restoreManagedProcess } from '../../lifecyc
 import { createCompositionExecutionStore } from '../../plugin/src/mcp/execution-receipts.ts'
 
 function fixture(t, { target = 'index.js', initialBusy = [], afterBuildBusy = [], failBuild = false, conflict = false, failVerify = false } = {}) {
-  const base = resolve('.local/deploy-update-tests'); mkdirSync(base, { recursive: true })
+  const base = resolve('.hep/state/deploy-update-tests'); mkdirSync(base, { recursive: true })
   const programRoot = mkdtempSync(join(base, 'case-')), dataRoot = join(programRoot, 'data')
   t.after(() => rmSync(programRoot, { recursive: true, force: true }))
   const write = (path, value) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, value) }
@@ -43,7 +43,7 @@ test('更新预览只核对，不创建stage、构建、启停或改制品', asy
   const f = fixture(t)
   const report = await updatePlatform({ ...f.options, dryRun: true }, f.services)
   assert.equal(report.status, 'planned'); assert.deepEqual(f.events, []); assert.equal(f.inspections, 1)
-  assert.equal(existsSync(join(f.programRoot, '.local/platform-updates')), false)
+  assert.equal(existsSync(join(f.programRoot, '.hep/state/platform-updates')), false)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
 })
 
@@ -64,7 +64,7 @@ test('仅管理平台更新在共享制品变化时受管重启，保留业务�
   stageManagementFixture(f)
   const worker = join(f.programRoot, 'platform/plugin/lib/agent-deployment-worker.js')
   writeFileSync(worker, 'old-worker')
-  const profile = join(f.options.dataRoot, '.local/platform-home/profiles/harness-platform')
+  const profile = join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform')
   mkdirSync(profile, { recursive: true })
   const userPatch = join(profile, 'cordis.patch.yml')
   writeFileSync(userPatch, 'old-profile')
@@ -131,7 +131,7 @@ test('隔离构建失败不影响运行制品，失败回执和目录保留', as
   const f = fixture(t, { failBuild: true })
   await assert.rejects(updatePlatform(f.options, f.services), /fixture build failed/)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, ['build'])
-  const directory = join(f.programRoot, '.local/platform-updates')
+  const directory = join(f.programRoot, '.hep/state/platform-updates')
   const stage = readdirSync(directory).find(name => name !== 'update.lock')
   assert.equal(JSON.parse(readFileSync(join(directory, stage, 'receipt.json'))).status, 'failed')
 })
@@ -269,7 +269,7 @@ test('业务 Runtime 制品预览校验宿主原摘要，应用只写所选制�
   const report = await updatePlatform({ ...f.options, dryRun: true }, f.services)
   assert.equal(report.status, 'planned'); assert.equal(report.activityChecked, false); assert.equal(report.pid, 123)
   assert.deepEqual(report.artifact, { target: 'platform/plugin/lib/business-runtime.js', baseSha256: f.artifact.baseSha256, candidateSha256: f.sha('new-code') })
-  assert.equal(existsSync(join(f.programRoot, '.local/platform-updates')), false)
+  assert.equal(existsSync(join(f.programRoot, '.hep/state/platform-updates')), false)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, [])
   const otherPaths = ['index.js', 'platform-mcp-manager.js', 'mcp-manager.js', 'composition-source-index.json'].map(name => join(f.live, '..', name))
   for (const path of otherPaths) writeFileSync(path, 'preserve-shared-mcp')
@@ -290,7 +290,7 @@ test('业务 Runtime 拒绝不符摘要、非单一范围、离线安装和重�
   for (const option of ['clientOnly', 'interruptSessions']) await assert.rejects(updatePlatform({ ...f.options, [option]: true }, f.services), /不可与/)
   const link = join(f.programRoot, 'runtime-link.js'); symlinkSync(f.artifact.path, link)
   await assert.rejects(updatePlatform({ ...f.options, preparedArtifact: { ...f.artifact, path: link } }, f.services), /需要本机常规文件/)
-  const install = join(f.programRoot, '.local/installation.json'); mkdirSync(join(install, '..')); writeFileSync(install, '{}')
+  const install = join(f.programRoot, '.hep/state/installation.json'); mkdirSync(join(install, '..')); writeFileSync(install, '{}')
   await assert.rejects(updatePlatform(f.options, f.services), /仅适用于当前本机源码平台/)
   assert.deepEqual(f.events, [])
   const other = businessRuntimeFixture(t), build = other.services.build
@@ -336,7 +336,7 @@ test('业务 Runtime 从现场投影衍生单摘要更新，保留其他制品�
   const preview = await updatePlatform({ ...f.options, dryRun: true }, f.services)
   assert.deepEqual(preview.changed, paths)
   assert.deepEqual(f.events, [])
-  assert.equal(existsSync(join(f.programRoot, '.local/platform-updates')), false)
+  assert.equal(existsSync(join(f.programRoot, '.hep/state/platform-updates')), false)
   assert.equal(readFileSync(p.path, 'utf8'), p.oldText)
   const report = await updatePlatform(f.options, f.services)
   assert.equal(report.activation, 'next-instance-reload')
@@ -415,7 +415,7 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   f.artifact.baseSha256 = f.sha(readFileSync(f.live))
   const home = join(f.programRoot, 'home'), dshHome = join(f.programRoot, 'manager-home')
   mkdirSync(home); mkdirSync(dshHome)
-  const stateDir = join(f.options.dataRoot, '.local/platform-service'); mkdirSync(stateDir, { recursive: true })
+  const stateDir = join(f.options.dataRoot, '.hep/state/platform-service'); mkdirSync(stateDir, { recursive: true })
   const worker = spawn(process.execPath, ['--input-type=module', '-e', `
     import { createServer } from 'node:http'
     const server = createServer((_request, response) => { console.error('unexpected live request'); response.writeHead(500).end() })
@@ -443,7 +443,7 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   writeFileSync(record, JSON.stringify(state))
   const preview = invoke(...artifact, '--dry-run'); assert.equal(preview.status, 0, preview.stderr)
   assert.equal(JSON.parse(preview.stdout).artifact.candidateSha256, f.sha(readFileSync(f.artifact.path)))
-  const stageRoot = join(f.programRoot, '.local/platform-updates')
+  const stageRoot = join(f.programRoot, '.hep/state/platform-updates')
   assert.equal(existsSync(stageRoot), false)
   assert.equal(readFileSync(f.live, 'utf8'), 'export const revision = 1\n')
   writeFileSync(f.artifact.path, 'invalid (')
@@ -460,7 +460,7 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   assert.equal(report.activation, 'next-instance-reload'); assert.equal(report.activityChecked, false)
   assert.equal(report.artifact.appliedSha256, f.sha(readFileSync(f.live)))
   assert.equal(readFileSync(record, 'utf8'), JSON.stringify(state)); assert.deepEqual(received, [])
-  assert.equal(existsSync(join(f.options.dataRoot, '.local/credentials')), false)
+  assert.equal(existsSync(join(f.options.dataRoot, '.hep/state/credentials')), false)
   const lock = join(stageRoot, 'update.lock'); assert.equal(existsSync(lock), false)
   mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) }))
   const blocked = invoke(...artifact.slice(0, -1), report.artifact.appliedSha256)
@@ -531,7 +531,7 @@ test('服务端变化使用原管理器定向停止启动，再核对在线身�
 test('渲染后的 Profile 模板随程序更新，核验失败一并恢复', async t => {
   for (const failVerify of [false, true]) {
     const f = fixture(t, { failVerify }), build = f.services.build
-    const target = join(f.options.dataRoot, '.local/platform-home/profiles/harness-platform/harness-platform.patch.yml')
+    const target = join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform/harness-platform.patch.yml')
     mkdirSync(join(target, '..'), { recursive: true }); writeFileSync(target, 'old-profile')
     f.services.build = async (...args) => {
       const entries = await build(...args), source = join(args[1], 'profile.yml')
@@ -579,8 +579,8 @@ test('停止命令失败但原进程仍可核验时保持旧制品，不重复�
 
 async function activityFixture(t, responses) {
   const f = fixture(t)
-  mkdirSync(join(f.options.dataRoot, '.local/credentials'), { recursive: true })
-  writeFileSync(join(f.options.dataRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'fixture' }))
+  mkdirSync(join(f.options.dataRoot, '.hep/state/credentials'), { recursive: true })
+  writeFileSync(join(f.options.dataRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'fixture' }))
   const requested = []
   const server = createServer(async (request, response) => {
     assert.equal(request.headers.connection, 'close', '启停前后的核验必须使用新连接')
@@ -731,7 +731,7 @@ test('历史证据读取错误只在原任务终态且进程已消失时允许�
     'session/list': { items: [] }, 'agents/sdk/list': [],
     'agents/eval/list': { runs: [], pending: [], errors: [{ path: `evaluation-jobs/${id}.json`, code: 'run_read_failed' }] },
   })
-  const folder = join(f.options.dataRoot, '.local/evaluation-jobs'); mkdirSync(folder, { recursive: true })
+  const folder = join(f.options.dataRoot, '.hep/state/evaluation-jobs'); mkdirSync(folder, { recursive: true })
   const path = join(folder, `${id}.json`), job = { job_id: id, workspace_id: 'workspace-update-test', asset_root: f.options.dataRoot,
     status: 'failed', pid: 2147483647, process_start: '123' }
   const before = JSON.stringify(job); writeFileSync(path, before)
@@ -767,7 +767,7 @@ test('旧磁盘running以服务器unknown为准，无回执时兼容没有新端
   const responses = { 'session/list': { items: [] }, 'agents/eval/list': { jobs: [] }, 'agents/sdk/list': [] }
   const f = await activityFixture(t, responses)
   assert.deepEqual(await readUpdateActivity(f.options, f.state, 'workspace-update-test'), [])
-  const directory = join(f.options.dataRoot, '.local/mcp-composition-executions'); mkdirSync(directory, { recursive: true })
+  const directory = join(f.options.dataRoot, '.hep/state/mcp-composition-executions'); mkdirSync(directory, { recursive: true })
   assert.deepEqual(await readUpdateActivity(f.options, f.state, 'workspace-update-test'), [])
   assert.ok(!f.requested.includes('mcp/compositionExecution'))
   const receipt = { execution_id: 'old-composition', workspace_id: 'workspace-update-test', state: 'running' }
@@ -779,7 +779,7 @@ test('旧磁盘running以服务器unknown为准，无回执时兼容没有新端
 
 test('组合回执或只读查询失败时拒绝空闲判断', async t => {
   const responses = { 'session/list': { items: [] }, 'agents/eval/list': { jobs: [] }, 'agents/sdk/list': [] }
-  const f = await activityFixture(t, responses), directory = join(f.options.dataRoot, '.local/mcp-composition-executions')
+  const f = await activityFixture(t, responses), directory = join(f.options.dataRoot, '.hep/state/mcp-composition-executions')
   mkdirSync(directory, { recursive: true }); const file = join(directory, 'composition-broken.json')
   writeFileSync(file, '{')
   await assert.rejects(readUpdateActivity(f.options, f.state, 'workspace-update-test'), /回执无法读取/)
@@ -792,7 +792,7 @@ test('组合回执或只读查询失败时拒绝空闲判断', async t => {
 test('SDK未知状态仍有属于该操作的worker时保留在途状态', async t => {
   const responses = { 'session/list': { items: [] }, 'agents/eval/list': { jobs: [] }, 'agents/sdk/list': [] }
   const f = await activityFixture(t, responses)
-  const directory = join(f.options.dataRoot, '.local/sdk-operations/sdk-unknown')
+  const directory = join(f.options.dataRoot, '.hep/state/sdk-operations/sdk-unknown')
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', directory], { stdio: 'ignore' })
   await once(worker, 'spawn'); t.after(() => worker.kill())
   responses['agents/sdk/list'] = [{ id: 'sdk-unknown', instance_id: 'sdk-fixture', status: 'unknown', worker_pid: worker.pid }]
@@ -804,7 +804,7 @@ test('SDK 未知状态通过登记的物理容器名核对存活状态', async t
   const responses = { 'session/list': { items: [] }, 'agents/eval/list': { jobs: [] },
     'agents/sdk/list': [{ id: 'sdk-unknown', instance_id: 'sdk-fixture', status: 'unknown' }] }
   const f = await activityFixture(t, responses)
-  const data = f.options.dataRoot, directory = join(data, '.local/instances/sdk-fixture')
+  const data = f.options.dataRoot, directory = join(data, '.hep/state/instances/sdk-fixture')
   const physicalName = 'hep-workspace-update-test-sdk-fixture-dsh'
   mkdirSync(directory, { recursive: true })
   writeFileSync(join(directory, 'instance.json'), JSON.stringify({
@@ -828,11 +828,11 @@ test('受管恢复直接复用原命令、HOME与地址，不依赖当前源码�
   const f = fixture(t), probe = createServer()
   probe.listen(0, '127.0.0.1'); await once(probe, 'listening')
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve))
-  const script = join(f.programRoot, 'previous-runtime.mjs'), service = join(f.options.dataRoot, '.local/platform-service')
+  const script = join(f.programRoot, 'previous-runtime.mjs'), service = join(f.options.dataRoot, '.hep/state/platform-service')
   mkdirSync(service, { recursive: true })
   writeFileSync(script, `import {createServer} from 'node:http'; createServer((_q,r)=>{r.end(JSON.stringify({cwd:process.cwd(),home:process.env.HOME,dshHome:process.env.DSH_HOME,args:process.argv.slice(2)}))}).listen(Number(process.env.UPDATE_TEST_PORT),'127.0.0.1')`)
-  const patch = join(f.options.dataRoot, '.local/platform-home/profiles/harness-platform/harness-platform.patch.yml')
-  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot, HARNESS_MANAGER_DSH_HOME: join(f.options.dataRoot, '.local/platform-home'), HOME: join(f.programRoot, 'original-home'), DSH_HOME: join(f.options.dataRoot, '.local/platform-home'), UPDATE_TEST_PORT: String(port) }
+  const patch = join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform/harness-platform.patch.yml')
+  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot, HARNESS_MANAGER_DSH_HOME: join(f.options.dataRoot, '.hep/state/platform-home'), HOME: join(f.programRoot, 'original-home'), DSH_HOME: join(f.options.dataRoot, '.hep/state/platform-home'), UPDATE_TEST_PORT: String(port) }
   mkdirSync(environment.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   const state = { pid: 123, birth: 'previous-process', programRoot: f.programRoot, dataRoot: f.options.dataRoot, host: '127.0.0.1', port, url: `http://127.0.0.1:${port}/hep/`, log: join(service, 'platform.log'), phase: 'running', detached: true }
   const command = [process.execPath, script, '--profile', 'harness-platform', '--patch', patch]

@@ -200,7 +200,7 @@ def test_second_build_uses_shared_objects_without_source_and_urls_do_not_mix(tmp
     correct = native_fetch(program, tmp_path / "correct-source", other.as_uri(), other_commit)
     assert correct.returncode == 0, correct.stderr
     assert subprocess.check_output(["git", "-C", str(tmp_path / "correct-source"), "show", "FETCH_HEAD:asset.txt"], text=True) == "source-b"
-    assert len(list((program / ".local/upstream-sources").glob("*.git"))) == 2
+    assert len(list((program / ".hep/state/upstream-sources").glob("*.git"))) == 2
 
 
 def test_interrupted_fetch_does_not_become_success_and_can_retry(tmp_path):

@@ -11,7 +11,7 @@ import { platformAddressArgs } from '../plugin/src/business-control/runtime-addr
 import { redactText } from '../plugin/src/redact.ts'
 import { readInstanceRegistration } from '../store/registration.mts'
 import { resolveWorkspaceExtensionEntry } from '../extensions/entries.mts'
-import { extensionReadyTimeout, installSecurityOperationsExtension, planSecurityOperationsExtension, securityOperationsExtension, stageSecurityOperationsExtension, verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionArtifact, type ExtensionPlan } from './security-operations-extension.mts'
+import { extensionReadyTimeout, installWorkspaceExtension, planWorkspaceExtension, stageWorkspaceExtension, verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionArtifact, type ExtensionPlan } from './workspace-extension-artifact.mts'
 import { businessRuntimeSha, planBusinessRuntimeProjection } from './business-runtime-projection.mts'
 
 export type UpdateOptions = {
@@ -49,7 +49,7 @@ const sha = (path: string) => existsSync(path) ? hash(readFileSync(path)) : null
 const scopedFiles = { client: 'client.js', 'mcp-manager': 'platform-mcp-manager.js', 'business-runtime': 'business-runtime.js' } as const
 function scopedTarget(options: UpdateOptions) {
   const scope = options.clientOnly ? 'client' : options.preparedArtifact?.scope
-  return scope && scope !== 'security-operations-extension' ? join(options.programRoot, 'platform/plugin/lib', scopedFiles[scope]) : undefined
+  return scope && scope !== 'extension' ? join(options.programRoot, 'platform/plugin/lib', scopedFiles[scope]) : undefined
 }
 function atomic(path: string, value: string | Uint8Array, mode = 0o644, beforeRename?: () => void) {
   mkdirSync(dirname(path), { recursive: true })
@@ -67,7 +67,7 @@ function files(path: string): string[] {
   return stat.isDirectory() ? readdirSync(path).sort().filter(name => !['node_modules', '.git', '__pycache__'].includes(name)).flatMap(name => files(join(path, name))) : stat.isFile() ? [path] : []
 }
 function sourceSnapshot(options: UpdateOptions) {
-  if (options.preparedArtifact?.scope === 'security-operations-extension') {
+  if (options.preparedArtifact?.scope === 'extension') {
     return hash(JSON.stringify(['plugin.js', 'package.json'].map(name => sha(join(options.preparedArtifact!.path, name)))))
   }
   if (options.preparedArtifact) return sha(options.preparedArtifact.path)
@@ -105,9 +105,9 @@ function liveSnapshot(options: UpdateOptions, businessPaths?: string[]) {
   const overlay = join(managerHome(options.dataRoot), 'profiles/harness-platform/harness-platform.patch.yml')
   const activeExtensions = existsSync(overlay) ? readFileSync(overlay, 'utf8').split('\n').flatMap(line => {
     const value = line.match(/^\s+name: (.+)$/)?.[1]
-    if (!value?.includes('/.local/build-cache/')) return []
+    if (!value?.includes('/.hep/state/build-cache/')) return []
     const path = JSON.parse(value)
-    if (typeof path !== 'string' || ![workspaceLocalPath(options.dataRoot, 'build-cache'), join(options.dataRoot, 'mcp/.local/build-cache')].some(root => path.startsWith(root + '/'))) throw new Error('已加载扩展缓存不属于当前数据根')
+    if (typeof path !== 'string' || ![workspaceLocalPath(options.dataRoot, 'build-cache'), join(options.dataRoot, '.hep/state/mcp/build-cache')].some(root => path.startsWith(root + '/'))) throw new Error('已加载扩展缓存不属于当前数据根')
     return files(dirname(path))
   }) : []
   return Object.fromEntries([
@@ -279,7 +279,7 @@ export async function readUpdateActivity(options: UpdateOptions, state: ServiceS
     if (current?.execution_id !== saved.execution_id || current.workspace_id !== workspaceId || !['running', 'responded', 'unknown'].includes(current.state)) throw new Error('组合执行状态不完整，不能判断为空闲')
     if (current.state === 'running') busy.push({ kind: 'composition', id: saved.execution_id, state: 'running' })
   }
-  const runs = join(options.dataRoot, 'mcp/.local/runs')
+  const runs = join(options.dataRoot, '.hep/state/mcp/runs')
   if (existsSync(runs)) for (const name of readdirSync(runs).filter(name => /^run-[0-9a-f-]{36}\.json$/.test(name))) {
     const saved = json(join(runs, name))
     if (saved.engine !== 'workflow' || !['accepted', 'running'].includes(saved.status)) continue
@@ -291,7 +291,7 @@ export async function readUpdateActivity(options: UpdateOptions, state: ServiceS
 }
 async function inspect(options: UpdateOptions): Promise<UpdateInspection> {
   const businessRuntime = options.preparedArtifact?.scope === 'business-runtime'
-  const extensionUpdate = options.preparedArtifact?.scope === 'security-operations-extension'
+  const extensionUpdate = options.preparedArtifact?.scope === 'extension' ? options.preparedArtifact : undefined
   const state = managedState(options.dataRoot, options.programRoot)
   if (!state || !state.detached || (businessRuntime && state.phase !== 'running') || !ownsPort(state.pid, state.host, state.port)) throw new Error('更新只支持当前已启动并受管的本机平台')
   const environment = processEnvironment(state.pid, businessRuntime)
@@ -311,8 +311,8 @@ async function inspect(options: UpdateOptions): Promise<UpdateInspection> {
     const busy = await readUpdateActivity(options, state, workspaceId, rpc)
     const mcp = await rpc('mcp/list', {})
     const loadedExtension = mcp?.implementation?.businessExtension
-    if (mcp?.workspace_id !== workspaceId || mcp?.extension?.id !== securityOperationsExtension
-      || loadedExtension?.id !== securityOperationsExtension || !/^[a-f0-9]{64}$/.test(loadedExtension.sourceDigest)) throw new Error('在线安全运营扩展身份未核验')
+    if (mcp?.workspace_id !== workspaceId || mcp?.extension?.id !== extensionUpdate.extensionId
+      || loadedExtension?.id !== extensionUpdate.extensionId || !/^[a-f0-9]{64}$/.test(loadedExtension.sourceDigest)) throw new Error('在线工作区扩展身份未核验')
     return { state, workspaceId, environment, command, busy, loadedExtension }
   }
   return { state, workspaceId, environment, command, pendingActivation, ...prepared, busy: await readUpdateActivity(options, state, workspaceId) }
@@ -380,7 +380,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
   return entries
 }
 async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection) {
-  const extensionUpdate = options.preparedArtifact?.scope === 'security-operations-extension'
+  const extensionUpdate = options.preparedArtifact?.scope === 'extension'
   if (action === 'restore') { await restoreManagedProcess(inspection.state, inspection.command ?? [], inspection.environment, extensionUpdate ? extensionReadyTimeout : undefined); return }
   if (action === 'stop' && !extensionUpdate && serviceOwner(options.dataRoot)) command(join(options.programRoot, 'platform/dsh-platform'), ['autostart', 'enable'], { cwd: options.programRoot, env: inspection.environment })
   const args = action === 'start' ? ['start', ...platformAddressArgs(inspection.state), ...(extensionUpdate ? ['--ready-timeout-ms', String(extensionReadyTimeout)] : [])] : ['stop']
@@ -418,12 +418,12 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
   const artifact = input.preparedArtifact
   const clientOnly = input.clientOnly || artifact?.scope === 'client'
   const mcpManagerUpdate = artifact?.scope === 'mcp-manager', businessRuntime = artifact?.scope === 'business-runtime'
-  const extensionArtifact = artifact?.scope === 'security-operations-extension' ? artifact : undefined
+  const extensionArtifact = artifact?.scope === 'extension' ? artifact : undefined
   if (input.interruptSessionId !== undefined && (!extensionArtifact || !/^session-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.interruptSessionId))) throw new Error('--interrupt-session-id 仅接受定向扩展更新中明确指定的原生会话 ID')
   if (input.managementOnly && (clientOnly || artifact)) throw new Error('--management-only 须独立于客户端和指定制品更新使用')
   if (mcpManagerUpdate && (clientOnly || input.interruptSessions)) throw new Error('--mcp-manager-artifact 需要独立使用并保留在途会话')
   if (businessRuntime && (clientOnly || input.interruptSessions)) throw new Error('--business-runtime-artifact 不可与 --client-only 或 --interrupt-sessions 一起使用')
-  if (extensionArtifact && (clientOnly || input.interruptSessions)) throw new Error('--security-operations-extension-artifact 不可与 --client-only 或 --interrupt-sessions 一起使用')
+  if (extensionArtifact && (clientOnly || input.interruptSessions)) throw new Error('--extension-artifact 不可与 --client-only 或 --interrupt-sessions 一起使用')
   const options = { ...input, clientOnly, programRoot: realpathSync(input.programRoot), dataRoot: realpathSync(input.dataRoot) }
   if ((businessRuntime || extensionArtifact) && existsSync(workspaceLocalPath(options.programRoot, 'installation.json'))) throw new Error(`--${artifact!.scope}-artifact 仅适用于当前本机源码平台`)
   const target = scopedTarget(options)
@@ -455,9 +455,9 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
         && businessRuntimeSha(projection.evidencePath) === projection.evidenceSha256))
   }
   const observed = await services.inspect(options)
-  const extensionPlan = extensionArtifact ? planSecurityOperationsExtension(options.programRoot, options.dataRoot, observed.environment, extensionArtifact) : undefined
+  const extensionPlan = extensionArtifact ? planWorkspaceExtension(options.programRoot, options.dataRoot, observed.environment, extensionArtifact) : undefined
   const checkLoadedExtension = (inspection: UpdateInspection, expected: string) => {
-    if (inspection.loadedExtension?.id !== securityOperationsExtension || inspection.loadedExtension.sourceDigest !== expected) throw new Error('在线装载的安全运营扩展与预期摘要不符')
+    if (inspection.loadedExtension?.id !== extensionArtifact!.extensionId || inspection.loadedExtension.sourceDigest !== expected) throw new Error('在线装载的工作区扩展与预期摘要不符')
   }
   const isBlocking = (item: BusyItem) => extensionPlan
     ? !(item.kind === 'session' && item.state === 'running' && item.id === options.interruptSessionId)
@@ -503,7 +503,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
     if (target && expectedBase && live[target] !== expectedBase) throw new Error(baseError)
     if (businessPlan && (!sameSnapshot(live, businessPlan.before) || !matchesBusinessSource())) throw new Error('指定业务 Runtime 制品或依赖投影在准备期间变化，未应用')
-    const entries = extensionPlan ? stageSecurityOperationsExtension(extensionPlan, stage) : await services.build(options, stage, observed)
+    const entries = extensionPlan ? stageWorkspaceExtension(extensionPlan, stage) : await services.build(options, stage, observed)
     if (options.managementOnly) validateManagementArtifacts(options.programRoot, entries)
     if (target && entries.some(entry => entry.target !== target)) throw new Error(`仅${artifactLabel.trim()}更新包含其他目标，未应用`)
     if (artifact && !extensionPlan && (entries.length !== 1 || !existsSync(entries[0].source))) throw new Error('定向更新需要一个有效构建制品，未应用')
@@ -541,7 +541,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       backups.push({ target: entry.target, path, mode, existed })
     }
     if (extensionPlan) {
-      installSecurityOperationsExtension(extensionPlan)
+      installWorkspaceExtension(extensionPlan)
       verifyExtensionOnDisk(extensionPlan, 'before')
       if (extensionPlan.updates.some(item => sha(backups.find(backup => backup.target === item.path)!.path) !== hash(item.before))) throw new Error('扩展装载记录备份摘要不符，未应用')
     }

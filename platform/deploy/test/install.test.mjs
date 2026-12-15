@@ -93,7 +93,7 @@ test('安装引擎遇到已有安装要求明确覆盖方式，保持现场字�
   const media = join(path, 'install/manifest.json'), metadata = JSON.parse(readFileSync(media, 'utf8'))
   write(media, JSON.stringify({ ...metadata, data: { sensitive: false } }))
   install(options(path, prefix))
-  const session = join(dataRoot, '.local/platform-home/sessions/saved')
+  const session = join(dataRoot, '.hep/state/platform-home/sessions/saved')
   write(session, '旧会话夹具')
   await assert.rejects(() => installDeployment(options(path, prefix)), error => error.exitCode === 2 && /--overwrite backup\|purge --yes/.test(error.message))
   assert.equal(readFileSync(session, 'utf8'), '旧会话夹具')
@@ -112,7 +112,7 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
   install(opts)
   const oldWorkspace = readFileSync(join(dataRoot, 'workspace.json'), 'utf8')
   write(join(dataRoot, 'config/site.json'), '原现场夹具')
-  const oldSession = join(dataRoot, '.local/platform-home/sessions/saved')
+  const oldSession = join(dataRoot, '.hep/state/platform-home/sessions/saved')
   write(oldSession, '原生会话夹具')
   const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
   const originalLocator = readFileSync(locator, 'utf8')
@@ -167,17 +167,17 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
 test('全新离线安装在 prepare 前创建首次账号并收紧 HOME 凭据，更新保留现场账号', () => {
   const path = bundle('first-local-account'), prefix = join(root, 'first-local-account-program')
   write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"schemaVersion":1,"id":"workspace-first-account"}')
-  const credentialPath = '.local/platform-home/.credentials.yaml'
+  const credentialPath = '.hep/state/platform-home/.credentials.yaml'
   const packagedCredential = join(path, 'manager-workspace/harness-engineering-platform-data', credentialPath)
   write(packagedCredential, 'fixture-secret')
   chmodSync(packagedCredential, 0o644)
-  writeLauncher(path, 'import json, os, stat\ndata = os.environ["HARNESS_ASSET_ROOT"]\naccount = json.load(open(os.path.join(data, ".local/credentials/admin.json")))\nassert account["username"] and account["password"]\nassert stat.S_IMODE(os.stat(os.path.join(data, ".local/platform-home/.credentials.yaml")).st_mode) == 0o600\n')
+  writeLauncher(path, 'import json, os, stat\ndata = os.environ["HARNESS_ASSET_ROOT"]\naccount = json.load(open(os.path.join(data, ".hep/state/credentials/admin.json")))\nassert account["username"] and account["password"]\nassert stat.S_IMODE(os.stat(os.path.join(data, ".hep/state/platform-home/.credentials.yaml")).st_mode) == 0o600\n')
   manifest(path)
   const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
   recorded.data = { sensitive: false }
   write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
   install(options(path, prefix))
-  const file = join(prefix + '-data', '.local/credentials/admin.json')
+  const file = join(prefix + '-data', '.hep/state/credentials/admin.json')
   const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
   assert.equal(JSON.parse(readFileSync(locator, 'utf8')).assetRoot, prefix + '-data')
   const installedIdentity = JSON.parse(readFileSync(join(prefix + '-data', 'workspace.json'), 'utf8')).id
@@ -188,14 +188,14 @@ test('全新离线安装在 prepare 前创建首次账号并收紧 HOME 凭据�
   assert.equal(readFileSync(join(prefix + '-data', credentialPath), 'utf8'), 'fixture-secret')
   const preserved = '{"username":"existing-owner","password":"existing-private"}\n'
   writeFileSync(file, preserved)
-  mkdirSync(join(prefix + '-data', '.local/platform-home'), { recursive: true })
+  mkdirSync(join(prefix + '-data', '.hep/state/platform-home'), { recursive: true })
   const updated = join(root, 'updated-local-account-program')
   install({ ...options(path, updated), preserveFrom: { prefix, dataRoot: prefix + '-data' } })
-  assert.equal(readFileSync(join(updated + '-data', '.local/credentials/admin.json'), 'utf8'), preserved)
+  assert.equal(readFileSync(join(updated + '-data', '.hep/state/credentials/admin.json'), 'utf8'), preserved)
   assert.equal(JSON.parse(readFileSync(join(updated + '-data', 'workspace.json'), 'utf8')).id, installedIdentity)
   assert.deepEqual(JSON.parse(readFileSync(locator, 'utf8')), {
     assetRoot: updated + '-data',
-    managerDshHome: join(updated + '-data', '.local/platform-home'),
+    managerDshHome: join(updated + '-data', '.hep/state/platform-home'),
   })
   assert.equal(statSync(locator).mode & 0o777, 0o600)
 })
@@ -217,7 +217,7 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
   const result = install({ ...options(path, prefix), dataRoot, skipImage: true })
   assert.equal(result.prepare, 'ok')
   assert.deepEqual(JSON.parse(readFileSync(join(prefix, 'executed-edited-source.json'))), { value: 'user-edited' })
-  assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
+  assert.equal(JSON.parse(readFileSync(join(prefix, '.hep/state/installation.json'))).package.commit, 'retained-source-declaration')
   assert.equal(readFileSync(join(dataRoot, 'config/user.json'), 'utf8'), '{"value":"user-edited"}')
   write(join(path, 'install/install.sh'), readFileSync(new URL('../install.sh', import.meta.url)), true)
   const account = join(root, 'account with spaces')
@@ -245,7 +245,7 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
     '--data-root', join(account, 'hep-lab/manager-workspace/harness-engineering-platform-data'), '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
   assert.equal(executed.status, 0, executed.stderr)
   assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'user-edited' })
-  assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
+  assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.hep/state/installation.json'))).package.commit, 'retained-source-declaration')
 })
 
 test('npm 全局布局的 pnpm 入口被解引用后仍从包目录启动并支持安装目录迁移', () => {
@@ -271,16 +271,16 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   write(join(path, 'manager-workspace/harness-engineering-platform-data/mcp/manager.json'),
     JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'bundle-default' } }))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'), JSON.stringify({ gateway: { instances: [{ instanceId: 'source-instance' }] } }))
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/instances/source-instance/instance.json'), '{"name":"source-instance"}')
   write(join(path, 'manager-workspace/harness-engineering-platform-data/agents/new-asset'), 'current-working-tree')
-  const extension = { id: 'new-extension', output: 'mcp/.local/build-cache/new-compiled-extension' }
+  const extension = { id: 'new-extension', output: '.hep/state/mcp/build-cache/new-compiled-extension' }
   write(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js'), 'new-compiled-extension')
   writeLauncher(path, 'import json, os, sys\nroot = os.environ["HARNESS_ASSET_ROOT"]\n'
     + 'with open(os.path.join(root, "mcp/manager.json")) as manager:\n    migrated = json.load(manager)\n'
     + 'assert migrated["schemaVersion"] == 2 and migrated["publicationAuth"]["bearerToken"] == "old-install-fixture"\n'
     + 'assert migrated["groups"] == [{"id": "weather", "members": [{"serverId": "weather", "names": ["forecast"]}]}]\n'
     + 'assert not os.path.exists(os.path.join(root, "config/mcp-manager.json"))\n'
-    + 'assert open(os.path.join(root, "mcp/.local/build-cache/new-compiled-extension/plugin.js")).read() == "new-compiled-extension"\nassert "--use-prebuilt" in sys.argv\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
+    + 'assert open(os.path.join(root, ".hep/state/mcp/build-cache/new-compiled-extension/plugin.js")).read() == "new-compiled-extension"\nassert "--use-prebuilt" in sys.argv\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
   manifest(path)
   const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
   m.data = { sensitive: true }; m.extensions = [extension]; write(join(path, 'install/manifest.json'), JSON.stringify(m))
@@ -298,13 +298,13 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   write(oldCredentials, legacyCredentials)
   chmodSync(oldCredentials, 0o600)
   const targetAccess = { schemaVersion: 1, enabled: true, agents: [], gateway: { host: '127.0.0.1', port: 53105,
-    publicOrigin: 'http://127.0.0.1:53105', sharedSecretFile: '.local/credentials/business-shared.key',
+    publicOrigin: 'http://127.0.0.1:53105', sharedSecretFile: '.hep/state/credentials/business-shared.key',
     instances: [{ agentId: 'agent', instanceId: 'target-instance' }] } }
   write(join(dataRoot, 'config/business-access.json'), JSON.stringify(targetAccess))
-  write(join(dataRoot, '.local/instances/target-instance/instance.json'), '{"name":"target-instance"}')
-  write(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'target-business-session')
-  write(join(dataRoot, '.local/business-control/state.json'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
-  write(join(dataRoot, '.local/platform-home/sessions/saved'), 'target-session')
+  write(join(dataRoot, '.hep/state/instances/target-instance/instance.json'), '{"name":"target-instance"}')
+  write(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'target-business-session')
+  write(join(dataRoot, '.hep/state/business-control/state.json'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  write(join(dataRoot, '.hep/state/platform-home/sessions/saved'), 'target-session')
   write(join(dataRoot, 'agents/removed-asset'), 'obsolete')
   const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
   const otherLocator = '{"assetRoot":"/other-workspace","managerDshHome":"/other-home"}\n'
@@ -331,7 +331,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
   assert.equal(readFileSync(join(dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
-  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
   assert.equal(existsSync(prefix + '.update-lock'), false)
   const firewall = join(root, 'update-firewall-bin'), previousPath = process.env.PATH
   write(join(firewall, 'firewall-cmd'), '#!/bin/sh\ncase "$*" in --state) exit 0;; --get-zone-of-interface=*) echo public; exit 0;; *--query-port=*) exit 1;; *) exit 13;; esac\n', true)
@@ -341,11 +341,11 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   finally { process.env.PATH = previousPath }
   assert.equal(readFileSync(locator, 'utf8'), otherLocator)
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
-  assert.equal(readFileSync(join(dataRoot, '.local/platform-home/sessions/saved'), 'utf8'), 'target-session')
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/platform-home/sessions/saved'), 'utf8'), 'target-session')
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
-  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
-  assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
-  assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  assert.equal(existsSync(join(dataRoot, '.hep/state/instances/source-instance')), false)
   assert.equal(readFileSync(oldManager, 'utf8'), legacyManager)
   assert.equal(readFileSync(oldCredentials, 'utf8'), legacyCredentials)
   assert.equal(existsSync(join(dataRoot, 'mcp/manager.json')), false)
@@ -357,7 +357,8 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.equal(existsSync(oldCredentials), false)
   assert.equal(readFileSync(join(result.backups.dataRoot, 'config/mcp-manager.json'), 'utf8'), legacyManager)
   assert.equal(readFileSync(join(result.backups.dataRoot, '.local/credentials/mcp-manager/credentials.json'), 'utf8'), legacyCredentials)
-  assert.equal(JSON.parse(readFileSync(join(dataRoot, 'mcp/.local/runtime/manager.json'))).publicationAuth.bearerToken, 'old-install-fixture')
+  assert.equal(existsSync(join(dataRoot, '.local')), false)
+  assert.equal(JSON.parse(readFileSync(join(dataRoot, '.hep/state/mcp/runtime/manager.json'))).publicationAuth.bearerToken, 'old-install-fixture')
   assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')
   assert.equal(sha256File(join(dataRoot, extension.output, 'plugin.js')),
     sha256File(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js')))
@@ -366,15 +367,15 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions, [{ id: 'new-extension', path: 'mcp' }])
   assert.ok(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).legacyRoots.includes('/old-root'))
   assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), 'target-config')
-  assert.equal(readFileSync(join(dataRoot, '.local/platform-home/sessions/saved'), 'utf8'), 'target-session')
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/platform-home/sessions/saved'), 'utf8'), 'target-session')
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
-  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
-  assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
-  assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  assert.equal(existsSync(join(dataRoot, '.hep/state/instances/source-instance')), false)
   assert.deepEqual(result.pendingInstances, ['target-instance'])
   assert.equal(readFileSync(join(result.backups.dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
   assert.equal(readFileSync(join(result.backups.prefix, 'old-program'), 'utf8'), 'old')
-  assert.equal(readFileSync(join(result.backups.dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(result.backups.dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
 })
 
 test('首次安装只初始化新目标实例状态，保留用户配置、凭据与历史证据且不修改安装源', () => {
@@ -387,26 +388,26 @@ test('首次安装只初始化新目标实例状态，保留用户配置、凭�
   write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"id":"source-workspace"}')
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'), JSON.stringify(access))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/mcp-manager.json'), '{"sharedToken":"same-batch-mcp-token"}')
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/credentials/models.llm-api-key'), 'model-credential')
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/business-control/state.json'), JSON.stringify(control))
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/artifacts/research/report.md'), 'historical-report')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/credentials/models.llm-api-key'), 'model-credential')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/instances/source-instance/instance.json'), '{"name":"source-instance"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/business-control/state.json'), JSON.stringify(control))
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/artifacts/research/report.md'), 'historical-report')
   manifest(path)
   const metadata = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
   metadata.data = { sensitive: true }; write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
   const report = install({ ...options(path, prefix), skipImage: true, skipPrepare: true })
   assert.deepEqual(report.pendingInstances, [])
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), { ...access, gateway: { instances: [] } })
-  assert.equal(existsSync(join(dataRoot, '.local/instances')), false)
+  assert.equal(existsSync(join(dataRoot, '.hep/state/instances')), false)
   assert.equal(readFileSync(join(dataRoot, 'config/mcp-manager.json'), 'utf8'), '{"sharedToken":"same-batch-mcp-token"}')
-  assert.equal(readFileSync(join(dataRoot, '.local/credentials/models.llm-api-key'), 'utf8'), 'model-credential')
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, '.local/business-control/state.json'))), { ...control, instances: {}, sessions: {}, resources: {}, riskFacts: { portable: control.riskFacts.portable }, localRiskFacts: {},
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/credentials/models.llm-api-key'), 'utf8'), 'model-credential')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, '.hep/state/business-control/state.json'))), { ...control, instances: {}, sessions: {}, resources: {}, riskFacts: { portable: control.riskFacts.portable }, localRiskFacts: {},
     restrictions: { agent: control.restrictions.agent, subject: control.restrictions.subject } })
-  assert.equal(readFileSync(join(dataRoot, '.local/artifacts/research/report.md'), 'utf8'), 'historical-report')
+  assert.equal(readFileSync(join(dataRoot, '.hep/state/artifacts/research/report.md'), 'utf8'), 'historical-report')
   assert.deepEqual(JSON.parse(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'))), access)
-  assert.deepEqual(JSON.parse(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.local/business-control/state.json'))), control)
-  assert.equal(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
+  assert.deepEqual(JSON.parse(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/business-control/state.json'))), control)
+  assert.equal(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
 })
 
 function snapshotFiveRepos(path, origin) {
@@ -456,7 +457,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
   chmodSync(subscriptionAuth, 0o600)
   chmodSync(join(home, '.credentials.yaml'), 0o644)
   write(join(home, 'node_modules/cache'), 'discard')
-  write(join(prefix, '.local/installation.json'), '{}')
+  write(join(prefix, '.hep/state/installation.json'), '{}')
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', extensions: [] }))
   write(join(dataRoot, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, setting: 'keep', repositories: [
     { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '/old/business', ref: 'old', commit: 'old-commit' },
@@ -483,7 +484,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
     assert.match(git(prefix, 'status', '--porcelain'), /platform\/fixture.py/)
     assert.match(git(dataRoot, 'status', '--porcelain', '--untracked-files=all'), /config\/repositories.json/)
     assert.ok(result.warnings.some(message => message.includes('随包 HEAD')))
-    assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, '1'.repeat(40))
+    assert.equal(JSON.parse(readFileSync(join(prefix, '.hep/state/installation.json'))).package.commit, '1'.repeat(40))
     assert.equal(existsSync(join(workspace, 'install')), false, '安装材料不重复复制进运行工作区')
     for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(workspace, alias)), false)
     assert.equal(readFileSync(join(home, 'AGENTS.md'), 'utf8'), 'new-harness')
@@ -525,7 +526,7 @@ function fiveRepoArtifactSource() {
   repository(source, { '.hep/sources.json': '{}', 'tools/hep-lab': 'entry', '.gitignore': 'harness-engineering-platform/\nmanager-workspace/\nplatform-manager-dsh-home/\ninstall/\n' })
   repository(home, { 'AGENTS.md': 'fixture manager',
     'profiles/harness-platform/package.json': '{"name":"harness-platform","version":"0.0.0"}\n' })
-  repository(data, { '.gitignore': '.local/\n', 'workspace.json': '{"id":"voice-fixture","extensions":[]}',
+  repository(data, { '.gitignore': '.hep/state/\n', 'workspace.json': '{"id":"voice-fixture","extensions":[]}',
     'config/repositories.json': JSON.stringify({ repositories: [{ id: 'business-agents', path: '../business-agents' }] }) })
   writeLauncher(source, `import os
 from pathlib import Path
@@ -550,7 +551,7 @@ if os.environ.get("HEP_TEST_MANAGER_TASK_PREPARE_FAILURE"):
   }
   write(join(assetsDir, 'program/platform/plugin/node_modules/@deepseek-ai/dsh-client-connection/package.json'),
     JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', version: bundledDshVersion }))
-  repository(program, { '.gitignore': '.local/\nnode_modules/\n', 'platform/deploy/install.sh': '#!/bin/sh\n',
+  repository(program, { '.gitignore': '.hep/state/\nnode_modules/\n', 'platform/deploy/install.sh': '#!/bin/sh\n',
     'runtime/adapters/dsh-container/source.lock.json': '{"package_manager":"pnpm@11.28.5"}',
     [standalone + 'package.json']: '{"dependencies":{}}', [standalone + 'package-lock.json']: '{"packages":{"":{"dependencies":{}}}}',
     [standalone + 'requirements.txt']: '',
@@ -564,7 +565,7 @@ const path = new URL(name,import.meta.url); mkdirSync(new URL('./',path),{recurs
   write(join(assetsDir, 'git/git'), `#!/bin/sh\nexec '${archivedGit}' "$@"\n`, true)
   write(join(assetsDir, 'standard-node/node_modules/stub'), '')
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const hostResources = join(program, '.local/docker-resources', arch)
+  const hostResources = join(program, '.hep/state/docker-resources', arch)
   write(join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`), 'fixture')
   write(join(hostResources, 'docker-compose'), 'fixture')
   const hostFiles = collectEntries(hostResources)
@@ -580,7 +581,7 @@ test('五仓 ZIP 交付固定业务制品，任务文件仅留在升级回滚目
   const candidate = 'agents/fixture', assets = 'dsh/managed/voice/assets'
   const declaration = 'dsh/managed/artifacts.json', legacyChecksums = assets + '/SHA256SUMS'
   const checksums = 'dsh/managed/voice/SHA256SUMS'
-  const store = '.local/artifacts/business-assets', medium = 'install/offline/business-artifacts'
+  const store = '.hep/state/artifacts/business-assets', medium = 'install/offline/business-artifacts'
   const realAssets = process.env.HEP_TEST_VOICE_ASSETS
   const names = realAssets ? readdirSync(realAssets).filter(name => /\.(?:wasm|data)$/.test(name)) : ['fixture.data', 'fixture.wasm']
   assert.equal(names.length, 2)
@@ -635,7 +636,7 @@ test('五仓 ZIP 交付固定业务制品，任务文件仅留在升级回滚目
   write(join(secondTask, 'out/deliverable.txt'), '现场任务交付')
   const modernTask = '.tmp/33333333-3333-4333-8333-333333333333/out/result.txt'
   write(join(manager, modernTask), '新任务结果')
-  write(join(onSite.dataRoot, '.local/artifacts/research/site-state'), '保留现场')
+  write(join(onSite.dataRoot, '.hep/state/artifacts/research/site-state'), '保留现场')
   const oldWorkspaceId = JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id
 
   git(business, 'rm', ...Object.keys(oldPaths))
@@ -679,7 +680,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   const generated = join(candidate, 'dsh/managed/client/lib/client.js')
   assert.equal(readFileSync(join(current.media, bundlePaths.business, generated), 'utf8'), generatedBody)
   assert.equal(existsSync(join(business, generated)), false)
-  assert.equal(existsSync(join(current.media, bundlePaths.data, '.local/build-cache/business-plugins')), false)
+  assert.equal(existsSync(join(current.media, bundlePaths.data, '.hep/state/build-cache/business-plugins')), false)
   assert.equal(existsSync(join(current.media, bundlePaths.data, store)), false)
   assert.deepEqual(readdirSync(join(current.media, medium)).sort(), locked.toSorted())
   for (const [index, sha] of locked.entries()) {
@@ -761,7 +762,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   const updated = await updateBundle({ ...onSite, bundleRoot: current.media })
   assert.equal(updated.status, 'updated')
   assert.equal(updated.prepare, 'ok')
-  assert.equal(existsSync(join(manager, '.local/tasks')), false)
+  assert.equal(existsSync(join(manager, '.local')), false)
   assert.equal(existsSync(join(manager, '.tmp')), false)
   const rollbackManager = join(updated.backups.dataRoot, '..')
   for (const [path, before] of [[join(tasks, 'tmp/draft.txt'), taskStat], ['.local', managerLocalStat]]) {
@@ -769,7 +770,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
     assert.deepEqual([after.uid, after.gid, after.mode], [before.uid, before.gid, before.mode])
   }
   assert.deepEqual(readdirSync(join(rollbackManager, tasks, 'out')), [])
-  assert.equal(readFileSync(join(rollbackManager, '.local/tasks', basename(secondTask), 'out/deliverable.txt'), 'utf8'), '现场任务交付')
+  assert.equal(readFileSync(join(rollbackManager, tasks, '..', basename(secondTask), 'out/deliverable.txt'), 'utf8'), '现场任务交付')
   assert.equal(readFileSync(join(rollbackManager, tasks, 'tmp/draft.txt'), 'utf8'), '原任务草稿')
   assert.equal(readFileSync(join(rollbackManager, modernTask), 'utf8'), '新任务结果')
   for (const target of [fresh, onSite]) {
@@ -804,7 +805,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
       assert.equal(sha256File(join(managed, 'voice/assets', names[index])), sha)
     }
   }
-  assert.equal(readFileSync(join(onSite.dataRoot, '.local/artifacts/research/site-state'), 'utf8'), '保留现场')
+  assert.equal(readFileSync(join(onSite.dataRoot, '.hep/state/artifacts/research/site-state'), 'utf8'), '保留现场')
   assert.equal(JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id, oldWorkspaceId)
   assert.ok(hashes(older).every(sha => existsSync(join(onSite.dataRoot, store, sha))))
 
@@ -825,9 +826,9 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
     const preview = await updateBundle({ ...migration, dryRun: true })
     assert.equal(preview.installationRoot, join(canonical.prefix, '..'))
     assert.deepEqual(preview.migratedFrom, { root: join(onSite.prefix, '..'), prefix: onSite.prefix, dataRoot: onSite.dataRoot })
-    write(join(onSite.prefix, '.local/applied-components.json'), '旧代际证据')
-    write(join(onSite.prefix, '.local/applied-platform.json'), '旧平台快照')
-    write(join(onSite.prefix, '.local/component-updates/receipt.json'), '旧回执')
+    write(join(onSite.prefix, '.hep/state/applied-components.json'), '旧代际证据')
+    write(join(onSite.prefix, '.hep/state/applied-platform.json'), '旧平台快照')
+    write(join(onSite.prefix, '.hep/state/component-updates/receipt.json'), '旧回执')
     write(join(onSite.prefix, 'config/hep-platform.env'), `HEP_DATA_ROOT=${onSite.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
     process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE = '1'
     try { await assert.rejects(() => updateBundle(migration), /已恢复原安装/) }
@@ -840,9 +841,9 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
     const migrated = await updateBundle(migration)
     assert.equal(migrated.status, 'updated')
     assert.equal(existsSync(onSite.prefix), false)
-    assert.equal(readFileSync(join(migrated.backups.prefix, '.local/applied-platform.json'), 'utf8'), '旧平台快照')
-    assert.equal(readFileSync(join(migrated.backups.prefix, '.local/component-updates/receipt.json'), 'utf8'), '旧回执')
-    assert.equal(existsSync(join(canonical.prefix, '.local/applied-components.json')), false)
+    assert.equal(readFileSync(join(migrated.backups.prefix, '.hep/state/applied-platform.json'), 'utf8'), '旧平台快照')
+    assert.equal(readFileSync(join(migrated.backups.prefix, '.hep/state/component-updates/receipt.json'), 'utf8'), '旧回执')
+    assert.equal(existsSync(join(canonical.prefix, '.hep/state/applied-components.json')), false)
     assert.equal(readFileSync(join(canonical.prefix, 'config/hep-platform.env'), 'utf8'), `HEP_DATA_ROOT=${canonical.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
     assert.equal(existsSync(join(canonical.dataRoot, '..', '.tmp')), false)
     assert.equal(readFileSync(join(migrated.backups.dataRoot, '..', modernTask), 'utf8'), '迁移前结果')
@@ -890,7 +891,7 @@ test('离线平台安装装载 LFX，整体迁移后仍使用随包解释器与�
   write(join(path, 'install/offline/python/site/lfx-1.13.1.dist-info/METADATA'), 'Metadata-Version: 2.1\nName: lfx\nVersion: 1.13.1\n')
   const runtime = installRuntime(path, prefix, prefix + '-data')
   assert.equal(runtime.env.HEP_LFX_PYTHON, runtime.python)
-  assert.equal(existsSync(join(prefix, '.local/lfx')), false)
+  assert.equal(existsSync(join(prefix, '.hep/state/lfx')), false)
   const moved = prefix + '-moved'
   renameSync(prefix, moved)
   const result = spawnSync('/bin/sh', ['-c', 'HEP_ROOT=$1; . "$1/bin/hep-env.sh"; "$HEP_LFX_PYTHON" -c \'import hep_install_probe; from importlib.metadata import version; print(hep_install_probe.VALUE, version("lfx"))\'', 'sh', moved], { encoding: 'utf8', env: { ...process.env, HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' } })
@@ -1059,7 +1060,7 @@ test('首次安装绑定实际随包镜像供新实例选择，更新保留现�
   const path = bundle('default-image-bundle'), prefix = join(root, 'default-image-program')
   const bundled = 'sha256:' + 'd'.repeat(64), source = 'sha256:' + 'e'.repeat(64), onsite = 'sha256:' + 'f'.repeat(64)
   const dataPath = 'manager-workspace/harness-engineering-platform-data'
-  const registry = '.local/runtime-images/registry.json', fakeBin = join(root, 'default-image-bin'), calls = join(root, 'default-image-calls.jsonl')
+  const registry = '.hep/state/runtime-images/registry.json', fakeBin = join(root, 'default-image-bin'), calls = join(root, 'default-image-calls.jsonl')
   const loaded = join(root, 'default-image-loaded')
   write(join(path, dataPath, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-default-image","legacyRoots":[]}')
   write(join(path, dataPath, registry), JSON.stringify({ schemaVersion: 1, environment: 'source', selected: { id: source }, previousByInstance: {} }))
@@ -1119,7 +1120,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
     assert.equal(skipped.image.loaded, false)
     assert.ok(skipped.warnings.includes('按要求跳过镜像导入'))
     assert.equal(JSON.parse(readFileSync(join(skippedPrefix + '-data', registry))).selected.id, source)
-    assert.equal(existsSync(join(skippedPrefix + '-data', '.local/runtime-images/proofs')), false)
+    assert.equal(existsSync(join(skippedPrefix + '-data', '.hep/state/runtime-images/proofs')), false)
     process.env.HEP_FIXTURE_IMAGE_UNLOADED = '1'
     const imported = install({ ...options(path, join(root, 'imported-default-image-program')), skipPrepare: true })
     assert.equal(imported.image.loaded, true)

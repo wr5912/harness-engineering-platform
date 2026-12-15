@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /**
- * 准备：node platform/cross-framework/compose.mts project <数据根>/.local/cross-framework-samples
+ * 准备：node platform/cross-framework/compose.mts project <数据根>/.hep/state/cross-framework-samples
  * 此命令不停止容器；仅生成引用现有数据与秘密文件的 Compose 投影并验证配置。
  * 恢复：在确认本任务无在途工作后，用相同入口执行 recover <同一目录>。
  * 如 up 中途失败，保留原目录和网络，直接重跑生成结果中的 upCommand；不要清理卷或 HOME。

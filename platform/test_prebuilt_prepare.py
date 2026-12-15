@@ -136,11 +136,11 @@ def declared_extension(prepared_platform):
     entry.parent.mkdir(parents=True)
     entry.write_text("throw new Error('编译器不应在预编译安装路径运行');\n")
     (entry.parent.parent / "entries.json").write_text(json.dumps({extension["id"]: str(entry.relative_to(repo))}))
-    output = data / "mcp/.local/build-cache/fixture-frozen-output"
+    output = data / ".hep/state/mcp/build-cache/fixture-frozen-output"
     output.mkdir(parents=True)
     (output / "plugin.js").write_text("export default {};\n")
     record = {"id": extension["id"], "output": str(output.relative_to(data))}
-    installation = repo / ".local/installation.json"
+    installation = repo / ".hep/state/installation.json"
     installation.parent.mkdir()
     installation.write_text(json.dumps({"extensions": [record]}))
     artifacts()

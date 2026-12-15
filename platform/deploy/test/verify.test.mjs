@@ -52,43 +52,33 @@ test('无关 HTTP 200 不通过在线工作区核验，也不向它发送登录�
 test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期望与实际身份', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-runtime-source-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, '.local'))
-  const python = join(root, 'python')
-  writeFileSync(python, '#!/bin/sh\necho \'{"tag":"standard:expected","fingerprint":"sha256:expected"}\'\n', { mode: 0o755 })
-  const previous = process.env.HEP_PYTHON
-  const previousHarness = process.env.HARNESS_PYTHON
-  process.env.HEP_PYTHON = python
-  process.env.HARNESS_PYTHON = python
-  try {
-    writeFileSync(join(root, 'source.mjs'), 'export const version = 1\n', { mode: 0o644 })
-    const manifest = { files: [{ path: `${bundlePaths.program}/source.mjs`, type: 'file', sha256: sha256File(join(root, 'source.mjs')), mode: 0o644 }], package: { arch: 'arm64', commit: 'fixture' }, image: { tag: 'standard:actual', fingerprint: 'sha256:actual' } }
-    const check = async () => {
-      writeFileSync(join(root, '.local/installation.json'), JSON.stringify(manifest))
-      return (await verifyDeployment({ prefix: root, dataRoot: join(root, 'data') })).checks.find(item => item.id === 'standard-runtime-source')
-    }
-    const mismatch = await check()
-    assert.equal(mismatch.status, 'mismatch')
-    assert.match(mismatch.detail, /standard:expected.*sha256:expected.*standard:actual.*sha256:actual/)
-    manifest.image = { tag: 'standard:expected', fingerprint: 'sha256:expected' }
-    assert.equal((await check()).status, 'ok')
-  } finally {
-    if (previous === undefined) delete process.env.HEP_PYTHON
-    else process.env.HEP_PYTHON = previous
-    if (previousHarness === undefined) delete process.env.HARNESS_PYTHON
-    else process.env.HARNESS_PYTHON = previousHarness
+  mkdirSync(join(root, '.hep/state'), { recursive: true })
+  mkdirSync(join(root, 'runtime/adapters/dsh-container'), { recursive: true })
+  writeFileSync(join(root, 'runtime/adapters/dsh-container/image-identity.mts'),
+    'console.log(JSON.stringify({ tag: "standard:expected", fingerprint: "sha256:expected" }))\n')
+  writeFileSync(join(root, 'source.mjs'), 'export const version = 1\n', { mode: 0o644 })
+  const manifest = { files: [{ path: `${bundlePaths.program}/source.mjs`, type: 'file', sha256: sha256File(join(root, 'source.mjs')), mode: 0o644 }], package: { arch: 'arm64', commit: 'fixture' }, image: { tag: 'standard:actual', fingerprint: 'sha256:actual' } }
+  const check = async () => {
+    writeFileSync(join(root, '.hep/state/installation.json'), JSON.stringify(manifest))
+    return (await verifyDeployment({ prefix: root, dataRoot: join(root, 'data') })).checks.find(item => item.id === 'standard-runtime-source')
   }
+  const mismatch = await check()
+  assert.equal(mismatch.status, 'mismatch')
+  assert.match(mismatch.detail, /standard:expected.*sha256:expected.*standard:actual.*sha256:actual/)
+  manifest.image = { tag: 'standard:expected', fingerprint: 'sha256:expected' }
+  assert.equal((await check()).status, 'ok')
 })
 
 test('安装来源按五仓原路径核对程序字节，旧别名或缺失清单不会被空遍历误判通过', async t => {
   const prefix = mkdtempSync(join(tmpdir(), 'hep canonical verify '))
   t.after(() => rmSync(prefix, { recursive: true, force: true }))
-  mkdirSync(join(prefix, '.local'))
+  mkdirSync(join(prefix, '.hep/state'), { recursive: true })
   const file = join(prefix, 'asset')
   writeFileSync(file, 'packaged source')
   const entry = { path: `${bundlePaths.program}/asset`, type: 'file', sha256: sha256File(file) }
   const manifest = { package: { commit: 'actual-packaged-source' }, files: [entry] }
   const check = async () => {
-    writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify(manifest))
+    writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify(manifest))
     return (await verifyDeployment({ prefix, dataRoot: join(prefix, 'private-data') })).checks.find(row => row.id === 'program-integrity')
   }
   assert.equal((await check()).status, 'ok')
@@ -106,7 +96,7 @@ test('离线核验检查网关配置与本地密钥，关闭或配置不全不�
   const file = join(root, 'config/business-access.json')
   const check = async () => (await verifyDeployment({ prefix: join(root, 'program'), dataRoot: root })).checks.find(item => item.id === 'business-gateway')
   assert.equal((await check()).status, 'mismatch')
-  const secret = '.local/credentials/business-shared.key'
+  const secret = '.hep/state/credentials/business-shared.key'
   mkdirSync(join(root, 'config'))
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
     host: '127.0.0.1', port: 53105, publicOrigin: 'http://127.0.0.1:53105', instances: [], sharedSecretFile: secret,

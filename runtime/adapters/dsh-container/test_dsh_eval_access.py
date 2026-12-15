@@ -76,8 +76,8 @@ class TestEvaluationAccess:
 
     def test_existing_evaluation_reads_instance_state_in_selected_workspace(self, monkeypatch):
         stale_workspace = self.root / "elsewhere"
-        instance_root = self.root / ".local/instances"
-        dev = types.SimpleNamespace(REPO=stale_workspace, STATE_ROOT=stale_workspace / ".local/instances")
+        instance_root = self.root / ".hep/state/instances"
+        dev = types.SimpleNamespace(REPO=stale_workspace, STATE_ROOT=stale_workspace / ".hep/state/instances")
 
         def load(name):
             assert dev.REPO == self.root
@@ -90,7 +90,7 @@ class TestEvaluationAccess:
         dev.registered_workspace_path = mock.Mock(return_value="/work/project")
         monkeypatch.setattr(evaluation.importlib.util, "module_from_spec", lambda _spec: dev)
         monkeypatch.setattr(evaluation.SourceFileLoader, "exec_module", lambda *_args: None)
-        monkeypatch.setattr(evaluation, "instances_root", lambda repo: repo / ".local/instances")
+        monkeypatch.setattr(evaluation, "instances_root", lambda repo: repo / ".hep/state/instances")
         monkeypatch.setattr(evaluation, "checked_process", lambda *a, **k: types.SimpleNamespace(stdout="{}"))
         monkeypatch.setattr(evaluation, "verify_instance_runtime_image", lambda *_args: {})
         result = evaluation.existing_instance_identity(types.SimpleNamespace(instance_name="existing"), {"agent_id": "fixture"})

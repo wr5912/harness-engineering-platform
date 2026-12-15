@@ -136,7 +136,7 @@ export function decode(document: any): McpConfiguration {
 }
 
 export function mcpRuntimeCatalogPath(assetRoot: string): string {
-  return join(assetRoot, 'mcp/.local/runtime/manager.json')
+  return join(assetRoot, '.hep/state/mcp/runtime/manager.json')
 }
 
 export function readMcpRuntimeCatalog(assetRoot: string): McpConfiguration | undefined {

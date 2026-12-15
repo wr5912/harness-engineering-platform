@@ -46,7 +46,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   await build({ entryPoints: [new URL('../src/mcp/index.ts', import.meta.url).pathname], outfile: handlerFile,
     bundle: true, platform: 'node', format: 'esm', packages: 'external' })
   const { createMcpHandler } = await import(pathToFileURL(handlerFile).href)
-  const home = join(assetRoot, '.local/platform-home')
+  const home = join(assetRoot, '.hep/state/platform-home')
   mkdirSync(home, { recursive: true })
   writeFileSync(join(home, 'AGENTS.md'), '管理当前测试数据工作区。')
   for (const name of ['workspace-management', 'user-facing-output', 'compute-variant-research', 'task-builder', 'kev-training']) {

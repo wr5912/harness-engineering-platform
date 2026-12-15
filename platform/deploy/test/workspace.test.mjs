@@ -38,7 +38,7 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     write(join(home, 'node_modules/excluded'), 'cache')
     const stray = 'handoff-fixture/draft.md'
     const tasks = ['.local/tasks', '.tmp'].map(root => root + '/11111111-1111-4111-8111-111111111111/tmp/draft.md')
-    const local = ['.hep/state/receipt', '.tmp/work/scratch', '.hep/toolchain/node', '.local/file']
+    const local = ['.hep/state/receipt', '.tmp/work/scratch', '.hep/toolchain/node', '.hep/state/file']
     for (const path of local) write(join(root, path), '本地文件')
     write(join(manager, stray), '现场历史产物')
     for (const task of tasks) write(join(manager, task), '现场任务状态')

@@ -148,24 +148,24 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
   removeTree(join(target, '.git'))
   // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
-  copyDataState(dataRoot, target, !externalHome, ['.local/postgres', '.local/asset-dependencies', '.local/artifacts/agent-deployments', frozenCompositionSourceDirectory,
+  copyDataState(dataRoot, target, !externalHome, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,
     managedProjectionDirectory, installedBusinessBuildDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
-    `.local/platform-home/${managerSubscriptionsState}`, ...deploymentInstanceStatePaths], true)
+    `.hep/state/platform-home/${managerSubscriptionsState}`, ...deploymentInstanceStatePaths], true)
   assertPackagedMcpGroups(join(target, 'mcp/manager.json'))
-  if (!externalHome) restrictManagerCredentialPermissions(join(target, '.local/platform-home'))
+  if (!externalHome) restrictManagerCredentialPermissions(join(target, '.hep/state/platform-home'))
   initializeDeploymentInstanceState(target)
   for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {
     if (existsSync(path)) chmodSync(path, 0o600)
   }
-  const targetHome = externalHome ? join(staging, bundlePaths.managerHome) : join(target, '.local/platform-home')
+  const targetHome = externalHome ? join(staging, bundlePaths.managerHome) : join(target, '.hep/state/platform-home')
   const targetProfile = join(targetHome, 'profiles/harness-platform')
   const manifest = join(targetProfile, 'package.json')
   if (existsSync(manifest)) {
     const metadata = JSON.parse(readFileSync(manifest, 'utf8'))
     const dependencies = Object.keys({ ...metadata.dependencies, ...metadata.optionalDependencies })
     if (dependencies.length) {
-      const prepared = join(assets, 'data/.local/platform-home/profiles/harness-platform')
+      const prepared = join(assets, 'data/.hep/state/platform-home/profiles/harness-platform')
       for (const name of ['package.json', 'pnpm-lock.yaml']) {
         const source = join(targetProfile, name), resource = join(prepared, name)
         if (!existsSync(source) || !existsSync(resource) || !readFileSync(source).equals(readFileSync(resource))) {
@@ -341,7 +341,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     browserTools,
     postgres,
     data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
-    sensitivePaths: options.includeData ? [`${bundlePaths.data}/.local`, `${bundlePaths.data}/mcp/.local`, `${bundlePaths.data}/mcp/manager.json`,
+    sensitivePaths: options.includeData ? [`${bundlePaths.data}/.hep/state`, `${bundlePaths.data}/mcp/manager.json`,
       `${bundlePaths.repositories}/data.bundle`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,
   }
   writeManifest(join(staging, bundlePaths.manifest), manifest)

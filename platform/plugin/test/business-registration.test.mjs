@@ -14,7 +14,7 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
     sourceDigest: digest, accessMode, identityMode }
   const config = { schemaVersion: 1, enabled: accessMode === 'authenticated', gateway: { host: '127.0.0.1', port: 53105,
     publicOrigin: 'http://business.example:53105', instances: [{ ...registration, instanceId: 'other' }] } }
-  const directory = join(root, '.local/instances/probe'), access = join(root, 'config/business-access.json')
+  const directory = join(root, '.hep/state/instances/probe'), access = join(root, 'config/business-access.json')
   mkdirSync(directory, { recursive: true }); mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture' }))
   writeFileSync(access, JSON.stringify(config))
@@ -51,7 +51,7 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
 test('CLI 注销前复核来源，重复注销不会重建登记或影响其他实例', async t => {
   const root = mkdtempSync(join(tmpdir(), 'business-delete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const directory = join(root, '.local/instances/probe'), access = join(root, 'config/business-access.json')
+  const directory = join(root, '.hep/state/instances/probe'), access = join(root, 'config/business-access.json')
   const digest = 'sha256:' + 'a'.repeat(64)
   const registration = { agentId: 'example', instanceId: 'probe', sourceId: 'experiment:EXP-example-001', sourceDigest: digest }
   mkdirSync(directory, { recursive: true }); mkdirSync(join(root, 'config'))
@@ -64,7 +64,7 @@ test('CLI 注销前复核来源，重复注销不会重建登记或影响其他�
   writeFileSync(join(root, 'runtime/adapters/dsh-container/dsh-dev'), `import json,os
 from pathlib import Path
 def load_instance(name):
-    path = Path(os.environ['HARNESS_ASSET_ROOT']) / '.local/instances' / name / 'instance.json'
+    path = Path(os.environ['HARNESS_ASSET_ROOT']) / '.hep/state/instances' / name / 'instance.json'
     return path.parent,json.loads(path.read_text())
 def load_delete_registration(name,expected):
     _,manifest = load_instance(name)

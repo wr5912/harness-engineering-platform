@@ -78,7 +78,7 @@ test('专用事实源、HOME、符号链接、凭据不进入通用写入或扫�
   const inspected = f.call('inspect', { path: '.' })
   assert.ok(inspected.unscanned.some(row => row.path === 'docs/alias.md'))
   assert.ok(!inspected.scanned_files.includes('config/key.md'))
-  for (const path of ['agents/alpha/evaluation.md', 'evolution/experiments/EXP-a/candidate/README.md', '.local/home/readme.md', '../escape.md', 'docs/alias.md', 'config/key.md']) {
+  for (const path of ['agents/alpha/evaluation.md', 'evolution/experiments/EXP-a/candidate/README.md', '.hep/state/home/readme.md', '../escape.md', 'docs/alias.md', 'config/key.md']) {
     assert.throws(() => f.call('prepare', { changes: [{ kind: 'update', path, content: '改动', expected_sha256: null }] }))
   }
 })

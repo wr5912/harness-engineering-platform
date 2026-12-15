@@ -43,7 +43,7 @@ class TestRunInitialization:
         self.business.mkdir()
         self.pytest_request.addfinalizer(lambda: shutil.rmtree(self.business))
         self.write("workspace.json", json.dumps({"schemaVersion": 1, "id": "workspace-run-identity", "legacyRoots": []}))
-        self.write(".gitignore", ".local/\n")
+        self.write(".gitignore", ".hep/state/\n")
         self.write("config/repositories.json", json.dumps({"repositories": [{"id": "business-agents", "path": str(self.business)}]}))
         agent = self.business / "agents/alpha"
         for path, content in {
@@ -70,7 +70,7 @@ class TestRunInitialization:
         environment["HARNESS_BUSINESS_AGENTS_ROOT"] = str(self.business)
         environment["HARNESS_ASSET_ROOT"] = str(self.root)
         # 子进程复用同一测试程序，但不读取宿主已安装平台的 PostgreSQL 开关。
-        program = self.root / ".local/program"
+        program = self.root / ".hep/state/program"
         program.mkdir(parents=True)
         for directory in ("platform", "runtime"):
             (program / directory).symlink_to(run_record.PROGRAM_ROOT / directory, target_is_directory=True)

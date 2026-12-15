@@ -91,7 +91,7 @@ export function extensionDigest(root: string, extensions: WorkspaceExtension[]) 
     const stat = lstatSync(path)
     if (stat.isSymbolicLink()) throw new Error('扩展源码包含符号链接，请先核对并使用实体源码')
     if (stat.isDirectory()) {
-      for (const name of readdirSync(path).sort()) if (!['node_modules', '.git', '.local', '__pycache__'].includes(name)) visit(join(path, name), base, label)
+      for (const name of readdirSync(path).sort()) if (!['node_modules', '.git', '.local', '.hep', '.tmp', '__pycache__'].includes(name)) visit(join(path, name), base, label)
     } else if (stat.isFile()) digest.update(label).update(path.slice(base.length)).update('\0').update(readFileSync(path))
   }
   for (const extension of extensions) {
@@ -120,7 +120,7 @@ function missingIgnoreRules(root: string) {
   const lines = content.split(/\r?\n/).map(line => line.trim())
   // 只补充本地运行状态规则，不按凭据文件名添加忽略规则。
   const lastException = lines.reduce((last, line, index) => line.startsWith('!') ? index : last, -1)
-  const missing = ['.local/'].filter(rule => lines.lastIndexOf(rule) < 0 || lines.lastIndexOf(rule) < lastException)
+  const missing = ['/.hep/state/', '/.tmp/'].filter(rule => lines.lastIndexOf(rule) < 0 || lines.lastIndexOf(rule) < lastException)
   return { content, missing }
 }
 
@@ -140,7 +140,7 @@ export async function previewWorkspace(input: SetupRequest) {
   if (input.action === 'new') plannedChanges.push(`创建 ${mcpManagerFile}`)
   const ignore = missingIgnoreRules(root)
   if (ignore.missing.length) plannedChanges.push(`保留已有 .gitignore，追加必要忽略规则：${ignore.missing.join('、')}`)
-  if (state.needsAccount) plannedChanges.push('仅在不存在时创建本地账号文件 .local/credentials/admin.json（权限 0600）')
+  if (state.needsAccount) plannedChanges.push('仅在不存在时创建本地账号文件 .hep/state/credentials/admin.json（权限 0600）')
   plannedChanges.push('运行平台 prepare，构建并装载工作区明确声明的扩展，然后启动平台')
   const extensionsDigest = extensionDigest(root, state.extensions)
   const revision = createHash('sha256').update(JSON.stringify({ root, action: input.action, repositoryUrl: input.action === 'clone' ? repositoryUrl(input.repositoryUrl) : undefined,

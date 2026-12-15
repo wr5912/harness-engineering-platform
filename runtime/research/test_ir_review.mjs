@@ -22,13 +22,13 @@ const { WebSocketServer } = (await import(pathToFileURL(gatewayRequire.resolve('
 function files(root) { return existsSync(root) ? readdirSync(root, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(root, entry.name)) : [join(root, entry.name)]) : [] }
 function allText(root) { return files(root).map(file => readFileSync(file, 'utf8')).join('\n') }
 async function fixture(t, mode = {}) {
-  mkdirSync(resolve('.local'), { recursive: true })
-  const root = mkdtempSync(resolve('.local/ir-review-test-'))
-  for (const directory of ['config', '.local/credentials']) mkdirSync(join(root, directory), { recursive: true })
+  mkdirSync(resolve('.hep/state'), { recursive: true })
+  const root = mkdtempSync(resolve('.hep/state/ir-review-test-'))
+  for (const directory of ['config', '.hep/state/credentials']) mkdirSync(join(root, directory), { recursive: true })
   const workspace = { id: 'workspace-synthetic-ir-review', root, legacyRoots: [] }
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace.id, legacyRoots: [] }))
   const password = 'SYNTHETIC_ONLY_ADMIN_PASSWORD', cookie = 'harness_platform_session=SYNTHETIC_ONLY_COOKIE'
-  writeFileSync(join(root, '.local/credentials/admin.json'), JSON.stringify({ username: 'synthetic-user', password }), { mode: 0o600 })
+  writeFileSync(join(root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'synthetic-user', password }), { mode: 0o600 })
   const irFile = join(root, 'original-ir.jsonl'), idsFile = join(root, 'admitted-ids.json'), answersFile = join(root, 'answers.jsonl')
   const row = { sample_id: 'synthetic-sample-1', decision_site_id: 'main_route.route', contract_version: 'synthetic-contract', state: { user_text: '精确独立材料🦉'.repeat(360) },
     question: { type: 'choice', instructions: '按当前问题判断', criteria: { ask: '需要澄清', answer: '直接回答' } }, label: { status: 'unlabeled', value: null },
@@ -94,7 +94,7 @@ async function fixture(t, mode = {}) {
   }))
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   const url = `http://127.0.0.1:${server.address().port}/hep/`
-  const service = join(root, '.local/platform-service')
+  const service = join(root, '.hep/state/platform-service')
   mkdirSync(service, { recursive: true })
   writeFileSync(join(service, 'state.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid),
     programRoot: defaultProgramRoot(), dataRoot: root, phase: 'running', publicUrl: url }))

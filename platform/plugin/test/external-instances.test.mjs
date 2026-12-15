@@ -297,7 +297,7 @@ test('OpenCode 全局 SSE 过滤其他会话，停入口关闭现有流且重连
 
 test('上游专用秘密不进入适配结果或普通访问记录', async t => {
   const f = await fixture(t), secret = 'dedicated-upstream-private-token'
-  mkdirSync(join(f.root, '.local/credentials/external'), { recursive: true }); writeFileSync(join(f.root, '.local/credentials/external/upstream-one.json'), JSON.stringify({ headers: { Authorization: `Bearer ${secret}` } }))
+  mkdirSync(join(f.root, '.hep/state/credentials/external'), { recursive: true }); writeFileSync(join(f.root, '.hep/state/credentials/external/upstream-one.json'), JSON.stringify({ headers: { Authorization: `Bearer ${secret}` } }))
   await f.save({ credentialRef: 'upstream-one' }); await f.mutate('verify'); await f.mutate('enable')
   const created = await access.invokeExternal(f.root, caller(), { id: 'remote-one', operation: 'session:create', requestId: 'secret-create' }, signal())
   assert.equal(f.calls.find(row => row.method === 'POST').headers.authorization, `Bearer ${secret}`)
@@ -353,7 +353,7 @@ test('SSE授权等待中更换目标并重新启用，仍不得向原目标订�
 })
 
 test('同一凭据引用的材料替换或丢失使验证失效，不将新权限带入旧绑定', async t => {
-  const f = await fixture(t), directory = join(f.root, '.local/credentials/external'); mkdirSync(directory, { recursive: true })
+  const f = await fixture(t), directory = join(f.root, '.hep/state/credentials/external'); mkdirSync(directory, { recursive: true })
   const path = join(directory, 'credential-one.json'); writeFileSync(path, JSON.stringify({ headers: { Authorization: 'Bearer old-dedicated-material' } }))
   await f.save({ credentialRef: 'credential-one' }); await f.mutate('verify'); await f.mutate('enable')
   const previous = registry.getExternalInstance(f.root, 'remote-one'), before = f.calls.length
@@ -365,7 +365,7 @@ test('同一凭据引用的材料替换或丢失使验证失效，不将新权�
 })
 
 test('SSE对上游反射的实际认证材料脱敏，凭据更新后关闭原流', async t => {
-  const f = await fixture(t), directory = join(f.root, '.local/credentials/external'); mkdirSync(directory, { recursive: true })
+  const f = await fixture(t), directory = join(f.root, '.hep/state/credentials/external'); mkdirSync(directory, { recursive: true })
   const path = join(directory, 'stream-credential.json'), secret = 'stream-private-auth-material'; writeFileSync(path, JSON.stringify({ headers: { Authorization: `Bearer ${secret}` } }))
   await f.save({ credentialRef: 'stream-credential' }); await f.mutate('verify'); await f.mutate('enable')
   const created = await access.invokeExternal(f.root, caller(), { id: 'remote-one', operation: 'session:create', requestId: 'secret-stream-create' }, signal())

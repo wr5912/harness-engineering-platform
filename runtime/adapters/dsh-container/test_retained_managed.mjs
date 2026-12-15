@@ -100,7 +100,9 @@ test('旧提交预览只读、不使用当前工作树、环境覆盖或 replace
   ))
   assert.deepEqual(gitFiles.map(path => readFileSync(path)), originals)
   reject({ ...input, destination: target }, /EEXIST/)
-  assert.equal(readFileSync(join(target, 'main.js'), 'utf8'), contents['main.js'])
+  assert.deepEqual(Object.fromEntries(readDirectory(target)), Object.fromEntries(
+    Object.entries(contents).map(([path, bytes]) => [path, Buffer.from(bytes)]),
+  ))
 })
 
 test('仅接受对象身份为 commit 的完整 40 位 SHA', t => {

@@ -290,7 +290,7 @@ test('业务Harness无附加依赖时直接ready，不运行安装器或生成�
   assert.equal(result.value.experiment_id, id); assert.equal(result.value.status, 'ready')
   assert.deepEqual(result.value.mounts, []); assert.deepEqual(result.value.environment, {})
   assert.deepEqual(calls, []); assert.equal(candidateDigest(f.candidate), before)
-  assert.equal(existsSync(join(f.data, '.local/asset-dependencies')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/asset-dependencies')), false)
 })
 test('标准Runtime内兼容Node声明ready，保留原锁和scripts而不执行', async t => {
   const f = fixture(t), marker = join(f.root, 'install-script-ran')

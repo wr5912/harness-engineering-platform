@@ -26,7 +26,7 @@ const repositoryBundle = 'install/repositories/component.bundle'
 const stateRoot = (prefix: string) => workspaceLocalPath(prefix, 'component-updates')
 const pointer = (prefix: string) => workspaceLocalPath(prefix, 'applied-components.json')
 const componentPath = (component: Component) => component === businessComponent ? bundlePaths.business : bundlePaths.data
-const installedExtensionRoot = (generation: string) => `.local/build-cache/component-updates/${generation}`
+const installedExtensionRoot = (generation: string) => `.hep/state/build-cache/component-updates/${generation}`
 const git = (root: string, ...args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'submodule.recurse=false', '-C', root, ...args])
 const head = (root: string) => git(root, 'rev-parse', 'HEAD').trim()
 const gitRef = (root: string) => git(root, 'symbolic-ref', '-q', 'HEAD').trim()
@@ -227,7 +227,7 @@ function inspectMedia(root: string, component: Component, installed: Manifest) {
   for (const entry of bundle.files) {
     const path = entry?.path
     if (typeof path !== 'string' || seen.has(path) || path === manifestName
-      || path.split('/').some(part => !part || part === '.' || part === '..' || ['.git', '.local', 'node_modules'].includes(part))
+      || path.split('/').some(part => !part || part === '.' || part === '..' || ['.git', '.local', '.hep', '.tmp', 'node_modules'].includes(part))
       || /[\\\r\n\0]/.test(path)
       || ![repositoryBundle, repositoryBundle + '.shallow'].includes(path)
         && !path.startsWith(componentPath(component) + '/')

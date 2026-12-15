@@ -35,7 +35,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     if (assetsRoot) assert.ok(readFileSync(join(assetsRoot, 'SHA256SUMS'), 'utf8').includes(`${sha256}  ${filename}`))
     put(`source/agents/fixture/${assets}/${filename}`, bytes)
-    put(`data/.local/artifacts/business-assets/${sha256}`, bytes)
+    put(`data/.hep/state/artifacts/business-assets/${sha256}`, bytes)
     return { filename, bytes, sha256 }
   })
   const checksums = assets + '/SHA256SUMS'
@@ -59,7 +59,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
   assert.equal(prepareManagedMount(candidate, dataRoot).managed, raw)
   for (const file of files) rmSync(join(candidate, assets, file.filename))
   assert.equal(prepareManagedMount(candidate, dataRoot, true).managed, raw)
-  assert.equal(existsSync(join(dataRoot, '.local/business-sources/managed-projections')), false)
+  assert.equal(existsSync(join(dataRoot, '.hep/state/business-sources/managed-projections')), false)
   assert.equal(businessSourceDigest(sourcePaths, managedPayloads(candidate, dataRoot)), originalGateway)
   assert.deepEqual(hostAssets('source'), original)
   const { managed } = prepareManagedMount(candidate, dataRoot)
@@ -73,7 +73,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
     assert.deepEqual(readFileSync(join(managed, 'voice/assets', file.filename)), file.bytes)
     assert.ok(applied.some(item => item.path === '/opt/dsh-managed/voice/assets/' + file.filename && item.sha256 === file.sha256))
   }
-  const object = join(dataRoot, '.local/artifacts/business-assets', files[0].sha256)
+  const object = join(dataRoot, '.hep/state/artifacts/business-assets', files[0].sha256)
   rmSync(object)
   assert.throws(() => prepareManagedMount(candidate, dataRoot), /业务制品缺失/)
   writeFileSync(object, '损坏内容库')

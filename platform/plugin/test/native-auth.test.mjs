@@ -39,11 +39,11 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
     else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previousBusiness
   })
   mkdirSync(join(assetRoot, 'business-agents/agents/auth-agent'), { recursive: true })
-  mkdirSync(join(assetRoot, '.local/credentials'), { recursive: true })
+  mkdirSync(join(assetRoot, '.hep/state/credentials'), { recursive: true })
   mkdirSync(join(assetRoot, 'config'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-auth-test' }))
   copyFileSync(new URL('./fixtures/mcp-compositions.json', import.meta.url), join(assetRoot, 'config/mcp-compositions.json'))
-  writeFileSync(join(assetRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'admin', password: 'admin123' }))
+  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'admin', password: 'admin123' }))
   const index = join(assetRoot, 'index.html')
   writeFileSync(index, '<html><head></head><body>index</body></html>')
   const originalDist = WebApp.internals.resolveDistIndex
@@ -234,7 +234,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.equal(reloaded.state, 2)
   assert.equal((await request('/harness-platform/inventory', envelope('inventory'), secondCookie)).status, 200)
   await reloaded.dispose()
-  writeFileSync(join(assetRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'admin', password: 'changed' }))
+  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'admin', password: 'changed' }))
   const changed = root.plugin(plugin, { openBrowser: false, printUrl: false, surfaceContext: false })
   await changed
   assert.equal(changed.state, 2)
@@ -257,7 +257,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.equal(corrupt.state, 3)
   assert.equal((await fetch(base + '/api', { method: 'POST', headers: { cookie: oldCookie }, body: '{}' })).status, 401)
   await corrupt.dispose()
-  writeFileSync(join(assetRoot, '.local/credentials/admin.json'), '{invalid')
+  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), '{invalid')
   const invalid = root.plugin(plugin, { openBrowser: false, printUrl: false, surfaceContext: false })
   await assert.rejects(async () => { await invalid }, /无法读取平台账号配置/)
   assert.equal(invalid.state, 3)

@@ -9,7 +9,7 @@ import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { spawnSync } from 'node:child_process'
 
 test('在线独立准备拦截异架构和不同 ID 的归档，缺少平台默认时不触发替代构建', async t => {
-  const f = fixture(t), registry = join(f.data, '.local/runtime-images/registry.json')
+  const f = fixture(t), registry = join(f.data, '.hep/state/runtime-images/registry.json')
   const state = JSON.parse(readFileSync(registry, 'utf8'))
   const cli = new URL('../cli.mts', import.meta.url)
   const args = ['agent-prepare', '--program-root', f.program, '--data-root', f.data, '--agent-id', 'alpha', '--source', f.id]
@@ -52,7 +52,7 @@ test('平台同架构的默认 Runtime 归档可用于独立准备', async t => 
 
 test('资源架构不符、离线组件缺失会在导出前呈现明确缺口', t => {
   const f = fixture(t)
-  assert.equal(defaultAgentResourcesDir(f.input), join(f.program, '.local/deploy-assets/amd64'))
+  assert.equal(defaultAgentResourcesDir(f.input), join(f.program, '.hep/state/deploy-assets/amd64'))
   const target = join(f.root, 'not-prepared')
   assert.equal(inspectAgentResources({ ...f.input, resourcesDir: target }).issues[0].code, 'resources_missing')
   const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))

@@ -13,7 +13,7 @@ import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-l
 
 if (!process.argv[2] || !process.argv[3] || !process.argv[4]) throw new Error('用法：dsh-setup <隔离数据根> <样本状态目录> <DSH专用凭据文件>')
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), credentialFile = resolve(process.argv[4]), id = 'remote-dsh-sample'
-if (!root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('样本只允许使用独立 .local 数据目录')
+if (!root.includes('/.hep/state/') || !sample.includes('/.hep/state/')) throw new Error('样本只允许使用独立 .local 数据目录')
 const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
 const locked = readDshSourceLock(fileURLToPath(new URL('../../', import.meta.url)))
@@ -42,7 +42,7 @@ if (!existsSync(connectorFile)) {
     audience: 'urn:harness:sample-assets', scopes: ['assets:read'], host: '0.0.0.0', port: 8080 }, null, 2), { mode: 0o600 })
 }
 await service.saveGrant({ instanceId: id, resourceId: 'sample-assets', scopes: ['assets:read'], objects: ['A-1'], enabled: true, revision: (await service.status(id)).revision })
-const connectorArtifact = resolve('.local/cross-framework/plugin-lib/agent-access-connector.js')
+const connectorArtifact = resolve('.hep/state/cross-framework/plugin-lib/agent-access-connector.js')
 if (!existsSync(connectorArtifact)) throw new Error('请先构建本轮隔离 connector 制品，再执行 DSH 样本配置')
 copyFileSync(connectorArtifact, join(connectorDirectory, 'connector.mjs'))
 const name = 'hep-cross-framework-dsh-connector', docker = (args: string[]) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

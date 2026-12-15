@@ -262,7 +262,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const pending = 'run-20000000-0000-4000-8000-000000000004'
   const unrecorded = 'run-20000000-0000-4000-8000-000000000005'
   for (const [id, status] of [[pending, 'running'], [unrecorded, 'cancelled']]) {
-    const directory = join(data, '.local/evaluation-staging', id)
+    const directory = join(data, '.hep/state/evaluation-staging', id)
     const manifest = { ...await writeRun(directory, id), status, created_at: '2026-11-23T00:00:00Z' }
     await writeFile(join(directory, 'run.yaml'), Object.entries(manifest).map(([key, value]) => key + ': ' + JSON.stringify(value)).join('\n') + '\n')
   }
@@ -271,7 +271,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
     [[pending, source, 'running', null], [run, source, 'completed', 'passed'], [next, source, 'completed', 'passed']])
   assert.deepEqual((await recentEvaluationRuns(data, appFile, ['weather-fixture'], 1)).map(item => item.id), [run])
   assert.deepEqual(await recentEvaluationRuns(data, appFile, ['unrelated-agent'], 8), [])
-  for (const id of [pending, unrecorded]) await rm(join(data, '.local/evaluation-staging', id), { recursive: true })
+  for (const id of [pending, unrecorded]) await rm(join(data, '.hep/state/evaluation-staging', id), { recursive: true })
   const third = 'run-10000000-0000-4000-8000-000000000003'
   await writeRun(join(data, '.local', 'evaluation-staging', third), third)
   const saved = python('finalize', '--run', third, '--status', 'completed')

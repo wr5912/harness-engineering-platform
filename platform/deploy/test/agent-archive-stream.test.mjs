@@ -47,7 +47,7 @@ test('独立出包拒绝校验后被替换的归档，并清除本次半包', as
 
 test('独立包从链接的资源缓存收录实际 Docker 文件', async t => {
   const f = fixture(t)
-  const resources = join(f.program, '.local/docker-resources', f.input.arch)
+  const resources = join(f.program, '.hep/state/docker-resources', f.input.arch)
   const retained = join(f.root, 'retained-docker-resources')
   renameSync(resources, retained)
   symlinkSync(retained, resources, 'dir')

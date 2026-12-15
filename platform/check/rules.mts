@@ -27,6 +27,8 @@ import { absentEvaluationResultsDigest, runIdPattern } from '../store/evaluation
 const here = dirname(fileURLToPath(import.meta.url))
 const markdown = /\.md$/i
 const generated = /(?:^|\/)(?:node_modules|__pycache__|lib|dist|artifacts|evidence|screenshots?)(?:\/|$)|\.(?:log|tsbuildinfo)$|(?:^|\/)screenshot[-_.][^/]+$/i
+const machineLocal = /(?:^|\/)(?:\.tmp|\.local|\.hep-lab|\.hep\/(?:state|cache|toolchain|operations|evidence|releases))(?:\/|$)/
+const localDirectories = ['.tmp', '.hep/state', '.hep/cache', '.hep/toolchain', '.hep/operations', '.hep/evidence', '.hep/releases']
 const records = /(?:^|\/)(?:mcp-probe-results|evidence|logs?|memory|memories|AI纠错记录)(?:\/|$)|\.log$|(?:^|\/)(?:MEMORY|AI纠错经验总结)\.md$/i
 const tests = /(?:^|\/)(?:test|test[-_][^/]*)\.(?:[cm]?[tj]sx?|py)$|\.test\.[cm]?[tj]sx?$|_test\.py$/
 const sources = /\.(?:[cm]?[tj]sx?|sh|py|ya?ml|json|toml|env)$|(?:^|\/)dsh-(?:dev|eval|deploy|platform)$/
@@ -76,6 +78,8 @@ function portConstants({ files, read }: Context): Finding[] {
     if (!(sources.test(path) || basename(path) === 'dsh-dev') || path === 'platform/check/rules.mts' || managedEnvName.test(basename(path)) || /(?:^|\/)(?:env\/schema\.(?:[cm]?ts|json)|\.?credentials(?:\.[^/]+)*)$/.test(path)
       || tests.test(path) || generated.test(path)
       || /(?:^|\/)(?:test|tests|fixtures)(?:\/|$)|(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json)$/.test(path)) continue
+    const frozen = /^evolution\/runs\/([^/]+)\/inputs\.lock\.json$/.exec(path)
+    if (frozen && runIdPattern.test(frozen[1])) continue
     for (const [index, line] of (read(path)?.toString('utf8') ?? '').split('\n').entries()) {
       const ports = line.match(/\b(?:18120|18500|28999)\b/g)
       if (ports) findings.push({ path, line: index + 1, message: `从 @hep/env 的 schema 引用端口 ${[...new Set(ports)].join('、')}` })
@@ -244,15 +248,29 @@ function testReachability(context: Context): Finding[] {
     .map(path => ({ path, message: '把测试接入可执行的 hep test 套件，并登记其发现路径' }))
 }
 
+function localStorageFindings(context: Context): Finding[] {
+  const findings = ['.local', 'mcp/.local', '.hep-lab'].filter(path => lstatSync(join(context.root, path), { throwIfNoEntry: false }))
+    .map(path => ({ path, message: '旧目录已存在。核对归属与占用后迁入 .hep 或 .tmp' }))
+  const probes = ['node_modules', ...localDirectories].map(path => `${path}/.hep-check-probe`)
+  let ignored: string[] = []
+  try { ignored = context.git(['check-ignore', '--no-index', '-z', '--stdin'], probes.join('\0') + '\0').split('\0') }
+  catch (error) { if ((error as { status?: number }).status !== 1) throw error }
+  for (const path of probes) if (!ignored.includes(path)) {
+    findings.push({ path: '.gitignore', message: `忽略本地依赖和状态路径 ${dirname(path)}/` })
+  }
+  return findings
+}
+
 function outputs(context: Context): Finding[] {
   const control = Boolean(context.read('.hep/sources.json'))
   const reserved = /^(?:\.tmp|\.local|\.pytest_cache|\.hep-lab|skills|hep-lab\.yaml|\.hep\/(?:state|toolchain|operations|evidence|releases|workspace\.lock\.previous\.yaml))(?:\/|$)/
   const rootFiles = control ? context.files.filter(path =>
     (reserved.test(path) || (path.startsWith('manager-workspace/') && path !== 'manager-workspace/.manager-workspace')) && context.read(path) !== undefined) : []
   const misplaced = new Set(rootFiles)
-  const findings = context.files.filter(path => !misplaced.has(path) && generated.test(path))
+  const findings = context.files.filter(path => !misplaced.has(path) && (generated.test(path) || machineLocal.test(path)))
     .map(path => ({ path, message: '从暂存区移除生成产物、日志、截图或证据' }))
   findings.push(...rootFiles.map(path => ({ path, message: '控制仓只跟踪管理工作区标记、研发文件和配置，排除旧目录和本地状态' })))
+  if (context.point === 'L') findings.push(...localStorageFindings(context))
   // 仅当忽略规则受改动时检查暂存版本，避免扫描工作树中的未暂存内容。
   if (!context.files.includes('.gitignore')) return findings
   const ignored = new Set((context.read('.gitignore')?.toString('utf8') ?? '').split(/\r?\n/))
@@ -309,7 +327,7 @@ export const rules: Check[] = [
   { id: 'C-DATA-01', scope: 'files', points: ['H'], mode: 'block', run: context => context.files
     .filter(path => context.size(path) > 1_000_000)
     .map(path => ({ path, message: '将超过 1 MB 的文件移入制品或证据存储，保留必要引用' })) },
-  { id: 'C-SSOT-06', scope: 'files', points: ['H'], mode: 'block', run: outputs },
+  { id: 'C-SSOT-06', scope: 'files', points: ['H', 'L'], mode: 'block', run: outputs },
   { id: 'C-SSOT-01', scope: 'files', points: ['L'], mode: 'block', run: duplicatedRepositoryPins },
   pathsCheck,
   legacyMechanismsCheck,

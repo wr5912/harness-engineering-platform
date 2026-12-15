@@ -194,7 +194,7 @@ test('编排进度证据盘 ENOSPC 时平台继续响应并可恢复末次回执
   assert.equal(inventory.ok, true)
   assert.equal(inventory.value.root, assetRoot)
   assert.equal(store.inspect(accepted.run_id).status, 'running')
-  assert.ok(readdirSync(join(evidenceRoot, 'mcp/.local/runs')).every(path => !path.endsWith('.tmp')))
+  assert.ok(readdirSync(join(evidenceRoot, '.hep/state/mcp/runs')).every(path => !path.endsWith('.tmp')))
   rmSync(occupancy)
   release.resolve()
   const deadline = AbortSignal.timeout(3000)

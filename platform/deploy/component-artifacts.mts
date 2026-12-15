@@ -75,7 +75,7 @@ export function makeComponentExtensions(staging: string, program: string, data: 
     if (realpathSync(entry) !== entry || !entry.startsWith(boundary + '/')) throw new Error(`扩展入口不属于声明的源码目录：${extension.id}`)
     const compiled = run(process.execPath, [entry], { cwd: program, env }).trim()
     const output = relative(data, compiled)
-    if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => output.startsWith(root))
+    if (!['.hep/state/build-cache/', '.hep/state/mcp/build-cache/'].some(root => output.startsWith(root))
         || realpathSync(compiled) !== compiled || !lstatSync(join(compiled, 'plugin.js'), { throwIfNoEntry: false })?.isFile()) {
       throw new Error(`数据仓扩展未生成有效的离线制品：${extension.id}`)
     }

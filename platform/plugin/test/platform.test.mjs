@@ -30,8 +30,8 @@ test('模块分派保留认证 peer、取消信号与负载；未知操作不触
 test('当前账号只读查询返回配置中的用户名且不回传密码', async t => {
   const root = mkdtempSync(join(tmpdir(), 'harness-account-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, '.local/credentials'), { recursive: true })
-  writeFileSync(join(root, '.local/credentials/admin.json'), JSON.stringify({ username: 'platform-owner', password: 'local-test-secret' }))
+  mkdirSync(join(root, '.hep/state/credentials'), { recursive: true })
+  writeFileSync(join(root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'platform-owner', password: 'local-test-secret' }))
   const handler = createPlatformHandler(root, { agents: async () => { throw new Error('unexpected domain') }, instances: async () => { throw new Error('unexpected domain') }, mcp: async () => { throw new Error('unexpected domain') } })
   const signal = new AbortController().signal
   assert.deepEqual(await handler('auth/current', {}, signal), { ok: true, value: { username: 'platform-owner' } })
