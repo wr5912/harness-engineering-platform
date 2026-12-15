@@ -16,6 +16,7 @@ export { resolveHarnessRuntime } from './harness-runtime.ts'
 
 type Route = { provider: string; model: string }
 type Selection = Route & { reasoningEffort?: string }
+export type EvaluationExecutor = 'api' | 'browser'
 type SettingsView = { ns: string; value: unknown }
 type ModelPolicy = { agent_id: string; manifest_sha256: string; business_model_revision: string; allowed: Route[]; default: Selection; patch: unknown[]; credential_refs: string[]; harness_runtime?: HarnessRuntime; resolved_model_bindings?: NonNullable<HarnessRuntime['model_bindings']>; asset_dependencies?: PreparedAssetDependencies }
 export type ProviderReadiness = { state: 'ready' | 'runtime_check' | 'missing_api_key' | 'platform_only' | 'unknown'; message: string }
@@ -199,7 +200,9 @@ function checkedManifest(assetRoot: string, agentId: string, candidatePath?: str
 }
 
 /** 平台原生设置是模型目录与连接配置的唯一来源；实例 Patch 只是一份启动投影。 */
-export async function projectModelPolicy(assetRoot: string, agentId: string, services: Services, requestedSelection?: Selection | null, candidatePath?: string, programRoot = assetRoot, instance?: string): Promise<{ policy: ModelPolicy; environment: Record<string, string> }> {
+export async function projectModelPolicy(assetRoot: string, agentId: string, services: Services,
+  requestedSelection?: Selection | null, candidatePath?: string, programRoot = assetRoot, instance?: string,
+  evaluationExecutor?: EvaluationExecutor): Promise<{ policy: ModelPolicy; environment: Record<string, string> }> {
   const { sha256 } = checkedManifest(assetRoot, agentId, candidatePath)
   const runtime = resolveHarnessRuntime(assetRoot, agentId, candidatePath)
   const matrix = candidatePath && `${businessPluginDirectory(candidatePath)}/role-tool-matrix.yaml`
@@ -222,18 +225,26 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
   const pi = record(namespaces.find(item => item.ns === 'llm-pi-ai')?.value)
   const directory = services.llm.listConfigurableProviders()
   const required = [selected, ...Object.values(runtime?.model_bindings?.presets ?? {})]
-  const requiredProviders = new Set(required.map(item => item.provider))
+  // API 评测的用例判定和独立审阅使用统一业务默认路由。
+  const review = evaluationExecutor === 'api' && business.default ? [business.default] : []
+  const projected = [...required, ...review]
+  const isProjected = (item: Route) => !evaluationExecutor || projected.some(binding => sameRoute(item, binding))
+  const requiredProviders = new Set(projected.map(item => item.provider))
+  const projectedRemoteProviders = new Set(projected.filter(item => !localRoutes.some(local => sameRoute(item, local)))
+    .map(item => item.provider))
   const managed = managedModelCredential(programRoot, assetRoot, instance)
   const connections = new Map<string, Awaited<ReturnType<typeof providerConnection>>>()
   for (const group of catalog.groups) {
+    if (evaluationExecutor && !projectedRemoteProviders.has(group.id)) continue
     if (!connections.has(group.id)) connections.set(group.id, await providerConnection(group.id, namespaces, directory, services.credentials,
       managed?.provider === group.id && requiredProviders.has(group.id) ? managed.read() : undefined))
   }
   const platformOnly = new Set([...connections].filter(([, connection]) => connection.readiness.state === 'platform_only').map(([provider]) => provider))
   const issues = modelCompatibilityIssues(catalog, services.settingsController)
-  const routes = businessCatalogRoutes(catalog, platformOnly).filter(item => !issues[JSON.stringify([item.provider, item.model])]).filter(item => !localRoutes.some(local => sameRoute(item, local)))
-  const allowed = [...routes, ...localRoutes]
-  for (const binding of required) {
+  const routes = businessCatalogRoutes(catalog, platformOnly).filter(isProjected)
+    .filter(item => !issues[JSON.stringify([item.provider, item.model])]).filter(item => !localRoutes.some(local => sameRoute(item, local)))
+  const allowed = [...routes, ...localRoutes.filter(isProjected)]
+  for (const binding of projected) {
     if (issues[JSON.stringify([binding.provider, binding.model])]) throw new Error(issues[JSON.stringify([binding.provider, binding.model])])
     if (!allowed.some(item => sameRoute(item, binding))) throw new Error(`此实例默认模型或角色绑定 ${binding.provider}/${binding.model} 不在当前业务可用目录中；请重新选择`)
     const selectedModel = catalog.groups.find(group => group.id === binding.provider)?.models.find(model => model.id === binding.model)

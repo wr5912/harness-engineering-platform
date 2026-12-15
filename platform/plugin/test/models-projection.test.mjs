@@ -108,6 +108,10 @@ test('版本主模型优先业务默认，显式运行覆盖主模型且保留�
   assert.deepEqual(explicit.policy.default, override)
   assert.deepEqual(explicit.policy.harness_runtime.model_bindings, { main, presets: { reviewer } })
   assertDshPolicyAccepted(explicit.policy, source.root)
+  const evaluation = await projectModelPolicy(source.root, 'example-agent', services, override, candidate, source.root, undefined, 'api')
+  assert.deepEqual(evaluation.policy.allowed.map(item => item.model).sort(), ['global', 'override', 'reviewer'])
+  assert.deepEqual(evaluation.policy.resolved_model_bindings, explicit.policy.resolved_model_bindings)
+  assertDshPolicyAccepted(evaluation.policy, source.root)
   const sameRouteReviewer = { provider: main.provider, model: main.model }
   harness.model_bindings.presets.reviewer = sameRouteReviewer
   writeFileSync(join(candidate, 'harness.yaml'), dump(harness))
@@ -178,7 +182,7 @@ test('平台投影从当前目录派生业务可选模型与凭据引用，忽�
   const source = fixture({ allowed: [{ provider: 'deepseek-official', model: 'deepseek-flash' }, { provider: 'acme', model: 'small' }], default: { provider: 'acme', model: 'small' } })
   try {
     const credentials = []
-    const result = await projectModelPolicy(source.root, 'example-agent', {
+    const services = {
       modelController: { catalog: async () => ({ default: { provider: 'deepseek-official', model: 'deepseek-flash' }, routableProviders: ['deepseek-official', 'acme'], failures: [], groups: [
         { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'Flash' }, { id: 'deepseek-v4-pro', name: 'Pro' }] },
         { id: 'acme', name: 'Acme', models: [{ id: 'small', name: 'Small' }, { id: 'large', name: 'Large' }] },
@@ -189,7 +193,8 @@ test('平台投影从当前目录派生业务可选模型与凭据引用，忽�
       ] }) },
       credentials: { resolve: async ref => { credentials.push(ref); return { value: `secret-for-${ref}` } } },
       llm: { listConfigurableProviders: () => [{ provider: 'acme', settingsNs: 'llm-pi-ai', nativeAuth: { env: ['ACME_API_KEY'], oauth: false } }] },
-    })
+    }
+    const result = await projectModelPolicy(source.root, 'example-agent', services)
     assert.deepEqual(result.policy.allowed, [{ provider: 'deepseek-official', model: 'deepseek-flash' }, { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
       { provider: 'acme', model: 'small' }, { provider: 'acme', model: 'large' }])
     assert.equal(result.policy.manifest_sha256, createHash('sha256').update(source.manifest).digest('hex'))
@@ -197,6 +202,23 @@ test('平台投影从当前目录派生业务可选模型与凭据引用，忽�
     assert.deepEqual(result.policy.patch.find(item => item.id === 'llm-pi-ai').config.providers.acme.models.map(item => item.id), ['small', 'large'])
     assert.deepEqual(credentials.sort(), ['ACME_API_KEY', 'DEEPSEEK_API_KEY'])
     assert.equal(JSON.stringify(result.policy).includes('secret-for-'), false)
+
+    credentials.length = 0
+    const run = await projectModelPolicy(source.root, 'example-agent', services, undefined, undefined, source.root, undefined, 'api')
+    assert.deepEqual(run.policy.allowed, [{ provider: 'acme', model: 'small' }])
+    assert.deepEqual(credentials, ['ACME_API_KEY'])
+    assert.deepEqual(run.policy.credential_refs, ['ACME_API_KEY'])
+    assert.deepEqual(Object.keys(run.environment), ['ACME_API_KEY'])
+    assert.deepEqual(run.policy.patch.find(item => item.id === 'llm-deepseek'), { id: 'llm-deepseek', disabled: true })
+    assertDshPolicyAccepted(run.policy, source.root)
+
+    const target = { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const paired = await projectModelPolicy(source.root, 'example-agent', services, target, undefined, source.root, undefined, 'api')
+    assert.deepEqual(paired.policy.allowed, [target, ...run.policy.allowed])
+    assert.deepEqual(paired.policy.credential_refs, ['DEEPSEEK_API_KEY', 'ACME_API_KEY'])
+    const browser = await projectModelPolicy(source.root, 'example-agent', services, target, undefined, source.root, undefined, 'browser')
+    assert.deepEqual(browser.policy.allowed, [target])
+    assert.deepEqual(browser.policy.credential_refs, ['DEEPSEEK_API_KEY'])
   } finally { source.cleanup() }
 })
 

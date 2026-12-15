@@ -49,10 +49,12 @@ import { businessVariantPath, verifyVariantAssets } from './variant-generation.t
 import { businessIdentityPath } from '../business-identity.ts'
 import { inspectLegacy, readResearchReference } from './research.ts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
+import type { EvaluationExecutor } from '../models/projection.ts'
 
 type JsonMap = Record<string, unknown>
 type RpcValue = JsonMap | JsonMap[] | string | number | boolean | null
-type EvalModelPolicyProvider = (agentId: string, selection?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string) => Promise<{ policy: unknown; environment: Record<string, string> }>
+type EvalModelPolicyProvider = (agentId: string, selection?: { provider: string; model: string; reasoningEffort?: string },
+  candidatePath?: string, instance?: string, evaluationExecutor?: EvaluationExecutor) => Promise<{ policy: unknown; environment: Record<string, string> }>
 
 const EXP_ID = VERSION_ID
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -523,7 +525,9 @@ async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, mode
       if (typeof value.provider !== 'string' || !value.provider || typeof value.model !== 'string' || !value.model || value.reasoningEffort !== undefined && typeof value.reasoningEffort !== 'string') throw new Error('model_selection 需要原生 provider/model/reasoningEffort')
       selection = { provider: value.provider, model: value.model, ...(value.reasoningEffort === undefined ? {} : { reasoningEffort: value.reasoningEffort as string }) }
     }
-    projected = await modelPolicy?.(source.agent_id, selection, source.candidate)
+    const executor = payload.executor === 'browser' ? 'browser' : 'api'
+    const evaluationExecutor = optionalString(payload, 'instance_name') ? undefined : executor
+    projected = await modelPolicy?.(source.agent_id, selection, source.candidate, undefined, evaluationExecutor)
   }
   catch (error) { throw new RpcError('model_policy_unavailable', redact((error as Error).message)) }
   if (!projected && !fixture) return { executable: process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', args: args(), environment }
