@@ -1516,6 +1516,41 @@ class TestSeparateReview:
         assert self.tasks == ["effect", "source"]
         assert result["source_diagnosis"]["status"] == "completed"
 
+    @pytest.mark.parametrize("parts_per_session", [2, 100])
+    def test_source_diagnosis_prompt_matches_allowed_original_references(self, monkeypatch, parts_per_session):
+        monkeypatch.setattr(self.analysis, "SOURCE_DIAGNOSIS_PARTS_PER_SESSION", parts_per_session)
+        original = self.driver
+        harness = "evidence/analysis/harness.json"
+        checks = "evidence/U-ONE-001/checks.json"
+        seen = []
+
+        def driver(prompts, *args, **kwargs):
+            result = original(prompts, *args, **kwargs)
+            for prompt, row in zip(prompts, result["results"]):
+                value = json.loads(prompt["prompt"])
+                if value["review_task"] != "source":
+                    continue
+                assert set(value["output_contract"]) == {"findings"}
+                assert set(value["allowed_evidence_refs"]) == {
+                    harness, checks, "evidence/U-ONE-001/response.json", "evidence/U-ONE-001/tools.jsonl",
+                }
+                assert value["empty_result"] == {"findings": []}
+                if not seen:
+                    row["text"] = json.dumps({"findings": [{
+                        "category": "harness_mechanism", "observed_gap": "固定夹具缺口",
+                        "root_cause_hypothesis": "需要核对来源", "support_case_ids": ["U-ONE-001"],
+                        "counterexample_case_ids": [], "evidence_refs": [harness, checks],
+                        "alternative": "运行条件不同", "falsification": "同条件复跑",
+                    }]})
+                seen.append(prompt["scene_id"])
+            return result
+
+        monkeypatch.setattr(self, "driver", driver)
+        result = self.review()
+        assert seen and (len(seen) > 1) == (parts_per_session == 2)
+        assert result["source_diagnosis"]["conclusion"] == "findings"
+        assert result["source_diagnosis"]["findings"][0]["evidence_refs"] == [harness, checks]
+
     def test_source_batches_cover_every_part_and_keep_independent_effect_review(self, monkeypatch):
         monkeypatch.setattr(self.analysis, "SOURCE_DIAGNOSIS_PARTS_PER_SESSION", 2)
         result = self.review()
