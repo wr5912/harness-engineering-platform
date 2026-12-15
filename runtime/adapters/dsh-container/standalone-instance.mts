@@ -295,7 +295,14 @@ function checkedLaunch(root: string, args: Args) {
   // 清理后的既有实例仍按已登记身份检查本机镜像，导入时始终需要原归档。
   if (!previous || launch.archiveSha256 && !previous.archiveSha256) {
     verifiedRuntimeImageArchive(launch)
-  } else if (launch.archiveSha256 && lstatSync(join(root, runtimeArchive), { throwIfNoEntry: false })) {
+  } else if (!launch.archiveSha256) {
+    // 最早的登记只有安装位置，首次成功启动后会补记部署配置里的固定 ID。
+    const registeredImage = previous.image ?? launch.image
+    if (!immutableImageValue.test(registeredImage) || immutableImageValue.test(launch.image) && launch.image !== registeredImage) {
+      throw new Error('既有实例的 Runtime 镜像变更需要平台原始归档')
+    }
+    launch.image = registeredImage
+  } else if (lstatSync(join(root, runtimeArchive), { throwIfNoEntry: false })) {
     verifiedRuntimeArchive(launch)
   }
   return { launch, previous }

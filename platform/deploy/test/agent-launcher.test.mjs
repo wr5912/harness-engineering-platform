@@ -251,6 +251,45 @@ test('从固定目录首次启动也校验归档内镜像身份，即使本机�
   assert.equal(existsSync(join(f.installed, 'state/instance.json')), false)
 })
 
+test('早期实例沿用已登记的 Image ID，变更镜像需要平台原始归档', async t => {
+  const f = await fixture(t)
+  success(f.command(['install', '--host', 'localhost']))
+  const manifest = join(f.installed, 'manifest.json')
+  const deployment = join(f.installed, 'config/deployment.env')
+  const record = join(f.installed, 'state/instance.json')
+  const legacyRecord = JSON.parse(readFileSync(record, 'utf8'))
+  delete legacyRecord.archiveSha256
+  delete legacyRecord.imageFingerprint
+  const originalManifest = readFileSync(manifest, 'utf8')
+  const legacyManifest = JSON.parse(originalManifest)
+  delete legacyManifest.image.archiveSha256
+  const settings = readFileSync(deployment, 'utf8')
+  writeFileSync(record, JSON.stringify(legacyRecord))
+  const changedImage = 'sha256:' + 'b'.repeat(64)
+  writeFileSync(manifest, JSON.stringify({ ...legacyManifest, image: { ...legacyManifest.image, id: changedImage } }))
+  writeFileSync(deployment, settings.replace(`IMAGE_ID=${imageId}`, `IMAGE_ID=${changedImage}`))
+  const dockerCalls = f.calls()
+  const result = f.runInstalled(['up', '--replace'])
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /变更需要平台原始归档/)
+  assert.deepEqual(f.calls(), dockerCalls)
+  assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), legacyRecord)
+
+  // 只留下早期的镜像标签，运行目标仍应来自已登记的不可变 ID。
+  delete legacyManifest.image.id
+  writeFileSync(manifest, JSON.stringify(legacyManifest))
+  writeFileSync(deployment, settings.replace(`IMAGE_ID=${imageId}\n`, ''))
+  success(f.runInstalled(['up', '--replace']))
+  const imageInspect = f.calls().slice(dockerCalls.length).find(args => args[0] === 'image' && args[1] === 'inspect')
+  assert.equal(imageInspect?.at(-1), imageId)
+  assert.equal(JSON.parse(readFileSync(record, 'utf8')).image, imageId)
+
+  writeFileSync(manifest, originalManifest)
+  writeFileSync(deployment, settings)
+  success(f.runInstalled(['up', '--replace']))
+  assert.equal(JSON.parse(readFileSync(record, 'utf8')).archiveSha256, JSON.parse(originalManifest).image.archiveSha256)
+})
+
 test('ZIP 安装器以随包 Node 解包并交给新入口，不要求系统 Python 或 Node', async t => {
   const f = await fixture(t)
   const archive = join(f.parent, 'renamed-by-operator.zip')
@@ -307,6 +346,8 @@ test('既有绝对路径上的登记实例可以在原目录继续启动和停�
   rmSync(join(f.root, 'manifest.json'))
   success(f.command(['up', '--host', 'localhost']))
   success(f.command(['stop']))
-  assert.equal(JSON.parse(readFileSync(join(f.root, 'state/instance.json'), 'utf8')).root, f.root)
+  const migrated = JSON.parse(readFileSync(join(f.root, 'state/instance.json'), 'utf8'))
+  assert.equal(migrated.root, f.root)
+  assert.equal(migrated.image, imageId)
   assert.equal(existsSync(f.installed), false)
 })
