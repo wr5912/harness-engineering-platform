@@ -11,6 +11,7 @@ import test, { type TestContext } from 'node:test'
 import { promisify } from 'node:util'
 import * as tasks from '../task-files.mts'
 import { tryConfigLock } from '../env/file-lock.mts'
+import { workspaceLocalPath } from '../paths.mts'
 import { processBirth } from '../plugin/src/platform-entry.ts'
 
 const hep = fileURLToPath(new URL('../hep.mts', import.meta.url))
@@ -145,7 +146,7 @@ test('公开清理命令验证受管进程、在线工作区与活动会话后�
 
   const identity = 'workspace-task-cleanup-fixture'
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: identity }))
-  const local = join(data, '.local')
+  const local = workspaceLocalPath(data)
   for (const name of ['platform-service', 'credentials']) mkdirSync(join(local, name), { recursive: true })
   const credentials = join(local, 'credentials/admin.json')
   writeFileSync(credentials, JSON.stringify({ username: 'fixture', password: 'fixture' }))
