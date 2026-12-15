@@ -428,6 +428,7 @@ test('真实 DSH 原生评分经 Runtime 保存和读取所选回复，其他主
 for (const mode of ['development', 'feedback', 'published']) test(`业务文件预览从实例目录读取并保留 Session 归属（${mode}）`, async t => {
   const { ctx, control, context, workspacePath, headers } = await setup(t, {
     development: mode !== 'published', feedbackMode: mode === 'feedback', nativeSessions: true, nativeFilesystem: true,
+    localTools: ['read', 'write'],
   })
   const oldWorkspace = join(workspacePath, '..', 'legacy-workspace')
   mkdirSync(oldWorkspace)
@@ -459,6 +460,19 @@ for (const mode of ['development', 'feedback', 'published']) test(`业务文件�
   assert.match(receipt.result.value.text, /当前任务文档/)
   assert.equal((await read('A', reference)).status, 403)
   assert.equal((await read('B', 'report.md')).status, 403)
+
+  await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-tool-fs'), { readImage: false, edit: false })
+  const { agent, dispose } = await ctx.agents.create({ sessionId: SessionId(`session-${randomUUID()}`), meta: { cwd: workspacePath } })
+  t.after(dispose)
+  control.bindSession(context('A'), agent.session.id)
+  const native = (name, args) => executeNative(ctx, { agent, name, arguments: args,
+    callId: `call-${randomUUID()}`, signal: AbortSignal.timeout(10000) })
+  const outside = await native('read', { file_path: reference })
+  assert.equal(Boolean(outside.isError), false, JSON.stringify(outside))
+  assert.match(outside.content.map(part => part.text).join(''), /历史目录对照文件/u)
+  const write = await native('write', { file_path: 'result.md', content: '原生文件工具写入' })
+  assert.equal(Boolean(write.isError), false, JSON.stringify(write))
+  assert.equal(readFileSync(join(workspacePath, 'result.md'), 'utf8'), '原生文件工具写入')
 })
 
 for (const options of [{ sharedDevelopment: true }, { development: true, noSecret: true }]) test('业务原生 Fetch 首页在拒绝和放行时都报告实际接入版本', async t => {
