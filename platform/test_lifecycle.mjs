@@ -241,10 +241,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         mode = path.read_text() if path.exists() else 'running'
         with path.with_suffix('.probes').open('a') as probes: probes.write(mode + '\\n')
         if mode == 'stall': time.sleep(2)
+        if mode == 'redirect-only' and self.path == '/hep/':
+            self.send_response(303)
+            self.send_header('location', '/hep/login')
+            self.end_headers()
+            return
         self.send_response(503 if mode == 'failed' else 200)
         if mode == 'initializing': self.send_header('x-harness-bootstrap', '1')
+        healthy = self.path == '/hep/healthz' and mode == 'running'
+        if healthy: self.send_header('content-type', 'application/json')
         self.end_headers()
-        try: self.wfile.write(b'ready')
+        try: self.wfile.write(b'{"alive":true}' if healthy else b'ready')
         except BrokenPipeError: pass
 http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
 `)
@@ -552,6 +559,23 @@ async function finishInitialization(f, operation, minimumProbes = 2) {
   assert.equal(f.state().status, 'running')
   return result
 }
+
+test('根路径可以重定向时仍需等待平台健康端点，期间不发布入口', async t => {
+  const f = await lifecycleFixture(t)
+  writeFileSync(f.health, 'redirect-only')
+  const reply = f.cli('start', '--ready-timeout-ms', '450')
+  assert.equal(reply.status, 124, reply.stderr || reply.stdout)
+  assert.match(reply.stderr, /平台启动等待超过 450 毫秒/)
+  assert.equal(managedState(f.data, f.repo).phase, 'starting')
+  assert.equal(existsSync(f.projection), false)
+  assert.equal(f.state().status, 'unavailable')
+
+  writeFileSync(f.health, 'running')
+  const ready = f.cli('start', '--ready-timeout-ms', '2000')
+  assert.equal(ready.status, 0, ready.stderr || ready.stdout)
+  assert.equal(managedState(f.data, f.repo).phase, 'running')
+  assert.ok(existsSync(f.projection))
+})
 
 test('显式启动窗口等待完整 HTTP、区分失败和超时，普通启动保留初始化行为', async t => {
   const f = await lifecycleFixture(t)

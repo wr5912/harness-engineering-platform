@@ -161,10 +161,17 @@ function remainingReadyTime(deadline: number, max = 1000): number {
 async function httpPhase(url: string, timeoutMs = 1000): Promise<'running' | 'initializing' | 'unavailable'> {
   if (!timeoutMs) return 'unavailable'
   try {
-    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) })
+    const options = { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) } as const
+    const response = await fetch(url, options)
     void response.body?.cancel().catch(() => {})
-    return [200, 302, 303].includes(response.status)
-      ? (response.headers.get('x-harness-bootstrap') ? 'initializing' : 'running') : 'unavailable'
+    if (![200, 302, 303].includes(response.status)) return 'unavailable'
+    if (response.headers.get('x-harness-bootstrap')) return 'initializing'
+    const health = await fetch(new URL('healthz', url), options)
+    if (!health.ok || !health.headers.get('content-type')?.startsWith('application/json')) {
+      void health.body?.cancel().catch(() => {})
+      return 'unavailable'
+    }
+    return (await health.json())?.alive === true ? 'running' : 'unavailable'
   } catch { return 'unavailable' }
 }
 
@@ -599,7 +606,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const autostartService = selectedAutostartService(dataRoot)
   const service = workspaceLocalPath(dataRoot, 'platform-service')
   const requestPath = join(service, 'next-start-env.json')
-  if (flags.has('--recover')) {
+  const recover = flags.has('--recover')
+  if (recover) {
     if (!insideService(autostartService) || !flags.has('--foreground')) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
     if (existsSync(requestPath)) {
       const submitted: unknown = json(requestPath)
@@ -686,7 +694,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   if (!Number.isSafeInteger(nodeHeapMb) || nodeHeapMb <= 0) throw new Error('--max-old-space-size 必须是正整数，单位 MiB（8 GiB = 8192 MiB）')
   const explicitPublicUrl = defined('HEP_PLATFORM_PUBLIC_URL') !== undefined
   const explicitHeap = defined('HEP_PLATFORM_HEAP_MB') !== undefined
-  const startArgs = address ? ['start', ...(flags.has('--recover') ? ['--applied'] : []), ...platformAddressArgs(address)] : []
+  const startArgs = address ? ['start', ...(recover ? ['--applied'] : []), ...platformAddressArgs(address)] : []
   if (flags.has('--dry-run')) {
     const { checked } = await checkStart(startArgs)
     console.log(JSON.stringify({ ...JSON.parse(checked), node_heap_mb: nodeHeapMb }, null, 2))
@@ -752,9 +760,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       if (phase === 'running') await reportBusinessDiagnostics(dataRoot, 'all')
       return 0
     }
-    const { checked, environment: launchEnvironment } = startup ?? await checkStart(startArgs)
+    // systemd 恢复直接执行已应用制品的启动校验，避免先用同一参数再跑一次 Python 预检。
+    const launch = startup ?? (recover
+      ? { environment: await nativePlatformRuntimeEnvironment(programRoot), checked: undefined }
+      : await checkStart(startArgs))
     rmSync(join(service, 'explicit-stop'), { force: true })
-    console.log(preflightSummary(checked, dataRoot))
+    if (launch.checked) console.log(preflightSummary(launch.checked, dataRoot))
     rmSync(platformEntryProjectionPath(dataRoot), { force: true })
     const log = join(service, 'platform.log')
     const logOffset = existsSync(log) ? statSync(log).size : 0
@@ -762,7 +773,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
     const platformValues = Object.fromEntries(Object.entries(configuration).flatMap(([key, entry]) => entry.value === undefined ? [] : [[key, String(entry.value)]]))
     const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: {
-      ...launchEnvironment, ...platformValues, ...nativeModelEnvironment(configuration, launchEnvironment),
+      ...launch.environment, ...platformValues, ...nativeModelEnvironment(configuration, launch.environment),
       NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb),
     } })
     if (fd !== undefined) closeSync(fd)
@@ -774,25 +785,24 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       console.error(`平台子进程退出：${JSON.stringify(exit)}`)
       resolveExit(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1))
     }))
-    const birth = child.pid && processBirth(child.pid)
-    if (!child.pid || !birth) {
-      if (child.pid) throw new Error(`平台启动失败：子进程已退出；日志：${log}`)
-      throw new Error('无法执行 Python 3.10+；平台未启动')
+    async function failStart(): Promise<never> {
+      // /proc 可先于 Node 的 exit 回调观察到子进程退出。
+      const exitCode = failure ? undefined : await Promise.race([exited, delay(1000, undefined, { ref: false })])
+      const detail = failure?.message || startupDiagnostic(log, logOffset)
+      const message = `平台启动失败${detail ? `：\n${detail}` : ''}\n日志：${log}`
+      if (exitCode === 78) throw new ConfigurationError(message)
+      throw new Error(message)
     }
+    if (!child.pid) throw new Error('无法执行 Python 3.10+；平台未启动')
+    const birth = child.pid && processBirth(child.pid)
+    if (!birth) return await failStart()
     const state: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log, phase: 'starting', detached: true, nodeHeapMb }
     atomic(join(service, 'state.json'), state)
     const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
     const sigint = () => forward('SIGINT'), sigterm = () => forward('SIGTERM')
     process.on('SIGINT', sigint); process.on('SIGTERM', sigterm)
     const checkProcess = async () => {
-      if (failure || processBirth(state.pid) !== state.birth) {
-        // /proc 可先于 Node 的 exit 回调观察到子进程退出。
-        const exitCode = failure ? undefined : await Promise.race([exited, delay(1000, undefined, { ref: false })])
-        const detail = failure?.message || startupDiagnostic(log, logOffset)
-        const message = `平台启动失败${detail ? `：\n${detail}` : ''}\n日志：${log}`
-        if (exitCode === 78) throw new ConfigurationError(message)
-        throw new Error(message)
-      }
+      if (failure || processBirth(state.pid) !== state.birth) await failStart()
     }
     try {
       const timeout = readyTimeoutMs ?? (foreground ? 10 * 60_000 : defaultReadyTimeoutMs)
