@@ -1,6 +1,6 @@
 # 平台验收入口
 
-五仓端到端验收在专用隔离环境中运行 `tools/hep-lab workspace test journeys`。从固定批次开始，按各阶段的起点、活动、完成条件和交接要求核对实际回执。[五仓 01–12 核心用户旅程与运行方法](https://github.com/wr5912/hep-lab/blob/main/tools/test/README.md)
+五仓端到端验收在专用隔离环境中运行 `tools/hep-lab workspace test journeys`。从固定批次开始，按各阶段的起点、活动、完成条件和交接要求核对实际回执。[五仓 01–12 核心用户旅程与运行方法](https://github.com/wr5912/hep-lab/blob/main/tests/README.md)
 
 五仓正式发布通过控制仓 `tools/hep-lab release` 核对同一候选包的 12 条必验旅程及逐项证据，通过后生成正式发布回执。
 
