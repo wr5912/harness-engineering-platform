@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies } from '../agent/dependencies.mts'
-import { assertStandardRuntimeImage, runtimeDependencyProbe } from '../standard-runtime.mts'
+import { assertStandardRuntimeImage, runtimeDependencyProbe } from '../standard-runtime-validation.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { fixture, write, catalog } from './agent-fixture.mjs'
 
@@ -30,6 +30,38 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
     write(path, "import 'jose'\n")
     assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), new RegExp(`platform/${entry}.*jose`, 's'))
     write(path, 'export {}\n')
+  }
+})
+
+test('预构建 DSH Web 插件以发布产物校验其浏览器构建依赖', t => {
+  const f = fixture(t), plugin = join(f.candidate, 'dsh/managed/web-plugin')
+  write(join(plugin, 'package.json'), JSON.stringify({
+    main: 'lib/index.js',
+    files: ['lib'],
+    dsh: { client: { platform: 'web' } },
+    devDependencies: { 'browser-build-only': '1.0.0' },
+  }))
+  write(join(plugin, 'src/browser.ts'), "import 'browser-build-only'\n")
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /src\/browser\.ts.*browser-build-only/)
+  write(join(plugin, 'lib/index.js'), 'export {}\n')
+  assert.ok(!assertStandardRuntimeDependencies(f.program, f.data).imports.includes('browser-build-only'))
+  write(join(plugin, 'lib/browser.js'), "import 'browser-build-only'\n")
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /lib\/browser\.js.*browser-build-only/)
+})
+
+test('仅忽略缺失时会被捕获的可选 require，必需的导入仍须锁定', t => {
+  const f = fixture(t), entry = join(f.candidate, 'dsh/managed/entry.cjs')
+  const optional = "try { require('optional-native')() } catch {}\n"
+  write(entry, optional)
+  assert.ok(!assertStandardRuntimeDependencies(f.program, f.data).imports.includes('optional-native'))
+  for (const required of [
+    "require('optional-native')\n",
+    "import('optional-native')\n",
+    "try { exports.load = () => require('optional-native') } catch {}\n",
+    "try { require('optional-native') } catch (error) { throw error }\n",
+  ]) {
+    write(entry, optional + required)
+    assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /entry\.cjs.*optional-native/)
   }
 })
 

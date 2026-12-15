@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { baseImageSource, cachedBaseImage, prepareBaseImageResources } from '../base-image-resources.mts'
 import { inspectImageArchive } from '../image.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
+import { fixture as agentFixture } from './agent-fixture.mjs'
 import { baseArchiveFixture } from './base-image-fixture.mjs'
 
 const write = (path, value, mode) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, value, mode ? { mode } : {}) }
@@ -94,23 +94,30 @@ test('OCI 索引摘要差异只提醒，仍返回归档实际可读的镜像', t
 })
 
 test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导入交给已有构建工具', async t => {
-  const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH, built = join(f.root, 'built'), argsFile = join(f.root, 'build-args')
-  t.after(() => { process.env.PATH = originalPath })
-  await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true })
-  const fingerprint = 'sha256:' + 'a'.repeat(64), tag = 'fixture/runtime:fixed'
-  const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
-  const digest = createHash('sha256').update(config).digest('hex'), runtimeFiles = join(f.root, 'runtime-files'), runtimeArchive = join(f.root, 'runtime.tar')
-  write(join(runtimeFiles, digest + '.json'), config)
-  write(join(runtimeFiles, 'manifest.json'), JSON.stringify([{ Config: digest + '.json', RepoTags: [tag], Layers: [] }]))
-  execFileSync('tar', ['-cf', runtimeArchive, '-C', runtimeFiles, 'manifest.json', digest + '.json'])
-  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps(${JSON.stringify({ tag, fingerprint })}))\n`)
+  const f = agentFixture(t, 'arm64')
+  const base = baseArchiveFixture(join(f.root, 'base')), bin = join(f.root, 'bin')
+  const built = join(f.root, 'built'), argsFile = join(f.root, 'build-args'), archive = join(f.root, 'published/runtime.tar')
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: base.reference }))
+  const cache = baseImageSource(f.program, 'arm64').cache
+  await prepareBaseImageResources(f.program, 'arm64', cache, { sourceDirectory: dirname(base.archive), offline: true })
+  const { image } = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
+  const runtimeArchive = join(f.resources, image.archive)
+  const metadata = { Id: image.id, Architecture: image.arch, Os: 'linux', RepoTags: [image.tag], Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': image.fingerprint } } }
   write(join(f.program, 'platform/deploy/bootstrap-docker.sh'), '#!/bin/sh\nexit 0\n', 0o755)
   write(join(f.program, 'runtime/adapters/dsh-container/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\ntouch '${built}'\n`, 0o755)
-  const metadata = { Id: 'sha256:' + digest, Architecture: 'arm64', Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } }
-  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='image'){if(!fs.existsSync(${JSON.stringify(built)}))process.exit(1);console.log(JSON.stringify([${JSON.stringify(metadata)}]));}else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(runtimeArchive)},args[2]);\n`, 0o755)
-  process.env.PATH = bin + ':' + originalPath
-  await prepareRuntimeImage(f.program, 'arm64', join(f.root, 'published/runtime.tar'))
+  write(join(bin, 'docker'), `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+if (args[0] === 'info' || args[0] === 'buildx') process.exit(0)
+if (!fs.existsSync(${JSON.stringify(built)})) process.exit(1)
+if (args[0] === 'image') console.log(JSON.stringify([${JSON.stringify(metadata)}]))
+else if (args[0] === 'run' && args.includes('none') && fs.readFileSync(0, 'utf8').includes('const contract = ')) console.log(JSON.stringify({ status: 'passed' }))
+else if (args[0] === 'save') fs.copyFileSync(${JSON.stringify(runtimeArchive)}, args[2])
+else process.exit(1)
+`, 0o755)
+  process.env.PATH = bin + ':' + process.env.PATH
+  await prepareRuntimeImage(f.program, 'arm64', archive, undefined, {}, f.data)
   const args = readFileSync(argsFile, 'utf8').trim().split('\n')
-  assert.equal(args[args.indexOf('--base-image-archive') + 1], join(f.cache, 'node-base.tar'))
-  assert.ok(existsSync(join(f.root, 'published/runtime.tar')))
+  assert.equal(args[args.indexOf('--base-image-archive') + 1], join(cache, 'node-base.tar'))
+  assert.equal(inspectImageArchive(archive, image.tag, 'arm64').id, image.id)
 })

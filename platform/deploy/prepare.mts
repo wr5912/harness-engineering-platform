@@ -14,7 +14,7 @@ import { downloadFile } from './download.mts'
 import { cachedBaseImage } from './base-image-resources.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
-import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { assertStandardRuntimeImage } from './standard-runtime-validation.mts'
 
 function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
   if (hooks.onProgress) hooks.onProgress({ stage: 'resources', message: `提醒：${message}` })

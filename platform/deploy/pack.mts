@@ -15,7 +15,7 @@ import { managerHome } from '../manager-home.mts'
 import { managerSubscriptionsState, packWorkspace, restrictManagerCredentialPermissions } from './workspace.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
-import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { assertStandardRuntimeImage } from './standard-runtime-validation.mts'
 import { bundlePaths } from './bundle-layout.mts'
 
 export interface PackOptions {

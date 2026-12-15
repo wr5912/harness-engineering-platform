@@ -84,6 +84,19 @@ test('代码中的文件引用示例不成为离线依赖，真实本地链接�
   assert.deepEqual(inspection.files, ['business/SKILL.md', 'business/references/reporting.md', 'business/README'])
 })
 
+test('HTML 脚本内的正则表达式不成为本地依赖，页面资料仍被识别', async t => {
+  const f = fixture(t)
+  const guide = 'https://docs.example.test/guide'
+  f.write('assets/table.html', String.raw`<a href="${guide}">操作手册</a>
+<script>
+const displayTime = value => value.replace(/[T ](\d{2}:\d{2}:\d{2})/, '$1')
+const requestMethod = line => /[（(](GET|POST)\s+/u.exec(line)
+</script>`)
+  const result = await collectKnowledge({ ...f, mode: 'online' })
+  assert.deepEqual(result.missing, [])
+  assert.deepEqual(result.references.map(({ url, kind }) => ({ url, kind })), [{ url: guide, kind: 'document' }])
+})
+
 test('离线归档实际HTTP正文、PDF和DOCX，原件摘要、页段定位及HTML均保留', async t => {
   const f = fixture(t), s = await server(t)
   const skill = ['guide.md', 'page.html', 'manual.pdf', 'manual.docx'].map(path => `[参考](${s.base}/${path})`).join('\n')

@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, verifyImageInfo } from '../image.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
-import { assertStandardRuntimeImage } from '../standard-runtime.mts'
+import { assertStandardRuntimeImage } from '../standard-runtime-validation.mts'
 import { runtimeDependencies } from './dependencies.mts'
 import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
@@ -23,7 +23,12 @@ export function inspectAgentResources(input: AgentPackageInput): { directory: st
     for (const key of ['id', 'fingerprint'] as const) if (!manifest?.image?.[key]) warn(`资源清单 image.${key} 未记录`)
     try {
       const expected = expectedImage(input.programRoot, input.arch)
-      for (const key of ['tag', 'fingerprint'] as const) if (manifest?.image?.[key] !== expected[key]) warn(`image.${key} 与标准 Runtime 记录不同：期望 ${expected[key]}，实际 ${manifest?.image?.[key] ?? '缺失'}`)
+      for (const key of ['tag', 'fingerprint'] as const) {
+        if (manifest?.image?.[key] !== expected[key]) issues.push({
+          code: key === 'fingerprint' ? 'resources_stale' : 'resources_warning',
+          message: `image.${key} 与标准 Runtime 记录不同：期望 ${expected[key]}，实际 ${manifest?.image?.[key] ?? '缺失'}`,
+        })
+      }
     } catch (error) { warn(`来源镜像信息无法读取：${error instanceof Error ? error.message : error}`) }
     if (!manifest?.image?.archive || !existsSync(join(directory, manifest.image.archive))) issues.push({ code: 'resources_missing', message: '运行资源镜像归档尚未准备' })
   } catch (error) { issues.push({ code: 'resources_missing', message: error instanceof Error ? error.message : '运行资源检查失败' }) }

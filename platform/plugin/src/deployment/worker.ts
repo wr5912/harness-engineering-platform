@@ -17,7 +17,7 @@ process.on('message', async (message: any) => {
       const preview = await previewAgentPackage(message.input)
       if (!preview.resourceReady && message.input.arch === (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
         const imageArchive = join(message.input.programRoot, '.local/runtime-images', message.input.arch, 'dsh-runtime.tar')
-        await prepareRuntimeImage(message.input.programRoot, message.input.arch, imageArchive, message.input.experimentId, hooks)
+        await prepareRuntimeImage(message.input.programRoot, message.input.arch, imageArchive, message.input.experimentId, hooks, message.input.assetRoot)
         await prepareAgentResources({ ...message.input, imageArchive }, hooks)
       }
       const hostResources = join(message.input.programRoot, '.local/docker-resources', message.input.arch)

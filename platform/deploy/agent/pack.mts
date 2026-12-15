@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
-import { assertStandardRuntimeImage } from '../standard-runtime.mts'
+import { assertStandardRuntimeImage } from '../standard-runtime-validation.mts'
 import { inspectImageArchive, verifyImageInfo } from '../image.mts'
 import { safeRelative, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
@@ -43,7 +43,7 @@ export function previewAgentPackage(input: AgentPackageInput) {
     files: snapshot.files.map(file => ({ path: `harness/${file.sourcePath}`, sha256: file.sha256 })),
     omitted: snapshot.omitted,
     dependencyPackages: runtimeDependencies(normalized, snapshot).map(({ path, kind, name, dependencies, ready, reason }) => ({ path, kind: kind ?? 'node', name, dependencies, ready, reason })),
-    resourceReady: Boolean(resources.manifest?.image?.archive && existsSync(join(resources.directory, resources.manifest.image.archive))), issues,
+    resourceReady: !resources.issues.some(issue => issue.code === 'resources_missing' || issue.code === 'resources_stale'), issues,
     image: resources.manifest?.image,
     knowledge,
   }

@@ -3,11 +3,51 @@ import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../../plugin/src/workspace.ts'
 import { dependencyPackages, pythonPackages } from './snapshot.mts'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { standardDependencies } from '../../../runtime/adapters/dsh-container/standard-dependencies.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
+import type { Node } from '../../plugin/node_modules/typescript/lib/typescript.js'
 
 export const platformMcpServerPackages = ['@modelcontextprotocol/server', '@modelcontextprotocol/node']
+
+const packageName = (name: string) => name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/')
+
+/** 已发布 Web 插件的构建源码可以使用 devDependencies，实际产物仍须通过依赖检查。 */
+function webBuildPackages(candidate: string, files: string[]) {
+  return files.filter(file => file.startsWith('dsh/managed/') && file.endsWith('/package.json')).flatMap(file => {
+    const root = posix.dirname(file) + '/'
+    const pkg = JSON.parse(readFileSync(join(candidate, file), 'utf8'))
+    if (pkg.dsh?.client?.platform !== 'web' || typeof pkg.main !== 'string' || !pkg.files?.length
+      || !files.includes(posix.join(root, pkg.main))) return []
+    return [{ root, published: [pkg.main, ...pkg.files].map(path => posix.normalize(path).replace(/\/$/, '')), dev: pkg.devDependencies ?? {} }]
+  }).sort((a, b) => b.root.length - a.root.length)
+}
+
+/** 仅匹配捕获加载失败并继续执行的同步 require。 */
+function optionalRequires(path: string, candidates: Set<string>, require: ReturnType<typeof createRequire>) {
+  const ts = require('typescript') as typeof import('../../plugin/node_modules/typescript/lib/typescript.js')
+  const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true)
+  const optional = new Set<string>(), required = new Set<string>()
+  function isGuarded(node: Node) {
+    for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+      if (ts.isFunctionLike(parent)) return false
+      if (ts.isTryStatement(parent) && parent.tryBlock === child && parent.catchClause?.block.statements.length === 0) return true
+    }
+    return false
+  }
+  function visit(node: Node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require') {
+      const [argument] = node.arguments
+      if (argument && ts.isStringLiteralLike(argument) && candidates.has(argument.text)) {
+        (isGuarded(node) ? optional : required).add(argument.text)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  for (const name of required) optional.delete(name)
+  return optional
+}
 
 /** 导出只使用标准镜像已锁定的第三方依赖，不复制宿主 node_modules 或 venv。 */
 export function runtimeDependencies(input: AgentPackageInput, snapshot: AgentSourceSnapshot) {
@@ -51,12 +91,12 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
   const repository = businessAgentsRoot(assetRoot)
   const agents = join(repository, 'agents')
   const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
-  const { buildSync } = require('esbuild')
-  const specifiers = (path: string, bundle = false): string[] => {
+  const { buildSync } = require('esbuild') as typeof import('../../plugin/node_modules/esbuild/lib/main.js')
+  const externalImports = (path: string, bundle = false) => {
     const result = buildSync({ entryPoints: [path], bundle, ...(bundle ? { packages: 'external' } : {}), platform: 'node', format: 'esm', write: false, metafile: true, logLevel: 'silent' })
-    return [...new Set(Object.values(result.metafile.outputs).flatMap((output: any) => output.imports.map((item: any) => item.path)) as string[])]
+    return Object.values(result.metafile.outputs).flatMap(output => output.imports)
       // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
-      .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
+      .filter(({ path: name }) => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
   }
   const problems: string[] = []
   const checkedAgents: string[] = []
@@ -76,15 +116,25 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
       if (dependency.kind === 'python') for (const line of dependency.requirements ?? []) python.add(line.split(' --hash=')[0].trim())
       else for (const name of dependency.dependencies) imports.add(name)
     }
-    // 无 package.json 的业务脚本也必须声明可装载的第三方模块；不能只检查清单。
-    for (const file of candidateFiles(candidate, ['.venv', 'venv'])) {
+    // 无 package.json 的业务脚本也必须声明可装载的第三方模块。
+    const files = candidateFiles(candidate, ['.venv', 'venv'])
+    const webPackages = webBuildPackages(candidate, files)
+    for (const file of files) {
       if (!/\.(?:[cm]?js|ts)$/.test(file) || /(?:^|\/)(?:test|tests|__tests__)(?:\/)|\.(?:test|spec)\./.test(file)) continue
       if (/(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
       if (!['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])].some(root => file.startsWith(root))) continue
-      for (const specifier of specifiers(join(candidate, file))) {
+      const web = webPackages.find(pkg => file.startsWith(pkg.root))
+      const sourcePath = web ? file.slice(web.root.length) : ''
+      const buildSource = web && sourcePath.startsWith('src/') && !web.published.some(pattern =>
+        posix.matchesGlob(sourcePath, pattern) || posix.matchesGlob(sourcePath, pattern + '/**'))
+      const path = join(candidate, file)
+      const imported = externalImports(path).filter(item => !(buildSource && Object.hasOwn(web.dev, packageName(item.path))))
+      const missingRequires = new Set(imported.filter(item => item.kind === 'require-call' && !Object.hasOwn(lockedNode, packageName(item.path))).map(item => item.path))
+      const optional = missingRequires.size ? optionalRequires(path, missingRequires, require) : new Set<string>()
+      const required = new Set(imported.filter(item => item.kind !== 'require-call' || !optional.has(item.path)).map(item => item.path))
+      for (const specifier of required) {
         imports.add(specifier)
-        const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]
-        if (!Object.hasOwn(lockedNode, name)) problems.push(`${entry.name}/${file}: 未锁定第三方导入 ${specifier}`)
+        if (!Object.hasOwn(lockedNode, packageName(specifier))) problems.push(`${entry.name}/${file}: 未锁定第三方导入 ${specifier}`)
       }
     }
     for (const dep of runtimeDependencies(input, { candidate, dependencies } as AgentSourceSnapshot)) {
@@ -94,9 +144,9 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
   const manifest = JSON.parse(readFileSync(join(programRoot, 'platform/plugin/package.json'), 'utf8'))
   for (const name of ['mcp-client-manager.js', 'mcp-manager.js', 'business-runtime.js']) {
     const path = join(programRoot, 'platform/plugin/lib', name)
-    const imported = specifiers(path, true)
+    const imported = [...new Set(externalImports(path, true).map(item => item.path))]
     for (const specifier of imported) imports.add(specifier)
-    const names = imported.map(name => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0])
+    const names = imported.map(packageName)
     for (const missing of catalog.node({ dependencies: { ...manifest.devDependencies, ...manifest.dependencies } }, names)) problems.push(`platform/${name}: ${missing}`)
   }
   if (!checkedAgents.length) throw new Error('未发现任何当前业务 Harness，不能跳过标准 Runtime 依赖校验')
