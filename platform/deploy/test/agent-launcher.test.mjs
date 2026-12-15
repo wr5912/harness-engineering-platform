@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -19,6 +19,14 @@ const imageDigest = createHash('sha256').update(imageConfig).digest('hex')
 const imageId = `sha256:${imageDigest}`
 const { cli_version: version } = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
 
+function writeRuntimeArchive(archive, staging, config) {
+  const configFile = createHash('sha256').update(config).digest('hex') + '.json'
+  mkdirSync(staging, { recursive: true })
+  writeFileSync(join(staging, configFile), config)
+  writeFileSync(join(staging, 'manifest.json'), JSON.stringify([{ Config: configFile, RepoTags: ['dsh:zz-test'], Layers: [] }]))
+  execFileSync('tar', ['-C', staging, '-cf', archive, 'manifest.json', configFile])
+}
+
 async function fixture(t, profile = 'web') {
   const parent = mkdtempSync(join(tmpdir(), 'hep agent target-'))
   t.after(() => rmSync(parent, { recursive: true, force: true }))
@@ -32,13 +40,8 @@ async function fixture(t, profile = 'web') {
     imageTag: 'dsh:zz-test', imageId, imageFingerprint: fingerprint,
   })
   const archive = 'images/dsh-runtime.tar', archivePath = join(root, archive)
-  const archiveSource = join(parent, 'image-archive')
-  mkdirSync(archiveSource)
   mkdirSync(join(root, 'images'))
-  const configFile = `${imageDigest}.json`
-  writeFileSync(join(archiveSource, configFile), imageConfig)
-  writeFileSync(join(archiveSource, 'manifest.json'), JSON.stringify([{ Config: configFile, RepoTags: ['dsh:zz-test'], Layers: [] }]))
-  execFileSync('tar', ['-C', archiveSource, '-cf', archivePath, 'manifest.json', configFile])
+  writeRuntimeArchive(archivePath, join(parent, 'image-archive'), imageConfig)
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({
     schemaVersion: 3, kind: 'standalone-agent', source: { agentId: 'zz-test-node', profile },
     package: { arch }, image: { id: imageId, arch, fingerprint, archive, archiveSha256: sha256File(archivePath) },
@@ -200,6 +203,52 @@ test('离线安装在调用 Docker 前拒绝与原始 SHA-256 不符的 Runtime 
   assert.match(result.stderr, /原始 SHA-256 不符/)
   assert.deepEqual(f.calls(), [])
   assert.equal(existsSync(f.installed), false)
+})
+
+test('已运行实例的启动和配置拒绝替换原镜像归档或改写包清单', async t => {
+  const f = await fixture(t)
+  success(f.command(['install', '--host', 'localhost']))
+  const archive = join(f.installed, 'images/dsh-runtime.tar')
+  const manifest = join(f.installed, 'manifest.json')
+  const record = join(f.installed, 'state/instance.json')
+  const originalManifest = readFileSync(manifest, 'utf8')
+  const originalRecord = readFileSync(record, 'utf8')
+  const dockerCalls = f.calls()
+  const reject = expected => {
+    for (const args of [['up'], ['up', '--replace'], ['configure', '--mcp-server', 'fixture', '--mcp-url', 'http://127.0.0.1/mcp']]) {
+      const result = f.runInstalled(args)
+      assert.notEqual(result.status, 0, `dsh-dev ${args.join(' ')} 应拒绝未经登记的归档`)
+      assert.match(result.stderr, expected)
+    }
+    assert.deepEqual(f.calls(), dockerCalls)
+    assert.equal(readFileSync(record, 'utf8'), originalRecord)
+  }
+  appendFileSync(archive, Buffer.alloc(512))
+  reject(/原始 SHA-256 不符/)
+  const changed = JSON.parse(originalManifest)
+  changed.image.archiveSha256 = sha256File(archive)
+  writeFileSync(manifest, JSON.stringify(changed))
+  reject(/与原始归档登记不一致/)
+  writeFileSync(manifest, originalManifest)
+  writeFileSync(archive, readFileSync(join(f.root, 'images/dsh-runtime.tar')))
+  success(f.runInstalled(['up']))
+})
+
+test('从固定目录首次启动也校验归档内镜像身份，即使本机已有目标镜像', async t => {
+  const f = await fixture(t)
+  const archive = join(f.root, 'images/dsh-runtime.tar')
+  const manifest = join(f.root, 'manifest.json')
+  writeRuntimeArchive(archive, join(f.parent, 'other-image'), imageConfig.replace(fingerprint, 'sha256:' + 'b'.repeat(64)))
+  const changed = JSON.parse(readFileSync(manifest, 'utf8'))
+  changed.image.archiveSha256 = sha256File(archive)
+  writeFileSync(manifest, JSON.stringify(changed))
+  mkdirSync(join(f.accountHome, 'standalone'))
+  renameSync(f.root, f.installed)
+  const result = f.runInstalled(['up'])
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /随包镜像归档与平台标准 Runtime 身份不一致/)
+  assert.deepEqual(f.calls(), [])
+  assert.equal(existsSync(join(f.installed, 'state/instance.json')), false)
 })
 
 test('ZIP 安装器以随包 Node 解包并交给新入口，不要求系统 Python 或 Node', async t => {

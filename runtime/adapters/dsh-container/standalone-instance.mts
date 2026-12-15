@@ -175,6 +175,14 @@ function verifiedRuntimeArchive(launch: Launch) {
   return archive
 }
 
+function verifiedRuntimeImageArchive(launch: Launch) {
+  const archive = verifiedRuntimeArchive(launch)
+  const image = inspectImageArchive(archive, '', launch.arch)
+  const problems = verifyImageInfo(image, { id: launch.image, arch: launch.arch, fingerprint: launch.imageFingerprint })
+  if (problems.length) throw new Error('随包镜像归档与平台标准 Runtime 身份不一致：' + problems.join('；'))
+  return archive
+}
+
 function ensureDocker(launch: Launch) {
   const native = { x64: 'amd64', arm64: 'arm64' }[process.arch as 'x64' | 'arm64']
   if (!native || launch.arch && launch.arch !== native) throw new Error(`独立包架构 ${launch.arch ?? '未知'} 与本机架构 ${native ?? process.arch} 不符`)
@@ -189,7 +197,7 @@ function ensureDocker(launch: Launch) {
   const inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.harness-engineering-platform.dsh.image-build-fingerprint"}}', launch.image]
   let image = docker(launch, inspect, true)
   if (image.code !== 0) {
-    const archive = verifiedRuntimeArchive(launch)
+    const archive = verifiedRuntimeImageArchive(launch)
     docker(launch, ['load', '--input', archive], false, 600_000)
     image = docker(launch, inspect)
   }
@@ -277,7 +285,7 @@ function commitDeployment(launch: Launch, args: Args) {
   writeOwned(launch, file, previous.join('\n') + '\n')
 }
 
-function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) {
+function checkedLaunch(root: string, args: Args) {
   const launch = readLaunch(root, args)
   const previous = saved(root)
   if (previous?.archiveSha256 && (previous.archiveSha256 !== launch.archiveSha256 || previous.image !== launch.image
@@ -285,9 +293,16 @@ function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) 
     throw new Error('已安装实例的标准 Runtime 与原始归档登记不一致')
   }
   // 清理后的既有实例仍按已登记身份检查本机镜像，导入时始终需要原归档。
-  if (!previous || launch.archiveSha256 && (!previous.archiveSha256 || lstatSync(join(root, runtimeArchive), { throwIfNoEntry: false }))) {
+  if (!previous || launch.archiveSha256 && !previous.archiveSha256) {
+    verifiedRuntimeImageArchive(launch)
+  } else if (launch.archiveSha256 && lstatSync(join(root, runtimeArchive), { throwIfNoEntry: false })) {
     verifiedRuntimeArchive(launch)
   }
+  return { launch, previous }
+}
+
+function prepare({ launch, previous }: ReturnType<typeof checkedLaunch>, requiredProfile?: Launch['profile']) {
+  const { root } = launch
   if (requiredProfile && launch.profile !== requiredProfile) throw new Error(requiredProfile === 'web'
     ? 'SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务' : '当前运行包不是 SDK 智能体')
   if (previous && (previous.name !== launch.name || previous.project !== launch.project || previous.profile !== launch.profile
@@ -318,9 +333,9 @@ function up(root: string, args: Args) {
     return 0
   }
   return withLock(root, 'instance', () => {
-    const desired = readLaunch(root, args)
+    const checked = checkedLaunch(root, args)
+    const { launch: desired, previous } = checked
     if (desired.profile === 'sdk') throw new Error('SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务')
-    const previous = saved(root)
     if (previous && !args.replace && ownedContainers(previous, true).length) {
       desired.image = ensureDocker(desired)
       const old = readFileSync(join(root, composeFile), 'utf8')
@@ -333,7 +348,7 @@ function up(root: string, args: Args) {
       console.log(standaloneUrl(previous.host, previous.port))
       return 0
     }
-    const launch = prepare(root, args, 'web')
+    const launch = prepare(checked, 'web')
     startWeb(target(launch), { replace: true, wait: true })
     commitDeployment(launch, args)
     console.log(standaloneUrl(launch.host, launch.port))
@@ -381,10 +396,7 @@ function install(root: string, args: Args) {
   if (prefix !== undefined && resolve(prefix) !== destination) throw new Error('本包固定安装到 ' + destination)
   if (lstatSync(join(root, 'state'), { throwIfNoEntry: false })) throw new Error('当前目录已有运行状态，请从原始安装介质安装')
   const launch = readLaunch(root, args)
-  const archive = verifiedRuntimeArchive(launch)
-  const problems = verifyImageInfo(inspectImageArchive(archive, '', launch.arch),
-    { id: launch.image, arch: launch.arch, fingerprint: launch.imageFingerprint })
-  if (problems.length) throw new Error('随包镜像归档与平台标准 Runtime 身份不一致：' + problems.join('；'))
+  verifiedRuntimeImageArchive(launch)
   const parent = dirname(destination)
   if (root === destination) return destination
   const path = relative(root, destination)
@@ -427,7 +439,7 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
   try {
     if (!tryConfigLock(lock)) throw new Error('该 SDK 实例已有任务在执行')
     const launch = withLock(root, 'instance', () => {
-      const result = prepare(root, {}, 'sdk')
+      const result = prepare(checkedLaunch(root, {}), 'sdk')
       if (ownedContainers(result, true).length) throw new Error('该 SDK 实例已有容器在执行')
       runInit(result)
       return result
@@ -448,8 +460,9 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
 async function configure(root: string, args: Args) {
   // 交互任务可以持续较久，文件锁和初始化只覆盖变更前的实例准备。
   const launch = withLock(root, 'instance', () => {
-    const previous = saved(root)
-    const current = previous ?? prepare(root, {})
+    const checked = checkedLaunch(root, {})
+    const { previous } = checked
+    const current = previous ?? prepare(checked)
     if (previous && ensureDocker(previous) !== previous.image) throw new Error('已登记的 Runtime 未固定 Image ID，请先重新准备实例')
     ownedContainers(current)
     if (!existsSync(join(root, 'state/home/standalone/initialized.json'))) runInit(current)
@@ -500,7 +513,7 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
     console.error('独立智能体安装目录：' + root)
     if (readLaunch(root, args).profile === 'web') return up(root, args)
     return withLock(root, 'instance', () => {
-      const launch = prepare(root, args, 'sdk')
+      const launch = prepare(checkedLaunch(root, args), 'sdk')
       runInit(launch)
       commitDeployment(launch, args)
       console.log('SDK 环境已准备；请使用 ./dsh-dev sdk-run --input-file 提交任务')
