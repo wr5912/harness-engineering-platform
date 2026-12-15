@@ -15,6 +15,7 @@ import { copyTree, run, writeZipInstaller, zipCreate, zipExtract } from '../fsut
 import { snapshotRepository } from '../repository.mts'
 import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
 import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
+import { platformRuntimeArchive } from '../runtime-image-archive.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
@@ -1007,9 +1008,13 @@ test('包内 Git 可用时优先使用，包内和系统均不可用时明确失
   finally { process.env.PATH = previous }
 })
 
-test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提醒', () => {
-  const fakeBin = join(root, 'docker-bin'), id = 'sha256:' + 'a'.repeat(64), other = 'sha256:' + 'b'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2),v={Id:a[2]==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'io.hep.runtime-role':'standalone','org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};\n${dockerDshVersionProbe}\nif(a[0]==='image'&&a[1]==='ls') process.exit(0); else if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify(a.includes('--format')?v:[v]));\n`, true)
+test('Docker 导入读取实际镜像，平台安装登记核验通过的原始归档', () => {
+  const fakeBin = join(root, 'docker-bin'), arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const fingerprint = 'sha256:' + 'a'.repeat(64), other = 'sha256:' + 'b'.repeat(64)
+  const config = { Labels: { 'io.hep.runtime-role': 'standalone', 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } }
+  const imageConfig = JSON.stringify({ architecture: arch, os: 'linux', config })
+  const digest = createHash('sha256').update(imageConfig).digest('hex'), id = 'sha256:' + digest
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2),v={Id:a[2]==='other:tag'?'${other}':'${id}',Architecture:'${arch}',Os:'linux',Config:${JSON.stringify(config)}};\n${dockerDshVersionProbe}\nif(a[0]==='image'&&a[1]==='ls') process.exit(0); else if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('${arch}'); else console.log(JSON.stringify(a.includes('--format')?v:[v]));\n`, true)
   const previous = process.env.PATH
   process.env.PATH = fakeBin + ':' + previous
   try {
@@ -1025,23 +1030,30 @@ test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提�
     assert.equal(loadImageArchive('archive.tar', { fingerprint: 'wrong' }).id, id)
     const path = bundle('image-bundle'), prefix = join(root, 'image-program')
     const contract = join(path, 'harness-engineering-platform/runtime/adapters/dsh-container/source_contract.py')
-    imageContract(contract, 'import json, yaml\nfrom hep_install_probe import VALUE\nassert VALUE == 42\nprint(json.dumps({"tag":"hep:a","fingerprint":"expected"}))\n')
-    write(join(path, 'image.tar'), 'external docker boundary fixture')
+    imageContract(contract, `import json, yaml\nfrom hep_install_probe import VALUE\nassert VALUE == 42\nprint(json.dumps({"tag":"hep:a","fingerprint":"${fingerprint}"}))\n`)
+    const staging = join(root, 'original-runtime-image')
+    write(join(staging, `${digest}.json`), imageConfig)
+    write(join(staging, 'manifest.json'), JSON.stringify([{ Config: `${digest}.json`, RepoTags: ['hep:a'], Layers: [] }]))
+    run('tar', ['-C', staging, '-cf', join(path, 'image.tar'), 'manifest.json', `${digest}.json`])
     manifest(path, { archive: 'image.tar' })
     assert.equal(install({ ...options(path, prefix), dryRun: true }).status, 'planned')
-    manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+    const image = { archive: 'image.tar', tag: 'hep:a', id, fingerprint, arch }
+    manifest(path, image)
     const reused = install(options(path, prefix))
     assert.equal(reused.image.id, id)
     assert.equal(reused.image.tag, id, '未返回实际RepoTags时使用已读取的真实ID，不回显无法证明的声明tag')
     assert.equal(reused.image.reused, true)
+    const original = platformRuntimeArchive(prefix + '-data', { id, arch, fingerprint })
+    assert.equal(original.sha256, sha256File(join(path, 'image.tar')))
     imageContract(contract, 'import json\nprint(json.dumps({"tag":"hep:rebuilt","fingerprint":"rebuilt"}))\n')
-    manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+    manifest(path, image)
     const previousPython = process.env.HARNESS_PYTHON
     assert.equal(install(options(path, prefix + '-drift')).status, 'installed')
     assert.equal(existsSync(prefix + '-drift'), true)
     assert.equal(process.env.HARNESS_PYTHON, previousPython)
-    manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'wrong', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
-    assert.equal(install(options(path, prefix + '-different')).image.id, id)
+    manifest(path, { ...image, fingerprint: other })
+    assert.throws(() => install(options(path, prefix + '-different')), /平台镜像归档与标准 Runtime 不一致/)
+    assert.equal(existsSync(prefix + '-different'), false)
   } finally { process.env.PATH = previous; delete process.env.HEP_TEST_LOAD }
 })
 
