@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { writeCompactRuntime } from '../agent/runtime/compact.mts'
 import { writeZipInstaller, zipCreate } from '../fsutil.mts'
+import { sha256File } from '../manifest.mts'
 
 const programRoot = fileURLToPath(new URL('../../..', import.meta.url))
-const imageId = 'sha256:' + 'b'.repeat(64)
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+const fingerprint = 'sha256:' + 'a'.repeat(64)
+const imageConfig = JSON.stringify({ architecture: arch, os: 'linux',
+  config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
+const imageDigest = createHash('sha256').update(imageConfig).digest('hex')
+const imageId = `sha256:${imageDigest}`
 const { cli_version: version } = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
 
 async function fixture(t, profile = 'web') {
@@ -24,17 +29,26 @@ async function fixture(t, profile = 'web') {
   writeFileSync(join(root, 'harness/dsh/workspace/project/original.md'), '业务工作区种子')
   await writeCompactRuntime(root, {
     programRoot, arch, agentId: 'zz-test-node', profile,
-    imageTag: 'dsh:zz-test', imageId, imageFingerprint: 'sha256:' + 'a'.repeat(64),
+    imageTag: 'dsh:zz-test', imageId, imageFingerprint: fingerprint,
   })
+  const archive = 'images/dsh-runtime.tar', archivePath = join(root, archive)
+  const archiveSource = join(parent, 'image-archive')
+  mkdirSync(archiveSource)
+  mkdirSync(join(root, 'images'))
+  const configFile = `${imageDigest}.json`
+  writeFileSync(join(archiveSource, configFile), imageConfig)
+  writeFileSync(join(archiveSource, 'manifest.json'), JSON.stringify([{ Config: configFile, RepoTags: ['dsh:zz-test'], Layers: [] }]))
+  execFileSync('tar', ['-C', archiveSource, '-cf', archivePath, 'manifest.json', configFile])
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({
     schemaVersion: 3, kind: 'standalone-agent', source: { agentId: 'zz-test-node', profile },
+    package: { arch }, image: { id: imageId, arch, fingerprint, archive, archiveSha256: sha256File(archivePath) },
   }))
   writeFileSync(join(root, 'config/seed/standalone.json'), '{}')
   writeFileSync(join(root, 'config/seed/environment.llm-api-key'), '{}')
   writeFileSync(join(root, 'runtime/bootstrap-docker.sh'), '#!/bin/sh\nexec docker compose version\n', { mode: 0o755 })
-  for (const cmd of ['bash', 'dirname', 'realpath', 'mktemp', 'basename', 'chmod', 'unzip', 'rm', 'cat', 'flock']) symlinkSync('/usr/bin/' + cmd, join(bin, cmd))
+  for (const cmd of ['bash', 'dirname', 'realpath', 'mktemp', 'basename', 'chmod', 'unzip', 'rm', 'cat', 'flock', 'tar']) symlinkSync('/usr/bin/' + cmd, join(bin, cmd))
   const state = { trace, active: join(parent, 'active'), root: join(parent, 'root'), failure: join(parent, 'failure') }
-  const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify({ ...state, imageId, arch, version }) + '\n' + String.raw`
+  const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify({ ...state, imageId, arch, fingerprint, version }) + '\n' + String.raw`
 const fs = require('node:fs')
 const { createHash } = require('node:crypto')
 const { join } = require('node:path')
@@ -48,8 +62,9 @@ const action = index >= 0 ? args[index + 2] : null
 if (fs.existsSync(state.failure) && fs.readFileSync(state.failure, 'utf8') === action) { console.error('模拟 Compose 启动失败'); process.exit(37) }
 if (args[0] === 'ps') {
   if (fs.existsSync(active) && (args[1] !== '-q' || fs.readFileSync(active, 'utf8') === 'running')) console.log('fixture-container')
-} else if (args[0] === 'image' && args[3] === '{{.Id}} {{.Os}}/{{.Architecture}}') {
-  console.log(state.imageId + ' linux/' + state.arch)
+} else if (args[0] === 'image' && args[3]?.startsWith('{{.Id}} {{.Os}}/{{.Architecture}} ')) {
+  if (fs.existsSync(state.failure) && fs.readFileSync(state.failure, 'utf8') === 'image-missing') process.exit(1)
+  console.log(state.imageId + ' linux/' + state.arch + ' ' + state.fingerprint)
 } else if (args[0] === 'image' || args[0] === 'inspect' && args[2] === '{{.Image}}') {
   console.log(state.imageId)
 } else if (args[0] === 'run') {
@@ -136,6 +151,11 @@ test('启动、停机、配置和清理使用同一实例身份，重启保留�
   success(f.runInstalled(['stop']))
   success(f.runInstalled(['cleanup']))
   assert.equal(readFileSync(join(project, 'task.md'), 'utf8'), '本次任务')
+  assert.equal(existsSync(join(f.installed, 'images/dsh-runtime.tar')), false)
+  const missingImage = f.runInstalled(['up'], { fail: 'image-missing' })
+  assert.notEqual(missingImage.status, 0)
+  assert.match(missingImage.stderr, /原始 SHA-256 不符/)
+  assert.ok(f.calls().every(args => !['build', 'save', 'pull', 'load'].includes(args[0])))
   success(f.runInstalled(['up']))
 })
 
@@ -170,6 +190,16 @@ test('Web 和 SDK 安装拒绝旧 DSH 镜像，且未启动 Compose 或写入登
     assert.ok(f.calls().every(args => args[0] !== 'compose' || args[1] === 'version'))
     assert.equal(existsSync(join(f.installed, 'state/instance.json')), false)
   }
+})
+
+test('离线安装在调用 Docker 前拒绝与原始 SHA-256 不符的 Runtime 归档', async t => {
+  const f = await fixture(t)
+  appendFileSync(join(f.root, 'images/dsh-runtime.tar'), Buffer.alloc(512))
+  const result = f.command(['install'])
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /原始 SHA-256 不符/)
+  assert.deepEqual(f.calls(), [])
+  assert.equal(existsSync(f.installed), false)
 })
 
 test('ZIP 安装器以随包 Node 解包并交给新入口，不要求系统 Python 或 Node', async t => {

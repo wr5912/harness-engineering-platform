@@ -280,10 +280,13 @@ function commitDeployment(launch: Launch, args: Args) {
 function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) {
   const launch = readLaunch(root, args)
   const previous = saved(root)
-  if (!previous || previous.archiveSha256 || launch.archiveSha256) verifiedRuntimeArchive(launch)
   if (previous?.archiveSha256 && (previous.archiveSha256 !== launch.archiveSha256 || previous.image !== launch.image
     || previous.imageFingerprint !== launch.imageFingerprint || previous.arch !== launch.arch)) {
     throw new Error('已安装实例的标准 Runtime 与原始归档登记不一致')
+  }
+  // 清理后的既有实例仍按已登记身份检查本机镜像，导入时始终需要原归档。
+  if (!previous || launch.archiveSha256 && (!previous.archiveSha256 || lstatSync(join(root, runtimeArchive), { throwIfNoEntry: false }))) {
+    verifiedRuntimeArchive(launch)
   }
   if (requiredProfile && launch.profile !== requiredProfile) throw new Error(requiredProfile === 'web'
     ? 'SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务' : '当前运行包不是 SDK 智能体')

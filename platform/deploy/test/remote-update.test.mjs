@@ -4,11 +4,12 @@ import { createHash } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { applyUpdate, cancelPreparation, decodeUpdate, encodeUpdate, inspectUpdate, prepareDependencyDelta, refreshMinimalData, updateRemote } from '../remote-update.mts'
 import { bundlePaths } from '../bundle-layout.mts'
+import migrationLayout from '../mcp-migration-layout.json' with { type: 'json' }
 
 const gitEnvironmentKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_OPTIONAL_LOCKS']
 let gitEnvironment
@@ -52,7 +53,7 @@ function fixture(t) {
     const before = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD']).toString().trim()
     return { root, before, commit: before, files: [{ path: 'asset', before: hash('old'), content: Buffer.from('new').toString('base64'), mode: 0o644 }] }
   })
-  mkdirSync(join(target.prefix, '.local'))
+  mkdirSync(join(target.prefix, '.hep/state'), { recursive: true })
   writeFileSync(join(target.prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, files: [], package: {}, data: {} }))
   return { target, update: { repositories, artifacts: [] } }
 }
@@ -203,11 +204,11 @@ if (action === 'serve') {
 test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件，同批次重试只迁移一次', t => {
   const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target)
   const manager = join(target.dataRoot, 'mcp/manager.json')
-  const sidecar = join(target.dataRoot, '.hep/state/mcp/credentials/credentials.json')
+  const sidecar = join(target.dataRoot, migrationLayout.sidecars.previous)
   const catalog = join(target.dataRoot, '.hep/state/mcp/runtime/manager.json')
-  const older = join(target.dataRoot, 'config/mcp-manager.json')
+  const older = join(target.dataRoot, migrationLayout.previousManager)
   const pending = join(target.prefix, '.hep/state/deploy-activation.json')
-  for (const path of ['.hep/state/mcp/runtime', '.hep/state/mcp/credentials', 'config']) mkdirSync(join(target.dataRoot, path), { recursive: true })
+  for (const file of [manager, sidecar, catalog, older]) mkdirSync(dirname(file), { recursive: true })
   const original = '{"schemaVersion":1,"servers":[],"groups":[]}\n'
   const credentials = '{"schemaVersion":1,"sharedToken":"fixed-example","servers":{}}\n'
   writeFileSync(manager, original, { mode: 0o640 })
@@ -288,14 +289,14 @@ test('增量激活联动迁移旧 MCP 分组与编排目录，失败保留原工
   const root = target.dataRoot
   const put = (path, value) => writeFileSync(join(root, path), JSON.stringify(value))
   mkdirSync(join(root, 'config'), { recursive: true })
-  mkdirSync(join(root, '.hep/state/credentials/mcp-manager'), { recursive: true })
+  mkdirSync(dirname(join(root, migrationLayout.sidecars.older)), { recursive: true })
   const workspace = { extensions: [{ id: 'security-operations-compositions', path: 'extensions/security-operations' }] }
   const draft = { kind: 'workflow', workflow: 'lookup', toolName: 'lookup', title: '查询示例', description: '查阅固定资产资料' }
   const compositions = { schema_version: '1.0', compositions: [{ id: 'fixture', draft }] }
   put('workspace.json', workspace)
-  put('config/mcp-manager.json', { schemaVersion: 1, servers: [], groups: [] })
+  put(migrationLayout.previousManager, { schemaVersion: 1, servers: [], groups: [] })
   put('config/mcp-compositions.json', compositions)
-  put('.hep/state/credentials/mcp-manager/credentials.json', { schemaVersion: 1, sharedToken: 'fixed-example', servers: {} })
+  put(migrationLayout.sidecars.older, { schemaVersion: 1, sharedToken: 'fixed-example', servers: {} })
   const interrupt = join(target.prefix, 'interrupt-prepare')
   writeFileSync(interrupt, '')
   service.start()
