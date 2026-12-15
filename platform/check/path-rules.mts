@@ -5,7 +5,8 @@ import type { Check, Context, Finding } from './types.mts'
 
 const source = /^(?:platform|runtime|plugins)\/.+(?:\.(?:[cm]?[jt]sx?|py|sh)|\/dsh-(?:dev|eval))$/
 const fixture = /(?:^|\/)(?:test|tests|fixtures|dist|lib|node_modules|evidence|\.upstream)(?:\/|$)|(?:^|\/)test[_-][^/]+\.(?:[cm]?[jt]sx?|py)$|\.test\.[cm]?[jt]sx?$/
-const workspaceLiteral = /^\.local(?:\/|$)/
+const workspaceLiteral = /^\.(?:local|hep-lab)(?:\/|$)/
+const workspaceMatcher = /^\/\^\\\.(?:local|hep-lab)(?:\\\/|\(\?:\\\/|[$/])/
 const homeLiteral = /(?:^|\s)~\/(?:harness-engineering-platform-data|hep-lab)(?:\/|\b)/
 const rootPathCalls = new Set(['join', 'resolve', 'dataPath', 'repoPath'])
 const astGrep = fileURLToPath(new URL('./node_modules/.bin/ast-grep', import.meta.url))
@@ -28,6 +29,7 @@ function typescriptPaths(path: string, text: string): Finding[] {
       }
       if (name === 'homedir' && node.arguments.length === 0) add(node, 'home-root')
     }
+    if (ts.isRegularExpressionLiteral(node) && workspaceMatcher.test(node.text)) add(node, 'local-path')
     if (homeLiteral.test(literal(node))) add(node, 'home-root')
     ts.forEachChild(node, visit)
   }
@@ -79,7 +81,7 @@ export function pathReferences({ files, read, point, git }: Context): Finding[] 
   let stagedPaths: Set<string> | undefined
   if (point === 'H') {
     try {
-      stagedPaths = new Set(git(['grep', '--cached', '-Ilz', '-E', '\\.local|homedir|Path\\.home|~/|\\$HOME|\\$\\{HOME\\}',
+      stagedPaths = new Set(git(['grep', '--cached', '-Ilz', '-E', '\\.(local|hep-lab)|homedir|Path\\.home|~/|\\$HOME|\\$\\{HOME\\}',
         '--', 'platform', 'runtime', 'plugins']).split('\0').filter(Boolean))
     } catch (error) {
       if ((error as { status?: number }).status !== 1) throw error
@@ -92,7 +94,7 @@ export function pathReferences({ files, read, point, git }: Context): Finding[] 
     if (!content) return []
     if (/(?:\.py|\/dsh-(?:dev|eval))$/.test(path)) return pythonPaths(path, content)
     if (path.endsWith('.sh')) return shellPaths(path, content)
-    if (!content.includes('.local') && !content.includes('homedir') && !content.includes('~/')) return []
+    if (!content.includes('.local') && !content.includes('.hep-lab') && !content.includes('homedir') && !content.includes('~/')) return []
     return typescriptPaths(path, content)
   })
 }

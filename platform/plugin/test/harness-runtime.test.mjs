@@ -51,6 +51,22 @@ test('运行声明严格引用所选Candidate，旧来源不产生新投影，�
   assert.throws(() => resolveHarnessRuntime(f.root, 'sample-agent', f.candidate), /固定评测来源身份不一致/)
 })
 
+test('业务固定提交及变体从当前缓存装载，旧目录和错误 Agent 路径均被拒绝', t => {
+  const f = fixture(t), commit = 'a'.repeat(40), base = 'sample-agent', variant = 'VAR-sample-low'
+  f.write('harness.yaml', dump({ agent: { id: base }, loadable_assets: assets, model_bindings: { main } }))
+  const cache = join(f.root, '.hep/state/business-sources', commit)
+  for (const prefix of [base, `_variants/${base}/${variant}`]) {
+    const candidate = join(cache, prefix, 'agents', base)
+    cpSync(f.candidate, candidate, { recursive: true })
+    assert.deepEqual(resolveHarnessRuntime(f.root, base, candidate).model_bindings.main, main)
+  }
+  for (const candidate of [join(cache, 'other-agent', 'agents', base),
+    join(f.root, '.local/business-sources', commit, base, 'agents', base)]) {
+    cpSync(f.candidate, candidate, { recursive: true })
+    assert.throws(() => resolveHarnessRuntime(f.root, base, candidate), /运行来源必须/)
+  }
+})
+
 test('原生固定Preset委派在分组内投影完整子模型，保留来源与JS表达式', t => {
   const f = fixture(t), runtime = resolveHarnessRuntime(f.root, 'sample-agent', f.candidate)
   const before = readFileSync(join(f.candidate, runtime.preset_files['main-role']), 'utf8'), destination = join(f.root, 'runtime-presets')

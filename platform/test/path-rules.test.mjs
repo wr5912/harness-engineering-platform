@@ -9,15 +9,16 @@ import { pathsCheck } from '../check/path-rules.mts'
 
 test('按源码结构统计重复路径，并保留制品的相对合同字面量', () => {
   const files = new Map([
-    ['platform/deploy/probe.mts', "const directory = join(assetRoot, '.hep/state/artifacts')\nconst member = '.hep/state/bundle-member'\nconst home = homedir()"],
+    ['platform/deploy/probe.mts', "const directory = join(assetRoot, '.local/artifacts')\nconst member = '.hep/state/bundle-member'\nconst home = homedir()\nconst legacy = /^\\.local\\/business-sources\\//\nconst cache = join(assetRoot, '.hep/state/cache')"],
     ['platform/paths.mts', "return join(root, '.local')"],
-    ['runtime/adapters/example.py', 'cache = root / ".hep/state/cache"\nhome = Path.home()'],
-    ['platform/tool-wrapper.sh', 'cache="$root/.hep/state/cache"\n# "$root/.hep/state/comment"'],
+    ['runtime/adapters/example.py', 'cache = root / ".local/cache"\nhome = Path.home()'],
+    ['platform/tool-wrapper.sh', 'cache="$root/.local/cache"\n# "$root/.local/comment"'],
   ])
   const found = pathsCheck.run({ files: [...files.keys()], read: path => Buffer.from(files.get(path)) })
   assert.deepEqual(found.map(({ path, line, metric }) => [path, line, metric]), [
     ['platform/deploy/probe.mts', 1, 'local-path'],
     ['platform/deploy/probe.mts', 3, 'home-root'],
+    ['platform/deploy/probe.mts', 4, 'local-path'],
     ['runtime/adapters/example.py', 1, 'local-path'],
     ['runtime/adapters/example.py', 2, 'home-root'],
     ['platform/tool-wrapper.sh', 1, 'local-path'],
@@ -39,7 +40,7 @@ test('提交检查只核对暂存基线，本地检查才回写下降的计数',
   write('.hep/checks.json', '{"checks":["C-SSOT-02"]}\n')
   write('.hep/check-exemptions.yaml', '[]\n')
   write('.hep/ratchet.json', staged)
-  write('platform/consumer.mts', "const directory = join(assetRoot, '.hep/state/artifacts')\n")
+  write('platform/consumer.mts', 'const legacy = /^\\.local\\/business-sources\\//\n')
   git('add', '.')
   write('.hep/ratchet.json', worktree)
   const runner = fileURLToPath(new URL('../check/runner.mts', import.meta.url))
