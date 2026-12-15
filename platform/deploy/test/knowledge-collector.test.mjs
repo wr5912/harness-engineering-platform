@@ -84,6 +84,19 @@ test('代码中的文件引用示例不成为离线依赖，真实本地链接�
   assert.deepEqual(inspection.files, ['business/SKILL.md', 'business/references/reporting.md', 'business/README'])
 })
 
+test('HTML 模板内的正则分组不会成为 Markdown 本地文件依赖', t => {
+  const f = fixture(t)
+  f.write('SKILL.md', '[资产表](assets/table.html)\n[本地手册](references/missing.md)\n')
+  f.write('assets/table.html', String.raw`<a href="https://docs.example.test/reference/asset.html">资产参考</a>
+<script>
+const showTime = /[T ](\d{2}:\d{2}:\d{2})/
+const method = /[（(](GET|POST)/
+</script>`)
+  const result = inspectKnowledge({ ...f, mode: 'offline' })
+  assert.deepEqual(result.missing.map(({ source, line }) => ({ source, line })), [{ source: 'business/SKILL.md', line: 2 }])
+  assert.deepEqual(result.references.map(({ url }) => url), ['https://docs.example.test/reference/asset.html'])
+})
+
 test('离线归档实际HTTP正文、PDF和DOCX，原件摘要、页段定位及HTML均保留', async t => {
   const f = fixture(t), s = await server(t)
   const skill = ['guide.md', 'page.html', 'manual.pdf', 'manual.docx'].map(path => `[参考](${s.base}/${path})`).join('\n')

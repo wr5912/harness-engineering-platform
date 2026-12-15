@@ -102,10 +102,11 @@ export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online'
       const sourceRoot = roots.find(candidate => within(candidate.root, file)) ?? root
       const source = `${sourceRoot.label}/${relative(sourceRoot.root, file).split(sep).join('/')}`
       files.push(source)
-      if (!TEXT_EXTENSIONS.has(extname(file).toLowerCase()) || lstatSync(file).size > 2 * 1024 * 1024) continue
+      const extension = extname(file).toLowerCase()
+      if (!TEXT_EXTENSIONS.has(extension) || lstatSync(file).size > 2 * 1024 * 1024) continue
       const text = readFileSync(file, 'utf8')
       if (text.includes('\0')) continue
-      const markdown = markdownOutsideCode(text)
+      const markdown = extension === '.md' || extension === '.markdown' ? markdownOutsideCode(text) : undefined
       for (const [offset, line] of text.split(/\r?\n/).entries()) {
         for (const match of line.matchAll(/https?:\/\/[^\s<>"'`\])}]+/gi)) {
           const candidate = match[0].replace(/[.,，。；;]+$/, ''), normalized = safeUrl(candidate)
@@ -119,7 +120,7 @@ export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online'
           references.push({ source, line: offset + 1, url: normalized, kind, required })
         }
         // Markdown 的明确本地依赖不能越过已选对象边界读取。
-        for (const [, target] of markdown[offset].matchAll(/\]\(([^)]+)\)/g)) {
+        for (const [, target] of markdown?.[offset]?.matchAll(/\]\(([^)]+)\)/g) ?? []) {
           const path = target.split(/\s+['"]/)[0].split('#')[0]
           if (!path || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(path) || path.includes('${')) continue
           let decoded: string
