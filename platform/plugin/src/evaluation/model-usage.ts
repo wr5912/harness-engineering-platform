@@ -222,6 +222,117 @@ function reconcileDelivery(event: Event, step: Step, deliveries: Map<number, num
     && usage.output === receipt.usage?.output && usage.total === receipt.usage?.total) deliveries.delete(receipt.delivery_seq)
 }
 
+type SettleAttempt = (session: Session, event: Event, route: any, reason: string, localOutput?: boolean) =>
+  ReturnType<typeof modelInvocationEvidence>
+
+function measureNativeSession(session: Session, hasGraph: boolean, unknown: Set<string>, settle: SettleAttempt) {
+  let auxiliary = 0, auxiliaryRequests = 0
+  const all = [...session.events].sort(([a], [b]) => a - b).map(([, event]) => event)
+  const marker = all.find(event => event.type === 'session/end-seed' && event.data?.inherited === true)
+  if (session.seeded && !marker) {
+    unknown.add('seed-boundary-missing')
+    return { auxiliary: 0, auxiliaryRequests: 0 }
+  }
+  const events = marker ? all.filter(event => event.seq! > marker.seq!) : all
+  let previousSeq = marker?.seq ?? -1
+  let turn: number | undefined, nativeRoute: any
+  let step: Step | undefined
+  const deliveries = new Map<number, number>()
+  const compacting = new Map<string, boolean>()
+  const titleRequests = new Map<string, { count: number; controlled: boolean }>()
+  let automaticTitlePending = false
+  function settledRoute(data: any) {
+    const source = data.message?.source
+    // 图调用可能更新同一 Session 的 Header；结算里的实际模型身份优先。
+    if (source?.kind === 'model' && typeof source.provider === 'string' && source.provider
+      && typeof source.model === 'string' && source.model) return { provider: source.provider, model: source.model }
+    if (hasGraph) return undefined
+    const candidates = [...new Map((step?.headers ?? []).map(route => [JSON.stringify(route), route])).values()]
+    return candidates.length === 1 ? candidates[0] : candidates.length === 0 ? nativeRoute : undefined
+  }
+  for (const event of events) {
+    if (event.seq !== previousSeq + 1) unknown.add('session-events-incomplete')
+    previousSeq = event.seq!
+    const data = event.data ?? {}
+    if (event.type === 'request/header' && step?.state === 'open') step.headers.push(data.header?.config)
+    if (event.type === 'session/title' && data.source?.kind === 'fallback') {
+      automaticTitlePending = true
+    } else if (event.type === 'session/title' && data.source?.kind === 'user') {
+      automaticTitlePending = false
+    } else if (event.type === 'session/title-llm-request') {
+      const controlled = isLocalModelRoute(data.route)
+      if (controlled) automaticTitlePending = false
+      else auxiliaryRequests++
+      const key = JSON.stringify([data.titleProvider, data.messageSeqs, data.route?.provider, data.route?.model])
+      const previous = titleRequests.get(key)
+      titleRequests.set(key, { count: (previous?.count ?? 0) + 1, controlled })
+    } else if (event.type === 'session/title' && data.source?.kind === 'provider') {
+      automaticTitlePending = false
+      if (!data.source.model) continue
+      const key = JSON.stringify([data.source.provider, data.messageSeqs, data.source.model.provider, data.source.model.model])
+      const pending = titleRequests.get(key)
+      if (!pending?.count) unknown.add('auxiliary-title-request-boundary-missing')
+      else {
+        pending.count--
+        if (settle(session, event, data.source.model, 'auxiliary-title-invocation-unproven') === 'invoked') auxiliary++
+      }
+    } else if (event.type === 'turn/start') {
+      if (turn !== undefined || step) unknown.add('turn-boundary-invalid')
+      turn = data.turn
+    } else if (event.type === 'step/start') {
+      if (step || turn !== data.turn) unknown.add('step-boundary-invalid')
+      step = { turn: data.turn, step: data.step, startSeq: event.seq!, state: 'open', headers: [], receipts: [], localOutputs: [] }
+    } else if (event.type === 'session-log-deepseek/delivery-accepted') {
+      if (data.sessionId === session.id && data.sessionFormatVersion === 4 && Number.isSafeInteger(data.throughSeq))
+        deliveries.set(event.seq!, data.throughSeq)
+    } else if (event.type === MODEL_DELIVERY_RECEIPT) {
+      if (step?.state === 'open' && event.ignorable === true) step.receipts.push(data)
+    } else if (event.type === MODEL_LOCAL_OUTPUT_RECEIPT) {
+      if (step?.state === 'open') step.localOutputs.push(event)
+      else unknown.add('local-output-receipt-boundary-invalid')
+    } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+      if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'open') unknown.add('attempt-boundary-invalid')
+      else {
+        const route = settledRoute(data)
+        const local = matchesLocalOutput(event, step.localOutputs)
+        const { startSeq } = step
+        const deliveryInStep = local && (step.receipts.length > 0 || [...deliveries.keys()].some(seq => seq >= startSeq))
+        const evidence = settle(session, event, route, 'attempt-invocation-unproven', local && !deliveryInStep)
+        if (step.localOutputs.length && !local) unknown.add('local-output-receipt-unproven')
+        if (local && (deliveryInStep || evidence === 'invoked')) unknown.add('model-invocation-evidence-conflict')
+        if (evidence === 'invoked') reconcileDelivery(event, step, deliveries)
+        nativeRoute = route
+        step.state = event.type === 'assistant/message' ? 'message' : 'attempt'
+      }
+    } else if (event.type === 'llm/retry') {
+      if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'attempt') unknown.add('retry-boundary-invalid')
+      else step.state = 'retry' // 本地 adapter 错误也可重试；重试事件不补造模型调用。
+    } else if (event.type === 'llm/retry-started') {
+      if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'retry') unknown.add('retry-boundary-invalid')
+      else { step.state = 'open'; step.startSeq = event.seq!; step.headers = []; step.receipts = []; step.localOutputs = [] }
+    } else if (event.type === 'step/end') {
+      if (!step || step.turn !== data.turn || step.step !== data.step || step.state === 'open') unknown.add('attempt-settlement-missing')
+      step = undefined
+    } else if (event.type === 'turn/end') {
+      if (turn !== data.turn || step) unknown.add('turn-boundary-invalid')
+      turn = undefined
+    } else if (event.type === 'compaction/start') compacting.set(data.compactionId, false)
+    else if (event.type === 'compaction/summary') {
+      settle(session, event, data, 'compaction-request-count-unknown')
+      if (!compacting.has(data.compactionId)) unknown.add('compaction-boundary-missing')
+      compacting.set(data.compactionId, true)
+    } else if (event.type === 'compaction/end') {
+      if (!compacting.get(data.compactionId) || data.error !== undefined) unknown.add('compaction-request-count-unknown')
+      compacting.delete(data.compactionId)
+    }
+  }
+  if (deliveries.size) unknown.add('delivery-request-association-unproven')
+  if (step || turn !== undefined || compacting.size) unknown.add('request-lifecycle-in-progress')
+  if ([...titleRequests.values()].some(item => item.count > 0 && !item.controlled)) unknown.add('auxiliary-title-request-outcome-missing')
+  if (automaticTitlePending) unknown.add('auxiliary-title-generation-unsettled')
+  return { auxiliary, auxiliaryRequests }
+}
+
 /** 基于锁定 DSH 的持久请求尝试结算计数；不把配置头、Step 或 Token 样本推成请求。 */
 export function measureModelUsage(files: UsageTrace[], options: { attempts?: ModelAttempt[]; requireSessionTrace?: boolean; localModelRoutes?: readonly LocalModelRoute[] } = {}) {
   const unknown = new Set<string>()
@@ -263,106 +374,9 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
   }
   const sessionsWithGraphs = new Set(graphs.flatMap(graph => graph.executions.map(execution => execution.session_id)))
   for (const session of sessions.values()) {
-    const all = [...session.events].sort(([a], [b]) => a - b).map(([, event]) => event)
-    const marker = all.find(event => event.type === 'session/end-seed' && event.data?.inherited === true)
-    if (session.seeded && !marker) { unknown.add('seed-boundary-missing'); continue }
-    const events = marker ? all.filter(event => event.seq! > marker.seq!) : all
-    let previousSeq = marker?.seq ?? -1
-    let turn: number | undefined, nativeRoute: any
-    let step: Step | undefined
-    const deliveries = new Map<number, number>()
-    const compacting = new Map<string, boolean>()
-    const titleRequests = new Map<string, { count: number; controlled: boolean }>()
-    let automaticTitlePending = false
-    function settledRoute(data: any) {
-      const source = data.message?.source
-      // 图调用可能更新同一 Session 的 Header；结算里的实际模型身份优先。
-      if (source?.kind === 'model' && typeof source.provider === 'string' && source.provider
-        && typeof source.model === 'string' && source.model) return { provider: source.provider, model: source.model }
-      if (sessionsWithGraphs.has(session.id)) return undefined
-      const candidates = [...new Map((step?.headers ?? []).map(route => [JSON.stringify(route), route])).values()]
-      return candidates.length === 1 ? candidates[0] : candidates.length === 0 ? nativeRoute : undefined
-    }
-    for (const event of events) {
-      if (event.seq !== previousSeq + 1) unknown.add('session-events-incomplete')
-      previousSeq = event.seq!
-      const data = event.data ?? {}
-      if (event.type === 'request/header' && step?.state === 'open') step.headers.push(data.header?.config)
-      if (event.type === 'session/title' && data.source?.kind === 'fallback') {
-        automaticTitlePending = true
-      } else if (event.type === 'session/title' && data.source?.kind === 'user') {
-        automaticTitlePending = false
-      } else if (event.type === 'session/title-llm-request') {
-        const controlled = isLocalModelRoute(data.route)
-        if (controlled) automaticTitlePending = false
-        else auxiliaryRequests++
-        const key = JSON.stringify([data.titleProvider, data.messageSeqs, data.route?.provider, data.route?.model])
-        const previous = titleRequests.get(key)
-        titleRequests.set(key, { count: (previous?.count ?? 0) + 1, controlled })
-      } else if (event.type === 'session/title' && data.source?.kind === 'provider') {
-        automaticTitlePending = false
-        if (!data.source.model) continue
-        const key = JSON.stringify([data.source.provider, data.messageSeqs, data.source.model.provider, data.source.model.model])
-        const pending = titleRequests.get(key)
-        if (!pending?.count) unknown.add('auxiliary-title-request-boundary-missing')
-        else {
-          pending.count--
-          if (settle(session, event, data.source.model, 'auxiliary-title-invocation-unproven') === 'invoked') auxiliary++
-        }
-      } else if (event.type === 'turn/start') {
-        if (turn !== undefined || step) unknown.add('turn-boundary-invalid')
-        turn = data.turn
-      } else if (event.type === 'step/start') {
-        if (step || turn !== data.turn) unknown.add('step-boundary-invalid')
-        step = { turn: data.turn, step: data.step, startSeq: event.seq!, state: 'open', headers: [], receipts: [], localOutputs: [] }
-      } else if (event.type === 'session-log-deepseek/delivery-accepted') {
-        if (data.sessionId === session.id && data.sessionFormatVersion === 4 && Number.isSafeInteger(data.throughSeq))
-          deliveries.set(event.seq!, data.throughSeq)
-      } else if (event.type === MODEL_DELIVERY_RECEIPT) {
-        if (step?.state === 'open' && event.ignorable === true) step.receipts.push(data)
-      } else if (event.type === MODEL_LOCAL_OUTPUT_RECEIPT) {
-        if (step?.state === 'open') step.localOutputs.push(event)
-        else unknown.add('local-output-receipt-boundary-invalid')
-      } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
-        if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'open') unknown.add('attempt-boundary-invalid')
-        else {
-          const route = settledRoute(data)
-          const local = matchesLocalOutput(event, step.localOutputs)
-          const { startSeq } = step
-          const deliveryInStep = local && (step.receipts.length > 0 || [...deliveries.keys()].some(seq => seq >= startSeq))
-          const evidence = settle(session, event, route, 'attempt-invocation-unproven', local && !deliveryInStep)
-          if (step.localOutputs.length && !local) unknown.add('local-output-receipt-unproven')
-          if (local && (deliveryInStep || evidence === 'invoked')) unknown.add('model-invocation-evidence-conflict')
-          if (evidence === 'invoked') reconcileDelivery(event, step, deliveries)
-          nativeRoute = route
-          step.state = event.type === 'assistant/message' ? 'message' : 'attempt'
-        }
-      } else if (event.type === 'llm/retry') {
-        if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'attempt') unknown.add('retry-boundary-invalid')
-        else step.state = 'retry' // 本地 adapter 错误也可重试；重试事件不补造模型调用。
-      } else if (event.type === 'llm/retry-started') {
-        if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'retry') unknown.add('retry-boundary-invalid')
-        else { step.state = 'open'; step.startSeq = event.seq!; step.headers = []; step.receipts = []; step.localOutputs = [] }
-      } else if (event.type === 'step/end') {
-        if (!step || step.turn !== data.turn || step.step !== data.step || step.state === 'open') unknown.add('attempt-settlement-missing')
-        step = undefined
-      } else if (event.type === 'turn/end') {
-        if (turn !== data.turn || step) unknown.add('turn-boundary-invalid')
-        turn = undefined
-      } else if (event.type === 'compaction/start') compacting.set(data.compactionId, false)
-      else if (event.type === 'compaction/summary') {
-        settle(session, event, data, 'compaction-request-count-unknown')
-        if (!compacting.has(data.compactionId)) unknown.add('compaction-boundary-missing')
-        compacting.set(data.compactionId, true)
-      } else if (event.type === 'compaction/end') {
-        if (!compacting.get(data.compactionId) || data.error !== undefined) unknown.add('compaction-request-count-unknown')
-        compacting.delete(data.compactionId)
-      }
-    }
-    if (deliveries.size) unknown.add('delivery-request-association-unproven')
-    if (step || turn !== undefined || compacting.size) unknown.add('request-lifecycle-in-progress')
-    if ([...titleRequests.values()].some(item => item.count > 0 && !item.controlled)) unknown.add('auxiliary-title-request-outcome-missing')
-    if (automaticTitlePending) unknown.add('auxiliary-title-generation-unsettled')
+    const native = measureNativeSession(session, sessionsWithGraphs.has(session.id), unknown, settle)
+    auxiliary += native.auxiliary
+    auxiliaryRequests += native.auxiliaryRequests
   }
   // 图事实用全局 attempt ID 合并生命周期；重复回执和重复导出不会再次收费。
   const attempts = new Map<string, ModelAttempt[]>()
