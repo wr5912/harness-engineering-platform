@@ -373,7 +373,6 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     }
     throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
-  const buildPnpm = process.env.HEP_PNPM || nativePnpm
   const python = await selectRuntimePython(programRoot, input.arch, input.python, hooks)
   let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot, input.imageId)
   const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot, imageId: input.imageId }, hooks)
@@ -384,9 +383,9 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const dependencyRoots = [...programDependencyProjects.map(directory => join(programRoot, directory)), join(home, profile)]
   const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'),
     ...dependencyRoots.flatMap(source => dependencyFiles(source).map(file => join(source, file)))].filter(existsSync)
-  const pnpmDigest = (executable: string) => sha256File(join(pnpmPackageRoot(executable), 'package.json'))
+  const pnpmDigest = sha256File(join(pnpmPackageRoot(nativePnpm), 'package.json'))
   const digest = () => JSON.stringify({ format: 4, arch: input.arch, image: image.id, python, node: process.version,
-    pnpm: pnpmDigest(nativePnpm), buildPnpm: pnpmDigest(buildPnpm), contracts: contracts.map(file => sha256File(file)) })
+    pnpm: pnpmDigest, buildPnpm: pnpmDigest, contracts: contracts.map(file => sha256File(file)) })
   const ready = join(assetsDir, 'prepared.json')
   if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) {
     try {
@@ -414,13 +413,15 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     finally { run('docker', ['rm', container]) }
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机准备平台和管理 Profile 的 Node 依赖' })
     // Profile 的生命周期子进程也应通过统一具名转发器使用原生版本。
-    const profileNode = process.env.HEP_NODE || process.execPath
-    const profileEnvironment = { ...process.env, HEP_NODE: profileNode, HEP_PNPM: nativePnpm,
-      PATH: [join(programRoot, 'platform/bin'), dirname(profileNode), process.env.PATH ?? ''].join(delimiter),
+    const buildNode = process.env.HEP_NODE || process.execPath
+    const buildEnvironment = { ...process.env, HEP_NODE: buildNode, HEP_PNPM: nativePnpm,
+      PATH: [dirname(buildNode), dirname(nativePnpm), process.env.PATH ?? ''].join(delimiter) }
+    const profileEnvironment = { ...buildEnvironment,
+      PATH: [join(programRoot, 'platform/bin'), buildEnvironment.PATH].join(delimiter),
       npm_config_manage_package_manager_versions: 'false',
       ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}) }
     for (const [pnpm, environment, source, target, installOptions] of [
-      ...programDependencyProjects.map(directory => [buildPnpm, process.env, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
+      ...programDependencyProjects.map(directory => [nativePnpm, buildEnvironment, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
       [nativePnpm, profileEnvironment, join(home, profile), join(staging, 'data/.hep/state/platform-home', profile), [existsSync(join(home, profile, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile']] as const,
     ]) {
       for (const name of dependencyFiles(source)) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))

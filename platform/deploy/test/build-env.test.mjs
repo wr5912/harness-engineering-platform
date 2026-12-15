@@ -67,10 +67,14 @@ test('精简 Node 旁无 npm 时跳过无法运行的系统入口并使用兼容
 
 test('全新打包机无真实 pnpm/Node依赖时自动准备，完整锁与全部声明依赖就绪后离线复用', async t => {
   const f = fixture(t)
+  const inheritedPnpm = join(f.directory, 'older/pnpm')
+  write(inheritedPnpm, '#!/bin/sh\nif [ "$1" = --version ]; then echo 10.30.3; else exit 88; fi\n', 0o755)
+  f.env.HEP_PNPM = inheritedPnpm
+  f.env.PATH = `${dirname(inheritedPnpm)}:${f.env.PATH}`
   await prepareBuildEnvironment('release-plan', f.root, f.env)
   const selected = join(f.root, '.hep/state/toolchain/pnpm/11.28.5/node_modules/pnpm/bin/pnpm.cjs')
   assert.equal(f.env.HEP_PNPM, selected)
-  assert.equal(f.env.PATH.split(':')[0], dirname(selected))
+  assert.deepEqual(f.env.PATH.split(':').slice(0, 2), [f.bin, dirname(selected)])
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build'])
   assert.ok(f.rows()[0].args.includes('pnpm@11.28.5'))
   assert.deepEqual(f.rows()[1].args, ['install', '--frozen-lockfile'])
@@ -102,7 +106,7 @@ test('依赖安装失败保留非零结果，同一入口重试可恢复且不�
 
 test('离线缺失构建前置明确失败，不联网；安装及非构建命令不准备依赖', async t => {
   const f = fixture(t)
-  await assert.rejects(prepareBuildEnvironment('release-plan', f.root, { ...f.env, HEP_OFFLINE: '1' }), /离线环境缺少可用的 pnpm/)
+  await assert.rejects(prepareBuildEnvironment('release-plan', f.root, { ...f.env, HEP_OFFLINE: '1' }), /离线环境缺少锁定的 pnpm@11\.28\.5/)
   for (const command of ['install', 'verify', 'runtime-image-list', '--help']) await prepareBuildEnvironment(command, f.root, f.env)
   assert.deepEqual(f.rows(), [])
   assert.equal(existsSync(join(f.root, '.hep/state/toolchain')), false)

@@ -208,15 +208,12 @@ function dependenciesReady(root: string): boolean {
 /** 构建前置只在打包机准备；安装与运行沿用包内环境，不在目标机下载。 */
 export async function prepareBuildEnvironment(command: string, programRoot: string, environment: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!buildCommands.has(command)) return
-  const root = resolve(programRoot), version = lockedPnpmVersion(root)
-  let selected = environment.HEP_PNPM
-  if (!compatiblePnpm(selected, root, offlinePnpmEnvironment(environment))) selected = preparedPnpm(root, environment)
-  if (!selected) {
-    if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少可用的 pnpm，请先在打包机联网准备构建依赖')
-    selected = await installPrivatePnpm(root, version, environment)
-  }
+  const root = resolve(programRoot)
+  const inherited = environment.HEP_PNPM
+  const selected = command === 'lfx-prepare' && compatiblePnpm(inherited, root, offlinePnpmEnvironment(environment))
+    ? inherited : await prepareNativePnpm(root, environment)
   environment.HEP_PNPM = selected
-  environment.PATH = `${dirname(selected)}${delimiter}${environment.PATH ?? ''}`
+  environment.PATH = [dirname(environment.HEP_NODE || process.execPath), dirname(selected), environment.PATH].filter(Boolean).join(delimiter)
   if (!dependenciesReady(root)) {
     if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少与当前锁匹配的插件依赖，请在打包机联网准备后重新打包')
     console.error('hep: 正在按锁准备完整平台插件依赖（pnpm install --frozen-lockfile）')
