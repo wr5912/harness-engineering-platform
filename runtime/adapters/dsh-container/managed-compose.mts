@@ -139,6 +139,10 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   delete compose['x-hep-web-patches']
   const patches = analysisWorkspace || nativeHome ? declared.filter(path => !path.startsWith('${DSH_MANAGED_PATCH:')) : declared
   if (analysisWorkspace && patches.length !== declared.length - 1) throw new Error('Compose 模板缺少业务 managed patch')
+  if (analysisWorkspace) {
+    const mountedWeb = patches.indexOf(compatibility + '/web-base-path.patch.yml')
+    if (mountedWeb >= 0) patches.splice(mountedWeb, 1)
+  }
   if (options.scheduleCompat) patches.push('/opt/dsh-adapter/schedule-compat/cordis.patch.yml')
   if (assetLoadDirectory) patches.push('/opt/dsh-adapter/instance-load.patch.yml')
   if (options.unsafeNoAuth) patches.push(compatibility + '/web-unsafe-no-auth.patch.yml')

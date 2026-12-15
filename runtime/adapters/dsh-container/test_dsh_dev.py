@@ -1199,6 +1199,8 @@ class TestEvaluationModeContract:
             assert any(mount["target"] == "/work/evaluation-run" and mount["read_only"]
                        for mount in yaml.safe_load(rendered)["services"]["dsh"]["volumes"])
             assert ("${DSH_EVALUATION_PATCH") in (rendered)
+            assert "/opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml" not in rendered
+            assert dev.instance_web_base_path(self.contract(), "analysis", validated) == "/"
             analysis_patch = (ADAPTER / "evaluation-registry.patch.yml").read_text(encoding="utf-8")
             assert ("- id: tool-fs\n  disabled: false") in (analysis_patch)
             assert ("- id: tool-fs-search\n  disabled: false") in (analysis_patch)

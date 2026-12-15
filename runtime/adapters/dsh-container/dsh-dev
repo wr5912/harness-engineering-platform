@@ -111,6 +111,15 @@ def current_web_base_path() -> str:
     return strict_json(sites_config(REPO))["assistant"]
 
 
+def instance_web_base_path(contract: dict, name: str, analysis_workspace: str | None) -> str:
+    """独立复核通过回环地址使用 DSH 原生的根入口登录。"""
+    if analysis_workspace:
+        return "/"
+    if contract.get("business_control"):
+        return f"/agents/{contract['agent_id']}/instances/{name}/"
+    return current_web_base_path()
+
+
 def instance_base_url(manifest: dict) -> str:
     """旧状态没有基址时继续按原来的根路径运维。"""
     return f"http://127.0.0.1:{manifest['port']}{manifest.get('web_base_path', '/')}"
@@ -1798,7 +1807,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
     project = project_name(name)
     fallback_origin = (legacy_fallback_origin(read_instance_compose(target / "compose.yaml"), project, current[1].get("image_id"))
                        if current and image_id else None)
-    health_path = f"/agents/{contract['agent_id']}/instances/{name}/" if contract.get("business_control") else current_web_base_path()
+    health_path = instance_web_base_path(contract, name, analysis_workspace)
     rendered = render_compose(
         template,
         mode=mode,
@@ -1908,7 +1917,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "image_platform": contract["image"].get("platform"),
         "adapter_root": str(ADAPTER),
         "web_adapter_root": str(WEB_ADAPTER),
-        "web_base_path": f"/agents/{contract['agent_id']}/instances/{name}/" if business else current_web_base_path(),
+        "web_base_path": health_path,
         "sites_config_file": str(sites_config(REPO)),
         **({"runtime_environment_secret": RUNTIME_ENV_SECRET_FILE} if "runtime_environment_values" in contract else {}),
         **({"runtime_environment_sources": contract["runtime_environment_sources"]} if "runtime_environment_sources" in contract else {}),
@@ -2463,7 +2472,7 @@ def build_plan(args: argparse.Namespace, contract: dict, project_origin: dict | 
     if environment is None:
         environment = declared_runtime_environment(contract, analysis_workspace)
     missing = [name for name in required_names if not environment.get(name)]
-    base_path = f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path()
+    base_path = instance_web_base_path(contract, args.name, analysis_workspace)
     plan = {
         "schema_version": "2.1",
         "name": args.name,
@@ -4258,11 +4267,11 @@ def start_web_instance(args: argparse.Namespace, contract: dict, identity: dict,
     # `docker compose up -d` 返回 0 只说明命令成功，不说明容器在运行：容器可能立刻退出。
     report_startup_stage(args, "service-readiness")
     containers = wait_for_service(args.name, "dsh")
-    business_base = f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path()
+    base_path = instance_web_base_path(contract, args.name, args.analysis_workspace)
     report = {"name": args.name, "container_name": container_name(args.name),
               "project": project_name(args.name), "port": args.port,
-              "web_base_path": business_base,
-              **({} if contract.get("business_control") else {"base_url": f"http://127.0.0.1:{args.port}{business_base}"}),
+              "web_base_path": base_path,
+              **({} if contract.get("business_control") else {"base_url": f"http://127.0.0.1:{args.port}{base_path}"}),
               "state_dir": str(target), "agent_id": contract["agent_id"],
               **({"source_ref": contract["source_ref"]} if contract.get("source_ref") else {}),
               **({"mcp_fixture": contract["mcp_fixture"]} if contract.get("mcp_fixture") else {}),
@@ -5591,7 +5600,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             dependency_mounts=runtime_mounts(contract, analysis_workspace, instance_dir(args.name) / "dsh-home/private"),
             workspace_env=Path(contract["workspace"], ".env").is_file() if not analysis_workspace else False,
             evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
-            health_path=f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path(),
+            health_path=instance_web_base_path(contract, args.name, analysis_workspace),
             runtime_secret="runtime_environment_values" in contract,
             profile_modules=profile_modules.get("directory"),
             native_home=contract.get("native_home") if not analysis_workspace else None,
