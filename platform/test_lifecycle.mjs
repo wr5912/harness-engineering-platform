@@ -547,9 +547,11 @@ if (process.argv[3] === 'start') {
 
 async function finishInitialization(f, operation, minimumProbes = 2) {
   const probes = f.health.replace(/\.txt$/, '.probes')
-  for (let n = 0; n < 120; n++) {
-    if (existsSync(probes) && readFileSync(probes, 'utf8').split('\n').filter(mode => mode === 'initializing').length >= minimumProbes) break
-    if (n === 119) assert.fail(`未观测到重复的初始化探测：${JSON.stringify(await operation)}`)
+  let completed
+  void operation.then(result => { completed = result })
+  // 等待实际探测或夹具子进程退出，给启动预检与探针使用同一个进程超时。
+  while (!existsSync(probes) || readFileSync(probes, 'utf8').split('\n').filter(mode => mode === 'initializing').length < minimumProbes) {
+    if (completed) assert.fail(`未观测到重复的初始化探测：${JSON.stringify(completed)}`)
     await delay(25)
   }
   // 原子切换由夹具返回的 HTTP 阶段，避免探针读到临时空文件。

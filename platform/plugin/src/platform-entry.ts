@@ -79,6 +79,24 @@ export function validatePlatformEntryUrl(assetRoot: string, configured: string):
   return url.href
 }
 
+/** 根路径可能已转向登录页，平台扩展仍需通过同一站点的健康探针。 */
+export async function platformHttpPhase(url: string, timeoutMs = 1000): Promise<'running' | 'initializing' | 'unavailable'> {
+  if (!timeoutMs) return 'unavailable'
+  try {
+    const options = { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) } as const
+    const response = await fetch(url, options)
+    void response.body?.cancel().catch(() => {})
+    if (![200, 302, 303].includes(response.status)) return 'unavailable'
+    if (response.headers.get('x-harness-bootstrap')) return 'initializing'
+    const health = await fetch(new URL('healthz', url), options)
+    if (!health.ok || !health.headers.get('content-type')?.startsWith('application/json')) {
+      void health.body?.cancel().catch(() => {})
+      return 'unavailable'
+    }
+    return (await health.json())?.alive === true ? 'running' : 'unavailable'
+  } catch { return 'unavailable' }
+}
+
 export function processBirth(pid: number): string | undefined {
   try {
     const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1)!.split(' ')

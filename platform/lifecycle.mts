@@ -7,7 +7,10 @@ import { isIP } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { appliedPlatform, businessAgentsRoot, defaultAssetRoot, workspaceIdentity } from './plugin/src/workspace.ts'
-import { ownsLocalAddress, platformAddressArgs, platformBasePath, platformEntryProjectionPath, processBirth, publishPlatformEntry, validatePlatformEntryUrl } from './plugin/src/platform-entry.ts'
+import {
+  ownsLocalAddress, platformAddressArgs, platformBasePath, platformEntryProjectionPath, platformHttpPhase,
+  processBirth, publishPlatformEntry, validatePlatformEntryUrl,
+} from './plugin/src/platform-entry.ts'
 import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
@@ -156,23 +159,6 @@ function validateReadyTimeout(timeoutMs: number) {
 
 function remainingReadyTime(deadline: number, max = 1000): number {
   return Math.max(0, Math.min(max, Math.ceil(deadline - performance.now())))
-}
-
-async function httpPhase(url: string, timeoutMs = 1000): Promise<'running' | 'initializing' | 'unavailable'> {
-  if (!timeoutMs) return 'unavailable'
-  try {
-    const options = { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) } as const
-    const response = await fetch(url, options)
-    void response.body?.cancel().catch(() => {})
-    if (![200, 302, 303].includes(response.status)) return 'unavailable'
-    if (response.headers.get('x-harness-bootstrap')) return 'initializing'
-    const health = await fetch(new URL('healthz', url), options)
-    if (!health.ok || !health.headers.get('content-type')?.startsWith('application/json')) {
-      void health.body?.cancel().catch(() => {})
-      return 'unavailable'
-    }
-    return (await health.json())?.alive === true ? 'running' : 'unavailable'
-  } catch { return 'unavailable' }
 }
 
 function routeSourceIPv4(): string | undefined {
@@ -431,7 +417,7 @@ function insideService(autostartService: string): boolean {
   try { return readFileSync('/proc/self/cgroup', 'utf8').split('\n').some(line => line.endsWith('/' + autostartService)) }
   catch { return false }
 }
-function acceptsHttpPhase(phase: Awaited<ReturnType<typeof httpPhase>>, full: boolean): phase is 'running' | 'initializing' {
+function acceptsHttpPhase(phase: Awaited<ReturnType<typeof platformHttpPhase>>, full: boolean): phase is 'running' | 'initializing' {
   return phase === 'running' || !full && phase === 'initializing'
 }
 
@@ -442,7 +428,7 @@ async function waitForService(dataRoot: string, timeoutMs = defaultReadyTimeoutM
   while (remainingReadyTime(deadline)) {
     const state = managedState(dataRoot)
     if (state && (full || state.phase !== 'starting') && ownsPort(state.pid, state.host, state.port)) {
-      const phase = await httpPhase(state.url, remainingReadyTime(deadline))
+      const phase = await platformHttpPhase(state.url, remainingReadyTime(deadline))
       if (acceptsHttpPhase(phase, full) && processBirth(state.pid) === state.birth) return full ? { ...state, phase } : state
     }
     const remaining = remainingReadyTime(deadline)
@@ -470,7 +456,7 @@ async function waitForExistingProcess(state: State, timeoutMs: number) {
   const deadline = performance.now() + timeoutMs
   while (remainingReadyTime(deadline)) {
     if (processBirth(state.pid) !== state.birth) throw new Error(`平台启动失败：原受管进程已退出；日志：${state.log}`)
-    if (ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url, remainingReadyTime(deadline)) === 'running'
+    if (ownsPort(state.pid, state.host, state.port) && await platformHttpPhase(state.url, remainingReadyTime(deadline)) === 'running'
       && processBirth(state.pid) === state.birth) return
     await delay(remainingReadyTime(deadline, 100))
   }
@@ -524,7 +510,7 @@ export async function restoreManagedProcess(original: State, command: string[], 
       const deadline = performance.now() + timeout
       while (remainingReadyTime(deadline)) {
         checkProcess()
-        if (ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url, remainingReadyTime(deadline)) === 'running') {
+        if (ownsPort(state.pid, state.host, state.port) && await platformHttpPhase(state.url, remainingReadyTime(deadline)) === 'running') {
           checkProcess()
           recordPlatformReadiness(state, 'running')
           return state
@@ -654,7 +640,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const instanceRuntimeCheck = readInstanceRuntime(dataRoot)
     const state = managedState(dataRoot)
     let status = state ? 'starting' : 'stopped'
-    if (state && ownsPort(state.pid, state.host, state.port)) status = await httpPhase(state.url)
+    if (state && ownsPort(state.pid, state.host, state.port)) status = await platformHttpPhase(state.url)
     const owner = serviceOwner(dataRoot) ? 'systemd' : 'direct'
     const logSource = owner === 'systemd' ? `journalctl --user -u ${autostartService}` : state?.log
     const runtimeNodeHeapMb = state ? processHeapMb(state.pid) : undefined
@@ -714,7 +700,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       || explicitHeap && existing.nodeHeapMb !== nodeHeapMb)) throw new Error('平台运行设置已变化；请用 restart 应用，原进程已保留')
     if (command === 'start' && existing) {
       if (readyTimeoutMs !== undefined) await waitForExistingProcess(existing, readyTimeoutMs)
-      else if (!ownsPort(existing.pid, existing.host, existing.port) || await httpPhase(existing.url) === 'unavailable') throw new Error(`平台进程仍在运行但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
+      else if (!ownsPort(existing.pid, existing.host, existing.port) || await platformHttpPhase(existing.url) === 'unavailable') throw new Error(`平台进程仍在运行但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
       await reportBusinessDiagnostics(dataRoot, 'images')
       console.log(`平台已启动：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}`)
       return 0
@@ -748,11 +734,11 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       if (existing.url !== address!.url) throw new Error(`平台已使用 ${existing.url} 启动；请用 restart 修改地址`)
       if ((existing.publicUrl ?? existing.url) !== address!.publicUrl) throw new Error('平台公开入口已变化；请用 restart 应用地址')
       if (explicitHeap && existing.nodeHeapMb !== nodeHeapMb) throw new Error('Node.js 堆上限需要重启生效；请用 restart --max-old-space-size 修改，原平台进程已保留')
-      let phase: Awaited<ReturnType<typeof httpPhase>> = 'running'
+      let phase: Awaited<ReturnType<typeof platformHttpPhase>> = 'running'
       if (readyTimeoutMs !== undefined) await waitForExistingProcess(existing, readyTimeoutMs)
       else {
         if (!ownsPort(existing.pid, existing.host, existing.port)) throw new Error(`平台进程仍在启动但尚未监听；请检查日志 ${existing.log}`)
-        phase = await httpPhase(existing.url)
+        phase = await platformHttpPhase(existing.url)
         if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
       }
       if (existing.phase === 'starting' || existing.phase === 'initializing' && phase === 'running') recordPlatformReadiness(existing, phase)
@@ -813,7 +799,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       while (remainingReadyTime(deadline)) {
         await checkProcess()
         if (ownsPort(state.pid, state.host, state.port)) {
-          const phase = await httpPhase(state.url, remainingReadyTime(deadline))
+          const phase = await platformHttpPhase(state.url, remainingReadyTime(deadline))
           if (acceptsHttpPhase(phase, readyTimeoutMs !== undefined)) {
             await checkProcess()
             recordPlatformReadiness(state, phase)
