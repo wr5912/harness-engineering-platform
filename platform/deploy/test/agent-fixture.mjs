@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { collectEntries, writeChecksums } from '../manifest.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
+import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
+import { standaloneAdapterFiles } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 export function write(path, text, mode) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, mode ? { mode } : {}) }
@@ -52,7 +54,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   write(join(program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
   symlinkSync(new URL('../../../runtime/adapters/dsh-container/dsh-dev.mts', import.meta.url), join(program, 'runtime/adapters/dsh-container/dsh-dev.mts'))
   symlinkSync(new URL('../../../runtime/adapters/dsh-container/runtime-environment.mts', import.meta.url), join(program, 'runtime/adapters/dsh-container/runtime-environment.mts'))
-  for (const name of ['mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
+  for (const name of ['mcp-manager.js', 'business-runtime.js', ...standaloneAdapterFiles]) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
   writeRuntimeProjection(program)
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
   write(join(program, 'runtime/adapters/dsh-web/lib/container-webserver.mjs'), 'export {}\n')
@@ -86,6 +88,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   const resourceManifest = { schemaVersion: 1, arch, createdAt: '2026-10-29T00:00:00Z', image: { tag, id: `sha256:${imageId}`, arch, fingerprint, archive: 'images/dsh-runtime.tar' }, docker: { files: collectEntries(join(resources, 'docker')) }, dependencies: [] }
   write(join(resources, 'resources.json'), JSON.stringify(resourceManifest))
   write(join(data, '.hep/state/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', previousByInstance: {}, selected: { ...resourceManifest.image, role } }))
+  const platformArchive = retainPlatformRuntimeArchive(data, { id: `sha256:${imageId}`, arch, fingerprint }, join(resources, 'images/dsh-runtime.tar'))
   write(join(program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: {} }))
   catalog({ program })
   const beforePath = process.env.PATH, bin = join(root, 'audit-bin'), trace = join(root, 'audit-calls.jsonl')
@@ -113,7 +116,8 @@ if (args[0] === 'image' && args[1] === 'inspect') {
 `, 0o755)
   process.env.PATH = bin + ':' + beforePath
   t.after(() => { process.env.PATH = beforePath })
-  return { root, candidate, program, data, business, resources, out, id, trace, input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }
+  return { root, candidate, program, data, business, resources, out, id, trace, platformArchive,
+    input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }
 }
 
 export function writeLockedDshPeers(t, program, dependencies) {

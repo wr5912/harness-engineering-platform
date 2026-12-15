@@ -5,6 +5,7 @@ import { parseEnv } from 'node:util'
 import { workspaceLocalPath } from '../../../paths.mts'
 import type { RuntimeBundleOptions } from './index.mts'
 import { DEFAULT_INSTANCE_START } from '../../../env/schema.mts'
+import { standaloneAdapterFiles } from '../../../../runtime/adapters/dsh-container/runtime-role.mts'
 
 export function nodeForTarget(programRoot: string, arch: 'amd64' | 'arm64') {
   if ((arch === 'amd64' ? 'x64' : 'arm64') === process.arch) return process.execPath
@@ -35,12 +36,19 @@ export function writeRuntimeEntrypoint(staging: string, programRoot: string, arc
   chmodSync(join(staging, 'dsh-dev'), 0o755)
 }
 
-/** 通用适配器在标准镜像内；归档只带 Harness、入口和现场配置。 */
+export function copyStandaloneAdapter(staging: string, programRoot: string) {
+  const adapter = join(staging, 'runtime/standalone-adapter')
+  mkdirSync(adapter, { recursive: true })
+  for (const file of standaloneAdapterFiles) copyFileSync(join(programRoot, 'platform/plugin/lib', file), join(adapter, file))
+}
+
+/** 独立入口和预构建适配器随包交付，基础运行环境使用平台的标准镜像。 */
 export async function writeCompactRuntime(staging: string, options: RuntimeBundleOptions) {
   if (!options.programRoot) throw new Error('运行包需要明确的平台程序根')
   if (!options.imageId) throw new Error('独立运行包缺少不可变 Runtime Image ID')
   mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
   writeRuntimeEntrypoint(staging, options.programRoot, options.arch)
+  copyStandaloneAdapter(staging, options.programRoot)
   copyFileSync(join(options.programRoot, 'platform/deploy/agent/runtime/config.README.md'), join(staging, 'config/README.md'))
   writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./dsh-dev up --replace；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint ?? ''}\n# AGENT_PORT=${DEFAULT_INSTANCE_START}\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
   const harness = options.harnessRoot ?? join(staging, 'harness')
@@ -59,6 +67,10 @@ export async function writeCompactRuntime(staging: string, options: RuntimeBundl
   const deployment = parseEnv(readFileSync(join(staging, 'config/deployment.env'), 'utf8'))
   if (deployment.AGENT_ID !== options.agentId || deployment.AGENT_PROFILE !== (options.profile ?? 'web')) {
     throw new Error('公开部署环境不能改变独立包的 AGENT_ID 或 AGENT_PROFILE')
+  }
+  if (deployment.AGENT_ARCH !== options.arch || deployment.IMAGE_ID !== options.imageId
+    || deployment.IMAGE_FINGERPRINT !== (options.imageFingerprint ?? '')) {
+    throw new Error('公开部署环境不能改变平台标准 Runtime 的架构、Image ID 或构建指纹')
   }
 }
 

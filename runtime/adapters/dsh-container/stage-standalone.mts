@@ -3,10 +3,10 @@ import { execFileSync } from 'node:child_process'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { preparedBuildNpm } from '../../../platform/build-env.mts'
-import { readRuntimeRole, runtimeDependenciesForRole, standaloneNativeHomeVersion } from './runtime-role.mts'
+import { readRuntimeRole, runtimeDependenciesForRole, standaloneAdapterFiles, standaloneNativeHomeVersion } from './runtime-role.mts'
 import type { RuntimeRole } from './runtime-role.mts'
 
-export const runtimeFiles = ['standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js', 'model-binding-runtime.js']
+export const runtimeFiles = standaloneAdapterFiles
 export const sdkFiles = ['sdk-runner.mts', 'sdk-preset.mts', 'sdk-profile.patch.yml', 'sdk-module-links.mts', 'prepare-verification-home.mjs', 'runtime-packages.mjs', 'profile-bundles.mjs', 'runtime-environment.mts']
 export function stageStandalone(target: string, program = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), role: RuntimeRole = 'standalone') {
   mkdirSync(target, { recursive: true })

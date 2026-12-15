@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, sdkLaunch, webLaunch } from './instance-compose.mts'
 import type { NativeStandalonePaths } from '../../../platform/plugin/src/standalone/source.ts'
+import { standaloneAdapterFiles } from './runtime-role.mts'
 
 export const standaloneRuntime = '/opt/dsh-standalone'
 export const standaloneBootstrap = standaloneRuntime + '/standalone-bootstrap.js'
@@ -23,6 +24,7 @@ export interface StandaloneLaunch {
   writable: boolean
   offlineKnowledge?: boolean
   nativeHome?: NativeStandalonePaths
+  bundledAdapter?: boolean
 }
 
 export function standaloneUrl(host: string, port: number) {
@@ -34,8 +36,10 @@ const bind = (source: string, target: string, readOnly = true) => ({
   type: 'bind', source: escape(source), target, read_only: readOnly, bind: { create_host_path: false },
 })
 
-function standaloneMounts({ root, harness, writable, nativeHome }: StandaloneLaunch, home: string) {
+function standaloneMounts({ root, harness, writable, nativeHome, bundledAdapter }: StandaloneLaunch, home: string) {
   const base = [bind(harness, '/opt/standalone/harness'), bind(harness, '/opt/harness-candidate')]
+  if (bundledAdapter) base.push(...standaloneAdapterFiles.map(file =>
+    bind(join(root, 'runtime/standalone-adapter', file), join(standaloneRuntime, file))))
   if (!nativeHome) base.push(bind(join(harness, 'dsh/workspace'), harnessWorkspacePath))
   base.push(bind(home, standaloneHome, false))
   const project = writable || nativeHome ? bind(join(root, 'state/project-workspace'), projectWorkspacePath, !writable) : undefined

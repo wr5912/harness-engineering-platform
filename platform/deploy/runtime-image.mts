@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { expectedImage, inspectImage, loadImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
+import { retainImportedPlatformArchive } from './runtime-image-archive.mts'
 import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -288,6 +289,7 @@ export function importRuntimeImage(programRoot: string, dataRoot: string, archiv
   // 先按归档自己的 immutable 身份导入，随后按当前合同或显式来源证据验证，不改源码锁。
   const info = loadImageArchive(resolve(archive), { arch })
   const imported = retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile)
+  if (imported.source && !imported.warnings?.length) retainImportedPlatformArchive(dataRoot, info, arch, archive)
   return { schemaVersion: 1, environment, imported }
 }
 export function selectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {

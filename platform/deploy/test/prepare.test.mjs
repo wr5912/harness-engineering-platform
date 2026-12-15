@@ -338,7 +338,7 @@ function releaseFixture(t, arch, role) {
   const pnpm = join(f.root, 'bin/pnpm')
   write(pnpm, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 11.28.5\n', 0o755)
   const invoke = (...args) => spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
-    ...args, '--program-root', f.program, '--data-root', f.data, '--environment', 'test'], {
+    ...args, '--program-root', f.program, '--data-root', f.data, ...(args[0].startsWith('release-') ? ['--environment', 'test'] : [])], {
     encoding: 'utf8', env: { ...process.env, HEP_PYTHON: process.env.HEP_PYTHON || 'python3', HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '1' },
   })
   const run = (...args) => {
@@ -349,7 +349,7 @@ function releaseFixture(t, arch, role) {
   return { ...f, invoke, run }
 }
 
-test('准备命令共享平台默认镜像，拒绝 managed 默认和另一 ID 的归档', t => {
+test('准备命令复用已登记的 managed 镜像，拒绝未登记或其他镜像的归档', t => {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const f = releaseFixture(t, arch, 'managed'), platformArchive = join(f.resources, 'images/dsh-runtime.tar')
   const fingerprints = { managed: 'sha256:' + 'f'.repeat(64), standalone: 'sha256:' + 'a'.repeat(64) }
@@ -382,29 +382,28 @@ else process.exit(91);
   const plan = f.run('release-plan')
   assert.equal(plan.image.role, 'managed')
   assert.deepEqual(plan.agent, { mode: 'offline', resourcesDir: f.resources, imageArchive: platformArchive })
-  for (const kind of ['agent', 'all']) {
-    const refused = f.invoke('release-prepare', '--kind', kind, '--agent-id', 'alpha')
-    assert.equal(refused.status, 1, refused.stderr)
-    assert.match(refused.stderr, /默认标准 Runtime 为 managed.*设为默认/)
-  }
-  assert.equal(sha256File(platformArchive), digest)
+  const wrong = f.invoke('agent-prepare', '--agent-id', 'alpha', '--source', 'business:alpha',
+    '--mode', 'offline', '--image-archive', standaloneArchive)
+  assert.equal(wrong.status, 1, wrong.stderr)
+  assert.match(wrong.stderr, /原始文件.*SHA-256/)
   assert.equal(existsSync(f.trace), false)
+
+  const prepared = f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha')
+  const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
+  assert.equal(prepared.image.id, managed.id)
+  assert.equal(manifest.image.id, managed.id)
+  assert.equal(manifest.image.archiveSha256, digest)
+  assert.equal(sha256File(platformArchive), digest)
 
   const registry = join(f.data, '.hep/state/runtime-images/registry.json')
   const state = JSON.parse(readFileSync(registry, 'utf8'))
-  write(registry, JSON.stringify({ ...state, selected: { id: standalone.id, arch, role: 'standalone', tag: tags.standalone } }))
+  const before = readFileSync(f.trace, 'utf8')
+  write(registry, JSON.stringify({ ...state, selected: { id: standalone.id, arch, role: 'standalone', tag: tags.standalone, fingerprint: fingerprints.standalone } }))
   const conflicting = f.invoke('release-prepare', '--kind', 'all', '--agent-id', 'alpha')
   assert.equal(conflicting.status, 1, conflicting.stderr)
-  assert.match(conflicting.stderr, /镜像 ID 不符/)
+  assert.match(conflicting.stderr, /尚未登记原始归档/)
   assert.equal(sha256File(platformArchive), digest)
-  assert.equal(existsSync(f.trace), false)
-
-  write(platformArchive, readFileSync(standaloneArchive))
-  const prepared = f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha')
-  const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
-  assert.equal(prepared.image.id, standalone.id)
-  assert.equal(manifest.image.id, standalone.id)
-  assert.equal(sha256File(platformArchive), sha256File(standaloneArchive))
+  assert.equal(readFileSync(f.trace, 'utf8'), before)
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
   assert.ok(calls.every(args => !['save', 'build', 'pull'].includes(args[0])))
 })

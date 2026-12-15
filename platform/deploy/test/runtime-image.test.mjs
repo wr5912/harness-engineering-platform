@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import test, { after } from 'node:test'
 import { rollbackRuntimeInstance, updateRuntimeInstance } from '../runtime-image.mts'
+import { sha256File, sha256Text } from '../manifest.mts'
+import { platformRuntimeArchive } from '../runtime-image-archive.mts'
 import { prepareResilienceProgram } from '../../test/resilience-program.mts'
 
 const repo = new URL('../../..', import.meta.url).pathname
@@ -288,13 +290,24 @@ process.stdout.write(execFileSync(${JSON.stringify(process.execPath)},args));
 
 test('显式构建证据固定旧标准版本，选择不受当前源码指纹变化影响', t => {
   const old = metadata('b', 'hep_standard_image:old')
+  const configuration = JSON.stringify({ architecture: old.Architecture, os: old.Os, config: old.Config })
+  old.Id = 'sha256:' + sha256Text(configuration)
   const f = fixture(t, [old], { load: old.RepoTags })
+  const archive = join(f.root, 'runtime.tar')
+  const files = join(f.root, 'runtime')
+  const configPath = old.Id.slice(7) + '.json'
+  mkdirSync(files)
+  writeFileSync(join(files, configPath), configuration)
+  writeFileSync(join(files, 'manifest.json'), JSON.stringify([{ Config: configPath, RepoTags: old.RepoTags, Layers: [] }]))
+  execFileSync('tar', ['-C', files, '-cf', archive, 'manifest.json', configPath])
   const evidence = join(f.root, 'build.json')
   writeFileSync(evidence, JSON.stringify({ build_status: 'pass', local_image_id: old.Id, platform: 'linux/amd64', image_build_fingerprint: id('b'),
     source_commit: '1'.repeat(40), source_tree: '2'.repeat(40), image_input_digests: { Dockerfile: id('c') } }))
-  const imported = f.call('runtime-image-import', ['--archive', join(f.root, 'runtime.tar'), '--evidence', evidence, '--arch', 'amd64'])
+  const imported = f.call('runtime-image-import', ['--archive', archive, '--evidence', evidence, '--arch', 'amd64'])
   assert.equal(imported.imported.id, old.Id)
   assert.equal(imported.imported.source.kind, 'build-evidence')
+  const retained = platformRuntimeArchive(f.root, { id: old.Id, arch: 'amd64', fingerprint: id('b') })
+  assert.equal(sha256File(retained.path), sha256File(archive))
   const selected = f.call('runtime-image-select', ['--image', old.Id, '--arch', 'amd64'])
   assert.equal(selected.selected.id, old.Id)
   const report = f.call('runtime-image-list', ['--arch', 'amd64'])

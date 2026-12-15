@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
+import { collectEntries, sha256File, sha256Text, verifyEntries } from '../manifest.mts'
 import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
@@ -23,6 +23,8 @@ import { preparedBuildNpm } from '../../build-env.mts'
 import { candidateDigest, candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { processBirth } from '../../plugin/src/platform-entry.ts'
 import { nativeHarnessContractPath } from '../../plugin/src/business-asset-contract.ts'
+import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
+import { standaloneAdapterFiles } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 
 import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
 
@@ -80,6 +82,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   restoreWorkspaceBusinessOutputs(installed, head, verifyWorkspaceBusinessOutputs(media, manifest), f.business)
   restoreWorkspaceBusinessArtifacts(f.business, installed, inspectWorkspaceBusinessArtifacts(media, manifest))
   write(join(installed, '.hep/state/runtime-images/registry.json'), readFileSync(join(f.data, '.hep/state/runtime-images/registry.json')))
+  retainPlatformRuntimeArchive(installed, f.platformArchive, f.platformArchive.path, f.platformArchive.sha256)
   const input = { ...f.input, assetRoot: installed, experimentId: selector }
   const one = inspectAgentSnapshot(input)
   const two = inspectAgentSnapshot({ ...input, experimentId: `business:alpha/variants/VAR-two@${fixed}` })
@@ -319,8 +322,8 @@ test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留�
 })
 
 test('独立包 CLI 离线缺少 Runtime 时不构建、不联网且不留下半包', t => {
-  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar'), pnpm = join(f.root, 'tools/pnpm'), trace = f.trace
-  rmSync(archive)
+  const f = fixture(t), pnpm = join(f.root, 'tools/pnpm'), trace = f.trace
+  rmSync(f.platformArchive.path)
   write(pnpm, '#!/bin/sh\necho "unexpected-pnpm" >&2\nexit 90\n', 0o755)
   write(join(f.root, 'audit-bin/docker'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(trace)}, JSON.stringify(process.argv.slice(2))+'\\n');process.exit(91)\n`, 0o755)
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
@@ -332,42 +335,50 @@ test('独立包 CLI 离线缺少 Runtime 时不构建、不联网且不留下半
     encoding: 'utf8', env: { ...process.env, HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '0' },
   })
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /平台默认标准 Runtime 镜像 sha256:.*linux\/amd64.*--image-archive/)
+  assert.match(result.stderr, /原始文件/)
   assert.doesNotMatch(result.stderr, /unexpected-pnpm|unexpected-platform-build/)
-  const dockerCalls = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
-  const id = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8')).image.id
-  assert.deepEqual(dockerCalls, [['image', 'inspect', id]])
+  assert.equal(existsSync(trace), false)
   assert.equal(existsSync(join(f.resources, 'resources.json')), true)
   assert.equal(existsSync(join(f.out, 'manifest.json')), false)
   assert.equal(existsSync(f.out) && readdirSync(f.out).some(name => name.endsWith('.partial')), false)
 })
 
-test('独立包复用平台默认的本机镜像，临时归档随导出清理', async t => {
+test('独立包复用平台原始归档，导出过程无需 Docker save', async t => {
   const f = fixture(t)
-  const archive = join(f.resources, 'images/dsh-runtime.tar'), docker = join(f.root, 'audit-bin/docker')
-  const saved = join(f.root, 'local-runtime.tar')
-  write(saved, readFileSync(archive))
+  const archive = join(f.resources, 'images/dsh-runtime.tar')
   rmSync(archive)
-  const command = readFileSync(docker, 'utf8')
-  write(docker, command.replace("if (args[0] === 'image'", `if (args[0] === 'save') fs.copyFileSync(${JSON.stringify(saved)}, args[args.indexOf('-o')+1]);\nelse if (args[0] === 'image'`), 0o755)
   const input = { ...f.input, mode: 'offline' }
   const preview = previewAgentPackage(input)
   assert.equal(preview.image.localAvailable, true)
-  assert.equal(preview.image.archiveAvailable, false)
+  assert.equal(preview.image.archiveAvailable, true)
   const result = await packAgent(input)
   assert.equal(result.manifest.image.id, preview.image.id)
+  assert.equal(result.manifest.image.archiveSha256, f.platformArchive.sha256)
+  const extracted = join(f.root, 'reused-platform-archive')
+  zipExtract(result.archive, extracted)
+  assert.equal(sha256File(join(extracted, result.manifest.image.archive)), f.platformArchive.sha256)
   assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
   assert.equal(existsSync(archive), false)
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
-  assert.equal(calls.filter(args => args[0] === 'save').length, 1)
-  assert.ok(!calls.some(args => ['pull', 'build'].includes(args[0])))
+  assert.ok(!calls.some(args => ['save', 'pull', 'build'].includes(args[0])))
 })
 
-test('显式 managed 归档优先核验并拒绝，即使资源目录和本机已有兼容镜像', async t => {
+test('拒绝显式提供的非平台默认归档，支持平台选定的 managed 镜像', async t => {
   const f = fixture(t)
   const managed = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
-  await assert.rejects(packAgent({ ...f.input, mode: 'offline', imageArchive: join(managed.resources, 'images/dsh-runtime.tar') }), /镜像 ID 不符/)
+  await assert.rejects(packAgent({ ...f.input, mode: 'offline', imageArchive: managed.platformArchive.path }), /原始文件/)
   assert.equal(existsSync(f.out), false)
+  const result = await packAgent({ ...managed.input, mode: 'offline' })
+  assert.equal(result.manifest.image.role, 'managed')
+  assert.equal(result.manifest.image.id, managed.platformArchive.id)
+  assert.equal(result.manifest.image.archiveSha256, managed.platformArchive.sha256)
+})
+
+test('独立包拒绝相同镜像的不同归档字节', async t => {
+  const f = fixture(t), archive = join(f.root, 'same-image-different-tar.tar')
+  write(archive, Buffer.concat([readFileSync(f.platformArchive.path), Buffer.alloc(512)]))
+  await assert.rejects(packAgent({ ...f.input, mode: 'offline', imageArchive: archive }), /原始文件.*SHA-256/)
+  assert.equal(existsSync(f.trace), false)
 })
 
 test('控制仓指定证据目录后，独立包导出记录不回写数据仓', async t => {
@@ -526,6 +537,9 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
     assert.equal(service.image, result.manifest.image.id)
     assert.equal(service.pull_policy, 'never')
     assert.equal(service.build, undefined)
+    for (const file of standaloneAdapterFiles) {
+      assert.ok(service.volumes.some(volume => volume.target === '/opt/dsh-standalone/' + file && volume.read_only))
+    }
   }
   const healthcheck = compose.services.dsh.healthcheck
   assert.equal(compose.services.dsh.restart, 'unless-stopped')
@@ -541,7 +555,7 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   const audit = JSON.parse(readFileSync(join(extracted, 'runtime-dependencies.validation.json'), 'utf8'))
   assert.equal(audit.status, 'passed')
   assert.deepEqual(audit.agentReports.map(({ agent, problems }) => [agent, problems]), [['alpha', []]])
-  assert.deepEqual(readdirSync(join(extracted, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts'])
+  assert.deepEqual(readdirSync(join(extracted, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts', 'standalone-adapter'])
   assert.equal(JSON.parse(readFileSync(join(extracted, 'host-resources/manifest.json'), 'utf8')).arch, f.input.arch)
   assert.ok(statSync(join(extracted, 'host-resources/docker-compose')).mode & 0o111)
   assert.ok(result.manifest.source.harnessSha256)
@@ -565,8 +579,36 @@ test('版本变化使用当前字节，真实归档损坏与取消不留下半�
   assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
   assert.equal(readdirSync(f.out).some(name => name.endsWith('.partial')), false)
   assert.ok(existsSync(completed.archive))
-  write(join(f.resources, 'images/dsh-runtime.tar'), '已变化')
+  write(f.platformArchive.path, '已变化')
   await assert.rejects(packAgent(f.input), /tar|镜像|归档/)
+})
+
+test('离线安装在触碰 Docker 前拒绝损坏或替换的归档', async t => {
+  const f = fixture(t)
+  const result = await packAgent({ ...f.input, mode: 'offline' })
+  const root = join(f.root, 'installer-media')
+  zipExtract(result.archive, root)
+  const archive = join(root, result.manifest.image.archive)
+  const trace = readFileSync(f.trace, 'utf8')
+  const install = () => spawnSync(process.execPath, [join(root, 'runtime/dsh-dev.mjs'), '--standalone-root', root, 'install'], { encoding: 'utf8' })
+  write(archive, Buffer.concat([readFileSync(archive), Buffer.alloc(512)]))
+  const corrupted = install()
+  assert.equal(corrupted.status, 1)
+  assert.match(corrupted.stderr, /平台标准 Runtime 原始 SHA-256 不符/)
+
+  const alternative = join(f.root, 'different-image')
+  const configuration = JSON.stringify({ architecture: f.input.arch, os: 'linux', config: { Labels: {} } })
+  const configurationFile = sha256Text(configuration) + '.json'
+  write(join(alternative, configurationFile), configuration)
+  write(join(alternative, 'manifest.json'), JSON.stringify([{ Config: configurationFile, Layers: [] }]))
+  command('tar', ['-C', alternative, '-cf', archive, 'manifest.json', configurationFile])
+  const descriptor = result.manifest
+  descriptor.image.archiveSha256 = sha256File(archive)
+  write(join(root, 'manifest.json'), JSON.stringify(descriptor))
+  const replaced = install()
+  assert.equal(replaced.status, 1)
+  assert.match(replaced.stderr, /镜像 ID 不符/)
+  assert.equal(readFileSync(f.trace, 'utf8'), trace)
 })
 
 test('原生依赖区分目标架构，符号链接不得引用包外依赖', t => {
@@ -670,7 +712,7 @@ test('Python 依赖由标准镜像提供，不复制宿主 venv 或 vendor', asy
   const result = await packAgent(f.input)
   const extracted = join(f.root, 'python-package')
   zipExtract(result.archive, extracted)
-  assert.deepEqual(readdirSync(join(extracted, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts'])
+  assert.deepEqual(readdirSync(join(extracted, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts', 'standalone-adapter'])
   assert.equal(existsSync(join(extracted, 'harness/dsh/workspace/.venv')), false)
   const environment = JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8'))
   assert.equal(environment.PYTHONPATH, undefined)

@@ -45,10 +45,11 @@ MCP 平台功能与业务 Runtime 的职责、源码入口和依赖方向遵循[
 
 ```bash
 platform/hep image build --arch amd64 --runtime-role managed
-platform/hep image build --arch amd64 --runtime-role standalone
 ```
 
-托管目标使用镜像用途标签 `io.hep.runtime-role=managed`，由 `hep-tools-browser` 提供评测浏览器。其平台附加依赖锁从共用锁离线投影，原生 DSH 安装树和中文字体沿用同一构建输入。独立目标保留 Chromium 和内置 MCP 分组服务，可用于独立智能体导出。省略用途时沿用独立目标，已有镜像标签和实例绑定仍可使用。构建可通过 `--source business:<agent-id>` 校验指定来源，平台打包可用 `--image-id` 选择构建回执中的托管镜像。
+托管目标使用镜像用途标签 `io.hep.runtime-role=managed`，由 `hep-tools-browser` 提供评测浏览器。其平台附加依赖锁从共用锁离线投影，原生 DSH 安装树和中文字体沿用同一构建输入。构建可通过 `--source business:<agent-id>` 校验指定来源，平台打包可用 `--image-id` 选择构建回执中的托管镜像。
+
+独立智能体离线包复用平台选定的标准镜像及原始归档。平台安装或镜像导入时登记原件，独立包校验不可变 Image ID、架构、构建指纹和归档 SHA-256。独立运行适配器随包交付并只读挂载。
 
 APT 索引使用 `Error-Mode=any`、单次重试、30 秒 HTTP 连接超时和 IPv4；失败必须中止，而非沿用不完整索引。默认主源使用 `http://mirrors.tuna.tsinghua.edu.cn/debian`，security 保持 `http://deb.debian.org/debian-security`；TUNA 不可达时可显式加 `--apt-mirror http://deb.debian.org/debian` 回退到官方主源。构建前先用同一锁定 Node 底座执行 Debian archive keyring 签名的 APT 更新预检，main、updates、security 任一签名或索引失败即停；Dockerfile 中再次校验，构建证据记录两条实际镜像 URI。回退源改变了构建期软件包的分发路径、可用性和更新时间边界，虽未降低 Debian 签名校验，也不能把它说成与默认源的网络来源完全相同。
 

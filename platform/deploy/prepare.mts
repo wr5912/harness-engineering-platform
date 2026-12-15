@@ -15,9 +15,10 @@ import { ensureBuildHost } from './build-host.mts'
 import { downloadFile } from './download.mts'
 import { cachedBaseImage } from './base-image-resources.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
+import { copyPlatformRuntimeArchive, platformRuntimeArchive } from './runtime-image-archive.mts'
 import { deploymentBuildEnvironment } from './release-config.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
-import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import { readRuntimeRole, runtimeRoleLabel, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { preparePlatformBusinessBuilds } from './business-build.mts'
 import { assertOfflineProgramDependencies, programDependencyContracts, programDependencyProjects } from './program-dependencies.mts'
@@ -46,7 +47,7 @@ export async function prepareBrowserTools(programRoot: string, arch: Arch, hooks
   if (!built?.id || built.fingerprint !== expected.fingerprint) throw new Error('浏览器工具镜像构建结果与准备时的源码身份不一致')
 }
 
-/** 独立资源可直接归档已匹配当前源码的本机镜像。 */
+/** 平台发布可准备与当前源码匹配的标准镜像。 */
 export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, role, source }: { programRoot: string; dataRoot: string; arch: Arch; role: RuntimeRole; source?: string }, hooks: AgentPackageHooks = {}) {
   hooks.signal?.throwIfAborted()
   const expected = expectedImage(programRoot, arch, process.env, role)
@@ -85,35 +86,39 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对所选业务智能体依赖')
   const agentSource = source?.startsWith('business:') ? source : undefined
   const selected = selectedRuntimeImage(dataRoot)
-  const role = !imageId && !agentSource && selected?.arch === arch ? selected.role ?? 'standalone' : 'standalone'
+  if (agentSource || imageId) {
+    if (!selected?.fingerprint || selected.arch !== arch || imageId && imageId !== selected.id) {
+      throw new Error('独立资源只能使用平台默认的同架构标准 Runtime')
+    }
+    const original = platformRuntimeArchive(dataRoot, { id: selected.id, arch, fingerprint: selected.fingerprint })
+    const actual = inspectImageArchive(original.path, '', arch)
+    assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive: original.path, id: selected.id, role: selected.role, reuseDefault: true }, agentSource)
+    await copyPlatformRuntimeArchive(original, archive, hooks.signal)
+    return actual
+  }
+  const role = selected?.arch === arch ? selected.role ?? 'standalone' : 'standalone'
   const expected = expectedImage(programRoot, arch, process.env, role)
   if (existsSync(archive)) {
     try {
       const archived = inspectImageArchive(archive, expected.tag, arch)
-      if (agentSource) assertStandaloneRuntimeRole(archived.labels)
       const archivedRole = readRuntimeRole(archived.labels?.[runtimeRoleLabel])
       const archivedExpected = archivedRole === role ? expected : expectedImage(programRoot, arch, process.env, archivedRole)
-      const problems = verifyImageInfo(archived, { id: imageId, arch, fingerprint: archivedExpected.fingerprint })
+      const problems = verifyImageInfo(archived, { arch, fingerprint: archivedExpected.fingerprint })
       if (!problems.length) {
-        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive, id: imageId, role: imageId ? role : undefined }, agentSource)
+        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive })
         return archived
       }
-      if (imageId) throw new Error(problems.join('；'))
       for (const problem of problems) preparationWarning(problem, hooks)
     } catch (error) { throw new Error(`现有标准镜像未通过严格校验，请重新准备：${error instanceof Error ? error.message : error}`) }
   }
-  const image = imageId ? inspectImage(imageId) : await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, role, source }, hooks)
-  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id, role }, agentSource)
+  const image = await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, role, source }, hooks)
+  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: image.id, role })
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
   const partial = `${archive}.${randomUUID()}.partial`
   try {
     const reference = image.repoTags?.find(tag => tag === expected.tag) ?? image.repoTags?.[0] ?? image.id
     await agentCommand('docker', ['save', '-o', partial, reference], { signal: hooks.signal })
-    if (imageId) {
-      const problems = verifyImageInfo(inspectImageArchive(partial, reference, arch), { id: imageId, arch, fingerprint: expected.fingerprint })
-      if (problems.length) throw new Error(problems.join('；'))
-    }
     renameSync(partial, archive)
   } finally { rmSync(partial, { force: true }) }
   return image
@@ -368,7 +373,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
       assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
       assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
-      assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive, id: input.imageId })
+      await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot, input.imageId)
       return
     }
     throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')

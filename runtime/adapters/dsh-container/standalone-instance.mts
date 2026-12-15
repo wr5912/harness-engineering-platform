@@ -15,7 +15,9 @@ import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
 import { readSdkInput } from './sdk-input.mts'
 import { standaloneBootstrap, standaloneCompose, standaloneHome, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
-import { standaloneNativeHomeVersion, standaloneRuntimeManifest } from './runtime-role.mts'
+import { standaloneAdapterFiles, standaloneNativeHomeVersion, standaloneRuntimeManifest } from './runtime-role.mts'
+import { inspectImageArchive, verifyImageInfo } from '../../../platform/deploy/image.mts'
+import { sha256File, type Arch } from '../../../platform/deploy/manifest.mts'
 
 const deploymentFile = 'config/deployment.env'
 const recordFile = 'state/instance.json'
@@ -30,7 +32,9 @@ const actionOptions = {
 const flags = new Set(['replace', 'dry-run', 'all', 'follow'])
 type Action = keyof typeof actionOptions
 type Args = Record<string, boolean | string | undefined>
-type Launch = StandaloneLaunch & { name: string; seed?: string; arch?: string }
+type Launch = StandaloneLaunch & { name: string; seed?: string; arch?: Arch; imageFingerprint?: string; archiveSha256?: string }
+const runtimeArchive = 'images/dsh-runtime.tar'
+const immutableImageValue = /^sha256:[a-f0-9]{64}$/
 const help = '用法：./dsh-dev install|up|ps|url|logs|stop|cleanup|configure|sdk-prepare|sdk-run|sdk-example [参数]\n独立智能体首次安装到安装账户的 ~/standalone/<agent_id>'
 
 function readDeployment(root: string) {
@@ -69,6 +73,30 @@ function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
   return { nativeHome, seed }
 }
 
+function readLaunchImage(root: string, config: Record<string, string>): Pick<Launch, 'image' | 'arch' | 'archiveSha256' | 'imageFingerprint' | 'bundledAdapter'> {
+  const image = config.IMAGE_ID || config.IMAGE_TAG
+  if (!image || /\s/.test(image)) throw new Error('安装配置缺少有效的 Runtime 镜像')
+  const arch = config.AGENT_ARCH
+  if (arch && arch !== 'amd64' && arch !== 'arm64') throw new Error('安装配置的 Runtime 架构无效')
+  const manifestPath = join(root, 'manifest.json')
+  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : undefined
+  if (manifest?.image?.id && image !== manifest.image.id) throw new Error('部署配置的 Runtime Image ID 与包清单不符')
+  if (manifest?.package?.arch && config.AGENT_ARCH !== manifest.package.arch) throw new Error('部署配置的 Runtime 架构与包清单不符')
+  const imageProof = manifest?.image
+  const archiveSha256 = imageProof?.archiveSha256
+  if (archiveSha256 === undefined) return { image, arch: arch || undefined }
+  if (!/^[a-f0-9]{64}$/.test(archiveSha256) || !immutableImageValue.test(imageProof.id)
+    || !immutableImageValue.test(imageProof.fingerprint) || imageProof.fingerprint !== config.IMAGE_FINGERPRINT
+    || !arch || imageProof.arch !== arch || imageProof.archive !== runtimeArchive) {
+    throw new Error('平台标准 Runtime 的安装清单身份无效或与部署配置不符')
+  }
+  for (const file of standaloneAdapterFiles) {
+    const path = assertCandidatePath(root, 'runtime/standalone-adapter/' + file)
+    if (!lstatSync(path).isFile()) throw new Error('独立运行适配器应为普通文件：' + file)
+  }
+  return { image, arch, archiveSha256, imageFingerprint: imageProof.fingerprint, bundledAdapter: true }
+}
+
 function readLaunch(root: string, args: Args): Launch {
   const config = readDeployment(root)
   const name = config.AGENT_ID
@@ -83,17 +111,13 @@ function readLaunch(root: string, args: Args): Launch {
   const detectedHost = Object.values(networkInterfaces()).flat().find(address => address?.family === 'IPv4' && !address.internal)?.address
   const host = option(args, 'host') || config.AGENT_HOST || detectedHost || '127.0.0.1'
   if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host)) throw new Error('--host 必须为主机名或 IPv4 地址')
-  const image = config.IMAGE_ID || config.IMAGE_TAG
-  if (!image || /\s/.test(image)) throw new Error('安装配置缺少有效的 Runtime 镜像')
-  const manifestPath = join(root, 'manifest.json')
-  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : undefined
-  if (manifest?.image?.id && image !== manifest.image.id) throw new Error('部署配置的 Runtime Image ID 与包清单不符')
-  if (manifest?.package?.arch && config.AGENT_ARCH !== manifest.package.arch) throw new Error('部署配置的 Runtime 架构与包清单不符')
+  const runtime = readLaunchImage(root, config)
   const profile = config.AGENT_PROFILE
   const seedConfiguration = join(root, 'config/seed/standalone.json')
   const offlineKnowledge = profile === 'sdk' && existsSync(seedConfiguration)
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
-  return { root, name, harness, project, image, arch: config.AGENT_ARCH, owner, host, profile, writable: profile === 'web' || !!seed, seed, offlineKnowledge, nativeHome,
+  return { root, name, harness, project, owner, host, profile, writable: profile === 'web' || !!seed, seed, offlineKnowledge, nativeHome,
+    ...runtime,
     ...runtimeUser(config),
     port: integer(option(args, 'port') ?? config.AGENT_PORT, DEFAULT_INSTANCE_START, 'Web 端口', 1, 65535) }
 }
@@ -133,12 +157,22 @@ function assertDshVersion(launch: Launch, image: string) {
   const actual = result.code === 0 ? result.stdout.trim() : ''
   if (actual !== expected) throw new Error('Runtime 镜像 ' + image + ' 的 DSH 版本不匹配：要求 ' + expected
     + '，实际 ' + (versionFormat.test(actual) ? actual : '无法确认'))
-  if (launch.nativeHome) {
+  if (launch.nativeHome && !launch.bundledAdapter) {
     const probe = `const fs = require('node:fs'); if (JSON.parse(fs.readFileSync(${JSON.stringify(standaloneRuntimeManifest)}, 'utf8')).nativeHarnessHome !== ${standaloneNativeHomeVersion}) process.exit(1)`
     const native = docker(launch, ['run', '--rm', '--network', 'none', '--pull', 'never', '--read-only',
       '--entrypoint', 'node', image, '--eval', probe], true)
     if (native.code !== 0) throw new Error('Runtime 镜像尚未包含原生 DSH HOME 独立运行适配器')
   }
+}
+
+function verifiedRuntimeArchive(launch: Launch) {
+  if (!launch.archiveSha256) throw new Error('独立安装需要平台原始标准 Runtime 归档和 SHA-256 登记')
+  const archive = join(launch.root, runtimeArchive)
+  if (!lstatSync(archive, { throwIfNoEntry: false })?.isFile() || realpathSync(archive) !== archive
+    || sha256File(archive) !== launch.archiveSha256) {
+    throw new Error('随包镜像归档与平台标准 Runtime 原始 SHA-256 不符')
+  }
+  return archive
 }
 
 function ensureDocker(launch: Launch) {
@@ -152,17 +186,17 @@ function ensureDocker(launch: Launch) {
     const checked = check()
     if (checked.code !== 0) throw new ExecutionError('Docker 离线准备', checked.code, checked.stderr)
   }
-  const inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', launch.image]
+  const inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.harness-engineering-platform.dsh.image-build-fingerprint"}}', launch.image]
   let image = docker(launch, inspect, true)
   if (image.code !== 0) {
-    const archive = join(launch.root, 'images/dsh-runtime.tar')
-    if (!existsSync(archive)) throw new Error('Runtime 镜像不可用，安装目录缺少 images/dsh-runtime.tar')
+    const archive = verifiedRuntimeArchive(launch)
     docker(launch, ['load', '--input', archive], false, 600_000)
     image = docker(launch, inspect)
   }
-  const [imageId, actualPlatform] = image.stdout.trim().split(/\s+/)
+  const [imageId, actualPlatform, fingerprint] = image.stdout.trim().split(/\s+/)
   if (launch.image.startsWith('sha256:') && imageId !== launch.image) throw new Error('实际 Runtime Image ID 与部署配置不符')
   if (actualPlatform !== `linux/${native}`) throw new Error(`实际 Runtime 镜像架构应为 linux/${native}，发现 ${actualPlatform ?? '未知'}`)
+  if (launch.imageFingerprint && fingerprint !== launch.imageFingerprint) throw new Error('实际 Runtime 镜像构建指纹与平台归档不符')
   assertDshVersion(launch, imageId)
   return imageId
 }
@@ -245,9 +279,14 @@ function commitDeployment(launch: Launch, args: Args) {
 
 function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) {
   const launch = readLaunch(root, args)
+  const previous = saved(root)
+  if (!previous || previous.archiveSha256 || launch.archiveSha256) verifiedRuntimeArchive(launch)
+  if (previous?.archiveSha256 && (previous.archiveSha256 !== launch.archiveSha256 || previous.image !== launch.image
+    || previous.imageFingerprint !== launch.imageFingerprint || previous.arch !== launch.arch)) {
+    throw new Error('已安装实例的标准 Runtime 与原始归档登记不一致')
+  }
   if (requiredProfile && launch.profile !== requiredProfile) throw new Error(requiredProfile === 'web'
     ? 'SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务' : '当前运行包不是 SDK 智能体')
-  const previous = saved(root)
   if (previous && (previous.name !== launch.name || previous.project !== launch.project || previous.profile !== launch.profile
     || Boolean(previous.nativeHome) !== Boolean(launch.nativeHome))) {
     throw new Error('已安装实例的 Agent、Profile、HOME 布局或 Compose 项目名发生变化，请使用新安装目录')
@@ -339,6 +378,10 @@ function install(root: string, args: Args) {
   if (prefix !== undefined && resolve(prefix) !== destination) throw new Error('本包固定安装到 ' + destination)
   if (lstatSync(join(root, 'state'), { throwIfNoEntry: false })) throw new Error('当前目录已有运行状态，请从原始安装介质安装')
   const launch = readLaunch(root, args)
+  const archive = verifiedRuntimeArchive(launch)
+  const problems = verifyImageInfo(inspectImageArchive(archive, '', launch.arch),
+    { id: launch.image, arch: launch.arch, fingerprint: launch.imageFingerprint })
+  if (problems.length) throw new Error('随包镜像归档与平台标准 Runtime 身份不一致：' + problems.join('；'))
   const parent = dirname(destination)
   if (root === destination) return destination
   const path = relative(root, destination)
@@ -358,6 +401,7 @@ function install(root: string, args: Args) {
     const staged = join(temporary, 'installation')
     try {
       cpSync(root, staged, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true, preserveTimestamps: true })
+      verifiedRuntimeArchive({ ...launch, root: staged })
       if (process.getuid?.() === 0) {
         function own(path: string) {
           lchownSync(path, launch.uid, launch.gid)

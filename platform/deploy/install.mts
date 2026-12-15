@@ -10,6 +10,7 @@ import { readManifest } from './manifest.mts'
 import { rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
 import { dockerAvailable, findAvailableImage, loadImageArchive } from './image.mts'
+import { retainBundledPlatformArchive } from './runtime-image-archive.mts'
 import { inspectDataRoot } from './data.mts'
 import { restoreRepository } from './repository.mts'
 import { deploymentFirewallPath, prepareDeploymentFirewall } from './firewall.mts'
@@ -293,8 +294,12 @@ export function install(options: InstallOptions): InstallReport {
       if (!dockerAvailable()) {
         throw new Error('Docker 不可用；无法导入标准 Runtime 镜像。请启动 Docker 后重试，或显式使用 --skip-image')
       } else {
-        const existing = findAvailableImage(manifest.image)
-        const info = existing ?? loadImageArchive(join(bundleRoot, manifest.image.archive), manifest.image)
+        const entry = manifest.image
+        const archive = join(bundleRoot, entry.archive)
+        const available = findAvailableImage(entry)
+        const existing = available && (!entry.id || available.id === entry.id) ? available : undefined
+        const info = existing ?? loadImageArchive(archive, entry)
+        retainBundledPlatformArchive(dataRoot, archive, entry, manifest.files)
         const tag = info.repoTags?.find(tag => tag === manifest.image!.tag) ?? info.repoTags?.[0] ?? info.id
         if (manifest.image.tag && tag !== manifest.image.tag) warnings.push(`清单镜像标签 ${manifest.image.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
         report.image = { tag, id: info.id, loaded: !existing, ...(existing ? { reused: true } : {}) }

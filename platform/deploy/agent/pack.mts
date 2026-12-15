@@ -8,7 +8,7 @@ import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
-import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, saveAgentRuntimeImage, selectAgentRuntime } from './prepare.mts'
+import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, selectAgentRuntime } from './prepare.mts'
 import { inspectImage } from '../image.mts'
 import { agentSeed } from './seed.mts'
 import { platformGroupUrl } from '../../plugin/src/business-control/group-link.ts'
@@ -49,11 +49,12 @@ export function previewAgentPackage(input: AgentPackageInput) {
     try { localAvailable = inspectImage(selection.image.id).id === selection.image.id } catch { /* 仅有归档时由准备或打包执行实测。 */ }
     image = { id: selection.image.id,
       tag: selection.tag, fingerprint: selection.image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
-      arch: input.arch, role: 'standalone', warnings: selection.warnings, localAvailable, archiveAvailable: Boolean(selection.archive) }
+      arch: input.arch, role: selection.role, warnings: selection.warnings, localAvailable, archiveAvailable: true,
+      archiveSha256: selection.archiveSha256 }
     if (localAvailable) {
       try {
         assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, {
-          id: image.id, role: 'standalone', reuseDefault: true, nativeHome: snapshot.source.harness_schema_version === '2.0',
+          id: image.id, role: selection.role, reuseDefault: true,
         }, input.experimentId)
         dependenciesReady = true
       } catch (error) { issues.push({ code: 'dependencies_missing', message: `标准 Runtime 镜像依赖校验失败：${(error as Error).message}` }) }
@@ -118,8 +119,8 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
   verifyDockerResourceFiles(hostResources, input.arch)
   const image = runtime.image
-  const actualImage = { id: image.id,
-    tag: runtime.tag, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: input.arch }
+  const actualImage = { id: image.id, tag: runtime.tag, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
+    arch: input.arch, role: runtime.role, archiveSha256: runtime.archiveSha256 }
 
   const out = resolve(input.out ?? workspaceLocalPath(input.assetRoot, 'artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
@@ -127,17 +128,14 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const stagingParent = join(out, '.staging')
   mkdirSync(stagingParent, { recursive: true, mode: 0o700 })
   const staging = mkdtempSync(join(stagingParent, 'agent-'))
-  const imagePath = runtime.archive ?? staging + '.image.tar'
+  const imagePath = runtime.archive
   const archive = join(out, `${name}.zip`), partial = archive + '.partial'
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
-    if (!runtime.archive) {
-      hooks.onProgress?.({ stage: 'image', message: '正在归档本机已核验的 standalone 镜像' })
-      await saveAgentRuntimeImage(image.id, imagePath, hooks)
-    }
     const imageIdentity = imageArchiveIdentity(imagePath)
+    if (sha256File(imagePath) !== runtime.archiveSha256) throw new Error('平台原始镜像归档在出包前已变化')
     const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, {
-      archive: imagePath, id: image.id, role: 'standalone', reuseDefault: true, nativeHome: Boolean(paths.home),
+      archive: imagePath, id: image.id, role: runtime.role, reuseDefault: true,
     }, input.experimentId)
     writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
     hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
@@ -197,7 +195,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     if (imageArchiveIdentity(imagePath).some((value, index) => value !== imageIdentity[index])) throw new Error('镜像归档在出包期间发生变化')
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
-    assertAgentRuntimeStillSelected(input, actualImage.id)
+    assertAgentRuntimeStillSelected(input, actualImage.id, actualImage.archiveSha256)
     renameSync(partial, archive)
     writeZipInstaller(out, 'agent', input.programRoot)
     writeFileSync(archive + '.sha256', `${sha256}  ${name}.zip\n`, { mode: 0o600 })
@@ -209,7 +207,6 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     throw error
   } finally {
     rmSync(staging, { recursive: true, force: true })
-    if (!runtime.archive) rmSync(imagePath, { force: true })
     if (existsSync(partial)) rmSync(partial)
     hooks.onProgress?.({ stage: 'cleanup', message: '本次导出的临时资产和半包已清理' })
   }

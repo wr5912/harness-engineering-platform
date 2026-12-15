@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { run } from './fsutil.mts'
 import { sha256Text } from './manifest.mts'
 import type { Arch } from './manifest.mts'
-import { assertStandaloneRuntimeRole, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import type { RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
 export interface ImageInfo {
   id: string
@@ -216,12 +216,6 @@ export function verifyImageInfo(info: ImageInfo, expected: { id?: string; arch?:
     }
   }
   return problems
-}
-
-export function verifyStandaloneImageInfo(info: ImageInfo, expected: { id?: string; arch: Arch; fingerprint: string }): string[] {
-  try { assertStandaloneRuntimeRole(info.labels) }
-  catch (error) { return [(error as Error).message] }
-  return verifyImageInfo(info, expected)
 }
 
 export function imageArchiveName(tag: string | undefined, archive: string): string {

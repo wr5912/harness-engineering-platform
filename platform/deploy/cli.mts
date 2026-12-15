@@ -220,7 +220,7 @@ function usage(): string {
     --expected-image-id <ID>    agent-pack 核对先前确认的平台默认镜像 ID
     --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./dsh-dev up --replace 生效
     --update-assets             与 --prefix 合用，改为更新同版本 Harness 资产及投影；现场冲突停止，保留备份、连接、HOME 和镜像
-    --image-archive <tar>       为 agent-prepare 或 agent-pack 提供平台默认标准 Runtime 的归档
+    --image-archive <tar>       使用平台默认标准 Runtime 已登记归档的原件或同字节副本
     打包及准备复用平台默认标准 Runtime 镜像。
 
   dsh-deploy agent-artifacts --source business:<ID> --mode publish|prepare [--data-root <目录>]
@@ -353,21 +353,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const installed = resolve(prefix)
       const { readCurrentAgentPackage, updateAgentRuntime } = await import('./agent/runtime/update.mts')
       const manifest = readCurrentAgentPackage(installed)
-      const { expectedImage, findAvailableImage, verifyStandaloneImageInfo } = await import('./image.mts')
+      const { inspectImage, verifyImageInfo } = await import('./image.mts')
       const arch = manifest.package.arch
-      const available = (identity: { id?: string; tag?: string; fingerprint?: string }) => {
-        const local = findAvailableImage(identity)
-        if (!local) return undefined
-        const problems = verifyStandaloneImageInfo(local, { id: identity.id, arch, fingerprint: identity.fingerprint ?? '' })
-        if (problems.length === 0) return local
-        for (const problem of problems) console.error(`hep-deploy warning: ${problem}`)
-        return undefined
-      }
-      let expected: ReturnType<typeof expectedImage> | undefined
-      try { expected = expectedImage(program, arch) }
-      catch (error) { console.error(`hep-deploy warning: 当前镜像来源无法读取：${error instanceof Error ? error.message : error}`) }
-      const image = (expected && available(expected)) ?? available(manifest.image)
-      if (!image) throw new Error('当前主机没有可用的目标 standalone Runtime 镜像；请先导入所需镜像')
+      if (!manifest.image.id || !manifest.image.fingerprint) throw new Error('安装清单缺少平台标准 Runtime 的镜像身份')
+      const image = inspectImage(manifest.image.id)
+      const problems = verifyImageInfo(image, { id: manifest.image.id, fingerprint: manifest.image.fingerprint, arch })
+      if (problems.length) throw new Error(problems.join('；'))
       console.log(JSON.stringify(await updateAgentRuntime(installed, program, { tag: image.repoTags?.[0] ?? image.id, id: image.id, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] ?? '' }), null, 2))
       return 0
     }
@@ -507,7 +498,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const requestedArch = text(options, 'arch')
       const prefix = command === 'agent-preview' ? text(options, 'prefix') : undefined
       const arch = requestedArch === undefined ? undefined : archOf(requestedArch)
-      const { platformAgentArch, prepareAgentResources, selectAgentRuntime } = await import('./agent/prepare.mts')
+      const { platformAgentArch, prepareAgentResources } = await import('./agent/prepare.mts')
       const input = {
         programRoot: resolve(text(options, 'program-root', REPO)!), assetRoot,
         agentId, experimentId: source, arch: prefix ? archOf(arch) : platformAgentArch(assetRoot, arch), mode,
@@ -516,7 +507,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         evidenceDir: text(options, 'evidence-dir'), imageArchive: text(options, 'image-archive'),
       }
       const offline = mode === 'offline' || process.env.HEP_OFFLINE === '1'
-      const runtime = command === 'agent-prepare' ? selectAgentRuntime(input) : undefined
       if (command !== 'agent-pack' && !offline) await prepareBuildEnvironment(command, input.programRoot)
       if (command === 'agent-preview') {
         const { previewAgentPackage } = await import('./agent/pack.mts')
@@ -542,7 +532,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const hooks = { signal: controller.signal, offline, onProgress: (value: any) => console.error(JSON.stringify({ type: 'agent-deployment-progress', ...value })) }
       try {
         if (command === 'agent-prepare') {
-          const result = await prepareAgentResources(input, hooks, runtime)
+          const result = await prepareAgentResources(input, hooks)
           const { prepareDockerResources } = await import('./docker-resources.mts')
           const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
           await prepareDockerResources(input.arch, hostResources, hooks)
@@ -610,8 +600,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           if (kind !== 'platform') {
             const { prepareAgentResources } = await import('./agent/prepare.mts')
             const { imageArchive, ...agent } = plan.agent
-            const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: `business:${agentId}`, ...agent,
-              imageArchive: existsSync(imageArchive) ? imageArchive : undefined }
+            const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: `business:${agentId}`, ...agent }
             const prepared = await prepareAgentResources(input, hooks)
             imageId = prepared.manifest.image.id
             const { prepareDockerResources } = await import('./docker-resources.mts')

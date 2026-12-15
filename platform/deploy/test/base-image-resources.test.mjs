@@ -138,10 +138,10 @@ runtimeEnvironment:
   const metadata = { Id: 'sha256:' + digest, Architecture: 'arm64', Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } }
   write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='image'){if(!fs.existsSync(${JSON.stringify(built)}))process.exit(1);console.log(JSON.stringify([${JSON.stringify(metadata)}]));}else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(runtimeArchive)},args[2]);else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));\n`, 0o755)
   process.env.PATH = bin + ':' + originalPath
-  await prepareRuntimeImage(f.program, 'arm64', join(f.root, 'published/runtime.tar'), 'business:alpha', {}, data)
+  await prepareRuntimeImage(f.program, 'arm64', join(f.root, 'published/runtime.tar'), undefined, {}, data)
   const args = readFileSync(argsFile, 'utf8').trim().split('\n')
   assert.equal(args[args.indexOf('--base-image-archive') + 1], join(f.cache, 'node-base.tar'))
-  assert.equal(args[args.indexOf('--source') + 1], 'business:alpha')
+  assert.equal(args.includes('--source'), false)
   assert.deepEqual(readFileSync(sourcesFile, 'utf8').trim().split('\n'), [
     'http://mirrors.tuna.tsinghua.edu.cn/debian', 'https://registry.npmjs.org', 'https://inherited.example/simple', 'unset',
   ])

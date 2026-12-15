@@ -7,6 +7,7 @@ import { defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources,
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { spawnSync } from 'node:child_process'
+import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 
 test('在线独立准备拦截异架构和不同 ID 的归档，缺少平台默认时不触发替代构建', async t => {
   const f = fixture(t), registry = join(f.data, '.hep/state/runtime-images/registry.json')
@@ -19,7 +20,7 @@ test('在线独立准备拦截异架构和不同 ID 的归档，缺少平台默�
 
   write(registry, JSON.stringify({ ...state, selected: { ...state.selected, id: `sha256:${'0'.repeat(64)}` } }))
   await assert.rejects(prepareAgentResources({ ...f.input, expectedImageId: state.selected.id }), /默认标准 Runtime 镜像已更换/)
-  await assert.rejects(prepareAgentResources({ ...f.input, imageArchive: join(f.resources, state.selected.archive) }), /镜像 ID 不符/)
+  await assert.rejects(prepareAgentResources({ ...f.input, imageArchive: join(f.resources, state.selected.archive) }), /尚未登记原始归档/)
 
   rmSync(registry)
   const noDefault = spawnSync(process.execPath, [cli.pathname, ...args], { encoding: 'utf8' })
@@ -82,24 +83,18 @@ test('准备中止保持既有运行资源，临时结果不替换当前缓存',
   assert.equal(readFileSync(join(f.resources, 'resources.json'), 'utf8'), previous)
 })
 
-test('按不可变 ID 导出本地镜像，并离线校验归档与依赖', async t => {
-  const f = fixture(t), saved = join(f.root, 'saved-runtime.tar'), docker = join(f.root, 'audit-bin/docker')
+test('从平台归档按原字节准备离线资源并校验依赖', async t => {
+  const f = fixture(t)
   const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
-  copyFileSync(join(f.resources, manifest.image.archive), saved)
   rmSync(join(f.resources, manifest.image.archive))
-  const original = readFileSync(docker, 'utf8')
-  const mockSave = `if (args[0] === 'save') {
-  fs.copyFileSync(${JSON.stringify(saved)}, args[args.indexOf('-o') + 1])
-  process.exit(0)
-}
-`
-  write(docker, original.replace("if (args[0] === 'image'", mockSave + "if (args[0] === 'image'"), 0o755)
   const result = await prepareAgentResources(f.input)
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
-  assert.equal(calls.find(args => args[0] === 'save').at(-1), manifest.image.id)
   assert.equal(result.manifest.image.tag, manifest.image.tag)
   assert.equal(result.manifest.image.id, manifest.image.id)
+  assert.equal(result.manifest.image.archiveSha256, f.platformArchive.sha256)
+  assert.deepEqual(readFileSync(join(result.resourcesDir, result.manifest.image.archive)), readFileSync(f.platformArchive.path))
   assert.ok(calls.some(args => args[0] === 'run' && args.includes(manifest.image.id) && args.includes('none')))
+  assert.ok(!calls.some(args => ['build', 'pull', 'save'].includes(args[0])))
 })
 
 test('主机 Docker 无法执行时拒绝跳过标准镜像离线验证', async t => {
@@ -117,13 +112,15 @@ test('离线缺少兼容 Runtime 时在构建和写入前硬失败', async t => 
   const before = process.env.PATH
   process.env.PATH = `${bin}:${before}`
   t.after(() => { process.env.PATH = before })
-  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, mode: 'offline' }, { offline: true }), /平台默认标准 Runtime 镜像.*不可用于导出/)
+  rmSync(f.platformArchive.path)
+  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, mode: 'offline' }, { offline: true }), /原始文件/)
   assert.equal(existsSync(join(target, 'resources.json')), false)
   assert.equal(existsSync(join(target, 'images/dsh-runtime.tar')), false)
   assert.equal(readdirSync(f.root).some(name => name.startsWith('.prepare-')), false)
+  assert.equal(existsSync(join(f.root, 'offline-calls')), false)
 })
 
-test('本地默认镜像仅按不可变 ID 查找，允许本地标签变化', t => {
+test('本机标签改动不改变平台默认镜像归档', t => {
   const f = fixture(t), docker = join(f.root, 'audit-bin/docker'), target = join(f.root, 'new-resources')
   const { image } = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
   const tag = 'local/runtime:retagged'
@@ -132,10 +129,10 @@ test('本地默认镜像仅按不可变 ID 查找，允许本地标签变化', t
     .replace(JSON.stringify(image.tag), JSON.stringify(tag))
   write(docker, script, 0o755)
   const result = selectAgentRuntime({ ...f.input, resourcesDir: target, mode: 'offline' })
-  assert.deepEqual(readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse), [['image', 'inspect', image.id]])
+  assert.equal(existsSync(f.trace), false)
   assert.equal(result.image.id, image.id)
-  assert.deepEqual(result.image.repoTags, [tag])
-  assert.equal(result.archive, undefined)
+  assert.deepEqual(result.image.repoTags, [image.tag])
+  assert.equal(result.archive, f.platformArchive.path)
   assert.equal(existsSync(target), false)
 })
 
@@ -206,6 +203,7 @@ test('实际ID归档没有RepoTags时准备与独立包仅记录实际ID，不�
   const config = image.id.slice('sha256:'.length) + '.json'
   write(join(f.root, 'image/manifest.json'), JSON.stringify([{ Config: config, RepoTags: [], Layers: [] }]))
   command('tar', ['-C', join(f.root, 'image'), '-cf', join(f.resources, image.archive), 'manifest.json', config])
+  retainPlatformRuntimeArchive(f.data, image, join(f.resources, image.archive))
   const prepared = await prepareAgentResources(f.input)
   assert.equal(prepared.manifest.image.id, image.id)
   assert.equal(prepared.manifest.image.tag, image.id)

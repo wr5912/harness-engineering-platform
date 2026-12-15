@@ -4,7 +4,7 @@ import { isDeepStrictEqual, parseEnv } from 'node:util'
 import { openConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 import { collectEntries, writeChecksums } from '../../manifest.mts'
 import type { AgentPackageManifest } from '../types.mts'
-import { writeRuntimeEntrypoint } from './compact.mts'
+import { copyStandaloneAdapter, writeRuntimeEntrypoint } from './compact.mts'
 
 interface RuntimeImageUpdate { tag: string; id: string; fingerprint?: string }
 
@@ -36,6 +36,9 @@ export function refreshInstalledRuntime(root: string, programRoot: string, manif
 }
 
 function replaceInstalledRuntime(root: string, programRoot: string, manifest: AgentPackageManifest, image?: RuntimeImageUpdate) {
+  if (manifest.image.archiveSha256 && image && (image.id !== manifest.image.id || image.fingerprint !== manifest.image.fingerprint)) {
+    throw new Error('更新运行入口须保留已安装的同批平台标准 Runtime 镜像')
+  }
   const prepared = mkdtempSync(join(dirname(root), '.agent-runtime-'))
   const backup = mkdtempSync(join(dirname(root), '.agent-runtime-backup-'))
   const replaced: string[] = []
@@ -43,6 +46,10 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
   const paths = ['dsh-dev', 'runtime/dsh-dev.mjs', 'runtime/runtime-environment.mts', 'runtime/node', 'config/README.md']
   try {
     writeRuntimeEntrypoint(prepared, programRoot, manifest.package.arch)
+    if (manifest.image.archiveSha256) {
+      copyStandaloneAdapter(prepared, programRoot)
+      paths.push('runtime/standalone-adapter')
+    }
     mkdirSync(join(prepared, 'config'))
     copyFileSync(join(programRoot, 'platform/deploy/agent/runtime/config.README.md'), join(prepared, 'config/README.md'))
     const obsoleteImage = image && image.id !== manifest.image.id ? manifest.image.archive : undefined
@@ -57,7 +64,7 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
       }
       writeFileSync(join(prepared, config), rows.join('\n') + '\n', { mode: 0o600 })
       paths.push(config)
-      manifest.image = { ...image, arch: manifest.package.arch, archive: manifest.image.archive }
+      manifest.image = { ...manifest.image, ...image, arch: manifest.package.arch }
     }
     for (const name of [...paths, 'manifest.json', 'SHA256SUMS', ...(obsoleteImage === 'images/dsh-runtime.tar' ? [obsoleteImage] : [])]) {
       if (!existsSync(join(root, name))) continue

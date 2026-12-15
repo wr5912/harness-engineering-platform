@@ -30,6 +30,7 @@ export interface ImageEntry {
   arch?: Arch
   role?: RuntimeRole
   archive: string
+  archiveSha256?: string
 }
 
 export interface DataEntry {

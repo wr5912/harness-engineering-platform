@@ -11,7 +11,6 @@ import { prepareRuntimeImage } from '../prepare.mts'
 import { assertOfflineProgramDependencies } from '../program-dependencies.mts'
 import { releasePlan } from '../release-config.mts'
 import { pnpmLockCheck } from '../../check/dependency-rules.mts'
-import { assertStandaloneRuntimeRole } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
 
 test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
@@ -295,7 +294,7 @@ test('直接构建入口使用不可变镜像 ID，断网探针由标准输入�
   assert.ok(!run.includes('--mount'))
 })
 
-test('按实际镜像用途运行离线审计，独立包拒绝托管镜像', t => {
+test('按实际镜像用途运行离线审计，显式要求的用途必须吻合', t => {
   const f = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
   catalog(f, { '@modelcontextprotocol/server': '2.0.0' })
   const tag = 'dsh:fixture-amd64'
@@ -306,7 +305,7 @@ test('按实际镜像用途运行离线审计，独立包拒绝托管镜像', t 
   assert.ok(calls[0].includes('--read-only'))
 })
 
-test('离线平台准备和计划识别托管归档，独立业务准备保留 standalone 合同', async t => {
+test('平台和独立交付一起准备时复用平台登记的 managed 归档', async t => {
   const f = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
   const archive = join(f.resources, 'images/dsh-runtime.tar')
   write(join(f.data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'amd64',
@@ -316,5 +315,12 @@ test('离线平台准备和计划识别托管归档，独立业务准备保留 s
   const prepared = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
   assert.equal(prepared.labels['io.hep.runtime-role'], 'managed')
   assert.equal(releasePlan(f.program, f.data, 'lab').image.role, 'managed')
-  await assert.rejects(prepareRuntimeImage(f.program, 'amd64', archive, 'business:alpha', {}, f.data), /需要|要求包含浏览器/)
+  const publish = join(f.root, 'platform-release', 'dsh-runtime.tar')
+  const reused = await prepareRuntimeImage(f.program, 'amd64', publish, undefined, {}, f.data, prepared.id)
+  assert.equal(reused.id, prepared.id)
+  assert.deepEqual(readFileSync(publish), readFileSync(f.platformArchive.path))
+  assert.equal((await prepareRuntimeImage(f.program, 'amd64', publish, 'business:alpha', {}, f.data)).id, prepared.id)
+  await assert.rejects(prepareRuntimeImage(f.program, 'amd64', publish, undefined, {}, f.data, 'sha256:' + 'a'.repeat(64)), /平台默认/)
+  const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.ok(!calls.some(args => ['save', 'pull', 'build'].includes(args[0])))
 })
