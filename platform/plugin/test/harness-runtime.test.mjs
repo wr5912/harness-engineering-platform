@@ -66,6 +66,29 @@ test('原生固定Preset委派在分组内投影完整子模型，保留来源�
   assert.equal(readFileSync(join(f.candidate, runtime.preset_files['main-role']), 'utf8'), before)
 })
 
+test('从原生 HOME Profile 投影主 Preset 与子角色模型', t => {
+  const f = fixture(t, {
+    schema_version: '2.0',
+    loadable_assets: { home: 'dsh', profile: 'web', preset_id: 'main-role' },
+    role_instructions: {},
+  })
+  const legacy = join(f.candidate, 'dsh/presets')
+  const presets = join(f.candidate, 'dsh/profiles/web/harness-bundle/presets')
+  mkdirSync(dirname(presets), { recursive: true })
+  cpSync(legacy, presets, { recursive: true })
+  rmSync(legacy, { recursive: true })
+
+  const runtime = resolveHarnessRuntime(f.root, 'sample-agent', f.candidate)
+  const destination = join(f.root, 'native-presets')
+  projectHarnessPresets(f.candidate, destination, runtime)
+  const mainPreset = readFileSync(join(destination, 'main-role/agent.cordis.yml'), 'utf8')
+  const mainRows = load(mainPreset.replace(/!!js|!<tag:yaml.org,2002:js>/g, ''))
+  const reviewerRows = load(readFileSync(join(destination, 'reviewer/agent.cordis.yml'), 'utf8'))
+  assert.deepEqual(mainRows.find(row => row.id === 'harness-model-binding').config.selection, main)
+  assert.deepEqual(mainRows[0].config[0].config.agentOptions, { ...child, maxTokens: 2048 })
+  assert.deepEqual(reviewerRows.find(row => row.id === 'harness-model-binding').config.selection, child)
+})
+
 test('原生waterfall前置绑定同时校正提示词变量与请求，清除继承推理档位且保持其他参数', async t => {
   const ctx = new Context(); new SystemPrompt(ctx, SystemPrompt.Config({}))
   t.after(() => ctx.fiber.dispose())

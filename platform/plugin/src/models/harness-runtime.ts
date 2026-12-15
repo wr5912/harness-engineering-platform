@@ -147,13 +147,17 @@ function assertPlainTree(root: string): void {
 
 /** 生成只读原生 Preset 投影；来源配置和模型绑定均不回写。 */
 export function projectHarnessPresets(candidate: string, destination: string, runtime: HarnessRuntime): void {
-  const source = assertCandidatePath(candidate, 'dsh/presets', true)
+  const mainFile = runtime.preset_files[runtime.main_preset]
+  const presetsRoot = mainFile?.match(/^(dsh\/profiles\/(?:web|sdk)\/harness-bundle\/presets)\//)?.[1] ?? 'dsh/presets'
+  const source = assertCandidatePath(candidate, presetsRoot, true)
   assertPlainTree(source)
   if (existsSync(destination)) throw new Error('Preset 投影目标已存在')
   cpSync(source, destination, { recursive: true })
   const allBindings: Record<string, HarnessModelSelection> = runtime.model_bindings ? { [runtime.main_preset]: runtime.model_bindings.main, ...runtime.model_bindings.presets } : {}
   for (const [id, file] of Object.entries(runtime.preset_files)) {
-    const target = join(destination, relative('dsh/presets', file)), rows = load(readFileSync(target, 'utf8'), { schema: presetSchema })
+    const presetPath = relative(presetsRoot, file)
+    const target = assertCandidatePath(destination, presetPath)
+    const rows = load(readFileSync(target, 'utf8'), { schema: presetSchema })
     if (!Array.isArray(rows)) throw new Error(`Preset 配置必须是插件列表：${id}`)
     const projectRows = (plugins: any[]): any[] => plugins.map(value => {
       if (!value || typeof value !== 'object' || value.disabled === true) return value
