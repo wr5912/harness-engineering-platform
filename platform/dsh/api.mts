@@ -3,9 +3,12 @@ import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSyn
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { preparedBuildNpm } from '../build-env.mts'
+import { run } from '../deploy/fsutil.mts'
 import { standardNodeModulesRoot } from '../deploy/standard-dependencies.mts'
-import { managedBusinessOutputs } from '../deploy/business-build.mts'
+import { businessBuilds, managedBusinessOutputs, workspaceCandidates } from '../deploy/business-build.mts'
 import { sha256File } from '../deploy/manifest.mts'
+import { businessPluginDirectory } from '../plugin/src/agents/version-source.ts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 import { pluginTypePaths } from '../plugin/typecheck.mts'
 import { declarationsRoot, readDshLock, sourceLockPath } from './source.mts'
@@ -67,6 +70,13 @@ function typedSources(root: string, patterns: string[]): string[] {
   return globSync(patterns, { cwd: root, exclude: ignored }).filter(path => sourceExtension.test(path) && !path.endsWith('.test.mjs')).sort()
 }
 
+function businessPluginRoots(root: string) {
+  const legacy = globSync('agents/*/dsh/managed', { cwd: root }).map(path => dirname(dirname(path)))
+  return [...new Set([...workspaceCandidates(root), ...legacy])].sort().map(candidate => ({
+    candidate, plugins: join(candidate, businessPluginDirectory(join(root, candidate))),
+  }))
+}
+
 function importedDsh(ts: typeof import('typescript'), input: string) {
   const staticImports = ts.preProcessFile(input, true, true).importedFiles.filter(item => nativePackage.test(item.fileName))
   const runtimeImports = [...input.matchAll(/\b(?:runtimeModule|runtimeRequire|runtimePackageManifest)\(\s*(["'])(@deepseek-ai\/[^"']+)\1/g)]
@@ -125,12 +135,10 @@ function compileProject(compiler: string, config: object, name: string, diagnost
   } finally { rmSync(temporary, { force: true, recursive: true }) }
 }
 
-/** 只替换已生成包的 lib，源码及跨包引用使用原有相对布局。 */
-function linkBusinessSources(root: string, target: string, outputs: Iterable<string>) {
-  const replaced = new Set<string>(), directories = new Set(['.'])
-  for (const path of outputs) {
-    const lib = path.split('/').slice(0, 6).join('/')
-    replaced.add(lib)
+/** 源码及跨包引用沿用原目录布局，生成文件和依赖在投影内准备。 */
+function linkBusinessSources(root: string, target: string, replaced: ReadonlySet<string>) {
+  const directories = new Set(['.'])
+  for (const lib of replaced) {
     for (let parent = dirname(lib); parent !== '.'; parent = dirname(parent)) directories.add(parent)
   }
   for (const directory of directories) {
@@ -145,19 +153,34 @@ function linkBusinessSources(root: string, target: string, outputs: Iterable<str
 
 function projectBusinessOutputs(root: string, dataRoot: string, target: string): boolean {
   const outputs = new Map<string, { sourcePath: string; sha256: string }>()
-  for (const path of globSync('agents/*/dsh/managed', { cwd: root })) {
-    const candidate = dirname(dirname(path))
+  const roots = businessPluginRoots(root)
+  const packages = roots.flatMap(({ candidate }) =>
+    businessBuilds(join(root, candidate)).map(({ directory }) => join(candidate, directory)))
+  if (!packages.length) return false
+  const replaced = new Set(packages.map(path => join(path, 'node_modules')))
+  for (const { candidate, plugins } of roots) {
     for (const [file, entry] of managedBusinessOutputs(join(root, candidate), dataRoot)) {
-      outputs.set(join(candidate, file), entry)
+      const path = join(candidate, file)
+      const [plugin] = relative(plugins, path).split('/')
+      outputs.set(path, entry)
+      replaced.add(join(plugins, plugin, 'lib'))
     }
   }
-  if (!outputs.size) return false
-  linkBusinessSources(root, target, outputs.keys())
+  linkBusinessSources(root, target, replaced)
   for (const [path, { sourcePath, sha256 }] of outputs) {
     const file = join(target, path)
     mkdirSync(dirname(file), { recursive: true })
     copyFileSync(sourcePath, file)
     if (sha256File(file) !== sha256) throw Error(`业务插件生成文件在投影期间变化：${path}`)
+  }
+  const npm = preparedBuildNpm()
+  for (const path of packages) {
+    // 类型检查重用已缓存的锁定依赖，构建脚本只在制品准备入口执行。
+    try {
+      run(npm, ['ci', '--offline', '--include=dev', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: join(target, path) })
+    } catch (error) {
+      throw Error(`业务插件 ${path} 的锁定依赖不可用，请先准备业务制品：${(error as Error).message}`)
+    }
   }
   return true
 }
@@ -192,7 +215,7 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   const ts: typeof import('typescript') = require('typescript')
   const compiler = require.resolve('typescript/lib/tsc.js')
   const platformFiles = typedSources(programRoot, ['platform/plugin/src/**/*.{ts,tsx}', 'runtime/adapters/dsh-web/src/**/*.{ts,tsx}', 'plugins/mcp-manager/**/*.{ts,tsx}'])
-  const businessFiles = typedSources(businessRoot, ['agents/*/dsh/managed/**/*.{ts,tsx,mts,js,mjs}'])
+  const businessFiles = typedSources(businessRoot, businessPluginRoots(businessRoot).map(({ plugins }) => `${plugins}/**/*.{ts,tsx,mts,js,mjs}`))
     .filter(path => !/\.[cm]?js$/.test(path) || statSync(join(businessRoot, path)).size <= 1_000_000)
   if (!platformFiles.length || !businessFiles.length) throw Error('平台或业务仓未发现待查的源码，请核对程序根与业务仓根')
   const findings: Finding[] = []

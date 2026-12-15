@@ -60,7 +60,7 @@ function declaredInputs(root: string, paths: string[]): FileEntry[] {
   return [...entries.values()].sort((a, b) => a.path.localeCompare(b.path))
 }
 
-function businessBuilds(candidate: string): BusinessBuild[] {
+export function businessBuilds(candidate: string): BusinessBuild[] {
   return globSync(businessPluginDirectory(candidate) + '/*/package.json', { cwd: candidate }).sort().flatMap(path => {
     const directory = posix.dirname(path), root = dataPath(candidate, directory)
     const pkg = JSON.parse(readFileSync(dataPath(candidate, path), 'utf8'))
@@ -282,7 +282,7 @@ export function runtimeBusinessOutputs(candidate: string, dataRoot: string, repo
   return businessOutputProjection(candidate, dataRoot, () => fixedCommit ?? businessGitHead(repository), !fixedCommit, fixedCommit ? repository : undefined, fixedSourcePath)
 }
 
-function workspaceCandidates(business: string) {
+export function workspaceCandidates(business: string) {
   return globSync('agents/*/harness.yaml', { cwd: business }).sort().map(path => posix.dirname(path))
 }
 

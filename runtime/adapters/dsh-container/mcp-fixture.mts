@@ -33,10 +33,9 @@ export function validateMcpFixture(input: unknown): McpFixture {
   return value
 }
 
-export function projectMcpFixture(candidate: string, fixtureBytes: Buffer, assetRoot?: string) {
+/** 从固定候选读取实际声明的服务，保留 Profile 覆盖 Bundle 的顺序。 */
+export function readMcpFixtureServers(candidate: string) {
   const yaml = yamlLibrary(), schema = nativePatchSchema(yaml)
-  if (fixtureBytes.length > 128 * 1024) throw new Error('MCP fixture 超过 128 KiB')
-  const fixture = validateMcpFixture(JSON.parse(fixtureBytes.toString('utf8')))
   const harness = yaml.load(readFileSync(join(candidate, 'harness.yaml'), 'utf8'))
   const assets = harness.loadable_assets
   const paths = harness.schema_version === '2.0'
@@ -52,8 +51,16 @@ export function projectMcpFixture(candidate: string, fixtureBytes: Buffer, asset
     }
   }
   if (!servers) throw new Error('所选版本没有可映射的 MCP 管理器连接')
+  return servers
+}
+
+export function projectMcpFixture(candidate: string, fixtureBytes: Buffer, assetRoot?: string) {
+  const yaml = yamlLibrary(), schema = nativePatchSchema(yaml)
+  if (fixtureBytes.length > 128 * 1024) throw new Error('MCP fixture 超过 128 KiB')
+  const fixture = validateMcpFixture(JSON.parse(fixtureBytes.toString('utf8')))
+  const servers = readMcpFixtureServers(candidate)
   const mappings = fixture.connections.map(row => {
-    const server = servers!.find(server => server.id === row.server_id)
+    const server = servers.find(server => server.id === row.server_id)
     const field = server?.specUrl ? 'specUrl' : 'url'
     if (!server || server[field] !== row.original_url) throw new Error(`MCP fixture 原链接与固定来源不一致：${row.server_id}`)
     return { ...row, field }
