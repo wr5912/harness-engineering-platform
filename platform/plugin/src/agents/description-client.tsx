@@ -107,8 +107,10 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
       const harness = await read(base + '/harness.yaml')
       const data = object(harness.content), assets = data.loadable_assets ?? {}
       const paths = new Set<string>(detail.editable_files ?? [])
-      const presetPath = `${base}/${assets.preset_root ?? 'dsh/presets'}/${assets.preset_id ?? agentId}/preset.yml`
-      const prefix = data.schema_version === '2.0' ? `${base}/dsh/skills/` : `${base}/${assets.workspace ?? 'dsh/workspace'}/.agents/skills/`
+      const native = data.schema_version === '2.0'
+      const presetRoot = native ? `dsh/profiles/${assets.profile}/harness-bundle/presets` : assets.preset_root ?? 'dsh/presets'
+      const presetPath = `${base}/${presetRoot}/${assets.preset_id ?? agentId}/preset.yml`
+      const prefix = native ? `${base}/dsh/skills/` : `${base}/${assets.workspace ?? 'dsh/workspace'}/.agents/skills/`
       const preset = paths.has(presetPath) ? await read(presetPath) : null
       const results = await Promise.allSettled([...paths].filter(path => path.startsWith(prefix) && path.endsWith('/SKILL.md')).map(async path => {
         const asset = await read(path), parts = skillParts(asset.content), fields = object(parts.metadata)
