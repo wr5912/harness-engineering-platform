@@ -22,7 +22,7 @@ function fixture(t) {
   return root
 }
 
-test('更新当代独立运行包的执行制品和镜像，保留现场配置、任务和会话', async t => {
+test('没有原始归档摘要的已安装 v3 包只更新执行制品，保留已登记镜像和会话', async t => {
   const root = fixture(t)
   const previous = { tag: 'dsh:previous', id: 'sha256:' + 'c'.repeat(64), fingerprint: 'sha256:' + 'd'.repeat(64), archive: 'images/dsh-runtime.tar' }
   mkdirSync(join(root, 'harness'))
@@ -34,15 +34,24 @@ test('更新当代独立运行包的执行制品和镜像，保留现场配置�
   writeFileSync(manifest, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous }))
   const configuration = join(root, 'config/deployment.env')
   writeFileSync(configuration, readFileSync(configuration, 'utf8') + '\nAGENT_PORT=18506\n')
-  const result = await updateAgentRuntime(root, programRoot, image)
+  const savedConfiguration = readFileSync(configuration, 'utf8')
+  const savedManifest = readFileSync(manifest, 'utf8')
+  assert.throws(() => updateAgentRuntime(root, programRoot, image), /保留已安装.*平台标准 Runtime/)
+  assert.throws(() => updateAgentRuntime(root, programRoot, { ...image, id: previous.id }), /保留已安装.*平台标准 Runtime/)
+  assert.equal(readFileSync(configuration, 'utf8'), savedConfiguration)
+  assert.equal(readFileSync(manifest, 'utf8'), savedManifest)
+  assert.equal(readFileSync(join(root, previous.archive), 'utf8'), '上一个标准镜像归档')
+  const observed = { tag: image.tag, id: previous.id, fingerprint: previous.fingerprint }
+  const result = await updateAgentRuntime(root, programRoot, observed)
   const config = parseEnv(readFileSync(configuration, 'utf8'))
-  assert.equal(config.IMAGE_ID, image.id)
+  assert.equal(config.IMAGE_ID, previous.id)
+  assert.equal(config.IMAGE_TAG, observed.tag)
   assert.equal(config.AGENT_PORT, '18506')
   assert.equal(result.restartRequired, true)
-  assert.equal(existsSync(join(root, previous.archive)), false)
-  assert.equal(readFileSync(join(result.backup, previous.archive), 'utf8'), '上一个标准镜像归档')
+  assert.equal(readFileSync(join(root, previous.archive), 'utf8'), '上一个标准镜像归档')
+  assert.equal(existsSync(join(result.backup, previous.archive)), false)
   assert.equal(readFileSync(join(root, 'state/home/session'), 'utf8'), '原始会话')
-  assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).image, { ...image, arch, archive: previous.archive })
+  assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).image, { ...observed, arch, archive: previous.archive })
   assert.equal(parseEnv(readFileSync(join(result.backup, 'config/deployment.env'), 'utf8')).IMAGE_ID, previous.id)
   execFileSync(join(root, 'dsh-dev'), ['help'])
 })

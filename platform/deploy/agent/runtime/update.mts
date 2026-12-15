@@ -27,7 +27,7 @@ export function readCurrentAgentPackage(root: string): AgentPackageManifest {
   return manifest
 }
 
-/** 同一安装仅替换执行制品及选定镜像，部署覆盖、资产、HOME 和会话留在原处。 */
+/** 同一安装刷新执行制品，继续绑定登记的标准 Runtime。 */
 export function refreshInstalledRuntime(root: string, programRoot: string, manifest: AgentPackageManifest, image?: RuntimeImageUpdate) {
   return withAgentPackageUpdate(root, current => {
     if (!isDeepStrictEqual(current, manifest)) throw new Error('安装清单已变化，请重新核对后更新运行器')
@@ -36,8 +36,8 @@ export function refreshInstalledRuntime(root: string, programRoot: string, manif
 }
 
 function replaceInstalledRuntime(root: string, programRoot: string, manifest: AgentPackageManifest, image?: RuntimeImageUpdate) {
-  if (manifest.image.archiveSha256 && image && (image.id !== manifest.image.id || image.fingerprint !== manifest.image.fingerprint)) {
-    throw new Error('更新运行入口须保留已安装的同批平台标准 Runtime 镜像')
+  if (image && (image.id !== manifest.image.id || image.fingerprint !== manifest.image.fingerprint)) {
+    throw new Error('更新运行入口须保留已安装实例登记的平台标准 Runtime 镜像')
   }
   const prepared = mkdtempSync(join(dirname(root), '.agent-runtime-'))
   const backup = mkdtempSync(join(dirname(root), '.agent-runtime-backup-'))
@@ -52,7 +52,6 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
     }
     mkdirSync(join(prepared, 'config'))
     copyFileSync(join(programRoot, 'platform/deploy/agent/runtime/config.README.md'), join(prepared, 'config/README.md'))
-    const obsoleteImage = image && image.id !== manifest.image.id ? manifest.image.archive : undefined
     if (image) {
       const fields = { IMAGE_TAG: image.tag, IMAGE_ID: image.id, IMAGE_FINGERPRINT: image.fingerprint ?? '' }
       const config = 'config/deployment.env'
@@ -66,7 +65,7 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
       paths.push(config)
       manifest.image = { ...manifest.image, ...image, arch: manifest.package.arch }
     }
-    for (const name of [...paths, 'manifest.json', 'SHA256SUMS', ...(obsoleteImage === 'images/dsh-runtime.tar' ? [obsoleteImage] : [])]) {
+    for (const name of [...paths, 'manifest.json', 'SHA256SUMS']) {
       if (!existsSync(join(root, name))) continue
       mkdirSync(dirname(join(backup, name)), { recursive: true })
       renameSync(join(root, name), join(backup, name))
