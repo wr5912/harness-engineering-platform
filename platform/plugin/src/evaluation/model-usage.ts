@@ -10,6 +10,8 @@ type Role = ModelRole
 export type UsageTrace = { path: string; rows: { session_log?: string; event?: Event }[] }
 type Session = { id: string; seeded: boolean; role: Role; events: Map<number, Event> }
 type ReadModelEvidence = (path: 'evidence/managed/role-tool-matrix.yaml' | 'evidence/analysis/harness.json') => Buffer | undefined
+type Step = { turn: number; step: number; startSeq: number; state: 'open' | 'message' | 'attempt' | 'retry';
+  headers: any[]; receipts: Record<string, any>[]; localOutputs: Event[] }
 
 export const MODEL_LOCAL_OUTPUT_RECEIPT = 'plugin:hep-model-meter/local-output'
 export type ModelLocalOutputReceipt = { turn: number; step: number; provider: string; model: string; reply_sha256: string }
@@ -169,9 +171,59 @@ export function extractGraphExecutions(rows: UsageTrace['rows']) {
   return { executions: [...executions.values()], attempts: [...executions.values()].flatMap(value => value.model_attempts) as ModelAttempt[], unknown_reasons: [...unknown] }
 }
 
+function mergeSessionRows(path: string, rows: UsageTrace['rows'], sessions: Map<string, Session>, unknown: Set<string>) {
+  const header = rows.find(row => row.event?.type === 'session')?.event
+  if (typeof header?.id !== 'string') { unknown.add('session-header-missing'); return }
+  const session: Session = sessions.get(header.id) ?? { id: header.id, seeded: header.isSeeded === true,
+    role: path.includes('/analysis/') ? 'analysis' : path.endsWith('/judge-trace.jsonl') ? 'judge' : 'target', events: new Map<number, Event>() }
+  for (const row of rows) {
+    const event = row.event!
+    if (event.type === 'session') continue
+    if (!Number.isSafeInteger(event.seq) || event.seq! < 0) { unknown.add('session-event-sequence-missing'); continue }
+    const previous = session.events.get(event.seq!)
+    if (previous && JSON.stringify(previous) !== JSON.stringify(event)) unknown.add('session-event-conflict')
+    session.events.set(event.seq!, event)
+  }
+  sessions.set(header.id, session)
+}
+
+function traceSessions(files: UsageTrace[], unknown: Set<string>) {
+  const sessions = new Map<string, Session>()
+  for (const file of files) {
+    if (!file.rows.length) unknown.add('session-trace-empty')
+    const logs = new Map<string, UsageTrace['rows']>()
+    for (const row of file.rows) {
+      if (typeof row.session_log !== 'string' || !row.event) { unknown.add('trace-envelope-missing'); continue }
+      const rows = logs.get(row.session_log) ?? []
+      rows.push(row)
+      logs.set(row.session_log, rows)
+    }
+    for (const rows of logs.values()) mergeSessionRows(file.path, rows, sessions, unknown)
+  }
+  return sessions
+}
+
+function sampleOf(data: Event['data']) {
+  return data?.usage ?? [...(Array.isArray(data?.stream) ? data.stream : [])].reverse()
+    .find(item => item?.chunk?.type === 'usage')?.chunk?.usage
+}
+
+/** 原生 Loop 凭据必须与同一尝试的供应商结算一致，才能消解该条投递水位。 */
+function reconcileDelivery(event: Event, step: Step, deliveries: Map<number, number>) {
+  if (event.type !== 'assistant/message' || step.receipts.length !== 1) return
+  const [receipt] = step.receipts
+  const data = event.data
+  const source = data?.message?.source, usage = normalizeTokenUsage(sampleOf(data))
+  const throughSeq = deliveries.get(receipt.delivery_seq)
+  if (throughSeq !== undefined && throughSeq >= 0 && throughSeq < receipt.delivery_seq && receipt.delivery_seq >= step.startSeq
+    && source?.kind === 'model' && source.provider && source.model
+    && receipt.provider === source.provider && receipt.model === source.model
+    && usage?.input != null && usage.total != null && usage.input === receipt.usage?.input
+    && usage.output === receipt.usage?.output && usage.total === receipt.usage?.total) deliveries.delete(receipt.delivery_seq)
+}
+
 /** 基于锁定 DSH 的持久请求尝试结算计数；不把配置头、Step 或 Token 样本推成请求。 */
 export function measureModelUsage(files: UsageTrace[], options: { attempts?: ModelAttempt[]; requireSessionTrace?: boolean; localModelRoutes?: readonly LocalModelRoute[] } = {}) {
-  const sessions = new Map<string, Session>()
   const unknown = new Set<string>()
   const byRole: Partial<Record<Role, number>> & Record<'target' | 'judge' | 'analysis', number> = { target: 0, judge: 0, analysis: 0 }
   const byModelRole = { language: 0, decision: 0 }
@@ -179,30 +231,7 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
   const tokens = { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
   const graphs = files.map(file => extractGraphExecutions(file.rows))
   for (const graph of graphs) graph.unknown_reasons.forEach(reason => unknown.add(reason))
-  for (const file of files) {
-    if (!file.rows.length) unknown.add('session-trace-empty')
-    const logs = new Map<string, UsageTrace['rows']>()
-    for (const row of file.rows) {
-      if (typeof row.session_log !== 'string' || !row.event) { unknown.add('trace-envelope-missing'); continue }
-      const rows = logs.get(row.session_log) ?? []
-      rows.push(row); logs.set(row.session_log, rows)
-    }
-    for (const rows of logs.values()) {
-      const header = rows.find(row => row.event?.type === 'session')?.event
-      if (typeof header?.id !== 'string') { unknown.add('session-header-missing'); continue }
-      const session = sessions.get(header.id) ?? { id: header.id, seeded: header.isSeeded === true,
-        role: file.path.includes('/analysis/') ? 'analysis' : file.path.endsWith('/judge-trace.jsonl') ? 'judge' : 'target', events: new Map<number, Event>() }
-      for (const row of rows) {
-        const event = row.event!
-        if (event.type === 'session') continue
-        if (!Number.isSafeInteger(event.seq) || event.seq! < 0) { unknown.add('session-event-sequence-missing'); continue }
-        const previous = session.events.get(event.seq!)
-        if (previous && JSON.stringify(previous) !== JSON.stringify(event)) unknown.add('session-event-conflict')
-        session.events.set(event.seq!, event)
-      }
-      sessions.set(header.id, session)
-    }
-  }
+  const sessions = traceSessions(files, unknown)
   function addUsage(sample: any) {
     const value = normalizeTokenUsage(sample)
     if (!value || value.input === null || value.total === null) { tokensKnown = false; return }
@@ -210,10 +239,6 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
     tokens.output_tokens += value.output
     tokens.total_tokens += value.total
     tokenSamples++
-  }
-  function sampleOf(data: any) {
-    return data?.usage ?? [...(Array.isArray(data?.stream) ? data.stream : [])].reverse()
-      .find(item => item?.chunk?.type === 'usage')?.chunk?.usage
   }
   function factsOf(data: any) {
     const stream = Array.isArray(data?.stream) ? data.stream : []
@@ -244,7 +269,7 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
     const events = marker ? all.filter(event => event.seq! > marker.seq!) : all
     let previousSeq = marker?.seq ?? -1
     let turn: number | undefined, nativeRoute: any
-    let step: { turn: number; step: number; startSeq: number; state: 'open' | 'message' | 'attempt' | 'retry'; headers: any[]; receipts: Record<string, any>[]; localOutputs: Event[] } | undefined
+    let step: Step | undefined
     const deliveries = new Map<number, number>()
     const compacting = new Map<string, boolean>()
     const titleRequests = new Map<string, { count: number; controlled: boolean }>()
@@ -308,16 +333,7 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
           const evidence = settle(session, event, route, 'attempt-invocation-unproven', local && !deliveryInStep)
           if (step.localOutputs.length && !local) unknown.add('local-output-receipt-unproven')
           if (local && (deliveryInStep || evidence === 'invoked')) unknown.add('model-invocation-evidence-conflict')
-          // 只有执行进程的原生 Loop 凭据与同一尝试的供应商结算一致时，才消解该条水位。
-          if (event.type === 'assistant/message' && evidence === 'invoked' && step.receipts.length === 1) {
-            const receipt = step.receipts[0]!, source = data.message?.source, usage = normalizeTokenUsage(sampleOf(data))
-            const throughSeq = deliveries.get(receipt.delivery_seq)
-            if (throughSeq !== undefined && throughSeq >= 0 && throughSeq < receipt.delivery_seq && receipt.delivery_seq >= step.startSeq
-              && source?.kind === 'model' && source.provider && source.model
-              && receipt.provider === source.provider && receipt.model === source.model
-              && usage?.input != null && usage.total != null && usage.input === receipt.usage?.input
-              && usage.output === receipt.usage?.output && usage.total === receipt.usage?.total) deliveries.delete(receipt.delivery_seq)
-          }
+          if (evidence === 'invoked') reconcileDelivery(event, step, deliveries)
           nativeRoute = route
           step.state = event.type === 'assistant/message' ? 'message' : 'attempt'
         }
