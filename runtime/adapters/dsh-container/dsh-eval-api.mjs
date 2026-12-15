@@ -274,6 +274,7 @@ async function createSession(connection, payload, workspace, presetId, signal, o
   )
   return {
     session_id: created.sessionId,
+    session_creation: { method: 'session/create', session_id: created.sessionId },
     workspace_id: workspace.workspaceId,
     session_title: title,
     preset_readiness,
@@ -576,7 +577,7 @@ async function runCase(connection, payload, item, workspace, signal, traceState)
       }
       throw error
     }
-  })
+  }, session.session_creation)
   checks.judge = judge.checks
   if (signal?.aborted) throw new Error('case-hard-timeout')
   await saveEvidence(payload.evidence_root, item, response, archive, checks, judge)

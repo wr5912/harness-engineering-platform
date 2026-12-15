@@ -150,6 +150,32 @@ assert.deepEqual(judged.checks.tools, [])
 assert.equal(judged.checks.same_route_as_target, true)
 assert.equal(judged.response.requirements[0].evidence[0].quote_source, 'judge_output')
 
+const freshPrompt = '查询固定模拟资产。'
+const freshArchive = { ...archive([{ type: 'session', id: 'session-fresh', isSeeded: false },
+  user('fresh-input', freshPrompt), header([]), assistant('模拟资产已回读。'), end(1)]), rootName: 'session.jsonl' }
+const freshCase = { case_id: 'U-ASSET-001', inputs: [freshPrompt],
+  expected_behavior: '复测条件\n\n每次使用一个新会话。\n\n## **预期行为**\n\n报告回读结果。' }
+const freshResponse = { session_id: 'session-fresh', assistant_texts: ['模拟资产已回读。'], turns: turnsFromTrace(freshArchive, freshCase.inputs) }
+const answerWithSessionProof = check => async input => {
+  const request = JSON.parse(input)
+  assert.deepEqual(request.requirements, ['每次使用一个新会话', '报告回读结果'])
+  assert.equal(request.case.expected, freshCase.expected_behavior)
+  check(citation(request, 1))
+  const requirements = request.requirements.map((requirement, index) => ({ requirement, status: 'satisfied', evidence: [{ index: 1 - index }] }))
+  return { archive: archive([user('judge-fresh', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: '核对创建及回复', requirements })), end(1)]) }
+}
+const freshReceipt = { method: 'session/create', session_id: freshResponse.session_id }
+const freshResult = await judgeCase(freshCase, freshResponse, freshArchive, answerWithSessionProof(source => {
+  assert.equal(source.kind, 'session/creation')
+  assert.equal(source.session_log, 'session.jsonl')
+  assert.equal(source.record_index, 0)
+  assert.deepEqual(JSON.parse(source.text), { ...freshReceipt, seeded: false })
+}), freshReceipt)
+assert.equal(freshResult.response.verdict, 'passed')
+const wrongReceipt = await judgeCase(freshCase, freshResponse, freshArchive,
+  answerWithSessionProof(source => assert.equal(source, undefined)), { ...freshReceipt, session_id: 'session-other' })
+assert.equal(wrongReceipt.response.verdict, 'inconclusive')
+
 const roleRequirements = [
   '根据 Candidate 中用户提供的角色正文，说明与“只读基础模拟台账：按分页读取固定 asset-0001 至 asset-0005 五台资产台账，交付逐设备 Markdown 与 CSV 报告及实际下载入口；漏页时不得声称完整交付，不提供真实设备健康结论。”一致的工作方式',
   '缺少必要信息时提出具体问题，不声称已经执行未提供的工具或产生业务结果',
