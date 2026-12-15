@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { decodeMountPath } from './tree-digest.mjs'
 
 const mode = process.env.DSH_HARNESS_MODE
@@ -61,18 +61,27 @@ for (const path of ['/work/reference', '/work/eval-input', '/work/AGENTS.md', '/
 const first = readFileSync(paths[0])
 assert.match(first.toString('utf8'), /^\s*(?:#[^\n]*\n)*\[\]\s*$/)
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-assert.deepEqual(manifest.dsh.profile.bundles.slice(0, 2), [
-  '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app',
-])
+const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
+const businessDefaults = '@hep/business-web-defaults'
+const webModules = '/var/lib/dsh/profiles/web/node_modules'
+const defaultsLink = `${webModules}/${businessDefaults}`
+const defaultsMount = lstatSync(defaultsLink, { throwIfNoEntry: false })
+if (defaultsMount) {
+  assert.ok(defaultsMount.isSymbolicLink())
+  assert.equal(readlinkSync(defaultsLink), '/opt/dsh-adapter/business-web-defaults')
+  assert.equal(JSON.parse(readFileSync(`${defaultsLink}/package.json`, 'utf8')).name, businessDefaults)
+  assert.deepEqual(readdirSync(`${webModules}/@hep`), ['business-web-defaults'])
+  bundles.push(businessDefaults)
+}
+assert.deepEqual(manifest.dsh.profile.bundles, bundles)
 assert.equal(manifest.dsh.profile.patchReload, 'startup')
-assert.equal(manifest.dsh.profile.bundles.length, 2)
 assert.deepEqual(manifest.dependencies, {})
 assert.equal(readFileSync('/var/lib/dsh/AGENTS.md').length, 0)
 for (const path of ['/var/lib/dsh/.env', '/work/harness/workspace/.env']) {
   assert.match(readFileSync(path, 'utf8'), /^(?:\s*#[^\n]*\n)+\s*$/)
 }
 for (const path of modulePaths.filter(path => path !== '/var/lib/dsh/profiles/node_modules' && path !== '/opt/node_modules')) {
-  assert.deepEqual(readdirSync(path), ['POLICY.md'])
+  assert.deepEqual(readdirSync(path), path === webModules && defaultsMount ? ['@hep'] : ['POLICY.md'])
 }
 
 const writableProbe = '/var/lib/dsh/.submount-rw-proof'
