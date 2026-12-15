@@ -85,12 +85,12 @@ export async function platformHttpPhase(url: string, timeoutMs = 1000): Promise<
   try {
     const options = { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) } as const
     const response = await fetch(url, options)
-    void response.body?.cancel().catch(() => {})
+    await response.body?.cancel().catch(() => {})
     if (![200, 302, 303].includes(response.status)) return 'unavailable'
     if (response.headers.get('x-harness-bootstrap')) return 'initializing'
     const health = await fetch(new URL('healthz', url), options)
     if (!health.ok || !health.headers.get('content-type')?.startsWith('application/json')) {
-      void health.body?.cancel().catch(() => {})
+      await health.body?.cancel().catch(() => {})
       return 'unavailable'
     }
     return (await health.json())?.alive === true ? 'running' : 'unavailable'
