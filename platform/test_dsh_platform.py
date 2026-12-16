@@ -25,6 +25,33 @@ PLATFORM = Path(__file__).resolve().parent
 VERSION = json.loads((PLATFORM.parent / "runtime/adapters/dsh-container/source.lock.json").read_text())["cli_version"]
 
 
+def test_five_repository_launcher_requires_the_registered_manager_home(tmp_path, monkeypatch):
+    data = tmp_path / "manager-workspace" / "harness-engineering-platform-data"
+    legacy = data / ".hep" / "state" / "platform-home"
+    legacy.mkdir(parents=True)
+    home = tmp_path / "platform-manager-dsh-home"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("HARNESS_ASSET_ROOT", str(data))
+    monkeypatch.delenv("HEP_DATA_ROOT", raising=False)
+    monkeypatch.delenv("HARNESS_MANAGER_DSH_HOME", raising=False)
+    launcher = runpy.run_path(str(PLATFORM / "dsh-platform-internal.py"))
+    resolve_home = launcher["platform_home"]
+    error = launcher["PlatformError"]
+    with pytest.raises(error, match="缺少已登记的实体管理助手 HOME"):
+        resolve_home()
+    monkeypatch.setenv("HARNESS_MANAGER_DSH_HOME", str(legacy))
+    with pytest.raises(error, match="须使用对应的五仓目录"):
+        resolve_home()
+    monkeypatch.delenv("HARNESS_MANAGER_DSH_HOME")
+    home.symlink_to(legacy, target_is_directory=True)
+    with pytest.raises(error, match="缺少已登记的实体管理助手 HOME"):
+        resolve_home()
+    home.unlink()
+    home.mkdir()
+    assert resolve_home() == home
+
+
 def test_native_manager_presets_only_scope_filesystem_discovery(tmp_path):
     import yaml
 
@@ -593,11 +620,12 @@ entry.chmod(0o755)
         self.assets = moved
         self.env["HARNESS_ASSET_ROOT"] = str(moved)
         self.env.pop("HARNESS_MANAGER_WORKSPACE_ROOT", None)
-        self.home = moved / ".hep/state/platform-home"
+        self.home = self.root / "platform-manager-dsh-home"
+        self.home.mkdir()
         self.profile = self.home / "profiles/harness-platform"
         (moved / "config/assistant-workspace.json").write_text(json.dumps({"workspaceRoot": ".."}))
         self.prepare()
-        result = self.run_cli("start")
+        result = self.run_cli("start", "--port", str(self.free_port()))
         assert (result.returncode) == (0), result.stderr
         trace = json.loads(self.trace.read_text().splitlines()[-1])
         assert (trace["cwd"]) == (str(manager))
@@ -1458,11 +1486,14 @@ entry.chmod(0o755)
         business = manager / "business-agents"
         business.mkdir()
         self.env["HARNESS_ASSET_ROOT"] = str(data)
+        self.home = self.root / "platform-manager-dsh-home"
+        self.home.mkdir()
+        self.profile = self.home / "profiles/harness-platform"
         (data / "config/assistant-workspace.json").write_text(json.dumps({
             "workspaceRoot": "..", "defaultRepositoryId": "manager-workspace",
         }))
         marker = self.repo / ".hep/state/installation.json"
-        marker.parent.mkdir()
+        marker.parent.mkdir(parents=True)
         marker.write_text(json.dumps({"workspace": {"repositories": []}, "data": {"commit": "fixture"}}))
         self.prepare()
         applied = self.repo / ".hep/state/applied-platform.json"

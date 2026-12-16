@@ -110,8 +110,17 @@ def platform_home():
                     selected = workspace.get("managerDshHome")
         except (OSError, ValueError):
             raise PlatformError("无法读取平台管理助手 HOME 定位。") from None
+    data = asset_root()
+    if data.name == "harness-engineering-platform-data" and data.parent.name == "manager-workspace":
+        home = data.parent.parent / "platform-manager-dsh-home"
+        chosen = Path(selected).expanduser() if selected else home
+        if not chosen.is_absolute() or Path(os.path.abspath(chosen)) != home:
+            raise PlatformError(f"管理助手 HOME 须使用对应的五仓目录：{home}")
+        if not home.is_dir() or home.is_symlink() or home.resolve() != home:
+            raise PlatformError(f"缺少已登记的实体管理助手 HOME：{home}")
+        return home
     if not selected:
-        parent = asset_root().parent
+        parent = data.parent
         candidates = [parent / "platform-manager-dsh-home"]
         if parent.name == "manager-workspace":
             candidates.append(parent.parent / "platform-manager-dsh-home")
