@@ -7,7 +7,7 @@ import test from 'node:test'
 import { gzipSync } from 'node:zlib'
 import yauzl from '../../plugin/node_modules/yauzl/index.js'
 import { run, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
-import { collectEntries } from '../manifest.mts'
+import { collectEntries, sha256File } from '../manifest.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 
 test('ZIP交付保留原生链接、空目录与Unix执行权限，并拒绝越界路径', t => {
@@ -101,7 +101,7 @@ test('从不同工作目录生成的离线安装器字节一致', t => {
 writeZipInstaller(process.argv[1], 'agent')`
   run(process.execPath, ['--input-type=module', '--eval', script, root], { cwd: process.cwd() })
   run(process.execPath, ['--input-type=module', '--eval', script, second], { cwd: root })
-  assert.deepEqual(readFileSync(join(root, 'install.sh')), readFileSync(join(second, 'install.sh')))
+  assert.equal(sha256File(join(root, 'install.sh')), sha256File(join(second, 'install.sh')))
 })
 
 test('ZIP 中的未压缩镜像内容变化时按原条目 CRC32 拒绝解包', t => {
