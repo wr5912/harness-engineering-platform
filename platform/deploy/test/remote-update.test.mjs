@@ -96,8 +96,23 @@ test('增量更新保留 inode、现场配置及无关改动；dry-run 和重试
   assert.equal(readFileSync(join(target.dataRoot, 'config/local.json'), 'utf8'), 'live')
   assert.equal(readFileSync(join(target.dataRoot, 'unrelated'), 'utf8'), 'parallel')
   assert.equal(statSync(report.backup).mode & 0o777, 0o700)
+  assert.deepEqual(readdirSync(join(target.prefix, '.tmp/work')), [])
+  assert.ok(readdirSync(report.backup).every(name => !name.endsWith('.next') && !name.endsWith('.bundle') && name !== 'dependencies'))
   assert.equal(applyUpdate(target, update).status, 'unchanged')
   assert.equal(inspectUpdate(target).program, update.repositories[0].before)
+})
+
+test('远端更新在修改安装清单前拒绝符号链接暂存', t => {
+  const { target, update } = fixture(t)
+  const manifest = join(target.prefix, '.hep/state/installation.json')
+  const before = readFileSync(manifest), mtime = statSync(manifest).mtimeMs
+  symlinkSync(target.dataRoot, join(target.prefix, '.tmp'), 'dir')
+  assert.throws(() => applyUpdate(target, update), /工作区暂存路径须为实体目录/)
+  assert.deepEqual(readFileSync(manifest), before)
+  assert.equal(statSync(manifest).mtimeMs, mtime)
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'old')
+  assert.equal(existsSync(join(target.prefix, '.hep/state/deploy-update.lock')), false)
+  assert.equal(existsSync(join(target.dataRoot, 'work')), false)
 })
 
 test('增量核对只读 Git index，即使 Git 默认会刷新同内容文件的 stat 缓存', t => {

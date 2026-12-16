@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { pathToFileURL } from 'node:url'
 import { workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
+import { createWorkspaceOperation, workspaceOperationSource } from '../workspace-scratch.mts'
 import { dataStatePaths, isDataState } from './state.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -201,10 +201,11 @@ export function inspectUpdate(target: Target) {
   if (revalidated.length) {
     const plugin = revalidated.some(path => !path.startsWith('runtime/adapters/dsh-web/lib/'))
     const adapter = plugin ? 'platform/plugin' : 'runtime/adapters/dsh-web'
-    const temporary = mkdtempSync(join(tmpdir(), 'hep-web-verify-'))
+    const temporary = createWorkspaceOperation(target.prefix, 'verify-build')
     try {
       // 原生实例预检会原地构建；使用现场源码与依赖核验实际制品，不以工作树状态拒绝。
-      run(process.execPath, [join(target.prefix, adapter, 'build.mjs'), '--out-dir', temporary], join(target.prefix, adapter))
+      run(process.execPath, [join(target.prefix, adapter, 'build.mjs'), '--out-dir', temporary], join(target.prefix, adapter), undefined,
+        { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
       for (const path of revalidated) {
         const relative = plugin && path.startsWith('runtime/') ? `dsh-web/${basename(path)}` : plugin && path.startsWith('platform/plugin/business/') ? `business/${path.slice('platform/plugin/business/'.length)}` : basename(path)
         if (digest(join(temporary, relative)) !== artifacts[path].sha256) throw new Error(`现有制品与安装清单不符，且无法复现：${path}`)
@@ -293,7 +294,7 @@ export function inspectUpdate(target: Target) {
 }
 
 export function exportHistory(root: string, common?: string) {
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-history-'))
+  const temporary = createWorkspaceOperation(root, 'export-history')
   try {
     const bundle = join(temporary, 'history.bundle')
     git(root, 'bundle', 'create', bundle, 'HEAD', ...(common ? [`^${common}`] : []))
@@ -378,7 +379,7 @@ export function applyUpdate(target: Target, update: Update) {
   const activationPath = workspaceLocalPath(target.prefix, 'deploy-activation.json')
   const activationBefore = existsSync(activationPath) ? readFileSync(activationPath) : undefined
   const activation = activationBefore ? JSON.parse(activationBefore.toString()) : undefined
-  let activationWritten = false
+  let activationWritten = false, manifestWritten = false
   const dependencyDirectories = [...new Set([...changedDependencyRoots(update.repositories[0].files.map(file => file.path)), ...state.repairDependencies])]
   for (const directory of dependencyDirectories) {
     if (!['platform/plugin', 'runtime/adapters/dsh-web'].includes(directory)) throw new Error(`尚不支持此依赖目录的增量准备：${directory}`)
@@ -406,9 +407,12 @@ export function applyUpdate(target: Target, update: Update) {
   const lock = workspaceLocalPath(target.prefix, 'deploy-update.lock')
   mkdirSync(lock) // 同一安装不允许并行更新。
   const backup = workspaceLocalPath(target.prefix, 'deploy-updates', randomUUID())
+  let temporary: string | undefined
   const written: typeof changed = []
   const dependencySwaps: { live: string; saved: string; prepared: string }[] = []
   try {
+    const stage = createWorkspaceOperation(target.prefix, 'apply-update')
+    temporary = stage
     mkdirSync(backup, { recursive: true, mode: 0o700 }); report.backup = backup
     writeFileSync(join(backup, 'installation.json'), originalManifest, { mode: 0o600 })
     for (const [index, state] of indexes.entries()) if (state.before !== null) writeFileSync(join(backup, `index-${index}.before`), state.before, { mode: 0o600 })
@@ -424,16 +428,20 @@ export function applyUpdate(target: Target, update: Update) {
     }
     for (const [index, repo] of update.repositories.entries()) {
       if (!repo.bundle) continue
-      const bundle = join(backup, `${index}.bundle`)
+      const bundle = join(stage, `${index}.bundle`)
       writeFileSync(bundle, Buffer.from(repo.bundle, 'base64'), { mode: 0o600 })
       git(repo.root, 'fetch', '--no-tags', bundle, 'HEAD')
       if (git(repo.root, 'rev-parse', 'FETCH_HEAD').toString().trim() !== repo.commit) throw new Error('增量 Git 包提交不符')
       // 允许安装包独有的配置提交；逐文件前置摘要负责拒绝现场冲突。
     }
     for (const [index, directory] of dependencyDirectories.entries()) {
-      const prepared = join(backup, 'dependencies', String(index))
-      mkdirSync(prepared, { recursive: true })
       const live = join(target.prefix, directory, 'node_modules')
+      const device = statSync(stage).dev
+      if ([dirname(live), backup].some(path => statSync(path).dev !== device)) {
+        throw new Error('离线依赖及备份须与所属程序仓 .tmp 位于同一文件系统')
+      }
+      const prepared = join(stage, 'dependencies', String(index))
+      mkdirSync(prepared, { recursive: true })
       run('cp', ['-a', state.dependencyBases[directory], join(prepared, 'node_modules')])
       for (const path of state.dependencyDamage[directory] ?? []) rmSync(safe(join(prepared, 'node_modules'), path), { force: true })
       const delta = update.dependencies!.find(item => item.directory === directory)!
@@ -451,7 +459,7 @@ export function applyUpdate(target: Target, update: Update) {
       for (const path of delta.remove) if (!existsSync(join(prepared, 'node_modules', path))) throw new Error(`离线依赖链接未闭合：${path}`)
       dependencySwaps.push({ live, saved: join(backup, `node_modules-${index}`), prepared: join(prepared, 'node_modules') })
     }
-    for (const [index, state] of indexes.entries()) prepareIndex(state, join(backup, `index-${index}.next`))
+    for (const [index, state] of indexes.entries()) prepareIndex(state, join(stage, `index-${index}.next`))
     // 使用 Git 自身的 index 锁；准备期间允许用户暂存，进入发布时再做原始字节 CAS。
     for (const state of indexes) { lockIndex(state); checkIndex(state) }
     for (const entry of changed) {
@@ -479,6 +487,7 @@ export function applyUpdate(target: Target, update: Update) {
     }
     manifest.package.commit = update.repositories[0].commit; manifest.data.commit = update.repositories[1].commit
     if (update.sourceDataCommit) { manifest.data.sourceCommit = update.sourceDataCommit; manifest.data.minimal = !!target.minimalData }
+    manifestWritten = true
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
     for (const entry of changed) if (digest(entry.path) !== (entry.file.content === null ? null : hash(content(entry.file)!))) throw new Error('更新后文件摘要不符')
     // 修复后继续激活时，保留原会话快照并跟随本次已核对的提交。
@@ -508,14 +517,16 @@ export function applyUpdate(target: Target, update: Update) {
       if (entry.before === null) rmSync(entry.path, { force: true })
       else { writeFileSync(entry.path, entry.before); chmodSync(entry.path, entry.mode) }
     } catch { restored = false }
-    writeFileSync(manifestPath, originalManifest)
+    if (manifestWritten) writeFileSync(manifestPath, originalManifest)
     if (activationWritten) writeFileSync(activationPath, activationBefore!)
     report.status = restored ? 'rolled-back' : 'recovery-required'
     throw new Error(`更新失败，${restored ? '已回滚' : '需根据备份恢复'}：${error instanceof Error ? error.message : error}；${backup}`)
   } finally {
-    for (const state of indexes) if (state.locked) rmSync(state.path + '.lock', { force: true })
-    if (existsSync(backup)) writeFileSync(join(backup, 'receipt.json'), JSON.stringify(report, null, 2), { mode: 0o600 })
-    rmSync(lock, { recursive: true })
+    try {
+      for (const state of indexes) if (state.locked) rmSync(state.path + '.lock', { force: true })
+      if (existsSync(backup)) writeFileSync(join(backup, 'receipt.json'), JSON.stringify(report, null, 2), { mode: 0o600 })
+      if (temporary) rmSync(temporary, { recursive: true, force: true })
+    } finally { rmSync(lock, { recursive: true }) }
   }
   return report
 }
@@ -525,6 +536,8 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
   const source = readFileSync(new URL('./remote-update.mts', import.meta.url), 'utf8')
     .replace("import { workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'",
       () => [workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString()).join('\n'))
+    .replace("import { createWorkspaceOperation, workspaceOperationSource } from '../workspace-scratch.mts'",
+      () => ["import { mkdtempSync } from 'node:fs'", workspaceOperationSource()].join('\n'))
     .replace("import { bundlePaths } from './bundle-layout.mts'", `const bundlePaths = ${JSON.stringify(bundlePaths)}`)
     .replace("import { dataStatePaths, isDataState } from './state.mts'", `const dataStatePaths = ${JSON.stringify(dataStatePaths)}; const isDataState = ${isDataState.toString()}`)
     .replace("import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'", platformAddressArgs.toString())
@@ -535,7 +548,7 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
   }
   if (target.cancelPrepare !== undefined) console.error(JSON.stringify(remote(`cancelPreparation(${JSON.stringify(target)}, ${JSON.stringify(target.cancelPrepare)})`)))
   const state = remote(`inspectUpdate(${JSON.stringify(target)})`)
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-update-'))
+  const temporary = createWorkspaceOperation(programRoot, 'prepare-update')
   try {
     const fullDataRoot = dataRoot
     const sourceDataCommit = head(dataRoot)
@@ -590,7 +603,8 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
     const archive = join(temporary, 'source.tar'); writeFileSync(archive, git(programRoot, 'archive', repositories[0].commit))
     run('tar', ['-xf', archive, '-C', buildRoot])
     for (const path of ['platform/plugin', 'runtime/adapters/dsh-web']) symlinkSync(join(resolve(programRoot), path, 'node_modules'), join(buildRoot, path, 'node_modules'))
-    run(process.execPath, ['build.mjs'], join(buildRoot, 'platform/plugin'))
+    run(process.execPath, ['build.mjs'], join(buildRoot, 'platform/plugin'), undefined,
+      { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
     const artifacts: File[] = [], present = new Set<string>()
     function collect(directory: string) {
       for (const entry of readdirSync(join(buildRoot, directory), { withFileTypes: true })) {
@@ -614,7 +628,7 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
     const compressed = encodeUpdate({ repositories, artifacts, sourceDataCommit, dependencies, blobs })
     console.error(`增量包 ${compressed.length} 字节；两仓 Git 差异 ${repositories.map(x => x.files.length).join('/')} 个文件；变化制品 ${artifacts.length} 个；不传镜像和运行状态，离线依赖增量 ${dependencies.length} 组`)
     if (target.start) remote(`activationSnapshot(${JSON.stringify(target)}, true)`)
-    const wire = remote(`mkdtempSync(join(tmpdir(), 'hep-update-wire-'))`)
+    const wire = remote(`createWorkspaceOperation(${JSON.stringify(target.prefix)}, 'update-wire')`)
     let result: any
     try {
       const path = join(wire, 'update.gz')

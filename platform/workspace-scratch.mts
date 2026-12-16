@@ -8,6 +8,7 @@ type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'work
   | 'business-build' | 'business-build-pack' | 'business-build-install'
   | 'standalone-state' | 'model-policy' | 'asset-syntax' | 'mcp-migration'
   | 'installation-backup' | 'installation-restore' | 'platform-update'
+  | 'verify-build' | 'export-history' | 'apply-update' | 'prepare-update' | 'update-wire'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 
@@ -39,6 +40,10 @@ export function createWorkspaceOperation(root: string, operation: Operation, des
     throw new Error(`发布目录与工作区 .tmp 须在同一文件系统：${destination}`)
   }
   return mkdtempSync(join(directory, `operation-${operation}-`))
+}
+
+export function workspaceOperationSource() {
+  return [ownedDirectory, workspaceScratchDirectory, createWorkspaceOperation].map(helper => helper.toString()).join('\n')
 }
 
 export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array, desiredMode?: number) {
