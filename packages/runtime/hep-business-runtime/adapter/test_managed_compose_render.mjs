@@ -56,6 +56,19 @@ test('旧登记 Compose 项目与 HOME 卷保留，并固定监听、日志及 W
   assert.deepEqual(runtime.healthcheck.test.slice(-3), ['3081', '/', '127.0.0.1'])
 })
 
+test('任务暂存接管 /tmp，其他 tmpfs 仍按模板挂载', () => {
+  const task = '11111111-1111-4111-8111-111111111111'
+  const taskTemporary = '/fixture/project-workspace/.tmp/' + task
+  const guest = '/work/project/.tmp/' + task
+  const extended = template.replace('    tmpfs:\n', '    tmpfs:\n      - /run:rw,nosuid\n')
+  const { dsh } = render({ template: extended, projectWorkspace: true, taskTemporary }).services
+  assert.deepEqual(dsh.tmpfs, ['/run:rw,nosuid'])
+  assert.deepEqual(mount(dsh, '/tmp'), { type: 'bind', source: taskTemporary, target: '/tmp', read_only: false,
+    bind: { create_host_path: false } })
+  assert.ok(['TMPDIR', 'TMP', 'TEMP'].every(name => dsh.environment.includes(name + '=' + guest)))
+  assert.ok(render().services.dsh.tmpfs.some(path => path.startsWith('/tmp:')))
+})
+
 test('LAN 监听仅装载监听 Patch，免认证和声明弹窗支持单独选择', () => {
   const { command } = render({ lanAccess: true, port: 3154 }).services.dsh
   assert.deepEqual(command.slice(0, 2), ['--profile', 'web'])

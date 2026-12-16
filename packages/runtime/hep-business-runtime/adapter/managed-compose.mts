@@ -120,6 +120,7 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   if (options.taskTemporary) {
     const guest = projectWorkspacePath + '/.tmp/' + basename(options.taskTemporary)
     const mount = binding(literal(options.taskTemporary), '/tmp', false)
+    service.tmpfs = (service.tmpfs ?? []).filter((path: string) => path.split(':', 1)[0] !== '/tmp')
     service.volumes.push({ ...mount, bind: { create_host_path: false } })
     service.environment.push('TMPDIR=' + guest, 'TMP=' + guest, 'TEMP=' + guest)
   }
