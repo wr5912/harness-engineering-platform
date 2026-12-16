@@ -180,7 +180,7 @@ hep_env_apply_proxy || { return 2 2>/dev/null || exit 2; }
 
 # 为项目命令绑定所属仓的暂存和可再下载缓存。只从命令入口调用。
 hep_command_storage() {
-  local owner cache path
+  local owner cache path lab_root command_pid
   owner="$(CDPATH= cd -- "$1" && pwd -P)" || return 2
   case "$owner" in
     */manager-workspace/business-agents|*/platform-manager-dsh-home)
@@ -193,9 +193,18 @@ hep_command_storage() {
       echo "hep: 存储路径须为实体目录：$path" >&2
       return 2
     fi
-    (umask 077; mkdir -p -- "$path") || return 2
   done
-  TMPDIR="$(mktemp -d "$owner/.tmp/work/operation-command-XXXXXXXX")" || return 2
+  lab_root="$(dirname -- "$HEP_ROOT")"
+  command_pid=$BASHPID
+  if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$HEP_ROOT/.hep/state/installation.json" ] \
+    || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
+    TMPDIR="$("$HEP_NODE" "$HEP_ROOT/packages/tooling/hep-deploy/layout/temporary-gc.mts" allocate-command \
+      "$lab_root" "$owner" "$command_pid")" || return 2
+  else
+    (umask 077; mkdir -p -- "$owner/.tmp/work") || return 2
+    TMPDIR="$(mktemp -d "$owner/.tmp/work/operation-command-XXXXXXXX")" || return 2
+  fi
+  (umask 077; mkdir -p -- "$cache"/{xdg,npm,pnpm,uv,pip}) || return 2
   export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
   export XDG_CACHE_HOME="$cache/xdg" npm_config_cache="$cache/npm"
   export pnpm_config_store_dir="$cache/pnpm"

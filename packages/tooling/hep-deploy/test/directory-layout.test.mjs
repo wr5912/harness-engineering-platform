@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import test from 'node:test'
 import {
   allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, initInstanceWorkspace,
   initStandaloneWorkspace, inspectLayout, requireLayoutIdentity,
 } from '@harness-engineering-platform/hep-context/directory-layout'
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
-import { allocateTaskTemporaryDirectory, cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
+import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
@@ -216,6 +217,41 @@ test('定期与手动清理共用目录合同及登记，保留未知目录、�
   assert.ok(existsSync(join(root, result.receipt)))
   assert.ok([expired, active, unregistered, mounted].every(path => existsSync(join(root, path))))
   assert.equal(cleanTmp(root, { now, inspectOccupancy, apply: true, automatic: true }).skipped, 'today')
+})
+
+test('命令暂存按进程身份跟踪，终止后先记录保留期再由定期 GC 回收', async t => {
+  const root = workspace(t)
+  const owner = join(root, contract.repositories.program)
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM') })
+  await once(child, 'spawn')
+  assert.throws(() => allocateCommandTemporaryDirectory(root, join(root, contract.repositories.business), child.pid), /所属仓/)
+  const directory = allocateCommandTemporaryDirectory(root, owner, child.pid)
+  const path = relative(root, directory)
+  const registry = join(root, contract.gc.receiptDirectories.workspace)
+  const recordFile = join(registry, readdirSync(registry).find(name => name.startsWith('record-')))
+  const inspectOccupancy = () => () => false
+  assert.equal(cleanTmp(root, { inspectOccupancy }).skipReasons[path], 'active')
+  const exited = once(child, 'exit')
+  child.kill('SIGTERM')
+  await exited
+  const now = Date.now()
+  assert.equal(cleanTmp(root, { now, inspectOccupancy }).skipReasons[path], 'command_finished')
+  assert.equal(JSON.parse(readFileSync(recordFile, 'utf8')).state, 'active')
+
+  const first = cleanTmp(root, { now, inspectOccupancy, apply: true, automatic: true })
+  assert.deepEqual(first.removed, [])
+  const ended = JSON.parse(readFileSync(recordFile, 'utf8'))
+  assert.equal(ended.state, 'terminal')
+  assert.equal(ended.changedAt, now)
+  assert.equal(ended.lease, undefined)
+  const later = now + 8 * 86_400_000
+  const mounted = () => target => target === directory
+  assert.equal(cleanTmp(root, { now: later, inspectOccupancy: mounted }).skipReasons[path], 'mounted_or_in_use')
+  const final = cleanTmp(root, { now: later, inspectOccupancy, apply: true, automatic: true })
+  assert.deepEqual(final.removed, [path])
+  assert.equal(existsSync(directory), false)
+  assert.equal(existsSync(recordFile), false)
 })
 
 test('目录布局有漂移时拒绝清理并保留文件', t => {

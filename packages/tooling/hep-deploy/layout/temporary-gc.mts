@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
   readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
-  gcDirectory, requireLayout, requireLayoutIdentity, temporaryGcRules } from '@harness-engineering-platform/hep-context/directory-layout'
+  gcDirectory, requireLayout, requireLayoutIdentity, temporaryGcRules } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 type DirectoryIdentity = { device: number; inode: number; createdAt: number }
 type StorageTree = { name: string; key: string; children?: StorageTree[] }
@@ -12,8 +12,10 @@ type Observation = DirectoryIdentity & { modifiedAt: number; bytes: number; dige
 type ObservedTarget = { tree: StorageTree; observation: Observation }
 type Candidate = Observation & { path: string }
 type State = 'active' | 'terminal'
+type CommandLease = { pid: number; boot: string; start: string }
 type RegistryRecord = {
   version: 1; path: string; identity: DirectoryIdentity; state: State; references: string[]; changedAt: number
+  lease?: CommandLease
 }
 type GcContext = { root: string; layout: string; fd: number; anchor: string }
 type Journal = Plan & {
@@ -48,6 +50,8 @@ const fdPath = (fd: number) => '/proc/self/fd/' + fd
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}'
 const journalName = new RegExp('^run-' + uuid + '\\.json$')
 const stageName = new RegExp('^' + uuid + '\\.json$')
+const commandName = new RegExp('^operation-command-' + uuid + '$', 'u')
+const bootName = new RegExp('^' + uuid + '$', 'u')
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
 function inside(path: string, parent: string) {
@@ -139,6 +143,8 @@ function protectedPaths(root: string, layout: string): Occupancy {
           if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
         }
       }
+      const temporary = readFileSync(join(processRoot, 'environ'), 'utf8').split('\0').find(item => item.startsWith('TMPDIR='))
+      if (temporary && isAbsolute(temporary.slice(7))) occupied.push(temporary.slice(7))
     } catch (error) {
       if (['EACCES', 'EPERM'].includes(errorCode(error)) && isExternalProtectedProcess(processRoot, root, uid, platform?.pid)) continue
       if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
@@ -286,12 +292,13 @@ function writeAtomic(context: GcContext, name: string, value: unknown) {
 }
 
 /** Linux flock 绑定打开的目录。子进程退出后由父进程持有，父进程退出即释放。 */
-function withState<T, U>(root: string, layout: string, busy: () => U, action: (context: GcContext) => T): T | U {
+function withState<T, U>(root: string, layout: string, busy: () => U, action: (context: GcContext) => T, wait = false): T | U {
   const directory = ensureDirectory(root, contract.gc.receiptDirectories[layout], layout)
   const initial = privateDirectory(directory)
   const fd = openSync(directory, directoryFlags)
   try {
-    const lock = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: 5000 })
+    const lock = spawnSync('flock', [...(wait ? ['-w', '5'] : ['-n']), '-E', '75', '3'],
+      { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: wait ? 6000 : 5000 })
     if (lock.status === 75) return busy()
     if (lock.error || lock.status !== 0) throw new Error('无法获取 GC 互斥锁', { cause: lock.error })
     if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(fdPath(fd)) !== directory) {
@@ -316,12 +323,32 @@ const recordName = (path: string) => 'record-' + hash(path) + '.json'
 const validReferences = (refs: unknown): refs is string[] => Array.isArray(refs) && refs.every(ref => typeof ref === 'string' && ref.trim().length > 0)
 const validState = (state: unknown): state is State => state === 'active' || state === 'terminal'
 const validTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime())
+const bootId = () => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+const validPid = (pid: number) => Number.isSafeInteger(pid) && pid > 0
+
+function commandStart(pid: number) {
+  const proc = '/proc/' + pid
+  try {
+    if (stat(proc)?.uid !== process.getuid?.()) return undefined
+    const status = readFileSync(join(proc, 'stat'), 'utf8')
+    const fields = status.slice(status.lastIndexOf(')') + 2).trim().split(/\s+/u)
+    if (!/^\d+$/u.test(fields[19])) throw new Error('无法核实命令进程的启动标识')
+    return 'ZXx'.includes(fields[0]) ? undefined : fields[19]
+  } catch (error) {
+    if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
+  }
+}
+
+function validCommandLease(lease: CommandLease, path: string) {
+  return commandName.test(basename(path)) && validPid(lease.pid) && bootName.test(lease.boot) && /^\d+$/u.test(lease.start)
+}
 
 function readRecord(directory: string, path: string) {
   const record = readJson<RegistryRecord>(join(directory, recordName(path)))
   if (!record) return undefined
   if (record.version !== 1 || record.path !== path || !validState(record.state) || !validTime(record.changedAt)
     || !validReferences(record.references) || !record.identity
+    || (record.lease !== undefined && (!record.lease || !validCommandLease(record.lease, path)))
     || !([record.identity.device, record.identity.inode, record.identity.createdAt].every(Number.isFinite))) {
     throw new Error('暂存归属记录无效：' + path)
   }
@@ -329,14 +356,18 @@ function readRecord(directory: string, path: string) {
 }
 
 /** 由宿主生命周期在分配和引用变更时登记。结束态只能转换自已登记的同一目录。 */
-export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now(), requireTracked = false }: {
-  layout?: string; state: State; references: string[]; now?: number; requireTracked?: boolean
+export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now(),
+  requireTracked = false, lease }: {
+  layout?: string; state: State; references: string[]; now?: number; requireTracked?: boolean; lease?: CommandLease
 }) {
   if (!validState(state) || !validReferences(references) || !validTime(now)) throw new Error('须提供有效的暂存状态、引用和时间')
   const base = requireLayoutIdentity(root, layout)
   location(base, layout, 'receiptDirectories')
   return withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
     const candidate = gcDirectory(base, path, layout)
+    if (lease && (candidate.kind !== 'private' || state !== 'active' || !validCommandLease(lease, path))) {
+      throw new Error('命令租约只用于受管宿主暂存')
+    }
     if (!candidate.path) throw new Error('暂存目录须先按合同分配')
     const entry = stat(candidate.path)
     if (!entry?.isDirectory() || !entry.birthtimeMs) throw new Error('无法核验暂存目录的身份')
@@ -346,37 +377,58 @@ export function trackGcDirectory(root: string, path: string, { layout = 'workspa
     if (prior && (!sameIdentity(prior.identity, current) || now < prior.changedAt)) {
       throw new Error('暂存身份或时间与既有记录冲突')
     }
-    const record: RegistryRecord = { version: 1, path, identity: current, state, references: [...new Set(references)], changedAt: now }
+    const record: RegistryRecord = { version: 1, path, identity: current, state, references: [...new Set(references)],
+      changedAt: now, ...(state === 'active' && (lease ?? prior?.lease) ? { lease: lease ?? prior?.lease } : {}) }
     writeAtomic(context, recordName(path), record)
     return record
-  })
+  }, Boolean(lease))
 }
 
-export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace') {
-  const relative = parent + '/' + randomUUID()
+function allocateTracked(root: string, relative: string, layout: string, lease?: CommandLease) {
   const path = allocateTemporaryDirectory(root, relative, layout)
   const initial = lstatSync(path)
-  try { trackGcDirectory(root, relative, { layout, state: 'active', references: [] }) }
+  try { trackGcDirectory(root, relative, { layout, state: 'active', references: [], lease }) }
   catch (error) {
     if (sameDirectory(initial, stat(path))) {
       try { rmdirSync(path) } catch { /* 只移除仍为空的本次分配。 */ }
     }
     throw error
   }
+  return path
+}
+
+export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number) {
+  const base = requireLayoutIdentity(root)
+  const repository = [contract.repositories.control, contract.repositories.program, contract.repositories.data]
+    .find(path => join(base, path) === owner)
+  const start = validPid(pid) ? commandStart(pid) : undefined
+  if (repository === undefined || !start) throw new Error('须核实命令进程和所属仓')
+  const path = join(repository, '.tmp/work', 'operation-command-' + randomUUID())
+  return allocateTracked(base, path, 'workspace', { pid, start, boot: bootId() })
+}
+
+export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace') {
+  const relative = parent + '/' + randomUUID()
+  const path = allocateTracked(root, relative, layout)
   return {
     path,
     close() { trackGcDirectory(root, relative, { layout, state: 'terminal', references: [] }) },
   }
 }
 
-function eligible(root: string, layout: string, registry: string, path: string, now: number, occupied: Occupancy): Decision {
+function eligible(root: string, layout: string, registry: string, path: string, now: number, occupied: Occupancy,
+  commandEnded?: (record: RegistryRecord) => void): Decision {
   const candidate = gcDirectory(root, path, layout)
   if (!candidate.path) return { reason: 'missing_directory' }
   const record = readRecord(registry, path)
   if (!record) return { reason: 'untracked_directory' }
   const entry = stat(candidate.path)
   if (!entry?.isDirectory() || !sameIdentity(record.identity, identity(entry))) return { reason: 'identity_changed' }
-  if (record.state !== 'terminal') return { reason: 'active' }
+  if (record.state !== 'terminal') {
+    if (!record.lease || (record.lease.boot === bootId() && record.lease.start === commandStart(record.lease.pid))) return { reason: 'active' }
+    commandEnded?.(record)
+    return { reason: 'command_finished' }
+  }
   if (record.references.length > 0) return { reason: 'protected_reference' }
   const cutoff = now - candidate.retentionDays * dayMs
   if (record.changedAt > cutoff || entry.mtimeMs > cutoff) return { reason: 'retention' }
@@ -400,7 +452,8 @@ function belongsToRepository(path: string, repository?: GcOptions['repository'])
   return path.startsWith(contract.repositories[repository] + '/')
 }
 
-function plan(root: string, layout: string, registry: string, now: number, inspectOccupancy: () => Occupancy, repository?: GcOptions['repository']) {
+function plan(root: string, layout: string, registry: string, now: number, inspectOccupancy: () => Occupancy,
+  repository?: GcOptions['repository'], context?: GcContext) {
   const result = newResult()
   let occupied: Occupancy | undefined
   for (const rule of temporaryGcRules.filter(rule => rule.layout === layout)) {
@@ -409,7 +462,10 @@ function plan(root: string, layout: string, registry: string, now: number, inspe
         const path = relative(root, join(parent, entry.name))
         if (!rule.matches(path) || !belongsToRepository(path, repository)) continue
         try {
-          const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target))
+          const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target),
+            context && (record => writeAtomic(context, recordName(path), {
+              ...record, state: 'terminal', lease: undefined, changedAt: Math.max(now, record.changedAt),
+            })))
           if ('reason' in checked) skip(result, path, checked.reason)
           else result.candidates.push({ path, ...checked.observation })
         } catch (error) {
@@ -497,7 +553,7 @@ export function cleanTmp(root: string, {
         && previous.mode === 'automatic' && previous.failed?.length === 0) return { mode, skipped: 'today' }
     }
     const journal = 'run-' + randomUUID() + '.json'
-    const result = plan(base, layout, context.anchor, now, readOccupancy, repository)
+    const result = plan(base, layout, context.anchor, now, readOccupancy, repository, context)
     const report: Journal = { version: 1, mode, layout, at, recovered, status: 'running', ...result }
     const update = () => writeAtomic(context, journal, report)
     update()
@@ -513,4 +569,15 @@ export function cleanTmp(root: string, {
 
 export function autoClean(root: string, options: Omit<GcOptions, 'apply' | 'automatic' | 'repository'> = {}) {
   return cleanTmp(root, { ...options, apply: true, automatic: true })
+}
+
+if (import.meta.main) {
+  try {
+    const [action, root, owner, pid] = process.argv.slice(2)
+    if (action !== 'allocate-command' || !root || !owner || !pid) throw new Error('须指定命令暂存的工作区、所属仓和进程')
+    console.log(allocateCommandTemporaryDirectory(root, owner, Number(pid)))
+  } catch (error) {
+    console.error(message(error))
+    process.exitCode = 1
+  }
 }
