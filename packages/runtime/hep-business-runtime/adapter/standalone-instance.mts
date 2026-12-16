@@ -330,6 +330,15 @@ function cleanStandaloneTemporary(launch: Launch) {
   catch (error) { console.warn('独立实例暂存清理：' + (error as Error).message) }
 }
 
+function prepareWebTemporary(launch: Launch, previous: SavedLaunch | undefined, inUse: boolean) {
+  launch.taskTemporaryDirectory = previous?.taskTemporaryDirectory
+  if (trackWebTemporary(launch, 'active')) return
+  if (launch.taskTemporaryDirectory && inUse) throw new Error('容器仍登记着缺失的暂存目录，请先清理该实例的容器')
+  const temporary = allocateStandaloneTaskTemporary(launch)
+  launch.taskTemporaryDirectory = temporary.path
+  return temporary
+}
+
 function prepareLaunch(launch: Launch, previous?: SavedLaunch) {
   launch.image = ensureDocker(launch)
   const containers = ownedContainers(launch)
@@ -345,16 +354,9 @@ function prepareLaunch(launch: Launch, previous?: SavedLaunch) {
   makeStateDirectory(join(launch.root, 'state'), launch)
   initializeState(launch)
   if (native) requireLayout(launch.root, 'standalone')
-  let temporary: ReturnType<typeof allocateStandaloneTaskTemporary> | undefined
+  let temporary = native && launch.profile === 'web'
+    ? prepareWebTemporary(launch, previous, containers.length > 0) : undefined
   try {
-    if (native && launch.profile === 'web') {
-      launch.taskTemporaryDirectory = previous?.taskTemporaryDirectory
-      if (!trackWebTemporary(launch, 'active')) {
-        if (launch.taskTemporaryDirectory && containers.length) throw new Error('容器仍登记着缺失的暂存目录，请先清理该实例的容器')
-        temporary = allocateStandaloneTaskTemporary(launch)
-        launch.taskTemporaryDirectory = temporary.path
-      }
-    }
     const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
     const underTest = standaloneScratch(launch)
     try {
@@ -378,6 +380,24 @@ function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) 
   return prepareLaunch(launch)
 }
 
+function resumeRunningWeb(desired: Launch, previous: SavedLaunch) {
+  if (desired.nativeHome?.home === 'dsh-home') {
+    desired.taskTemporaryDirectory = previous.taskTemporaryDirectory
+    if (!trackWebTemporary(desired, 'active')) throw new Error('运行中的实例尚未登记暂存，请使用 ./dsh-dev up --replace')
+  }
+  desired.image = ensureDocker(desired)
+  const old = readFileSync(join(desired.root, composeFile), 'utf8')
+  if (old !== JSON.stringify(standaloneCompose(desired), null, 2) + '\n') throw new Error('运行配置已变化，请使用 ./dsh-dev up --replace')
+  const ids = docker(previous, ['ps', '-aq', '--filter', 'label=com.docker.compose.project=' + previous.project,
+    '--filter', 'label=com.docker.compose.service=dsh']).stdout.trim().split(/\s+/).filter(Boolean)
+  if (ids.length && docker(previous, ['inspect', '--format', '{{.Image}}', ...ids]).stdout.trim().split('\n')
+    .some(image => image !== desired.image)) throw new Error('现有容器镜像与已验证的镜像不同，请使用 ./dsh-dev up --replace')
+  startWeb(target(previous), { wait: true })
+  cleanStandaloneTemporary(previous)
+  console.log(standaloneUrl(previous.host, previous.port))
+  return 0
+}
+
 function up(root: string, args: Args) {
   if (args['dry-run']) {
     const launch = readComposeLaunch(root, args)
@@ -395,21 +415,7 @@ function up(root: string, args: Args) {
     assertLaunchIdentity(desired, previous)
     const deployment = renderDeploymentOverrides(desired, args)
     if (previous && confirmedWebLaunch(previous) && !args.replace && ownedContainers(previous, true).length) {
-      if (desired.nativeHome?.home === 'dsh-home') {
-        desired.taskTemporaryDirectory = previous.taskTemporaryDirectory
-        if (!trackWebTemporary(desired, 'active')) throw new Error('运行中的实例尚未登记暂存，请使用 ./dsh-dev up --replace')
-      }
-      desired.image = ensureDocker(desired)
-      const old = readFileSync(join(root, composeFile), 'utf8')
-      if (old !== JSON.stringify(standaloneCompose(desired), null, 2) + '\n') throw new Error('运行配置已变化，请使用 ./dsh-dev up --replace')
-      const ids = docker(previous, ['ps', '-aq', '--filter', 'label=com.docker.compose.project=' + previous.project,
-        '--filter', 'label=com.docker.compose.service=dsh']).stdout.trim().split(/\s+/).filter(Boolean)
-      if (ids.length && docker(previous, ['inspect', '--format', '{{.Image}}', ...ids]).stdout.trim().split('\n')
-        .some(image => image !== desired.image)) throw new Error('现有容器镜像与已验证的镜像不同，请使用 ./dsh-dev up --replace')
-      startWeb(target(previous), { wait: true })
-      cleanStandaloneTemporary(previous)
-      console.log(standaloneUrl(previous.host, previous.port))
-      return 0
+      return resumeRunningWeb(desired, previous)
     }
     const launch = prepareLaunch(desired, previous)
     try {

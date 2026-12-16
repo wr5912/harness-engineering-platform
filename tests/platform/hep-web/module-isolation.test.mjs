@@ -125,6 +125,9 @@ test('业务管理的就绪状态随智能体和实例路由的装卸变化', as
     const { ready, modules } = await response.json()
     assert.equal(ready, status === 200)
     assert.equal(modules.find(row => row.id === 'business').state, state)
+    const probe = await fetch(url + '/readyz')
+    assert.equal(probe.status, status)
+    assert.deepEqual(await probe.json(), { ready })
   }
   const call = endpoint => root.platformWeb.dispatch(endpoint, {}, new AbortController().signal, root.connection.browserPeer)
   const register = (route, value) => root.plugin({ apply(ctx) {
