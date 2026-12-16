@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { copyTree, run } from './fsutil.mts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
+import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 
 export const dataStatePaths = ['config', '.hep/state', 'mcp/manager.json'] as const
 export const isDataState = (path: string) => path === 'workspace.json'
@@ -10,6 +11,32 @@ export const isDataState = (path: string) => path === 'workspace.json'
 
 const regenerated = ['.hep/state/build-cache', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
 export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state/deployment-firewall.json'] as const
+
+/** 只迁移安装副本中的旧制品记录。校验失败时保留来源和目标现场。 */
+function migrateRuntimeImageRecords(target: string): void {
+  const legacy = dataPath(target, '.hep/state/runtime-images')
+  const previous = lstatSync(legacy, { throwIfNoEntry: false })
+  if (!previous) return
+  if (!previous.isDirectory()) throw Error('旧 Runtime 制品位置须为实体目录')
+  for (const area of readdirSync(legacy, { withFileTypes: true })) {
+    if (!area.isDirectory() || !['proofs', 'evidence'].includes(area.name)) {
+      throw Error(`旧 Runtime 制品包含未登记的目录项：${area.name}`)
+    }
+    const destination = dataPath(target, `.hep/state/artifacts/runtime-images/${area.name}`)
+    mkdirSync(destination, { recursive: true, mode: 0o700 })
+    const source = join(legacy, area.name)
+    for (const entry of readdirSync(source, { withFileTypes: true })) {
+      if (!entry.isFile() || !(/^[a-f0-9]{64}\.json$/.test(entry.name) || area.name === 'proofs' && entry.name === '.registry-migrated')) {
+        throw Error(`旧 Runtime 制品文件未登记：${area.name}/${entry.name}`)
+      }
+      const from = join(source, entry.name), to = join(destination, entry.name)
+      const existing = lstatSync(to, { throwIfNoEntry: false })
+      if (!existing) copyFileSync(from, to, constants.COPYFILE_EXCL)
+      else if (!existing.isFile() || !readFileSync(from).equals(readFileSync(to))) throw Error(`Runtime 制品迁移遇到不同的同名记录：${entry.name}`)
+    }
+  }
+  rmSync(legacy, { recursive: true })
+}
 
 /** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
 export function initializeDeploymentInstanceState(target: string): void {
@@ -64,6 +91,7 @@ export function copyDataState(source: string, target: string, excluded: readonly
       return true
     })
   }
+  migrateRuntimeImageRecords(target)
   if (!excludeStandaloneDeployments && [source, target].every(root => basename(dirname(root)) === 'manager-workspace')) {
     const tasks = join(dirname(source), managerTasksRelativePath)
     if (existsSync(tasks)) {

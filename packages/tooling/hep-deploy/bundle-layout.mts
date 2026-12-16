@@ -20,6 +20,8 @@ export type CliApplicationLayout = 'apps-cli-v1' | 'apps-cli-v2'
 export const deployToolDirectory = 'packages/tooling/hep-deploy'
 export const legacyDeployToolDirectory = 'platform/deploy'
 export const deployToolLayout = 'tooling-deploy-v1'
+export const installedToolBin = '.hep/toolchain/installed/bin'
+export const platformKnowledgeDirectory = '.hep/state/artifacts/knowledge/offline'
 
 export function deployToolDirectoryForManifest(manifest: { schemaVersion: number; package: { deployLayout?: unknown } }): string {
   if (manifest.schemaVersion !== 1) throw new Error('无法识别部署工具的安装清单版本')

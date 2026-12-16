@@ -279,7 +279,7 @@ for (const directory of ['lib','business','../../apps/web/dsh-adapter/lib']) {mk
     execFileSync('git', ['-C', source, 'add', '.'])
     execFileSync('git', ['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'update'])
   }
-  mkdirSync(join(target.prefix, 'bin')); writeFileSync(join(target.prefix, 'bin/hep-env.sh'), 'export HEP_OFFLINE=1\n')
+  mkdirSync(join(target.prefix, '.hep/toolchain/installed/bin'), { recursive: true }); writeFileSync(join(target.prefix, '.hep/toolchain/installed/bin/hep-env.sh'), 'export HEP_OFFLINE=1\n')
   mkdirSync(join(target.prefix, '.hep/toolchain/installed/node/bin'), { recursive: true })
   symlinkSync(process.execPath, join(target.prefix, '.hep/toolchain/installed/node/bin/node'))
   return sources

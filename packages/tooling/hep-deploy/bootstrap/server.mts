@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { defaultRepository, extensionDigest, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, type SetupRequest } from './workspace.ts'
 import { managedState } from '../platform-lifecycle.mts'
+import { installedToolBin } from '../bundle-layout.mts'
 
 const execute = promisify(execFile)
 const base = '/hep/'
@@ -23,7 +24,7 @@ export function handoffService(from: string, to: string, programRoot: string) {
   writeFileSync(destination + '.tmp', JSON.stringify({ ...state, dataRoot: resolve(to) }) + '\n', { mode: 0o600 })
   renameSync(destination + '.tmp', destination)
   rmSync(workspaceLocalPath(from, 'platform-service/state.json'))
-  const env = join(programRoot, 'bin/hep-env.sh')
+  const env = join(programRoot, installedToolBin, 'hep-env.sh')
   if (existsSync(env)) {
     const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
     const previous = `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${quote(from)}}`

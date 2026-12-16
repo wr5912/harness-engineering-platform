@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSyn
 import { dirname, join } from 'node:path'
 import { bundledGlibcWarnings, copyTree, run } from './fsutil.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { bundlePaths } from './bundle-layout.mts'
+import { bundlePaths, installedToolBin } from './bundle-layout.mts'
 
 export interface InstalledRuntime {
   node: string
@@ -40,7 +40,7 @@ function shellQuote(value: string): string {
 export function installRuntime(bundle: string, prefix: string, dataRoot: string): InstalledRuntime {
   const offline = join(bundle, bundlePaths.offline)
   const runtime = join(prefix, '.hep/toolchain/installed')
-  const bin = join(prefix, 'bin')
+  const bin = join(prefix, installedToolBin)
   mkdirSync(runtime, { recursive: true })
   mkdirSync(bin, { recursive: true })
   const warnings: string[] = []
@@ -142,7 +142,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
   const envFile = join(bin, 'hep-env.sh')
   const lines = [
     '# 由安装器生成；路径随程序目录移动，启动地址由数据工作区维护。',
-    `if [ -z "\${HEP_ROOT:-}" ] || [ ! -f "\$HEP_ROOT/bin/hep-env.sh" ]; then HEP_ROOT=${shellQuote(prefix)}; fi`,
+    `if [ -z "\${HEP_ROOT:-}" ] || [ ! -f "\$HEP_ROOT/${installedToolBin}/hep-env.sh" ]; then HEP_ROOT=${shellQuote(prefix)}; fi`,
     'export HEP_ROOT',
     `export HARNESS_PROGRAM_ROOT=\${HEP_ROOT:-${shellQuote(prefix)}}`,
     `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${shellQuote(dataRoot)}}`,
@@ -171,7 +171,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'fi',
     'export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
     'fi',
-    'export PATH="$(dirname -- "$HEP_NODE")${HEP_PYTHON:+:$(dirname -- "$HEP_PYTHON")}:$(dirname -- "$HEP_PNPM"):$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/git:$HARNESS_PROGRAM_ROOT/bin:$PATH"',
+    'export PATH="$(dirname -- "$HEP_NODE")${HEP_PYTHON:+:$(dirname -- "$HEP_PYTHON")}:$(dirname -- "$HEP_PNPM"):$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/git:$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/bin:$PATH"',
     'hash -r 2>/dev/null || :',
     '. "$HARNESS_PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support/runtime-env.sh" "${hep_installed_tool_scope:-all}" || return 2',
     'if [ -n "${BASH_VERSION:-}" ]; then hep_env_proxy "$@" || return 2; else hep_env_proxy --inherit || return 2; fi',
@@ -182,14 +182,14 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
   const dshPath = join(bin, 'dsh')
   const dshWrapper = `#!/bin/sh
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-HEP_ROOT=$(CDPATH= cd -- "$BASE/.." && pwd)
+HEP_ROOT=$(CDPATH= cd -- "$BASE/../../../.." && pwd)
 . "$BASE/hep-env.sh" --inherit
 exec "$HEP_NODE" "$HEP_DSH" "$@"
 `
   writeFileSync(dshPath, dshWrapper, { mode: 0o755 })
   const startWrapper = `#!/bin/sh
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec "$BASE/../packages/tooling/hep-deploy/platform-support/dsh-platform" start "$@"
+exec "$BASE/../../../../packages/tooling/hep-deploy/platform-support/dsh-platform" start "$@"
 `
   writeFileSync(join(bin, 'hep-start'), startWrapper, { mode: 0o755 })
   chmodSync(dshPath, 0o755)

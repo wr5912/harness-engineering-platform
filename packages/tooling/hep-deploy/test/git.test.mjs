@@ -142,7 +142,7 @@ test('安装器生成工具与三个入口不污染程序Git，源码修改及�
     }
     clean()
     // 与 installRuntime 当前输出一致；文件仅模拟安装布局，不执行工具夹具。
-    for (const path of ['bin/dsh', 'bin/hep-env.sh', 'bin/hep-start', '.hep/toolchain/installed/dsh/apps/cli/lib/bin.js',
+    for (const path of ['.hep/toolchain/installed/bin/dsh', '.hep/toolchain/installed/bin/hep-env.sh', '.hep/toolchain/installed/bin/hep-start', '.hep/toolchain/installed/dsh/apps/cli/lib/bin.js',
       '.hep/toolchain/installed/git/git', '.hep/toolchain/installed/node/bin/node', '.hep/toolchain/installed/pnpm/bin/pnpm', '.hep/toolchain/installed/python/bin/python3',
       '.hep/toolchain/installed/python-site/yaml/__init__.py']) {
       mkdirSync(join(root, path, '..'), { recursive: true })
@@ -154,7 +154,8 @@ test('安装器生成工具与三个入口不污染程序Git，源码修改及�
     assert.match(git(['status', '--porcelain']), /evaluation-wait\.mts/)
     copyFileSync(new URL('../../../../' + source, import.meta.url), join(root, source))
     clean()
-    for (const path of ['bin/new-tool.mts', 'packages/runtime/hep-business-runtime/adapter/new-source.mts']) {
+    for (const path of ['apps/cli/new-tool.mts', 'packages/runtime/hep-business-runtime/adapter/new-source.mts']) {
+      mkdirSync(join(root, path, '..'), { recursive: true })
       writeFileSync(join(root, path), 'export const source = true\n')
       assert.equal(version().dirty, true)
       assert.ok(git(['status', '--porcelain', '--untracked-files=all']).includes(path))

@@ -971,6 +971,8 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     const retained = ['config/mcp-manager.json', '.hep/state/agent-access/state.json', '.hep/state/credentials/models.llm-api-key',
       'mcp/manager.json', '.hep/state/mcp/runs/one.json']
     for (const path of retained) write(join(source, path), path)
+    const imageFiles = ['proofs/' + 'a'.repeat(64) + '.json', 'evidence/' + 'b'.repeat(64) + '.json', 'proofs/.registry-migrated']
+    for (const path of imageFiles) write(join(source, '.hep/state/runtime-images', path), path)
     for (const path of ['.hep/state/build-cache/obsolete', '.hep/state/mcp/cache/source/obsolete', '.hep/state/platform-service/status.json',
       '.hep/state/mcp/cache/host/manager.json', 'mcp/manager.json.lock']) write(join(source, path), 'transient')
     for (const path of ['AGENTS.md', 'skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) write(join(home, path), path)
@@ -981,6 +983,11 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     process.env.HARNESS_ASSET_ROOT = source
     copyDataState(source, target)
     for (const path of retained) assert.equal(readFileSync(join(target, path), 'utf8'), path)
+    for (const path of imageFiles) {
+      assert.equal(readFileSync(join(target, '.hep/state/artifacts/runtime-images', path), 'utf8'), path)
+      assert.equal(readFileSync(join(source, '.hep/state/runtime-images', path), 'utf8'), path)
+    }
+    assert.equal(existsSync(join(target, '.hep/state/runtime-images')), false)
     assert.equal(existsSync(join(target, '.hep/state/platform-home')), false)
     for (const path of ['.hep/state/build-cache', '.hep/state/mcp/cache', '.hep/state/platform-service',
       '.hep/state/mcp/runtime', 'mcp/manager.json.lock']) assert.equal(existsSync(join(target, path)), false)

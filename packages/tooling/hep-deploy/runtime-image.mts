@@ -1,8 +1,8 @@
-import { defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { dshSourceLockPath, readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import { readStrictJson } from '../../host/hep-context/contracts/strict-json.ts'
 import { verifyRuntimeDshVersion } from '../../runtime/hep-business-runtime/adapter/instance-execution.mts'
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -49,22 +49,25 @@ interface RuntimeImageState {
 }
 
 const statePath = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'artifacts/runtime-images/registry.json')
-const proofDirectory = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'runtime-images/proofs')
+const proofDirectory = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'artifacts/runtime-images/proofs')
 const internalTag = (tag: string) => /^hep-runtime-(reference|cache|prune):/.test(tag)
 const visibleTags = (info: ImageInfo) => (info.repoTags ?? []).filter(tag => !internalTag(tag))
-function atomicFile(target: string, bytes: string | Buffer, replace: boolean): void {
+function atomicFile(dataRoot: string, target: string, bytes: string | Buffer, replace: boolean): void {
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
-  const temporary = `${target}.${randomUUID()}.tmp`
+  const work = workspaceScratchDirectory(dataRoot, 'work')
+  if (statSync(work).dev !== statSync(dirname(target)).dev) throw Error('Runtime 制品与数据仓 .tmp/work 须在同一文件系统')
+  const staging = mkdtempSync(join(work, 'operation-runtime-image-record-'))
   try {
-    writeFileSync(temporary, bytes, { mode: 0o600 })
+    const temporary = join(staging, 'record.json')
+    writeFileSync(temporary, bytes, { mode: 0o600, flag: 'wx' })
     if (replace) renameSync(temporary, target)
     else try { linkSync(temporary, target) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 function saveProof(dataRoot: string, proof: RuntimeImageRecord, replace = true, requireSavedProof = false): void {
   try {
     if (!/^sha256:[a-f0-9]{64}$/.test(proof.id)) throw new Error('镜像 ID 无效')
-    atomicFile(join(proofDirectory(dataRoot), `${proof.id.slice(7)}.json`), JSON.stringify(proof, null, 2) + '\n', replace)
+    atomicFile(dataRoot, join(proofDirectory(dataRoot), `${proof.id.slice(7)}.json`), JSON.stringify(proof, null, 2) + '\n', replace)
   } catch (error) {
     const message = `Runtime 来源记录未保存：${error instanceof Error ? error.message : error}`
     if (requireSavedProof) throw new Error(message)
@@ -387,7 +390,7 @@ function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arc
         throw new Error('构建证据与镜像 ID、架构、指纹或来源不匹配')
       }
       const digest = createHash('sha256').update(bytes).digest('hex')
-      atomicFile(workspaceLocalPath(resolve(dataRoot), 'runtime-images/evidence', `${digest}.json`), bytes, false)
+      atomicFile(dataRoot, workspaceLocalPath(resolve(dataRoot), 'artifacts/runtime-images/evidence', `${digest}.json`), bytes, false)
       source = { kind: 'build-evidence', commit: evidence.source_commit, tree: evidence.source_tree, repository: evidence.source_repository, version: evidence.dsh_cli_version, scope: evidence.scope, evidence_sha256: digest }
     } catch (error) {
       warnings.push(`构建证据处理失败：${error instanceof Error ? error.message : error}`)
@@ -451,7 +454,7 @@ function writeRuntimeImageSelection(dataRoot: string, environment: string, selec
   const selected = { ...selection, selectedAt: before.selected?.id === selection.id ? before.selected.selectedAt ?? null : now }
   const state = { ...before, selected, environment, updatedAt: now }
   if (existsSync(join(proofDirectory(dataRoot), '.registry-migrated'))) delete state.verifiedById
-  atomicFile(path, JSON.stringify(state, null, 2) + '\n', true)
+  atomicFile(dataRoot, path, JSON.stringify(state, null, 2) + '\n', true)
   return selected
 }
 
@@ -680,7 +683,7 @@ function saveSwitchPrevious(dataRoot: string, environment: string, name: string,
     if (snapshot.image_platform?.startsWith('linux/')) Object.assign(previous, { os: 'linux', arch: snapshot.image_platform.slice(6) })
     const state = { ...raw, updatedAt: new Date().toISOString(), previousByInstance: { ...raw.previousByInstance, [name]: previous } }
     if (existsSync(join(proofDirectory(dataRoot), '.registry-migrated'))) delete state.verifiedById
-    atomicFile(path, JSON.stringify(state, null, 2) + '\n', true)
+    atomicFile(dataRoot, path, JSON.stringify(state, null, 2) + '\n', true)
   } catch (error) {
     console.warn(redactText(`dsh-dev warning: Runtime 镜像登记未更新，请以实例切换回执为准：${(error as Error).message}`))
   }

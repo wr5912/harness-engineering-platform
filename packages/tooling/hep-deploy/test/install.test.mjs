@@ -920,13 +920,13 @@ test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Gi
   const installed = installRuntime(path, prefix, data)
   assert.notEqual(installed.versions.git, 'unknown')
   assert.ok(installed.git.startsWith(prefix))
-  const selected = spawnSync('/bin/sh', ['-c', `. "$1/bin/hep-env.sh"; python -c 'import os,sys; print(sys.executable); print(os.getenv("PYTHONHOME","unset"))'; printf '%s\\n' "$HEP_LFX_PYTHON"; command -v node`, 'sh', prefix], {
+  const selected = spawnSync('/bin/sh', ['-c', `. "$1/.hep/toolchain/installed/bin/hep-env.sh"; python -c 'import os,sys; print(sys.executable); print(os.getenv("PYTHONHOME","unset"))'; printf '%s\\n' "$HEP_LFX_PYTHON"; command -v node`, 'sh', prefix], {
     encoding: 'utf8', env: { ...process.env, HEP_ROOT: prefix, HEP_PYTHON: process.env.HEP_PYTHON, HARNESS_PYTHON: '/__stale_python__', HEP_LFX_PYTHON: '', PYTHONHOME: '/__stale_pythonhome__' },
   })
   assert.equal(selected.status, 0, selected.stderr)
   assert.deepEqual(selected.stdout.trim().split('\n'), [process.env.HEP_PYTHON, 'unset', join(prefix, '.hep/toolchain/installed/python/bin/python3'), process.env.HEP_NODE])
   renameSync(path, path + '-moved')
-  const result = spawnSync('/bin/sh', ['-c', '. "$1/bin/hep-env.sh"; "$HEP_NODE" -p "JSON.stringify([process.env.HARNESS_PROGRAM_ROOT, process.env.HARNESS_ASSET_ROOT])"; git --version; "$HEP_PYTHON" -c "import hep_install_probe; print(hep_install_probe.VALUE)"', 'sh', prefix], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: '', HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' }, encoding: 'utf8' })
+  const result = spawnSync('/bin/sh', ['-c', '. "$1/.hep/toolchain/installed/bin/hep-env.sh"; "$HEP_NODE" -p "JSON.stringify([process.env.HARNESS_PROGRAM_ROOT, process.env.HARNESS_ASSET_ROOT])"; git --version; "$HEP_PYTHON" -c "import hep_install_probe; print(hep_install_probe.VALUE)"', 'sh', prefix], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: '', HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' }, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout.split('\n')[0]), [prefix, data])
   assert.match(result.stdout, /git-version-bundled/)
@@ -947,7 +947,7 @@ test('离线平台安装装载 LFX，整体迁移后仍使用随包解释器与�
   assert.equal(existsSync(join(prefix, '.hep/state/lfx')), false)
   const moved = prefix + '-moved'
   renameSync(prefix, moved)
-  const result = spawnSync('/bin/sh', ['-c', 'HEP_ROOT=$1; . "$1/bin/hep-env.sh"; "$HEP_LFX_PYTHON" -c \'import hep_install_probe; from importlib.metadata import version; print(hep_install_probe.VALUE, version("lfx"))\'', 'sh', moved], { encoding: 'utf8', env: { ...process.env, HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' } })
+  const result = spawnSync('/bin/sh', ['-c', 'HEP_ROOT=$1; . "$1/.hep/toolchain/installed/bin/hep-env.sh"; "$HEP_LFX_PYTHON" -c \'import hep_install_probe; from importlib.metadata import version; print(hep_install_probe.VALUE, version("lfx"))\'', 'sh', moved], { encoding: 'utf8', env: { ...process.env, HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' } })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /42 1.13.1/)
 })
@@ -1001,7 +1001,7 @@ test('安装包环境入口复用下载代理开关，DSH 包装入口保留选�
   copyTree(join(path, 'harness-engineering-platform'), prefix)
   installRuntime(path, prefix, prefix + '-data')
   const result = spawnSync('bash', ['-c', `set -e
-    entry="$1/bin/hep-env.sh"; set --
+    entry="$1/.hep/toolchain/installed/bin/hep-env.sh"; set --
     source "$entry" --proxy http://127.0.0.1:17897
     "$HEP_NODE" -p 'JSON.stringify([process.env.http_proxy,process.env.HTTPS_PROXY,process.env.ALL_PROXY])'
     "$HARNESS_PROGRAM_ROOT/bin/dsh" --version
@@ -1205,7 +1205,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
     const adapter = new URL('../../../runtime/hep-business-runtime/adapter/source-contract.mts', import.meta.url)
     const code = `import { selectedWorkspaceImage } from ${JSON.stringify(adapter.href)};
       console.log(JSON.stringify(selectedWorkspaceImage(process.argv[1])));`
-    const selected = spawnSync('bash', ['-eu', '-c', '. "$1/bin/hep-env.sh" --inherit; "$HEP_NODE" --input-type=module -e "$2" "$3"',
+    const selected = spawnSync('bash', ['-eu', '-c', '. "$1/.hep/toolchain/installed/bin/hep-env.sh" --inherit; "$HEP_NODE" --input-type=module -e "$2" "$3"',
       'native-consumer', prefix, code, data], { encoding: 'utf8', env: environment })
     assert.equal(selected.status, 0, selected.stderr)
     assert.equal(JSON.parse(selected.stdout).image_id, bundled, '原生新实例镜像选择消费者读取实际随包ID')

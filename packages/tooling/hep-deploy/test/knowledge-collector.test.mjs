@@ -183,13 +183,13 @@ test('取消下载立即终止，不发布完整索引；离线provider不回退
 
 test('完整平台只检查管理助手 HOME，业务Skill与数据目录说明不混入管理知识清单', t => {
   const f = fixture(t)
-  f.write('.hep/state/platform-home/AGENTS.md', '管理身份 [研究资料](docs/research.md)')
-  f.write('.hep/state/platform-home/docs/research.md', '[参考](https://example.test/docs/nested)')
-  f.write('.hep/state/platform-home/skills/manage/SKILL.md', '[参考](https://example.test/docs/management)')
+  f.write('platform-manager-dsh-home/AGENTS.md', '管理身份 [研究资料](docs/research.md)')
+  f.write('platform-manager-dsh-home/docs/research.md', '[参考](https://example.test/docs/nested)')
+  f.write('platform-manager-dsh-home/skills/manage/SKILL.md', '[参考](https://example.test/docs/management)')
   f.write('extensions/declared/skills/one/SKILL.md', '[参考](https://example.test/docs/extension)')
   f.write('evolution/experiments/EXP-business-001/candidate/dsh/workspace/.agents/skills/business/SKILL.md', '[参考](https://example.test/docs/business)')
   f.write('workspace.json', JSON.stringify({ extensions: [{ path: 'extensions/declared' }] }))
-  const roots = managementKnowledgeRoots(f.root)
+  const roots = managementKnowledgeRoots(f.root, join(f.root, 'platform-manager-dsh-home'))
   const result = inspectKnowledge({ roots, mode: 'offline' })
   assert.deepEqual(result.references.map(ref => ref.url).sort(), ['https://example.test/docs/management', 'https://example.test/docs/nested'])
 })
@@ -213,11 +213,11 @@ test('用户可用冻结版本内的本地文档补齐指定URL，不能读取�
 
 test('完整平台同步打包接入使用冻结管理快照，并清理暂存输入', t => {
   const f = fixture(t)
-  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', '管理助手使用本地资料。')
-  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/skills/manage/SKILL.md', '---\nname: manage\ndescription: 本地技能\n---\n[参考](reference.md)')
-  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/skills/manage/reference.md', '已经保存在本地的知识。')
+  f.write('platform-manager-dsh-home/AGENTS.md', '管理助手使用本地资料。')
+  f.write('platform-manager-dsh-home/skills/manage/SKILL.md', '---\nname: manage\ndescription: 本地技能\n---\n[参考](reference.md)')
+  f.write('platform-manager-dsh-home/skills/manage/reference.md', '已经保存在本地的知识。')
   const metadata = collectPlatformKnowledge(f.root)
-  assert.equal(metadata.path, 'manager-workspace/harness-engineering-platform-data/knowledge/offline/index.json')
+  assert.equal(metadata.path, 'manager-workspace/harness-engineering-platform-data/.hep/state/artifacts/knowledge/offline/index.json')
   const index = JSON.parse(readFileSync(join(f.root, metadata.path), 'utf8'))
   assert.equal(index.mode, 'offline')
   assert.equal(index.missing.length, 0)
@@ -227,24 +227,24 @@ test('完整平台同步打包接入使用冻结管理快照，并清理暂存�
 
 test('两仓 main 文档引用使用本包冻结快照，包括尚未提交的内容', t => {
   const f = fixture(t)
-  const url = 'https://github.com/wr5912/harness-engineering-platform/blob/main/runtime/research/compute-assets.md'
+  const url = 'https://github.com/wr5912/harness-engineering-platform/blob/main/packages/host/hep-compute-variants/tools/compute-assets.md'
   const dataUrl = 'https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/research.md'
-  const codeUrl = 'https://github.com/wr5912/harness-engineering-platform/blob/main/runtime/research/evaluation_contract.py'
-  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', `[资产归拢](${url})\n[研究方法](${dataUrl})\n[评测实现](${codeUrl})`)
+  const codeUrl = 'https://github.com/wr5912/harness-engineering-platform/blob/main/packages/host/hep-compute-variants/tools/evaluation_contract.py'
+  f.write('platform-manager-dsh-home/AGENTS.md', `[资产归拢](${url})\n[研究方法](${dataUrl})\n[评测实现](${codeUrl})`)
   f.write('harness-engineering-platform/packages/host/hep-compute-variants/tools/compute-assets.md', '# 本次冻结版本的实际用法\n')
-  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/docs/research.md', '# 数据工作树当前尚未提交的内容\n')
+  f.write('platform-manager-dsh-home/docs/research.md', '# 数据工作树当前尚未提交的内容\n')
   f.write('harness-engineering-platform/packages/host/hep-compute-variants/tools/evaluation_contract.py', 'raise RuntimeError("只读归档，不应执行")\n')
   const metadata = collectPlatformKnowledge(f.root)
   const index = JSON.parse(readFileSync(join(f.root, metadata.path), 'utf8'))
   assert.equal(index.missing.length, 0)
   assert.equal(index.sources[0].url, url)
   assert.equal(index.sources[0].providedFrom, 'program/packages/host/hep-compute-variants/tools/compute-assets.md')
-  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/knowledge/offline', index.sources[0].path), 'utf8'), '# 本次冻结版本的实际用法\n')
+  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/.hep/state/artifacts/knowledge/offline', index.sources[0].path), 'utf8'), '# 本次冻结版本的实际用法\n')
   assert.equal(index.sources[1].url, dataUrl)
   assert.equal(index.sources[1].providedFrom, 'management/docs/research.md')
-  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/knowledge/offline', index.sources[1].path), 'utf8'), '# 数据工作树当前尚未提交的内容\n')
+  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/.hep/state/artifacts/knowledge/offline', index.sources[1].path), 'utf8'), '# 数据工作树当前尚未提交的内容\n')
   assert.equal(index.sources[2].providedFrom, 'program/packages/host/hep-compute-variants/tools/evaluation_contract.py')
-  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/knowledge/offline', index.sources[2].path), 'utf8'), 'raise RuntimeError("只读归档，不应执行")\n')
+  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/.hep/state/artifacts/knowledge/offline', index.sources[2].path), 'utf8'), 'raise RuntimeError("只读归档，不应执行")\n')
 })
 
 test('五仓安装包从冻结的独立管理 HOME 收集知识，不读取调用者 HOME', t => {
@@ -258,13 +258,13 @@ test('五仓安装包从冻结的独立管理 HOME 收集知识，不读取调�
   assert.equal(index.missing.length, 0)
   assert.equal(index.sources.length, 1)
   assert.equal(index.sources[0].url, url)
-  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/knowledge/offline', index.sources[0].path), 'utf8'), '# 本次五仓快照\n')
+  assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/.hep/state/artifacts/knowledge/offline', index.sources[0].path), 'utf8'), '# 本次五仓快照\n')
 })
 
 test('完整平台复用资源目录中按摘要核对的知识；损坏的背景资料缓存只提醒', async t => {
   const f = fixture(t), s = await server(t), data = join(f.root, 'manager-workspace/harness-engineering-platform-data'), cache = join(f.root, 'prepared/knowledge')
-  f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', `[参考](${s.base}/guide.md)`)
-  const prepared = await collectKnowledge({ roots: [{ root: join(data, '.hep/state/platform-home'), label: 'management' }], mode: 'offline', outDir: cache, fetcher: s.fetcher })
+  f.write('platform-manager-dsh-home/AGENTS.md', `[参考](${s.base}/guide.md)`)
+  const prepared = await collectKnowledge({ roots: [{ root: join(f.root, 'platform-manager-dsh-home'), label: 'management' }], mode: 'offline', outDir: cache, fetcher: s.fetcher })
   writeFileSync(join(cache, 'unselected.md'), '[参考](https://docs.invalid/unselected.md)')
   const before = s.requests.length
   const metadata = collectPlatformKnowledge(f.root, cache)
@@ -274,9 +274,9 @@ test('完整平台复用资源目录中按摘要核对的知识；损坏的背�
   assert.deepEqual(index.references.map(ref => ref.url), [s.base + '/guide.md'])
   assert.equal(s.requests.length, before, '已核验的缓存不重新联网')
   writeFileSync(join(cache, prepared.sources[0].path), '损坏的缓存')
-  rmSync(join(data, 'knowledge'), { recursive: true, force: true })
+  rmSync(join(data, '.hep/state/artifacts/knowledge'), { recursive: true, force: true })
   assert.ok(collectPlatformKnowledge(f.root, cache))
-  const rejected = JSON.parse(readFileSync(join(data, 'knowledge/offline/index.json'), 'utf8'))
+  const rejected = JSON.parse(readFileSync(join(data, '.hep/state/artifacts/knowledge/offline/index.json'), 'utf8'))
   assert.equal(rejected.sources.length, 0)
   assert.equal(rejected.missing.length, 0)
   assert.ok(rejected.warnings.some(item => item.code === 'unavailable_reference'))

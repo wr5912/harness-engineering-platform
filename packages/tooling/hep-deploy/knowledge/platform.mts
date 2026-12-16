@@ -5,7 +5,7 @@ import { copyTree, run } from '../fsutil.mts'
 import type { RuntimeEntry } from '../manifest.mts'
 import { inspectKnowledge, type KnowledgeRoot } from './index.mts'
 import { managerHome } from '../../../host/hep-context/contracts/manager-home.ts'
-import { bundlePaths } from '../bundle-layout.mts'
+import { bundlePaths, platformKnowledgeDirectory } from '../bundle-layout.mts'
 
 /** 完整平台只收集冻结快照中的管理身份与已声明扩展，不另扫业务 Candidate。 */
 export function managementKnowledgeRoots(dataRoot: string, homeRoot?: string): KnowledgeRoot[] {
@@ -38,11 +38,12 @@ export function collectPlatformKnowledge(staging: string, cacheDir?: string): Ru
   }
   if (cacheDir && existsSync(cacheDir)) roots.push({ root: resolve(cacheDir), label: 'prepared-knowledge', include: [] })
   const input = join(staging, '.knowledge-input.json'), output = join(staging, '.knowledge-result.json')
-  writeFileSync(input, JSON.stringify({ roots, localSources, mode: 'offline', outDir: join(data, 'knowledge/offline') }))
+  const outDir = join(data, platformKnowledgeDirectory)
+  writeFileSync(input, JSON.stringify({ roots, localSources, mode: 'offline', outDir }))
   try {
     run(process.execPath, [fileURLToPath(new URL('./cli.mts', import.meta.url)), input, output], { timeout: 0 })
-    if (cacheDir && !existsSync(cacheDir)) copyTree(join(data, 'knowledge/offline'), cacheDir)
-    return { path: `${bundlePaths.data}/knowledge/offline/index.json`, version: '1', source: 'management-skills' }
+    if (cacheDir && !existsSync(cacheDir)) copyTree(outDir, cacheDir)
+    return { path: `${bundlePaths.data}/${platformKnowledgeDirectory}/index.json`, version: '1', source: 'management-skills' }
   } finally {
     rmSync(input, { force: true }); rmSync(output, { force: true })
   }

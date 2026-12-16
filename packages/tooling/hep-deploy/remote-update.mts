@@ -9,7 +9,7 @@ import { workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-c
 import { dataStatePaths, isDataState } from './state.mts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
 import { platformHealthEndpointsMissing, waitForPlatformModules } from './platform-lifecycle.mts'
-import { bundlePaths, deployToolDirectory, deployToolDirectoryForManifest, deployToolLayout, legacyDeployToolDirectory, platformLifecycleEntry, programDeployLayout } from './bundle-layout.mts'
+import { bundlePaths, deployToolDirectory, deployToolDirectoryForManifest, deployToolLayout, installedToolBin, legacyDeployToolDirectory, platformLifecycleEntry, programDeployLayout } from './bundle-layout.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { platformBuildEntry } from './build/platform-build-entry.mts'
 import type { FileEntry, Manifest } from './manifest.mts'
@@ -633,8 +633,9 @@ export function remoteUpdateSource() {
   return readFileSync(new URL('./remote-update.mts', import.meta.url), 'utf8')
     .replace("import { workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'",
       () => [workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString()).join('\n'))
-    .replace("import { bundlePaths, deployToolDirectory, deployToolDirectoryForManifest, deployToolLayout, legacyDeployToolDirectory, platformLifecycleEntry, programDeployLayout } from './bundle-layout.mts'",
+    .replace(/^import \{[^\r\n]+\} from '\.\/bundle-layout\.mts'$/m,
       () => [`const bundlePaths = ${JSON.stringify(bundlePaths)}`, `const deployToolDirectory = ${JSON.stringify(deployToolDirectory)}`,
+        `const installedToolBin = ${JSON.stringify(installedToolBin)}`,
         `const legacyDeployToolDirectory = ${JSON.stringify(legacyDeployToolDirectory)}`, `const deployToolLayout = ${JSON.stringify(deployToolLayout)}`,
         deployToolDirectoryForManifest.toString(), platformLifecycleEntry.toString(), programDeployLayout.toString()].join('\n'))
     .replace("import { dataStatePaths, isDataState } from './state.mts'", `const dataStatePaths = ${JSON.stringify(dataStatePaths)}; const isDataState = ${isDataState.toString()}`)
@@ -723,7 +724,11 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
   if (ssh !== undefined && !/^(?:[a-zA-Z0-9._-]+@)?[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(ssh)) throw new Error('SSH 目标无效')
   const source = remoteUpdateSource()
   const remote = (expression: string) => {
-    const command = `HEP_ROOT=${quote(target.prefix)} . ${quote(join(target.prefix, 'bin/hep-env.sh'))} && ${quote(join(target.prefix, '.hep/toolchain/installed/node/bin/node'))} --input-type=module-typescript -`
+    const environment = quote(join(target.prefix, installedToolBin, 'hep-env.sh'))
+    const legacyEnvironment = quote(join(target.prefix, 'bin/hep-env.sh'))
+    const root = quote(target.prefix)
+    const selectEnvironment = `if [ -f ${environment} ]; then HEP_ROOT=${root} . ${environment}; else HEP_ROOT=${root} . ${legacyEnvironment}; fi`
+    const command = `${selectEnvironment} && ${quote(join(target.prefix, '.hep/toolchain/installed/node/bin/node'))} --input-type=module-typescript -`
     return JSON.parse(run(ssh === undefined ? 'sh' : 'ssh', ssh === undefined ? ['-c', command] : ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ssh, command], undefined,
       source + `\ntry { console.log(JSON.stringify(await (${expression}))) } catch(e) { console.error(e.message); process.exitCode=1 }`).toString())
   }

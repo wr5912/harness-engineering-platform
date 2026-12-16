@@ -34,8 +34,9 @@ HARNESS_PROGRAM_ROOT=$(hep_env_absolute "$HARNESS_PROGRAM_ROOT")
 HARNESS_ASSET_ROOT=$(hep_env_absolute "${HARNESS_ASSET_ROOT:-}")
 HARNESS_MANAGER_DSH_HOME=$(hep_env_absolute "${HARNESS_MANAGER_DSH_HOME:-}")
 export HARNESS_PROGRAM_ROOT HARNESS_ASSET_ROOT HARNESS_MANAGER_DSH_HOME HEP_PROGRAM_ROOT="$HARNESS_PROGRAM_ROOT" HEP_ASSET_ROOT="${HARNESS_ASSET_ROOT:-}"
-if [ -f "$HEP_ROOT/bin/hep-env.sh" ]; then
-  HEP_ENV_FILE="$HEP_ROOT/bin/hep-env.sh"
+hep_installed_environment="$HEP_ROOT/.hep/toolchain/installed/bin/hep-env.sh"
+if [ -f "$hep_installed_environment" ]; then
+  HEP_ENV_FILE="$hep_installed_environment"
   export HEP_ENV_FILE
   hep_installed_scope=$hep_tool_scope
   case "$hep_tool_scope" in --platform-prepare|--platform-start) hep_installed_scope=--node-only ;; esac
@@ -62,7 +63,7 @@ if [ "$hep_tool_scope" = --platform-start ]; then
   HEP_PYTHON=$(hep_select_optional_python || true)
   if [ -n "$HEP_PYTHON" ]; then
     export HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON"
-    if [ -f "$HEP_ROOT/bin/hep-env.sh" ]; then hep_installed_python_environment
+    if [ -f "$hep_installed_environment" ]; then hep_installed_python_environment
     else hep_clear_alternate_python_environment
     fi
   else

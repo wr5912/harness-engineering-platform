@@ -22,7 +22,7 @@ import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, assertRealInstallationDirectory, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
 import { ensurePlatformEnvironment, loadEnvironment, platformEnvPath, readEnv, setEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { readBusinessDefault } from '../../host/hep-context/contracts/business-default.ts'
-import { bundlePaths, deployToolDirectory, legacyDeployToolDirectory, programCliLayout, programDatabaseEntry, programDeployLayout } from './bundle-layout.mts'
+import { bundlePaths, deployToolDirectory, legacyDeployToolDirectory, platformKnowledgeDirectory, programCliLayout, programDatabaseEntry, programDeployLayout } from './bundle-layout.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
@@ -232,6 +232,11 @@ export function install(options: InstallOptions): InstallReport {
         copyTree(join(source, relative), join(target, relative), path => !generated.has(path))
       }
       copyDataState(options.preserveFrom.dataRoot, dataRoot)
+      if (manifest.runtime.knowledge?.path === `${bundlePaths.data}/${platformKnowledgeDirectory}/index.json`) {
+        const destination = join(dataRoot, platformKnowledgeDirectory)
+        rmSync(destination, { recursive: true, force: true })
+        copyTree(join(bundleRoot, bundlePaths.data, platformKnowledgeDirectory), destination)
+      }
       report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings).changed)
       const workspacePath = join(dataRoot, 'workspace.json')
       const workspaceIdentity = JSON.parse(readFileSync(workspacePath, 'utf8'))

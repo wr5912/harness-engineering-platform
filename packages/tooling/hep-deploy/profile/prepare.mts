@@ -17,6 +17,7 @@ import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, manage
 import { overlayName, profileSourcesName } from './management-projection.mts'
 import { managementHostBundleInputs } from './management-host-bundle.mts'
 import { linkProfile, linkProgramAsset } from './program-links.mts'
+import { platformKnowledgeDirectory } from '../bundle-layout.mts'
 import { renderProfile } from './rendered-profile.mts'
 import { runtimeDsh } from './runtime-dsh.mts'
 
@@ -86,7 +87,7 @@ function loadTemplate(programRoot: string, name: typeof profileTemplates[number]
 
 function rendered(programRoot: string, dataRoot: string, extensions: ProfileExtension[], manifestPath?: string, targetProgramRoot = programRoot) {
   const templates = Object.fromEntries(profileTemplates.map(name => [name, loadTemplate(programRoot, name)])) as Record<typeof profileTemplates[number], string>
-  const knowledge = join(dataRoot, 'knowledge/offline/index.json')
+  const knowledge = join(dataRoot, platformKnowledgeDirectory, 'index.json')
   return renderProfile({ templates,
     webserverPath: join(targetProgramRoot, 'apps/web/dsh-adapter/lib/platform-webserver.mjs'),
     extensions: extensions.map(({ id, output }) => ({ id, path: join(output, 'plugin.js') })),

@@ -69,7 +69,7 @@ function retentionPaths({ programRoot, dataRoot, controlRoot }: Roots) {
     evidence: [join(dataRoot, 'evolution/evidence'), local('test-evidence'), ...control('evidence')],
     run: [join(dataRoot, 'evolution/runs'), workspaceLocalPath(dataRoot, 'mcp', 'runs'), local('evaluation-staging')],
     release: [local('artifacts', 'agent-deployments'), ...control('releases')],
-    image: [program('runtime-images'), local('runtime-images')],
+    image: [program('runtime-images'), local('artifacts', 'runtime-images')],
     backup: [program('backups'), program('deploy-updates'), program('deploy-relocations'), local('backups')],
     lkg: [local('artifacts', 'mcp-contracts')],
     audit: [local('gc-runs'), ...control('state/gc-runs')],

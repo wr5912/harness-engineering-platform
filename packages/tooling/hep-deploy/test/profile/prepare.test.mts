@@ -221,7 +221,7 @@ test('prepare 只在离线知识索引存在时切换页面 fetch，保留用户
   assert.doesNotMatch(readFileSync(f.overlay, 'utf8'), /harness-offline-knowledge/)
   const original = '- id: retained-user-plugin\n  disabled: true\n'
   write(f.nativePatch, original)
-  const archive = join(f.data, 'knowledge/offline/index.json')
+  const archive = join(f.data, '.hep/state/artifacts/knowledge/offline/index.json')
   write(archive, '{"schemaVersion":1,"kind":"harness-offline-knowledge","sources":[]}')
   f.prepare()
   const patch = readFileSync(f.overlay, 'utf8')
