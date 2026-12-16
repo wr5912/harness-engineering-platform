@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
-import { atomicWrite } from '../../host/hep-assets/contracts/asset-files.ts'
+import { writeWorkspaceFile } from '../../host/hep-context/contracts/paths.ts'
 import { bundlePaths } from './bundle-layout.mts'
 
 export function installationLockRoot(prefix: string, dataRoot: string) {
@@ -29,7 +29,7 @@ export function acquireInstallationGuard(root: string, operation: string, resume
       rmSync(directory, { recursive: true }); mkdirSync(directory, { mode: 0o700 })
     }
     try {
-      atomicWrite(owner, JSON.stringify({ pid: process.pid, birth: processBirth(process.pid), operation }) + '\n', 0o600)
+      writeWorkspaceFile(dirname(root), owner, JSON.stringify({ pid: process.pid, birth: processBirth(process.pid), operation }) + '\n', 0o600)
     } catch (error) {
       rmSync(directory, { recursive: true, force: true })
       throw error
