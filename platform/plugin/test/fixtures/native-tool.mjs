@@ -3,7 +3,6 @@ import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-
 const { ToolStep } = await runtimeModule('@deepseek-ai/dsh-tools/pipeline')
 
 export async function executeNative(ctx, { name, arguments: args = {}, callId = 'test-call', ...identity }) {
-  const toolStep = ToolStep.capture(ctx.tools, identity.agent)
-  const batch = await ctx.tools.execute({ ...identity, toolStep, calls: [{ id: callId, name, arguments: JSON.stringify(args) }] })
+  const batch = await ctx.tools.execute({ ...identity, calls: [{ id: callId, name, arguments: JSON.stringify(args) }] })
   return batch.results[0].result
 }

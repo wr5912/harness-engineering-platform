@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { activateCompositionCatalog, readCompositions, writeCompositions, publishCompositionVersion, compositionReferences, assertPublishedDependencies, versionConfig } from '../contracts/composition-catalog.ts'
+import { compositionConfig } from '../contracts/composition-config.ts'
+import { retireFrozenLfxBundle } from '../contracts/lfx-frozen-assets.ts'
+
+test('包定义独立保存，下架清除发布记录并保留可编辑草稿，删除清理整个资产包', t => {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-packages-'))
+  t.after(() => rmSync(root, {recursive:true,force:true}))
+  const file = join(root, 'compositions.json')
+  const config = compositionConfig({kind:'workflow',workflow:'child',toolName:'child',title:'子检查',description:''})
+  const child = {id:'child'}; publishCompositionVersion(child,config)
+  mkdirSync(join(root,'compositions/child/docs'),{recursive:true})
+  writeFileSync(join(root,'compositions/child/docs/README.md'),'入口')
+  writeFileSync(join(root,'compositions/child/composition.json'),JSON.stringify(child))
+  writeFileSync(file,JSON.stringify({schema_version:'2.0',compositions:[{id:'child',path:'compositions/child/composition.json'}]}))
+  let {catalog,revision}=readCompositions(file)
+  const parent={id:'parent',draft:compositionConfig({kind:'composite',workflow:'parent',toolName:'parent',title:'父检查',description:'',steps:[{id:'child',compositionId:'child',versionId:child.publishedVersionId,inputMap:{scope:'$input.scope'}}]})}
+  catalog.compositions.push(parent);writeCompositions(file,catalog,revision)
+  assert.equal(compositionReferences(catalog,'child').length,1)
+  ;({catalog,revision}=readCompositions(file))
+  catalog.compositions[0] = { id: 'child', draft: config }
+  writeCompositions(file,catalog,revision)
+  assert.throws(()=>assertPublishedDependencies(catalog,parent.draft),/下架|未发布/)
+  assert.equal(readCompositions(file).catalog.compositions[0].versions, undefined)
+  const before=readCompositions(file);writeFileSync(join(root,'compositions/child/composition.json'),JSON.stringify({...catalog.compositions[0],draft:config}))
+  assert.throws(()=>writeCompositions(file,before.catalog,before.revision),/已变化/)
+  ;({catalog,revision}=readCompositions(file));catalog.compositions=catalog.compositions.filter(item=>item.id!=='parent');writeCompositions(file,catalog,revision,'parent')
+  ;({catalog,revision}=readCompositions(file));catalog.compositions=[];writeCompositions(file,catalog,revision,'child')
+  assert.equal(existsSync(join(root,'compositions/child')),false)
+})
+
+test('其他编排复用包内工作流源码时计为直接引用', () => {
+  for (const kind of ['workflow','composite']) {
+    const draft = compositionConfig({kind,workflow:'child',toolName:'alias',title:'复用子检查',description:'',steps:[{id:'step',compositionId:'other',versionId:'v1',inputMap:{}}]})
+    const catalog = {schema_version:'1.0',compositions:[{id:'child',draft},{id:'alias',draft,published:draft}]}
+    assert.deepEqual(compositionReferences(catalog,'child'),[{id:'alias',title:'复用子检查'}])
+    assert.deepEqual(compositionReferences(catalog,'child',true),[])
+  }
+})
+
+test('父子目录按一次修订切换，失效子发布会阻断切换且原目录保持', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mcp-publish-batch-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const file = join(directory, 'compositions.json')
+  const leaf = { id: 'leaf' }, parent = { id: 'parent' }, root = { id: 'root' }
+  const single = id => compositionConfig({kind:'workflow',workflow:id,toolName:id,title:id,description:''})
+  const childOf = (id, entry) => compositionConfig({kind:'composite',workflow:id,toolName:id,title:id,description:'',steps:[{id:'child',compositionId:entry.id,versionId:entry.publishedVersionId,inputMap:{}}]})
+  publishCompositionVersion(leaf, single('leaf'))
+  publishCompositionVersion(parent, childOf('parent', leaf))
+  const oldVersionId = parent.publishedVersionId
+  publishCompositionVersion(root, childOf('root', parent))
+  const initial = {schema_version:'1.0',compositions:[leaf,parent,root]}
+  writeCompositions(file, initial, readCompositions(file).revision)
+  const before = readCompositions(file)
+  assert.deepEqual(compositionReferences(before.catalog,'leaf',true),[{id:'parent',title:'parent'},{id:'root',title:'root'}])
+  publishCompositionVersion(parent, single('parent'))
+  const dependencies = config => config.steps ?? []
+  assert.throws(() => activateCompositionCatalog(file, initial, before.revision, dependencies), /未发布所选版本/)
+  assert.equal(readCompositions(file).revision, before.revision)
+  publishCompositionVersion(root, childOf('root', parent))
+  const saved = activateCompositionCatalog(file, initial, before.revision, dependencies)
+  const after = readCompositions(file)
+  assert.equal(saved.revision, after.revision)
+  assert.deepEqual(compositionReferences(after.catalog,'leaf'),[])
+  assert.doesNotThrow(() => assertPublishedDependencies(after.catalog, root.published))
+  assert.throws(() => versionConfig(after.catalog, 'parent', oldVersionId), /重新读取当前发布/)
+  assert.deepEqual(parent.versions.map(version => version.versionId), [parent.publishedVersionId])
+})
+
+test('回收旧冻结包时，当前发布依赖和原 Run 回执可以继续读取', t => {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-published-bundle-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const entry = { id: 'fixture' }
+  const priorDigest = 'a'.repeat(64), currentDigest = 'b'.repeat(64)
+  const config = {kind:'workflow', workflow:'fixture', toolName:'fixture', title:'样例', description:'', engine:'lfx'}
+  publishCompositionVersion(entry, compositionConfig({ ...config, flowDigest: priorDigest }))
+  const current = { schema_version: '1.0', compositions: [entry] }
+  const previous = structuredClone(current)
+  const put = (area, value) => {
+    const directory = join(root, area)
+    mkdirSync(directory, { recursive: true })
+    const file = join(directory, 'record.json')
+    writeFileSync(file, value)
+    return file
+  }
+  const prior = join(root, 'mcp/compositions/fixture/versions', priorDigest, 'bundle.json')
+  const next = join(root, 'mcp/compositions/fixture/versions', currentDigest, 'bundle.json')
+  for (const [digest, bundle] of [[priorDigest, prior], [currentDigest, next]]) {
+    mkdirSync(join(root, 'mcp/compositions/fixture/versions', digest), { recursive: true })
+    writeFileSync(bundle, digest)
+  }
+  const receipt = put('runs/accepted-fixture', '原执行回执')
+  retireFrozenLfxBundle(root, { id: 'fixture', flowDigest: priorDigest }, previous, current)
+  assert.ok(existsSync(prior))
+  publishCompositionVersion(entry, compositionConfig({ ...config, flowDigest: currentDigest }))
+  retireFrozenLfxBundle(root, { id: 'fixture', flowDigest: priorDigest }, previous, current)
+  assert.equal(existsSync(prior), false)
+  assert.equal(readFileSync(next, 'utf8'), currentDigest)
+  assert.equal(readFileSync(receipt, 'utf8'), '原执行回执')
+})

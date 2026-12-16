@@ -7,13 +7,9 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { build } from 'esbuild'
+import { createTrainingServersHandler } from '@harness-engineering-platform/hep-compute-variants/training-servers'
 
-const bundled = mkdtempSync(join(tmpdir(), 'training-servers-module-'))
-await build({ entryPoints: [new URL('../src/agents/training-servers.ts', import.meta.url).pathname], outfile: join(bundled, 'index.mjs'),
-  bundle: true, platform: 'node', format: 'esm', packages: 'external' })
-const { createTrainingServersHandler } = await import(`file://${join(bundled, 'index.mjs')}`)
-test.after(() => rmSync(bundled, { recursive: true, force: true }))
+const trainingModule = import.meta.resolve('@harness-engineering-platform/hep-compute-variants/training-servers')
 
 test('训练连接显式登记、回读与过时版本冲突，配置只保存凭据引用', async t => {
   const root = mkdtempSync(join(tmpdir(), 'training-servers-'))
@@ -99,8 +95,7 @@ test('两个进程使用同一修订版登记连接时，只有一方成功且�
   writeFileSync(script, `import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-const [bundle, root, revision, label, hold] = process.argv.slice(2)
+const [trainingModule, root, revision, label, hold] = process.argv.slice(2)
 if (hold === 'hold') {
   const original = fs.renameSync
   fs.renameSync = (...args) => {
@@ -112,14 +107,14 @@ if (hold === 'hold') {
   }
   syncBuiltinESMExports()
 }
-const { createTrainingServersHandler } = await import(pathToFileURL(bundle).href)
+const { createTrainingServersHandler } = await import(trainingModule)
 const call = createTrainingServersHandler(root)
 const server = { name: label, host: label + '.example.test', port: 22, user: 'trainer', workDir: '/workspace', auth: 'ssh_key', credentialRef: '' }
 const response = await call('save', { revision, server }, new AbortController().signal)
 console.log(JSON.stringify(response))
 `)
   const run = (label, hold) => {
-    const child = spawn(process.execPath, [script, join(bundled, 'index.mjs'), root, initial.value.revision, label, hold ? 'hold' : 'free'])
+    const child = spawn(process.execPath, [script, trainingModule, root, initial.value.revision, label, hold ? 'hold' : 'free'])
     let output = '', errors = ''
     child.stdout.on('data', data => { output += data })
     child.stderr.on('data', data => { errors += data })

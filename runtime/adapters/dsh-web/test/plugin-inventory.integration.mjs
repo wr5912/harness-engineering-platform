@@ -6,13 +6,13 @@ import test from 'node:test'
 
 const adapterRoot = fileURLToPath(new URL('../', import.meta.url))
 const containerAdapterRoot = fileURLToPath(new URL('../../dsh-container/', import.meta.url))
-const sourceContract = fileURLToPath(new URL('../../dsh-container/source_contract.py', import.meta.url))
+const imageIdentity = fileURLToPath(new URL('../../dsh-container/image-identity.mts', import.meta.url))
 const lock = JSON.parse(readFileSync(new URL('../../dsh-container/source.lock.json', import.meta.url), 'utf8'))
 
 test('锁定 Runtime 的原生 DeepSeek 插件清单保留自研适配器身份，缺版本时不虚构版本', () => {
-  const resolved = spawnSync('python3', [sourceContract, '--field', 'image.local_image_tag'], { encoding: 'utf8' })
+  const resolved = spawnSync(process.env.HEP_NODE ?? process.execPath, [imageIdentity, '--image-metadata'], { encoding: 'utf8' })
   assert.equal(resolved.status, 0, resolved.stderr || resolved.error?.message)
-  const image = resolved.stdout.trim()
+  const image = JSON.parse(resolved.stdout).local_image_tag
   const result = spawnSync('docker', [
     'run', '--rm', '--pull=never', '--network', 'none', '-i',
     '--mount', `type=bind,source=${adapterRoot},target=/opt/dsh-web,readonly`,

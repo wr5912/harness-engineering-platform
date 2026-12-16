@@ -1,24 +1,58 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
-import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
-import { MODEL_DELIVERY_RECEIPT } from '../src/evaluation/model-attempts.ts'
-import { measureModelUsage } from '../src/evaluation/model-usage.ts'
+import { managedModelRuntimeOptions, managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
+import { platformPluginTypeSources } from '../../../packages/host/hep-context/contracts/plugin-catalog.ts'
+import { runtimeModule } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
+import { MODEL_DELIVERY_RECEIPT } from '@harness-engineering-platform/hep-evaluation/model-attempts'
+import { measureModelUsage } from '../../../packages/host/hep-evaluation/src/model-usage.ts'
 
 const bundled = mkdtempSync(join(tmpdir(), 'model-runtime-guard-'))
-await Promise.all([
-  build({ entryPoints: [new URL('../src/models/runtime.ts', import.meta.url).pathname], outfile: join(bundled, 'runtime.mjs'),
-    bundle: true, platform: 'node', format: 'esm' }),
-  build({ entryPoints: [new URL('../src/business-control/core.ts', import.meta.url).pathname], outfile: join(bundled, 'core.mjs'),
-    bundle: true, platform: 'node', format: 'esm' }),
-])
-const { apply } = await import(`file://${join(bundled, 'runtime.mjs')}`)
-const { configureBusinessControlStateRoot, sharedInstanceIdentity } = await import(`file://${join(bundled, 'core.mjs')}`)
 test.after(() => rmSync(bundled, { recursive: true, force: true }))
+const nodeModules = join(managedModelRuntimeOptions.absWorkingDir, 'node_modules')
+symlinkSync(nodeModules, join(bundled, 'node_modules'), 'dir')
+writeFileSync(join(bundled, 'package.json'), '{"type":"module"}\n')
+const runtimeFile = join(bundled, 'model-runtime.js')
+const runtimeUrl = pathToFileURL(runtimeFile).href
+const control = platformPluginTypeSources(new URL('../../../', import.meta.url).pathname)['@harness-engineering-platform/hep-business-control/runtime-control'][0]
+await Promise.all([
+  build({ ...managedModelRuntimeOptions, nodePaths: [nodeModules], outfile: runtimeFile }),
+  build({ entryPoints: [control], outfile: join(bundled, 'core.mjs'),
+    bundle: true, platform: 'node', format: 'esm', plugins: [managerSources] }),
+])
+const { apply, name } = await import(runtimeUrl)
+const { configureBusinessControlStateRoot, sharedInstanceIdentity } = await import(`file://${join(bundled, 'core.mjs')}`)
+
+test('原生 Loader 装载托管模型 Hook，模型目录拒绝发生在原生适配器派发前', async t => {
+  const { Context } = await runtimeModule('@deepseek-ai/cordis')
+  const { Loader } = await runtimeModule('@deepseek-ai/cordis-plugin-loader')
+  const { default: LlmRuntime, LlmAdapter } = await runtimeModule('@deepseek-ai/dsh-llm')
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(Loader)
+  await ctx.plugin(LlmRuntime)
+  const route = { provider: 'fixture-provider', model: 'fixture-model' }
+  let dispatched = 0
+  ctx.llm.registerAdapter([route.provider], new class extends LlmAdapter {
+    async *stream() {
+      dispatched++
+      yield { type: 'finish', reason: { kind: 'completed' } }
+    }
+  }())
+  assert.equal(name, 'harness-model-runtime')
+  const id = await ctx.loader.create({ id: name, name: runtimeUrl, config: { agentId: 'zz-test-model-guard', allowed: [route] } })
+  await ctx.loader.await()
+  assert.equal(ctx.loader.resolve(id).fiber.state, 2)
+  await assert.rejects(Array.fromAsync(ctx.llm.stream({ ...route, model: 'other-model', messages: [] })), { code: 'MODEL_ROUTE_NOT_ALLOWED' })
+  assert.equal(dispatched, 0)
+  const result = await Array.fromAsync(ctx.llm.stream({ ...route, messages: [] }))
+  assert.deepEqual(result, [{ type: 'finish', reason: { kind: 'completed' } }])
+  assert.equal(dispatched, 1)
+})
 
 test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助或未结算请求继续未知', async t => {
   const { Context } = await runtimeModule('@deepseek-ai/cordis')
@@ -44,8 +78,8 @@ test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助�
   const observe = listeners.get('llm/stream')
   const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 }
   const analysisTraces = []
-  for (const variant of ['loop', 'analysis-loop-01', 'analysis-loop-02', 'auto-review', 'concurrent-review', 'no-usage', 'multiple-acceptances']) {
-    const session = await createLiveSession(ctx, { id: `zz-test-${variant}` })
+  for (const variant of ['loop', 'analysis-loop-01', 'analysis-loop-02', 'auto-review', 'concurrent-review', 'no-usage', 'zero-usage', 'multiple-acceptances']) {
+    const session = ctx.sessions.create(SessionId(`zz-test-${variant}`))
     const position = { turn: 1, step: 1 }
     session.append('turn/start', { turn: 1 })
     session.append('step/start', position)
@@ -62,7 +96,8 @@ test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助�
         accept()
       }
       if (variant === 'multiple-acceptances') accept()
-      if (variant !== 'no-usage') yield { type: 'usage', usage }
+      if (variant === 'zero-usage') yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }
+      else if (variant !== 'no-usage') yield { type: 'usage', usage }
       yield { type: 'finish', reason: { kind: 'completed' } }
     }
     const chunks = []

@@ -1,0 +1,30 @@
+{
+  "name": "@harness-engineering-platform/hep-database-browser",
+  "version": "0.1.0",
+  "description": "守护数据库浏览开关、平台浏览器身份与请求生命周期",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "src/store",
+    "contracts"
+  ],
+  "peerDependencies": {
+    "libpg-query": "17.8.3",
+    "pg": "8.23.1",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-persistence-postgres": "0.1.0",
+    "@harness-engineering-platform/hep-web": "0.1.0",
+    "@deepseek-ai/schemastery": "3.20.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-settings": "0.3.0-rc.1"
+  }
+}

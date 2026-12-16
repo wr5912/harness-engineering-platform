@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { prepareResilienceProgram } from '../../test/resilience-program.mts'
+import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -41,7 +41,7 @@ async function observe(read, signal, diagnostic) {
 }
 
 test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定回复',
-  { skip: process.env.HEP_RESILIENCE_NATIVE !== '1', timeout: 90_000 }, async t => {
+  { skip: process.env.HEP_RESILIENCE_NATIVE !== '1', timeout: nativeRetryScenarioTimeoutMs }, async t => {
   const bufferedReply = Promise.withResolvers()
   const observedRequests = []
   const chunk = (delta, finish_reason) => JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model,
@@ -87,7 +87,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   })
   prepareResilienceProgram(privateProgram)
 
-  for (const directory of [profile, join(home, '.agents/skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   copyFileSync(join(program, 'platform/profile/package.json'), join(profile, 'package.json'))
@@ -121,8 +121,8 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     provider: ${provider}
     model: ${model}
 `)
-  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8', timeout: 30_000 })
-  assert.equal(prepare.status, 0, prepare.error?.name ?? prepare.stderr)
+  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
+  assert.equal(prepare.status, 0, prepare.error?.message ?? prepare.stderr)
   const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
     { env, stdio: ['ignore', 'pipe', 'pipe'] })
   started = true

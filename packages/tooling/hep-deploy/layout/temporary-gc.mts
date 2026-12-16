@@ -1,0 +1,454 @@
+import { spawnSync, execFileSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync,
+  readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
+  gcDirectory, requireLayout, requireLayoutIdentity, temporaryGcRules } from '@harness-engineering-platform/hep-context/directory-layout'
+
+type DirectoryIdentity = { device: number; inode: number; createdAt: number }
+type StorageTree = { name: string; key: string; children?: StorageTree[] }
+type Observation = DirectoryIdentity & { modifiedAt: number; bytes: number; digest: string }
+type ObservedTarget = { tree: StorageTree; observation: Observation }
+type Candidate = Observation & { path: string }
+type State = 'active' | 'terminal'
+type RegistryRecord = {
+  version: 1; path: string; identity: DirectoryIdentity; state: State; references: string[]; changedAt: number
+}
+type GcContext = { root: string; layout: string; fd: number; anchor: string }
+type Journal = Plan & {
+  version: 1; mode: 'automatic' | 'apply'; layout: string; at: string; recovered: string[]
+  status: 'running' | 'interrupted' | 'failed' | 'completed'
+}
+type DailyReceipt = { version: 1; status: 'completed'; layout: string; day: string; journal: string }
+type Plan = {
+  candidates: Candidate[]; removed: string[]; skipped: string[]; failed: { path: string; message: string }[]
+  skipReasons: Record<string, string>
+}
+type Occupancy = (path: string) => boolean
+type GcOptions = {
+  layout?: string; apply?: boolean; automatic?: boolean; now?: number
+  repository?: 'control' | 'program' | 'data' | 'business' | 'managerHome'
+  inspectOccupancy?: () => Occupancy
+}
+type Decision = { reason: string } | (ObservedTarget & { path: string })
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code ?? ''
+const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+const dayMs = 86_400_000
+const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false })
+const sameDirectory = (left: Stats | undefined, right: Stats | undefined) => left?.isDirectory() && right?.isDirectory()
+  && left.dev === right.dev && left.ino === right.ino
+const identity = (entry: Stats): DirectoryIdentity => ({ device: entry.dev, inode: entry.ino, createdAt: entry.birthtimeMs })
+const sameIdentity = (left: DirectoryIdentity, right: DirectoryIdentity) => left.device === right.device && left.inode === right.inode
+  && left.createdAt === right.createdAt
+const fdPath = (fd: number) => '/proc/self/fd/' + fd
+const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}'
+const journalName = new RegExp('^run-' + uuid + '\\.json$')
+const stageName = new RegExp('^' + uuid + '\\.json$')
+const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+
+function inside(path: string, parent: string) {
+  const child = relative(parent, path)
+  return child !== '..' && !child.startsWith('../') && !isAbsolute(child)
+}
+
+function protectedPaths(): Occupancy {
+  const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
+    .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
+  const occupied: string[] = []
+  const uid = process.getuid?.()
+  for (const pid of readdirSync('/proc').filter(name => /^\d+$/u.test(name))) {
+    const processRoot = join('/proc', pid)
+    const info = stat(processRoot)
+    if (!info || (uid !== 0 && info.uid !== uid)) continue
+    try {
+      const status = readFileSync(join(processRoot, 'status'), 'utf8')
+      if (/^State:\s+[ZXx]\b/mu.test(status)) continue
+      const handles = ['cwd', 'exe', ...readdirSync(join(processRoot, 'fd')).map(fd => 'fd/' + fd)]
+      for (const handle of handles) {
+        try {
+          const path = readlinkSync(join(processRoot, handle))
+          if (isAbsolute(path)) occupied.push(path.replace(/ \(deleted\)$/u, ''))
+        } catch (error) {
+          if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
+        }
+      }
+    } catch (error) {
+      if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
+    }
+  }
+  // 已停止容器的挂载声明也可能用于重启。数据磁盘本身可挂载在候选上层。
+  const docker = (...args: string[]) => execFileSync('docker', args, {
+    encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+  let dockerMounts: string[]
+  try {
+    const ids = docker('ps', '-aq').split('\n').filter(Boolean)
+    const rows = ids.length ? docker('inspect', '--format', '{{json .Mounts}}', ...ids).split('\n') : []
+    if (rows.length !== ids.length) throw new Error('Docker 挂载清单缺少容器')
+    dockerMounts = rows.flatMap(line => {
+      const entries: { Source?: string }[] = JSON.parse(line) ?? []
+      if (!Array.isArray(entries)) throw new Error('Docker 挂载清单格式无效')
+      return entries.map(entry => entry?.Source).filter((source): source is string => typeof source === 'string' && isAbsolute(source))
+        .flatMap(source => {
+          try { return [source, realpathSync(source)] }
+          catch (error) { if (errorCode(error) === 'ENOENT') return [source]; throw error }
+        })
+    })
+  } catch (error) {
+    throw new Error('无法核实 Docker 挂载，保留暂存文件', { cause: error })
+  }
+  return path => mounted.some(source => inside(source, path))
+    || occupied.some(handle => inside(handle, path))
+    || dockerMounts.some(source => inside(source, path) || inside(path, source))
+}
+
+function gitTracked(path: string) {
+  for (let directory = dirname(path); ; directory = dirname(directory)) {
+    if (stat(join(directory, '.git'))) {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+      const tracked = execFileSync('git', ['--literal-pathspecs', '-C', directory, 'ls-files', '-z', '--', relative(directory, path)],
+        { env, timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] })
+      if (tracked.length) return true
+    }
+    if (directory === dirname(directory)) break
+  }
+  return false
+}
+
+function fingerprint(entry: Stats) {
+  return [entry.dev, entry.ino, entry.mode, entry.size, entry.mtimeMs, entry.ctimeMs, entry.birthtimeMs].join(',')
+}
+
+/** 逐层以目录句柄检查，不跟随用户工作区内的链接。 */
+function snapshot(path: string): ObservedTarget | undefined {
+  const top = stat(path)
+  if (!top?.isDirectory()) return undefined
+  const device = top.dev
+  let bytes = 0
+  let modifiedAt = top.mtimeMs
+  const digest = createHash('sha256')
+  function visit(name: string, current: string, entry?: Stats): StorageTree | undefined {
+    if (!entry || name === '.git' || entry.dev !== device) return undefined
+    if (entry.isFile() && entry.nlink !== 1) return undefined
+    if (!entry.isFile() && !entry.isDirectory()) return undefined
+    modifiedAt = Math.max(modifiedAt, entry.mtimeMs)
+    const key = fingerprint(entry)
+    digest.update(JSON.stringify([name, key]))
+    if (entry.isFile()) {
+      bytes += entry.size
+      return { name, key }
+    }
+    const fd = openSync(current, directoryFlags)
+    try {
+      if (fingerprint(fstatSync(fd)) !== key) return undefined
+      const anchor = fdPath(fd)
+      const children = []
+      for (const childName of readdirSync(anchor).sort()) {
+        const childPath = join(anchor, childName)
+        const child = visit(childName, childPath, stat(childPath))
+        if (!child) return undefined
+        children.push(child)
+      }
+      if (fingerprint(fstatSync(fd)) !== key) return undefined
+      return { name, key, children }
+    } finally {
+      closeSync(fd)
+    }
+  }
+  const tree = visit(basename(path), path, top)
+  if (!tree) return undefined
+  return { tree, observation: { ...identity(top), modifiedAt, bytes, digest: digest.digest('hex') } }
+}
+
+function mountId(fd: number) {
+  const info = readFileSync('/proc/self/fdinfo/' + fd, 'utf8')
+  const match = /^mnt_id:\s+(\d+)$/mu.exec(info)
+  if (!match) throw new Error('无法核实目录所在挂载')
+  return match[1]
+}
+
+function removeObserved(parent: string, tree: StorageTree, mount: string) {
+  const path = join(parent, tree.name)
+  const current = stat(path)
+  if (!current || fingerprint(current) !== tree.key) throw new Error('暂存路径已变化，停止清理')
+  if (!tree.children) {
+    unlinkSync(path)
+    return
+  }
+  const fd = openSync(path, directoryFlags)
+  try {
+    if (fingerprint(fstatSync(fd)) !== tree.key || mountId(fd) !== mount) throw new Error('暂存目录或挂载已变化，停止清理')
+    for (const child of tree.children) removeObserved(fdPath(fd), child, mount)
+    if (!sameDirectory(stat(path), fstatSync(fd))) throw new Error('暂存目录已移动，停止清理')
+    rmdirSync(path)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function location(root: string, layout: string, name: 'receiptDirectories' | 'stagingDirectories') {
+  const path = contract.gc[name][layout]
+  if (!path) throw new Error('该目录布局不支持定期 GC')
+  return join(root, path)
+}
+
+function privateDirectory(path: string) {
+  const entry = stat(path)
+  if (!entry?.isDirectory() || entry.uid !== process.getuid?.() || (entry.mode & 0o077) !== 0
+    || realpathSync(path) !== path) throw new Error('GC 状态或暂存目录必须由调用者独占：' + path)
+  return entry
+}
+
+function readJson<T>(path: string): T | undefined {
+  const entry = stat(path)
+  if (!entry) return undefined
+  if (!entry.isFile() || entry.uid !== process.getuid?.() || (entry.mode & 0o077) !== 0 || entry.nlink !== 1) {
+    throw new Error('GC 记录必须是宿主独占的普通文件：' + path)
+  }
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    if (fingerprint(fstatSync(fd)) !== fingerprint(entry)) throw new Error('GC 记录已变化')
+    return JSON.parse(readFileSync(fd, 'utf8'))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function writeAtomic(context: GcContext, name: string, value: unknown) {
+  const stagedRelative = contract.gc.stagingDirectories[context.layout] + '/' + randomUUID() + '.json'
+  const staged = assertTemporaryFile(context.root, stagedRelative, context.layout)
+  const fd = openSync(staged, 'wx', 0o600)
+  try {
+    writeFileSync(fd, JSON.stringify(value, null, 2) + '\n')
+    fsyncSync(fd)
+    renameSync(staged, join(context.anchor, name))
+    fsyncSync(context.fd)
+  } finally {
+    closeSync(fd)
+    try { unlinkSync(staged) } catch (error) { if (errorCode(error) !== 'ENOENT') throw error }
+  }
+}
+
+/** Linux flock 绑定打开的目录。子进程退出后由父进程持有，父进程退出即释放。 */
+function withState<T, U>(root: string, layout: string, busy: () => U, action: (context: GcContext) => T): T | U {
+  const directory = ensureDirectory(root, contract.gc.receiptDirectories[layout], layout)
+  const initial = privateDirectory(directory)
+  const fd = openSync(directory, directoryFlags)
+  try {
+    const lock = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: 5000 })
+    if (lock.status === 75) return busy()
+    if (lock.error || lock.status !== 0) throw new Error('无法获取 GC 互斥锁', { cause: lock.error })
+    if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(fdPath(fd)) !== directory) {
+      throw new Error('GC 状态目录已变化')
+    }
+    const stage = ensureDirectory(root, contract.gc.stagingDirectories[layout], layout)
+    if (privateDirectory(stage).dev !== initial.dev) throw new Error('GC 暂存与回执目录须位于同一文件系统')
+    for (const name of readdirSync(stage)) {
+      const file = join(stage, name)
+      const entry = stat(file)
+      if (!stageName.test(name) || !entry?.isFile() || entry.uid !== process.getuid?.()
+        || entry.nlink !== 1 || (entry.mode & 0o077) !== 0) throw new Error('未知 GC 暂存文件：' + file)
+      unlinkSync(file)
+    }
+    return action({ root, layout, fd, anchor: fdPath(fd) })
+  } finally {
+    closeSync(fd)
+  }
+}
+
+const recordName = (path: string) => 'record-' + hash(path) + '.json'
+const validReferences = (refs: unknown): refs is string[] => Array.isArray(refs) && refs.every(ref => typeof ref === 'string' && ref.trim().length > 0)
+const validState = (state: unknown): state is State => state === 'active' || state === 'terminal'
+const validTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime())
+
+function readRecord(directory: string, path: string) {
+  const record = readJson<RegistryRecord>(join(directory, recordName(path)))
+  if (!record) return undefined
+  if (record.version !== 1 || record.path !== path || !validState(record.state) || !validTime(record.changedAt)
+    || !validReferences(record.references) || !record.identity
+    || !([record.identity.device, record.identity.inode, record.identity.createdAt].every(Number.isFinite))) {
+    throw new Error('暂存归属记录无效：' + path)
+  }
+  return record
+}
+
+/** 由宿主生命周期在分配和引用变更时登记。结束态只能转换自已登记的同一目录。 */
+export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now() }: { layout?: string; state: State; references: string[]; now?: number }) {
+  if (!validState(state) || !validReferences(references) || !validTime(now)) throw new Error('须提供有效的暂存状态、引用和时间')
+  const base = requireLayoutIdentity(root, layout)
+  location(base, layout, 'receiptDirectories')
+  return withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
+    const candidate = gcDirectory(base, path, layout)
+    if (!candidate.path) throw new Error('暂存目录须先按合同分配')
+    const entry = stat(candidate.path)
+    if (!entry?.isDirectory() || !entry.birthtimeMs) throw new Error('无法核验暂存目录的身份')
+    const current = identity(entry)
+    const prior = readRecord(context.anchor, path)
+    if (!prior && state !== 'active') throw new Error('暂存目录须先登记为活动')
+    if (prior && (!sameIdentity(prior.identity, current) || now < prior.changedAt)) {
+      throw new Error('暂存身份或时间与既有记录冲突')
+    }
+    const record: RegistryRecord = { version: 1, path, identity: current, state, references: [...new Set(references)], changedAt: now }
+    writeAtomic(context, recordName(path), record)
+    return record
+  })
+}
+
+export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace') {
+  const relative = parent + '/' + randomUUID()
+  const path = allocateTemporaryDirectory(root, relative, layout)
+  trackGcDirectory(root, relative, { layout, state: 'active', references: [] })
+  return {
+    path,
+    close() { trackGcDirectory(root, relative, { layout, state: 'terminal', references: [] }) },
+  }
+}
+
+function eligible(root: string, layout: string, registry: string, path: string, now: number, occupied: Occupancy): Decision {
+  const candidate = gcDirectory(root, path, layout)
+  if (!candidate.path) return { reason: 'missing_directory' }
+  const record = readRecord(registry, path)
+  if (!record) return { reason: 'untracked_directory' }
+  const entry = stat(candidate.path)
+  if (!entry?.isDirectory() || !sameIdentity(record.identity, identity(entry))) return { reason: 'identity_changed' }
+  if (record.state !== 'terminal') return { reason: 'active' }
+  if (record.references.length > 0) return { reason: 'protected_reference' }
+  const cutoff = now - candidate.retentionDays * dayMs
+  if (record.changedAt > cutoff || entry.mtimeMs > cutoff) return { reason: 'retention' }
+  if (gitTracked(candidate.path)) return { reason: 'git_tracked' }
+  if (occupied(candidate.path)) return { reason: 'mounted_or_in_use' }
+  const observed = snapshot(candidate.path)
+  if (!observed) return { reason: 'unsafe_tree' }
+  if (observed.observation.modifiedAt > cutoff) return { reason: 'retention' }
+  return { path: candidate.path, ...observed }
+}
+
+const newResult = (): Plan => ({ candidates: [], removed: [], skipped: [], failed: [], skipReasons: {} })
+function skip(result: Plan, path: string, reason: string) {
+  result.skipped.push(path)
+  result.skipReasons[path] = reason
+}
+
+function belongsToRepository(path: string, repository?: GcOptions['repository']) {
+  if (!repository) return true
+  if (repository === 'control') return path.startsWith('.tmp/')
+  return path.startsWith(contract.repositories[repository] + '/')
+}
+
+function plan(root: string, layout: string, registry: string, now: number, inspectOccupancy: () => Occupancy, repository?: GcOptions['repository']) {
+  const result = newResult()
+  let occupied: Occupancy | undefined
+  for (const rule of temporaryGcRules.filter(rule => rule.layout === layout)) {
+    for (const parent of gcCandidateParents(root, rule)) {
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        const path = relative(root, join(parent, entry.name))
+        if (!rule.matches(path) || !belongsToRepository(path, repository)) continue
+        try {
+          const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target))
+          if ('reason' in checked) skip(result, path, checked.reason)
+          else result.candidates.push({ path, ...checked.observation })
+        } catch (error) {
+          result.failed.push({ path, message: message(error) })
+        }
+      }
+    }
+  }
+  return result
+}
+
+function recoverInterrupted(context: GcContext, now: number) {
+  const recovered = []
+  for (const name of readdirSync(context.anchor).filter(name => journalName.test(name))) {
+    const report = readJson<Journal>(join(context.anchor, name))
+    if (report?.version !== 1 || !Array.isArray(report.candidates) || !Array.isArray(report.removed)) {
+      throw new Error('GC 执行回执不完整：' + name)
+    }
+    if (report.status !== 'running') continue
+    // 已删除项按实际路径核对，尚存项由本次重新判断，回执不能作为删除授权。
+    const missing = report.candidates.filter(item => !gcDirectory(context.root, item.path, context.layout).path).map(item => item.path)
+    for (const path of missing) {
+      const record = readRecord(context.anchor, path)
+      const item = report.candidates.find(item => item.path === path)
+      if (record && item && sameIdentity(record.identity, item)) unlinkSync(join(context.anchor, recordName(path)))
+    }
+    writeAtomic(context, name, { ...report, status: 'interrupted', missing, recoveredAt: new Date(now).toISOString() })
+    recovered.push(name)
+  }
+  return recovered
+}
+
+function applyPlan(context: GcContext, now: number, result: Plan, update: () => void, inspectOccupancy: () => Occupancy) {
+  for (const target of result.candidates) {
+    try {
+      const checked = eligible(context.root, context.layout, context.anchor, target.path, now, path => inspectOccupancy()(path))
+      if ('reason' in checked) {
+        skip(result, target.path, checked.reason)
+      } else if (target.digest !== checked.observation.digest || !sameIdentity(target, checked.observation)) {
+        skip(result, target.path, 'identity_or_contents_changed')
+      } else {
+        const parent = dirname(checked.path)
+        const fd = openSync(parent, directoryFlags)
+        try {
+          if (realpathSync(fdPath(fd)) !== parent) throw new Error('暂存父目录已变化')
+          removeObserved(fdPath(fd), checked.tree, mountId(fd))
+          result.removed.push(target.path)
+          unlinkSync(join(context.anchor, recordName(target.path)))
+        } finally {
+          closeSync(fd)
+        }
+      }
+    } catch (error) {
+      result.failed.push({ path: target.path, message: message(error) })
+    }
+    update()
+  }
+}
+
+export function cleanTmp(root: string, {
+  layout = 'workspace', apply = false, automatic = false, now = Date.now(), inspectOccupancy = protectedPaths, repository,
+}: GcOptions = {}) {
+  if (automatic && !apply) throw new Error('定期清理须显式启用 apply')
+  if (automatic && repository) throw new Error('定期清理使用完整布局，不能限定单个仓库')
+  if (repository && !Object.hasOwn(contract.repositories, repository)) throw new Error('未知仓库清理范围')
+  if (!validTime(now)) throw new Error('清理时间无效')
+  const base = requireLayout(root, layout)
+  const registry = location(base, layout, 'receiptDirectories')
+  if (!apply) {
+    if (stat(registry)) privateDirectory(registry)
+    return { mode: 'dry-run', ...plan(base, layout, registry, now, inspectOccupancy, repository) }
+  }
+  const mode = automatic ? 'automatic' : 'apply'
+  const at = new Date(now).toISOString()
+  const day = at.slice(0, 10)
+  return withState(base, layout, () => ({ mode, skipped: 'running' }), context => {
+    const recovered = recoverInterrupted(context, now)
+    const dailyName = 'tmp-' + day + '.json'
+    const daily = automatic ? readJson<DailyReceipt>(join(context.anchor, dailyName)) : undefined
+    if (daily?.version === 1 && daily.status === 'completed' && daily.day === day && daily.layout === layout
+      && journalName.test(daily.journal)) {
+      const previous = readJson<Journal>(join(context.anchor, daily.journal))
+      if (previous?.status === 'completed' && previous.layout === layout && previous.at.startsWith(day)
+        && previous.mode === 'automatic' && previous.failed?.length === 0) return { mode, skipped: 'today' }
+    }
+    const journal = 'run-' + randomUUID() + '.json'
+    const result = plan(base, layout, context.anchor, now, inspectOccupancy, repository)
+    const report: Journal = { version: 1, mode, layout, at, recovered, status: 'running', ...result }
+    const update = () => writeAtomic(context, journal, report)
+    update()
+    applyPlan(context, now, result, update, inspectOccupancy)
+    report.status = result.failed.length ? 'failed' : 'completed'
+    update()
+    if (automatic && report.status === 'completed') {
+      writeAtomic(context, dailyName, { version: 1, status: 'completed', layout, day, journal })
+    }
+    return { ...report, receipt: relative(base, join(registry, journal)) }
+  })
+}
+
+export function autoClean(root: string, options: Omit<GcOptions, 'apply' | 'automatic' | 'repository'> = {}) {
+  return cleanTmp(root, { ...options, apply: true, automatic: true })
+}

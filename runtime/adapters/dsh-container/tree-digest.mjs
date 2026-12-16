@@ -22,14 +22,14 @@ function narrowedLimits(override) {
   return limits
 }
 
-function fileHash(path, prior, limits) {
+function fileHash(path, prior, limits, isolatedSource) {
   if (typeof constants.O_NOFOLLOW !== 'number') {
     throw new Error('O_NOFOLLOW is required for asset scan')
   }
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const opened = fstatSync(descriptor)
-    if (!opened.isFile() || opened.dev !== prior.dev || opened.ino !== prior.ino) {
+    if (!opened.isFile() || opened.dev !== prior.dev || opened.ino !== prior.ino || isolatedSource && opened.nlink !== 1) {
       throw new Error(`asset changed type during scan: ${path}`)
     }
     if (!Number.isSafeInteger(opened.size) || opened.size > limits.maxFileBytes) {
@@ -61,15 +61,24 @@ export function decodeMountPath(value) {
   return value.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(Number.parseInt(octal, 8)))
 }
 
-export function fileSnapshot(root, override = {}) {
+export function fileSnapshot(root, override = {}, { isolatedSource = false } = {}) {
   const limits = narrowedLimits(override)
   const files = []
+  const directories = []
   const pending = [{ folder: root, depth: 0 }]
   let nodes = 1
   let totalBytes = 0
   while (pending.length > 0) {
     const { folder, depth } = pending.pop()
-    for (const name of readdirSync(folder)) {
+    const names = readdirSync(folder).filter(name => !isolatedSource || name !== 'node_modules')
+    if (isolatedSource) {
+      const info = lstatSync(folder)
+      if (!info.isDirectory()) throw new Error(`asset directory changed type: ${folder}`)
+      if (!names.length) throw new Error(`empty asset directory cannot be frozen: ${relative(root, folder) || '.'}`)
+      directories.push({ path: relative(root, folder) || '.', mode: (info.mode & 0o7777).toString(8).padStart(4, '0') })
+    }
+    for (const name of names) {
+      if (isolatedSource && name.includes('\\')) throw new Error(`unsafe mount path: ${relative(root, join(folder, name))}`)
       nodes++
       if (nodes > limits.maxNodes) throw new Error('asset scan exceeds node limit')
       const path = join(folder, name)
@@ -83,13 +92,14 @@ export function fileSnapshot(root, override = {}) {
         pending.push({ folder: path, depth: childDepth })
         continue
       }
+      if (isolatedSource && stat.nlink !== 1) throw new Error(`hardlinked asset is not an isolated source: ${relative(root, path)}`)
       if (!Number.isSafeInteger(stat.size) || stat.size > limits.maxFileBytes) {
         throw new Error(`asset file exceeds 64 MiB limit: ${relative(root, path)}`)
       }
       if (totalBytes + stat.size > limits.maxTotalBytes) {
         throw new Error('asset scan exceeds 1 GiB total byte limit')
       }
-      const content = fileHash(path, stat, limits)
+      const content = fileHash(path, stat, limits, isolatedSource)
       totalBytes += content.size
       if (totalBytes > limits.maxTotalBytes) {
         throw new Error('asset scan exceeds 1 GiB total byte limit')
@@ -104,8 +114,10 @@ export function fileSnapshot(root, override = {}) {
   }
   files.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
   const serialized = JSON.stringify(files)
+  if (isolatedSource) directories.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
   return {
     tree_sha256: `sha256:${createHash('sha256').update(serialized).digest('hex')}`,
+    ...(isolatedSource ? { directory_sha256: `sha256:${createHash('sha256').update(JSON.stringify(directories)).digest('hex')}`, files, directories } : {}),
     file_count: files.length,
     total_bytes: totalBytes,
   }

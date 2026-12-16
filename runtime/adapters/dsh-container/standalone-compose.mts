@@ -1,14 +1,20 @@
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, sdkLaunch, webLaunch } from './instance-compose.mts'
-import type { NativeStandalonePaths } from '../../../platform/plugin/src/standalone/source.ts'
-import { standaloneAdapterFiles } from './runtime-role.mts'
+import type { NativeStandalonePaths } from './standalone/source.mts'
+import type { projectSdkControl } from './sdk-control-profile.mts'
+import { standaloneSdkAdapterMount, standaloneSdkBootstrapFile, standaloneSdkProfileFiles } from './standalone-sdk-adapter.mts'
 
 export const standaloneRuntime = '/opt/dsh-standalone'
-export const standaloneBootstrap = standaloneRuntime + '/standalone-bootstrap.js'
+const adapterMountPath = standaloneRuntime + '/adapter'
+export function standaloneBootstrap({ runtimeAdapterPath }: StandaloneLaunch) {
+  const runtime = runtimeAdapterPath ? adapterMountPath : standaloneRuntime
+  return join(runtime, standaloneSdkBootstrapFile)
+}
 export const standaloneHome = '/var/lib/dsh'
 const homeState = standaloneHome + '/standalone'
+const environmentLoader = standaloneRuntime + '/runtime-environment.mts'
 
 export interface StandaloneLaunch {
   root: string
@@ -22,13 +28,22 @@ export interface StandaloneLaunch {
   port: number
   host: string
   writable: boolean
-  offlineKnowledge?: boolean
   nativeHome?: NativeStandalonePaths
-  bundledAdapter?: boolean
+  sdkInputFile?: string
+  taskTemporaryDirectory?: string
+  offlineKnowledge?: boolean
+  runtimeAdapterPath?: string
+  sdkAdapterPath?: string
+  sdkAdapterIncludesProfile?: boolean
+  sdkAdapterIncludesBootstrap?: boolean
 }
 
-export function standaloneUrl(host: string, port: number) {
-  return new URL('http://' + host + ':' + port + '/assistant/').href
+export function standaloneHostHome({ root, nativeHome }: StandaloneLaunch) {
+  return join(root, nativeHome?.home === 'dsh-home' ? 'harness/dsh-home' : 'state/home')
+}
+
+export function standaloneHostWorkspace({ root, nativeHome }: StandaloneLaunch) {
+  return join(root, nativeHome?.home === 'dsh-home' ? 'project-workspace' : 'state/project-workspace')
 }
 
 const escape = (value: string) => value.replaceAll('$', '$$$$')
@@ -36,49 +51,85 @@ const bind = (source: string, target: string, readOnly = true) => ({
   type: 'bind', source: escape(source), target, read_only: readOnly, bind: { create_host_path: false },
 })
 
-function standaloneMounts({ root, harness, writable, nativeHome, bundledAdapter }: StandaloneLaunch, home: string) {
-  const base = [bind(harness, '/opt/standalone/harness'), bind(harness, '/opt/harness-candidate')]
-  if (bundledAdapter) base.push(...standaloneAdapterFiles.map(file =>
-    bind(join(root, 'runtime/standalone-adapter', file), join(standaloneRuntime, file))))
-  if (!nativeHome) base.push(bind(join(harness, 'dsh/workspace'), harnessWorkspacePath))
-  base.push(bind(home, standaloneHome, false))
-  const project = writable || nativeHome ? bind(join(root, 'state/project-workspace'), projectWorkspacePath, !writable) : undefined
-  if (project) base.push(project)
-  const assets = nativeHome ? [
-    bind(join(harness, 'dsh/AGENTS.md'), standaloneHome + '/AGENTS.md'),
-    ...['skills', 'references'].filter(name => existsSync(join(harness, 'dsh', name)))
-      .map(name => bind(join(harness, 'dsh', name), standaloneHome + '/' + name)),
-    bind(join(home, 'standalone/native-bundle'), standaloneHome + '/' + nativeHome.bundle.slice('dsh/'.length)),
-  ] : [bind(join(home, 'standalone/managed'), '/opt/dsh-managed'), bind(join(home, 'standalone/presets'), '/opt/dsh-presets')]
-  return { base, assets, cwd: project?.target ?? harnessWorkspacePath }
+type ControlledSdkLaunch = { options: string; input: string; projection: ReturnType<typeof projectSdkControl> }
+
+export function standaloneSdkContainerName(operationId: string) {
+  return 'hep-sdk-' + operationId
 }
 
-export function standaloneCompose(options: StandaloneLaunch) {
-  const { root, project, image, uid, gid, owner, profile, port, host, writable } = options
+export function standaloneUrl(host: string, port: number) {
+  return new URL('http://' + host + ':' + port + '/assistant/').href
+}
+
+function adapterMount({ root, profile, runtimeAdapterPath, sdkAdapterPath }: StandaloneLaunch) {
+  if (profile === 'sdk' && sdkAdapterPath) {
+    return { directory: standaloneSdkAdapterMount, source: sdkAdapterPath, target: standaloneSdkAdapterMount }
+  }
+  if (runtimeAdapterPath) return { directory: adapterMountPath }
+  const source = join(root, 'runtime/runtime-environment.mts')
+  return { directory: standaloneRuntime, source: existsSync(source) ? source : undefined, target: environmentLoader }
+}
+
+function webPortMapping(url: URL | undefined, port: number) {
+  const host = url?.hostname.replace(/\.$/, '')
+  const local = host === 'localhost' ? '127.0.0.1' : host && isIPv4(host) && host.startsWith('127.') ? host : undefined
+  return (local ? local + ':' : '') + port + ':' + port
+}
+
+function sdkProfileMounts({ profile, runtimeAdapterPath, sdkAdapterPath, sdkAdapterIncludesProfile, sdkAdapterIncludesBootstrap }: StandaloneLaunch) {
+  if (runtimeAdapterPath || profile !== 'sdk' || !sdkAdapterPath || !sdkAdapterIncludesProfile) return []
+  const files = [...standaloneSdkProfileFiles, ...(sdkAdapterIncludesBootstrap ? [standaloneSdkBootstrapFile] : [])]
+  return files.map(file => bind(join(sdkAdapterPath, file), join(standaloneRuntime, file)))
+}
+
+export function standaloneCompose(options: StandaloneLaunch, controlled?: ControlledSdkLaunch) {
+  const { root, harness, project, image, uid, gid, owner, profile, port, host, writable, nativeHome, runtimeAdapterPath, sdkAdapterPath } = options
   const sdk = profile === 'sdk'
+  if (controlled && (!sdk || writable || !sdkAdapterPath)) throw new Error('受控运行要求具备适配器的只读 SDK 实例')
   const webUrl = sdk ? undefined : new URL(standaloneUrl(host, port))
-  const advertisedHost = webUrl?.hostname.replace(/\.$/, '')
-  const loopbackHost = advertisedHost === 'localhost' ? '127.0.0.1'
-    : advertisedHost && isIPv4(advertisedHost) && advertisedHost.startsWith('127.') ? advertisedHost : undefined
-  // 容器内监听供 bridge 健康检查使用，Docker 只向所选宿主环回发布本地入口。
-  const portMapping = (loopbackHost ? loopbackHost + ':' : '') + port + ':' + port
-  const home = join(root, 'state/home')
+  const cwd = writable || nativeHome ? projectWorkspacePath : harnessWorkspacePath
+  const home = standaloneHostHome(options)
+  const sdkInput = options.sdkInputFile ? '/opt/harness-sdk/input.json' : homeState + '/input.json'
   const labels = { 'io.hep.standalone': owner }
-  const { base: baseMounts, assets, cwd } = standaloneMounts(options, home)
+  const adapter = adapterMount(options)
+  const adapterVolumes = adapter.source ? [bind(adapter.source, adapter.target)] : []
+  const baseMounts = [
+    bind(harness, '/opt/standalone/harness'), bind(harness, '/opt/harness-candidate'),
+    ...(!nativeHome ? [bind(join(harness, 'dsh/workspace'), harnessWorkspacePath)] : []),
+    bind(home, standaloneHome, false),
+    ...(writable || nativeHome ? [bind(standaloneHostWorkspace(options), projectWorkspacePath, !writable)] : []),
+    ...(runtimeAdapterPath ? [bind(runtimeAdapterPath, adapterMountPath)] : []),
+    ...sdkProfileMounts(options),
+  ]
   const common = runtimeComposeService({
     labels, image, working_dir: cwd, environment: {
       HOME: standaloneHome, DSH_HOME: standaloneHome, STANDALONE_ROOT: '/opt/standalone',
-      STANDALONE_RUNTIME: standaloneRuntime, STANDALONE_PROFILE: profile,
+      STANDALONE_RUNTIME: runtimeAdapterPath ? adapterMountPath : standaloneRuntime, STANDALONE_PROFILE: profile,
+      ...(runtimeAdapterPath ? { STANDALONE_DEPENDENCIES_ROOT: standaloneRuntime } : {}),
       STANDALONE_UID: String(uid), STANDALONE_GID: String(gid),
       DSH_TELEMETRY_DISABLED: '1', DSH_WORKSPACE_PATH: cwd, DSH_PERMISSION_MODE: writable ? 'workspace-write' : 'read-only',
     },
   })
-  const environmentLoader = standaloneRuntime + '/runtime-environment.mts'
-  const bundledLoader = join(root, 'runtime/runtime-environment.mts')
+  const harnessMounts = nativeHome ? [
+    bind(join(harness, nativeHome.home, 'AGENTS.md'), standaloneHome + '/AGENTS.md'),
+    ...['skills', 'references'].filter(name => existsSync(join(harness, nativeHome.home, name)))
+      .map(name => bind(join(harness, nativeHome.home, name), standaloneHome + '/' + name)),
+    bind(join(home, 'standalone/native-bundle'), standaloneHome + '/' + nativeHome.bundle.slice(nativeHome.home.length + 1)),
+  ] : [bind(join(home, 'standalone/managed'), '/opt/dsh-managed'),
+    bind(join(home, 'standalone/presets'), '/opt/dsh-presets')]
+  const taskMounts = [...baseMounts, ...harnessMounts]
+  const temporary = options.taskTemporaryDirectory && join(projectWorkspacePath, '.tmp', basename(options.taskTemporaryDirectory))
+  const taskEnvironment = temporary ? { TMPDIR: temporary, TMP: temporary, TEMP: temporary } : {}
+  if (temporary && options.taskTemporaryDirectory) {
+    taskMounts.push(bind(options.taskTemporaryDirectory, temporary, false), bind(options.taskTemporaryDirectory, '/tmp', false))
+  }
+  Object.assign(common.environment, taskEnvironment)
+  if (controlled) return controlledSdkCompose(options, controlled, common, [...taskMounts, ...adapterVolumes])
   const startup = webUrl ? webLaunch({
-      environmentLoader, port, patches: [homeState + '/runtime.patch.yml'],
+      environmentLoader: runtimeAdapterPath ? join(adapterMountPath, 'runtime-environment.mts') : environmentLoader,
+      port, patches: [...(nativeHome?.home === 'dsh-home' ? [homeState + '/model.patch.yml'] : []), homeState + '/runtime.patch.yml'],
       publicUrl: webUrl.href, trustedHosts: [...new Set([host + ':' + port, '127.0.0.1:' + port, 'localhost:' + port])],
-    }) : sdkLaunch(standaloneRuntime, homeState + '/sdk-options.json', homeState + '/input.json')
+    }) : sdkLaunch(adapter.directory, homeState + '/sdk-options.json', sdkInput)
   return {
     name: project,
     services: {
@@ -88,20 +139,19 @@ export function standaloneCompose(options: StandaloneLaunch) {
           { source: 'standalone_seed', target: '/opt/standalone/config/seed/standalone.json' },
           { source: 'standalone_environment', target: '/opt/standalone/config/seed/environment.llm-api-key' },
         ],
-        command: ['node ' + standaloneBootstrap + ' init && chown -R $$STANDALONE_UID:$$STANDALONE_GID ' + standaloneHome],
+        command: ['node ' + standaloneBootstrap(options) + ' init && chown -R $$STANDALONE_UID:$$STANDALONE_GID ' + standaloneHome],
       },
       dsh: {
         ...common, ...startup, user: uid + ':' + gid,
-        volumes: [...baseMounts, ...assets,
-          bind(join(home, 'profiles/node_modules'), '/opt/node_modules'),
-          ...(existsSync(bundledLoader) ? [bind(bundledLoader, environmentLoader)] : [])],
+        volumes: [...taskMounts, bind(join(home, 'profiles/node_modules'), '/opt/node_modules'), ...adapterVolumes,
+          ...(options.sdkInputFile ? [bind(options.sdkInputFile, sdkInput)] : [])],
         environment: { ...common.environment, NODE_USE_ENV_PROXY: '1', HEP_RUNTIME_ENVIRONMENT_FILE: homeState + '/environment.llm-api-key',
           ...(sdk ? { HARNESS_SDK_OPTIONS: homeState + '/sdk-options.json',
             ...(options.offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) }
             : { HEP_RUNTIME_BIND_BRIDGE: '1' }) },
         env_file: [{ path: escape(join(root, 'config/deployment.env')), required: true }, { path: escape(join(root, '.env')), required: false }],
         depends_on: { 'home-init': { condition: 'service_completed_successfully' } },
-        ...(!sdk ? { restart: 'unless-stopped', ports: [portMapping],
+        ...(!sdk ? { restart: 'unless-stopped', ports: [webPortMapping(webUrl, port)],
           healthcheck: runtimeComposeHealthcheck(port, '/assistant/', { interval: '2s', timeout: '3s', start_period: '180s', retries: 30 }, { host: 'bridge-ipv4' }) } : {}),
         extra_hosts: ['host.docker.internal:host-gateway'],
       },
@@ -111,5 +161,31 @@ export function standaloneCompose(options: StandaloneLaunch) {
       standalone_environment: { file: escape(join(root, 'config/seed/environment.llm-api-key')) },
     },
     networks: { default: { labels } },
+  }
+}
+
+function controlledSdkCompose(options: StandaloneLaunch, controlled: ControlledSdkLaunch,
+  common: ReturnType<typeof runtimeComposeService>, taskMounts: ReturnType<typeof bind>[]) {
+  const { project, uid, gid } = options
+  const optionsFile = '/opt/harness-sdk/options.json', inputFile = '/opt/harness-sdk/input.json'
+  return {
+    name: project,
+    services: {
+      dsh: {
+        ...common, ...sdkLaunch(standaloneSdkAdapterMount, optionsFile, inputFile), user: uid + ':' + gid, read_only: true,
+        container_name: standaloneSdkContainerName(controlled.projection.control.operationId),
+        volumes: [...taskMounts,
+          bind(controlled.options, optionsFile), bind(controlled.input, inputFile),
+          ...controlled.projection.mounts.map(({ source, target }) => bind(source, target))],
+        environment: { ...common.environment, NODE_USE_ENV_PROXY: '1', HEP_RUNTIME_ENVIRONMENT_FILE: homeState + '/environment.llm-api-key',
+          HARNESS_SDK_OPTIONS: optionsFile, ...(options.offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) },
+        tmpfs: [
+          ...(options.taskTemporaryDirectory ? [] : ['/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777']),
+          `/opt/node_modules:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=${uid},gid=${gid}`,
+        ],
+        extra_hosts: ['host.docker.internal:host-gateway'],
+      },
+    },
+    networks: { default: { labels: common.labels } },
   }
 }

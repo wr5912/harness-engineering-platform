@@ -1,0 +1,16 @@
+{
+  "extends": ["../../../tsconfig.base.json", "../../../tsconfig.types.json"],
+  "include": [
+    "src"
+  ],
+  "compilerOptions": {
+    "paths": {
+      "@harness-engineering-platform/hep-business-feedback/path": [
+        "../../runtime/hep-business-feedback/src/path.ts"
+      ],
+      "@harness-engineering-platform/hep-business-feedback/evidence": [
+        "../../runtime/hep-business-feedback/contracts/evidence.ts"
+      ]
+    }
+  }
+}

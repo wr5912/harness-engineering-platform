@@ -1,23 +1,26 @@
-import { createHash } from 'node:crypto'
+import { allocateTemporaryDirectory, assertTemporaryFile, initStandaloneWorkspace } from '../../../packages/host/hep-context/contracts/directory-layout.ts'
+import { createHash, randomUUID } from 'node:crypto'
 import { chownSync, cpSync, existsSync, fchownSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, closeSync } from 'node:fs'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { networkInterfaces } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { parseArgs, parseEnv } from 'node:util'
-import { DEFAULT_INSTANCE_START } from '../../../platform/env/schema.mts'
-import { openConfigLock, tryConfigLock } from '../../../platform/env/file-lock.mts'
-import { assertCandidatePath, parseHarnessRuntime } from '../../../platform/plugin/src/models/harness-runtime.ts'
-import { redactText } from '../../../platform/plugin/src/redact.ts'
-import { nativeStandaloneProfile, readNativeStandalonePaths } from '../../../platform/plugin/src/standalone/source.ts'
-import { composeProcessEnvironment, dshCliPath } from './instance-compose.mts'
+import { isDeepStrictEqual, parseArgs, parseEnv } from 'node:util'
+import { DEFAULT_INSTANCE_START } from '../../../packages/host/hep-context/contracts/environment-schema.ts'
+import { openConfigLock, tryConfigLock } from '../../../packages/host/hep-context/contracts/config-lock.ts'
+import { assertCandidatePath } from '../../../packages/host/hep-assets/contracts/candidate-path.ts'
+import { nativeStandaloneProfile, readNativeStandalonePaths } from './standalone/source.mts'
+import { parseHarnessRuntime } from '../../../packages/host/hep-assets/contracts/harness-runtime-config.ts'
+import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
+import { composeProcessEnvironment } from '../../../packages/host/hep-context/contracts/docker-process-environment.ts'
 import sourceLock from './source.lock.json' with { type: 'json' }
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
 import { initializeWorkspace } from './instance-workspace.mts'
-import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
-import { readSdkInput } from './sdk-input.mts'
-import { standaloneBootstrap, standaloneCompose, standaloneHome, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
-import { standaloneAdapterFiles, standaloneNativeHomeVersion, standaloneRuntimeManifest } from './runtime-role.mts'
-import { inspectImageArchive, verifyImageInfo } from '../../../platform/deploy/image.mts'
-import { sha256File, type Arch } from '../../../platform/deploy/manifest.mts'
+import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, verifyRuntimeDshVersion, type ComposeTarget } from './instance-execution.mts'
+import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
+import { verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
+import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostWorkspace, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
+import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSdkAdapterRecord } from './standalone-sdk-adapter.mts'
+import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
+import { allocateTaskTemporaryDirectory, autoClean } from '../../../packages/tooling/hep-deploy/layout/temporary-gc.mts'
 
 const deploymentFile = 'config/deployment.env'
 const recordFile = 'state/instance.json'
@@ -32,9 +35,10 @@ const actionOptions = {
 const flags = new Set(['replace', 'dry-run', 'all', 'follow'])
 type Action = keyof typeof actionOptions
 type Args = Record<string, boolean | string | undefined>
-type Launch = StandaloneLaunch & { name: string; seed?: string; arch?: Arch; imageFingerprint?: string; archiveSha256?: string }
-const runtimeArchive = 'images/dsh-runtime.tar'
-const immutableImageValue = /^sha256:[a-f0-9]{64}$/
+type Launch = StandaloneLaunch & { name: string; seed?: string; arch?: string; sdkControlMode?: string }
+type WebStartup = 'pending' | 'failed' | 'ready'
+type SavedLaunch = Launch & { web_startup?: WebStartup }
+type VerifiedSdkAdapter = { record: unknown; directory?: string }
 const help = '用法：./dsh-dev install|up|ps|url|logs|stop|cleanup|configure|sdk-prepare|sdk-run|sdk-example [参数]\n独立智能体首次安装到安装账户的 ~/standalone/<agent_id>'
 
 function readDeployment(root: string) {
@@ -65,7 +69,7 @@ function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
   const nativeHome = readNativeStandalonePaths(definition, profile)
   if (nativeHome) nativeStandaloneProfile(harness, nativeHome)
   const directories = nativeHome
-    ? ['dsh/skills', 'dsh/references'].filter(path => existsSync(join(harness, path)))
+    ? ['skills', 'references'].map(name => `${nativeHome.home}/${name}`).filter(path => existsSync(join(harness, path)))
     : ['dsh/workspace', 'dsh/managed', 'dsh/presets']
   for (const path of directories) assertCandidatePath(harness, path, true)
   const seed = parseHarnessRuntime(definition)?.project_workspace?.path
@@ -73,31 +77,7 @@ function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
   return { nativeHome, seed }
 }
 
-function readLaunchImage(root: string, config: Record<string, string>): Pick<Launch, 'image' | 'arch' | 'archiveSha256' | 'imageFingerprint' | 'bundledAdapter'> {
-  const image = config.IMAGE_ID || config.IMAGE_TAG
-  if (!image || /\s/.test(image)) throw new Error('安装配置缺少有效的 Runtime 镜像')
-  const arch = config.AGENT_ARCH
-  if (arch && arch !== 'amd64' && arch !== 'arm64') throw new Error('安装配置的 Runtime 架构无效')
-  const manifestPath = join(root, 'manifest.json')
-  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : undefined
-  if (manifest?.image?.id && image !== manifest.image.id) throw new Error('部署配置的 Runtime Image ID 与包清单不符')
-  if (manifest?.package?.arch && config.AGENT_ARCH !== manifest.package.arch) throw new Error('部署配置的 Runtime 架构与包清单不符')
-  const imageProof = manifest?.image
-  const archiveSha256 = imageProof?.archiveSha256
-  if (archiveSha256 === undefined) return { image, arch: arch || undefined }
-  if (!/^[a-f0-9]{64}$/.test(archiveSha256) || !immutableImageValue.test(imageProof.id)
-    || !immutableImageValue.test(imageProof.fingerprint) || imageProof.fingerprint !== config.IMAGE_FINGERPRINT
-    || !arch || imageProof.arch !== arch || imageProof.archive !== runtimeArchive) {
-    throw new Error('平台标准 Runtime 的安装清单身份无效或与部署配置不符')
-  }
-  for (const file of standaloneAdapterFiles) {
-    const path = assertCandidatePath(root, 'runtime/standalone-adapter/' + file)
-    if (!lstatSync(path).isFile()) throw new Error('独立运行适配器应为普通文件：' + file)
-  }
-  return { image, arch, archiveSha256, imageFingerprint: imageProof.fingerprint, bundledAdapter: true }
-}
-
-function readLaunch(root: string, args: Args): Launch {
+function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unknown } {
   const config = readDeployment(root)
   const name = config.AGENT_ID
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name ?? '')) throw new Error('安装配置缺少有效的 AGENT_ID')
@@ -111,15 +91,40 @@ function readLaunch(root: string, args: Args): Launch {
   const detectedHost = Object.values(networkInterfaces()).flat().find(address => address?.family === 'IPv4' && !address.internal)?.address
   const host = option(args, 'host') || config.AGENT_HOST || detectedHost || '127.0.0.1'
   if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host)) throw new Error('--host 必须为主机名或 IPv4 地址')
-  const runtime = readLaunchImage(root, config)
+  const image = config.IMAGE_ID || config.IMAGE_TAG
+  if (!image || /\s/.test(image)) throw Error('安装配置缺少有效的 Runtime 镜像')
+  const manifestPath = join(root, 'manifest.json')
+  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : undefined
+  if (manifest?.image?.id && image !== manifest.image.id) throw Error('部署配置的 Runtime Image ID 与包清单不符')
+  if (manifest?.package?.arch && config.AGENT_ARCH !== manifest.package.arch) throw Error('部署配置的 Runtime 架构与包清单不符')
+  if (manifest?.image?.archiveSha256 !== undefined
+      && (!/^[a-f0-9]{64}$/.test(manifest.image.archiveSha256) || manifest.image.fingerprint !== config.IMAGE_FINGERPRINT
+        || manifest.image.arch !== config.AGENT_ARCH || manifest.image.archive !== 'images/dsh-runtime.tar')) {
+    throw Error('平台标准 Runtime 的安装清单身份与部署配置不符')
+  }
   const profile = config.AGENT_PROFILE
   const seedConfiguration = join(root, 'config/seed/standalone.json')
   const offlineKnowledge = profile === 'sdk' && existsSync(seedConfiguration)
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
-  return { root, name, harness, project, owner, host, profile, writable: profile === 'web' || !!seed, seed, offlineKnowledge, nativeHome,
-    ...runtime,
+  return { root, name, harness, project, image, arch: config.AGENT_ARCH, owner, host, profile, nativeHome, writable: profile === 'web' || !!seed, seed, offlineKnowledge,
+    runtimeAdapterPath: verifyStandaloneRuntimeAdapter(root, manifest?.runtimeAdapterSha256),
+    sdkAdapterRecord: manifest?.sdkAdapter, sdkControlMode: config.SDK_CONTROL_MODE,
     ...runtimeUser(config),
     port: integer(option(args, 'port') ?? config.AGENT_PORT, DEFAULT_INSTANCE_START, 'Web 端口', 1, 65535) }
+}
+
+function readComposeLaunch(root: string, args: Args, requiredProfile?: Launch['profile'], verified?: VerifiedSdkAdapter): Launch {
+  const { sdkAdapterRecord, ...launch } = readLaunch(root, args)
+  if (requiredProfile && launch.profile !== requiredProfile) throw new Error(requiredProfile === 'web'
+    ? 'SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务' : '当前运行包不是 SDK 智能体')
+  if (launch.profile === 'sdk') {
+    launch.sdkAdapterPath = verified && isDeepStrictEqual(verified.record, sdkAdapterRecord)
+      ? verified.directory : verifyStandaloneSdkAdapter(root, sdkAdapterRecord)
+    const version = launch.sdkAdapterPath ? (sdkAdapterRecord as StandaloneSdkAdapterRecord).schemaVersion : 0
+    launch.sdkAdapterIncludesProfile = version >= 2
+    if (version >= 5) launch.sdkAdapterIncludesBootstrap = true
+  }
+  return launch
 }
 
 function target(launch: Launch, file = join(launch.root, composeFile)): ComposeTarget {
@@ -131,7 +136,7 @@ function target(launch: Launch, file = join(launch.root, composeFile)): ComposeT
 function saved(root: string): Launch | undefined {
   const file = join(root, recordFile)
   if (!existsSync(file)) return undefined
-  const record = JSON.parse(readFileSync(file, 'utf8')) as Launch
+  const record = JSON.parse(readFileSync(file, 'utf8')) as SavedLaunch
   const owner = createHash('sha256').update(root).digest('hex')
   if (record.root !== root || record.owner !== owner || !/^[a-z0-9][a-z0-9_-]*$/.test(record.project)) throw new Error('实例登记与当前安装目录不匹配')
   return record
@@ -145,42 +150,6 @@ function requireSaved(root: string) {
 
 function docker(launch: Launch, args: string[], unchecked = false, timeout?: number) {
   return execute('docker', args, { env: composeProcessEnvironment(target(launch).environment), unchecked, timeout })
-}
-
-function assertDshVersion(launch: Launch, image: string) {
-  const versionFormat = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/
-  if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
-  const expected = sourceLock.cli_version
-  if (typeof expected !== 'string' || !versionFormat.test(expected)) throw new Error('运行包缺少锁定的 DSH 版本')
-  const result = docker(launch, ['run', '--rm', '--network', 'none', '--pull', 'never', '--read-only',
-    '--entrypoint', 'node', image, dshCliPath, '--version'], true)
-  const actual = result.code === 0 ? result.stdout.trim() : ''
-  if (actual !== expected) throw new Error('Runtime 镜像 ' + image + ' 的 DSH 版本不匹配：要求 ' + expected
-    + '，实际 ' + (versionFormat.test(actual) ? actual : '无法确认'))
-  if (launch.nativeHome && !launch.bundledAdapter) {
-    const probe = `const fs = require('node:fs'); if (JSON.parse(fs.readFileSync(${JSON.stringify(standaloneRuntimeManifest)}, 'utf8')).nativeHarnessHome !== ${standaloneNativeHomeVersion}) process.exit(1)`
-    const native = docker(launch, ['run', '--rm', '--network', 'none', '--pull', 'never', '--read-only',
-      '--entrypoint', 'node', image, '--eval', probe], true)
-    if (native.code !== 0) throw new Error('Runtime 镜像尚未包含原生 DSH HOME 独立运行适配器')
-  }
-}
-
-function verifiedRuntimeArchive(launch: Launch) {
-  if (!launch.archiveSha256) throw new Error('独立安装需要平台原始标准 Runtime 归档和 SHA-256 登记')
-  const archive = join(launch.root, runtimeArchive)
-  if (!lstatSync(archive, { throwIfNoEntry: false })?.isFile() || realpathSync(archive) !== archive
-    || sha256File(archive) !== launch.archiveSha256) {
-    throw new Error('随包镜像归档与平台标准 Runtime 原始 SHA-256 不符')
-  }
-  return archive
-}
-
-function verifiedRuntimeImageArchive(launch: Launch) {
-  const archive = verifiedRuntimeArchive(launch)
-  const image = inspectImageArchive(archive, '', launch.arch)
-  const problems = verifyImageInfo(image, { id: launch.image, arch: launch.arch, fingerprint: launch.imageFingerprint })
-  if (problems.length) throw new Error('随包镜像归档与平台标准 Runtime 身份不一致：' + problems.join('；'))
-  return archive
 }
 
 function ensureDocker(launch: Launch) {
@@ -204,8 +173,7 @@ function ensureDocker(launch: Launch) {
   const [imageId, actualPlatform, fingerprint] = image.stdout.trim().split(/\s+/)
   if (launch.image.startsWith('sha256:') && imageId !== launch.image) throw new Error('实际 Runtime Image ID 与部署配置不符')
   if (actualPlatform !== `linux/${native}`) throw new Error(`实际 Runtime 镜像架构应为 linux/${native}，发现 ${actualPlatform ?? '未知'}`)
-  if (launch.imageFingerprint && fingerprint !== launch.imageFingerprint) throw new Error('实际 Runtime 镜像构建指纹与平台归档不符')
-  assertDshVersion(launch, imageId)
+  verifyRuntimeDshVersion(imageId, sourceLock.cli_version, env, launch.runtimeAdapterPath ? 'standard' : 'cli')
   return imageId
 }
 
@@ -219,12 +187,13 @@ function ownedContainers(launch: Launch, running = false) {
 }
 
 function writeOwned(launch: Launch, file: string, data: string) {
-  const temporary = file + '.partial-' + process.pid
+  const scratch = standaloneScratch(launch)
+  const temporary = scratchFile(launch, scratch, 'write')
   try {
     writeFileSync(temporary, data, { flag: 'wx', mode: 0o600 })
     if (process.getuid?.() === 0) chownSync(temporary, launch.uid, launch.gid)
     renameSync(temporary, file)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
 }
 
 function makeStateDirectory(path: string, user?: Pick<Launch, 'uid' | 'gid'>) {
@@ -239,18 +208,46 @@ function makeStateDirectory(path: string, user?: Pick<Launch, 'uid' | 'gid'>) {
   if (user && process.getuid?.() === 0) chownSync(path, user.uid, user.gid)
 }
 
+function standaloneScratch(launch: Launch) {
+  if (launch.nativeHome?.home === 'dsh-home') {
+    return allocateTemporaryDirectory(launch.root, `state/.tmp/work/operation-${randomUUID()}`, 'standalone')
+  }
+  const state = join(launch.root, 'state')
+  for (const path of ['.tmp', '.tmp/work']) makeStateDirectory(join(state, path), launch)
+  return mkdtempSync(join(state, '.tmp/work/operation-'))
+}
+
+function scratchFile(launch: Launch, directory: string, name: string) {
+  const file = join(directory, name)
+  return launch.nativeHome?.home === 'dsh-home'
+    ? assertTemporaryFile(launch.root, relative(launch.root, file), 'standalone') : file
+}
+
 function initializeState(launch: Launch) {
-  // Compose 在 home-init 运行前创建容器，显式准备其投影目录供只读 bind 使用。
-  for (const directory of ['home', 'home/standalone', 'home/standalone/managed', 'home/standalone/presets',
-    'home/profiles', 'home/profiles/node_modules']) makeStateDirectory(join(launch.root, 'state', directory), launch)
+  const home = standaloneHostHome(launch)
+  makeStateDirectory(home, launch)
+  for (const directory of ['standalone', 'profiles', 'profiles/node_modules']) makeStateDirectory(join(home, directory), launch)
+  if (!launch.nativeHome) {
+    for (const directory of ['standalone/managed', 'standalone/presets']) makeStateDirectory(join(home, directory), launch)
+  }
   if (launch.nativeHome) {
     for (const directory of ['standalone/native-bundle', `profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]) {
-      makeStateDirectory(join(launch.root, 'state/home', directory), launch)
+      makeStateDirectory(join(home, directory), launch)
     }
   }
+  const seed = launch.seed ? join(launch.harness, launch.seed) : undefined
+  if (launch.nativeHome?.home === 'dsh-home') {
+    const { created, projectWorkspace } = initStandaloneWorkspace(launch.root, { seed })
+    if (created && process.getuid?.() === 0) setInstallationOwner(projectWorkspace, launch)
+    return
+  }
   if (!launch.writable && !launch.nativeHome) return
-  initializeWorkspace(join(launch.root, 'state/project-workspace'),
-    launch.seed ? join(launch.harness, launch.seed) : undefined, launch)
+  initializeWorkspace(standaloneHostWorkspace(launch), seed, launch)
+}
+
+function setInstallationOwner(path: string, launch: Launch) {
+  lchownSync(path, launch.uid, launch.gid)
+  if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) setInstallationOwner(join(path, name), launch)
 }
 
 function lockInstance(root: string, name: string) {
@@ -271,7 +268,7 @@ function withLock<T>(root: string, name: string, action: () => T): T {
   } finally { closeSync(fd) }
 }
 
-function commitDeployment(launch: Launch, args: Args) {
+function renderDeploymentOverrides(launch: Launch, args: Args) {
   const overrides = { ...(args.port ? { AGENT_PORT: String(launch.port) } : {}),
     ...(args.host ? { AGENT_HOST: launch.host } : {}), ...(args['harness-root'] ? { AGENT_HARNESS_ROOT: launch.harness } : {}) }
   const pairs = Object.entries(overrides)
@@ -282,68 +279,63 @@ function commitDeployment(launch: Launch, args: Args) {
     if (/['\r\n]/.test(value)) throw new Error('部署参数必须为不含单引号的单行值：' + name)
     previous.push(name + "='" + value + "'")
   }
-  writeOwned(launch, file, previous.join('\n') + '\n')
+  return previous.join('\n') + '\n'
 }
 
-function checkedLaunch(root: string, args: Args) {
-  const launch = readLaunch(root, args)
-  const previous = saved(root)
-  if (previous?.archiveSha256 && (previous.archiveSha256 !== launch.archiveSha256 || previous.image !== launch.image
-    || previous.imageFingerprint !== launch.imageFingerprint || previous.arch !== launch.arch)) {
-    throw new Error('已安装实例的标准 Runtime 与原始归档登记不一致')
+function assertLaunchIdentity(launch: Launch, previous?: SavedLaunch) {
+  if (previous && (previous.name !== launch.name || previous.project !== launch.project || previous.profile !== launch.profile)) {
+    throw new Error('已安装实例的 Agent、Profile 或 Compose 项目名发生变化，请使用新安装目录')
   }
-  // 清理后的既有实例仍按已登记身份检查本机镜像，导入时始终需要原归档。
-  if (!previous || launch.archiveSha256 && !previous.archiveSha256) {
-    verifiedRuntimeImageArchive(launch)
-  } else if (!launch.archiveSha256) {
-    // 最早的登记只有安装位置，首次成功启动后会补记部署配置里的固定 ID。
-    const registeredImage = previous.image ?? launch.image
-    if (!immutableImageValue.test(registeredImage) || immutableImageValue.test(launch.image) && launch.image !== registeredImage) {
-      throw new Error('既有实例的 Runtime 镜像变更需要平台原始归档')
-    }
-    launch.image = registeredImage
-  } else if (lstatSync(join(root, runtimeArchive), { throwIfNoEntry: false })) {
-    verifiedRuntimeArchive(launch)
-  }
-  return { launch, previous }
 }
 
-function prepare({ launch, previous }: ReturnType<typeof checkedLaunch>, requiredProfile?: Launch['profile']) {
-  const { root } = launch
-  if (requiredProfile && launch.profile !== requiredProfile) throw new Error(requiredProfile === 'web'
-    ? 'SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务' : '当前运行包不是 SDK 智能体')
-  if (previous && (previous.name !== launch.name || previous.project !== launch.project || previous.profile !== launch.profile
-    || Boolean(previous.nativeHome) !== Boolean(launch.nativeHome))) {
-    throw new Error('已安装实例的 Agent、Profile、HOME 布局或 Compose 项目名发生变化，请使用新安装目录')
-  }
+function saveLaunch(launch: Launch, webStartup?: WebStartup) {
+  const record: SavedLaunch = webStartup ? { ...launch, web_startup: webStartup } : launch
+  writeOwned(launch, join(launch.root, recordFile), JSON.stringify(record, null, 2) + '\n')
+}
+
+function confirmedWebLaunch(launch: SavedLaunch) {
+  return launch.web_startup === undefined || launch.web_startup === 'ready'
+}
+
+function prepareLaunch(launch: Launch) {
   launch.image = ensureDocker(launch)
   ownedContainers(launch)
+  makeStateDirectory(join(launch.root, 'state'), launch)
+  initializeState(launch)
   const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
-  const underTest = mkdtempSync(join(tmpdir(), 'hep-compose-'))
+  const underTest = standaloneScratch(launch)
   try {
-    const file = join(underTest, 'compose.yaml')
+    const file = scratchFile(launch, underTest, 'compose.yaml')
     writeFileSync(file, rendered, { mode: 0o600 })
     compose(target(launch, file), ['config', '--quiet'])
   } finally { rmSync(underTest, { recursive: true, force: true }) }
-  makeStateDirectory(join(root, 'state'), launch)
-  initializeState(launch)
-  writeOwned(launch, join(root, composeFile), rendered)
-  writeOwned(launch, join(root, recordFile), JSON.stringify(launch, null, 2) + '\n')
+  if (launch.profile === 'web') saveLaunch(launch, 'pending')
+  writeOwned(launch, join(launch.root, composeFile), rendered)
+  if (launch.profile === 'sdk') saveLaunch(launch)
   return launch
+}
+
+function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) {
+  const launch = readComposeLaunch(root, args, requiredProfile)
+  assertLaunchIdentity(launch, saved(root))
+  return prepareLaunch(launch)
 }
 
 function up(root: string, args: Args) {
   if (args['dry-run']) {
-    const launch = readLaunch(root, args)
+    const launch = readComposeLaunch(root, args)
+    assertLaunchIdentity(launch, saved(root))
+    renderDeploymentOverrides(launch, args)
     console.log(JSON.stringify({ name: launch.name, project: launch.project, profile: launch.profile,
       base_url: standaloneUrl(launch.host, launch.port), compose: standaloneCompose(launch) }, null, 2))
     return 0
   }
   return withLock(root, 'instance', () => {
-    const checked = checkedLaunch(root, args)
-    const { launch: desired, previous } = checked
-    if (desired.profile === 'sdk') throw new Error('SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务')
-    if (previous && !args.replace && ownedContainers(previous, true).length) {
+    const desired = readComposeLaunch(root, args, 'web')
+    const previous = saved(root)
+    assertLaunchIdentity(desired, previous)
+    const deployment = renderDeploymentOverrides(desired, args)
+    if (previous && confirmedWebLaunch(previous) && !args.replace && ownedContainers(previous, true).length) {
       desired.image = ensureDocker(desired)
       const old = readFileSync(join(root, composeFile), 'utf8')
       if (old !== JSON.stringify(standaloneCompose(desired), null, 2) + '\n') throw new Error('运行配置已变化，请使用 ./dsh-dev up --replace')
@@ -355,9 +347,16 @@ function up(root: string, args: Args) {
       console.log(standaloneUrl(previous.host, previous.port))
       return 0
     }
-    const launch = prepare(checked, 'web')
-    startWeb(target(launch), { replace: true, wait: true })
-    commitDeployment(launch, args)
+    const launch = prepareLaunch(desired)
+    try {
+      startWeb(target(launch), { replace: true, wait: true })
+      if (deployment !== undefined) writeOwned(launch, join(root, deploymentFile), deployment)
+      saveLaunch(launch, 'ready')
+    } catch (error) {
+      try { saveLaunch(launch, 'failed') }
+      catch { console.warn('独立 Web 启动失败，候选登记仍待确认') }
+      throw error
+    }
     console.log(standaloneUrl(launch.host, launch.port))
     return 0
   })
@@ -367,11 +366,12 @@ function runInit(launch: Launch) {
   compose(target(launch), ['run', '--rm', '-T', 'home-init'], { timeout: 360_000 })
 }
 
-function bootstrap(launch: Launch, args: string[], options: { input?: string; interactive?: boolean; quiet?: boolean } = {}) {
+function bootstrap(launch: Launch, args: string[], options: { input?: string; interactive?: boolean; quiet?: boolean; composeFile?: string } = {}) {
   const command = ['run', '--rm', '--no-deps', ...(!options.interactive ? ['-T'] : []),
-    '--entrypoint', 'node', 'dsh', standaloneBootstrap, ...args]
-  if (options.interactive) return followCompose(target(launch), command, { interactive: true })
-  const result = compose(target(launch), command, { input: options.input, timeout: 360_000 })
+    '--entrypoint', 'node', 'dsh', standaloneBootstrap(launch), ...args]
+  const descriptor = target(launch, options.composeFile)
+  if (options.interactive) return followCompose(descriptor, command, { interactive: true })
+  const result = compose(descriptor, command, { input: options.input, timeout: 360_000 })
   if (!options.quiet) process.stdout.write(redactText(result.stdout))
   return Promise.resolve(0)
 }
@@ -392,12 +392,19 @@ function installationTarget(root: string) {
 }
 
 function assertInstalled(root: string) {
-  if (!saved(root) && root !== installationTarget(root)) {
+  if (!existsSync(join(root, recordFile)) && root !== installationTarget(root)) {
     throw new Error('当前目录尚未安装，请执行 ./dsh-dev install')
   }
 }
 
-function install(root: string, args: Args) {
+function verifyCopiedSdkAdapter(staged: string, destination: string, profile: Launch['profile']): VerifiedSdkAdapter | undefined {
+  if (profile !== 'sdk') return
+  const { sdkAdapter: record } = JSON.parse(readFileSync(assertCandidatePath(staged, 'manifest.json'), 'utf8'))
+  const verified = verifyStandaloneSdkAdapter(staged, record)
+  return { record, directory: verified ? join(destination, standaloneSdkAdapterPath) : undefined }
+}
+
+function install(root: string, args: Args): { root: string; profile: Launch['profile']; sdkAdapter?: VerifiedSdkAdapter } {
   const destination = installationTarget(root)
   const prefix = option(args, 'prefix')
   if (prefix !== undefined && resolve(prefix) !== destination) throw new Error('本包固定安装到 ' + destination)
@@ -405,7 +412,7 @@ function install(root: string, args: Args) {
   const launch = readLaunch(root, args)
   verifiedRuntimeImageArchive(launch)
   const parent = dirname(destination)
-  if (root === destination) return destination
+  if (root === destination) return { root: destination, profile: launch.profile }
   const path = relative(root, destination)
   if (!isAbsolute(path) && path !== '..' && !path.startsWith('../')) throw new Error('安装目标不能位于当前包目录内')
   makeStateDirectory(parent)
@@ -419,49 +426,107 @@ function install(root: string, args: Args) {
   try {
     if (!tryConfigLock(lock)) throw new Error('该智能体正在安装：' + destination)
     checkDestination()
-    const temporary = mkdtempSync(join(parent, '.hep-agent-install-'))
-    const staged = join(temporary, 'installation')
+    for (const path of ['.tmp', '.tmp/work']) makeStateDirectory(join(parent, path))
+    const temporary = mkdtempSync(join(parent, '.tmp/work/bootstrap-'))
+    const staged = join(temporary, 'package')
     try {
       cpSync(root, staged, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true, preserveTimestamps: true })
-      verifiedRuntimeArchive({ ...launch, root: staged })
+      const sdkAdapter = verifyCopiedSdkAdapter(staged, destination, launch.profile)
       if (process.getuid?.() === 0) {
-        function own(path: string) {
-          lchownSync(path, launch.uid, launch.gid)
-          if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) own(join(path, name))
-        }
-        own(staged)
+        setInstallationOwner(staged, launch)
       }
       checkDestination()
       renameSync(staged, destination)
-      return destination
+      return { root: destination, profile: launch.profile, sdkAdapter }
     } finally { rmSync(temporary, { recursive: true, force: true }) }
   } finally { closeSync(lock) }
+}
+
+async function runOrdinarySdk(launch: Launch, action: Action, request: ReturnType<typeof parseSdkPromptInput> | undefined) {
+  if (action === 'sdk-prepare') return await bootstrap(launch, ['sdk-prepare'])
+  if (action === 'sdk-example' && !launch.sdkAdapterIncludesBootstrap && request) {
+    return await bootstrap(launch, ['sdk-example', request.input])
+  }
+  const native = launch.nativeHome?.home === 'dsh-home'
+  if (action === 'sdk-example' && !native) return bootstrap(launch, ['sdk-example-json'], { input: JSON.stringify(request) })
+  const scratch = standaloneScratch(launch)
+  let temporary: ReturnType<typeof allocateTaskTemporaryDirectory> | undefined
+  try {
+    if (native) {
+      temporary = allocateTaskTemporaryDirectory(launch.root, 'project-workspace/.tmp', 'standalone')
+      if (process.getuid?.() === 0) chownSync(temporary.path, launch.uid, launch.gid)
+    }
+    const taskInput = action !== 'sdk-example' ? scratchFile(launch, scratch, 'input.json') : undefined
+    if (taskInput) {
+      writeFileSync(taskInput, JSON.stringify(request), { flag: 'wx', mode: 0o600 })
+      if (process.getuid?.() === 0) chownSync(taskInput, launch.uid, launch.gid)
+    }
+    const composeFile = scratchFile(launch, scratch, 'compose.yaml')
+    writeFileSync(composeFile, JSON.stringify(standaloneCompose({ ...launch, sdkInputFile: taskInput, taskTemporaryDirectory: temporary?.path })), { mode: 0o600, flag: 'wx' })
+    if (action === 'sdk-example') return await bootstrap(launch, ['sdk-example-json'], { input: JSON.stringify(request), composeFile })
+    await bootstrap(launch, ['sdk-prepare'], { quiet: true })
+    const secretFile = join(standaloneHostHome(launch), 'standalone/environment.llm-api-key')
+    const environment = existsSync(secretFile) ? JSON.parse(readFileSync(secretFile, 'utf8')) as Record<string, string> : {}
+    const secrets = Object.entries(environment)
+      .filter(([key, value]) => /key|token|password|secret|cookie/i.test(key) && typeof value === 'string' && value)
+      .map(([, value]) => value)
+    return await startSdk(target(launch, composeFile), secrets)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+    temporary?.close()
+  }
 }
 
 async function sdk(root: string, action: Action, args: Args, input?: string) {
   const source = option(args, 'input-file')
   if (action === 'sdk-run' && !source) throw new Error('sdk-run 需要 --input-file <JSON>')
-  const request = source ? readSdkInput(source) : undefined
+  const request = source ? readSdkInput(source)
+    : action === 'sdk-example' ? parseSdkPromptInput({ input: input || '请介绍你的职责。' }) : undefined
   const lock = lockInstance(root, 'sdk')
+  let packageLock: number | undefined
   try {
     if (!tryConfigLock(lock)) throw new Error('该 SDK 实例已有任务在执行')
-    const launch = withLock(root, 'instance', () => {
-      const result = prepare(checkedLaunch(root, {}), 'sdk')
-      if (ownedContainers(result, true).length) throw new Error('该 SDK 实例已有容器在执行')
-      runInit(result)
-      return result
+    packageLock = lockInstance(root, 'package-update')
+    if (!tryConfigLock(packageLock, true)) throw new Error('当前独立包正在更新')
+    const { launch, enrollment } = withLock(root, 'instance', () => {
+      const selected = readComposeLaunch(root, {}, 'sdk')
+      assertLaunchIdentity(selected, saved(root))
+      const mode = selected.sdkControlMode
+      if (mode !== undefined && mode !== 'local') throw new Error('独立 SDK 控制模式无效')
+      const enrollment = getVerifiedStandaloneSdkRegistration(root, {
+        agentId: selected.name, profile: selected.profile, effectiveHarness: selected.harness,
+        sdkAdapterPath: selected.sdkAdapterPath, image: selected.image, uid: selected.uid, gid: selected.gid,
+      })
+      if (mode === 'local' && !enrollment) throw new Error('独立 SDK 启动要求宿主受控安装登记')
+      return { launch: selected, enrollment }
     })
-    if (action === 'sdk-prepare') return 0
-    if (action === 'sdk-example') return await bootstrap(launch, ['sdk-example', input ?? '请介绍你的职责。'])
-    writeOwned(launch, join(root, 'state/home/standalone/input.json'), JSON.stringify(request))
-    await bootstrap(launch, ['sdk-prepare'], { quiet: true })
-    const secretFile = join(root, 'state/home/standalone/environment.llm-api-key')
-    const environment = existsSync(secretFile) ? JSON.parse(readFileSync(secretFile, 'utf8')) as Record<string, string> : {}
-    const secrets = Object.entries(environment)
-      .filter(([key, value]) => /key|token|password|secret|cookie/i.test(key) && typeof value === 'string' && value)
-      .map(([, value]) => value)
-    return await startSdk(target(launch), secrets)
-  } finally { closeSync(lock) }
+    const initialize = () => withLock(root, 'instance', () => {
+      assertLaunchIdentity(launch, saved(root))
+      prepareLaunch(launch)
+      if (ownedContainers(launch, true).length) throw new Error('该 SDK 实例已有容器在执行')
+      runInit(launch)
+      if (launch.nativeHome?.home === 'dsh-home') {
+        try { autoClean(root, { layout: 'standalone' }) }
+        catch (error) { console.warn('独立实例暂存清理：' + (error as Error).message) }
+      }
+    })
+    if (enrollment && action !== 'sdk-prepare') {
+      if (!request) throw new Error('独立受控 SDK 缺少任务输入')
+      const { runStandaloneControlledSdk } = await import('./standalone-sdk-controlled.mts')
+      return await runStandaloneControlledSdk(launch, enrollment, request, {
+        async prepare() {
+          initialize()
+          await bootstrap(launch, ['sdk-prepare'], { quiet: true })
+        },
+        target: file => target(launch, file),
+      })
+    }
+    initialize()
+    return await runOrdinarySdk(launch, action, request)
+  } finally {
+    if (packageLock !== undefined) closeSync(packageLock)
+    closeSync(lock)
+  }
 }
 
 async function configure(root: string, args: Args) {
@@ -472,7 +537,7 @@ async function configure(root: string, args: Args) {
     const current = previous ?? prepare(checked)
     if (previous && ensureDocker(previous) !== previous.image) throw new Error('已登记的 Runtime 未固定 Image ID，请先重新准备实例')
     ownedContainers(current)
-    if (!existsSync(join(root, 'state/home/standalone/initialized.json'))) runInit(current)
+    if (!existsSync(join(standaloneHostHome(current), 'standalone/initialized.json'))) runInit(current)
     return current
   })
   const configFile = option(args, 'config-file')
@@ -486,11 +551,7 @@ async function configure(root: string, args: Args) {
   }
   if (!configFile) return await bootstrap(launch, ['configure'], { interactive: true })
   const values = JSON.parse(readFileSync(resolve(configFile), 'utf8'))
-  const staged = join(root, 'state/home/standalone/.configure-' + process.pid + '.json')
-  try {
-    writeOwned(launch, staged, JSON.stringify(values))
-    return await bootstrap(launch, ['configure', standaloneHome + '/standalone/' + staged.split('/').at(-1)])
-  } finally { rmSync(staged, { force: true }) }
+  return bootstrap(launch, ['configure', '/dev/stdin'], { input: JSON.stringify(values) })
 }
 
 function observe(root: string, args: Args) {
@@ -500,6 +561,23 @@ function observe(root: string, args: Args) {
   const result = compose(target(launch), ['ps', ...(args.all ? ['--all'] : []), '--format', 'json'])
   console.log(redactText(result.stdout.trim() || '[]'))
   return 0
+}
+
+function runInstall(root: string, args: Args) {
+  const installation = install(root, args)
+  root = installation.root
+  console.error('独立智能体安装目录：' + root)
+  if (installation.profile === 'web') return up(root, args)
+  return withLock(root, 'package-update', () => withLock(root, 'instance', () => {
+    const launch = readComposeLaunch(root, args, 'sdk', installation.sdkAdapter)
+    assertLaunchIdentity(launch, saved(root))
+    const deployment = renderDeploymentOverrides(launch, args)
+    prepareLaunch(launch)
+    runInit(launch)
+    if (deployment !== undefined) writeOwned(launch, join(root, deploymentFile), deployment)
+    console.log('SDK 环境已准备；请使用 ./dsh-dev sdk-run --input-file 提交任务')
+    return 0
+  }))
 }
 
 export async function runStandaloneInstance(root: string, argv: string[]) {
@@ -515,18 +593,7 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
   if (positionals.length > 1) throw new Error('sdk-example 只接受一个输入文本')
   const args = values as Args
   root = realpathSync(root)
-  if (action === 'install') {
-    root = install(root, args)
-    console.error('独立智能体安装目录：' + root)
-    if (readLaunch(root, args).profile === 'web') return up(root, args)
-    return withLock(root, 'instance', () => {
-      const launch = prepare(checkedLaunch(root, args), 'sdk')
-      runInit(launch)
-      commitDeployment(launch, args)
-      console.log('SDK 环境已准备；请使用 ./dsh-dev sdk-run --input-file 提交任务')
-      return 0
-    })
-  }
+  if (action === 'install') return runInstall(root, args)
   if (action === 'up') {
     if (!args['dry-run']) assertInstalled(root)
     return up(root, args)
@@ -544,6 +611,7 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
   const launch = requireSaved(root)
   if (action === 'url') {
     if (launch.profile === 'sdk') throw new Error('SDK 实例没有 Web 地址')
+    if (!confirmedWebLaunch(launch)) throw new Error('独立 Web 实例尚未确认就绪，请使用 ./dsh-dev ps 查看状态或用 ./dsh-dev up 重试')
     console.log(standaloneUrl(launch.host, launch.port))
     return 0
   }

@@ -2,17 +2,19 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { platformEnvPath, setEnvironment } from '../env/config.mts'
-import { managedState, systemdUserEnvironment, workspaceAutostartService } from '../lifecycle.mts'
-import { platformEntryProjectionPath } from '../plugin/src/platform-entry.ts'
-import { offlinePrepareTimeoutMs, prepareResilienceProgram } from './resilience-program.mts'
+import { nativeImagePlatform } from '../../runtime/adapters/dsh-container/image-identity.mts'
+import { expectedImage, inspectImage, verifyStandaloneImageInfo } from '../../packages/tooling/hep-deploy/image.mts'
+import { platformEnvPath, setEnvironment } from '../../packages/host/hep-context/contracts/environment.ts'
+import { managedState, systemdUserEnvironment, workspaceAutostartService } from '../../packages/tooling/hep-deploy/platform-lifecycle.mts'
+import { platformEntryProjectionPath } from '../../packages/host/hep-context/contracts/platform-entry.ts'
+import { offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../tests/support/resilience-program.mts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '')
 const instancePort = 17881
@@ -52,12 +54,13 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.equal(checked(command('loginctl', ['show-user', String(process.getuid()), '-p', 'Linger', '--value']), '查询测试用户驻留'),
     'yes', '运行测试前 systemd 用户驻留需要已启用')
   checked(systemctl('show-environment'), '访问 systemd 用户管理器')
-  const arch = process.arch === 'x64' ? 'amd64' : process.arch
-  const image = env.HARNESS_TEST_DSH_IMAGE || JSON.parse(checked(command(env.HEP_PYTHON || '/usr/bin/python3.10', [
-    join(program, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', `linux/${arch}`,
-  ]), '解析锁定标准镜像')).tag
-  assert.ok(image, '缺少测试实例镜像')
-  checked(docker('image', 'inspect', image), '本机标准镜像检查')
+  const sourceProgram = resolve(env.HARNESS_PROGRAM_ROOT || program)
+  const arch = nativeImagePlatform() === 'linux/arm64' ? 'arm64' : 'amd64'
+  const expected = expectedImage(sourceProgram, arch, env)
+  const imageRef = env.HARNESS_TEST_DSH_IMAGE || expected.tag
+  const image = inspectImage(imageRef)
+  assert.deepEqual(verifyStandaloneImageInfo(image, { arch, fingerprint: expected.fingerprint }), [],
+    `当前程序的 standalone 标准镜像校验失败：${imageRef}`)
 
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-user-'))
   const privateProgram = join(root, 'program')
@@ -66,11 +69,12 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   const home = join(dataRoot, '.hep/state/platform-home')
   const profile = join(home, 'profiles/harness-platform')
   const id = `workspace-resilience-${randomUUID()}`
+  const scopedContainers = () => docker('container', 'ls', '-aq', '--filter', `label=io.hep.workspace=${id}`)
   const launcherEnv = { ...env, HEP_ROOT: privateProgram, HARNESS_PROGRAM_ROOT: privateProgram, HEP_DATA_ROOT: dataRoot,
     HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home, HARNESS_BUSINESS_AGENTS_ROOT: dataRoot,
     HARNESS_MANAGER_WORKSPACE_ROOT: dataRoot }
   const cli = (args: string[], timeout?: number) => checked(command(launcher, args, timeout, launcherEnv), args[0])
-  let container: string | undefined
+  let containerRequested = false
   let unit: string | undefined
   let unitFile: string | undefined
   t.after(() => {
@@ -86,21 +90,28 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
         if (reloaded.status !== 0) errors.push(reloaded.stderr)
       }
     }
-    if (container) {
-      const removed = docker('rm', '--force', container)
-      if (removed.status !== 0) errors.push(removed.stderr)
+    if (containerRequested) {
+      const containers = scopedContainers()
+      if (containers.status !== 0) errors.push(containers.stderr)
+      else for (const owned of containers.stdout.trim().split(/\s+/).filter(Boolean)) {
+        const removed = docker('container', 'rm', '--force', '--volumes', owned)
+        if (removed.status !== 0) errors.push(removed.stderr)
+      }
     }
     assert.deepEqual(errors, [], `清理隔离测试资源失败：${root}`)
     rmSync(root, { recursive: true, force: true })
   })
-  prepareResilienceProgram(privateProgram, process.env.HARNESS_PROGRAM_ROOT || undefined)
+  assert.doesNotThrow(() => watch(root, () => {}).close(), '用户 systemd 场景需要可用的 inotify 监视配额')
+  prepareResilienceProgram(privateProgram, sourceProgram)
 
-  for (const directory of [profile, join(home, '.agents/skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   const httpPort = await randomPort()
   let gatewayPort = await randomPort()
   while (gatewayPort === httpPort) gatewayPort = await randomPort()
+  assert.notEqual(httpPort, 18120)
+  assert.notEqual(gatewayPort, 18120)
   const basePath = '/verification/hep/'
   const url = `http://127.0.0.1:${httpPort}${basePath}`
   const publicUrl = `https://platform-resilience.example${basePath}`
@@ -108,7 +119,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
     'HEP_PLATFORM_HOST=127.0.0.1', `HEP_PLATFORM_PORT=${httpPort}`, `HEP_PLATFORM_PUBLIC_URL=${publicUrl}`,
   ] })
   const environment = readFileSync(platformEnvPath(privateProgram), 'utf8')
-  copyFileSync(join(program, 'platform/profile/package.json'), join(profile, 'package.json'))
+  copyFileSync(join(sourceProgram, 'platform/profile/package.json'), join(profile, 'package.json'))
   writeFileSync(join(profile, 'cordis.yml'), '[]\n')
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))
   writeFileSync(join(dataRoot, 'config/sites.json'), JSON.stringify({ platform: basePath, business: '/assistant/' }))
@@ -123,10 +134,12 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   const unitText = readFileSync(unitFile, 'utf8')
   assert.ok(unitText.includes(dataRoot) && unitText.includes(`HARNESS_MANAGER_DSH_HOME=${home}`))
 
-  container = checked(docker('run', '--pull', 'never', '--detach', '--network', 'none', '--label', `io.hep.workspace=${id}`,
-    image, 'web', '--host', '127.0.0.1', '--port', String(instancePort), '--no-open'), '启动隔离 DSH 实例')
-  const instanceState = () => JSON.parse(checked(docker('container', 'inspect', '--format', '{{json .State}}', container!), '核对实例进程'))
-  const instanceReady = () => docker('exec', container!, 'node', '-e',
+  assert.equal(checked(scopedContainers(), '核对测试容器标签'), '')
+  containerRequested = true
+  const container = checked(docker('run', '--pull', 'never', '--detach', '--network', 'none', '--label', `io.hep.workspace=${id}`,
+    image.id, 'web', '--host', '127.0.0.1', '--port', String(instancePort), '--no-open'), '启动隔离 DSH 实例')
+  const instanceState = () => JSON.parse(checked(docker('container', 'inspect', '--format', '{{json .State}}', container), '核对实例进程'))
+  const instanceReady = () => docker('exec', container, 'node', '-e',
     `fetch('http://127.0.0.1:${instancePort}/',{signal:AbortSignal.timeout(700)})
       .then(response=>{if(response.status!==401)process.exitCode=1})
       .catch(()=>{process.exitCode=1})`).status === 0

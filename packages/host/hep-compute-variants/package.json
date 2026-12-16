@@ -1,0 +1,48 @@
+{
+  "name": "@harness-engineering-platform/hep-compute-variants",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "算力变体",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./declarations": "./contracts/declarations.ts",
+    "./kev-revision": "./contracts/kev-revision.ts",
+    "./kev-serving": "./contracts/kev-serving.ts",
+    "./variants": "./lib/variants.js",
+    "./training-provider": "./contracts/training-provider.ts",
+    "./training-servers": "./contracts/training-servers.ts",
+    "./training-ssh": "./contracts/training-ssh.ts",
+    "./variant-generation": "./lib/variant-generation.js",
+    "./audit-dataset": "./contracts/audit-dataset.ts",
+    "./audit-trace": "./contracts/audit-trace.ts",
+    "./check-encoding": "./contracts/check-encoding.ts",
+    "./dataset-compile": "./contracts/dataset-compile.ts",
+    "./human-report": "./contracts/human-report.ts",
+    "./legacy-native": "./contracts/legacy-native.ts",
+    "./platform-export": "./contracts/platform-export.ts",
+    "./split-dataset": "./contracts/split-dataset.ts",
+    "./trace-routing-profile": "./contracts/trace-routing-profile.ts",
+    "./trace-samples": "./contracts/trace-samples.ts",
+    "./training-plan": "./contracts/training-plan.ts",
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-assets": "0.1.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-deploy": "0.1.0",
+    "@harness-engineering-platform/hep-engineering": "0.1.0",
+    "@harness-engineering-platform/hep-evaluation": "0.1.0",
+    "@harness-engineering-platform/hep-persistence-postgres": "0.1.0",
+    "js-yaml": "4.3.2"
+  },
+  "devDependencies": {
+    "@harness-engineering-platform/hep-instances": "0.1.0"
+  }
+}

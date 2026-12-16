@@ -3,12 +3,27 @@ import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { businessPackageSources } from '../../../packages/tooling/hep-deploy/build/business-packages.mts'
+import { overrideProgramRoot } from '../../../tests/support/testkit.mts'
+import { managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
+const program = fileURLToPath(new URL('../../../', import.meta.url))
 const compiled = mkdtempSync(join(tmpdir(), 'external-access-build-'))
-await build({ stdin: { contents: "export * from './src/business-control/core.ts';export * from './src/business-control/reports.ts'", resolveDir: process.cwd(), loader: 'ts' }, outfile: join(compiled, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
-const { BusinessControl, getBusinessControl, withBusinessContext, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver } = await import(`file://${join(compiled, 'control.mjs')}`)
+const outfile = join(compiled, 'control.mjs')
+const runtime = await build({ stdin: { contents: `export * from '@harness-engineering-platform/hep-business-control/runtime-control';
+    export * from '@harness-engineering-platform/hep-business-control/runtime-reports'`,
+  resolveDir: fileURLToPath(new URL('../', import.meta.url)), loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm',
+  alias: businessPackageSources(program), plugins: [managerSources], logLevel: 'silent' })
+  .then(() => import(pathToFileURL(outfile).href))
+  .catch(error => {
+    rmSync(compiled, { recursive: true, force: true })
+    throw error
+  })
+const { BusinessControl, getBusinessControl, withBusinessContext, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver } = runtime
 test.after(() => rmSync(compiled, { recursive: true, force: true }))
+test.after(overrideProgramRoot(compiled))
 const future = (ms = 60000) => new Date(Date.now() + ms).toISOString()
 const binding = { workspaceId: 'workspace', agentId: 'soc', instanceId: 'access-runtime', runtimeGeneration: 'generation-1', sourceDigest: 'sha256:' + 'b'.repeat(64) }
 async function fixture(t) {

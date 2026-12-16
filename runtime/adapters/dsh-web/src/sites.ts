@@ -1,10 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isSitePath } from '../../../../platform/paths.mts'
+import { isSitePath } from '../../../../packages/host/hep-context/contracts/paths.ts'
 
-/** 部署配置在工作区维护，编译产物不固化用户的 URL 前缀。 */
 export function sitePath(site: 'assistant' | 'platform'): string {
-  // 业务入口由已固定的 Agent 与实例身份推导；历史实例只有 Agent ID。
   const agentId = process.env.HARNESS_BUSINESS_AGENT_ID
   const instanceId = process.env.HARNESS_BUSINESS_INSTANCE_ID
   if (site === 'assistant' && (agentId !== undefined || instanceId !== undefined)) {

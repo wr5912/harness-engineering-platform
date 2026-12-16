@@ -1,25 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
-import { build } from 'esbuild'
 import { importPKCS8, SignJWT } from 'jose'
-
-const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
-const local = join(pluginRoot, '.hep/state/agent-access-tests'); mkdirSync(local, { recursive: true })
-const compiled = mkdtempSync(join(local, 'build-'))
-symlinkSync(join(pluginRoot, 'node_modules'), join(compiled, 'node_modules'), 'dir')
-await build({ entryPoints: { index: join(pluginRoot, 'src/agent-access/index.ts'), connector: join(pluginRoot, 'src/agent-access/connector.ts'), registry: join(pluginRoot, 'src/instances/external/registry.ts') }, outdir: compiled, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-const { AccessError, AgentAccessService, createAgentAccessHandler, createAgentAccessManagement } = await import(`file://${join(compiled, 'index.mjs')}`)
-const { createResourceConnector } = await import(`file://${join(compiled, 'connector.mjs')}`)
-const { externalBindingDigest } = await import(`file://${join(compiled, 'registry.mjs')}`)
-test.after(() => rmSync(compiled, { recursive: true, force: true }))
+import { AccessError, AgentAccessService, createAgentAccessHandler, createAgentAccessManagement } from '../../../packages/host/hep-instances/src/agent-access/index.ts'
+import { externalBindingDigest } from '../../../packages/host/hep-instances/src/external/registry.ts'
+import { createResourceConnector } from '@harness-engineering-platform/hep-instances/resource-connector'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
 
 async function fixture(t) {
-  const root = mkdtempSync(join(local, 'state-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-agent-access-')
+  t.after(overrideProgramRoot(program))
   let now = Date.now(), count = 0, authorization, lastPath
   const upstream = createServer((req, res) => { count++; authorization = req.headers.authorization; lastPath = req.url; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ id: req.url, actual: true })) })
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening'); t.after(() => { upstream.closeAllConnections(); upstream.close() })

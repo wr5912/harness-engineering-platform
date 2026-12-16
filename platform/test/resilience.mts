@@ -4,28 +4,30 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
+import { nativeRetryScenarioTimeoutMs } from '../../tests/support/resilience-program.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const modules = 'platform/plugin/test/module-isolation.test.mjs'
+const modules = 'tests/platform/hep-web/module-isolation.test.mjs'
 const tests = ['--test', '--test-reporter=tap']
-const testCommand = (file: string, pattern?: string) => [
-  process.execPath, ...tests, ...(pattern ? ['--test-name-pattern', pattern] : []), join(program, file),
-]
+const testCommand = (file: string, pattern?: string) => {
+  const nodeOptions = file === modules ? ['--experimental-transform-types', ...tests] : tests
+  return [process.execPath, ...nodeOptions, ...(pattern ? ['--test-name-pattern', pattern] : []), join(program, file)]
+}
 const cases = {
   'module-start': { command: () => testCommand(modules, '可选条目') },
   'async-reject': { command: () => testCommand(modules, '异步事件') },
-  'mcp-upstream': { command: () => testCommand('platform/plugin/test/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分') },
-  'optional-plugin': { command: () => testCommand('platform/test/resilience-plugins.test.mts'), timeout: 780_000 },
+  'mcp-upstream': { command: () => testCommand('tests/platform/hep-mcp/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分'), requiresBuild: true },
+  'optional-plugin': { command: () => testCommand('platform/test/resilience-plugins.test.mts'), timeout: 780_000, requiresBuild: true },
   'model-429': { command: () => testCommand('platform/plugin/test/resilience-native.test.mjs'),
-    env: { HEP_RESILIENCE_NATIVE: '1' } },
-  'supervisor-restart': { command: () => testCommand('platform/test/resilience-supervisor.test.mts'), timeout: 370_000 },
+    timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' }, requiresBuild: true },
+  'supervisor-restart': { command: () => testCommand('platform/test/resilience-supervisor.test.mts'), timeout: 370_000, requiresBuild: true },
   'evidence-disk': {
     command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
       'sh', '-eu', '-c',
       'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; shift; exec "$@"',
       'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
   },
-  'postgres-offline': { command: () => testCommand('platform/test/resilience-postgres.test.mts'), timeout: 420_000 },
+  'postgres-offline': { command: () => testCommand('platform/test/resilience-postgres.test.mts'), timeout: 420_000, requiresBuild: true },
 } as const
 
 type Scenario = keyof typeof cases
@@ -47,6 +49,18 @@ if (list.some(item => !Object.hasOwn(cases, item))) {
   process.exit(2)
 }
 
+const scenarios = list as Scenario[]
+if (scenarios.some(id => 'requiresBuild' in cases[id])) {
+  const pnpm = process.env.HEP_PNPM
+  if (!pnpm) {
+    console.error('hep resilience: 缺少统一环境提供的 pnpm，无法准备所选场景的制品')
+    process.exit(2)
+  }
+  const build = spawnSync(pnpm, ['run', 'build'], { cwd: join(program, 'platform/plugin'), stdio: ['inherit', 2, 2] })
+  if (build.error) throw build.error
+  if (build.status !== 0) process.exit(build.status ?? 1)
+}
+
 function git(...args: string[]) {
   const result = spawnSync('git', ['-C', program, ...args], { encoding: 'utf8', timeout: 5000 })
   if (result.status !== 0) throw Error('无法核对测试时的程序仓提交')
@@ -55,7 +69,7 @@ function git(...args: string[]) {
 
 const commit = git('rev-parse', 'HEAD')
 const dirtyAtStart = Boolean(git('--no-optional-locks', 'status', '--porcelain'))
-const results = (list as Scenario[]).map(id => {
+const results = scenarios.map(id => {
   const scenario = cases[id]
   const fixture = id === 'evidence-disk' ? mkdtempSync(join(tmpdir(), 'hep-resilience-disk-')) : undefined
   try {

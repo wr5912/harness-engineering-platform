@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import {
+  allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, initInstanceWorkspace,
+  initStandaloneWorkspace, inspectLayout, requireLayoutIdentity,
+} from '@harness-engineering-platform/hep-context/directory-layout'
+import { cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
+
+const program = new URL('../../../../', import.meta.url).pathname
+const scratch = join(program, '.tmp/work')
+const errorCode = code => error => error.issues?.some(issue => issue.code === code)
+
+function area(t) {
+  mkdirSync(scratch, { recursive: true, mode: 0o700 })
+  const directory = mkdtempSync(join(scratch, 'test-layout-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  return directory
+}
+
+function workspace(t) {
+  const root = area(t)
+  for (const path of Object.values(contract.repositories)) {
+    const repository = join(root, path)
+    mkdirSync(repository, { recursive: true })
+    execFileSync('git', ['-C', repository, '-c', 'init.templateDir=', 'init', '-q'])
+  }
+  writeFileSync(join(root, 'manager-workspace/.manager-workspace'), '')
+  return root
+}
+
+test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => {
+  const root = workspace(t)
+  assert.equal(requireLayoutIdentity(root), root)
+  const manager = join(root, contract.repositories.managerHome)
+  rmSync(manager, { recursive: true })
+  assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
+  symlinkSync(join(root, contract.repositories.business), manager)
+  assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
+})
+
+test('受管目录拒绝未知路径，临时文件须归入已分配的任务暂存', t => {
+  const root = workspace(t)
+  assert.throws(() => ensureDirectory(root, 'random'), errorCode('undeclared_directory'))
+  assert.throws(() => assertTemporaryFile(root, 'report.partial'), errorCode('undeclared_temp_file'))
+  const task = '.tmp/work/test-layout-allocation'
+  assert.equal(allocateTemporaryDirectory(root, task), join(root, task))
+  assert.equal(assertTemporaryFile(root, `${task}/draft.json`), join(root, task, 'draft.json'))
+  assert.throws(() => allocateTemporaryDirectory(root, task), errorCode('temporary_directory_exists'))
+  assert.equal(existsSync(join(root, 'random')), false)
+})
+
+test('托管实例只初始化一份 HOME 和任务工作区，重复准备保留已有文件', t => {
+  const root = workspace(t)
+  const seed = area(t)
+  writeFileSync(join(seed, 'initial.md'), '初始内容')
+  const first = initInstanceWorkspace(root, 'example-instance', { seed })
+  assert.equal(first.created, true)
+  assert.equal(first.dshHome, join(first.instanceRoot, 'dsh-home'))
+  assert.equal(first.projectWorkspace, join(first.instanceRoot, 'project-workspace'))
+  assert.equal(readFileSync(join(first.projectWorkspace, 'initial.md'), 'utf8'), '初始内容')
+  writeFileSync(join(first.projectWorkspace, 'current.md'), '任务文件')
+  assert.equal(initInstanceWorkspace(root, 'example-instance').created, false)
+  assert.equal(readFileSync(join(first.projectWorkspace, 'current.md'), 'utf8'), '任务文件')
+  assert.equal(existsSync(join(first.projectWorkspace, '.tmp')), false)
+})
+
+test('独立安装默认建立安装根下的持久任务工作区', t => {
+  const root = area(t)
+  for (const path of ['harness/dsh-home', 'state']) mkdirSync(join(root, path), { recursive: true })
+  writeFileSync(join(root, 'harness/harness.yaml'), 'schema_version: "3.0"\nagent:\n  id: example-agent\n')
+  writeFileSync(join(root, 'manifest.json'), JSON.stringify({
+    schemaVersion: 3, kind: 'standalone-agent',
+    source: { agentId: 'example-agent', profile: 'sdk', harnessSha256: 'a'.repeat(64) },
+  }))
+  const workspace = initStandaloneWorkspace(root)
+  assert.equal(workspace.projectWorkspace, join(root, 'project-workspace'))
+  assert.equal(existsSync(join(root, 'state/project-workspace')), false)
+})
+
+test('程序仓插件包身份由插件目录登记校验', t => {
+  const root = workspace(t)
+  const plugin = join(root, contract.repositories.program, 'packages/host/hep-context')
+  mkdirSync(plugin, { recursive: true })
+  writeFileSync(join(plugin, 'package.json'), '{"name":"another-package"}')
+  const report = inspectLayout(root)
+  assert.equal(report.ok, false)
+  assert.ok(report.issues.some(issue => issue.code === 'plugin_package_identity'))
+})
+
+test('定期与手动清理共用目录合同及登记，保留未知目录、活跃目录、引用和挂载', t => {
+  const root = workspace(t)
+  const now = Date.now(), old = new Date(now - 8 * 86_400_000)
+  const setup = (id, { terminal = true, references = [], register = true } = {}) => {
+    const relative = '.tmp/work/test-' + id
+    const path = allocateTemporaryDirectory(root, relative)
+    const file = assertTemporaryFile(root, relative + '/draft')
+    writeFileSync(file, 'fixture')
+    utimesSync(file, old, old)
+    utimesSync(path, old, old)
+    if (register) trackGcDirectory(root, relative, { state: 'active', references: [], now: +old })
+    if (register && terminal) trackGcDirectory(root, relative, { state: 'terminal', references, now: +old })
+    return relative
+  }
+  const expired = setup('expired')
+  const active = setup('active', { terminal: false })
+  const unregistered = setup('unregistered', { register: false })
+  const mounted = setup('mounted')
+  const released = setup('released', { references: ['run:retained'] })
+  const inspectOccupancy = () => path => path === join(root, mounted)
+  const preview = cleanTmp(root, { now, inspectOccupancy })
+  assert.deepEqual(preview.candidates.map(item => item.path), [expired])
+  assert.equal(preview.skipReasons[active], 'active')
+  assert.equal(preview.skipReasons[unregistered], 'untracked_directory')
+  assert.equal(preview.skipReasons[mounted], 'mounted_or_in_use')
+  assert.equal(preview.skipReasons[released], 'protected_reference')
+  trackGcDirectory(root, expired, { state: 'terminal', references: ['run:new'], now: +old })
+  trackGcDirectory(root, released, { state: 'terminal', references: [], now: +old })
+  const result = cleanTmp(root, { now, inspectOccupancy, apply: true, automatic: true })
+  assert.deepEqual(result.removed, [released])
+  assert.equal(result.failed.length, 0)
+  assert.ok(existsSync(join(root, result.receipt)))
+  assert.ok([expired, active, unregistered, mounted].every(path => existsSync(join(root, path))))
+  assert.equal(cleanTmp(root, { now, inspectOccupancy, apply: true, automatic: true }).skipped, 'today')
+})
+
+test('目录布局有漂移时拒绝清理并保留文件', t => {
+  const root = workspace(t)
+  const unexpected = join(root, '.tmp/unregistered')
+  mkdirSync(unexpected, { recursive: true })
+  writeFileSync(join(unexpected, 'keep'), 'fixture')
+  assert.throws(() => cleanTmp(root, { apply: true }), errorCode('undeclared_directory'))
+  assert.equal(readFileSync(join(unexpected, 'keep'), 'utf8'), 'fixture')
+})

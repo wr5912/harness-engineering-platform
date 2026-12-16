@@ -1,4 +1,22 @@
 #!/bin/sh
 set -eu
-. "$(dirname -- "$0")/tool-env.sh"
-exec "$HEP_NODE" "$HEP_ROOT/platform/lifecycle.mts" "$@"
+root=$(dirname -- "$0")
+scope=all
+case "${1:-}" in
+  ''|-h|--help|status|stop|autostart) scope=--node-only ;;
+  start|restart) scope=--platform-start ;;
+  prepare)
+    scope=--platform-prepare
+    for arg in "$@"; do
+      if [ "$arg" = --build-only ] || [ "$arg" = --business-only ]; then scope=--node-only; fi
+    done
+    ;;
+esac
+load_hep_tools() {
+  . "$root/tool-env.sh"
+}
+load_hep_tools "$scope"
+if command -v hep_command_storage >/dev/null 2>&1; then
+  hep_command_storage "$HEP_ROOT"
+fi
+exec "$HEP_NODE" "$HEP_ROOT/apps/cli/platform.mts" "$@"

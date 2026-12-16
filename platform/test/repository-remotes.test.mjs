@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { repositoryIdentity, sameRepositorySource, transportCandidates } from '../repository-remotes.mjs'
+import { repositoryIdentity, sameRepositorySource, transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
 
 const gitlab = 'http://172.16.138.233/ai-soc/business-agents.git'
 const github = 'git@github.com:wr5912/business-agents.git'

@@ -1,7 +1,9 @@
-import { spawn, spawnSync, type SpawnOptions } from 'node:child_process'
+import { execFile, spawn, spawnSync, type SpawnOptions } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { composeProcessEnvironment, sdkComposeArgs, webComposeArgs } from './instance-compose.mts'
-import { redactText } from '../../../platform/plugin/src/redact.ts'
+import { promisify } from 'node:util'
+import { composeProcessEnvironment } from '../../../packages/host/hep-context/contracts/docker-process-environment.ts'
+import { dshCliPath, sdkComposeArgs, webComposeArgs } from './instance-compose.mts'
+import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
 
 export class ExecutionError extends Error {
   readonly exitCode: number
@@ -24,6 +26,45 @@ export function execute(command: string, args: string[], options: {
   return { code, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
+export type RuntimeProbeScope = 'cli' | 'managed' | 'standalone' | 'standard'
+
+const runtimeCoreProbe = `
+const { spawnSync } = require('node:child_process');
+const { createRequire } = require('node:module');
+function check(command, args, timeout = 10000) {
+  const result = spawnSync(command, args, { encoding: 'utf8', timeout });
+  if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || result.stdout || command);
+  return result.stdout.trim();
+}
+const version = check(process.execPath, [${JSON.stringify(dshCliPath)}, '--version'], 120000);
+createRequire('/opt/dsh/apps/cli/package.json').resolve('@deepseek-ai/dsh-sdk-client');
+check('python3', ['--version']);
+if (process.argv[1] === 'standalone') {
+  for (const entry of ['standalone-bootstrap.js', 'standalone-plugin.js']) {
+    check(process.execPath, ['--check', '/opt/dsh-standalone/' + entry]);
+  }
+}
+if (process.argv[1] === 'standalone' || process.argv[1] === 'standard') check('chromium', ['--version']);
+console.log(version);
+`
+
+export function verifyRuntimeDshVersion(imageId: string, expectedVersion: string,
+  environment?: NodeJS.ProcessEnv, scope: RuntimeProbeScope = 'cli') {
+  const version = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/
+  if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
+  if (!version.test(expectedVersion)) throw new Error('运行包缺少锁定的 DSH 版本')
+  const probe = scope === 'cli' ? [dshCliPath, '--version'] : ['-e', runtimeCoreProbe, scope]
+  const result = execute('docker', ['run', '--rm', '--network', 'none', '--pull', 'never', '--read-only',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node', imageId, ...probe], {
+    env: environment, unchecked: true, timeout: scope === 'cli' ? 120_000 : 165_000,
+  })
+  if (result.code !== 0 && scope !== 'cli') {
+    throw new Error(`Runtime 镜像 ${imageId} 基础校验失败：${(result.stderr || result.stdout).trim().slice(-1800) || '无法确认'}`)
+  }
+  const actual = result.code === 0 ? result.stdout.trim() : ''
+  if (actual !== expectedVersion) throw new Error(`Runtime 镜像 ${imageId} 的 DSH 版本不匹配：要求 ${expectedVersion}，实际 ${version.test(actual) ? actual : '无法确认'}；请选择或构建匹配镜像`)
+}
+
 export interface ComposeTarget {
   directory: string
   project: string
@@ -31,7 +72,7 @@ export interface ComposeTarget {
   environment?: NodeJS.ProcessEnv
 }
 
-function composeArguments(target: ComposeTarget, args: string[]) {
+export function composeArguments(target: ComposeTarget, args: string[]) {
   return ['compose', '--env-file', '/dev/null', '--project-directory', target.directory, '-p', target.project, '-f', target.file, ...args]
 }
 
@@ -42,6 +83,12 @@ export function spawnCompose(target: ComposeTarget, args: string[], options: Pic
 export function compose(target: ComposeTarget, args: string[], options: { unchecked?: boolean; input?: string; timeout?: number } = {}) {
   return execute('docker', composeArguments(target, args), {
     ...options, stage: 'Docker Compose ' + args[0], env: composeProcessEnvironment(target.environment),
+  })
+}
+
+export function captureCompose(target: ComposeTarget, args: string[], options: { timeout: number; signal?: AbortSignal }) {
+  return promisify(execFile)('docker', composeArguments(target, args), {
+    ...options, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: composeProcessEnvironment(target.environment),
   })
 }
 

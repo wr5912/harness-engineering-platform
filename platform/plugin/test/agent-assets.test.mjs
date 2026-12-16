@@ -4,14 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
+import { readFixedAsset } from '@harness-engineering-platform/hep-assets/assets'
+import { createBusinessAgentsHandler } from '../../../apps/cli/agent-management.mts'
 
 const repo = new URL('../../../', import.meta.url).pathname
 const plugin = new URL('../', import.meta.url).pathname
-const temporaryBuild = mkdtempSync(join(tmpdir(), 'agent-assets-build-'))
-for (const entry of ['fixed-asset', 'index']) await build({ entryPoints: [join(plugin, `src/agents/${entry}.ts`)], outfile: join(temporaryBuild, `${entry}.mjs`), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-const { readFixedAsset } = await import(`file://${temporaryBuild}/fixed-asset.mjs`)
-const { createAgentsHandler } = await import(`file://${temporaryBuild}/index.mjs`)
 const first = 'EXP-first-agent-001-r111111111111'
 function write(file, body) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, body) }
 function git(root, args) { const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() }
@@ -30,7 +27,7 @@ function success(result) { assert.equal(result.ok, true, JSON.stringify(result))
 test('智能体 RPC 停用可变 Candidate 比较，仍可回读固定 Git 资产', async () => {
   const { root, commit } = fixture()
   try {
-    const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+    const handler = createBusinessAgentsHandler(root)
     const signal = new AbortController().signal
     const path = 'change.md'
     const tracked = join(root, `evolution/experiments/${first}/candidate/${path}`)
@@ -150,7 +147,7 @@ function tree(root) {
 }
 const input = { agent_id: 'daily-assistant', name: '日常工作助手', description: '帮助整理日常工作事项。', role: '根据用户给定事项整理待办清单。' }
 async function retired(root, payload, signal = new AbortController().signal) {
-  const result = await createAgentsHandler(root)('new', payload, signal)
+  const result = await createBusinessAgentsHandler(root)('new', payload, signal)
   assert.equal(result.ok, false)
   assert.equal(result.error.code, signal.aborted ? 'aborted' : 'retired')
   if (!signal.aborted) assert.match(result.error.message, /business-agents.*Git tag/)
@@ -161,7 +158,7 @@ test('本地 CLI 的 new 与页面入口一致明确停用，不创建或覆盖�
   const root = createFixture()
   try {
     const before = tree(root)
-    const result = spawnSync(process.execPath, ['--experimental-transform-types', join(plugin, 'src/agents/cli.ts'), 'new', '--asset-root', root, '--input', '-'], {
+    const result = spawnSync(process.execPath, ['--experimental-transform-types', new URL('../../../apps/cli/agent.mts', import.meta.url).pathname, 'new', '--asset-root', root, '--input', '-'], {
       cwd: repo, input: JSON.stringify({...input, evaluation_cases: [{id: 'U-CLI-001', title: '整理', inputs: '两件事项', expected_behavior: '列出两件事项'}]}), encoding: 'utf8', env: {...process.env},
     })
     assert.equal(result.status, 1, result.stderr)
@@ -228,5 +225,3 @@ test('无效 ID、凭据样式、取消及并发 new 均不写资产且回执不
     assert.deepEqual(tree(root), before)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
-
-process.on('exit', () => rmSync(temporaryBuild, { recursive: true, force: true }))

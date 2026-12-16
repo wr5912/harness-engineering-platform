@@ -39,6 +39,10 @@ services:
         target: /opt/dsh-verification-controls/web-profile.package.json
         read_only: true
       - type: bind
+        source: ${DSH_MANAGED_HOST:?managed 根由所选来源注入}
+        target: /opt/dsh-managed
+        read_only: true
+      - type: bind
         source: ${DSH_WEB_PROFILE_SEED_DIR_HOST:?Web Profile 来源目录由所选来源注入}
         target: /opt/dsh-profile-seed
         read_only: true

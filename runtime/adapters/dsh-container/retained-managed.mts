@@ -59,7 +59,7 @@ function treeEntries(bytes: Buffer) {
   })
 }
 
-function retainedManaged(input: Request) {
+export function retainedManaged(input: Request) {
   const { repository, agentId, name, files, destination } = input ?? {}
   if (typeof repository !== 'string' || !repository || repository.includes('\0') || typeof agentId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(agentId)
     || typeof name !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name) || excluded.test(name) || !Array.isArray(files)) {
@@ -141,7 +141,7 @@ function retainedManaged(input: Request) {
   return { directory: name, commit, fileCount }
 }
 
-try {
+if (import.meta.main) try {
   let input: Request
   try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { throw new Error('保留目录输入须为有效 JSON') }
   process.stdout.write(JSON.stringify(retainedManaged(input)) + '\n')

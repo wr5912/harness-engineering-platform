@@ -7,13 +7,16 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { resolveBusinessInstance } from '@harness-engineering-platform/harness-platform/business-entry-contract'
+import { linkPlatformFixtureModules } from '../../../tests/support/testkit.mts'
 import { Client, StreamableHTTPClientTransport, UriTemplate } from '@modelcontextprotocol/client'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
-import { setEnvironment } from '../../env/config.mts'
-import { writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
-import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../testkit/mcp.mts'
-import { bindPlatformEntry } from '../src/platform-entry.ts'
+import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
+import { writeMcpAuthorityProjection } from '@harness-engineering-platform/hep-mcp/credential-projection'
+import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../../tests/support/mcp.mts'
+import { publishedMcpServices } from './fixtures/published-mcp.mjs'
+import { bindPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 
@@ -21,19 +24,21 @@ const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 async function sourceManager(t) {
   const directory = mkdtempSync(join(tmpdir(), 'business-source-proxy-module-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
-  const { managerSources } = await import('../build.mjs')
+  await linkPlatformFixtureModules(directory)
+  const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
   const output = join(directory, 'bundle', 'manager.mjs')
   await build({ stdin: { contents: [
-    "export * from './src/mcp/manager.ts'",
-    "export { apply as applyPlatform } from './src/mcp/platform-manager.ts'",
-    "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from './src/business-control/core.ts'",
-    "export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
-    "export { BusinessConnection } from './src/business-control/runtime.ts'",
-    "export { platformSourceUrl } from './src/business-control/group-link.ts'",
-    "export { McpConfigStore, readMcpSharedToken } from './src/mcp/store.ts'",
+    "export * from '../../packages/host/hep-mcp/src/manager-assembly.ts'",
+    "export { apply as applyPlatform } from '../../packages/host/hep-mcp/src/index.ts'",
+    "export { createPlatformContext } from '../../packages/host/hep-context/src/index.ts'",
+    "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'",
+    "export { BusinessConnection } from '../../packages/runtime/hep-business-runtime/src/index.ts'",
+    "export { platformSourceUrl } from '../../packages/host/hep-mcp/contracts/platform-links.ts'",
+    "export { McpConfigStore } from '../../packages/host/hep-mcp/contracts/configuration-store.ts'",
+    "export { platformMcpConfigurationScope, readPlatformMcpSharedToken as readMcpSharedToken } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'",
   ].join('\n'), resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
   bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
+  alias: { '@harness-engineering-platform/hep-business-control/managed-rpc': fileURLToPath(new URL('../../../packages/host/hep-business-control/src/managed-rpc.ts', import.meta.url)) },
   define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-proxy') } })
   return import(pathToFileURL(output).href)
 }
@@ -113,7 +118,7 @@ async function fixture(t, options = {}) {
     groups: options.compositions ? [{ id: 'inspection-compositions', members: [{
       serverId: 'platform-compositions', names: ['get_composition_details'],
     }] }] : [] }
-  let store = new manager.McpConfigStore(root, () => {})
+  let store = new manager.McpConfigStore(manager.platformMcpConfigurationScope(root), () => {})
   const save = (servers = { source: { apiKey: fixtureState.credential } }) => {
     writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), platformConfig, { schemaVersion: 1, sharedToken: token, servers })
     store.prepareRuntimeCatalog()
@@ -130,7 +135,7 @@ async function fixture(t, options = {}) {
       revision: createHash('sha256').update(JSON.stringify(sourceTokenDigests ?? {})).digest('hex') })
     projectSourceGrants(options.sourcePublication)
     setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
-    store = new manager.McpConfigStore(root, () => {})
+    store = new manager.McpConfigStore(manager.platformMcpConfigurationScope(root), () => {})
     store.prepareRuntimeCatalog()
   }
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
@@ -142,7 +147,7 @@ async function fixture(t, options = {}) {
     source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/source-instance/',
     business_control: { runtime_generation: 'generation-1', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
-  const { binding } = await manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'source-instance' })
+  const { binding } = await resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'source-instance' })
   manager.configureBusinessControlStateRoot(root, join(root, 'state'))
   const control = manager.getBusinessControl(root)
   control.registerInstance(binding)
@@ -155,13 +160,14 @@ async function fixture(t, options = {}) {
   }
   t.after(() => { control.execute = originalExecute })
   const context = runtime => ({ get: name => name === 'businessRuntime' ? runtime : undefined,
+    platformPersistence: { mcpContracts: () => undefined },
     webServer: { publicPath: path => `/hep${path}`, register: route => {
       if (!runtime) routes.push({ ...route, path: `/hep${route.path}` })
       return () => {}
     } }, connection: { requestRejection: () => undefined, admit: request => ({ peer: {
       principal: { kind: request.headers['x-test-role'] === 'visitor' ? 'user' : 'owner' },
     } }) }, effect: create => create(), on() {}, provide(name, value) { this[name] = value } })
-  const platform = context()
+  const platform = { ...context(), ...publishedMcpServices(root, manager.createPlatformContext(root)) }
   manager.applyPlatform(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => token } })
   const connection = Object.assign(Object.create(manager.BusinessConnection.prototype), { businessConfig: { assetRoot: root, binding }, control })
   const runtime = { binding, sourceUrl: id => manager.platformSourceUrl(root, id),
@@ -203,7 +209,7 @@ test('业务实例仅挂载生成目录，读到单文件保存后的工具选�
   const client = await f.open()
   assert.ok((await client.listTools()).tools.some(tool => tool.name === 'list_assets'))
   assert.equal(f.manager.readMcpSharedToken(f.businessRoot), f.token)
-  const projection = readFileSync(join(f.businessRoot, '.hep/state/mcp/runtime/manager.json'), 'utf8')
+  const projection = readFileSync(join(f.businessRoot, '.hep/state/mcp/cache/host/manager.json'), 'utf8')
   assert.ok(!projection.includes('fixture-upstream-only'))
   const token = 'c'.repeat(64)
   f.store.mutate([
@@ -219,7 +225,7 @@ test('原生来源出口保留 raw 工具名、来源选择、绝对资源 URI �
   assert.equal(f.runtime.sourceUrl('source'), `${f.platformOrigin}/hep/mcp/servers/source/v2`)
   assert.throws(() => f.manager.platformSourceUrl(f.root, '../source'), /服务 ID 无效/)
   const tools = (await client.listTools()).tools
-  assert.deepEqual(tools.map(tool => tool.name), ['preview_action', 'get_task', 'list_assets'])
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_task', 'list_assets', 'preview_action'])
   assert.ok(tools.every(tool => !tool.name.startsWith('mcp__') && !tool.name.includes('source__')))
   assert.equal((await client.listResources()).resources[0].uri, `${f.sourceOrigin}/assets`)
   const template = (await client.listResourceTemplates()).resourceTemplates.find(item => item.name === 'get_task')
@@ -276,7 +282,7 @@ test('业务客户端读取含平台虚拟编排成员的登记，仍能调用�
   start()
   assert.ok(warnings.some(message => message.includes('missing-source')))
   rmSync(join(f.root, 'config/mcp-manager.json'))
-  rmSync(join(f.root, '.hep/state/mcp/runtime/manager.json'))
+  rmSync(join(f.root, '.hep/state/mcp/cache/host/manager.json'))
   const missing = start()
   assert.throws(() => missing.platformMcp.servers.get(), /MCP 数据配置.*不存在/)
   assert.ok(warnings.some(message => /MCP 数据配置.*不存在/.test(message)))
@@ -394,7 +400,7 @@ test('两个来源各自的发布凭据可调用固定上游，不能跨源或�
   assert.equal((await request('groups/public-sample/v2', f.token)).status, 200)
 
   const file = readFileSync(join(f.root, 'config/mcp-manager.json'), 'utf8')
-  const runtime = readFileSync(join(f.root, '.hep/state/mcp/runtime/manager.json'), 'utf8')
+  const runtime = readFileSync(join(f.root, '.hep/state/mcp/cache/host/manager.json'), 'utf8')
   for (const document of [file, runtime]) assert.ok(!document.includes(digest(first)) && !document.includes(first))
   f.projectSourceGrants({ other: digest(second) })
   assert.equal((await request('servers/source/v2', first)).status, 401)

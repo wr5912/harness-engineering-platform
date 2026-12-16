@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
-import { observeLlm, type ModelAttempt } from '../evaluation/model-attempts.ts'
+import { observeLlm } from '../evaluation/model-attempts.ts'
+import type { ModelAttempt } from '../../../../packages/host/hep-evaluation/contracts/model-attempt.ts'
 import { compileSequence } from './graph.ts'
 import { registerFixedCompositionTools, withFixedCompositionExecution, type FixedCompositionBinding } from './fixed-composition.ts'
 import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
@@ -14,18 +15,15 @@ export { fixedCompositionToolName, type FixedCompositionBinding } from './fixed-
 export { type WorkflowModelBinding, type WorkflowModelRoles } from './model-roles.ts'
 declare const __WORKFLOW_BUILD_DIGEST__: string
 declare const __WORKFLOW_SOURCE_DIGEST__: string
-// 在模块装载时固定，后续宿主重建同路径不改写本进程实际装载的身份。
 const workflowArtifact = {
   esm_sha256: createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex'),
   ...(typeof __WORKFLOW_BUILD_DIGEST__ === 'string' ? { build_digest: __WORKFLOW_BUILD_DIGEST__, source_digest: __WORKFLOW_SOURCE_DIGEST__ } : {}),
 }
-// 与真实工具执行器使用同一无损 JSON 校验，不用 stringify 静默删除业务字段。
 const runtimeManifest = '/opt/dsh/apps/cli/package.json'
 const runtimeAnchor = existsSync(runtimeManifest) ? runtimeManifest : undefined
 const { snapshotJsonValue } = await runtimeModule('@deepseek-ai/dsh-util-values', runtimeAnchor)
 const { ToolExecutionPipeline } = await runtimeModule<typeof import('@deepseek-ai/dsh-tools/pipeline')>('@deepseek-ai/dsh-tools/pipeline', runtimeAnchor)
 const nativeLlm = await runtimeModule('@deepseek-ai/dsh-llm', runtimeAnchor)
-/** 原生 Provider 适配器复用当前 Runtime 的归属头和结构化错误。 */
 export const LlmError: new (message: string, code: string, options?: { status?: number; requestId?: string; cause?: unknown }) => Error & { readonly failure: Record<string, unknown> } = nativeLlm.LlmError
 export const attributionHeaders: () => Record<string, string> = nativeLlm.attributionHeaders
 
@@ -34,7 +32,6 @@ export interface WorkflowContext {
   signal: AbortSignal
   executionId: string
   trace: Record<string, any>[]
-  /** 只读回最近一次同原生会话、同工作流的成功轨迹；失败或缺少原件时返回 undefined。 */
   latestSuccessfulTrace(): readonly Readonly<Record<string, any>>[] | undefined
   callTool(name: string, args: Record<string, any>): Promise<any>
   infer(config: Record<string, any>, input: { system?: string; messages: any[] }): Promise<{ content: string }>
@@ -99,7 +96,6 @@ function previousWorkflowTrace(session: any, callId: string, definition: Workflo
   return trace
 }
 
-/** 顺序节点共用 LangGraph；业务条件和参数来源留在业务源码。 */
 export async function runWorkflow(context: WorkflowContext, steps: { id: string; run(values: Record<string, any>, context: WorkflowContext): Promise<any> }[]) {
   if (!steps.length || new Set(steps.map(step => step.id)).size !== steps.length) throw new Error('工作流节点不能为空或重名')
   const State = Annotation.Root({ values: Annotation<Record<string, any>>() })
@@ -119,7 +115,6 @@ export async function runWorkflow(context: WorkflowContext, steps: { id: string;
   return result.values as Record<string, any>
 }
 
-/** 通过原生工具管线执行子调用，保留调用身份、取消和真实回执。 */
 export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, options: WorkflowToolOptions = {}) {
   if (options.executionMode === 'hybrid' && !validateWorkflowModelRoles(options.modelRoles)) throw new Error('混合工作流必须固定语言与决策模型身份')
   const modelRoles = options.modelRoles ? structuredClone(options.modelRoles) : undefined
@@ -145,7 +140,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
       function modelObserver() {
         if (observed) return observed
         let native: any
-        try { native = ctx.llm } catch { /* Cordis 未声明注入时同样按模型服务不可用报告。 */ }
+        try { native = ctx.llm } catch {   }
         if (!native || typeof native.prepareCall !== 'function') throw new WorkflowModelUnavailableError('工作流模型服务未装载；使用 infer 的插件需要声明 llm 注入')
         const llm = options.executionMode === 'hybrid' ? { async prepareCall(...args: any[]) {
           const prepared = await native.prepareCall(...args)
@@ -226,7 +221,6 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
                   const error = detail ? new LlmError(detail.message, detail.code, { status: detail.status, requestId: detail.requestId })
                     : new Error('工作流模型响应未完成')
                   if (chunk.reason?.kind !== 'error' || !detail) throw error
-                  // 先让观察器结算原生失败终态及用量，再将同一失败交给业务调用方。
                   failure = error
                 }
               }
@@ -245,7 +239,6 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
           const binding = modelRoles!.decision
           const decisionCallId = `decision-${randomUUID()}`
           const invocation = { ...identity, decision_call_id: decisionCallId }
-          // 在无法获得服务回执时保留未知请求，不能把传输失败误记为零调用。
           const fallback = { ...identity, attempt_id: decisionCallId, model_role: 'decision' as const, kind: 'typed_decision' as const, ...binding }
           attempts.push({ ...fallback, status: 'preparing', time: Date.now() }, { ...fallback, status: 'started', time: Date.now() })
           try {
@@ -319,7 +312,6 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
         ...workflowArtifact,
         status: failure ? exec.signal.aborted ? 'cancelled' : 'failed' : 'completed', ...(modelFailure ? { failure: modelFailure } : {}),
         ...(failureContext ? { failure_context: { ...failureContext, tool_calls_started: toolCallsStarted } } : {}), trace, model_attempts: attempts }
-      // 失败也返回完整结构化证据；上层必须检查 ok，不能用工具文字流畅代替成功。
       return { ok: !failure, ...(failure ? { error: failure, ...(errorCode ? { error_code: errorCode } : {}) } : { result }), graph_execution }
     },
   })
@@ -349,12 +341,10 @@ interface WorkflowNotice { id: string; senderSessionId: string; text: string }
 const textContent = (message: any): string => (message?.content ?? [])
   .filter((block: any) => block.type === 'text').map((block: any) => block.text).join('\n')
 
-/** 用本地原生适配器完成一个回合；业务规则、分支和回复内容仍由 LangGraph 提供。 */
 export function registerCodeOnlyWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent) {
   return registerWorkflowAgent(ctx, options, 'code-only')
 }
 
-/** 每轮由图控制，只有图中显式 infer 才调用模型，不请求外层模型选择工具。 */
 export function registerHybridWorkflowAgent(ctx: any, options: HybridWorkflowAgent) {
   return registerWorkflowAgent(ctx, options, 'hybrid')
 }
@@ -372,7 +362,6 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
   const sessionId = (agent: any): string => agent.session.id
   const isSubject = (agent: any): boolean => {
     if (!agent?.session) return false
-    // SDK 根会话通过原生选择事件绑定 Preset；Header 只作为旧会话的兼容来源。
     const selected = ctx.get?.('sessionProjections')?.stateOf(agent.session, 'agentPreset')
     return (selected ?? agent.session.header?.agentPreset) === options.presetId
   }
@@ -384,7 +373,6 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
   ctx.on('agent/created', ({ agent, signal }: any) => {
     if (!isSubject(agent)) return
     signal?.throwIfAborted()
-    // DSH 到 pre-step 前已锁定模型；既有原生选择随 Session 恢复。
     const selection = ctx.get('sessionProjections').stateOf(agent.session, 'modelSelection')
     if (selection && !selection.pending && !selection.lastUsed) agent.model.select(route)
   })
@@ -421,7 +409,6 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
     }
     return { eligible: !ended && values.size > 0,
       notices: ended ? [] : [...values.values()].filter(value => {
-        // 同一子会话可以再次给出相同正文，只有本条消息入日志之后的回复才证明已交付。
         const input = current.findIndex((event: any) => event.type === 'user/message' && event.data.id === value.id)
         return !delivered.has(value.id) && !(input >= 0 && replies.some(reply => reply.index > input && reply.text.includes(noticeText(value))))
       }) }
@@ -476,7 +463,6 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
     if (!receipt) return unknown
     if (receipt.data.message.isError || receipt.data.error) return '工作流工具执行失败，已停止；请查看本轮工具回执。'
     try {
-      // 原生 spill 只保留正文预览；回复和图身份从同一回执的持久化投影读取。
       const projected = receipt.data.meta?.workflow_result
       const value = projected ? { ...projected, graph_execution: receipt.data.meta.graph_execution } : JSON.parse(textContent(receipt.data.message))
       const graph = value.graph_execution
@@ -544,7 +530,6 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
       if (!state || !pending) throw new Error(`${label}缺少本轮请求`)
       delete state.pending
       if (pending.kind === 'tool') {
-        // 调用一旦发出就不重放；取消或未知回执都由后续本地回复说明。
         if (state.issued) throw new Error(`${label}调用已发出`)
         state.issued = true
         const args = JSON.stringify({ request: state.request })
@@ -562,7 +547,6 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
       }
     },
   })
-  // 工作流 Profile 用确定性标题提供方替代原生 session-title-llm。
   ctx.sessionTitle.register({
     id: codeOnly ? 'harness-code-only-title' : 'harness-hybrid-title', automatic: 'first-prompt',
     async generate(request: any) {

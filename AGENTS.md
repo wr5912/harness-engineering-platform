@@ -9,7 +9,7 @@
 - 【判断】可恢复的数据、故障隔离、可重复安装升级和外部变化韧性是准生产的交付条件。保持单一 PostgreSQL 和审计表，不增加 RBAC、审批流、租户、策略平台或第二套运行存储。[数据归属](docs/adr/0001-data-ownership.md)。
 - 【判断】优先通过管理助手验证实际业务任务，只有源码、构建、审查和 Git 由研发工具直接维护。外部接口可用隔离 Mock，明确其边界与证据层。执行第三方脚本、写外部状态、发布和破坏性操作按用户授权及实际目标核对。
 - 【判断】平台热更新、原生重载和页面刷新优先。业务实例按需定向重启；先核对在途任务、持久状态和影响范围，保留应有的 HOME、会话、端口和配置。构建或提交本身无需重启。远端操作以用户本次明确授权为准。
-- 【判断】MCP 管理、Runtime 标准镜像和独立包边界分别按[镜像与 MCP 决策](docs/adr/0003-images-mcp.md)和[部署规则](platform/deploy/AGENTS.md)办理。第三方故障只影响相应服务或可选能力。上游协议检查见 C-EXT-01、C-EXT-02。
+- 【判断】MCP 管理、Runtime 标准镜像和独立包边界分别按[镜像与 MCP 决策](docs/adr/0003-images-mcp.md)和[部署规则](packages/tooling/hep-deploy/AGENTS.md)办理。第三方故障只影响相应服务或可选能力。上游协议检查见 C-EXT-01、C-EXT-02。
 
 ## 程序与数据工作区
 
@@ -18,6 +18,10 @@
 ## 开发对象与修改边界
 
 【判断】业务资产的 schema、专属实现和行为测试由业务仓维护。平台通过版本化的业务资产合同校验及消费 Harness，通过 DSH 公开 API 装载插件。业务仓的提交检查使用可查版本的工具或本仓入口。见 [ADR-0006](docs/adr/0006-business-asset-contract.md)。
+
+【判断】正式插件按功能节点分别维护 workspace 包，依赖统一经过所有者的公开出口。插件设计、评审和调试先读取官方 `cordis-plugin-development`，组合、Preset 和 Realm 调整先读取 `editing-cordis-compositions`。调整迁移、构建或验收方法，先核对本机 DSH 官方源码的对应规范、入口和门禁。以锁定 DSH Runtime 的实际接口为准，沿调用依赖选择验证范围。目录、装配、验收和 Skill 来源见 C-DOC-04 与 [ADR-0009](docs/adr/0009-dsh-plugin-packages.md)。
+
+【判断】插件迁移从实际 CLI、Loader、Runtime 和部署入口查直接依赖及反向消费者，含仍加载旧路径的制品。先在当前工作树复现和通过最小的入口、装载或行为测试，共享依赖收口后运行全仓门禁。影响 18120 时，按共同依赖成组预检、`prepare` 和 `restart`。现场核对监听 PID 与启动时间、实际装载路径和候选摘要、readiness 及受影响功能。
 
 【判断】工作区 ID、程序根、数据根、管理 HOME 与业务来源分别按实际入口解析。管理助手仅绑定 `manager-workspace/`，其中 data 和 business-agents 是独立 Git 工作树。DSH Session、HOME、附件及缓存按运行生命周期管理，业务资产回到所属 Harness。Git 的来源锁见 C-SSOT-01，环境与端口见 C-CFG-01、C-CFG-05、C-PORT-01。
 
@@ -39,7 +43,7 @@
 
 ## 分支与开发工作流
 
-【判断】新建分支使用 `<feat|fix|docs|refactor|test|chore>/<PLATFORM|AGENT>-<topic>`，对象按主要任务，主题用小写 kebab-case，已知业务对象时包含 Agent ID。平台用 [dsh-platform-development](.agents/skills/dsh-platform-development/SKILL.md)，业务 Harness 用[管理助手 workspace-management](https://github.com/wr5912/platform-manager-dsh-home/blob/main/.agents/skills/workspace-management/SKILL.md)。不追溯重命名其他分支，跨对象按实际影响验证。
+【判断】新建分支使用 `<feat|fix|docs|refactor|test|chore>/<PLATFORM|AGENT>-<topic>`，对象按主要任务，主题用小写 kebab-case，已知业务对象时包含 Agent ID。平台用 [dsh-platform-development](.agents/skills/dsh-platform-development/SKILL.md)，业务 Harness 用[管理助手 workspace-management](https://github.com/wr5912/platform-manager-dsh-home/blob/main/skills/workspace-management/SKILL.md)。不追溯重命名其他分支，跨对象按实际影响验证。
 
 【判断】提交前逐仓核对暂存范围、实际验证以及直接消费者。标题写动作与对象，正文交代原因、影响和验证。按用户授权推送各自 `main` 后核对远端 SHA；无相关变化时只核对状态。C-COMMIT-01。
 
@@ -54,7 +58,7 @@
 ## 验收层级
 
 - 受影响套件见[平台验收入口](docs/acceptance.md)，报告与证据见 [ADR-0007](docs/adr/0007-acceptance-evidence.md)。完成前执行 `hep check`，失败先修复或登记附理由、期限的豁免。[执行点](docs/adr/0002-checks.md)。
-- 【判断】区分文件与构建、静态与 Mock、实际 DSH 和页面、真实业务 Run、现场部署与远端同步。写清每项已验证结果、失败和未知，保留回执。界面、运行、部署的具体交付规则分别见[插件](platform/plugin/AGENTS.md)、[运行时](runtime/AGENTS.md)和[部署](platform/deploy/AGENTS.md)。
+- 【判断】区分文件与构建、静态与 Mock、实际 DSH 和页面、真实业务 Run、现场部署与远端同步。写清每项已验证结果、失败和未知，保留回执。界面、运行、部署的具体交付规则分别见[插件](platform/plugin/AGENTS.md)、[运行时](runtime/AGENTS.md)和[部署](packages/tooling/hep-deploy/AGENTS.md)。
 - TypeScript 新增代码见 C-TS-01，测试发现见 C-TEST-01，复杂度见 C-REV-01，异步与外壳依赖隔离见 C-ISO-01、C-ISO-02。
 
 跨仓研发上下文和共享开发 Skill 由 [hep-lab](https://github.com/wr5912/hep-lab) 维护。从此仓启动时使用本仓入口与目标目录规则，核对实际加载。

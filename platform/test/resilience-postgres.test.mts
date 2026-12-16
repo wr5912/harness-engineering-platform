@@ -10,14 +10,18 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { setEnvironment } from '../env/config.mts'
-import { workspaceLocalPath } from '../paths.mts'
-import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '../store/core.mts'
-import { activateInstanceDatabase, importInstances, planInstanceImport, saveInstance } from '../store/instances.mts'
+import { setEnvironment } from '../../packages/host/hep-context/contracts/environment.ts'
+import { workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
+import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
+import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
+import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
+import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
+import { readUpdateActivity } from '../../packages/tooling/hep-deploy/update-activity.mts'
 import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, planBusinessControlImport } from '../store/business-control.mts'
-import { offlinePrepareTimeoutMs, prepareResilienceProgram } from './resilience-program.mts'
+import { offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
+const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(source)
 const account = { username: 'postgres-fixture', password: 'local-fixture-password' }
 const agent = 'fixture-agent'
 const instance = 'fixture-instance'
@@ -47,7 +51,7 @@ function writeJson(file: string, value: unknown) {
 
 function prepareWorkspace(data: string, home: string, id: string, gateway: string, modelOrigin: string) {
   const profile = join(home, 'profiles/harness-platform')
-  for (const directory of [profile, join(home, '.agents/skills'), join(data, 'config'), workspaceLocalPath(data, 'credentials'), join(data, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(data, 'config'), workspaceLocalPath(data, 'credentials'), join(data, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   copyFileSync(join(source, 'platform/profile/package.json'), join(profile, 'package.json'))
@@ -151,6 +155,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const platformPort = await randomPort()
   let gatewayPort = await randomPort()
   while (gatewayPort === platformPort) gatewayPort = await randomPort()
+  t.diagnostic(`隔离项目 ${postgres.project}，平台 ${platformPort}，网关 ${gatewayPort}`)
   const origin = `http://127.0.0.1:${platformPort}`, base = origin + '/hep/'
   const gateway = `http://127.0.0.1:${gatewayPort}`
   const launcher = join(program, 'platform/dsh-platform')
@@ -244,9 +249,17 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const rpc = await authenticate()
   const management = (action: string, payload: unknown = {}) => rpc(`harness-platform/instances/${action}`, `instances/${action}`, payload)
   const control = (action: string, payload: unknown = {}) => rpc(`harness-platform/mcp/control/${action}`, `mcp/control/${action}`, payload)
-  const online = await management('list')
-  assert.equal(online.status, 200)
-  assert.ok((await online.json()).result?.value?.instances?.some((row: { name: string }) => row.name === instance))
+  await observe(async () => {
+    const online = await management('list')
+    assert.equal(online.status, 200)
+    const { result } = await online.json()
+    if (result?.error?.code === 'unavailable') return false
+    assert.equal(result?.ok, true, JSON.stringify(result?.error))
+    assert.ok(result.value.instances.some((row: { name: string }) => row.name === instance))
+    return true
+  }, 20_000)
+  const activity = () => readUpdateActivity({ programRoot: program, dataRoot: data }, { url: base }, id)
+  assert.deepEqual(await activity(), [])
   await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000)
   const before = observed
   assert.ok(before > 0)

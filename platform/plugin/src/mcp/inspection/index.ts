@@ -1,7 +1,7 @@
 import { createInspectionPreparation, inputSchema } from '@hep-extension/inspection-operations'
 import { decodeInspectionReceipt, inspectionRequestErrorText } from '@hep-extension/inspection-receipt'
 import { artifacts } from '@hep-extension/inspection-report'
-import type { CompositionWorkflow, WorkflowContext } from '@harness-platform/mcp/extension'
+import type { CompositionWorkflow, WorkflowContext } from '../../../../../packages/host/hep-mcp/contracts/composition-runtime.ts'
 
 export type Soc = ((connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, expected?: string) => Promise<any>) & { fingerprint?(connection: string): string }
 const requestsByRun = new WeakMap<Function, Map<string, Promise<any>>>()
@@ -16,7 +16,6 @@ export function tools(soc: Soc) {
         throw new Error(inspectionRequestErrorText(connection, operation, args, error), { cause: error })
       }
     }
-    // GET 仅对明确的瞬时网络失败重试一次，业务错误保留原结果。
     const attempt = () => context ? context.call(invoke) : invoke()
     const call = async () => { try { return await attempt() } catch (error: any) { if (!signal.aborted && /ECONNRESET|ETIMEDOUT|fetch failed/.test(error.message)) return attempt(); throw error } }
     if (!context) return call()

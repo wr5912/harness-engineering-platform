@@ -6,4 +6,4 @@
 
 `C-EXT-01` 拦截源码或制品深路径、从已装载模块闭包解析包和 DSH 样式哈希选择器。共享 MCP 装载由公开包 `package.json` 与导出解析。连接客户端使用 DSH 声明的 `@deepseek-ai/dsh-client-connection/client`。平台和业务首页会保留 DSH 原生工作区提示行，上游没有公开的整行控制槽位。
 
-运行 [升级入口](../../platform/dsh/upgrade.mts) 解析标签对应的候选 Git 提交、树和锁摘要。保留预演 JSON、旧来源锁和已验证的旧镜像。在独立验证工作区启用候选锁，依次通过构建前检查、镜像内装载、业务插件合同与 resilience。完成验证后再提交来源锁。回滚入口根据保留回执核对候选身份，并恢复旧锁。
+运行 `hep dsh upgrade` 解析标签对应的候选 Git 提交、树和锁摘要。应用 CLI、工程检查和 Runtime 构建预检共用部署工具的 [DSH 维护入口](../../packages/tooling/hep-deploy/dsh/README.md)，读取 H01 的 [来源锁合同](../../packages/host/hep-context/contracts/source-lock.ts)。保留预演 JSON、旧来源锁和已验证的旧镜像。在独立验证工作区启用候选锁，依次通过构建前检查、镜像内装载、业务插件合同与 resilience。完成验证后再提交来源锁。回滚入口根据保留回执核对候选身份，并恢复旧锁。

@@ -7,10 +7,12 @@ import { build } from 'esbuild'
 import { dump, load } from 'js-yaml'
 import { Context } from '@deepseek-ai/cordis'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { parseHarnessRuntime as parseFromHost, resolveHarnessRuntime } from '../../../packages/host/hep-assets/contracts/harness-runtime.ts'
+import { parseHarnessRuntime } from '../../../packages/host/hep-assets/contracts/harness-runtime-config.ts'
+import { projectHarnessPresets } from '../../../packages/host/hep-assets/contracts/harness-preset-projection.ts'
 
 const output = mkdtempSync(join(tmpdir(), 'harness-runtime-tests-'))
-await build({ entryPoints: { harness: new URL('../src/models/harness-runtime.ts', import.meta.url).pathname, binding: new URL('../src/models/binding-runtime.ts', import.meta.url).pathname }, outdir: output, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm' })
-const { parseHarnessRuntime, projectHarnessPresets, resolveHarnessRuntime } = await import(`file://${join(output, 'harness.mjs')}`)
+await build({ entryPoints: { binding: new URL('../../../runtime/adapters/dsh-container/model-binding-runtime.mts', import.meta.url).pathname }, outdir: output, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm' })
 const { apply } = await import(`file://${join(output, 'binding.mjs')}`)
 test.after(() => rmSync(output, { recursive: true, force: true }))
 const main = { provider: 'provider-a', model: 'main-model', reasoningEffort: 'high' }
@@ -34,6 +36,7 @@ function fixture(t, extra = {}) {
 }
 
 test('运行声明严格引用所选Candidate，旧来源不产生新投影，角色与项目路径不越界', t => {
+  assert.equal(parseFromHost, parseHarnessRuntime)
   assert.equal(parseHarnessRuntime(dump({ loadable_assets: assets })), undefined)
   const f = fixture(t)
   assert.equal(resolveHarnessRuntime(f.root, 'sample-agent', f.candidate).main_preset, 'main-role')

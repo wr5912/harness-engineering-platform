@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-if [ "${1:-}" = deploy ]; then
-  shift
-  cd -- "$ROOT/.."
-  exec "$ROOT/dsh-deploy" "$@"
-fi
-. "$ROOT/tool-env.sh"
-exec "$HEP_NODE" "$ROOT/hep.mts" "$@"
+PROGRAM_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+exec "$PROGRAM_ROOT/apps/cli/hep" "$@"

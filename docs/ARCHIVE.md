@@ -2,11 +2,23 @@
 
 过程文档、历史验收和图稿保存在 Git 标签 `docs-archive-2026-11`。使用表内命令查看原文。取回图稿可使用 `git restore --source docs-archive-2026-11 -- "<原路径>"`。
 
+## 设计原始输入
+
+- 原始输入为 `~/Downloads/平台的概要设计与分阶段实施路线 v1.1.zip`，16,073,749 字节。
+- ZIP SHA-256 为 `0c92eb727cb54002be6c4242d514287ccb4151ee2fce33d7fd7a6957d7cd7cf1`。
+- 收录于 2026-10-11。
+- 原包标注日期为 2026-10-12，引用的 v5.0 方案和 31 页 PDF 未提供，其内容和页码未核验。
+- 任务清单、4 份项目修改草案及 11 张界面 PNG 为 2026-10-13 本地术语修订版。修订前内容可从 Git 提交 `6560e86291100d9bab89016e2194e64a19654d08` 的同路径恢复。原 ZIP 保存在仓库外，以上 ZIP 摘要仍标识输入原包。
+- 补充图片为 `~/Downloads/平台Logo及相关图标.png`，独立于上述 ZIP 收录，输入 SHA-256 为 `06383515dbd6db9af5b977dcff0ed43c68e10ad05f83bfafb45921204fba0349`。仓库图片为同日本地术语修订版，原图可从上述 Git 提交的同路径恢复。名称与用途保存在界面设计文档。 [Logo 与图标说明](platform-design/06_界面与前后端渐进建设.md#logo-and-icons)
+
 ## 历史测试回执
 
 原 `platform/plugin/test/evidence/` 目录中仍在程序提交 `eb45e549f600c0510940afbcb3d40649bd321a98` 的 2,288 份历史记录已归档。校验逐件覆盖 Git blob 和原始文件字节。归档对象 SHA-256 为 `bc45995150988cbb55552225922a6582b3eb792681ce31eaa2f0ade1f983c5bc`，共 156,425,264 字节，存放在控制仓工作区的 `.hep/evidence/artifacts/sha256/`。先用 `sha256sum` 核验该对象，再以 `tar -xzf <归档对象> -C <独立恢复目录>` 恢复。归档保留原有路径，供历史说明、冻结快照和组成回执按原路径定位。
 
 较早独立归档的媒体继续使用[证据归档索引](evidence-archive-index.json)。上述对象仅覆盖该提交中的目录快照。完整 Git 历史的改写、旧只读镜像与被引用提交的恢复按 T26 另行验收。
+
+<a id="evidence-mcp-http-ports-20261119"></a>
+2026-11-19 的 MCP 上游端口传输验收原件保存在程序提交 `9d838dd30a069d0a36f94c64e61f37b761ff98ef`。使用 `git show 9d838dd30a069d0a36f94c64e61f37b761ff98ef:platform/plugin/test/evidence/mcp-http-ports-20261119/README.md` 回读报告，使用 `git archive 9d838dd30a069d0a36f94c64e61f37b761ff98ef platform/plugin/test/evidence/mcp-http-ports-20261119` 取出完整记录。
 
 设计文档引用以下归档成员。路径中的片段对应原报告小节。
 
@@ -17,10 +29,22 @@
 - <a id="evidence-agentscope-defaults"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/runtime/agentscope-defaults-final.json`
 - <a id="evidence-cross-framework-formal"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/README.md`
 
+## 研究方法的历史来源
+
+旧任务智能体样例工具和用例可在提交 `e2ee6137ca393efad9dc756d0ffa9eb9e930dc94` 的 `platform/extensions/task-examples/` 回读。当前运行源码由业务仓 `shared/task-runtime.mjs` 维护，`tools/build-task-runtime.mjs --check` 和 `tests/task-runtime.test.mjs` 用于核对各原生 Harness 的派生制品与运行行为。
+
+管理助手 HOME 集中维护[决策样本](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/decision-samples.md)和[算力变体](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/compute-variants.md)研究方法。平台的决策样本读写、校验与导出见[当前数据契约](platform-design/03_存储架构与数据契约.md#当前决策样本与结构化阅读)。
+
+| 历史研究正文 | 程序仓回读命令 |
+| --- | --- |
+| 决策样本构建研究 | `git show '550ab412ab04de9fcb598dd371534e2270620499:docs/platform-design/14_决策样本构建研究.md'` |
+| 多形态 Harness 资产模型 | `git show '550ab412ab04de9fcb598dd371534e2270620499:docs/智能体多形态Harness资产模型设计方案.md'` |
+
 ## 文档与图稿索引
 
 | 原路径 | 内容 | 查看命令 |
 |---|---|---|
+| <a id="evidence-mcp-openapi-https-20261117"></a>`docs/acceptance-reports/mcp-openapi-https-20261117.md` | 2026-11-17 HTTPS Swagger/OpenAPI 接入专项验收。原始报告、日志与截图见[证据归档索引](evidence-archive-index.json)中的 `platform/plugin/test/evidence/mcp-openapi-https-20261117/`。 | `git show 5678ef090564b76a9448acc627fd06f4152872a1:docs/acceptance-reports/mcp-openapi-https-20261117.md` |
 | <a id="archived-21b297b629d9"></a>`docs/DSH-Harness研究管理CLI设计方案.md` | DSH-Harness研究管理CLI设计方案 | `git show "docs-archive-2026-11:docs/DSH-Harness研究管理CLI设计方案.md"` |
 | <a id="archived-45b30b409506"></a>`docs/DSH容器开发启动器设计方案.md` | DSH容器开发启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH容器开发启动器设计方案.md"` |
 | <a id="archived-a7d82849a060"></a>`docs/DSH开发与评测启动器设计方案.md` | DSH开发与评测启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH开发与评测启动器设计方案.md"` |

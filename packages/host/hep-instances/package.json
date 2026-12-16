@@ -1,0 +1,50 @@
+{
+  "name": "@harness-engineering-platform/hep-instances",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "实例与运行装载",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./management": "./lib/management.js",
+    "./instance-access": "./contracts/instance-access.ts",
+    "./resource-connector": "./contracts/resource-connector.ts",
+    "./model-projection": "./lib/model-projection.js",
+    "./model-settings": "./lib/model-settings.js",
+    "./actions": "./contracts/actions.ts",
+    "./state": "./contracts/state.ts",
+    "./variant-sources": "./contracts/variant-sources.ts",
+    "./registration-identity": "./contracts/registration-identity.ts",
+    "./business-access": "./contracts/business-access.ts",
+    "./business-instance": "./contracts/business-instance.ts",
+    "./gateway-registration": "./contracts/gateway-registration.ts",
+    "./route-projection": "./contracts/route-projection.ts",
+    "./route-projection-write": "./contracts/route-projection-write.ts",
+    "./sdk-control-receipt": "./contracts/sdk-control-receipt.ts",
+    "./postgres-registry": "./contracts/postgres-registry.ts",
+    "./external-contract": "./contracts/external-contract.ts",
+    "./package.json": "./package.json",
+    "./runtime-image-readiness": "./contracts/runtime-image-readiness.ts"
+  },
+  "dependencies": {
+    "jose": "6.2.12",
+    "js-yaml": "4.3.2",
+    "zod": "4.6.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-agent-default-model": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-settings-controller": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-assets": "0.1.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-persistence-postgres": "0.1.0"
+  }
+}

@@ -13,7 +13,7 @@
 
 受控来源中的稳定 Baseline、生产 R1/R2/R3、审批、安全控制映射和部署流程不自动成为当前要求。只有实际使用需求涉及这些能力时才明确范围与合同，并复用已有资产、来源和证据，不因项目定位变化重做已验证能力。
 
-管理助手 HOME 的 `.agents/skills/workspace-management/` 是新建、迁移、修改和优化 Harness 的对话入口。它按需求清晰程度组织澄清、计划、执行与验证，并复用资产清点和研究评估技能。当前 Harness 写回业务仓，比较、观察与判断按当前 Run 和证据合同保存。
+管理助手 HOME 原生技能目录中的 `skills/workspace-management/` 是新建、迁移、修改和优化 Harness 的对话入口。它按需求清晰程度组织澄清、计划、执行与验证，并复用资产清点和研究评估技能。当前 Harness 写回业务仓，比较、观察与判断按当前 Run 和证据合同保存。
 
 ### 平台设计输入的适用关系
 
@@ -88,7 +88,7 @@ Harness 资产说明“要装载什么”，DSH Runtime 负责实际装载和执
 
 Runtime 的 Session、设置、缓存和附件位于独立数据根，不进入 Candidate 或 Research Release。平台和实例凭据（包括 LLM API Key）可以随所属配置纳入 Git，并由环境或凭据文件注入；不按凭据类型或文件名设置提交禁令，具体遵循根级规则。
 
-当前平台通过系统全局 DSH 装载 Cordis 扩展，提供首页、管理对话、智能体管理、评测中心、实例管理及 MCP 管理。页面从业务 Harness 和固定 Run 读取事实，运行操作复用 `dsh-dev`、`dsh-eval` 与 Run 工具。组合、启动、插件和独立 HOME 见[平台设计方案](../platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)，验证入口见[当前套件](../acceptance.md)。
+当前平台通过系统全局 DSH 装载 Cordis 扩展，提供首页、管理对话、智能体管理、评测中心、实例管理及 MCP 管理。页面从业务 Harness 和固定 Run 读取事实，运行操作复用 `dsh-dev`、`platform/hep eval` 与 Run 工具。组合、启动、插件和独立 HOME 见[平台设计方案](../platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)，验证入口见[当前套件](../acceptance.md)。
 
 ## 6. 三层验证
 

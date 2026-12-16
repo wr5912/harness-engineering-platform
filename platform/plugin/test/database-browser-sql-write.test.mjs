@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inspectDatabaseWriteSql, supportsDatabaseSql, supportsDatabaseWriteSql } from '../../store/database-browser-query.mts'
+import { inspectDatabaseWriteSql, supportsDatabaseSql, supportsDatabaseWriteSql } from '../../../packages/host/hep-database-browser/src/store/database-browser-query.mts'
+
+test('工作台 SQL 接受单条只读查询并验证嵌套对象、函数及类型', async () => {
+  const objects = [{ schema: 'fixture', name: 'readings' }]
+  for (const query of [
+    'SELECT 1;', 'SELECT count(*) FROM fixture.readings',
+    'WITH view_rows AS (SELECT id FROM fixture.readings) SELECT * FROM view_rows ORDER BY id',
+    'SELECT a.id, avg(b.id) FROM fixture.readings a JOIN fixture.readings b ON a.id = b.id GROUP BY a.id',
+    'SELECT id::integer FROM fixture.readings WHERE id IN (SELECT id FROM fixture.readings)',
+    'SELECT $$有分号;仍是一个值$$', 'SELECT 1 UNION ALL SELECT 2', 'SELECT CURRENT_DATE',
+  ]) assert.equal(await supportsDatabaseSql(query, objects), true, query)
+  for (const query of [
+    'SELECT FROM', 'SELECT FROM fixture.readings; SELECT 1', 'SELECT * FROM readings',
+    'SELECT * FROM fixture.readings FOR UPDATE', 'SELECT * INTO fixture.another FROM fixture.readings',
+    'WITH input AS (UPDATE fixture.readings SET id = 1 RETURNING id) SELECT * FROM input',
+    'SELECT * FROM fixture.readings UNION ALL SELECT * FROM fixture.other',
+    'SELECT count(*) FROM pg_catalog.pg_class', 'SELECT fixture.count(1)',
+    'SELECT pg_catalog.pg_sleep(1)', 'SELECT 1::fixture.custom_type', 'SELECT * FROM generate_series(1, 2)',
+  ]) assert.equal(await supportsDatabaseSql(query, objects), false, query)
+})
 
 test('数据库工作台接受单条平台表数据或结构变更', async () => {
   for (const statement of [

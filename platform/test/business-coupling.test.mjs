@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { businessCouplingFindings } from '../check/business-coupling.mts'
+import { businessCouplingFindings } from '../../scripts/check/business-coupling.mts'
 
 test('业务耦合棘轮计入源码路径和业务引用，排除普通注释与测试数据', () => {
   const contents = {

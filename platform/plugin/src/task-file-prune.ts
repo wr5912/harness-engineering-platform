@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
-import { background } from './background.ts'
+import { background } from '@harness-engineering-platform/hep-context/background'
 
 const execute = promisify(execFile)
 

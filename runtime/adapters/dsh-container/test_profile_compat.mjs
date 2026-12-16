@@ -1,13 +1,60 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { projectProfile } from './profile-compat.ts'
-import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mjs'
-import { verifyManagedProfileBundles } from './profile-bundle-load.mjs'
+import { projectProfile } from './profile-compat.mts'
+import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mts'
+import { verifyManagedProfileBundles } from './profile-bundle-load.mts'
 import { ensureTarget, migrateVerificationMcpClient } from './prepare-verification-home.mjs'
 import { clockForAgent } from './schedule-compat/root-scope.ts'
+import { describeStandaloneSdkAdapter, standaloneSdkAdapterFiles, standaloneSdkAdapterPath, standaloneSdkControlPackage,
+  verifyStandaloneSdkAdapter } from './standalone-sdk-adapter.mts'
+import { standaloneCompose } from './standalone-compose.mts'
+import { runStandaloneInstance } from './standalone-instance.mts'
+import { projectSdkControl } from './sdk-control-profile.mts'
+
+test('受控独立 SDK 只投影本次操作和运行时进程需要的只读文件', () => {
+  const root = '/fixture/install'
+  const launch = { root, harness: join(root, 'harness'), project: 'fixture-sdk', image: 'sha256:' + 'a'.repeat(64), uid: 1234, gid: 2345,
+    owner: 'fixture-installation', profile: 'sdk', port: 11808, host: '127.0.0.1', writable: false,
+    sdkAdapterPath: join(root, standaloneSdkAdapterPath), sdkAdapterIncludesProfile: true, sdkAdapterIncludesBootstrap: true }
+  const directory = join(root, 'state/sdk-control/operation-$fixture')
+  const projection = projectSdkControl({ operationId: 'fixture-operation', socketPath: '/fixture/broker/control.sock',
+    capabilityFile: '/fixture/broker/capability', controlRoot: '/fixture/trusted/r02' }, directory,
+  { workspace: '/work/harness/workspace', runtimeKind: 'standalone-dsh' })
+  const controlled = { projection, options: join(directory, 'options.json'), input: join(directory, 'input.json') }
+  const compose = standaloneCompose(launch, controlled)
+  const { dsh } = compose.services
+  assert.deepEqual(Object.keys(compose.services), ['dsh'])
+  assert.deepEqual(dsh.entrypoint, ['node', '/opt/dsh-adapter/runtime-environment.mts', '/opt/dsh-adapter/sdk-runner.mts'])
+  assert.deepEqual(dsh.command, ['/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'])
+  assert.equal(dsh.environment.HARNESS_SDK_OPTIONS, dsh.command[0])
+  assert.equal(dsh.working_dir, '/work/harness/workspace')
+  assert.equal(dsh.environment.DSH_PERMISSION_MODE, 'read-only')
+  assert.equal(dsh.user, '1234:2345')
+  assert.equal(dsh.read_only, true)
+  assert.ok(dsh.tmpfs.some(mount => mount.startsWith('/tmp:')))
+  assert.ok(!Object.hasOwn(dsh, 'env_file') && !Object.hasOwn(dsh, 'secrets') && !Object.hasOwn(compose, 'secrets'))
+
+  const protectedMounts = dsh.volumes.filter(({ target }) =>
+    target.startsWith('/opt/harness-sdk/') || target.startsWith('/opt/harness-sdk-control/') || target === '/opt/hep-sdk-r02')
+  const allowed = [{ source: controlled.options, target: dsh.command[0] }, { source: controlled.input, target: dsh.command[1] }, ...projection.mounts]
+  assert.deepEqual(protectedMounts, allowed.map(({ source, target }) => ({ type: 'bind',
+    source: source.replaceAll('$', '$$$$'), target, read_only: true, bind: { create_host_path: false } })))
+  const volumeSources = dsh.volumes.map(mount => mount.source)
+  for (const path of [root, dirname(directory), directory, '/fixture/broker', '/fixture/broker/release', join(dirname(directory), 'registration.json')]) {
+    assert.ok(!volumeSources.includes(path))
+  }
+
+  for (const invalid of [{ profile: 'web' }, { writable: true }, { sdkAdapterPath: undefined }]) {
+    assert.throws(() => standaloneCompose({ ...launch, ...invalid }, controlled), /只读 SDK/)
+  }
+  const ordinary = standaloneCompose(launch)
+  assert.deepEqual(Object.keys(ordinary.services), ['home-init', 'dsh'])
+  assert.deepEqual(ordinary.services.dsh.command, ['/var/lib/dsh/standalone/sdk-options.json', '/var/lib/dsh/standalone/input.json'])
+  assert.ok(Object.hasOwn(ordinary.services.dsh, 'env_file'))
+})
 
 test('legacy Schedule profile projects without changing its fixed source and permits only exact HOME migration', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-profile-compat-'))
@@ -71,7 +118,7 @@ test('selected vendored Bundle projects offline and migrates only its controlled
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('existing verification profiles replace the retired MCP module and keep user settings', () => {
+test('验证 HOME 保留可用的来源入口，仅迁移到镜像内实际存在的替代模块', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-mcp-profile-'))
   try {
     const path = join(dir, 'cordis.patch.yml')
@@ -80,8 +127,19 @@ test('existing verification profiles replace the retired MCP module and keep use
     const row = `    name: '${oldUrl}' # 保留行内备注`
     const settings = `# 中文备注 ${oldUrl}\r\n- insert:\r\n  - id: mcp-session-manager\r\n${row}\r\n    config: { sharedToken: saved-value }\r\n`
     writeFileSync(path, settings)
-    migrateVerificationMcpClient(path)
-    migrateVerificationMcpClient(path)
+    const managed = join(dir, 'dsh-managed/mcp-manager')
+    const standalone = join(dir, 'dsh-standalone')
+    mkdirSync(managed, { recursive: true })
+    mkdirSync(standalone)
+    migrateVerificationMcpClient(path, dir)
+    assert.equal(readFileSync(path, 'utf8'), settings)
+    writeFileSync(join(managed, 'index.mjs'), '')
+    writeFileSync(join(standalone, 'mcp-client-manager.js'), '')
+    migrateVerificationMcpClient(path, dir)
+    assert.equal(readFileSync(path, 'utf8'), settings)
+    rmSync(join(managed, 'index.mjs'))
+    migrateVerificationMcpClient(path, dir)
+    migrateVerificationMcpClient(path, dir)
     assert.equal(readFileSync(path, 'utf8'), settings.replace(row, row.replace(oldUrl, newUrl)))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
@@ -130,4 +188,109 @@ test('Schedule compatibility never loads reminder plugins for children or other 
     if (original === undefined) delete process.env.DSH_EVAL_TARGET_PRESET
     else process.env.DSH_EVAL_TARGET_PRESET = original
   }
+})
+
+async function checkCurrentSdkAdapter({ root, adapter, writes, render, v5, compose }) {
+  writes(standaloneSdkAdapterFiles)
+  const current = describeStandaloneSdkAdapter(adapter)
+  assert.equal(current.schemaVersion, 7)
+  assert.equal(verifyStandaloneSdkAdapter(root, current), adapter)
+  assert.equal(standaloneSdkControlPackage(root, current), join(adapter, 'r02'))
+  assert.deepEqual(await render(current), compose)
+  const native = 'r02/lib/contracts.js'
+  writeFileSync(join(adapter, native), 'different R02 contract')
+  assert.throws(() => verifyStandaloneSdkAdapter(root, current), /摘要不符/)
+  writes([native])
+  const other = join(root, 'duplicate-contract.js')
+  linkSync(join(adapter, native), other)
+  assert.throws(() => standaloneSdkControlPackage(root, current), /硬链接/)
+  rmSync(other)
+  const contracts = join(adapter, 'r02/contracts')
+  const external = join(root, 'external-contracts')
+  renameSync(contracts, external)
+  symlinkSync(external, contracts, 'dir')
+  assert.throws(() => standaloneSdkControlPackage(root, current), /子目录必须是实体目录/)
+  rmSync(contracts)
+  renameSync(external, contracts)
+  assert.throws(() => verifyStandaloneSdkAdapter(root, v5), /文件集合不符/)
+  assert.throws(() => verifyStandaloneSdkAdapter(root, { ...current, schemaVersion: 8 }), /清单版本无效/)
+  const ptcRuntime = 'sdk-ptc-runtime.mts'
+  rmSync(join(adapter, ptcRuntime))
+  const previous = describeStandaloneSdkAdapter(adapter, 6)
+  assert.equal(verifyStandaloneSdkAdapter(root, previous), adapter)
+  assert.equal(standaloneSdkControlPackage(root, previous), join(adapter, 'r02'))
+  assert.throws(() => verifyStandaloneSdkAdapter(root, current), /文件集合不符/)
+  writes([ptcRuntime])
+  writes(['r02/lib/unexpected.js'])
+  assert.throws(() => verifyStandaloneSdkAdapter(root, current), /文件集合不符/)
+}
+
+test('SDK Profile 适配保留历史清单，当前只接受 TypeScript Bundle 入口', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-sdk-profile-layout-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const adapter = join(root, standaloneSdkAdapterPath)
+  mkdirSync(adapter, { recursive: true })
+  const writes = names => {
+    for (const name of names) {
+      const file = join(adapter, name)
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, name)
+    }
+  }
+  for (const directory of ['config', 'harness/dsh/workspace', 'harness/dsh/managed', 'harness/dsh/presets']) {
+    mkdirSync(join(root, directory), { recursive: true })
+  }
+  writeFileSync(join(root, 'harness/harness.yaml'), '{}\n')
+  writeFileSync(join(root, 'config/deployment.env'), 'AGENT_ID=zz-test-sdk-profile\nAGENT_PROFILE=sdk\nIMAGE_TAG=dsh:fixture\n')
+  let rendered
+  t.mock.method(console, 'log', json => { rendered = JSON.parse(json).compose })
+  const render = async sdkAdapter => {
+    writeFileSync(join(root, 'manifest.json'), JSON.stringify({ sdkAdapter }))
+    assert.equal(await runStandaloneInstance(root, ['up', '--dry-run', '--host', '127.0.0.1']), 0)
+    assert.equal(statSync(join(root, 'state'), { throwIfNoEntry: false }), undefined)
+    return rendered
+  }
+  const profileMounts = compose => compose.services['home-init'].volumes
+    .filter(mount => mount.target.startsWith('/opt/dsh-standalone/sdk-'))
+  writes([
+    'prepare-verification-home.mjs', 'profile-bundles.mjs', 'runtime-environment.mts',
+    'runtime-packages.mjs', 'sdk-module-links.mts', 'sdk-runner.mts', 'sdk-task.mts',
+  ])
+  const v1 = describeStandaloneSdkAdapter(adapter, 1)
+  assert.equal(verifyStandaloneSdkAdapter(root, v1), adapter)
+  assert.deepEqual(profileMounts(await render(v1)), [])
+  writes(['sdk-preset.mts', 'sdk-profile.patch.yml'])
+  const v2 = describeStandaloneSdkAdapter(adapter, 2)
+  assert.equal(verifyStandaloneSdkAdapter(root, v2), adapter)
+  assert.notEqual(v1.sha256, v2.sha256)
+  const v2Compose = await render(v2)
+  assert.deepEqual(profileMounts(v2Compose).map(mount => [mount.target, mount.read_only]),
+    [['/opt/dsh-standalone/sdk-preset.mts', true], ['/opt/dsh-standalone/sdk-profile.patch.yml', true]])
+
+  rmSync(join(adapter, 'profile-bundles.mjs'))
+  writes(['profile-bundles.mts'])
+  const v3 = describeStandaloneSdkAdapter(adapter, 3)
+  assert.equal(verifyStandaloneSdkAdapter(root, v3), adapter)
+  assert.deepEqual(await render(v3), v2Compose)
+  assert.throws(() => verifyStandaloneSdkAdapter(root, v2), /文件集合不符/)
+  writes(['sdk-control-client.mts'])
+  const v4 = describeStandaloneSdkAdapter(adapter, 4)
+  assert.equal(verifyStandaloneSdkAdapter(root, v4), adapter)
+  assert.notEqual(v3.sha256, v4.sha256)
+  assert.deepEqual(await render(v4), v2Compose)
+  writes(['standalone-bootstrap.js'])
+  const v5 = describeStandaloneSdkAdapter(adapter, 5)
+  assert.equal(verifyStandaloneSdkAdapter(root, v5), adapter)
+  assert.notEqual(v4.sha256, v5.sha256)
+  assert.throws(() => standaloneSdkControlPackage(root, v5), /需要第 6 版/)
+  const compose = await render(v5)
+  for (const service of ['home-init', 'dsh']) {
+    const bootstrap = compose.services[service].volumes.find(mount => mount.target === '/opt/dsh-standalone/standalone-bootstrap.js')
+    assert.deepEqual(bootstrap, { type: 'bind', source: join(adapter, 'standalone-bootstrap.js'),
+      target: '/opt/dsh-standalone/standalone-bootstrap.js', read_only: true, bind: { create_host_path: false } })
+  }
+  writeFileSync(join(adapter, 'standalone-bootstrap.js'), 'different bootstrap')
+  assert.throws(() => verifyStandaloneSdkAdapter(root, v5), /摘要不符/)
+
+  await checkCurrentSdkAdapter({ root, adapter, writes, render, v5, compose })
 })

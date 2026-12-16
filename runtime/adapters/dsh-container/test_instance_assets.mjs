@@ -24,6 +24,16 @@ function fixture(t) {
   return { root, put, contract, manifest, source }
 }
 
+function controlledAssetFixture(t) {
+  const setup = fixture(t)
+  const { root, put, contract, manifest } = setup
+  delete contract.harness_runtime
+  delete manifest.model_policy
+  manifest.adapter_root = import.meta.dirname
+  manifest.business_control = { launch_config_file: put('launch.json', JSON.stringify({ pluginRoot: join(root, 'plugin') })) }
+  return setup
+}
+
 test('托管锁定制品沿用原生路径、网关来源摘要和装载回执，缓存异常拒绝复用', t => {
   const { root, put, contract, manifest } = fixture(t)
   const candidate = join(root, 'source/agents/fixture'), dataRoot = join(root, 'data')
@@ -95,6 +105,141 @@ test('实例固定镜像独立于当前默认镜像，实际切换镜像才改�
   assert.notEqual(source().configuration_digest, before.configuration_digest)
 })
 
+test('受控与反馈插件按实例实际装载的包固定清单和摘要，普通实例不受包变更影响', t => {
+  const { put, root, contract, manifest, source } = controlledAssetFixture(t)
+  for (const file of ['hep-business-runtime/package.json', 'hep-business-runtime/lib/index.js',
+    'hep-business-control-client/package.json', 'hep-business-control-client/lib/core.js', 'hep-business-control-client/lib/index.js',
+    'hep-business-feedback/lib/index.js', 'hep-business-feedback-client/package.json',
+    'hep-business-feedback-client/lib/index.js', 'hep-business-feedback-client/lib/client.js']) {
+    put('plugin/business/packages/' + file, file.endsWith('/package.json') ? '{}' : undefined)
+  }
+  const evidence = 'plugin/business/packages/hep-business-feedback/contracts/evidence.ts'
+  put('plugin/business/packages/hep-business-feedback/package.json', JSON.stringify({
+    files: ['lib', 'contracts'], exports: { './evidence': './contracts/evidence.ts' },
+  }))
+  put(evidence, 'export const fixture = 1')
+  const ordinary = source().digest
+  const patch = (packages) => packages.map(name => '    name: /opt/harness-platform/business/packages/' + name + '/lib/index.js').join('\n')
+  put('business.patch.yml', patch(['hep-business-runtime', 'hep-business-feedback', 'hep-business-feedback-client', 'hep-business-control-client']))
+  const files = () => appliedFiles(contract, manifest, root).filter(file => file.path.includes('/opt/harness-platform/business/'))
+  const installed = files()
+  assert.ok(installed.some(file => file.path.endsWith('/hep-business-feedback-client/lib/client.js')))
+  assert.ok(installed.some(file => file.path.endsWith('/hep-business-control-client/lib/core.js')))
+  assert.ok(installed.some(file => file.path.endsWith('/hep-business-feedback/contracts/evidence.ts')))
+  const fingerprint = source().digest
+  put(evidence, 'export const fixture = 2')
+  assert.notEqual(source().digest, fingerprint)
+  const updatedEvidence = files()
+  put('plugin/business/packages/hep-business-feedback-client/lib/client.js', '反馈客户端第二版')
+  assert.notDeepEqual(files(), updatedEvidence)
+  rmSync(join(root, evidence))
+  assert.throws(files, /缺少证据合同 contracts\/evidence\.ts/)
+  rmSync(join(root, 'business.patch.yml'))
+  assert.equal(source().digest, ordinary)
+})
+
+test('未固定 Runtime 摘要的当前实例不观察旧布局', t => {
+  const { put, root, contract, manifest } = controlledAssetFixture(t)
+  put('plugin/business/host/package.json', '{}')
+  put('plugin/business/host/dist/runtime.js', 'export {}')
+  put('business.patch.yml', '- name: /opt/harness-platform/business/host/dist/runtime.js\n')
+  assert.throws(() => appliedFiles(contract, manifest, root), /当前业务 Runtime 装载需要独立包入口/)
+})
+
+test('重载来源核对沿用当前受管组件，生成配置重写不掩盖组件字节变化', t => {
+  const { put, root, contract, manifest, source } = fixture(t)
+  delete contract.harness_runtime
+  delete manifest.model_policy
+  const bundle = 'a'.repeat(64)
+  Object.assign(manifest, { adapter_root: import.meta.dirname, asset_root: root, business_control: { runtime_bundle: bundle } })
+  const host = `.hep/state/artifacts/managed-runtime/${bundle}/business/host`
+  put(host + '/package.json', '{}')
+  put(host + '/dist/runtime.js', 'export const version = 1')
+  const patch = '- name: /opt/harness-platform/business/host/dist/runtime.js\n'
+  put('business.patch.yml', patch)
+  const before = source()
+  const reloadSource = () => sourceAssets(contract, manifest, root, undefined, false)
+  const fixed = reloadSource()
+  assert.ok(fixed.files.some(file => file.path === '/opt/harness-platform/business/host/dist/runtime.js'))
+  assert.ok(fixed.files.every(file => !file.path.endsWith('/business.patch.yml')))
+  put('business.patch.yml', patch + '  config: { runtimeGeneration: changed }\n')
+  put('model.patch.yml', '# 新的运行配置\n')
+  assert.notEqual(source().digest, before.digest)
+  assert.deepEqual(reloadSource(), fixed)
+  put(host + '/dist/runtime.js', 'export const version = 2')
+  assert.notEqual(reloadSource().digest, fixed.digest)
+})
+
+test('独立业务浏览器插件只在反馈 Profile 装载时进入制品闭包', t => {
+  const { put, root, contract, manifest } = controlledAssetFixture(t)
+  const host = 'business/packages/hep-business-runtime'
+  const browser = 'business/packages/hep-business-feedback-client'
+  for (const pkg of [host, browser]) {
+    put('plugin/' + pkg + '/package.json', '{}')
+    put('plugin/' + pkg + '/lib/index.js', 'export {}')
+  }
+  put('plugin/' + browser + '/lib/client.js', '反馈浏览器第一版')
+  const patchEntry = pkg => '- name: /opt/harness-platform/' + pkg + '/lib/index.js\n'
+  put('business.patch.yml', patchEntry(host))
+  const files = () => appliedFiles(contract, manifest, root).filter(file => file.path.includes('/opt/harness-platform/business/'))
+  const ordinary = files()
+  assert.ok(ordinary.some(file => file.path.includes('/' + host + '/')))
+  assert.ok(ordinary.every(file => !file.path.includes('/' + browser + '/')))
+  put('business.patch.yml', patchEntry(host) + patchEntry(browser))
+  const selected = files()
+  assert.ok(selected.some(file => file.path.endsWith('/' + browser + '/lib/client.js')))
+  put('plugin/' + browser + '/lib/client.js', '反馈浏览器第二版')
+  assert.notDeepEqual(files(), selected)
+  put('business.patch.yml', patchEntry(host))
+  assert.deepEqual(files(), ordinary)
+})
+
+test('R02 冷绑定只随已加载的 Runtime 包计入实例指纹，固定旧清单沿用原文件', t => {
+  const { put, root, contract, manifest, source } = controlledAssetFixture(t)
+  const host = 'business/packages/hep-business-runtime'
+  const control = 'business/packages/hep-business-control-client'
+  const binding = `${control}/contracts/binding.ts`
+  const controlManifest = readFileSync(new URL('../../../packages/runtime/hep-business-control-client/package.json', import.meta.url), 'utf8')
+  assert.equal(JSON.parse(controlManifest).exports['./binding'], './contracts/binding.ts')
+  put(`plugin/${host}/package.json`, '{}')
+  put(`plugin/${host}/lib/index.js`, 'export {}')
+  put(`plugin/${control}/package.json`, controlManifest)
+  put(`plugin/${control}/lib/index.js`, 'export {}')
+  const patchEntry = pkg => `- name: /opt/harness-platform/${pkg}/lib/index.js\n`
+  const ordinary = patchEntry(host)
+  const controlled = ordinary + patchEntry(control)
+  put('business.patch.yml', ordinary)
+  const ordinaryDigest = source().digest
+  put(`plugin/${binding}`, 'export const binding = 1\n')
+  assert.equal(source().digest, ordinaryDigest)
+  assert.ok(appliedFiles(contract, manifest, root).every(file => !file.path.includes(`/${control}/`)))
+  put('business.patch.yml', controlled)
+  const first = source()
+  assert.ok(first.files.some(file => file.path === `/opt/harness-platform/${binding}`
+    && file.sha256 === createHash('sha256').update('export const binding = 1\n').digest('hex')))
+  put(`plugin/${binding}`, 'export const binding = 2\n')
+  assert.notEqual(source().digest, first.digest)
+  rmSync(join(root, 'plugin', binding))
+  assert.throws(() => appliedFiles(contract, manifest, root), /缺少.*contracts\/binding\.ts/)
+  put('business.patch.yml', ordinary)
+  assert.equal(source().digest, ordinaryDigest)
+
+  const prior = 'b'.repeat(64)
+  const prefix = `.hep/state/artifacts/managed-runtime/${prior}`
+  put(`${prefix}/${host}/package.json`, '{}')
+  put(`${prefix}/${host}/lib/index.js`, 'export {}')
+  put(`${prefix}/${control}/package.json`, JSON.stringify({ files: ['lib'], exports: { './contracts': './lib/contracts.js' } }))
+  put(`${prefix}/${control}/lib/index.js`, 'export {}')
+  put(`${prefix}/${control}/lib/contracts.js`, 'export const original = true\n')
+  Object.assign(manifest, { asset_root: root, business_control: { runtime_bundle: prior } })
+  put('business.patch.yml', controlled)
+  const historical = source()
+  assert.ok(historical.files.some(file => file.path === `/opt/harness-platform/${control}/lib/contracts.js`))
+  assert.ok(historical.files.every(file => file.path !== `/opt/harness-platform/${binding}`))
+  put(`plugin/${binding}`, 'export const binding = 3\n')
+  assert.deepEqual(source(), historical)
+})
+
 test('复用评测实例要求来源、角色、模型和真实装载一致', t => {
   const { root, put, contract, manifest, source } = fixture(t)
   Object.assign(contract, { source_id: manifest.source_id, agent_id: 'demo', preset_id: 'demo' })
@@ -155,15 +300,17 @@ test('平台站点变化保持托管业务装载摘要，普通助手仍核对�
   assert.equal(source().digest, managed.digest)
 })
 
-test('适配层实际装载的固定模型配置与引导配置变化进入摘要', t => {
+test('适配层实际装载的固定模型配置、引导配置和 Profile 核验进入摘要', t => {
   const { root, put, contract, manifest, source } = fixture(t)
   delete contract.harness_runtime; delete manifest.model_policy
   manifest.adapter_root = join(root, 'adapter')
-  const files = ['runtime-compat/index.js', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'profile-bundles.mjs', 'profile-bundle-load.mjs', 'instance-assets.ts', 'instance-load.patch.yml',
+  const files = ['runtime-compat/index.js', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'profile-bundles.mts', 'profile-bundle-load.mts', 'instance-assets.ts', 'instance-load.patch.yml',
     'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
     'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json']
   for (const file of files) put(`adapter/${file}`)
-  for (const file of ['runtime-model.patch.yml', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json']) {
+  const verifier = '/opt/dsh-adapter/profile-bundle-load.mts'
+  assert.ok(appliedFiles(contract, manifest, root).some(file => file.path === verifier))
+  for (const file of ['runtime-model.patch.yml', 'profile-bundle-load.mts', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json']) {
     const before = source().digest; put(`adapter/${file}`, 'changed'); assert.notEqual(source().digest, before, file)
   }
 })

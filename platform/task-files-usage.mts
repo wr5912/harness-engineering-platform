@@ -1,11 +1,11 @@
 import { lstatSync, readdirSync, readlinkSync, readFileSync } from 'node:fs'
-import { workspaceIdentity } from './plugin/src/workspace.ts'
+import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
+import { managedState, ownsPort } from '../packages/tooling/hep-deploy/platform-lifecycle.mts'
+import { readUpdateActivity } from '../packages/tooling/hep-deploy/update-activity.mts'
 
 export async function managerTasksIdle(dataRoot: string): Promise<number | false> {
-  const { managedState, ownsPort } = await import('./lifecycle.mts')
   const state = managedState(dataRoot)
   if (!state || !ownsPort(state.pid, state.host, state.port)) throw new Error('无法核对运行中的管理平台')
-  const { readUpdateActivity } = await import('./deploy/update.mts')
   const busy = await readUpdateActivity({ programRoot: state.programRoot, dataRoot }, state, workspaceIdentity(dataRoot).id)
   return managedState(dataRoot)?.pid === state.pid && busy.length === 0 ? state.pid : false
 }

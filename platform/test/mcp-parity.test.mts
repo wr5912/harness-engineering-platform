@@ -4,8 +4,8 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test, { type TestContext } from 'node:test'
-import { checkMcpConnectionParity } from '../check/mcp-parity.mts'
-import { isolatedWorkspace } from '../testkit/index.mts'
+import { checkMcpConnectionParity } from '../../scripts/check/mcp-parity.mts'
+import { isolatedWorkspace } from '../../tests/support/testkit.mts'
 
 const current = `export function connectionIssue(server: {url?: string; specUrl?: string}) {
   if (!server.url && !server.specUrl) return '需要服务地址'
@@ -24,7 +24,7 @@ function fixture(t: TestContext) {
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, text)
   }
-  write(join(program, 'plugins/mcp-manager/connection.ts'), current)
+  write(join(program, 'packages/host/hep-mcp/contracts/connection-readiness.ts'), current)
   write(join(business, 'manifest.yaml'), 'agents: [{agent_id: weather, path: agents/weather, status: active}]\n')
   write(copy, relaxedCopy)
   const expected = [{ case: 'native-no-address', platform: 'blocked', business: 'ready' }]
@@ -60,7 +60,7 @@ test('C-CON-07 普通 hep check 对已过期副本返回非零', t => {
   f.write(join(f.program, '.hep/checks.json'), '{"checks":["C-CON-07"]}')
   const init = spawnSync('git', ['init', '-q', f.program], { encoding: 'utf8' })
   assert.equal(init.status, 0, init.stderr)
-  const cli = fileURLToPath(new URL('../hep.mts', import.meta.url))
+  const cli = fileURLToPath(new URL('../../apps/cli/hep.mts', import.meta.url))
   const result = spawnSync(process.execPath, [cli, 'check', '--point', 'L', '--id', 'C-CON-07', '--root', f.program, '--json'], {
     env: { ...process.env, ...f.env, HARNESS_BUSINESS_AGENTS_ROOT: f.business }, encoding: 'utf8', timeout: 10000,
   })

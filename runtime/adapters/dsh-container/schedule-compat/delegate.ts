@@ -11,7 +11,6 @@ const Native = await import(pathToFileURL('/opt/dsh/packages/subagent/tool-subag
 export const name = 'legacy-foreground-delegate'
 export const inject = [...Native.inject, 'agentPresets']
 
-/** 用公开的原生子 Preset 与 caller activation 保留已固定旧 Harness 的前台委派合同。 */
 export async function apply(ctx: any, config: any) {
   if (!Object.hasOwn(config, 'persona') && !Object.hasOwn(config, 'toolFilter')) {
     return Native.apply(ctx, Native.Config(config))
@@ -76,7 +75,6 @@ export async function apply(ctx: any, config: any) {
       try {
         const result = await run.result
         if (result.stopReason !== 'completed') throw new Error(`Subagent stopped: ${result.stopReason}`)
-        // 新原生生命周期以 childId 为稳定身份；仅在旧 foreground 回执中使用 runId 字段。
         return { kind: 'foreground', runId: run.childId, output: result.output }
       } catch (error) {
         executionError = error

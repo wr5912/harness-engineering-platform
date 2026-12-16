@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
-import { composeProcessEnvironment } from './instance-compose.mts'
+import { composeProcessEnvironment } from '../../../packages/host/hep-context/contracts/docker-process-environment.ts'
 
 export type SdkContainerObservation = { state: string; stopped: boolean | null }
 
@@ -27,7 +27,7 @@ export async function observeSdkContainer(name: string, project: string, target:
 
 /** 信号和 Compose 退出码均不能替代 SDK 结果与实际容器观察。 */
 export function sdkExecutionStatus(stopping: boolean, code: number, result: any, container: SdkContainerObservation): string {
-  if (stopping) return container.stopped === true ? 'stopped' : 'unknown'
+  if (stopping || result?.status === 'stopped') return container.stopped === true ? 'stopped' : 'unknown'
   if (code === 0 && result?.status === 'completed') return 'completed'
   if (result?.status === 'failed') return 'failed'
   return 'unknown'

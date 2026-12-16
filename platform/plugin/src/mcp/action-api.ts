@@ -1,8 +1,5 @@
-export type Soc = ((connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, expected?: string) => Promise<any>) & {
-  fingerprint?: (connection: string) => string
-  describe?: (connection: string, operation: string, signal: AbortSignal) => Promise<any>
-  propose?: (input: any, signal: AbortSignal) => Promise<any>
-}
+import type { Soc } from '../../../../packages/host/hep-mcp/contracts/composition-runtime.ts'
+export type { Soc } from '../../../../packages/host/hep-mcp/contracts/composition-runtime.ts'
 
 export function api(soc: Soc, config: any, context: any) {
   return async (alias: string, operation: string, args: Record<string, any>, read = false) => {

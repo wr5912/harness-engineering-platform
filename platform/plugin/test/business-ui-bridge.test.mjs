@@ -3,17 +3,17 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, request as httpRequest } from 'node:http'
 import { createRequire, registerHooks } from 'node:module'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
-import { businessAgentPath } from '../src/workspace.ts'
+import { businessAgentsRoot } from '../../../packages/host/hep-context/contracts/workspace.ts'
 
 // 直接装载业务唯一源码；只为其缺省的裸包依赖解析到已有真实锁定包，不改源码或构建 lib。
 const assetRoot = process.env.HARNESS_ASSET_ROOT
 assert.ok(assetRoot, '通过 source platform/tool-env.sh 定位真实业务仓')
-const bridgeRoot = dirname(businessAgentPath(assetRoot, 'security-operations-expert', 'dsh/managed/dsh-ui-html/lib/bridge.js'))
+const bridgeRoot = join(businessAgentsRoot(assetRoot), 'agents/security-operations-expert/dsh/managed/dsh-ui-html/lib')
 const require = createRequire(import.meta.url)
 const dependencies = {
   '@deepseek-ai/dsh-llm': require.resolve('@deepseek-ai/dsh-llm'),
@@ -33,6 +33,7 @@ try {
 const { BRIDGE_PATH, STATUS_PATH, EVENT_VERSION, DEFAULT_MAX_EVENT_BYTES, isLoopbackAddress } = protocol
 const API_STATUS = '/api/dsh-ui-html/status', API_EVENT = '/api/dsh-ui-html/event'
 const BASE_PATH = '/agents/security-operations-expert/instances/ui-bridge-fixture'
+const FIXTURE_HOP_HEADER = 'x-harness-fixture-gateway-hop', GATEWAY_PEER = '192.0.2.20'
 const sessionId = 'ui-bridge-fixture-session', digest = 'a'.repeat(64)
 const draft = () => ({ session: sessionId, preview_digest: digest, draft_rows: [{ row_id: 'fixture-row', ip: '192.0.2.10', name: '边界夹具' }] })
 const event = (uiId, name = 'asset-table:draft', payload = draft()) => ({ v: EVENT_VERSION, uiId, name, payload })
@@ -54,6 +55,12 @@ async function fixture(t, { runtime = 'none', requiresAuth = false } = {}) {
     for (const { message } of messages) globalThis[Symbol.for('dsh.ui-html.receipts')]?.delete(message.source?.dshUiReceipt)
   })
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+  ctx.webServer.server.prependListener('request', req => {
+    if (req.headers[FIXTURE_HOP_HEADER] !== '1') return
+    delete req.headers[FIXTURE_HOP_HEADER]
+    // 宿主可能归一化环回 TCP 源地址。在夹具入口设置接收端观察的代理 peer。
+    Object.defineProperty(req.socket, 'remoteAddress', { configurable: true, value: GATEWAY_PEER })
+  })
   await ctx.plugin({ name: 'ui-bridge-agent-boundary', apply(inner) {
     inner.provide('agents', { get(id) {
       agentLookups.push(id)
@@ -102,8 +109,9 @@ async function fixture(t, { runtime = 'none', requiresAuth = false } = {}) {
     headers.host = upstreamOrigin.host
     headers['x-forwarded-host'] = publicOrigin.host
     headers['x-forwarded-proto'] = publicOrigin.protocol.slice(0, -1)
+    headers[FIXTURE_HOP_HEADER] = '1'
     const upstream = httpRequest(new URL(url.pathname.slice(BASE_PATH.length) + url.search, upstreamOrigin), {
-      method: req.method, headers, localAddress: '127.0.0.2', agent: false,
+      method: req.method, headers, agent: false,
     }, response => { res.writeHead(response.statusCode, response.headers); response.pipe(res) })
     upstream.on('error', error => { if (!res.headersSent) res.writeHead(502).end(error.message); else res.destroy(error) })
     req.pipe(upstream)
@@ -123,9 +131,9 @@ async function fixture(t, { runtime = 'none', requiresAuth = false } = {}) {
     provideRuntime, settleManaged, managedLifecycle }
 }
 
-test('未受管桥保留 loopback 默认；真实网关非 loopback 请求及 caller 自报可信均拒绝', async t => {
+test('未受管桥保留环回默认，代理夹具的非环回请求及调用方自报可信均拒绝', async t => {
   const f = await fixture(t)
-  assert.equal(isLoopbackAddress('127.0.0.2'), false, '真实代理源地址必须命中原故障分支')
+  assert.equal(isLoopbackAddress(GATEWAY_PEER), false, '代理夹具必须命中非环回分支')
   const direct = await fetch(new URL(STATUS_PATH, f.upstreamOrigin))
   assert.equal(direct.status, 200, '真实桥已启用，不能用未注册路由伪造拒绝')
   expectReply(await f.send(STATUS_PATH), 403, 'forbidden', 'not-loopback')
@@ -153,8 +161,9 @@ for (const requiresAuth of [false, true]) test(`受管 API 仅支持共享实例
     assert.match(blocked.body.message, /共享/)
   } else assert.equal(status.body.bridgeEnabled, true)
   const observed = f.managedRequests.at(-1)
-  assert.equal(observed.peer, '127.0.0.2')
+  assert.equal(observed.peer, GATEWAY_PEER)
   assert.equal(isLoopbackAddress(observed.peer), false)
+  assert.equal(observed.headers[FIXTURE_HOP_HEADER], undefined)
   assert.equal(observed.headers.host, f.upstreamOrigin.host)
   assert.equal(observed.headers['x-forwarded-host'], f.publicOrigin.host)
   assert.equal(observed.headers['x-forwarded-proto'], 'http')

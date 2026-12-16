@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { assertAssetPath, BOOTSTRAP_ENV } from '../src/tasks/files.ts'
+import { assertAssetPath, BOOTSTRAP_ENV } from '../../../packages/host/hep-assets/contracts/candidate-files.ts'
 
 const program = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const template = readFileSync(join(program, 'runtime/adapters/dsh-container/verification-home-controls/locked-bootstrap.env'))

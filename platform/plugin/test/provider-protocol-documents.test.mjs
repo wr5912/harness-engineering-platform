@@ -7,7 +7,7 @@ import test from 'node:test'
 import {build} from 'esbuild'
 
 const output = mkdtempSync(join(tmpdir(), 'provider-protocol-test-'))
-await build({entryPoints: [new URL('../src/business-control/protocol-documents.ts', import.meta.url).pathname], outfile: join(output, 'protocols.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent'})
+await build({entryPoints: [new URL('../../../packages/host/hep-business-control/src/protocol-documents.ts', import.meta.url).pathname], outfile: join(output, 'protocols.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent'})
 const {readProviderProtocol} = await import(`file://${join(output, 'protocols.mjs')}`)
 test.after(() => rmSync(output, {recursive: true, force: true}))
 const root = resolve(new URL('../../../', import.meta.url).pathname)

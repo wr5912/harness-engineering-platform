@@ -1,4 +1,3 @@
-/** 在官方 SDK 创建根 Agent 时装载版本固定的业务 Preset。 */
 export const name = 'harness-sdk-preset'
 export const inject = ['agentPresets', 'sessionProjections']
 

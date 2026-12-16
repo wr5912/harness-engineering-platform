@@ -1,31 +1,26 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
+import * as access from '../../../packages/host/hep-instances/src/external/access.ts'
+import * as external from '../../../packages/host/hep-instances/src/external/index.ts'
+import * as registry from '../../../packages/host/hep-instances/src/external/registry.ts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
+import { HttpRiskAssessmentProvider } from '../../../packages/provider/hep-assessment-provider/contracts/http-assessment.ts'
 
-const buildRoot = mkdtempSync(join(tmpdir(), 'external-build-'))
-await build({ entryPoints: ['src/instances/external/index.ts'], outfile: join(buildRoot, 'external.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-await build({ entryPoints: ['src/instances/external/registry.ts'], outfile: join(buildRoot, 'registry.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-await build({ entryPoints: ['src/instances/external/access.ts'], outfile: join(buildRoot, 'access.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-await build({ entryPoints: ['src/business-control/providers.ts'], outfile: join(buildRoot, 'providers.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-const external = await import(`file://${join(buildRoot, 'external.mjs')}`)
-const registry = await import(`file://${join(buildRoot, 'registry.mjs')}`)
-const access = await import(`file://${join(buildRoot, 'access.mjs')}`)
-const { HttpRiskAssessmentProvider } = await import(`file://${join(buildRoot, 'providers.mjs')}`)
 const { WebSocketServer } = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-gateway/package.json'))('ws')
-process.on('exit', () => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }, signal = () => new AbortController().signal
 const caller = (subjectId = 'A') => ({ subjectId, source: 'test-provider', expiresAt: new Date(Date.now() + 60000).toISOString() })
 let serial = 0
 async function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'external-instance-')); mkdirSync(join(root, 'config'))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-external-instance-')
+  t.after(overrideProgramRoot(program))
+  mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], untouched: { preserved: true } }))
   const calls = [], sessionRows = new Map()
   const upstream = createServer(async (req, res) => {
@@ -71,7 +66,7 @@ async function fixture(t) {
     if (frame.type === 'open' && frame.endpoint === 'workspace/follow') ws.send(JSON.stringify({ type: 'item', streamId: frame.streamId, value: { type: 'baseline', value: { items: [{ workspaceId: 'native-workspace', title: '原生工作区', path: '/workspace' }], archivedSessionIds: [], pinnedSessionIds: [] } } }))
   })))
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening')
-  t.after(() => { for (const ws of streams.clients) ws.terminate(); streams.close(); upstream.closeAllConnections(); upstream.close(); rmSync(root, { recursive: true, force: true }) })
+  t.after(() => { for (const ws of streams.clients) ws.terminate(); streams.close(); upstream.closeAllConnections(); upstream.close() })
   const endpoint = `http://127.0.0.1:${upstream.address().port}`, handler = external.createExternalInstancesHandler(root)
   async function rpc(action, payload = {}) { const result = await handler(action, payload, signal(), owner); if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code }); return result.value }
   const revision = () => registry.externalInstances(root).revision
@@ -107,7 +102,7 @@ test('文件模式在读取审计归档前拒绝不存在或已移除的接入�
   const f = await fixture(t)
   await f.save()
   await f.mutate('remove')
-  const records = join(f.root, '.local', 'external-instances', 'records')
+  const records = join(f.root, '.hep/state', 'external-instances', 'records')
   rmSync(records, { recursive: true })
   writeFileSync(records, '')
 

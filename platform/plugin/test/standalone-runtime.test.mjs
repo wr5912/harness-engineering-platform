@@ -1,14 +1,43 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, readlinkSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dump, load, FAILSAFE_SCHEMA, Type } from 'js-yaml'
+import { standaloneBootstrap } from './fixtures/standalone-bootstrap.mjs'
+import { readStandaloneConfig, validateStandaloneConfig, writeStandaloneConfig } from '../../../runtime/adapters/dsh-container/standalone/config.mts'
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
-import { initializeStandalone, configureStandalone, configureMcpConnection, projectManagedPatch, prepareStandaloneSdk } from '../src/standalone/bootstrap.ts'
-import { readStandaloneConfig, validateStandaloneConfig, writeStandaloneConfig } from '../src/standalone/config.ts'
+const { initializeStandalone, configureStandalone, configureMcpConnection, projectManagedPatch, prepareStandaloneSdk } = standaloneBootstrap
+
+test('独立 Profile 排除平台与托管插件的正式入口和历史别名，保留业务插件', () => {
+  const retained = [
+    { id: 'native-mcp-client', name: '@deepseek-ai/dsh-mcp-client', config: { enabled: true } },
+    { id: 'custom-runtime', name: '@business-team/hep-business-runtime' },
+    { id: 'custom-feedback', name: '@business-team/business-feedback/runtime' },
+    { id: 'custom-local', name: '/opt/dsh-managed/hep-policy-http-compat.mjs' },
+  ]
+  const omitted = [
+    { id: 'hep-web', disabled: false },
+    { id: 'renamed-host-mcp', name: '@harness-engineering-platform/hep-mcp' },
+    { id: 'renamed-business-control', name: '@harness-engineering-platform/hep-business-control-client/dsh-adapter' },
+    { id: 'renamed-business-feedback', name: '@harness-engineering-platform/business-feedback/runtime' },
+    { id: 'old-business-host-package', name: '@harness-engineering-platform/business-host/runtime' },
+    { id: 'old-business-control-package', name: '@harness-engineering-platform/business-control/dsh-adapter' },
+    { id: 'old-business-host-file', name: 'business/host/dist/runtime.js' },
+    { id: 'old-business-control-file', name: '/opt/archive/business/control/dist/dsh-adapter.js' },
+    { id: 'old-business-feedback-file', name: 'file:///opt/Program%20Bundle/business/feedback/dist/runtime.js' },
+    { id: 'renamed-feedback-client', name: 'file:///opt/Program%20Bundle/packages/client/hep-business-feedback-client/lib/index.js' },
+    { id: 'renamed-managed-runtime', name: 'business/packages/hep-business-runtime/lib/index.js' },
+    { id: 'hep-assessment-local', disabled: false },
+    { id: 'legacy-provider', name: '@harness-engineering-platform/hep-policy-http' },
+    { id: 'renamed-debug-mcp', name: 'file:///opt/harness-native-mcp/index.mjs' },
+  ]
+  assert.deepEqual(projectManagedPatch(dump([{ insert: [...omitted, ...retained] }])), [{ insert: retained }])
+  assert.deepEqual(projectManagedPatch(dump([{ insert: omitted }])), [])
+})
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'standalone-runtime-'))
@@ -252,16 +281,43 @@ test('已有安装升级移除嵌入执行配置，恢复远程连接并保留�
   const f = fixture(t)
   initializeStandalone(f)
   const current = readStandaloneConfig(f.home)
-  const legacy = { ...current, compositions: { flows: ['old-flow'] }, extensions: ['old-runtime'], fixedBindings: [], mcp: { ...current.mcp, servers: [{ id: 'platform-compositions', url: 'http://localhost/embedded' }], groups: [{ id: 'local-executor', members: [{ serverId: 'platform-compositions' }] }], mountServerIds: ['local-executor'] } }
+  const direct = { id: 'direct', enabled: true, url: 'https://saved.invalid/mcp', tools: { mode: 'selected', names: ['status'] } }
+  const bound = { id: 'bound', enabled: true, url: 'https://published.invalid/hep/mcp/groups/bound/v2', tools: { mode: 'all', names: [] } }
+  const retainedGroup = { id: 'saved-group', members: [{ serverId: direct.id, names: ['status'] }] }
+  const nativeGroup = { id: 'native-group', members: [{ serverId: bound.id, names: ['read'] }] }
+  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify({ ...f.seed, mcp: { ...f.seed.mcp, servers: [bound] } }))
+  writeFileSync(join(f.root, 'assets/managed/agent.patch.yml'), dump([{ id: 'mcp-session-manager', config: {
+    servers: [
+      { id: direct.id, url: 'https://stale.invalid/mcp' },
+      { id: 'group-one', url: 'http://platform.test/mcp/groups/group-one/v2' },
+      { id: bound.id, url: '/mcp/groups/bound/v2' },
+      { id: 'unbound', url: '/mcp/groups/unbound/v2' },
+    ],
+    groups: [nativeGroup],
+  } }]))
+  const legacy = {
+    ...current, compositions: { flows: ['old-flow'] }, extensions: ['old-runtime'], fixedBindings: [],
+    mcp: {
+      ...current.mcp,
+      servers: [{ id: 'platform-compositions', url: 'http://localhost/embedded' }, direct],
+      groups: [{ id: 'local-executor', members: [{ serverId: 'platform-compositions' }] }, retainedGroup],
+      mountServerIds: ['local-executor', direct.id, 'platform-compositions', retainedGroup.id, 'missing', bound.id, 'unbound'],
+    },
+  }
   writeFileSync(join(f.home, 'standalone/config.json'), JSON.stringify(legacy))
   writeFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), '# 用户原生模型\n[]\n')
   mkdirSync(join(f.home, 'sessions'), { recursive: true })
   writeFileSync(join(f.home, 'sessions/retained.json'), '{"id":"retained"}')
   assert.equal(initializeStandalone(f).initialized, false)
   const migrated = readStandaloneConfig(f.home)
-  assert.deepEqual(migrated.mcp.servers.map(row => row.id), ['group-one'])
-  assert.equal(migrated.mcp.servers[0].url, 'http://platform.test/mcp/groups/group-one/v2')
-  assert.deepEqual(migrated.mcp.groups, [])
+  assert.deepEqual(migrated.mcp.servers, [
+    direct,
+    { id: 'group-one', enabled: true, url: 'http://platform.test/mcp/groups/group-one/v2', tools: { mode: 'all', names: [] } },
+    bound,
+    { id: 'unbound', enabled: false, tools: { mode: 'all', names: [] } },
+  ])
+  assert.deepEqual(migrated.mcp.groups, [retainedGroup, nativeGroup])
+  assert.deepEqual(migrated.mcp.mountServerIds, [direct.id, retainedGroup.id, bound.id, 'unbound'])
   assert.equal('compositions' in migrated, false)
   assert.equal('extensions' in migrated, false)
   assert.equal('fixedBindings' in migrated, false)
@@ -371,19 +427,41 @@ test('SDK 独立环境使用原生SDK组合和固定Preset，初始化及重配�
   assert.equal(options.profile, 'sdk')
   assert.equal(options.provider, 'api')
   assert.equal(options.model, 'model-a')
+  assert.equal(options.reasoningEffort, 'off')
   assert.equal(JSON.stringify(options).includes('fixture-value'), false)
   assert.deepEqual(JSON.parse(readFileSync(join(f.home, 'standalone/sdk-options.json'), 'utf8')), options)
   assert.equal(existsSync(join(f.home, 'sessions')), false)
   const config = join(f.root, 'new-model.json')
-  writeFileSync(config, JSON.stringify({ defaultModel: { provider: 'new-api', model: 'new-model' } }))
+  writeFileSync(config, JSON.stringify({ defaultModel: { provider: 'new-api', model: 'new-model', reasoningEffort: 'high' } }))
   await configureStandalone(config, f)
   assert.equal(prepareStandaloneSdk(f).model, 'new-model')
+  assert.equal(prepareStandaloneSdk(f).reasoningEffort, 'high')
   writeFileSync(join(f.root, 'sdk/example.ts'), 'export const example = "更新后的原生 SDK 示例"\n')
   assert.equal(initializeStandalone(f).initialized, false)
   const { example } = await import(pathToFileURL(join(f.home, 'standalone/sdk-app/example.ts')).href)
   assert.equal(example, '更新后的原生 SDK 示例')
   assert.equal(prepareStandaloneSdk(f).model, 'new-model')
+  assert.equal(prepareStandaloneSdk(f).reasoningEffort, 'high')
   assert.equal(existsSync(join(f.home, 'standalone/input.json')), false)
+
+  writeFileSync(join(f.home, 'standalone/sdk-app/example.ts'), `
+    import { readFileSync } from 'node:fs'
+    const options = JSON.parse(readFileSync(process.env.HARNESS_SDK_OPTIONS, 'utf8'))
+    console.log(JSON.stringify({ input: process.argv[2], reasoningEffort: options.reasoningEffort }))
+  `)
+  const stagedInput = join(f.home, 'standalone/input.json')
+  const runExample = () => spawnSync(process.execPath, ['--import', new URL('./fixtures/standalone-bootstrap.mjs', import.meta.url).href,
+    fileURLToPath(new URL('../../../runtime/adapters/dsh-container/standalone/bootstrap.mts', import.meta.url)), 'sdk-example-file'],
+  { env: { ...process.env, STANDALONE_ROOT: f.root, DSH_HOME: f.home }, encoding: 'utf8', timeout: 10000 })
+  writeFileSync(stagedInput, JSON.stringify({ input: '复核当前任务。' }))
+  const executed = runExample()
+  assert.equal(executed.status, 0, executed.stderr)
+  assert.deepEqual(JSON.parse(executed.stdout), { input: '复核当前任务。', reasoningEffort: 'high' })
+  writeFileSync(stagedInput, JSON.stringify({ input: '复核当前任务。', session_id: 'fixture-session' }))
+  const rejected = runExample()
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /示例仅接受输入文本/)
+  assert.equal(rejected.stdout, '')
 })
 
 test('已有内嵌组合配置迁移为原生客户端，重配不再保存组合或派生服务', async t => {

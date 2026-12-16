@@ -3,11 +3,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
-import { build } from 'esbuild'
-
-const compiled = await build({ entryPoints: [new URL('../src/business-control/providers.ts', import.meta.url).pathname],
-  bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent' })
-const { HttpRiskAssessmentProvider } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`)
+import { HttpRiskAssessmentProvider } from '../../../packages/provider/hep-assessment-provider/contracts/http-assessment.ts'
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const request = () => ({
   context: { requestId: 'request-a', subject: { id: 'subject-a', kind: 'human', identitySource: 'https://identity.example' },

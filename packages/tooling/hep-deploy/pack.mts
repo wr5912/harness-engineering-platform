@@ -1,0 +1,470 @@
+import { userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
+import { assertPackagedNativePnpm } from './build/build-env.mts'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { bundledGlibcWarnings, copyTree, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
+import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
+import { assertGitBundle, collectSystemGit } from './git.mts'
+import { verifyDockerResourceFiles } from './docker-resources.mts'
+import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImageInfo } from './image.mts'
+import { inspectDataRoot } from './data.mts'
+import { snapshotRepository } from './repository.mts'
+import { collectPlatformKnowledge } from './knowledge/platform.mts'
+import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
+import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
+import { legacyManagementHostBundle, managementHostBundle, managementHostBundleInputs, managementHostLink } from './profile/management-host-bundle.mts'
+import { packWorkspace } from './workspace.mts'
+import { businessArtifactStoreDirectory } from './agent/artifact-groups.mts'
+import { managedProjectionDirectory } from '../../../runtime/adapters/dsh-container/managed-artifacts.mts'
+import { stageManagedRuntimeLinks } from '../../../runtime/adapters/dsh-container/runtime-bundle.mts'
+import { installedBusinessBuildDirectory } from './business-build.mts'
+import { compileProgramArtifacts } from './compiled-artifacts.mts'
+import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
+import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { bundlePaths, deployToolDirectoryForManifest, programCliLayout, programDeployLayout } from './bundle-layout.mts'
+import { copyPostgresImage } from './postgres-image.mts'
+import { copyBrowserTools } from './browser-image.mts'
+import { assertOfflineManagerProfileDependencies, assertOfflineProgramDependencies, managerProfileAssets, managerProfileProject,
+  managerSkillProject, offlineManagerSkillModules, programDependencyProjects } from './program-dependencies.mts'
+import { frozenCompositionSourceDirectory } from '../../host/hep-mcp/contracts/lfx-source-lock.ts'
+import { lfxHistoricalRuntimePath, lfxRuntimeDirectory, lfxRuntimeResourcePath } from '../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
+import { assertBundledManagerWorkspace } from './manager-workspace-state.mts'
+import { COMPOSITION_SERVICE_ID } from '../../host/hep-mcp/contracts/connections.ts'
+import { decode } from '../../host/hep-mcp/contracts/configuration-codec.ts'
+import { nativePlugins, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
+import { linkNativeManagementPackagePeers } from './profile/native-package-links.mts'
+
+export interface PackOptions {
+  programRoot: string
+  out: string
+  dataRoot?: string
+  assetsDir?: string
+  artifactsDir?: string
+  knowledgeDir?: string
+  imageArchive?: string
+  imageTag?: string
+  imageId?: string
+  imageFingerprint?: string
+  includeImage: boolean
+  includeData: boolean
+  allowDirty: boolean
+  includeWorkingTree?: boolean
+  keepStaging: boolean
+  arch: Arch
+}
+
+export function loadPackFrozenCompositions(program: string, directory = deployToolDirectoryForManifest({ schemaVersion: 1,
+  package: { deployLayout: programDeployLayout(program, true) } })) {
+  linkNativeManagementPackagePeers(program)
+  const require = createRequire(join(program, 'package.json'))
+  return require(join(program, directory, 'frozen-compositions.mts')) as typeof import('./frozen-compositions.mts')
+}
+
+function versionOf(programRoot: string): string {
+  const path = join(programRoot, 'VERSION.md')
+  if (!existsSync(path)) return 'unknown'
+  const match = readFileSync(path, 'utf8').match(/`(\d+\.\d+\.\d+)`/)
+  return match ? match[1] : 'unknown'
+}
+
+function commitOf(programRoot: string): { commit: string; dirty: boolean } {
+  try {
+    const commit = run('git', ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
+    const dirty = run('git', ['-C', programRoot, 'status', '--porcelain']).trim().length > 0
+    return { commit, dirty }
+  } catch {
+    return { commit: 'unknown', dirty: true }
+  }
+}
+
+function releaseWarnings(programRoot: string, programCommit: string, dirty: boolean,
+                         dataRepository?: ReturnType<typeof snapshotRepository>,
+                         workspace?: Manifest['workspace']): string[] {
+  const warnings: string[] = []
+  if (dirty) warnings.push('程序仓工作树存在未提交改动；manifest 记录 HEAD 快照和 dirty=true')
+  if (dataRepository?.dirty) warnings.push('数据仓工作树存在未提交改动；manifest 记录数据仓 dirty=true')
+  for (const repository of workspace?.repositories ?? []) {
+    if (repository.dirty) warnings.push(`工作区仓库 ${repository.name} 存在未提交改动；仅记录 dirty，不阻止打包`)
+  }
+  const root = dirname(programRoot)
+  const layout = existsSync(join(root, '.hep/sources.json')) ? '.hep' : '.hep-lab'
+  const lockPath = join(root, layout, 'workspace.lock.yaml')
+  if (!existsSync(lockPath)) return warnings
+  try {
+    const load = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml').load as (text: string) => unknown
+    const lock = load(readFileSync(lockPath, 'utf8')) as { repositories?: Record<string, { commit?: string }> }
+    const sources: Record<string, string | undefined> = {
+      workspace: workspace?.repositories.find(item => item.name === 'control')?.commit,
+      platform: programCommit,
+      data: dataRepository?.commit,
+      platform_manager_dsh_home: workspace?.repositories.find(item => item.name === 'manager-home')?.commit,
+      business_agents: workspace?.repositories.find(item => item.name === 'business')?.commit,
+    }
+    for (const [name, expected] of Object.entries(lock.repositories ?? {})) {
+      const actual = sources[name]
+      if (typeof expected?.commit === 'string' && actual && expected.commit !== actual) {
+        warnings.push(`workspace lock 的 ${name}=${expected.commit} 与实际 ${actual} 不同；仅记录 warning`)
+      }
+    }
+  } catch (error) {
+    warnings.push(`workspace lock 无法读取（${error instanceof Error ? error.message : String(error)}）；仅记录 warning`)
+  }
+  return warnings
+}
+
+function copyAsset(source: string, target: string): void {
+  mkdirSync(dirname(target), { recursive: true })
+  // 打包暂存只读；同一文件系统复用离线资源的 inode，避免重复复制大安装树。
+  if (statSync(source).dev === statSync(dirname(target)).dev) {
+    try { run('/bin/cp', ['-al', '--', source, target], { timeout: 0 }); return }
+    catch { removeTree(target) }
+  }
+  copyTree(source, target)
+}
+
+export function copyProgram(programRoot: string, staging: string, assetsDir?: string, workingTree = false): ReturnType<typeof snapshotRepository> {
+  const target = join(staging, bundlePaths.program)
+  const runtimeDirectories = workingTree
+    ? [managementHostBundle, ...nativePlugins(programRoot), ...programToolPackages(programRoot)].map(pkg => pkg.directory + '/') : []
+  const repository = snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), workingTree,
+    file => /^(?:apps\/cli\/|scripts\/test\/|packages\/business-(?:feedback|host|control)\/|platform\/(?:plugin|profile)\/|runtime\/(?:research|adapters\/dsh-(?:container|web))\/)/.test(file)
+      || file === 'package.json' || file === 'pnpm-workspace.yaml'
+      || /^tsconfig\.(?:base|types|platform)\.json$/.test(file) || file === 'scripts/check/types/js-yaml.d.ts'
+      || /^platform\/env\/(?:runtime-environment|listen-address)\.mts$/.test(file)
+      || runtimeDirectories.some(directory => file.startsWith(directory)))
+  managementHostBundleInputs(target)
+  removeTree(join(target, '.git'))
+  if (lfxRuntimeDirectory(target) === join(target, lfxRuntimeResourcePath)) removeTree(join(target, lfxHistoricalRuntimePath))
+  // 标准镜像指纹包含已编译的 Web 文件集；Git 快照不包含这些生成文件。
+  const web = join(programRoot, 'runtime/adapters/dsh-web/lib')
+  if (existsSync(web)) copyTree(web, join(target, 'runtime/adapters/dsh-web/lib'))
+  if (assetsDir) {
+    const prepared = join(assetsDir, 'program')
+    assertOfflineProgramDependencies(target, prepared)
+    for (const directory of programDependencyProjects) {
+      copyAsset(realpathSync(join(prepared, directory, 'node_modules')), join(target, directory, 'node_modules'))
+    }
+    assertOfflineProgramDependencies(target, target)
+  }
+  return repository
+}
+
+function assertPackagedMcpGroups(path: string): void {
+  if (!existsSync(path)) return
+  let document: { schemaVersion?: number } | null
+  try { document = JSON.parse(readFileSync(path, 'utf8')) }
+  catch { throw new Error('安装包 MCP 配置 mcp/manager.json 无法读取或 JSON 无效') }
+  if (document?.schemaVersion !== 2) return
+  const { groups, servers } = decode(document)
+  const ids = new Set([COMPOSITION_SERVICE_ID, ...servers.map(server => server.id)])
+  for (const group of groups) {
+    for (const { serverId } of group.members) {
+      if (!ids.has(serverId)) throw new Error(`安装包 MCP 配置 mcp/manager.json 中分组 ${group.id} 引用了缺失的服务器 ${serverId}`)
+    }
+  }
+}
+
+function copyManagerProfileModules(home: string, assets: string): void {
+  const target = join(home, managerProfileProject)
+  const manifest = join(target, 'package.json')
+  if (!existsSync(manifest)) return
+  const metadata = JSON.parse(readFileSync(manifest, 'utf8'))
+  const optional = metadata.optionalDependencies ?? {}
+  const required = Object.keys(metadata.dependencies ?? {}).filter(name => !Object.hasOwn(optional, name))
+  const prepared = join(assets, managerProfileAssets), modules = join(prepared, 'node_modules')
+  if (!required.length && !Object.keys(optional).some(name => existsSync(join(modules, safeRelative(name), 'package.json')))) return
+  assertOfflineManagerProfileDependencies(home, assets)
+  if (!existsSync(join(target, 'pnpm-lock.yaml'))) {
+    for (const name of ['package.json', 'pnpm-lock.yaml']) {
+      const frozen = join(target, name), resource = join(prepared, name)
+      if (!existsSync(frozen) || !existsSync(resource) || !readFileSync(frozen).equals(readFileSync(resource))) {
+        console.warn(`pack warning: 管理助手插件离线资源与当前配置不同：${resource}；保留已冻结配置`)
+      }
+    }
+    for (const name of [...required, ...Object.keys(optional)]) {
+      if (!existsSync(join(modules, safeRelative(name), 'package.json'))) {
+        console.warn(`pack warning: 离线资源未登记管理助手插件依赖：${name}`)
+      }
+    }
+  }
+  copyAsset(modules, join(target, 'node_modules'))
+}
+
+function checkPackagedManagementHost(staging: string, home: string, versioned: boolean) {
+  const manifest = join(home, managerProfileProject, 'package.json')
+  const source = existsSync(manifest) ? readFileSync(manifest, 'utf8') : undefined
+  const bundles = source && JSON.parse(source)?.dsh?.profile?.bundles
+  if (versioned || Array.isArray(bundles) && bundles.some(name => name === managementHostBundle.package || name === legacyManagementHostBundle.package)) {
+    managementHostLink(join(staging, bundlePaths.program), source, false)
+  }
+}
+
+function copyData(dataRoot: string, staging: string, assets: string, workingTree = false, externalHome = false): ReturnType<typeof snapshotRepository> {
+  const target = join(staging, bundlePaths.data)
+  const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
+  removeTree(join(target, '.git'))
+  // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
+  copyDataState(dataRoot, target, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,
+    managedProjectionDirectory, installedBusinessBuildDirectory,
+    ...(externalHome ? [businessArtifactStoreDirectory] : []),
+    ...deploymentInstanceStatePaths], true)
+  assertPackagedMcpGroups(join(target, 'mcp/manager.json'))
+  if (!externalHome) throw new Error('完整平台包需要五仓工作区及已登记的管理助手 HOME')
+  const targetHome = join(staging, bundlePaths.managerHome)
+  checkPackagedManagementHost(staging, targetHome, externalHome)
+  initializeDeploymentInstanceState(target)
+  for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {
+    if (existsSync(path)) chmodSync(path, 0o600)
+  }
+  const skillModules = offlineManagerSkillModules(targetHome, assets)
+  if (skillModules) copyAsset(skillModules, join(targetHome, managerSkillProject, 'node_modules'))
+  copyManagerProfileModules(targetHome, assets)
+  // prepare 在目标机重建平台链接。
+  for (const bundle of [legacyManagementHostBundle, managementHostBundle]) {
+    removeTree(join(targetHome, managerProfileProject, 'node_modules', bundle.package))
+  }
+  return repository
+}
+
+function copyImage(options: PackOptions, staging: string): Manifest['image'] {
+  if (!options.includeImage) return undefined
+  const archivePath = options.imageArchive ? resolve(options.imageArchive) : undefined
+  if (archivePath && !existsSync(archivePath)) throw new Error(`镜像归档不存在：${archivePath}`)
+  // 镜像归档是单文件交付物，包内按调用者提供的文件名写入实际内容。
+  const archive = archivePath ? realpathSync(archivePath) : undefined
+  if (archive && !statSync(archive).isFile()) throw new Error(`镜像归档必须是普通文件：${archivePath}`)
+  const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, {
+    archive, id: options.imageId, tag: options.imageTag,
+  })
+  writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
+  const target = join(staging, bundlePaths.images)
+  mkdirSync(target, { recursive: true })
+  const reference = options.imageId ?? options.imageTag ?? (archive ? '' : expectedImage(join(staging, bundlePaths.program), options.arch).tag)
+  const info = archive ? inspectImageArchive(archive, options.imageTag ?? reference, options.arch) : inspectImage(reference)
+  const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
+  if (problems.length) throw new Error(problems.join('；'))
+  const archiveName = archivePath ? basename(archivePath) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
+  if (archive) copyAsset(archive, join(target, archiveName))
+  else saveImage(reference, join(target, archiveName))
+  return {
+    tag: info.repoTags?.find(name => name === options.imageTag) ?? info.repoTags?.[0] ?? info.id,
+    id: info.id,
+    fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
+    arch: info.arch as Arch | undefined,
+    archive: `${bundlePaths.images}/${archiveName}`,
+  }
+}
+
+function warnBundledPythonLibraries(source: string): void {
+  for (const warning of bundledGlibcWarnings(source)) console.warn(`pack warning: ${warning}`)
+  for (const archive of readdirSync(source).filter(name => name.endsWith('.tar.gz'))) {
+    const bundled = tarList(join(source, archive)).find(isGlibcLibrary)
+    if (bundled) console.warn(`pack warning: Python 离线归档包含 glibc 或动态加载器：${bundled}`)
+  }
+}
+
+function stageOfflineGit(source: string, target: string, arch: Arch): RuntimeEntry {
+  const path = `${bundlePaths.offline}/git`
+  const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  if (!existsSync(source)) {
+    if (arch !== hostArch) throw new Error('跨架构打包必须提供目标架构的 git 离线资源')
+    const collected = collectSystemGit(target)
+    return { path, version: collected.version, source: collected.source }
+  }
+
+  assertGitBundle(source)
+  copyAsset(source, target)
+  let version = 'unknown'
+  if (arch === hostArch) {
+    try { version = run(join(target, 'git'), ['--version']).trim() }
+    catch (error) { console.warn(`pack warning: Git 版本信息不可读取：${error instanceof Error ? error.message : String(error)}`) }
+  }
+  return { path, version, source: 'bundle' }
+}
+
+function stageOfflineRuntime(assetsDir: string, staging: string, arch: Arch): Record<string, RuntimeEntry> {
+  const offline = join(staging, bundlePaths.offline)
+  mkdirSync(offline, { recursive: true })
+  const runtime: Record<string, RuntimeEntry> = {}
+  console.error('pack: 正在收集目标架构离线资源')
+  for (const name of ['node', 'pnpm', 'python', 'dsh', 'standard-node']) {
+    const source = join(assetsDir, name)
+    if (!existsSync(source)) continue
+    if (name === 'python') warnBundledPythonLibraries(source)
+    copyAsset(source, join(offline, name))
+    runtime[name] = { path: `${bundlePaths.offline}/${name}` }
+  }
+  if (!existsSync(join(offline, 'node'))) throw new Error('安装包缺少离线 Node 资源：--assets-dir offline/node')
+  if (!existsSync(join(offline, 'pnpm'))) throw new Error('安装包缺少离线 pnpm 资源：--assets-dir offline/pnpm')
+
+  runtime.git = stageOfflineGit(join(assetsDir, 'git'), join(offline, 'git'), arch)
+  for (const name of ['python', 'dsh']) if (!existsSync(join(offline, name))) throw new Error(`安装包缺少离线 ${name} 资源`)
+  if (!existsSync(join(offline, 'standard-node/node_modules'))) throw new Error('安装包缺少标准 Runtime 的 Node 依赖与类型，请通过统一打包入口重新准备')
+  return runtime
+}
+
+function stagePackageSources(options: PackOptions, staging: string, programRoot: string, assetsDir: string, dataRoot?: string) {
+  console.error('pack: 正在生成程序和数据仓库快照')
+  const programRepository = copyProgram(programRoot, staging, assetsDir, options.includeWorkingTree)
+  const stagedProgram = join(staging, bundlePaths.program)
+  const cliLayout = programCliLayout(stagedProgram)
+  const deployLayout = programDeployLayout(stagedProgram, !options.includeWorkingTree)
+  const deployDirectory = deployToolDirectoryForManifest({ schemaVersion: 1, package: { deployLayout } })
+  assertPackagedNativePnpm(stagedProgram, join(staging, bundlePaths.offline, 'pnpm'))
+  const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
+  const version = versionOf(stagedProgram)
+  copyTree(join(stagedProgram, deployDirectory, 'install.sh'), join(staging, bundlePaths.install, 'install.sh'))
+  const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree) : undefined
+  const frozen = dataRoot ? loadPackFrozenCompositions(stagedProgram, deployDirectory) : undefined
+  let dataRepository: ReturnType<typeof snapshotRepository> | undefined
+  let knowledge: ReturnType<typeof collectPlatformKnowledge> | undefined
+  if (dataRoot && frozen) {
+    dataRepository = copyData(dataRoot, staging, assetsDir, options.includeWorkingTree, Boolean(workspace))
+    frozen.materializeFrozenCompositionSources(join(staging, bundlePaths.data), dataRoot, options.artifactsDir)
+    knowledge = collectPlatformKnowledge(staging, options.knowledgeDir ?? join(assetsDir, 'knowledge'))
+  }
+  console.error('pack: 正在打包机编译已冻结的程序快照')
+  const extensions = compileProgramArtifacts(stagedProgram, dataRoot ? join(staging, bundlePaths.data) : undefined)
+  const frozenCompositions = frozen?.publishFrozenCompositions(staging) ?? []
+  return { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, knowledge, extensions, frozenCompositions }
+}
+
+function inspectPackData(programRoot: string, dataRoot: string | undefined) {
+  if (!dataRoot) return undefined
+  requirePlatformLayout(programRoot, dataRoot, managerHome(dataRoot))
+  assertStandardRuntimeDependencies(programRoot, dataRoot)
+  const dataCheck = inspectDataRoot(dataRoot)
+  if (dataCheck.missing.length) console.warn(`pack warning: 数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
+  return dataCheck
+}
+
+function stagePackageImages(options: PackOptions, staging: string, programRoot: string, assetsDir: string) {
+  console.error('pack: 正在核对并收集标准 Runtime 镜像')
+  const image = copyImage(options, staging)
+  const postgres = options.includeImage ? copyPostgresImage(staging, options.arch, assetsDir) : undefined
+  const hostResources = workspaceLocalPath(programRoot, 'docker-resources', options.arch)
+  try { verifyDockerResourceFiles(hostResources, options.arch) }
+  catch (error) { console.warn(`pack warning: ${error instanceof Error ? error.message : String(error)}`) }
+  copyTree(hostResources, join(staging, bundlePaths.hostResources))
+  return { image, postgres }
+}
+
+function archiveEntries(staging: string) {
+  console.error('pack: 正在计算文件清单与摘要；大量依赖文件可能耗时较长')
+  const files = collectEntries(staging)
+  for (const file of files) {
+    if (file.type !== 'symlink') continue
+    const target = file.target ?? ''
+    const path = relative(staging, resolve(dirname(join(staging, file.path)), target))
+    if (!target || isAbsolute(target) || path === '..' || path.startsWith('../')) throw new Error(`ZIP 链接目标位于包外：${file.path}`)
+  }
+  return files
+}
+
+function platformArchiveManifest(options: PackOptions, input: {
+  staging: string
+  programRoot: string
+  dataRoot?: string
+  dataCheck: ReturnType<typeof inspectPackData>
+  sources: ReturnType<typeof stagePackageSources>
+  images: ReturnType<typeof stagePackageImages>
+  runtime: Record<string, RuntimeEntry>
+  warnings: string[]
+}): Manifest {
+  const { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings } = input
+  const { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, extensions, frozenCompositions } = sources
+  const { commit, dirty } = programRepository
+  if (workspace) assertBundledManagerWorkspace(staging)
+  const managedRuntimeBundles = dataRoot ? stageManagedRuntimeLinks(join(staging, bundlePaths.data)) : []
+  const files = archiveEntries(staging)
+  return {
+    schemaVersion: 1,
+    package: {
+      name: `harness-engineering-platform-${version}-${commit.slice(0, 12)}-${options.arch}`,
+      version,
+      commit,
+      actual_commit: commit,
+      dirty,
+      warnings,
+      snapshot: options.includeWorkingTree ? 'working-tree' : 'HEAD',
+      ...(cliLayout ? { cliLayout } : {}),
+      ...(deployLayout ? { deployLayout } : {}),
+      arch: options.arch,
+      createdAt: new Date().toISOString(),
+    },
+    source: {
+      home: userHome(),
+      programRoot,
+      dataRoot,
+      managerDshHome: dataRoot ? managerHome(dataRoot) : undefined,
+      programOrigin: programRepository.origin,
+      dataOrigin: dataRepository?.origin,
+    },
+    files,
+    workspace,
+    runtime,
+    extensions,
+    ...(frozenCompositions.length ? { frozenCompositions } : {}),
+    ...(managedRuntimeBundles.length ? { managedRuntimeBundles } : {}),
+    image: images.image,
+    browserTools,
+    postgres: images.postgres,
+    data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
+    sensitivePaths: options.includeData ? [`${bundlePaths.data}/.hep/state`, `${bundlePaths.data}/mcp/manager.json`,
+      `${bundlePaths.repositories}/data.bundle`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,
+  }
+}
+
+function writePlatformArchive(out: string, staging: string, manifest: Manifest) {
+  writeManifest(join(staging, bundlePaths.manifest), manifest)
+  const archive = join(out, `${manifest.package.name}.zip`)
+  console.error('pack: 正在压缩安装包')
+  const zipStarted = performance.now()
+  zipCreate(staging, archive)
+  console.error(`pack: ZIP 归档用时 ${Math.round((performance.now() - zipStarted) / 1000)} 秒`)
+  writeZipInstaller(out, 'platform')
+  console.error('pack: 正在计算安装包校验和')
+  const checksum = `${sha256File(archive)}  ${basename(archive)}\n`
+  writeFileSync(`${archive}.sha256`, checksum, { mode: 0o644 })
+  const size = statSync(archive).size
+  return { archive, size }
+}
+
+export function pack(options: PackOptions): { archive: string; size: number } {
+  const programRoot = resolve(options.programRoot)
+  const out = resolve(options.out)
+  mkdirSync(out, { recursive: true })
+  const initial = commitOf(programRoot)
+  if (initial.dirty && !options.includeWorkingTree) {
+    console.error('pack: 工作树存在未提交改动；默认打包 HEAD 快照，并在 manifest 标记 dirty=true；如需包含工作树请使用 --include-working-tree')
+  }
+  const { assetsDir } = options
+  if (!assetsDir || !existsSync(join(assetsDir, 'dsh', 'apps', 'cli', 'lib', 'bin.js'))) {
+    throw new Error('离线资源缺少已构建的 DSH CLI：--assets-dir dsh/apps/cli/lib/bin.js')
+  }
+  if (options.includeWorkingTree) {
+    programDeployLayout(programRoot)
+    assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
+  }
+  const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
+  const dataCheck = inspectPackData(programRoot, dataRoot)
+  const parent = workspaceScratchDirectory(programRoot, 'work')
+  const staging = mkdtempSync(join(parent, 'operation-platform-pack-'))
+  try {
+    const runtime = stageOfflineRuntime(assetsDir, staging, options.arch)
+    const sources = stagePackageSources(options, staging, programRoot, assetsDir, dataRoot)
+    if (sources.knowledge) runtime.knowledge = sources.knowledge
+    const { commit, dirty } = sources.programRepository
+    const images = stagePackageImages(options, staging, programRoot, assetsDir)
+    const warnings = releaseWarnings(programRoot, commit, dirty, sources.dataRepository, sources.workspace)
+    const currentCommit = commitOf(programRoot).commit
+    if (initial.commit !== commit || currentCommit !== commit) warnings.push(`程序来源在打包期间从 ${initial.commit} 前移至 ${currentCommit}；本包使用实际冻结提交 ${commit}`)
+    const manifest = platformArchiveManifest(options, { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings })
+    return writePlatformArchive(out, staging, manifest)
+  } finally {
+    if (!options.keepStaging) removeTree(staging)
+  }
+}

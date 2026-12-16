@@ -1,17 +1,100 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../env/config.mts'
-import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../env/model-credential.mts'
-import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment, processBirth } from '../lifecycle.mts'
-import { isolatedWorkspace } from '../testkit/index.mts'
+import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../../packages/host/hep-context/contracts/environment.ts'
+import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../../packages/host/hep-context/contracts/model-credential.ts'
+import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment, processBirth } from '../../packages/tooling/hep-deploy/platform-lifecycle.mts'
+import { isolatedWorkspace } from '../../tests/support/testkit.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
-const cli = join(project, 'platform/env/cli.mts')
+const cli = join(project, 'apps/cli/config.mts')
+
+test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行为', async t => {
+  const { root, program, home } = isolatedWorkspace(t, 'hep-cold-environment-')
+  const relative = 'packages/host/hep-context'
+  const probe = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { loadEnvironment } from '@harness-engineering-platform/hep-context/environment'
+    import { DEFAULT_PLATFORM_PORT } from '@harness-engineering-platform/hep-context/environment-schema'
+    console.log(loadEnvironment({ root: process.cwd() }).HEP_PLATFORM_PORT.value === DEFAULT_PLATFORM_PORT)
+  `], { cwd: join(project, relative), env: { HOME: home }, encoding: 'utf8' })
+  assert.equal(probe.status, 0, probe.stderr)
+  assert.equal(probe.stdout.trim(), 'true')
+
+  const files = ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'apps/cli/config.mts',
+    ...['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts', 'contracts/config-lock.ts']
+      .map(file => relative + '/' + file)]
+  for (const file of files) {
+    const target = join(program, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(join(project, file), target)
+  }
+  const dependencies = join(program, 'platform/plugin/node_modules')
+  mkdirSync(dependencies, { recursive: true })
+  symlinkSync(realpathSync(join(project, 'platform/plugin/node_modules/zod')), join(dependencies, 'zod'), 'dir')
+  const run = (...args) => spawnSync(process.execPath, [join(program, 'apps/cli/hep.mts'), 'config', ...args, '--json'],
+    { cwd: root, env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' })
+  const setting = join(program, '.hep/state/config/hep-platform.env')
+  const applied = run('set', 'HEP_PLATFORM_PORT=19993', 'HEP_GATEWAY_SHARED_TOKEN_FILE=/fixture/opaque-reference')
+  assert.equal(applied.status, 0, applied.stderr || applied.stdout)
+  assert.equal(JSON.parse(applied.stdout).path, setting)
+  assert.equal(statSync(setting).mode & 0o777, 0o600)
+  const before = readFileSync(setting)
+  const explained = run('explain')
+  assert.equal(explained.status, 0, explained.stderr || explained.stdout)
+  const { keys } = JSON.parse(explained.stdout)
+  assert.equal(keys.find(item => item.key === 'HEP_PLATFORM_PORT').value, 19993)
+  assert.equal(keys.find(item => item.key === 'HEP_GATEWAY_SHARED_TOKEN_FILE').value, '[已脱敏]')
+  assert.doesNotMatch(explained.stdout, /opaque-reference/u)
+
+  const { openConfigLock, tryConfigLock } = await import(new URL('../../' + relative + '/contracts/config-lock.ts', import.meta.url).href)
+  const lock = openConfigLock(setting + '.lock')
+  try {
+    assert.equal(tryConfigLock(lock), true)
+    const busy = run('set', 'HEP_PLATFORM_PORT=19994')
+    assert.equal(busy.status, 1, busy.stderr || busy.stdout)
+    assert.match(JSON.parse(busy.stdout).error, /正在被另一个配置操作编辑/u)
+  } finally { closeSync(lock) }
+  const bad = run('set', 'HEP_INSTANCE_PORT=19994')
+  assert.equal(bad.status, 1, bad.stderr || bad.stdout)
+  assert.equal(JSON.parse(bad.stdout).issues[0].id, 'C-CFG-01')
+  assert.deepEqual(readFileSync(setting), before)
+})
+
+test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库、统计存储和预演 MCP 迁移', t => {
+  const { root, data, program, env } = isolatedWorkspace(t, 'hep-native-maintenance-')
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-zz-test-native-maintenance' }))
+  mkdirSync(join(data, 'mcp'))
+  writeFileSync(join(data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' } }))
+  const options = { encoding: 'utf8', env: { ...process.env, ...env, HARNESS_PROGRAM_ROOT: project,
+    HARNESS_MANAGER_WORKSPACE_ROOT: '', HARNESS_BUSINESS_AGENTS_ROOT: '',
+    HEP_PYTHON: '/missing-test-python', HARNESS_PYTHON: '/missing-test-python' } }
+  const run = (entry, args) => {
+    const child = spawnSync(join(project, 'platform', entry), args, options)
+    assert.equal(child.status, 0, child.stderr || child.stdout)
+    return child.stdout
+  }
+  for (const args of [[], ['-h'], ['--version'], ['gc', '--help']]) assert.ok(run('hep', args).trim())
+  assert.ok(JSON.parse(run('hep', ['db', 'status', '--root', program, '--data-root', data])).state)
+  const storage = JSON.parse(run('hep', ['doctor', 'storage', '--root', program, '--data-root', data]))
+  assert.equal(storage.workspace, 'workspace-zz-test-native-maintenance')
+  const dataArgs = ['--root', program, '--data-root', data]
+  const evaluation = JSON.parse(run('hep', ['data', 'migrate-domain', 'evaluation', '--dry-run', ...dataArgs]))
+  assert.equal(evaluation.status, 'planned')
+  const taskWorkspace = join(root, 'manager-workspace')
+  const taskData = join(taskWorkspace, 'harness-engineering-platform-data')
+  mkdirSync(taskData, { recursive: true })
+  writeFileSync(join(taskWorkspace, '.manager-workspace'), '测试管理工作区\n')
+  const tasks = JSON.parse(run('hep', ['data', 'task-files', 'open', '--data-root', taskData, '--json']))
+  assert.equal(tasks.task_root, join(taskWorkspace, '.hep/state/tasks', tasks.task_id))
+  assert.match(run('hep', ['eval', 'export-decision', 'fixture', '--help']), /hep eval export-decision/)
+  assert.match(run('dsh-deploy', ['--help']), /dsh-deploy/)
+  const migration = JSON.parse(run('dsh-deploy', ['mcp-migrate', '--dry-run', '--json', '--program-root', program, '--data-root', data]))
+  assert.equal(migration.status, 'unchanged')
+})
 
 function workspace(t) {
   const { program: root, data: dataRoot, env } = isolatedWorkspace(t, 'hep-env-config-')
@@ -21,6 +104,72 @@ function workspace(t) {
   ], { encoding: 'utf8', env: { ...process.env, ...env, HARNESS_PROGRAM_ROOT: project } })
   return { root, dataRoot, stateRoot, run }
 }
+
+test('公开平台启动预检在无 Python 时报告未初始化工作区且保留 Git 失败状态', t => {
+  const { root, program, home, env } = isolatedWorkspace(t, 'hep-bootstrap-preflight-')
+  const bin = join(root, 'fixture-tools'), cwd = join(root, 'unrelated cwd'), missing = join(root, 'missing data')
+  const lockDirectory = join(program, 'runtime/adapters/dsh-container')
+  const managerStart = join(program, 'apps/cli/manager-start.mts')
+  for (const directory of [bin, cwd, lockDirectory, dirname(managerStart)]) mkdirSync(directory, { recursive: true })
+  symlinkSync(join(project, 'platform'), join(program, 'platform'), 'dir')
+  symlinkSync(join(project, 'apps/cli/manager-start.mts'), managerStart)
+  for (const file of ['apps/cli/package.json', 'apps/cli/paths.mts']) {
+    copyFileSync(join(project, file), join(program, file))
+  }
+  const context = 'packages/host/hep-context'
+  mkdirSync(dirname(join(program, context)), { recursive: true })
+  symlinkSync(join(project, context), join(program, context), 'dir')
+  const lockBytes = readFileSync(join(project, 'runtime/adapters/dsh-container/source.lock.json'))
+  const lock = JSON.parse(lockBytes)
+  writeFileSync(join(lockDirectory, 'source.lock.json'), lockBytes)
+  for (const tool of ['bash', 'dirname', 'uname', 'readlink', 'realpath']) symlinkSync('/usr/bin/' + tool, join(bin, tool))
+  const trace = join(root, 'unexpected-tool-call')
+  for (const [tool, version] of [
+    ['git', 'git version 2.40.0'], ['dsh', lock.cli_version], ['pnpm', lock.package_manager.split('@').at(-1)],
+  ]) {
+    const versionArgs = tool === 'git'
+      ? '[ "$#" -eq 3 ] && [ "$1" = -c ] && [ "$2" = core.hooksPath=/dev/null ] && [ "$3" = --version ]'
+      : '[ "$#" -eq 1 ] && [ "$1" = --version ]'
+    writeFileSync(join(bin, tool), `#!/bin/sh
+if ${versionArgs}; then
+  printf '%s\\n' '${version}'
+  exit 0
+fi
+printf '%s\\n' '${tool}' >> "$FIXTURE_UNEXPECTED"
+exit 91
+`, { mode: 0o755 })
+  }
+  const options = { cwd, timeout: 20_000, encoding: 'utf8', env: {
+    ...env, PATH: bin, HEP_NODE: process.execPath, HEP_DSH: join(bin, 'dsh'), HEP_PNPM: join(bin, 'pnpm'),
+    HEP_PYTHON: join(bin, 'no-python'), HARNESS_PYTHON: join(bin, 'no-python'),
+    HEP_DATA_ROOT: missing, HARNESS_ASSET_ROOT: missing, HEP_OFFLINE: '1', FIXTURE_UNEXPECTED: trace,
+  } }
+  const url = 'https://platform.example.invalid/hep/'
+  const args = ['--host', '127.0.0.1', '--port', '18731', '--public-url', url, '--dry-run']
+  const direct = spawnSync(process.execPath, [managerStart, ...args], options)
+  assert.equal(direct.status, 0, direct.stderr || direct.stdout)
+  const expected = JSON.parse(direct.stdout)
+  assert.equal(expected.mode, 'initialization')
+  assert.equal(expected.asset_root, missing)
+  assert.equal(expected.base_url, 'http://127.0.0.1:18731/hep/')
+  assert.equal(expected.public_url, url)
+  const run = (entry, command) => spawnSync(join(project, 'platform', entry), [...command, 'start', ...args], options)
+  for (const [entry, command] of [['hep', ['platform']], ['dsh-platform', []]]) {
+    const preview = run(entry, command)
+    assert.equal(preview.status, 0, preview.stderr || preview.stdout)
+    assert.deepEqual(JSON.parse(preview.stdout), { ...expected, node_heap_mb: 8192 })
+  }
+
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  const rejected = run('hep', ['platform'])
+  assert.equal(rejected.status, 78, rejected.stderr || rejected.stdout)
+  assert.match(rejected.stderr, /启动依赖不可用：git/u)
+  assert.equal(rejected.stdout, '')
+  assert.equal(existsSync(missing), false)
+  assert.equal(existsSync(trace), false)
+  assert.deepEqual(readdirSync(home), [])
+  assert.deepEqual(readdirSync(env.HARNESS_MANAGER_DSH_HOME), [])
+})
 
 test('单行 env 拒绝非法、越权和重复项，诊断只含字段及来源', () => {
   const secret = 'synthetic-value-keep-out'
@@ -89,7 +238,7 @@ test('管理进程只按所属提供方的原生字符串引用注入安装凭�
 test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工具保持原版本', async t => {
   const { root } = workspace(t)
   const wrappers = join(root, 'platform/bin')
-  const runtime = join(root, 'runtime/pnpm/lib/node_modules/pnpm')
+  const runtime = join(root, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm')
   const lockDir = join(root, 'runtime/adapters/dsh-container')
   const version = '11.28.5'
   const native = join(runtime, 'bin/pnpm.mjs')
@@ -117,14 +266,17 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
   writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-pnpm-lifecycle-test"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
   writeFileSync(join(lockDir, 'source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
-  const old = join(program, 'old-pnpm'), privateLauncher = join(program, 'private-launcher')
-  writeFileSync(old, '#!/bin/sh\nprintf "10.30.3\\n"\n', { mode: 0o755 })
-  writeFileSync(privateLauncher, `#!${process.execPath}
-const command = process.argv[3]
-console.log(JSON.stringify(command === 'prepare' ? { args: process.argv.slice(4) } : { mode: process.env.FIXTURE_PREFLIGHT_MODE }))
-`, { mode: 0o755 })
-  const run = (args, extra = {}) => spawnSync(process.execPath, [join(project, 'platform/lifecycle.mts'), ...args], {
-    env: { ...env, PATH: '/usr/bin:/bin', COREPACK_HOME: join(home, 'corepack'), HEP_PNPM: old, HEP_PYTHON: privateLauncher, ...extra },
+  const old = join(program, 'old-pnpm'), unavailablePython = join(program, 'missing-python')
+  const buildTrace = join(program, 'build-args.txt')
+  for (const directory of ['apps/cli', 'platform/plugin', 'platform/profile', 'packages/tooling/hep-deploy/profile']) mkdirSync(join(program, directory), { recursive: true })
+  writeFileSync(old, '#!/bin/sh\nif [ "$1" = --version ]; then printf "10.30.3\\n"; else printf "%s\\n" "$*" > "$FIXTURE_BUILD_TRACE"; fi\n', { mode: 0o755 })
+  writeFileSync(join(program, 'apps/cli/manager-start.mts'),
+    'console.log(JSON.stringify({ mode: process.env.FIXTURE_PREFLIGHT_MODE }))\n')
+  writeFileSync(join(program, 'packages/tooling/hep-deploy/profile/prepare.mts'),
+    'console.log(JSON.stringify({ args: process.argv.slice(2) }))\n')
+  const run = (args, extra = {}) => spawnSync(process.execPath, [join(project, 'apps/cli/platform.mts'), ...args], {
+    env: { ...env, PATH: '/usr/bin:/bin', COREPACK_HOME: join(home, 'corepack'), HEP_PNPM: old,
+      HEP_PYTHON: unavailablePython, HARNESS_PYTHON: unavailablePython, ...extra },
     encoding: 'utf8', timeout: 10_000,
   })
   const blocked = run(['start', '--dry-run'])
@@ -149,9 +301,9 @@ console.log(JSON.stringify(command === 'prepare' ? { args: process.argv.slice(4)
   const initializing = run(['start', '--dry-run'], { FIXTURE_PREFLIGHT_MODE: 'initialization' })
   assert.equal(initializing.status, 0, initializing.stdout + initializing.stderr)
   assert.equal(JSON.parse(initializing.stdout).mode, 'initialization')
-  const build = run(['prepare', '--build-only', '--offline'])
+  const build = run(['prepare', '--build-only', '--offline'], { HEP_PYTHON: '/missing-python', FIXTURE_BUILD_TRACE: buildTrace })
   assert.equal(build.status, 0, build.stdout + build.stderr)
-  assert.deepEqual(JSON.parse(build.stdout).args, ['--offline', '--build-only'])
+  assert.equal(readFileSync(buildTrace, 'utf8').trim(), 'run build')
   const missing = run(['prepare', '--offline', '--use-prebuilt'])
   assert.equal(missing.status, 1, missing.stdout + missing.stderr)
   assert.match(missing.stderr, /离线环境缺少锁定的 pnpm@11\.28\.5/)
@@ -161,7 +313,7 @@ console.log(JSON.stringify(command === 'prepare' ? { args: process.argv.slice(4)
   writeFileSync(join(hostTools, 'pnpm'), '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o755 })
   const pathOnly = run(['start', '--dry-run'], { HEP_PNPM: '', PATH: `${wrappers}:${hostTools}:/usr/bin:/bin` })
   assert.equal(pathOnly.status, 0, pathOnly.stdout + pathOnly.stderr)
-  const runtime = join(program, 'runtime/pnpm/lib/node_modules/pnpm')
+  const runtime = join(program, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm')
   mkdirSync(join(runtime, 'bin'), { recursive: true })
   writeFileSync(join(runtime, 'package.json'), '{"name":"pnpm","version":"11.28.5","bin":"bin/pnpm"}')
   writeFileSync(join(runtime, 'bin/pnpm'), '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o755 })
@@ -169,7 +321,7 @@ console.log(JSON.stringify(command === 'prepare' ? { args: process.argv.slice(4)
   assert.equal(ready.status, 0, ready.stdout + ready.stderr)
   const prebuilt = run(['prepare', '--offline', '--use-prebuilt'])
   assert.equal(prebuilt.status, 0, prebuilt.stdout + prebuilt.stderr)
-  assert.deepEqual(JSON.parse(prebuilt.stdout).args, ['--offline', '--use-prebuilt', '--native-pnpm', join(runtime, 'bin/pnpm')])
+  assert.deepEqual(JSON.parse(prebuilt.stdout).args, ['prepare', '--offline', '--use-prebuilt', '--native-pnpm', join(runtime, 'bin/pnpm')])
 })
 
 test('管理进程再启动会重新解析受管凭据并保留显式原生环境', () => {
@@ -222,7 +374,7 @@ test('C-CFG-01 与 C-CFG-05 使用 Git 暂存区文本执行同一解析规则',
   writeFileSync(instance, 'DSH_TEST_VALUE=fixture\nHEP_DATABASE_URL_FILE=/run/secrets/db\n')
   git('add', '.')
   writeFileSync(instance, 'HEP_LLM_MODEL=safe-model\n')
-  const result = spawnSync(process.execPath, [join(project, 'platform/check/runner.mts'), '--root', root, '--point', 'H', '--json'], { encoding: 'utf8' })
+  const result = spawnSync(process.execPath, [join(project, 'scripts/check/runner.mts'), '--root', root, '--point', 'H', '--json'], { encoding: 'utf8' })
   assert.equal(result.status, 1, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout).repositories[0].checks.map(rule => [rule.id, rule.status]), [
     ['C-CFG-01', 'fail'], ['C-CFG-05', 'fail'],

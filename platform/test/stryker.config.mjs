@@ -10,23 +10,23 @@ function range(path, first, last = first) {
 
 const samples = {
   'paths-env': {
-    ranges: [['platform/paths.mts', 'const selected = environment.HEP_ROOT'], ['platform/env/schema.mts', 'const validPort =']],
+    ranges: [['packages/host/hep-context/contracts/paths.ts', 'const selected = environment.HEP_ROOT'], ['packages/host/hep-context/contracts/environment-schema.ts', 'const validPort =']],
     command: 'node --test --test-name-pattern="程序与数据根|安装默认环境" platform/test/paths.test.mjs platform/test/env-config.test.mjs',
   },
   store: {
-    ranges: [['platform/store/store.mts', 'if (!stat.isFile() || stat.mode & 0o077)']],
+    ranges: [['packages/host/hep-persistence-postgres/contracts/postgres-credentials.ts', 'if (!stat.isFile() || stat.mode & 0o077)']],
     command: 'node --test platform/store/test/core.test.mjs',
   },
   'installation-engine': {
-    ranges: [['platform/deploy/installation-engine.mts', 'if (!options.resume && !options.dryRun && !prompt && !confirmed)']],
-    command: 'node --test --test-name-pattern="已有安装非交互|覆盖安装备份" platform/deploy/test/install.test.mjs',
+    ranges: [['packages/tooling/hep-deploy/installation-engine.mts', 'if (!options.resume && !options.dryRun && !prompt && !confirmed)']],
+    command: 'node --test --test-name-pattern="已有安装非交互|覆盖安装备份" packages/tooling/hep-deploy/test/install.test.mjs',
   },
   'mcp-client-core': {
-    ranges: [['plugins/mcp-manager/mcp-client-core.ts', 'if (!namePattern.test(server.id)', 'ids.has(server.id) || names.has(serverName)']],
+    ranges: [['packages/host/hep-mcp/src/client-configuration.ts', 'if (!namePattern.test(server.id)', 'ids.has(server.id) || names.has(serverName)']],
     command: 'cd platform/plugin && node --test --test-name-pattern="业务 Session 跳过" test/mcp-group-v2.test.mjs',
   },
   'mcp-target-identity': {
-    ranges: [['plugins/mcp-manager/mcp-client-core.ts', 'if (version === 2 && new Set(target.group.members']],
+    ranges: [['packages/host/hep-mcp/src/group-publication.ts', 'if (version === 2 && new Set(target.group.members']],
     command: 'cd platform/plugin && node --test --test-name-pattern="旧分组可继续读取|v2 分组名称与显示名解耦" test/mcp-group-v2.test.mjs',
   },
 }
@@ -42,5 +42,5 @@ export default {
   concurrency: 2,
   reporters: ['json', 'clear-text'],
   jsonReporter: { fileName: `reports/mutation/${sample === 'paths-env' ? 'mutation' : sample}.json` },
-  ignorePatterns: ['.git', '.local', 'docs', 'platform/plugin/test/evidence'],
+  ignorePatterns: ['.git', '.local', '.hep', '.tmp', 'docs', 'platform/plugin/test/evidence'],
 }

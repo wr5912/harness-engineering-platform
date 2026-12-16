@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { apply, EVALUATION_TOOLS_READY_PATH, EVALUATION_WAIT_PATH, waitForEvaluationTree, waitForSessionTools, waitForSessionTree } from './evaluation-wait.mts'
+import { apply, observeCommandTools, EVALUATION_TOOLS_READY_PATH, EVALUATION_WAIT_PATH, waitForEvaluationTree, waitForSessionTools, waitForSessionTree } from './evaluation-wait.mts'
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 
@@ -166,4 +166,34 @@ test('HTTP等待客户端把安全的原code/message/cause保留到运行诊断'
     assert.doesNotMatch(JSON.stringify(error.runtime_diagnostic), /fixture-secret|cause-secret|extra-env-secret|env/)
     return true
   })
+})
+
+test('原生命令的工具最终回执只归入单一目标会话，同步模型或并行命令证据不混入', () => {
+  const hooks = new Map(), receipts = []
+  const session = { header: { agentPreset: 'ledger' } }
+  const other = { header: { agentPreset: 'reviewer' } }
+  observeCommandTools({ on(name, handler) { hooks.set(name, handler) } }, 'ledger',
+    (source, type, data) => receipts.push({ source, type, data }))
+  const event = (s, type, data = {}) => hooks.get('session/event')(s, { type, data })
+  const command = id => ({ commandId: id, source: { kind: 'user' } })
+  const completed = (s = session) => hooks.get('tools/result')({ agent: { session: s }, callId: 'c1', name: 'read', arguments: {} },
+    { isError: false, content: [{ type: 'text', text: '普通回执' }] })
+  completed()
+  event(other, 'command/run', command('different-session'))
+  completed(other)
+  event(session, 'command/run', command('first'))
+  event(session, 'command/run', command('overlap'))
+  completed()
+  event(session, 'command/done', command('overlap'))
+  event(session, 'turn/start')
+  completed()
+  event(session, 'turn/end')
+  completed()
+  event(session, 'command/done', command('first'))
+  completed()
+  assert.equal(receipts.length, 1)
+  assert.equal(receipts[0].source, session)
+  assert.equal(receipts[0].type, 'plugin:hep-evaluation/command-tool-result')
+  assert.deepEqual(receipts[0].data, { command_id: 'first', call_id: 'c1', name: 'read',
+    is_error: false, content: [{ type: 'text', text: '普通回执' }] })
 })

@@ -5,14 +5,11 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from './fixtures/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
-const built = mkdtempSync(join(tmpdir(), 'run-trace-build-'))
-await build({ entryPoints: [new URL('../src/evaluation/trace.ts', import.meta.url).pathname], outfile: join(built, 'trace.mjs'), bundle: true, platform: 'node', format: 'esm' })
-const api = await import(`file://${join(built, 'trace.mjs')}`)
+import * as api from '../../../packages/host/hep-evaluation/src/trace.ts'
 const runId = 'run-11111111-1111-4111-8111-111111111111'
 const relativeRun = `evolution/runs/${runId}`
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -278,9 +275,16 @@ test('来源集合固定身份、冻结Case、采集副文件以及不存在状�
   write(f.file, encode([row('user/message', user('当前任务')), row('request/header'), row('tool/call', { callId: 'a', name: 'read', arguments: '{}' })]))
   const before = await api.loadRunTrace(f.root, { run_id: runId, path: f.path })
   assert.deepEqual(before.source_bundle.issues, [])
-  assert.equal(before.source_bundle.files.length, 6)
-  assert.equal(before.source_bundle.files.find(file => file.path.endsWith('/run.json')).source_sha256, null)
-  assert.equal(before.source_bundle.files.find(file => file.path.endsWith('/judge.json')).source_sha256, null)
+  const expectedFiles = [
+    ['evidence/C-1/checks.json', true],
+    ['evidence/C-1/judge.json', false],
+    ['evidence/C-1/trace.jsonl', true],
+    ['inputs.lock.json', true],
+    ['run.json', false],
+    ['run.yaml', true],
+  ].map(([local, present]) => ({ path: `${relativeRun}/${local}`, source_sha256: present ? hash(readFileSync(join(f.base, local))) : null }))
+  assert.deepEqual(before.source_bundle.files, expectedFiles)
+  assert.equal(before.source_bundle.sha256, hash(JSON.stringify(expectedFiles)))
   write(join(f.base, 'evidence/C-1/judge.json'), '{}')
   const added = await api.loadRunTrace(f.root, { run_id: runId, path: f.path })
   assert.equal(added.source_sha256, before.source_sha256)
@@ -413,4 +417,8 @@ test('单来源读取保持完整来源集合与决策，不枚举无关Case；�
   await assert.rejects(() => api.loadRunTrace(f.root, { run_id: runId, path: f.path, source_sha256: '0'.repeat(64) }, undefined, false), /轨迹在读取期间发生变化/)
   await assert.rejects(() => api.loadRunTrace(f.root, { run_id: runId, path: 'inputs.lock.json' }, undefined, false), /不是 Session 轨迹/)
   await assert.rejects(() => api.loadRunTrace(f.root, { run_id: runId, path: '../outside/trace.jsonl' }, undefined, false), error => ['path_rejected', 'not_found'].includes(error.code))
+  const outside = join(f.root, 'outside-judge.json')
+  write(outside, '{}')
+  symlinkSync(outside, join(f.base, 'evidence/C-1/judge.json'))
+  await assert.rejects(() => api.loadRunTrace(f.root, { run_id: runId, path: f.path }, undefined, false), error => error.code === 'path_rejected')
 })

@@ -2,25 +2,47 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { preparedNativePnpm } from '../build-env.mts'
-import { runtimeModule } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { preparedNativePnpm } from '../../packages/tooling/hep-deploy/build/build-env.mts'
+import { runtimeModule } from '../../packages/host/hep-context/contracts/dsh-runtime.ts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
 const platform = join(program, 'platform')
-const { HEP_DSH: dsh, HEP_PYTHON: python, HEP_PNPM: legacy } = process.env
-const pnpm = process.platform === 'linux' && dsh && python && legacy && preparedNativePnpm(program)
+const { HEP_DSH: dsh, HEP_PNPM: legacy } = process.env
+const pnpm = process.platform === 'linux' && dsh && legacy && preparedNativePnpm(program)
+
+async function isolatedStoreTool(home) {
+  const root = join(home, 'isolated program')
+  for (const file of [
+    'packages/tooling/hep-deploy/profile/native-store.mts', 'packages/tooling/hep-deploy/profile/native-store-system.mts',
+    'packages/tooling/hep-deploy/profile/program-links.mts',
+    'packages/tooling/hep-deploy/profile/native-package-links.mts', 'packages/host/hep-context/contracts/redaction.ts',
+    'packages/host/hep-context/contracts/plugin-catalog.ts',
+    'packages/tooling/hep-deploy/bundle-layout.mts',
+    'packages/host/hep-context/contracts/dsh-runtime.ts',
+  ]) {
+    const target = join(root, file)
+    await mkdir(dirname(target), { recursive: true })
+    await copyFile(join(program, file), target)
+  }
+  const plugin = join(root, 'platform/plugin')
+  await writeFile(join(plugin, 'catalog.json'), '{"nodes":[],"packages":{}}')
+  await mkdir(join(plugin, 'node_modules'))
+  await symlink(join(platform, 'plugin/node_modules/js-yaml'), join(plugin, 'node_modules/js-yaml'), 'dir')
+  return { entry: join(root, 'packages/tooling/hep-deploy/profile/native-store.mts'), plugin }
+}
 
 test('原生 Profile 迁移复用 DSH 锁与原生插件安装串行，失败或中断时保留原树', { timeout: 120_000 }, async t => {
   if (!pnpm || !/^10\./.test(spawnSync(legacy, ['--version'], { encoding: 'utf8' }).stdout ?? '')) {
-    t.skip('需要真实 DSH、Python、旧版 pnpm 10 和锁定 pnpm 11 的本地运行资源')
+    t.skip('需要真实 DSH、旧版 pnpm 10 和锁定 pnpm 11 的本地运行资源')
     return
   }
   const home = await mkdtemp(join(tmpdir(), 'hep-native-profile-store-'))
   t.after(() => rm(home, { recursive: true, force: true }))
+  const tool = await isolatedStoreTool(home)
   const profiles = join(home, 'profiles')
   const profile = join(profiles, 'harness-platform')
   const modules = join(profile, 'node_modules')
@@ -58,8 +80,7 @@ test('原生 Profile 迁移复用 DSH 锁与原生插件安装串行，失败或
     })
   }
   const startMigration = (executable = pnpm, target = profile) => start(process.execPath, [
-    join(platform, 'native-profile-store.mts'), dsh, python, join(platform, 'dsh-platform-internal.py'),
-    target, executable, '--offline',
+    tool.entry, dsh, target, executable, '--offline',
   ])
 
   const packageName = 'hep-profile-store-fixture'
@@ -76,7 +97,7 @@ test('原生 Profile 迁移复用 DSH 锁与原生插件安装串行，失败或
   const oldLock = await readFile(sourceLock, 'utf8')
   const bundle = join(modules, '@harness-engineering-platform', 'harness-platform')
   await mkdir(join(bundle, '..'), { recursive: true })
-  await symlink(join(platform, 'plugin'), bundle, 'dir')
+  await symlink(tool.plugin, bundle, 'dir')
   const verifyPriorTree = async () => {
     assert.equal((await stat(modules)).ino, oldInode)
     assert.equal(await readFile(metadata, 'utf8'), oldMetadata)
@@ -207,5 +228,52 @@ process.execve(${JSON.stringify(pnpm)}, [${JSON.stringify(pnpm)}, ...process.arg
     assert.equal(refused.code, 78, refused.log)
     assert.equal((await stat(join(local, 'node_modules'))).ino, oldTree)
     assert.equal(await readFile(packageInfo, 'utf8'), before)
+  }
+})
+
+test('Profile 迁移拒绝不可搬移的暂存链接与并发替换的源目录', async t => {
+  if (process.platform !== 'linux' || !dsh) return t.skip('需要锁定的 Linux DSH Runtime')
+  const home = await mkdtemp(join(tmpdir(), 'hep-native-profile-store-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const tool = await isolatedStoreTool(home)
+  const installer = join(home, 'pnpm-staging.mjs')
+  await writeFile(installer, `#!${process.execPath}
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const active = join(process.env.TEST_PROFILE, 'node_modules')
+mkdirSync('node_modules')
+writeFileSync('node_modules/.modules.yaml', JSON.stringify({
+  storeDir: ${JSON.stringify(join(home, 'v11'))}, packageManager: 'pnpm@11.28.5', virtualStoreDir: '.pnpm',
+}))
+if (process.env.TEST_CASE === 'link') {
+  symlinkSync(join(process.cwd(), 'staged-dependency'), 'node_modules/invalid-link')
+} else {
+  renameSync(active, active + '.old')
+  mkdirSync(active)
+  writeFileSync(join(active, 'sentinel'), '并发替换目录')
+}
+`, { mode: 0o700 })
+  for (const { name, error, activeRemains } of [
+    { name: 'link', error: /不可搬移的本地链接/, activeRemains: true },
+    { name: 'replace', error: /node_modules 发生变化/, activeRemains: false },
+  ]) {
+    const profile = join(home, name)
+    const modules = join(profile, 'node_modules')
+    await mkdir(modules, { recursive: true })
+    await writeFile(join(profile, 'package.json'), '{"private":true}')
+    await writeFile(join(profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n')
+    await writeFile(join(modules, '.modules.yaml'), 'storeDir: /legacy/v10\n')
+    const original = (await stat(modules)).ino
+    const result = spawnSync(process.execPath, [tool.entry, dsh, profile, installer, '--offline'], {
+      env: { ...process.env, TEST_PROFILE: profile, TEST_CASE: name }, encoding: 'utf8', timeout: 15_000,
+    })
+    assert.equal(result.status, 78, result.stderr)
+    assert.match(result.stderr, error)
+    const previous = activeRemains ? modules : modules + '.old'
+    assert.equal((await stat(previous)).ino, original)
+    assert.equal(await readFile(join(previous, '.modules.yaml'), 'utf8'), 'storeDir: /legacy/v10\n')
+    if (!activeRemains) assert.equal(await readFile(join(modules, 'sentinel'), 'utf8'), '并发替换目录')
+    await assert.rejects(access(join(profile, 'package.json.lock')), { code: 'ENOENT' })
+    assert.ok(!(await readdir(home)).some(name => name.includes('-hep-pnpm11-')))
   }
 })

@@ -1,23 +1,31 @@
+import { Context } from '@deepseek-ai/cordis'
+import { overrideProgramRoot } from '../../../tests/support/testkit.mts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { build } from 'esbuild'
 import { dump } from 'js-yaml'
+import { platformPluginTypeSources } from '../../../packages/host/hep-context/contracts/plugin-catalog.ts'
+import { createBusinessRepository } from '../../../tests/support/business-workspace.mjs'
 
-const bundled = mkdtempSync(join(tmpdir(), 'models-projection-module-'))
-const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON
-assert.ok(python, '请通过统一环境入口运行测试，先选择 Python 解释器')
-await build({ entryPoints: [new URL('../src/models/projection.ts', import.meta.url).pathname], outfile: join(bundled, 'projection.mjs'),
-  bundle: true, platform: 'node', format: 'esm' })
-const { modelProviderReadiness, projectModelPolicy } = await import(`file://${join(bundled, 'projection.mjs')}`)
-import { ensurePlatformEnvironment, instanceEnvPath, setEnvironment } from '../../env/config.mts'
-test.after(() => rmSync(bundled, { recursive: true, force: true }))
+const sources = platformPluginTypeSources(new URL('../../../', import.meta.url).pathname)
+const projection = '@harness-engineering-platform/hep-instances/model-projection'
+const inputs = new Set([projection, '@harness-engineering-platform/hep-assets/source'])
+const sourceHook = registerHooks({ resolve(specifier, context, next) {
+  return inputs.has(specifier)
+    ? { url: pathToFileURL(sources[specifier][0]).href, shortCircuit: true }
+    : next(specifier, context)
+} })
+test.after(() => sourceHook.deregister())
+const { modelProviderReadiness, projectModelPolicy, platformModelProjection } = await import(projection)
+import { ensurePlatformEnvironment, instanceEnvPath, setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 
-test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', async () => {
+test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', async t => {
   const selected = { provider: 'deepseek-official', model: 'sample-model' }
   const source = fixture({ allowed: [selected], default: selected })
   const key = join(source.root, 'model-key'), instanceKey = join(source.root, 'instance-model-key')
@@ -32,7 +40,17 @@ test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', 
       credentials: { resolve: async () => undefined },
       llm: { listConfigurableProviders: () => [] },
     }
-    const inherited = await projectModelPolicy(source.root, 'example-agent', services)
+    t.after(overrideProgramRoot(source.root))
+    const root = new Context()
+    t.after(() => root.fiber.dispose())
+    let project
+    await root.plugin({ name: 'model-projection-consumer', apply(ctx) { project = platformModelProjection(ctx, source.root) } })
+    await assert.rejects(project('example-agent'), /模型服务尚未就绪/)
+    const providers = root.plugin({ name: 'model-projection-providers', apply(ctx) {
+      for (const [name, service] of Object.entries(services)) ctx.provide(name, service)
+    } })
+    await providers
+    const inherited = await project('example-agent')
     assert.deepEqual(inherited.policy.default, selected)
     assert.deepEqual(inherited.environment, { DEEPSEEK_API_KEY: 'fixture-install-value' })
     assert.doesNotMatch(JSON.stringify(inherited.policy), /fixture-install-value/)
@@ -42,6 +60,8 @@ test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', 
     const overridden = await projectModelPolicy(source.root, 'example-agent', services, undefined, undefined, source.root, 'sample')
     assert.deepEqual(overridden.environment, { DEEPSEEK_API_KEY: 'fixture-instance-value' })
     assert.ok(instanceEnvPath(source.root, 'sample').endsWith('sample/hep-instance.env'))
+    await providers.dispose()
+    await assert.rejects(project('example-agent'), /模型服务尚未就绪/)
     chmodSync(instanceKey, 0o644)
     await assert.rejects(projectModelPolicy(source.root, 'example-agent', services, undefined, undefined, source.root, 'sample'), /0600 普通凭据文件/)
   } finally { source.cleanup() }
@@ -50,18 +70,14 @@ test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', 
 function assertDshPolicyAccepted(policy, root) {
   const policyFile = join(root, 'model-policy-preview.json')
   writeFileSync(policyFile, JSON.stringify(policy), { mode: 0o600 })
-  const script = `import importlib.util, pathlib, sys
-from importlib.machinery import SourceFileLoader
-spec = importlib.util.spec_from_loader('dsh_dev_model_contract', SourceFileLoader('dsh_dev_model_contract', sys.argv[1]))
-dev = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(dev)
-root = pathlib.Path(sys.argv[3])
-dev.ADAPTER = root / 'runtime/adapters/dsh-container'
-dev.read_model_policy(sys.argv[2], 'example-agent', repo=root)
-`
-  const command = spawnSync(python, ['-c', script, new URL('../../../runtime/adapters/dsh-container/dsh-dev', import.meta.url).pathname, policyFile, root],
-    { encoding: 'utf8' })
+  const reader = new URL('../../../runtime/adapters/dsh-container/run-record-policy.mts', import.meta.url).href
+  const script = `const { readModelPolicy } = await import(process.argv[1]);
+    console.log(JSON.stringify(readModelPolicy(process.argv[2], 'example-agent', process.argv[3])));`
+  const command = spawnSync(process.execPath, ['--input-type=module', '--eval', script, reader, root, policyFile], {
+    encoding: 'utf8', timeout: 15_000,
+    env: { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: root } })
   assert.equal(command.status, 0, command.stderr || command.stdout)
+  assert.deepEqual(JSON.parse(command.stdout).default, policy.default)
 }
 
 function fixture(access) {
@@ -82,6 +98,38 @@ function fixedCandidate(root, id) {
   writeFileSync(join(snapshot, 'snapshot.json'), JSON.stringify({ commit, experiment_id: id }))
   return join(snapshot, 'evolution/experiments', id, 'candidate')
 }
+
+test('模型投影校验业务声明并保留标准 Runtime 的纯模型环境', async t => {
+  const selected = { provider: 'deepseek-official', model: 'sample-model' }
+  const source = fixture({ default: selected })
+  const keys = ['HARNESS_ASSET_ROOT', 'HARNESS_BUSINESS_AGENTS_ROOT', 'HARNESS_MANAGER_DSH_HOME']
+  const saved = keys.map(key => [key, process.env[key]])
+  t.after(() => {
+    source.cleanup()
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+
+  const { agent } = createBusinessRepository(source.root, { id: 'example-agent' })
+  const dependencyFile = join(agent, 'dsh/workspace/requirements.txt')
+  const services = {
+    modelController: { catalog: async () => ({ default: selected, routableProviders: [selected.provider], failures: [], groups: [{ id: selected.provider, models: [{ id: selected.model }] }] }) },
+    settingsController: { describe: () => ({ namespaces: [] }) },
+    credentials: { resolve: async () => ({ value: 'fixture-model-reference' }) },
+    llm: { listConfigurableProviders: () => [] },
+  }
+  const project = () => projectModelPolicy(source.root, 'example-agent', services, undefined, agent, source.root)
+
+  writeFileSync(dependencyFile, 'packaging>=24\n')
+  const result = await project()
+  assert.equal(result.policy.asset_dependencies, undefined)
+  assert.deepEqual(result.environment, { DEEPSEEK_API_KEY: 'fixture-model-reference' })
+
+  writeFileSync(dependencyFile, 'packaging @ file:/tmp/forbidden-test-dependency\n')
+  await assert.rejects(project(), /业务依赖尚未准备：业务来源 business:example-agent 的标准 Runtime 依赖检查失败：Python 依赖含本地/)
+})
 
 test('版本主模型优先业务默认，显式运行覆盖主模型且保留来源与独立子模型', async t => {
   const global = { provider: 'deepseek-official', model: 'global' }, main = { provider: 'deepseek-official', model: 'source', reasoningEffort: 'high' }
@@ -120,8 +168,11 @@ test('版本主模型优先业务默认，显式运行覆盖主模型且保留�
   assert.deepEqual(resolved.policy.resolved_model_bindings.presets.reviewer, { ...sameRouteReviewer, reasoningEffort: 'off' })
   assert.deepEqual(resolved.policy.harness_runtime.model_bindings.presets.reviewer, sameRouteReviewer)
   assertDshPolicyAccepted(resolved.policy, source.root)
-  defaultEffort = undefined
-  await assert.rejects(projectModelPolicy(source.root, 'example-agent', services, undefined, candidate), /明确选择/)
+  defaultEffort = 'high'
+  const defaultOff = await projectModelPolicy(source.root, 'example-agent', services, undefined, candidate)
+  assert.equal(defaultOff.policy.resolved_model_bindings.presets.reviewer.reasoningEffort, 'off')
+  const mainDefault = await projectModelPolicy(source.root, 'example-agent', services, sameRouteReviewer, candidate)
+  assert.equal(mainDefault.policy.default.reasoningEffort, 'off')
   harness.model_bindings.presets.reviewer = reviewer
   harness.model_bindings.main = { provider: 'retired-provider', model: 'retired-model' }
   writeFileSync(join(candidate, 'harness.yaml'), dump(harness))

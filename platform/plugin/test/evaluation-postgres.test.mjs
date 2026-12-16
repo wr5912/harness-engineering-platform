@@ -1,27 +1,62 @@
+import { installCatalogFixture } from '../../../tests/support/mcp-catalog.mts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFile, spawnSync } from 'node:child_process'
-import { chmod, copyFile, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
+import { chmod, copyFile, cp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { isolatedWorkspace } from '../../testkit/index.mts'
-import { createStore, readDatabaseUrl } from '../../store/store.mts'
-import { evaluationInventory, evaluationRunArtifacts, readEvaluationArtifact, recentEvaluationRuns, saveSealedEvaluation } from '../../store/evaluation.mts'
-import { setEnvironment } from '../../env/config.mts'
-import { recentRuns } from '../src/dashboard.ts'
-import { workspaceIdentity } from '../src/workspace.ts'
-import { activateInstanceDatabase, importInstances, planInstanceImport } from '../../store/instances.mts'
-import { activateBusinessControl, importBusinessControl, planBusinessControlImport, refreshBusinessProjection } from '../../store/business-control.mts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
+import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
+import { evaluationRunArtifacts, readEvaluationArtifact } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-artifacts'
+import { saveSealedEvaluation } from '@harness-engineering-platform/hep-evaluation/postgres-maintenance'
+import { evaluationInventory, recentEvaluationRuns } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-runs'
+import { saveSealedEvaluation as sealEvaluation } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-sealing'
+import { readEvaluationRun } from '@harness-engineering-platform/hep-evaluation/legacy-evaluation'
+import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
+import { compareRunViews, createRunDownloadHandler, listRunFiles, readCaseEvidence, readRunIndex, readRunReport, readRunSummary,
+  readRunView, recentRuns } from '../../../packages/host/hep-evaluation/src/runs.ts'
+import { workspaceIdentity } from '../../../packages/host/hep-context/contracts/workspace.ts'
+import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
+import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
+import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
+import { activateBusinessControl, importBusinessControl, planBusinessControlImport } from '@harness-engineering-platform/hep-business-control/postgres-maintenance'
+import { loadBusinessAuthorityStore } from '@harness-engineering-platform/hep-business-control/postgres-authority'
 
 const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
 const program = fileURLToPath(new URL('../../../', import.meta.url))
+const { activateInstanceDatabase } = createPostgresRegistry(program)
 const run = 'run-10000000-0000-4000-8000-000000000001'
 const next = 'run-10000000-0000-4000-8000-000000000002'
 const source = 'business:weather-fixture'
 const sha = value => createHash('sha256').update(value).digest('hex')
+const blockLegacyEvaluation = `import { registerHooks } from 'node:module'
+  registerHooks({ load(url, context, next) {
+    if (url.endsWith('/platform/store/evaluation.mts') || url.endsWith('/platform/store/evaluation-source.mts')) {
+      throw Error('当前评测入口加载了旧模块 ' + url)
+    }
+    return next(url, context)
+  } })`
+const currentEvaluationNodeOptions = [process.env.NODE_OPTIONS, '--import=data:text/javascript,' + encodeURIComponent(blockLegacyEvaluation)]
+  .filter(Boolean).join(' ')
+const loadProgramSources = `import { registerProgramPluginSources } from ${JSON.stringify(new URL('../../../tests/support/program-plugin-sources.mjs', import.meta.url).href)}
+  registerProgramPluginSources(new URL(${JSON.stringify(new URL('../../../', import.meta.url).href)}))`
+const sourceEvaluationNodeOptions = currentEvaluationNodeOptions + ' --import=data:text/javascript,' + encodeURIComponent(loadProgramSources)
+
+const ownerPackage = 'packages/host/hep-persistence-postgres'
+async function installEvaluationOwner(root) {
+  const installed = join(root, ownerPackage), source = join(program, ownerPackage)
+  await mkdir(installed, { recursive: true })
+  await cp(join(source, 'contracts'), join(installed, 'contracts'), { recursive: true })
+  await cp(join(source, 'resources'), join(installed, 'resources'), { recursive: true })
+  await copyFile(join(source, 'package.json'), join(installed, 'package.json'))
+  await symlink(join(source, 'node_modules'), join(installed, 'node_modules'), 'dir')
+  return name => import(pathToFileURL(join(installed, `contracts/evaluation-${name}.ts`)).href)
+}
 
 async function writeRun(directory, id) {
   await mkdir(join(directory, 'evidence/WEATHER-01'), { recursive: true })
@@ -54,7 +89,8 @@ test('评测域公共预览核对冻结摘要和 Run 身份，失败时不写入
   const { data, env } = isolatedWorkspace(t, 'hep-evaluation-plan-')
   const directory = join(data, 'evolution/runs', run)
   await writeRun(directory, run)
-  const runPreview = () => call(['data', 'migrate-domain', 'evaluation', '--dry-run'], data, env)
+  const runPreview = () => call(['data', 'migrate-domain', 'evaluation', '--dry-run'], data,
+    { ...env, NODE_OPTIONS: currentEvaluationNodeOptions })
   const preview = runPreview()
   assert.equal(preview.status, 0, preview.stderr)
   const plan = JSON.parse(preview.stdout)
@@ -66,18 +102,15 @@ test('评测域公共预览核对冻结摘要和 Run 身份，失败时不写入
   const invalid = runPreview()
   assert.equal(invalid.status, 1, invalid.stderr)
   assert.match(JSON.parse(invalid.stdout).issues[0].reason, /report\.md.*SHA256/)
-  await assert.rejects(readFile(join(data, '.local', 'artifacts')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(data, '.hep/state', 'artifacts')), { code: 'ENOENT' })
 })
 
 test('最近 Run 在 PostgreSQL 权威启用且连接文件缺失时不回退旧记录', async t => {
   const { data, program: installed } = isolatedWorkspace(t, 'hep-recent-runs-pg-required-')
   await writeRun(join(data, 'evolution/runs', run), run)
-  await mkdir(join(installed, 'platform'))
-  await symlink(join(program, 'platform/store'), join(installed, 'platform/store'))
+  await installEvaluationOwner(installed)
   await symlink(join(program, 'runtime'), join(installed, 'runtime'))
-  const previous = process.env.HEP_ROOT
-  process.env.HEP_ROOT = installed
-  t.after(() => { if (previous === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previous })
+  t.after(overrideProgramRoot(installed))
   const read = () => recentRuns(data, ['weather-fixture'], new AbortController().signal)
   assert.deepEqual((await read()).map(item => item.id), [run])
   setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + join(installed, 'missing-url'), 'HEP_EVALUATION_PG_ENABLED=true'] })
@@ -88,6 +121,247 @@ const dbFile = process.env.HEP_TEST_EVALUATION_POSTGRES_FILE
 const appFile = process.env.HEP_TEST_EVALUATION_APPLICATION_FILE ?? dbFile
 const pgImage = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
 
+test('实际 Node 封存入口按同一工作区归属、暂存复核和原子回执恢复', { skip: !dbFile }, async t => {
+  const { root, data, program: installed, env } = isolatedWorkspace(t, 'hep-eval-seal-pg-')
+  await mkdir(join(installed, 'platform/plugin'), { recursive: true })
+  await symlink(join(program, 'platform/plugin/node_modules'), join(installed, 'platform/plugin/node_modules'), 'dir')
+  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
+  const workspace = workspaceIdentity(data)
+  const db = createStore(readDatabaseUrl(dbFile))
+  t.after(() => db.destroy())
+  await sql`insert into hep.workspaces(id, root, host) values (${workspace.id}, ${data}, ${hostname()})`.execute(db)
+  await sql`insert into hep.domain_imports(workspace_id, domain, source_digest, row_count, activated_at)
+    values (${workspace.id}, 'evaluation', ${'0'.repeat(64)}, 0, now())`.execute(db)
+
+  const staging = join(data, '.hep/state/evaluation-staging', run)
+  await writeRun(staging, run)
+  const observation = 'evidence/WEATHER-01/observation.txt'
+  const evidence = join(staging, observation), original = await readFile(evidence)
+  const foreign = join(root, 'foreign'), foreignStaging = join(foreign, '.hep/state/evaluation-staging', run)
+  await writeRun(foreignStaging, run)
+  await writeFile(join(foreign, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace.id }))
+  await assert.rejects(sealEvaluation(data, appFile, foreignStaging, run, readEvaluationRun), /只允许提交本工作区/)
+
+  const cli = join(program, 'apps/cli/evaluation-io.mts')
+  const invoke = dataRoot => new Promise(resolve => {
+    execFile(process.execPath, [cli, 'seal', '--data-root', dataRoot, '--run', run],
+      { env: { ...process.env, ...env, NODE_OPTIONS: currentEvaluationNodeOptions }, timeout: 15_000 },
+      (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr }))
+  })
+  const refused = await invoke(foreign)
+  assert.equal(refused.status, 1)
+  assert.equal(refused.stdout, '')
+  assert.match(refused.stderr, /归属不一致/)
+  await assert.rejects(readFile(join(foreign, '.hep/state/artifacts')), { code: 'ENOENT' })
+
+  let read = 0
+  await assert.rejects(sealEvaluation(data, appFile, staging, run, (path, id) => {
+    if (++read === 2) writeFileSync(evidence, '合成证据已变化\n')
+    return readEvaluationRun(path, id)
+  }), /封存后暂存文件发生变化，事务已撤销/)
+  assert.equal(read, 2)
+  assert.deepEqual(await evaluationInventory(data, appFile), [])
+  const stored = join(data, '.hep/state/artifacts/evaluation', workspace.id, sha(original))
+  assert.deepEqual(await readFile(stored), original)
+  await writeFile(evidence, original)
+
+  const attempts = await Promise.all([invoke(data), invoke(data)])
+  for (const result of attempts) assert.equal(result.status, 0, result.stderr)
+  const receipts = attempts.map(result => JSON.parse(result.stdout))
+  assert.ok(receipts.every(result => result.run_id === run))
+  assert.deepEqual(receipts.map(result => result.status).sort(), ['sealed', 'unchanged'])
+  const rows = await evaluationRunArtifacts(data, appFile, run)
+  const archived = rows.find(item => item.path === observation)
+  assert.deepEqual(await readEvaluationArtifact(data, archived), original)
+  await writeFile(evidence, '重复提交的证据已变化\n')
+  const conflict = await invoke(data)
+  assert.equal(conflict.status, 1)
+  assert.equal(conflict.stdout, '')
+  assert.match(conflict.stderr, /已封存且内容不同/)
+  assert.deepEqual(await readEvaluationArtifact(data, archived), original)
+})
+
+test('归档只从选定程序读取，当前归档缺件、缺声明或位于异根时拒绝', async t => {
+  const { root, data } = isolatedWorkspace(t, 'hep-eval-archive-owner-')
+  const { archivedEvaluationArtifacts } = await import('../../../packages/host/hep-evaluation/src/run-owner.ts')
+  const file = 'report.md'
+  const layouts = ['legacy', 'recent-only', 'missing-archive', 'undeclared-archive', 'foreign-archive', 'current',
+    'current-missing-registration', 'current-missing-archive']
+  for (const layout of layouts) {
+    const program = join(root, layout)
+    const old = join(program, 'platform/store'), current = join(program, 'packages/host/hep-persistence-postgres')
+    const credential = join(program, 'fixture.url')
+    const registration = `export const evaluationDatabase = root => root === ${JSON.stringify(program)} ? ${JSON.stringify(credential)} : undefined
+      export const evaluationStaging = data => data + '/staging'`
+    await mkdir(old, { recursive: true })
+    await writeFile(join(old, 'evaluation-registration.mts'), registration)
+    await writeFile(join(old, 'evaluation.mts'), `export async function evaluationRunArtifacts(root, credential, id) {
+      if (root !== ${JSON.stringify(data)} || credential !== ${JSON.stringify(credential)} || id !== ${JSON.stringify(run)}) throw Error('unexpected archive scope')
+      return [{ path: ${JSON.stringify(file)} }]
+    }
+    export const readEvaluationArtifact = async () => Buffer.from(${JSON.stringify(layout)})`)
+    if (layout.startsWith('current-missing')) {
+      const context = join(program, 'packages/host/hep-context/contracts')
+      await mkdir(context, { recursive: true })
+      await writeFile(join(context, 'program-io.ts'), 'export {}')
+    }
+    if (layout !== 'legacy' && layout !== 'current-missing-registration') {
+      await mkdir(join(current, 'contracts'), { recursive: true })
+      const exports = { './evaluation-registration': './contracts/evaluation-registration.ts',
+        './evaluation-runs': './contracts/evaluation-runs.ts',
+        ...(['missing-archive', 'foreign-archive', 'current'].includes(layout)
+          ? { './evaluation-artifacts': './contracts/evaluation-artifacts.ts' } : {}) }
+      await writeFile(join(current, 'package.json'), JSON.stringify({ type: 'module', exports }))
+      await writeFile(join(current, 'contracts/evaluation-registration.ts'), registration)
+      const archive = join(current, 'contracts/evaluation-artifacts.ts')
+      const contents = await readFile(join(old, 'evaluation.mts'), 'utf8')
+      if (layout === 'undeclared-archive' || layout === 'current') await writeFile(archive, contents)
+      if (layout === 'current') await writeFile(join(old, 'evaluation.mts'), "throw Error('当前归档不应读取旧入口')")
+      if (layout === 'foreign-archive') {
+        const outside = join(root, 'other-program-archive.ts')
+        await writeFile(outside, contents)
+        await symlink(outside, archive)
+      }
+    }
+    const restore = overrideProgramRoot(program)
+    try {
+      if (['missing-archive', 'undeclared-archive', 'foreign-archive', 'current-missing-archive'].includes(layout)) {
+        await assert.rejects(archivedEvaluationArtifacts(data, run), /evaluation-artifacts/,
+          `应当拒绝归档布局 ${layout}`)
+      } else if (layout === 'current-missing-registration') {
+        await assert.rejects(archivedEvaluationArtifacts(data, run), /evaluation-registration/)
+      } else {
+        const result = await archivedEvaluationArtifacts(data, run)
+        assert.deepEqual(result.paths, [file])
+        assert.equal((await result.read(file)).toString(), layout)
+        assert.equal(await result.read('unknown.md'), undefined)
+      }
+    } finally { restore() }
+  }
+})
+
+test('评测原生读取同一归档与未封存暂存，忽略旧目录及未提交终态', { skip: !dbFile }, async t => {
+  const { root, data, program: installed } = isolatedWorkspace(t, 'hep-eval-read-pg-')
+  t.after(overrideProgramRoot(installed))
+  const importInstalled = await installEvaluationOwner(installed)
+  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
+  const workspace = workspaceIdentity(data)
+  const db = createStore(readDatabaseUrl(dbFile))
+  t.after(() => db.destroy())
+  // 构造本测试工作区的已激活域；迁移、备份与对账由下方独立场景验收。
+  await sql`insert into hep.workspaces(id, root, host) values (${workspace.id}, ${data}, ${hostname()})`.execute(db)
+  const { evaluationRunOwner } = await import('../../../packages/host/hep-evaluation/src/run-owner.ts')
+  const owner = await evaluationRunOwner()
+  assert.equal(owner.program, installed)
+  const reads = await owner.loadRuns()
+  const legacy = await import('../../store/evaluation.mts')
+  assert.equal(reads.recentEvaluationRuns, (await importInstalled('runs')).recentEvaluationRuns)
+  assert.equal(legacy.recentEvaluationRuns, recentEvaluationRuns)
+  assert.equal(legacy.evaluationInventory, evaluationInventory)
+  await assert.rejects(reads.recentEvaluationRuns(data, appFile, ['weather-fixture'], 1), /尚未完成迁移和对账/)
+  await sql`insert into hep.domain_imports(workspace_id, domain, source_digest, row_count, activated_at)
+    values (${workspace.id}, 'evaluation', ${'0'.repeat(64)}, 0, now())`.execute(db)
+  const foreign = join(root, 'foreign')
+  await mkdir(foreign)
+  await writeFile(join(foreign, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace.id }))
+  await assert.rejects(reads.evaluationInventory(foreign, appFile), /归属不一致/)
+  const staged = id => join(data, '.hep/state/evaluation-staging', id)
+  const caseId = 'WEATHER-01', file = 'checks.json'
+  const path = dir => join(dir, 'evidence', caseId, file)
+  const archived = staged(run)
+  const sealed = await writeRun(archived, run)
+  const analysis = '{"scenes":[]}'
+  async function freezeAnalysis(directory, manifest) {
+    await writeFile(join(directory, 'analysis.json'), analysis)
+    await writeFile(join(directory, 'run.yaml'), Object.entries({ ...manifest, analysis_sha256: sha(analysis) })
+      .map(([key, value]) => key + ': ' + JSON.stringify(value)).join('\n') + '\n')
+  }
+  await freezeAnalysis(archived, sealed)
+  await writeFile(join(archived, 'evidence', caseId, 'trace.jsonl'), '{"event":{"createdAt":1000}}\n' + 'x'.repeat(128 * 1024))
+  await writeFile(path(archived), '{"origin":"archived","token":"fixture-secret"}')
+  assert.equal((await saveSealedEvaluation(data, appFile, archived, run)).status, 'sealed')
+  assert.deepEqual((await reads.recentEvaluationRuns(data, appFile, ['weather-fixture'], 1)).map(item => item.id), [run])
+  assert.deepEqual((await reads.evaluationInventory(data, appFile)).map(item => item.id), [run])
+
+  const archiveProgram = join(root, 'current-archive')
+  const importArchive = await installEvaluationOwner(archiveProgram)
+  setEnvironment({ root: archiveProgram, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
+  const restoreProgram = overrideProgramRoot(archiveProgram)
+  try {
+    const { archivedEvaluationArtifacts } = await import('../../../packages/host/hep-evaluation/src/run-owner.ts')
+    const { openRunFiles, listRunIndexFiles } = await import('../../../packages/host/hep-evaluation/src/run-files.ts')
+    const api = await (await evaluationRunOwner()).loadArtifacts()
+    const selected = await importArchive('artifacts')
+    assert.equal(api.evaluationRunArtifacts, selected.evaluationRunArtifacts)
+    assert.equal(api.readEvaluationArtifact, selected.readEvaluationArtifact)
+    await assert.rejects(api.evaluationRunArtifacts(foreign, appFile, run), /归属不一致/)
+    const trace = 'evidence/' + caseId + '/trace.jsonl'
+    const rows = await api.evaluationRunArtifacts(data, appFile, run)
+    const row = rows.find(item => item.path === trace)
+    const archive = await archivedEvaluationArtifacts(data, run)
+    const reader = await openRunFiles(data, run)
+    assert.deepEqual((await listRunIndexFiles(data)).map(item => item.id), [run])
+    assert.equal((await reader.firstLine(trace)).toString(), '{"event":{"createdAt":1000}}')
+    assert.equal((await api.sampleEvaluationArtifact(data, row)).length, 8192)
+    await assert.rejects(api.readEvaluationArtifact(data, row, Number(row.bytes) - 1), /超出读取上限/)
+    await assert.rejects(api.readEvaluationArtifact(data, { ...row, rel_path: 'other-artifact' }), /登记路径无效/)
+    await assert.rejects(archive.read(trace, AbortSignal.abort()), { name: 'AbortError' })
+    const content = await archive.read(trace)
+    const stored = join(data, '.hep/state/artifacts', row.rel_path)
+    await chmod(stored, 0o600)
+    try {
+      const changed = Buffer.from(content)
+      changed[changed.length - 1] = 121
+      await writeFile(stored, changed)
+      await assert.rejects(reader.firstLine(trace), /SHA256/)
+    } finally {
+      await writeFile(stored, content)
+      await chmod(stored, 0o400)
+    }
+  } finally { restoreProgram() }
+
+  await writeFile(path(archived), '{"origin":"staging-copy"}')
+  const pending = staged(next)
+  await writeRun(pending, next)
+  await writeFile(join(pending, 'run.yaml'), 'run_id: ' + next + '\nstatus: running\nsource_id: ' + source + '\nagent_id: weather-fixture\n')
+  await writeFile(path(pending), '{"origin":"running"}')
+  const hidden = 'run-10000000-0000-4000-8000-000000000003'
+  await writeRun(staged(hidden), hidden)
+  await writeRun(join(data, 'evolution/runs', hidden), hidden)
+  const evidence = id => readCaseEvidence(data, id, caseId, file)
+  assert.deepEqual(JSON.parse((await evidence(run)).content), { origin: 'archived', token: '[REDACTED]' })
+  assert.equal(JSON.parse((await evidence(next)).content).origin, 'running')
+  await assert.rejects(evidence(hidden), error => error.code === 'run_read_failed')
+  const list = await readRunIndex(data, 'weather-fixture')
+  assert.deepEqual(list.experiments[0].runs.map(row => [row.run_id, row.effective_verdict]), [[run, 'passed'], [next, null]])
+  assert.deepEqual(list.errors, [])
+  const facts = await readRunSummary(data, run, 0)
+  assert.equal(facts.status, sealed.status)
+  assert.equal(facts.case_counts.passed, 1)
+  assert.deepEqual(facts.cases, [{ case_id: caseId, verdict: 'passed' }])
+  assert.equal((await readRunSummary(data, next, 0)).effective_verdict, null)
+  await assert.rejects(readRunSummary(data, hidden, 0), error => error.code === 'run_read_failed')
+  const view = await readRunView(data, run, caseId)
+  assert.deepEqual(view.cases[0].frozen, { case_id: caseId })
+  assert.equal(view.cases[0].evidence[0].present, true)
+  assert.equal(view.cases[0].session_created_at, '1970-01-01T00:00:01+00:00')
+  assert.equal((await readRunView(data, next)).manifest.status, 'running')
+  await assert.rejects(compareRunViews(data, run, next), error => error.details?.reason === '对照 Run 必须已封存')
+  await freezeAnalysis(pending, await writeRun(pending, next))
+  await saveSealedEvaluation(data, appFile, pending, next)
+  const pair = await compareRunViews(data, run, next)
+  assert.deepEqual([pair.left_run, pair.right_run], [run, next])
+  assert.equal(pair.cases[0].frozen_contract_same, true)
+  await assert.rejects(readRunView(data, hidden), error => error.code === 'run_read_failed')
+  // 即使归档登记损坏，同 ID 暂存仍不能重新取得权威。
+  await writeFile(join(archived, 'run.yaml'), 'run_id: ' + run + '\nstatus: running\nsource_id: ' + source + '\nagent_id: weather-fixture\n')
+  await sql`delete from hep.evaluation_run_files where run_id = ${workspace.id + ':' + run}`.execute(db)
+  const damaged = await readRunIndex(data, 'weather-fixture')
+  assert.deepEqual(damaged.experiments[0].runs.map(row => row.run_id), [next])
+  assert.deepEqual(damaged.errors.map(row => row.run_id), [run])
+  await assert.rejects(evidence(run), /已封存 Run 缺少证据登记/)
+})
+
 async function predecessorReceipts(data, installed) {
   await mkdir(join(installed, 'platform/plugin'), { recursive: true })
   await symlink(join(program, 'platform/plugin/node_modules'), join(installed, 'platform/plugin/node_modules'))
@@ -97,7 +371,7 @@ async function predecessorReceipts(data, installed) {
   const control = await planBusinessControlImport(data, appFile)
   assert.equal((await importBusinessControl(data, appFile, control.source_digest)).status, 'imported')
   assert.equal((await activateBusinessControl(data, appFile, control.source_digest)).status, 'activated')
-  await refreshBusinessProjection(data, appFile)
+  await (await loadBusinessAuthorityStore(program)).refreshBusinessProjection(data, appFile)
   setEnvironment({ root: installed, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
   return workspaceIdentity(data)
 }
@@ -114,7 +388,7 @@ async function runAfterSourceChanges(db, workspace, subcommand, data, env, insta
     const lock = workspace.id + ':import:evaluation'
     const { rows: [holder] } = await sql`select pg_backend_pid() as pid, pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
     pending = new Promise(resolve => {
-      execFile(process.execPath, [join(program, 'platform/hep.mts'), 'data', 'migrate-domain', 'evaluation',
+      execFile(process.execPath, [join(program, 'apps/cli/hep.mts'), 'data', 'migrate-domain', 'evaluation',
         subcommand, ...arguments_, '--root', installed, '--data-root', data, '--url-file', appFile, '--json'],
       { env: { ...process.env, ...env }, timeout: 20000 }, (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr }))
     })
@@ -207,7 +481,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const artifactEntry = (await sql`select artifacts.rel_path from hep.artifacts artifacts
     join hep.evaluation_run_files files on files.artifact_id = artifacts.id
     where files.run_id = ${row.id} and files.path = 'evidence/WEATHER-01/observation.txt'`.execute(db)).rows[0]
-  const stagedPath = join(data, '.local', 'artifacts', artifactEntry.rel_path)
+  const stagedPath = join(data, '.hep/state', 'artifacts', artifactEntry.rel_path)
   await chmod(stagedPath, 0o600)
   const blocked = await runAfterSourceChanges(db, workspace, '--activate', data, env, installed,
     [...reviewed, '--backup-file', savedArchive], { path: stagedPath, value: '雨天\n' })
@@ -223,7 +497,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const artifacts = await evaluationRunArtifacts(data, dbFile, run)
   const evidence = artifacts.find(item => item.path.endsWith('/observation.txt'))
   assert.equal((await readEvaluationArtifact(data, evidence)).toString('utf8'), '晴天\n')
-  const path = join(data, '.local', 'artifacts', evidence.rel_path)
+  const path = join(data, '.hep/state', 'artifacts', evidence.rel_path)
   await writeFile(path, '雨天\n', { flag: 'w' }).catch(async error => {
     if (error.code !== 'EACCES') throw error
     await import('node:fs/promises').then(fs => fs.chmod(path, 0o600))
@@ -232,20 +506,25 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await assert.rejects(readEvaluationArtifact(data, evidence), /SHA256/)
   assert.equal(reconcile().status, 1)
   await writeFile(path, '晴天\n')
-  const staging = join(data, '.local', 'evaluation-staging', next)
+  const staging = join(data, '.hep/state', 'evaluation-staging', next)
   await writeRun(staging, next)
   assert.equal((await saveSealedEvaluation(data, dbFile, staging, next)).status, 'sealed')
   assert.equal((await saveSealedEvaluation(data, dbFile, staging, next)).status, 'unchanged')
   assert.equal(reconcile().status, 0)
-  await symlink(join(program, 'platform/store'), join(installed, 'platform/store'))
+  await installEvaluationOwner(installed)
+  const commandDirectory = join(installed, 'apps/cli')
+  await mkdir(commandDirectory, { recursive: true })
+  for (const file of ['package.json', 'evaluation-io.mts']) {
+    await copyFile(join(program, 'apps/cli', file), join(commandDirectory, file))
+  }
+  await symlink(join(program, 'node_modules'), join(installed, 'node_modules'), 'dir')
   await symlink(join(program, 'runtime'), join(installed, 'runtime'))
   setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
-  const python = (...args) => spawnSync('/usr/bin/python3.10', [join(program, 'runtime/adapters/dsh-container/run_record.py'),
-    '--repo', data, ...args], { cwd: data, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000 })
-  const previous = process.env.HEP_ROOT
-  process.env.HEP_ROOT = installed
-  t.after(() => { if (previous === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previous })
-  const { createRunDownloadHandler, listRunFiles, readRunReport } = await import('../src/agents/run-files.ts')
+  const runRecord = (...args) => spawnSync(process.execPath, [join(program, 'runtime/adapters/dsh-container/run-record.mts'),
+    '--repo', data, ...args], { cwd: data, env: { ...process.env, ...env, HARNESS_PLATFORM_SERVICE_ROOT: installed,
+      HEP_PYTHON: join(installed, 'unavailable-python'), NODE_OPTIONS: sourceEvaluationNodeOptions },
+    encoding: 'utf8', timeout: 20000 })
+  t.after(overrideProgramRoot(installed))
   await writeFile(join(directory, 'report.md'), '旧目录的数据已变化')
   assert.match((await readRunReport(data, run)).content, /天气样例/)
   assert.equal((await listRunFiles(data, run)).sealed, true)
@@ -253,10 +532,10 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   assert.equal(archive.status, 200)
   assert.equal((await archive.arrayBuffer()).byteLength > 200, true)
   await writeFile(join(directory, 'report.md'), '# 天气样例\n\n晴天。\n')
-  const detail = python('show', '--run', run)
+  const detail = runRecord('show', '--run', run)
   assert.equal(detail.status, 0, detail.stderr)
   assert.equal(JSON.parse(detail.stdout).manifest.run_id, run)
-  const overview = python('overview')
+  const overview = runRecord('overview')
   assert.equal(overview.status, 0, overview.stderr)
   assert.ok(JSON.parse(overview.stdout).agents[0].experiments[0].runs.some(item => item.run_id === run))
   const pending = 'run-20000000-0000-4000-8000-000000000004'
@@ -273,10 +552,15 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   assert.deepEqual(await recentEvaluationRuns(data, appFile, ['unrelated-agent'], 8), [])
   for (const id of [pending, unrecorded]) await rm(join(data, '.hep/state/evaluation-staging', id), { recursive: true })
   const third = 'run-10000000-0000-4000-8000-000000000003'
-  await writeRun(join(data, '.local', 'evaluation-staging', third), third)
-  const saved = python('finalize', '--run', third, '--status', 'completed')
+  await writeRun(join(data, '.hep/state', 'evaluation-staging', third), third)
+  const saved = runRecord('finalize', '--run', third, '--status', 'completed')
   assert.equal(saved.status, 0, saved.stderr)
   assert.equal((await listRunFiles(data, third)).sealed, true)
+  const sealedReceipt = join(data, '.hep/state', 'evaluation-staging', third, '.postgres-sealed.json')
+  assert.equal(JSON.parse(await readFile(sealedReceipt, 'utf8')).status, 'sealed')
+  const retried = runRecord('finalize', '--run', third, '--status', 'completed')
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.equal(JSON.parse(await readFile(sealedReceipt, 'utf8')).status, 'unchanged')
   assert.deepEqual((await evaluationInventory(data, dbFile)).map(item => item.id), [run, next, third])
   const recorded = record()
   assert.equal(recorded.status, 0, recorded.stderr)
@@ -303,9 +587,9 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   assert.equal(execute('eval', 'export-decision', 'not-recorded').status, 1)
   await mkdir(join(data, 'mcp'))
   await writeFile(join(data, 'mcp/manager.json'), '{}')
-  await writeFile(join(data, 'mcp/validate_catalog.py'), 'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
-  const doctor = () => spawnSync(process.execPath, [join(program, 'platform/hep.mts'), 'data', 'doctor', '--data-root', data, '--json'],
-    { cwd: data, env: { ...process.env, ...env, HEP_PYTHON: '/usr/bin/python3.10' }, encoding: 'utf8', timeout: 20000 })
+  installCatalogFixture(data)
+  const doctor = () => spawnSync(process.execPath, [join(program, 'apps/cli/hep.mts'), 'data', 'doctor', '--data-root', data, '--json'],
+    { cwd: data, env: { ...process.env, ...env, HEP_PYTHON: join(installed, 'unavailable-python') }, encoding: 'utf8', timeout: 20000 })
   const healthy = doctor()
   assert.equal(healthy.status, 0, healthy.stderr || healthy.stdout)
   assert.equal(JSON.parse(healthy.stdout).value.evaluation.active, true)
@@ -316,7 +600,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await sql`update hep.decisions set conclusion = ${JSON.stringify(decision)}::jsonb
     where decision_key = ${decision.decision_id} and workspace_id = (select workspace_id from hep.runs where id = ${row.id})`.execute(db)
   assert.equal(reconcile().status, 0)
-  const legacy = join(data, 'evolution'), archived = join(data, '.local', 'archived-evaluation')
+  const legacy = join(data, 'evolution'), archived = join(data, '.hep/state', 'archived-evaluation')
   await mkdir(archived)
   await rename(join(legacy, 'runs'), join(archived, 'runs'))
   assert.equal(reconcile().status, 1, '只归档其中一种旧输入时继续检查原始迁移摘要')
@@ -356,7 +640,7 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await writeFile(unavailable, 'postgresql://fixture:fixture@127.0.0.1:1/postgres\n', { mode: 0o600 })
   setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + unavailable] })
   await assert.rejects(readRunReport(data, run))
-  assert.equal(python('show', '--run', run).status, 1)
+  assert.equal(runRecord('show', '--run', run).status, 1)
   assert.equal(record().status, 1)
   await assert.rejects(readFile(join(data, 'evolution/decisions/not-recorded.json')), { code: 'ENOENT' })
   assert.equal(JSON.parse(doctor().stdout).error.code, 'postgres_unavailable')

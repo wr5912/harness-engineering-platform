@@ -1,18 +1,22 @@
-import { bindPlatformEntry } from '../src/platform-entry.ts'
+import { bindPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { getBusinessControl } from '../lib/business-control.js'
-import { startBusinessGateway } from '../lib/business-gateway.js'
-import { checkBusinessGatewayEntry } from '../src/business-control/entry.ts'
-import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../src/business-control/contracts.ts'
-import { checkRunningBusinessEntries } from '../../business-readiness.mts'
-import { platformGroupUrl } from '../src/business-control/group-link.ts'
-import { businessAccess, updateGatewayRegistration } from '../src/business-control/registration.ts'
-import { useFileMcpRegistries } from '../../testkit/mcp.mts'
+import { businessGatewayEntry, checkBusinessGatewayEntry } from '@harness-engineering-platform/hep-gateway/entry'
+import { startBusinessGateway } from '@harness-engineering-platform/hep-gateway/gateway'
+import { gatewayProjectionPath } from '@harness-engineering-platform/hep-gateway/projection-path'
+import { businessGatewayEntry as instanceEntry } from '../../../packages/host/hep-instances/contracts/business-access.ts'
+import { gatewayProjectionPath as instanceProjectionPath } from '../../../packages/host/hep-instances/contracts/route-projection.ts'
+import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '@harness-engineering-platform/hep-business-control/contract'
+import { checkRunningBusinessEntries } from '../../../packages/tooling/hep-deploy/business-readiness.mts'
+import { platformGroupUrl } from '../../../packages/host/hep-mcp/contracts/platform-links.ts'
+import { businessAccess, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
+import { resolveBusinessSecretFile } from '@harness-engineering-platform/hep-business-control/secret-file'
+import { useFileMcpRegistries } from '../../../tests/support/mcp.mts'
 
 async function fixture(t) {
   useFileMcpRegistries(t)
@@ -48,11 +52,33 @@ async function fixture(t) {
   const save = () => writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(config))
   save()
   bindPlatformEntry(root, 'http://127.0.0.1:18121/hep/')
-  const gateway = await startBusinessGateway(root, getBusinessControl(root).config().gateway)
+  const { gateway: options } = await businessAccess(root)
+  const gateway = await startBusinessGateway(root, { ...options, sharedSecretFile: resolveBusinessSecretFile(root, options.sharedSecretFile) })
   t.after(() => gateway.close())
   const check = () => checkBusinessGatewayEntry(root, 'soc', 'soc-business')
   return { root, loaded, config, save, check, runtime }
 }
+
+test('旧网关公开入口继续使用实例包的地址和投影事实源', () => {
+  assert.equal(businessGatewayEntry, instanceEntry)
+  assert.equal(gatewayProjectionPath, instanceProjectionPath)
+})
+
+test('网关通过实例包执行机器身份和外接入口的拒绝，不发送业务请求', async t => {
+  const { config, loaded, save } = await fixture(t)
+  delete config.authentication
+  delete config.identityTrust
+  save()
+  const machine = await fetch(new URL('/oauth/token', config.gateway.publicOrigin), {
+    method: 'POST', body: new URLSearchParams({ grant_type: 'client_credentials' }),
+  })
+  assert.equal(machine.status, 401)
+  assert.equal((await machine.json()).error, 'invalid_client')
+  const external = await fetch(new URL('/api/external-instances/v1/fixture/status', config.gateway.publicOrigin))
+  assert.equal(external.status, 503)
+  assert.equal((await external.json()).error, 'authentication_unavailable')
+  assert.equal(loaded.requests.length, 0)
+})
 
 test('运行中同步含旧 IP 的数据仓后，真实业务网关与实例入口仍可用', async t => {
   const { root, loaded, config, save, check } = await fixture(t)
@@ -134,27 +160,42 @@ test('新网关与未重载 Runtime 不得通过入口核验；重载后恢复�
   Object.assign(loaded, { version: BUSINESS_TRANSPORT_VERSION, status: 200, type: 'text/html' })
   assert.equal((await check()).ready, true)
 
-  const cli = join(root, 'runtime/adapters/dsh-container/dsh-dev')
-  mkdirSync(dirname(cli), { recursive: true })
-  const previousHepPython = process.env.HEP_PYTHON, previousPython = process.env.HARNESS_PYTHON
-  process.env.HEP_PYTHON = process.execPath
-  process.env.HARNESS_PYTHON = process.execPath
-  t.after(() => {
-    if (previousHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = previousHepPython
-    if (previousPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = previousPython
-  })
-  const observation = [
-    { name: 'soc-business', agent_id: 'soc', state: 'running', business_gateway: true },
-    { name: 'stopped', state: 'stopped', business_gateway: true },
-  ]
-  const observe = () => writeFileSync(cli, `#!/bin/false\nconsole.log(${JSON.stringify(JSON.stringify({ instances: observation }))})\n`, { mode: 0o755 })
+  const program = fileURLToPath(new URL('../../../', import.meta.url)), state = join(root, '.hep/state/instances')
+  const snapshot = join(root, 'docker-observation.json'), trace = join(root, 'docker-observation.log')
+  writeFileSync(join(root, 'docker'), `#!${process.execPath}
+const { appendFileSync, readFileSync } = require('node:fs')
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(trace)}, args[0] + '\\n')
+if (args[0] === 'ps') {
+  for (const row of JSON.parse(readFileSync(${JSON.stringify(snapshot)}, 'utf8'))) console.log(JSON.stringify(row))
+} else if (args[0] !== 'inspect' && !(args[0] === 'volume' && args[1] === 'ls')) process.exitCode = 94
+`, { mode: 0o700 })
+  const unavailable = join(root, 'missing-python')
+  t.mock.property(process, 'env', { ...process.env, PATH: root + ':' + process.env.PATH, HOME: root,
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: state, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HEP_NODE: process.execPath, HEP_PYTHON: unavailable, HARNESS_PYTHON: unavailable, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock') })
+  const observeRegistration = (name, status, businessGateway = false) => {
+    const directory = join(state, name)
+    mkdirSync(directory, { recursive: true })
+    if (name !== 'soc-business') writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name, asset_root: root,
+      workspace_id: 'workspace-fixture', source_id: 'business:soc', ...(businessGateway ? { business_control: {} } : {}) }))
+    return { ID: name + '-container', Name: name, State: status, Status: status, Service: 'dsh',
+      Project: 'dsh-dev-' + name, ConfigFiles: join(directory, 'compose.yaml'), WorkingDir: directory }
+  }
+  const observation = [observeRegistration('soc-business', 'running'), observeRegistration('stopped', 'exited', true)]
+  const observe = () => writeFileSync(snapshot, JSON.stringify(observation))
+  const readiness = () => checkRunningBusinessEntries(program, root)
   observe()
-  assert.equal((await checkRunningBusinessEntries(root, root)).length, 1)
-  assert.equal((await checkRunningBusinessEntries(root, root))[0].ready, true)
+  assert.deepEqual((await readiness()).map(({ name, ready }) => [name, ready]), [['soc-business', true]])
   loaded.version = undefined; loaded.status = 403
-  assert.equal((await checkRunningBusinessEntries(root, root))[0].ready, false, '网关已监听不能掩盖旧 Runtime')
-  observation.push({ name: 'unknown', state: 'unknown' }); observe()
-  assert.equal((await checkRunningBusinessEntries(root, root))[1].ready, false, '状态未知不能当作没有运行实例')
+  const outdated = await readiness()
+  assert.equal(outdated[0].ready, false, '网关已监听不能掩盖旧 Runtime')
+  assert.match(outdated[0].detail, /Runtime 接入版本未报告.*重载/)
+  observation.push(observeRegistration('unknown', 'paused')); observe()
+  const results = await readiness()
+  assert.deepEqual(results.map(({ name, ready }) => [name, ready]), [['soc-business', false], ['unknown', false]])
+  assert.match(results[1].detail, /容器状态读取失败/)
+  assert.deepEqual(new Set(readFileSync(trace, 'utf8').trim().split('\n')), new Set(['ps', 'volume', 'inspect']))
 })
 
 test('原生 Fetch 首页通过文件装载的版本标记完成入口核对', async t => {

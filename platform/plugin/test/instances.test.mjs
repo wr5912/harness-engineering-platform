@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { openWorkspaceConfigLock, tryConfigLock } from '../../env/file-lock.mts'
-import { overrideProgramRoot } from '../../testkit/index.mts'
+import { Context } from '@deepseek-ai/cordis'
+import { Loader } from '@deepseek-ai/cordis-plugin-loader'
+import { createInstancesHandler, loadInstancesPlugin, parseJsonObjects } from '../../../packages/host/hep-instances/tests/fixtures/entrypoints.mjs'
+import { openWorkspaceConfigLock, tryConfigLock } from '../../../packages/host/hep-context/contracts/config-lock.ts'
+import { linkPlatformFixtureModules, overrideProgramRoot, temporaryDirectory } from '../../../tests/support/testkit.mts'
+import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
+import { createBusinessRepository, workspaceSnapshot } from '../../../tests/support/business-workspace.mjs'
 
 function assertGatewayLock(root, expected) {
   const descriptor = openWorkspaceConfigLock(root, 'business-access.json')
@@ -16,9 +23,9 @@ function assertGatewayLock(root, expected) {
 }
 
 test('存量提供方改绑要求管理身份及有效确认摘要', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture()
-  t.after(cleanup); t.after(fx.cleanup)
-  const handler = module.createInstancesHandler(fx.root)
+  const fx = fixture()
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root)
   const signal = new AbortController().signal
   const request = { name: 'running-one', providerBindings: { authentication: 'mock-auth' } }
   const forbidden = await handler('provider-rebind/apply', request, signal, { principal: { kind: 'bearer' } })
@@ -26,23 +33,6 @@ test('存量提供方改绑要求管理身份及有效确认摘要', async t => 
   const invalidDigest = await handler('provider-rebind/apply', request, signal, { principal: { kind: 'owner' } })
   assert.match(invalidDigest.error.message, /提供方绑定预览无效/)
 })
-
-async function loadModule() {
-  const temp = mkdtempSync(join(tmpdir(), 'harness-platform-instances-build-'))
-  const outfile = join(temp, 'instances.mjs')
-  symlinkSync(new URL('../node_modules', import.meta.url), join(temp, 'node_modules'), 'dir')
-  await build({
-    entryPoints: ['src/instances/index.ts'],
-    outfile,
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    packages: 'external',
-    logLevel: 'silent',
-  })
-  const module = await import(`file://${outfile}?${Date.now()}`)
-  return { module, cleanup: () => rmSync(temp, { recursive: true, force: true }) }
-}
 
 function fixture({ legacyInstance } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'harness-platform-instances-'))
@@ -91,7 +81,7 @@ function fixture({ legacyInstance } = {}) {
     port: 3182,
   }))
   writeFileSync(join(adapter, 'dsh-dev-fixture.cjs'), `#!/usr/bin/env node
-const args = process.argv.slice(2)
+const args = process.argv[2] === '--repo' ? process.argv.slice(4) : process.argv.slice(2)
 require('node:fs').appendFileSync(require('node:path').join(__dirname, 'dsh-dev.calls'), JSON.stringify(args) + '\\n')
 const out = value => process.stdout.write(JSON.stringify(value, null, 2) + '\\n')
 if (args[0] === 'ps') {
@@ -138,6 +128,8 @@ if (args[0] === 'ps') {
       explicit: key === 'fixture-explicit-key',
       projected: key === 'fixture-instance-key',
       marker: Object.hasOwn(process.env, 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF'),
+      nativeEntry: process.argv[1].endsWith('managed-instance-up.mts'),
+      boundRoot: process.argv[2] === '--repo' && process.argv[3] === process.env.HARNESS_ASSET_ROOT,
     }) + '\\n')
   }
   const sourceDigest = require('node:fs').existsSync(require('node:path').join(__dirname, 'next-source-digest')) ? 'sha256:' + 'c'.repeat(64) : 'sha256:' + 'a'.repeat(64)
@@ -203,36 +195,40 @@ if (args[0] === 'ps') {
   const manifest = JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev', args[1], 'instance.json')))
   const entry = manifest.business_control ? JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.HARNESS_ASSET_ROOT, 'config/business-access.json'))).gateway.publicOrigin + '/agents/' + manifest.agent_id + '/instances/' + args[1] + '/' : ''
   process.stdout.write(manifest.url_override || entry || ('http://127.0.0.1:' + manifest.port + (manifest.unsafe_no_auth ? '/' : '/?token=transient-test-token')))
-} else if (args[0] === 'logs') {
-  process.stdout.write('hello token=secret-token Authorization: Bearer bearer-secret {"password":"json-secret"} API_KEY=abc123\\n')
 } else {
   process.stderr.write('unknown command ' + args.join(' '))
   process.exit(2)
 }
 `)
-  writeFileSync(join(adapter, 'dsh-dev'), `#!/usr/bin/env python3
-import hashlib,json,os,sys,subprocess
-from pathlib import Path
-node = ${JSON.stringify(process.execPath)}
-script = ${JSON.stringify(join(adapter, 'dsh-dev-fixture.cjs'))}
-def load_delete_registration(name, expected=None):
-    state = Path(os.environ['HARNESS_INSTANCE_STATE_ROOT']) if os.environ.get('HARNESS_INSTANCE_STATE_ROOT') else Path(os.environ['XDG_STATE_HOME']) / 'dsh-dev' if os.environ.get('XDG_STATE_HOME') else Path(os.environ['HARNESS_ASSET_ROOT']) / '.hep/state/instances'
-    raw = (state / name / 'instance.json').read_bytes()
-    manifest = json.loads(raw)
-    identity = manifest.get('instance_id') or 'legacy:' + hashlib.sha256(raw).hexdigest()
-    if expected and expected != identity:
-        raise SystemExit('实例已变化，请重新预览后删除')
-    return manifest, identity
-def delete_instance(name, manifest):
-    _, identity = load_delete_registration(name)
-    result = subprocess.run([node, script, 'delete', name, '--expected-instance-id', identity], capture_output=True, text=True)
-    if result.returncode:
-        raise SystemExit(result.stderr.strip())
-    return json.loads(result.stdout)
-if __name__ == '__main__':
-    os.execv(node, [node, script, *sys.argv[1:]])
+  symlinkSync('dsh-dev-fixture.cjs', join(adapter, 'managed-instance-ps.mts'))
+  symlinkSync('dsh-dev-fixture.cjs', join(adapter, 'managed-instance-url.mts'))
+  symlinkSync('dsh-dev-fixture.cjs', join(adapter, 'managed-instance-stop.mts'))
+  symlinkSync('dsh-dev-fixture.cjs', join(adapter, 'managed-instance-reload.mts'))
+  symlinkSync('dsh-dev-fixture.cjs', join(adapter, 'managed-instance-up.mts'))
+  writeFileSync(join(adapter, 'managed-instance-delete.mts'), `
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { deleteBusinessInstance } from ${JSON.stringify(import.meta.resolve('@harness-engineering-platform/hep-instances/gateway-registration'))}
+const args = process.argv.slice(2), name = args[3], root = args[1];
+const state = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? join(process.env.XDG_STATE_HOME, 'dsh-dev') : join(root, '.hep/state/instances'));
+const file = join(state, name, 'instance.json');
+const raw = existsSync(file) ? readFileSync(file) : undefined;
+const before = raw && JSON.parse(raw);
+const identity = before && (before.instance_id ?? 'legacy:' + createHash('sha256').update(raw).digest('hex'));
+const command = !identity || args.includes('--expected-instance-id') ? args : [...args, '--expected-instance-id', identity];
+const apply = async () => execFileSync(process.execPath, [join(import.meta.dirname, 'dsh-dev-fixture.cjs'), ...command], { encoding: 'utf8', stdio: 'pipe' });
+try {
+  const result = before?.business_control
+    ? await deleteBusinessInstance(root, { instanceId: name, agentId: before.agent_id, sourceId: before.source_id, sourceDigest: before.business_control.source_digest },
+      { apply, restore: () => writeFileSync(file, raw, {mode:0o600,flag:'wx'}) })
+    : await apply();
+  process.stdout.write(result);
+} catch (error) {
+  console.error(error.stderr || error.message); process.exitCode=1;
+}
 `)
-  chmodSync(join(adapter, 'dsh-dev'), 0o755)
   return { root, state, business, candidate, git, cleanup: () => {
     restoreProgram()
     if (priorBusinessRoot === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
@@ -242,54 +238,65 @@ if __name__ == '__main__':
 }
 
 test('实例启动子进程中仅剥离平台注入别名，保留显式原生和实例投影', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture()
+  const { runDsh } = await import('../../../packages/host/hep-instances/src/commands.ts')
+  const fx = fixture()
   const marker = 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF', key = 'XIAOMI_TOKEN_PLAN_CN_API_KEY'
   const provider = 'HEP_LLM_API_KEY_PROVIDER'
-  const before = Object.fromEntries([marker, key, provider].map(name => [name, process.env[name]]))
+  const before = Object.fromEntries([marker, key, provider, 'HEP_PYTHON', 'HARNESS_PYTHON'].map(name => [name, process.env[name]]))
   t.after(() => {
     for (const [name, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
-    fx.cleanup(); cleanup()
+    fx.cleanup()
   })
   const observed = join(fx.root, 'runtime/adapters/dsh-container/model-environment.calls')
-  writeFileSync(observed, '')
+  process.env.HEP_PYTHON = process.env.HARNESS_PYTHON = join(fx.root, 'unavailable-python')
   let projectedEnvironment = {}
   const model = { provider: 'deepseek-official', model: 'fixture-model' }
-  const handler = module.createInstancesHandler(fx.root, async agentId => ({
+  const handler = createInstancesHandler(fx.root, async agentId => ({
     policy: { agent_id: agentId, allowed: [model], default: model },
     environment: projectedEnvironment,
   }))
   const request = { operation: 'create', name: 'model-isolation', source: 'business:real-agent' }
-  const preview = async () => {
-    const result = await handler('preview', request, new AbortController().signal)
-    assert.equal(result.ok, true, JSON.stringify(result))
+  const previews = {
+    async '已构建管理入口'() {
+      const result = await handler('preview', request, new AbortController().signal)
+      assert.equal(result.ok, true, JSON.stringify(result))
+    },
+    async 'H07 源码'() {
+      await runDsh(fx.root, ['up', '--dry-run', '--name', request.name, '--source', request.source],
+        new AbortController().signal, projectedEnvironment)
+    },
   }
-  process.env[provider] = 'xiaomi-token-plan-cn'
-  process.env[marker] = key
-  process.env[key] = 'fixture-platform-key'
-  await preview()
-  delete process.env[marker]
-  process.env[key] = 'fixture-explicit-key'
-  await preview()
-  process.env[marker] = key
-  process.env[key] = 'fixture-platform-key'
-  projectedEnvironment = { [key]: 'fixture-instance-key' }
-  await preview()
-  assert.deepEqual(readFileSync(observed, 'utf8').trim().split('\n').map(JSON.parse), [
-    { inherited: false, explicit: false, projected: false, marker: false },
-    { inherited: false, explicit: true, projected: false, marker: false },
-    { inherited: false, explicit: false, projected: true, marker: false },
-  ])
+  for (const [entrypoint, preview] of Object.entries(previews)) {
+    writeFileSync(observed, '')
+    projectedEnvironment = {}
+    process.env[provider] = 'xiaomi-token-plan-cn'
+    process.env[marker] = key
+    process.env[key] = 'fixture-platform-key'
+    await preview()
+    delete process.env[marker]
+    process.env[key] = 'fixture-explicit-key'
+    await preview()
+    process.env[marker] = key
+    process.env[key] = 'fixture-platform-key'
+    projectedEnvironment = { [key]: 'fixture-instance-key' }
+    await preview()
+    assert.deepEqual(readFileSync(observed, 'utf8').trim().split('\n').map(JSON.parse), [
+      { inherited: false, explicit: false, projected: false, marker: false, nativeEntry: true, boundRoot: true },
+      { inherited: false, explicit: true, projected: false, marker: false, nativeEntry: true, boundRoot: true },
+      { inherited: false, explicit: false, projected: true, marker: false, nativeEntry: true, boundRoot: true },
+    ], entrypoint)
+  }
 })
 
 test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler 查询且并发去重', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
+  const fx = fixture()
+  t.after(fx.cleanup)
   const adapter = join(fx.root, 'runtime/adapters/dsh-container')
   writeFileSync(join(adapter, 'delay-delete'), 'delay')
-  const handler = module.createInstancesHandler(fx.root), other = module.createInstancesHandler(fx.root)
+  const handler = createInstancesHandler(fx.root), other = createInstancesHandler(fx.root)
   const signal = new AbortController(), request = { operation_id: randomUUID(), operation: 'delete', name: 'operation-target', expected_instance_id: 'a'.repeat(32) }
   const [first, second] = await Promise.all([
     handler('start-operation', request, signal.signal), other('start-operation', request, new AbortController().signal),
@@ -313,12 +320,36 @@ test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler �
   assert.equal((await other('start-operation', request, new AbortController().signal)).value.state, 'responded')
   const conflict = await other('start-operation', { ...request, name: 'another-target' }, new AbortController().signal)
   assert.equal(conflict.error.code, 'operation_conflict')
+  const path = join(fx.root, '.hep/state/instance-operations', `${request.operation_id}.json`)
+  const { result: _lost, ...saved } = JSON.parse(readFileSync(path, 'utf8'))
+  writeFileSync(path, JSON.stringify(saved))
+  const sameOperation = await other('operation', request, new AbortController().signal)
+  assert.equal(sameOperation.ok, true)
+  assert.equal(sameOperation.value.state, 'unknown')
+  assert.deepEqual((await other('start-operation', request, new AbortController().signal)).value, sameOperation.value)
+  assert.equal(readFileSync(join(adapter, 'dsh-dev.calls'), 'utf8').trim().split('\n').filter(line => JSON.parse(line)[0] === 'delete').length, 1)
+})
+
+test('PG 模式回执服务不可用时，正式 RPC 不写文件也不派发', async t => {
+  const fx = fixture()
+  mkdirSync(join(fx.root, 'platform'))
+  symlinkSync(new URL('../', import.meta.url), join(fx.root, 'platform/plugin'), 'dir')
+  t.after(fx.cleanup)
+  setEnvironment({ root: fx.root, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+  const handler = createInstancesHandler(fx.root, undefined, { async check() {}, async list() { return [] } })
+  const request = { operation_id: randomUUID(), operation: 'delete', name: 'operation-target', expected_instance_id: 'a'.repeat(32) }
+  const call = endpoint => handler(endpoint, request, new AbortController().signal)
+  const refused = await call('start-operation')
+  assert.equal(refused.error?.code, 'postgres_unavailable', JSON.stringify(refused))
+  assert.equal((await call('operation')).error?.code, 'postgres_unavailable')
+  assert.equal(existsSync(join(fx.root, '.hep/state/instance-operations')), false)
+  assert.equal(existsSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')), false)
 })
 
 test('生命周期回执区分未受理、真实失败和查询目标不符，敏感输出不落盘', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root), request = { operation_id: randomUUID(), operation: 'delete', name: 'fail-one', expected_instance_id: 'a'.repeat(32) }
+  const fx = fixture()
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root), request = { operation_id: randomUUID(), operation: 'delete', name: 'fail-one', expected_instance_id: 'a'.repeat(32) }
   assert.equal((await handler('operation', request, new AbortController().signal)).error.code, 'not_found')
   assert.equal((await handler('start-operation', request, new AbortController().signal)).ok, true)
   let queried
@@ -336,13 +367,13 @@ test('生命周期回执区分未受理、真实失败和查询目标不符，�
 })
 
 test('已有无容器或运行实例的登记在创建预览前明确提示启动或详情，不改写实例', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous; fx.cleanup(); cleanup() })
+  t.after(() => { if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous; fx.cleanup() })
   const file = join(fx.state, 'dsh-dev/running-one/instance.json')
   const saved = JSON.stringify({ name: 'running-one', source_id: 'business:real-agent', asset_root: fx.root, mode: 'verification', port: 3181 })
   writeFileSync(file, saved)
-  const handler = module.createInstancesHandler(fx.root)
+  const handler = createInstancesHandler(fx.root)
   const result = await handler('preview', { operation: 'create', name: 'running-one', source: 'business:real-agent' }, new AbortController().signal)
   assert.equal(result.ok, false)
   assert.match(result.error.message, /已有登记.*详情.*启动/)
@@ -351,11 +382,11 @@ test('已有无容器或运行实例的登记在创建预览前明确提示启�
 })
 
 test('实例查询接受已有大型装载回执，进程失败不把 stdout 文件清单当错误说明', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
+  const fx = fixture()
+  t.after(fx.cleanup)
   const script = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev-fixture.cjs')
   writeFileSync(script, `process.stdout.write(JSON.stringify({instances:[{name:'large-instance',state:'running',asset_status:{loaded:{source_files:Array(20000).fill({path:'dependency.js',sha256:'a'.repeat(64)})}}}]}))`)
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const listed = await handler('list', {}, signal)
   assert.equal(listed.ok, true, JSON.stringify(listed.error))
   assert.equal(listed.value.instances[0].asset_status.loaded.source_files.length, 20000)
@@ -366,10 +397,10 @@ test('实例查询接受已有大型装载回执，进程失败不把 stdout 文
 })
 
 test('重载由同一 CLI 执行并冻结来源与代次；停止、冲突、未知回执和批量失败如实返回', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const adapter = join(fx.root, 'runtime/adapters/dsh-container')
   const preview = await handler('preview', { operation: 'reload', name: 'running-one' }, signal)
   assert.equal(preview.ok, true, JSON.stringify(preview))
@@ -415,12 +446,11 @@ test('重载由同一 CLI 执行并冻结来源与代次；停止、冲突、未
 })
 
 test('实例列表保留真实状态，业务实例详情不混入旧 Experiment Run 并说明独立 HOME', async () => {
-  const { module, cleanup: cleanupModule } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
   try {
-    const handler = module.createInstancesHandler(fx.root)
+    const handler = createInstancesHandler(fx.root)
     const listed = await handler('list', {}, new AbortController().signal)
     assert.equal(listed.ok, true)
     assert.equal(listed.value.instances[0].state, 'running')
@@ -446,22 +476,20 @@ test('实例列表保留真实状态，业务实例详情不混入旧 Experiment
     if (previous === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = previous
     fx.cleanup()
-    cleanupModule()
   }
 })
 
 test('实例详情沿用 runs 响应字段，旧来源的本地 Run 留在历史目录', async t => {
-  const { module, cleanup } = await loadModule()
   const experiment = 'EXP-real-agent-001'
   const name = 'legacy-one'
   const fx = fixture({ legacyInstance: { name, state: 'stopped', source_id: `experiment:${experiment}` } })
-  t.after(() => { fx.cleanup(); cleanup() })
+  t.after(fx.cleanup)
   const run = join(fx.root, 'evolution/experiments', experiment, 'runs/run-12345678-abcd-4123-8123-123456789abc')
   mkdirSync(run, { recursive: true })
   const observations = join(run, 'observations.md')
   writeFileSync(observations, '历史观察\n')
 
-  const detail = await module.createInstancesHandler(fx.root)('detail', { name }, new AbortController().signal)
+  const detail = await createInstancesHandler(fx.root)('detail', { name }, new AbortController().signal)
   assert.equal(detail.ok, true)
   assert.equal(detail.value.instance.source_id, `experiment:${experiment}`)
   assert.deepEqual(detail.value.runs, [])
@@ -469,7 +497,6 @@ test('实例详情沿用 runs 响应字段，旧来源的本地 Run 留在历史
 })
 
 test('直接地址和操作预览在调用 CLI 前拒绝其它工作区的实例登记', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
@@ -477,11 +504,10 @@ test('直接地址和操作预览在调用 CLI 前拒绝其它工作区的实例
     if (previous === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = previous
     fx.cleanup()
-    cleanup()
   })
   writeFileSync(join(fx.root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-selected' }))
   writeFileSync(join(fx.state, 'dsh-dev/running-one/instance.json'), JSON.stringify({ name: 'running-one', workspace_id: 'workspace-other', asset_root: fx.root, port: 3181 }))
-  const handler = module.createInstancesHandler(fx.root)
+  const handler = createInstancesHandler(fx.root)
   for (const [endpoint, payload] of [['url', { name: 'running-one' }], ['preview', { operation: 'stop', name: 'running-one' }]]) {
     const result = await handler(endpoint, payload, new AbortController().signal)
     assert.equal(result.ok, false)
@@ -491,10 +517,10 @@ test('直接地址和操作预览在调用 CLI 前拒绝其它工作区的实例
 })
 
 test('读取与停止共用平台状态词表，SDK完成态可原样确认，未知和原始Docker状态不被误认', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const statesFile = join(fx.root, 'runtime/adapters/dsh-container/observed-states.json')
   for (const state of ['running', 'stopped', 'completed', 'failed', 'absent']) {
     writeFileSync(statesFile, JSON.stringify({ 'running-one': state }))
@@ -520,12 +546,11 @@ test('读取与停止共用平台状态词表，SDK完成态可原样确认，�
 })
 
 test('确认实例操作沿用预览来源，来源被替换时在任何CLI调用前拒绝', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  const handler = createInstancesHandler(fx.root)
   const signal = new AbortController().signal
   const preview = await handler('preview', { operation: 'stop', name: 'running-one' }, signal)
   assert.equal(preview.ok, true)
@@ -550,12 +575,11 @@ test('确认实例操作沿用预览来源，来源被替换时在任何CLI调�
 })
 
 test('Web 入口按需读取 CLI 当前链接，保留认证并拒绝非实例地址', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  const handler = createInstancesHandler(fx.root)
   const path = join(fx.state, 'dsh-dev/running-one/instance.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
   const request = () => handler('url', { name: 'running-one' }, new AbortController().signal)
@@ -575,11 +599,10 @@ test('Web 入口按需读取 CLI 当前链接，保留认证并拒绝非实例�
 })
 
 test('业务实例 Web 入口使用已登记网关地址并拒绝地址漂移', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const accessPath = join(fx.root, 'config/business-access.json')
@@ -589,7 +612,7 @@ test('业务实例 Web 入口使用已登记网关地址并拒绝地址漂移', 
   writeFileSync(accessPath, JSON.stringify(access))
   const businessManifest = { ...manifest, agent_id: 'real-agent', web_base_path: '/agents/real-agent/instances/running-one/', business_control: { runtime_generation: 'current', source_digest: 'sha256:' + 'a'.repeat(64), origin: 'http://127.0.0.1:3181' }, url_override: entry }
   writeFileSync(manifestPath, JSON.stringify(businessManifest))
-  const request = () => module.createInstancesHandler(fx.root)('url', { name: 'running-one' }, new AbortController().signal)
+  const request = () => createInstancesHandler(fx.root)('url', { name: 'running-one' }, new AbortController().signal)
   assert.deepEqual((await request()).value, { url: entry, lan_access: false })
   for (const url_override of [
     'http://127.0.0.1:3181/',
@@ -612,10 +635,10 @@ test('业务实例 Web 入口使用已登记网关地址并拒绝地址漂移', 
 })
 
 test('实例写入开始后连接中断仍完成启动及网关登记，已取消请求不再写入', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous; cleanup(); fx.cleanup() })
-  const handler = module.createInstancesHandler(fx.root), controller = new AbortController()
+  t.after(() => { previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous; fx.cleanup() })
+  const handler = createInstancesHandler(fx.root), controller = new AbortController()
   const item = { operation: 'create', name: 'new-business', source: 'business:real-agent' }
   const preview = await handler('preview', item, controller.signal)
   assert.equal(preview.ok, true)
@@ -635,10 +658,10 @@ test('实例写入开始后连接中断仍完成启动及网关登记，已取�
 })
 
 for (const [access_mode, identity_mode] of [['anonymous', 'development'], ['authenticated', 'published']]) test(`首次启动失败后沿原模式恢复并保留HOME：${access_mode}/${identity_mode}`, async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous; cleanup(); fx.cleanup() })
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  t.after(() => { previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous; fx.cleanup() })
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const item = { operation: 'create', name: 'new-business', source: 'business:real-agent', access_mode, identity_mode }
   const marker = join(fx.root, 'runtime/adapters/dsh-container/fail-next-start')
   writeFileSync(marker, 'simulate Docker failure after state persistence')
@@ -669,14 +692,13 @@ for (const [access_mode, identity_mode] of [['anonymous', 'development'], ['auth
 })
 
 test('平台省略网关参数仍创建匿名开发网关实例，原子登记来源并沿用入口', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   mkdirSync(join(fx.root, 'config'), { recursive: true })
   const accessPath = join(fx.root, 'config/business-access.json')
-  const handler = module.createInstancesHandler(fx.root)
+  const handler = createInstancesHandler(fx.root)
   const source = 'business:real-agent', name = 'new-business'
   const item = { operation: 'create', name, source }
   const signal = new AbortController().signal
@@ -755,11 +777,10 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
 })
 
 test('批量删除保留已确认的网关和运行回执语义', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const accessPath = join(fx.root, 'config/business-access.json'), callsPath = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
   const sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
   const names = Array.from({ length: 5 }, (_, index) => `delete-${index}`)
@@ -775,7 +796,7 @@ test('批量删除保留已确认的网关和运行回执语义', async t => {
   }
   writeFileSync(accessPath, JSON.stringify(config))
   writeFileSync(join(fx.root, 'runtime/adapters/dsh-container/delay-delete'), '')
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const descriptor = openWorkspaceConfigLock(fx.root, 'business-access.json')
   assert.equal(tryConfigLock(descriptor), true)
   const pending = Promise.all(names.map(name => handler('run', { operation: 'delete', name, expected_source_id: sourceId }, signal)))
@@ -795,9 +816,9 @@ test('批量删除保留已确认的网关和运行回执语义', async t => {
 })
 
 test('等待网关锁时可取消，锁内重新读取来源，非锁冲突错误不误报为忙碌', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const name = 'stopped-business', sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
   const directory = join(fx.state, 'dsh-dev', name), accessPath = join(fx.root, 'config/business-access.json')
   const callsPath = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
@@ -806,7 +827,7 @@ test('等待网关锁时可取消，锁内重新读取来源，非锁冲突错�
   const config = JSON.parse(readFileSync(accessPath, 'utf8'))
   config.gateway.instances = [{ agentId: 'real-agent', instanceId: name, sourceId, sourceDigest }]
   writeFileSync(accessPath, JSON.stringify(config))
-  const handler = module.createInstancesHandler(fx.root), controller = new AbortController()
+  const handler = createInstancesHandler(fx.root), controller = new AbortController()
   const descriptor = openWorkspaceConfigLock(fx.root, 'business-access.json')
   let waiting
   try {
@@ -831,9 +852,9 @@ test('等待网关锁时可取消，锁内重新读取来源，非锁冲突错�
 })
 
 test('DSH 删除失败不提交网关配置，网关提交失败则保留实例登记供重试', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
   const accessPath = join(fx.root, 'config/business-access.json'), adapter = join(fx.root, 'runtime/adapters/dsh-container')
   const config = JSON.parse(readFileSync(accessPath, 'utf8'))
@@ -844,7 +865,7 @@ test('DSH 删除失败不提交网关配置，网关提交失败则保留实例�
     writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name: row.instanceId, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } }))
   }
   writeFileSync(accessPath, JSON.stringify(config))
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const rejected = await handler('run', { operation: 'delete', name: 'fail-one' }, signal)
   assert.equal(rejected.value.ok, false)
   assert.deepEqual(JSON.parse(readFileSync(accessPath, 'utf8')), config)
@@ -865,10 +886,9 @@ test('DSH 删除失败不提交网关配置，网关提交失败则保留实例�
 })
 
 test('preview uses real sources and rejects invented sources', async () => {
-  const { module, cleanup: cleanupModule } = await loadModule()
   const fx = fixture()
   try {
-    const handler = module.createInstancesHandler(fx.root)
+    const handler = createInstancesHandler(fx.root)
     const retired = await handler('preview', {
       operation: 'create', name: 'retired-source', source: 'experiment:EXP-real-agent-001',
     }, new AbortController().signal)
@@ -894,16 +914,15 @@ test('preview uses real sources and rejects invented sources', async () => {
     assert.equal(good.value.retention.home, '保留')
   } finally {
     fx.cleanup()
-    cleanupModule()
   }
 })
 
 test('托管开发和发布实例默认有可写任务目录，非托管实例保持只读', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture()
+  const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const denied = await handler('preview', {
     operation: 'start', name: 'running-one', workspace_mode: 'workspace-write',
   }, signal)
@@ -935,10 +954,9 @@ test('托管开发和发布实例默认有可写任务目录，非托管实例�
 })
 
 test('创建预览冻结所选提供方配置，其他提供方变化不影响摘要', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root)
   const signal = new AbortController().signal
   const file = join(fx.root, 'config/business-access.json')
   const config = JSON.parse(readFileSync(file, 'utf8'))
@@ -967,10 +985,9 @@ test('创建预览冻结所选提供方配置，其他提供方变化不影响�
 })
 
 test('来源候选逐版本解析，个别声明缺失不阻塞其他条目', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root)
   const harness = join(fx.business, 'agents/real-agent/harness.yaml')
   const original = readFileSync(harness, 'utf8')
   writeFileSync(harness, 'name: incomplete\n')
@@ -983,11 +1000,116 @@ test('来源候选逐版本解析，个别声明缺失不阻塞其他条目', as
   assert.equal(ready.value.sources[0].agent_id, 'real-agent')
 })
 
+test('原生 Loader 的实例来源按 H16 装卸保留普通来源并隔离工作区', async t => {
+  const root = temporaryDirectory(t, 'hep-instance-variant-sources-')
+  const program = join(root, 'program'), foreign = join(root, 'foreign')
+  mkdirSync(program)
+  mkdirSync(foreign)
+  t.after(overrideProgramRoot(program))
+  const workspaceKeys = ['HARNESS_ASSET_ROOT', 'HARNESS_BUSINESS_AGENTS_ROOT', 'HARNESS_MANAGER_DSH_HOME']
+  const previous = workspaceKeys.map(key => process.env[key])
+  t.after(() => workspaceKeys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key]
+    else process.env[key] = previous[index]
+  }))
+  const fx = createBusinessRepository(root, { tag: 'ordinary-fixture' })
+  const copy = join(root, 'variant-assets')
+  const goodId = 'VAR-ready', missingId = 'VAR-missing'
+  const target = join(fx.agent, 'variants', goodId)
+  cpSync(fx.agent, copy, { recursive: true })
+  mkdirSync(join(fx.agent, 'variants'))
+  cpSync(copy, target, { recursive: true })
+  writeFileSync(join(target, 'dsh/workspace/AGENTS.md'), '# 已固定的文档读取资产\n')
+  fx.git(['add', 'agents'])
+  fx.git(['commit', '-m', '固定来源选择测试变体'])
+  const fixed = fx.git(['rev-parse', 'HEAD'])
+  const ids = [[goodId, fixed], [missingId, 'f'.repeat(40)]]
+  for (const [id, revision] of ids) {
+    const directory = join(fx.agent, 'variants', id)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'variant.json'), JSON.stringify({
+      schema_version: 1, id, agent_id: 'alpha', variant_name: id, compute_tier: 'low',
+      source_commit: revision, parent_commit: fx.commit,
+    }))
+  }
+  fx.git(['add', 'agents'])
+  fx.git(['commit', '-m', '登记固定和已失效的测试来源'])
+  const assetsBefore = workspaceSnapshot(fx.agent)
+  const gitBefore = fx.git(['rev-parse', 'HEAD'])
+  await linkPlatformFixtureModules(root)
+
+  const context = new Context()
+  t.after(() => context.fiber.dispose())
+  context.baseUrl = pathToFileURL(root).href + '/'
+  let dataRoot = root
+  const routes = new Map()
+  context.provide('platformContext', { get dataRoot() { return dataRoot }, describe: () => ({ dataRoot, programRoot: program }) })
+  context.provide('platformPersistence', { instances: {} })
+  context.provide('platformAssets', { forManagement: () => ({}) })
+  context.provide('platformWeb', { notify() {}, register(owner, id, request) {
+    owner.effect(() => { routes.set(id, request); return () => routes.delete(id) })
+  } })
+  await context.plugin(Loader)
+  const instanceEntry = await context.loader.create({ id: 'hep-instances', name: '@harness-engineering-platform/hep-instances' })
+  await context.loader.await()
+  assert.equal(context.loader.resolve(instanceEntry).fiber.state, 2)
+  const owner = { principal: { kind: 'owner' } }
+  const request = routes.get('instances')
+  assert.equal(request, context.get('platformInstances').request)
+  const list = (signal = AbortSignal.timeout(5000), peer = owner) => request('sources', {}, signal, peer)
+  const readSources = async () => {
+    const result = await list()
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return result.value.sources
+  }
+  const ordinary = ['business:alpha', 'business:alpha@ordinary-fixture']
+  const head = await readSources()
+  assert.deepEqual(head.map(row => row.source_id).sort(), ordinary)
+  assert.equal(head.find(row => row.source_id === ordinary[1]).source_ref, 'git:' + fx.commit)
+  assert.equal((await list(AbortSignal.timeout(5000), { principal: { kind: 'business' } })).error.code, 'forbidden')
+
+  const loadVariants = async () => {
+    const entry = await context.loader.create({ id: 'hep-compute-variants', name: '@harness-engineering-platform/hep-compute-variants' })
+    await context.loader.await()
+    assert.equal(context.loader.resolve(entry).fiber.state, 2)
+    return entry
+  }
+  const mounted = await loadVariants()
+  const available = await readSources()
+  assert.deepEqual(available.filter(row => !row.variant_name), head)
+  const byName = new Map(available.filter(row => row.variant_name).map(row => [row.variant_name, row]))
+  assert.deepEqual([...byName.keys()].sort(), [missingId, goodId])
+  const ready = byName.get(goodId)
+  assert.deepEqual([ready.source_id, ready.source_ref, ready.selectable, ready.profile], [
+    `business:alpha/variants/${goodId}@${fixed}`, 'git:' + fixed, true, 'web',
+  ])
+  const unavailable = byName.get(missingId)
+  assert.equal(unavailable.selectable, false)
+  assert.ok(unavailable.reason.length > 0)
+  assert.ok(!unavailable.reason.includes(root))
+  const active = context.get('platformInstanceVariantSources')
+  const signal = AbortSignal.abort(new Error('测试来源读取已取消'))
+  assert.throws(() => active.list(signal), /测试来源读取已取消/)
+  assert.equal((await list(signal)).ok, false)
+  dataRoot = foreign
+  assert.throws(() => active.list(), /算力变体来源的工作区已变化/)
+  await context.loader.remove(mounted)
+  await context.loader.await()
+  assert.throws(() => active.list(), /算力变体服务已卸载/)
+  const foreignMount = await loadVariants()
+  assert.equal(context.get('platformInstanceVariantSources').dataRoot, foreign)
+  assert.deepEqual(await readSources(), head)
+  await context.loader.remove(foreignMount)
+  await context.loader.await()
+  assert.deepEqual(await readSources(), head)
+  assert.deepEqual(workspaceSnapshot(fx.agent), assetsBefore)
+  assert.equal(fx.git(['rev-parse', 'HEAD']), gitBefore)
+})
+
 test('创建请求必须沿用预览来源，否则在调用 CLI 前拒绝', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root)
   const result = await handler('run', {
     operation: 'create', name: 'new-one', source: 'business:real-agent', expected_source_id: 'business:other-agent',
   }, new AbortController().signal)
@@ -998,10 +1120,9 @@ test('创建请求必须沿用预览来源，否则在调用 CLI 前拒绝', asy
 })
 
 test('确认创建时把预览端口作为显式端口交给 CLI', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root)
   const result = await handler('run', {
     operation: 'create', name: 'port-frozen', source: 'business:real-agent', expected_source_id: 'business:real-agent', port: 3265, expected_source_digest: 'sha256:' + 'a'.repeat(64),
   }, new AbortController().signal)
@@ -1011,9 +1132,9 @@ test('确认创建时把预览端口作为显式端口交给 CLI', async t => {
 })
 
 test('来源资产预检错误保留结构化阶段、路径和恢复动作，不编造执行端口', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const result = await module.createInstancesHandler(fx.root)('run', {
+  const fx = fixture()
+  t.after(fx.cleanup)
+  const result = await createInstancesHandler(fx.root)('run', {
     operation: 'create', name: 'invalid-assets', source: 'business:real-agent',
     expected_source_id: 'business:real-agent', port: 3265, expected_source_digest: 'sha256:' + 'a'.repeat(64),
   }, new AbortController().signal)
@@ -1023,7 +1144,7 @@ test('来源资产预检错误保留结构化阶段、路径和恢复动作，�
   assert.equal(result.value.error.details.path, 'dsh/workspace/.env')
   assert.match(result.value.error.details.next_action, /修复来源 Candidate/)
   assert.equal(result.value.value, undefined)
-  const preview = await module.createInstancesHandler(fx.root)('preview', {
+  const preview = await createInstancesHandler(fx.root)('preview', {
     operation: 'create', name: 'invalid-assets', source: 'business:real-agent',
   }, new AbortController().signal)
   assert.equal(preview.ok, false)
@@ -1031,11 +1152,12 @@ test('来源资产预检错误保留结构化阶段、路径和恢复动作，�
   assert.equal(preview.error.details.path, 'dsh/workspace/.env')
 })
 
-test('run parses two stdout JSON objects and redacts bounded logs', async () => {
-  const { module, cleanup: cleanupModule } = await loadModule()
+test('run parses stdout and managed Node routes ps, URL, logs and stop through registered instances', async t => {
   const fx = fixture()
+  const inherited = { PATH: process.env.PATH, XDG_STATE_HOME: process.env.XDG_STATE_HOME, NODE_OPTIONS: process.env.NODE_OPTIONS,
+    HEP_TEST_INSTANCE_REGISTRY: process.env.HEP_TEST_INSTANCE_REGISTRY }
   try {
-    const handler = module.createInstancesHandler(fx.root)
+    const handler = createInstancesHandler(fx.root)
     const receipt = await handler('run', {
       operation: 'create',
       name: 'stage1-new',
@@ -1048,23 +1170,107 @@ test('run parses two stdout JSON objects and redacts bounded logs', async () => 
     assert.equal(receipt.value.value.json_objects.length, 3)
     assert.deepEqual(receipt.value.value.value, { name: 'stage1-new', dsh_running: true, token: '<redacted>' })
     assert.equal(JSON.stringify(receipt).includes('receipt-secret'), false)
+    symlinkSync(new URL('../../../runtime/adapters/dsh-container/managed-instance-logs.mts', import.meta.url),
+      join(fx.root, 'runtime/adapters/dsh-container/managed-instance-logs.mts'))
+    for (const name of ['ps', 'url', 'stop']) {
+      const file = `runtime/adapters/dsh-container/managed-instance-${name}.mts`
+      unlinkSync(join(fx.root, file))
+      symlinkSync(new URL('../../../' + file, import.meta.url), join(fx.root, file))
+    }
+    const directory = join(fx.state, 'dsh-dev/running-one')
+    const started = join(fx.root, 'fixture-docker-started')
+    const stopped = join(fx.root, 'fixture-docker-stopped')
+    const exited = join(fx.root, 'fixture-instance-exited')
+    const shim = join(fx.root, 'lock-shim.mjs')
+    const hook = join(fx.root, 'lock-hook.mjs')
+    writeFileSync(shim, `import { acquireManagedInstanceLock as acquire } from ${JSON.stringify(new URL('../../../runtime/adapters/dsh-container/managed-instance-host-lock.mts', import.meta.url).href)}
+export function acquireManagedInstanceLock(wait, signal) { return acquire(wait, signal, ${JSON.stringify(join(fx.root, 'fixture-host.lock'))}) }
+`)
+    writeFileSync(hook, `import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
+registerHooks({ resolve(specifier, context, next) {
+  return next(specifier === './managed-instance-host-lock.mts' && context.parentURL?.endsWith('/managed-instance-stop.mts')
+    ? pathToFileURL(${JSON.stringify(shim)}).href : specifier, context)
+} })
+`)
+    writeFileSync(join(fx.root, 'docker'), `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+if (args[0] === 'ps') {
+  const exited = fs.existsSync(${JSON.stringify(exited)})
+  console.log(JSON.stringify({ ConfigFiles: ${JSON.stringify(join(directory, 'compose.yaml'))}, WorkingDir: ${JSON.stringify(directory)},
+    ID: 'aaaaaaaaaaaa', Name: 'running-one', Service: 'dsh', Project: 'dsh-dev-running-one', State: exited ? 'exited' : 'running',
+    Status: exited ? 'Exited (0)' : 'Up' }))
+} else if (args[0] === 'compose' && args.at(-1) === 'stop') {
+  if (!fs.existsSync(${JSON.stringify(join(fx.root, 'fixture-host.lock'))})) process.exit(88)
+  fs.writeFileSync(${JSON.stringify(exited)}, '')
+} else if (args[0] === 'volume' || args[0] === 'inspect') {
+} else if (args.includes('logs') && args[args.indexOf('--tail') + 1] === '5') {
+  console.log('hello token=secret-token Authorization: Bearer bearer-secret {"password":"json-secret"} API_KEY=abc123')
+} else if (args.includes('logs')) {
+  process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(stopped)}, ''); process.exit(0) })
+  fs.writeFileSync(${JSON.stringify(started)}, '')
+  setInterval(() => {}, 1000)
+} else process.exit(87)
+`, { mode: 0o700 })
+    process.env.PATH = fx.root + ':' + inherited.PATH
+    process.env.XDG_STATE_HOME = fx.state
+    process.env.HEP_TEST_INSTANCE_REGISTRY = 'file'
+    process.env.NODE_OPTIONS = '--import=' + hook
+    const overview = await handler('overview', {}, new AbortController().signal)
+    assert.equal(overview.ok, true, JSON.stringify(overview))
+    assert.deepEqual(overview.value.instances, [{ state: 'running' }, { state: 'absent' }])
+    const list = await handler('list', {}, new AbortController().signal)
+    assert.equal(list.ok, true, JSON.stringify(list))
+    assert.equal(list.value.instances[0].asset_status.status, 'unknown')
+    const browser = createServer((_request, response) => response.end('window.__DSH_BOOT__ = {}'))
+    browser.listen(0, '127.0.0.1')
+    await once(browser, 'listening')
+    t.after(() => new Promise(resolve => browser.close(resolve)))
+    const manifestPath = join(directory, 'instance.json')
+    const port = browser.address().port
+    writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, 'utf8')), port, unsafe_no_auth: true }))
+    const url = await handler('url', { name: 'running-one' }, new AbortController().signal)
+    assert.deepEqual(url.value, { url: `http://127.0.0.1:${port}/`, lan_access: false })
     const logs = await handler('logs', { name: 'running-one', tail: 5 }, new AbortController().signal)
-    assert.equal(logs.ok, true)
+    assert.equal(logs.ok, true, JSON.stringify(logs))
+    assert.match(logs.value.logs, /hello token=<redacted>/)
     assert.equal(logs.value.logs.includes('secret-token'), false)
     assert.equal(logs.value.logs.includes('bearer-secret'), false)
     assert.equal(logs.value.logs.includes('json-secret'), false)
     assert.equal(logs.value.logs.includes('abc123'), false)
+    const cancellation = new AbortController()
+    const operation = handler('logs', { name: 'running-one', tail: 6 }, cancellation.signal)
+    try {
+      for (let attempt = 0; attempt < 80 && !existsSync(started); attempt++) await new Promise(resolve => setTimeout(resolve, 30))
+      assert.ok(existsSync(started), '管理 RPC 已进入实际 Docker 读取')
+    } finally { cancellation.abort() }
+    const canceled = await operation
+    assert.equal(canceled.error.code, 'aborted')
+    for (let attempt = 0; attempt < 80 && !existsSync(stopped); attempt++) await new Promise(resolve => setTimeout(resolve, 30))
+    assert.ok(existsSync(stopped), '取消从管理 RPC 传递到底层 Docker')
+    const stopRequest = { operation: 'stop', name: 'running-one', expected_source_id: 'business:real-agent' }
+    const stale = await handler('run', { ...stopRequest, expected_state: 'absent' }, new AbortController().signal)
+    assert.equal(stale.value.ok, false)
+    assert.match(stale.value.error.message, /实例状态已变化/)
+    assert.equal(existsSync(exited), false)
+    const stoppedInstance = await handler('run', { ...stopRequest, expected_state: 'running' }, new AbortController().signal)
+    assert.equal(stoppedInstance.value.ok, true, JSON.stringify(stoppedInstance))
+    assert.equal(stoppedInstance.value.value.value.stopped, true)
+    assert.equal(stoppedInstance.value.value.value.containers_removed, false)
   } finally {
+    for (const [name, value] of Object.entries(inherited)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
     fx.cleanup()
-    cleanupModule()
   }
 })
 
 test('request boundary rejects invalid port, source and booleans', async () => {
-  const { module, cleanup: cleanupModule } = await loadModule()
   const fx = fixture()
   try {
-    const handler = module.createInstancesHandler(fx.root)
+    const handler = createInstancesHandler(fx.root)
     for (const payload of [
       { operation: 'create', name: 'stage1-new', source: 'business:real-agent', port: 65536 },
       { operation: 'create', name: 'stage1-new', source: 7 },
@@ -1080,17 +1286,15 @@ test('request boundary rejects invalid port, source and booleans', async () => {
     assert.equal(logs.ok, false)
   } finally {
     fx.cleanup()
-    cleanupModule()
   }
 })
 
 test('batch returns per-item partial success and unknown mutation fails closed', async () => {
-  const { module, cleanup: cleanupModule } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
   try {
-    const handler = module.createInstancesHandler(fx.root)
+    const handler = createInstancesHandler(fx.root)
     const unknown = await handler('run', {
       operation: 'stop',
       name: 'unknown-one',
@@ -1131,24 +1335,17 @@ test('batch returns per-item partial success and unknown mutation fails closed',
     if (previous === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = previous
     fx.cleanup()
-    cleanupModule()
   }
 })
 
-test('json object parser handles adjacent command reports', async () => {
-  const { module, cleanup } = await loadModule()
-  try {
-    assert.deepEqual(module.parseJsonObjects('x {"a":1}\\n{"b":[2]} tail'), [{ a: 1 }, { b: [2] }])
-  } finally {
-    cleanup()
-  }
+test('json object parser handles adjacent command reports', () => {
+  assert.deepEqual(parseJsonObjects('x {"a":1}\\n{"b":[2]} tail'), [{ a: 1 }, { b: [2] }])
 })
 
 test('165 项删除委托 CLI 逐项核验，保留失败回执且不扫描全局实例', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root)
   const items = Array.from({ length: 165 }, (_, index) => ({ operation: 'delete', name: `batch-${String(index).padStart(3, '0')}`, expected_instance_id: 'a'.repeat(32) }))
   const result = await handler('batch', { items }, new AbortController().signal)
   assert.equal(result.ok, true)
@@ -1168,14 +1365,13 @@ test('165 项删除委托 CLI 逐项核验，保留失败回执且不扫描全�
 })
 
 test('创建、启动与重启由 CLI 统一访问设置，旧实例保留端口和装载目录', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   writeFileSync(join(fx.state, 'dsh-dev/running-one/instance.json'), JSON.stringify({ name: 'running-one', source_id: 'business:real-agent', asset_root: fx.root, port: 3181,
     lan_access: false, unsafe_no_auth: false, skip_testing_notice: false, trusted_host: 'example.local:3181', mounts: { plugin_node_modules: '/opt/shared-dependencies' } }))
-  const handler = module.createInstancesHandler(fx.root)
+  const handler = createInstancesHandler(fx.root)
   for (const operation of ['start', 'restart']) {
     const result = await handler('preview', { name: 'running-one', operation, lan_access: false, unsafe_no_auth: false, skip_testing_notice: false }, new AbortController().signal)
     assert.equal(result.ok, true)
@@ -1189,10 +1385,39 @@ test('创建、启动与重启由 CLI 统一访问设置，旧实例保留端口
   for (const flag of ['--lan-access', '--unsafe-no-auth', '--skip-testing-notice']) assert.equal(created.value.plan.args.includes(flag), false)
 })
 
-test('实例创建预览固定模型投影，执行前拒绝缺失或过期的摘要', async t => {
-  const { module, cleanup } = await loadModule()
+test('H07 在原生 Cordis 中按实例读取当前模型服务并执行预览', async t => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const instances = await loadInstancesPlugin()
+  const { ensurePlatformEnvironment } = await import('../../../packages/host/hep-context/contracts/environment.ts')
   const fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
+  t.after(fx.cleanup)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const model = { provider: 'deepseek-official', model: 'sample-model' }
+  const key = join(fx.root, 'fixture-model-key')
+  writeFileSync(key, 'local-test-value', { mode: 0o600 })
+  ensurePlatformEnvironment(fx.root, { HEP_LLM_PROVIDER: model.provider, HEP_LLM_MODEL: model.model,
+    HEP_LLM_API_KEY_FILE: key, HEP_LLM_API_KEY_PROVIDER: model.provider })
+  await ctx.plugin({ name: 'instance-preview-fixture', apply(child) {
+    child.provide('platformContext', { dataRoot: fx.root })
+    child.provide('platformPersistence', { instances: { list: async () => [], check: async () => {} } })
+    child.provide('modelController', { catalog: async () => ({ default: model, routableProviders: [model.provider],
+      failures: [], groups: [{ id: model.provider, models: [{ id: model.model }] }] }) })
+    child.provide('settingsController', { describe: () => ({ namespaces: [] }) })
+    child.provide('credentials', { resolve: async () => undefined })
+    child.provide('llm', { listConfigurableProviders: () => [] })
+  } })
+  await ctx.plugin(instances)
+  const request = { operation: 'create', name: 'model-native', source: 'business:real-agent', model_selection: model }
+  const result = await ctx.get('platformInstances').request('preview', request, AbortSignal.timeout(10000), { principal: { kind: 'owner' } })
+  assert.equal(result.ok, true, JSON.stringify(result.error))
+  assert.deepEqual(result.value.model_selection, model)
+  assert.match(result.value.model_policy_hash, /^[0-9a-f]{64}$/)
+})
+
+test('实例创建预览固定模型投影，执行前拒绝缺失或过期的摘要', async t => {
+  const fx = fixture()
+  t.after(fx.cleanup)
   let revision = 'current'
   let credential = 'credential-first'
   const defaultModel = { provider: 'deepseek-official', model: 'deepseek-chat' }
@@ -1203,7 +1428,7 @@ test('实例创建预览固定模型投影，执行前拒绝缺失或过期的�
     return { policy: { agent_id: agentId, allowed: [defaultModel], default: selected ?? defaultModel, revision },
       environment: { DEEPSEEK_API_KEY: credential } }
   }
-  const handler = module.createInstancesHandler(fx.root, provider)
+  const handler = createInstancesHandler(fx.root, provider)
   const signal = new AbortController().signal
   const item = { operation: 'create', name: 'model-new', source: 'business:real-agent', model_selection: defaultModel, expected_source_digest: 'sha256:' + 'a'.repeat(64) }
   const preview = await handler('preview', item, signal)
@@ -1240,11 +1465,10 @@ test('实例创建预览固定模型投影，执行前拒绝缺失或过期的�
 })
 
 test('已有实例继续使用登记的默认模型，显式选择只影响该实例操作', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   const oldModel = { provider: 'deepseek-official', model: 'deepseek-chat' }
   const globalModel = { provider: 'openai', model: 'gpt-5' }
   const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
@@ -1256,7 +1480,7 @@ test('已有实例继续使用登记的默认模型，显式选择只影响该�
     const effective = selected ?? globalModel
     return { policy: { agent_id: 'real-agent', allowed: [oldModel, globalModel], default: effective }, environment: {} }
   }
-  const handler = module.createInstancesHandler(fx.root, provider)
+  const handler = createInstancesHandler(fx.root, provider)
   const signal = new AbortController().signal
   const start = await handler('preview', { operation: 'start', name: 'running-one' }, signal)
   assert.equal(start.ok, true)
@@ -1287,10 +1511,9 @@ test('已有实例继续使用登记的默认模型，显式选择只影响该�
 })
 
 test('重载沿用业务 Harness 模型绑定，固定业务 Git 提交不混入工作树', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   const candidate = fx.candidate
   const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
   const model = { provider: 'fixture-provider', model: 'fixture-model' }
@@ -1303,7 +1526,7 @@ test('重载沿用业务 Harness 模型绑定，固定业务 Git 提交不混入
     assert.equal(readFileSync(join(path, 'binding.txt'), 'utf8'), '固定角色绑定')
     return { policy: { default: model }, environment: {} }
   }
-  const handler = module.createInstancesHandler(fx.root, provider), signal = new AbortController().signal
+  const handler = createInstancesHandler(fx.root, provider), signal = new AbortController().signal
   const request = { operation: 'reload', name: 'running-one' }
   const current = await handler('preview', request, signal)
   assert.equal(current.ok, true, JSON.stringify(current))
@@ -1323,9 +1546,9 @@ test('重载沿用业务 Harness 模型绑定，固定业务 Git 提交不混入
 })
 
 test('显式同智能体 current/fixed/current 选择重新解析来源，未选择时保留固定版本', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const path = join(fx.candidate, 'binding.txt'), manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
   fx.git(['tag', 'release/v1'])
   const previousCommit = fx.git(['rev-parse', 'HEAD'])
@@ -1348,7 +1571,7 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
     harness_runtime: { project_workspace: { path: 'old-workspace' } } }
   writeFileSync(manifestPath, JSON.stringify(manifest))
   writeFileSync(path, 'current dirty worktree')
-  const seen = [], handler = module.createInstancesHandler(fx.root, async (_id, _selected, candidate) => {
+  const seen = [], handler = createInstancesHandler(fx.root, async (_id, _selected, candidate) => {
     seen.push({ candidate, value: readFileSync(join(candidate, 'binding.txt'), 'utf8') })
     return { policy: { default: model }, environment: {} }
   }), signal = new AbortController().signal
@@ -1398,9 +1621,9 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
 })
 
 test('已有tag移动或删除后未选择来源仍沿登记提交，显式同名tag按最新选择解析', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const path = join(fx.candidate, 'binding.txt'), manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
   writeFileSync(path, 'registered A'); fx.git(['add', '.']); fx.git(['commit', '-qm', 'tag来源A'])
   const commit = fx.git(['rev-parse', 'HEAD']); fx.git(['tag', 'v1'])
@@ -1408,7 +1631,7 @@ test('已有tag移动或删除后未选择来源仍沿登记提交，显式同�
     agent_id: 'real-agent', model_policy: { default: model }, source_id: 'business:real-agent@v1', source_ref: `git:${commit}` }
   writeFileSync(manifestPath, JSON.stringify(manifest))
   writeFileSync(path, 'moved tag B'); fx.git(['add', '.']); fx.git(['commit', '-qm', 'tag来源B']); fx.git(['tag', '-f', 'v1'])
-  const seen = [], handler = module.createInstancesHandler(fx.root, async (_id, _selected, candidate) => {
+  const seen = [], handler = createInstancesHandler(fx.root, async (_id, _selected, candidate) => {
     seen.push(readFileSync(join(candidate, 'binding.txt'), 'utf8'))
     return { policy: { default: model }, environment: {} }
   }), signal = new AbortController().signal
@@ -1425,10 +1648,10 @@ test('已有tag移动或删除后未选择来源仍沿登记提交，显式同�
 })
 
 test('已核验装载快照后来源变化返回待重载，保留实际成功回执', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const request = { operation: 'reload', name: 'running-one' }, preview = await handler('preview', request, signal)
   writeFileSync(join(fx.root, 'runtime/adapters/dsh-container/source-changed-after-load'), 'source changed after verified load')
   const result = await handler('run', { ...request, expected_asset_digest: preview.value.plan.current_asset_digest,
@@ -1441,17 +1664,16 @@ test('已核验装载快照后来源变化返回待重载，保留实际成功�
 })
 
 test('历史实例未记录默认模型时必须显式选择，不能套用新的统一默认', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   const unified = { provider: 'deepseek-official', model: 'deepseek-chat' }
   const selected = { provider: 'openai', model: 'gpt-5' }
   const provider = async (agentId, requested) => ({
     policy: { agent_id: agentId, allowed: [unified, selected], default: requested ?? unified }, environment: {},
   })
-  const handler = module.createInstancesHandler(fx.root, provider)
+  const handler = createInstancesHandler(fx.root, provider)
   const signal = new AbortController().signal
   const request = { operation: 'start', name: 'running-one' }
   const preview = await handler('preview', request, signal)
@@ -1468,15 +1690,14 @@ test('历史实例未记录默认模型时必须显式选择，不能套用新�
 })
 
 for (const identity_mode of ['development', 'published']) test(`原则：业务控制关闭时无需登录的 ${identity_mode} 实例仍可创建并更新来源`, async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   const file = join(fx.root, 'config/business-access.json')
   const access = JSON.parse(readFileSync(file, 'utf8'))
   access.enabled = false
   writeFileSync(file, JSON.stringify(access))
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
   const item = { operation: 'create', name: 'new-business', source: 'business:real-agent', access_mode: 'anonymous', identity_mode }
   const preview = await handler('preview', item, signal)
   assert.equal(preview.ok, true)
@@ -1494,10 +1715,9 @@ for (const identity_mode of ['development', 'published']) test(`原则：业务�
 })
 
 test('新建需要登录的实例拒绝关闭、缺失或不完整的网关，省略参数与批量操作都不能降级直连', async t => {
-  const { module, cleanup } = await loadModule()
   const fx = fixture()
-  t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root)
+  t.after(fx.cleanup)
+  const handler = createInstancesHandler(fx.root)
   const signal = new AbortController().signal
   const file = join(fx.root, 'config/business-access.json')
   const original = JSON.parse(readFileSync(file, 'utf8'))

@@ -15,10 +15,12 @@ source ./tools/hep-env.sh --inherit
 
 运行生成 JSON、HTML 和简要 Markdown。Markdown 摘要包含套件结果、时间和原始回执摘要，JSON 记录来源版本并区分通过、失败、受阻与证据不足。各阶段按完成条件核对安装和恢复回执、实际装载版本、业务 Run 与原生运行证据。套件结果只证明其实际执行范围。历史项目编号可从归档索引恢复。
 
-`evaluation-feedback` 是核心套件中的评测反馈回归。程序仓可用 `platform/test.sh test-feedback` 运行原生反馈、人工复核和用例写入测试。阶段 06「业务试用与评测体系完善」还需在隔离平台从启用反馈模式的开发实例提交真实反馈，经业务人员确认后写入并回读 `evaluation.md`，对新增或修改的开发评测用例补跑原版本基线评测。
+`evaluation-feedback` 是核心套件中的评测反馈回归。程序仓可用 `platform/test.sh test-feedback` 直接运行当前工作区的反馈取证、管理复核和用例写入测试。浏览器扩展使用同一生产构建入口在内存中生成，随后验证原生评分和回传重试。阶段 06「业务试用与评测体系完善」还需在隔离平台从启用反馈模式的开发实例提交真实反馈，经确认后写入并回读 `evaluation.md`，对新增或修改的开发评测用例补跑原版本基线评测。
 
 `platform/test.sh test-plugin` 包含数据库导航、端点权限和 SQL 解析回归。使用本机已有 PostgreSQL 17 测试镜像时，同套件还在隔离容器验证目录授权、分页、查询限额、变更事务及断连恢复。
 
-`platform/test.sh test-business-access` 在指定本机已有的 `HEP_TEST_POSTGRES_IMAGE` 时，用原生定时工具、回环网关和隔离数据库验证一次性及固定间隔任务的创建与登记。同一请求编号须关联会话同步、归属保存和归属确认；预检失败不得写入任务。固定间隔入口仅在业务来源声明后装载；传 3 分钟时，首发应为受理后 180 秒，不能接收绝对时间或时区。默认不等待投递；显式设置 `HEP_TEST_SCHEDULE_DELIVERY=1` 时，用固定文本观察两次真实到期投递，不访问模型或业务服务。测试任务在隔离环境中清理。日志解读见[自动化任务归属排查](troubleshooting.md#schedule-ownership)。
+在程序仓可用 `./platform/hep test resilience --scenario module-start --scenario async-reject --scenario evidence-disk --json` 验证管理模块启动、异步失败隔离和证据盘写满。三个场景直接读取当前源码。证据盘场景在私有挂载命名空间使用 64 KiB tmpfs。韧性入口会依据所选场景准备需要的制品。
+
+`platform/test.sh test-composition-runtime` 使用固定回执验收编排运行，包含 Node 驱动的 LFX Worker 环回协议和数据仓资产发现原生图用例。`platform/test.sh test-lfx-native` 由 Node 执行 H03 的 Graph、Component、并发和取消回归，通过已准备的锁定解释器调用官方 LFX 引擎。回调走本机 stdio 夹具，各案使用独立运行上下文。
 
 当前设计与操作说明见[平台设计入口](platform-design/README.md)，历史验收过程见[文档归档](ARCHIVE.md)。

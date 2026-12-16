@@ -1,0 +1,177 @@
+import { spawn } from 'node:child_process'
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import { Readable } from 'node:stream'
+import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep-context/contracts/applied-platform.ts'
+import { bootstrapPreflight } from './bootstrap-preflight.mts'
+import { initializeLocalAccount } from './bootstrap/workspace.ts'
+import { workspaceExtensionPaths } from './extensions/entries.mts'
+import { migrateNativeProfileReferences } from './native-profile-references.mts'
+import { assertDurableRuntimePaths, defaultAssetRoot, isSitePath } from '../../host/hep-context/contracts/paths.ts'
+import { requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
+import { applyCodexRetirement, planCodexRetirement } from './profile/codex-retirement.mts'
+import { overlayName, readManagementProjection } from './profile/management-projection.mts'
+import { linkProfile } from './profile/program-links.mts'
+import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, managerWorkspaceDescriptor,
+  profileName, selectedManagerHome, type WorkspaceDescriptor } from './profile/manager-context.mts'
+import { runtimeDsh } from './profile/runtime-dsh.mts'
+import { checkListenPort, defaultListenIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
+import { execRuntimeCommand, runtimeEnvironment, type RuntimeRequest } from '../../host/hep-context/contracts/runtime-environment.ts'
+
+
+export class LauncherExit extends Error {
+  readonly exitCode: number
+
+  constructor(exitCode: number, message = '') {
+    super(message)
+    this.exitCode = exitCode
+  }
+}
+
+export interface StartOptions {
+  host?: string
+  port: number
+  publicUrl?: string
+  applied: boolean
+  dryRun: boolean
+}
+
+function sitePath(dataRoot: string, binding?: AppliedPlatformBinding) {
+  try {
+    const site = (binding ?? JSON.parse(readFileSync(join(dataRoot, 'config/sites.json'), 'utf8')))?.platform
+    if (isSitePath(site)) return site
+  } catch { }
+  throw new Error('工作区 config/sites.json 的 platform 基址无效。')
+}
+
+function asDshCommand(programRoot: string, patch: string, executable: string, host: string, port: number, publicUrl?: string) {
+  const command = [executable, '--profile', profileName, '--patch', patch]
+  if (host === '0.0.0.0') command.push('--patch', join(programRoot, 'platform/profile/listen-all.patch.yml'))
+  else command.push('--host', host)
+  command.push('--port', String(port), '--no-open')
+  if (publicUrl) command.push('--public-url', publicUrl, '--trusted-host', new URL(publicUrl).host,
+    `${host}:${port}`, `127.0.0.1:${port}`, `localhost:${port}`)
+  return command
+}
+
+function startPlan(request: RuntimeRequest, options: StartOptions, workspace: WorkspaceDescriptor, binding?: AppliedPlatformBinding) {
+  const { programRoot, dataRoot, home } = request
+  requirePlatformLayout(programRoot, dataRoot, home)
+  assertDurableRuntimePaths([programRoot, dataRoot], [home, request.managerRoot, request.businessRoot, request.python])
+  const artifacts = inspectManagementArtifacts(programRoot, { required: true })
+  const executable = dshExecutable(process.env)
+  assertDurableRuntimePaths([programRoot, dataRoot], [executable])
+  const version = runtimeDsh(programRoot, executable, options.applied && options.dryRun ? 'applied-preflight' : 'preflight')
+    ?? runtimeDsh(programRoot, executable, 'probe', runtimeEnvironment({ ...request, applied: false }))
+  const profile = join(home, 'profiles', profileName)
+  const patch = join(profile, overlayName)
+  const host = options.host ?? defaultListenIPv4()
+  const base = sitePath(dataRoot, binding)
+  const publicUrl = options.publicUrl || (host === '0.0.0.0' ? `http://${defaultListenIPv4()}:${options.port}${base}` : undefined)
+  return {
+    repository: programRoot, asset_root: dataRoot, workspace_id: workspace.id, dsh: executable, dsh_version: version,
+    home, profile, patch, ...artifacts,
+    base_url: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${options.port}${base}`,
+    public_url: publicUrl ?? `http://${host}:${options.port}${base}`, host, port: options.port,
+    command: asDshCommand(programRoot, patch, executable, host, options.port, publicUrl),
+  }
+}
+
+async function initializeWorkspace(programRoot: string, dataRoot: string, host: string, port: number) {
+  const bootstrap = join(programRoot, 'apps/cli/manager-initialize.mts')
+  const child = spawn(process.execPath, [bootstrap, 'initialize', dataRoot, host, String(port), programRoot, '3'], {
+    stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
+  })
+  let failure: Error | undefined
+  const code = new Promise<number>(resolveExit => {
+    child.once('error', error => { failure = error; resolveExit(78) })
+    child.once('exit', (status, signal) => resolveExit(status ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 78)))
+  })
+  const receipt = child.stdio[3]
+  let result = ''
+  if (receipt instanceof Readable) {
+    receipt.setEncoding('utf8')
+    for await (const chunk of receipt) {
+      result += chunk
+      const end = result.indexOf('\n')
+      if (end >= 0) { result = result.slice(0, end); break }
+    }
+  }
+  const exit = await code
+  if (exit !== 0) throw new LauncherExit(exit, failure ? `无法启动浏览器初始化：${failure.message}` : '')
+  const selected = JSON.parse(result)?.root
+  if (typeof selected !== 'string' || !isAbsolute(selected)) throw new Error('初始化返回的数据根无效。')
+  return selected
+}
+
+function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPlan>, workspace: WorkspaceDescriptor,
+  records: ReturnType<typeof readManagementProjection>['extensions'], binding?: AppliedPlatformBinding) {
+  const { programRoot, dataRoot, managerRoot } = request
+  const dshEntry = realpathSync(plan.dsh)
+  const native = binding ? { dshEntry, binding: {
+    extensions: binding.extensions.map(({ id, name, disabled }) => ({ id, name, disabled })),
+    dataExtensionGeneration: binding.dataExtensionGeneration,
+  } } : {
+    dshEntry,
+    outputs: workspaceExtensionPaths(programRoot, dataRoot, workspace.extensions === undefined ? [] : workspace.extensions, { records })
+      .map(({ id, output }) => ({ id, output: output! })),
+  }
+  process.chdir(managerRoot)
+  const environment = runtimeEnvironment({ ...request, native })
+  try {
+    return execRuntimeCommand(process.execPath, [join(programRoot, 'apps/cli/manager-process.mts'), ...plan.command], environment)
+  } catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
+}
+
+function protectManagerCredentials(home: string) {
+  const path = join(home, '.credentials.yaml')
+  if (!lstatSync(path, { throwIfNoEntry: false })) return
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.geteuid?.()) {
+      throw new Error('DSH HOME 的凭据文件必须由当前用户持有，并使用单链接的实体文件')
+    }
+    if ((info.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600)
+  } finally { closeSync(fd) }
+}
+
+export async function startManager(programRoot: string, options: StartOptions) {
+  let dataRoot = defaultAssetRoot()
+  let home = selectedManagerHome(dataRoot, process.env)
+  let binding = readAppliedPlatform(programRoot, dataRoot)
+  let initialized = false
+  if (!binding && !options.applied && !statSync(join(dataRoot, 'workspace.json'), { throwIfNoEntry: false })?.isFile()) {
+    const state = await bootstrapPreflight(dataRoot, options.host ?? '', options.port, options.publicUrl)
+    if (state.preview) {
+      if (options.dryRun) return state.preview
+      options = { ...options, host: state.preview.host }
+      dataRoot = await initializeWorkspace(programRoot, dataRoot, state.preview.host, options.port)
+      initialized = true
+      Object.assign(process.env, { HEP_DATA_ROOT: dataRoot, HARNESS_ASSET_ROOT: dataRoot })
+      home = selectedManagerHome(dataRoot, process.env)
+      binding = readAppliedPlatform(programRoot, dataRoot)
+    }
+  }
+  const workspace = binding?.workspace ?? managerWorkspaceDescriptor(dataRoot)
+  const roots = binding ? { managerRoot: binding.managerWorkspaceRoot, businessRoot: binding.businessRoot } : authoredManagerRoots(dataRoot)
+  const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || ''
+  const request = { programRoot, dataRoot, home, python, ...roots, applied: Boolean(binding) }
+  const plan = startPlan(request, options, workspace, binding)
+  const { extensions } = readManagementProjection(plan.profile, programRoot)
+  if (options.dryRun) return plan
+  if (initialized) {
+    const { nativePlatformRuntimeEnvironment } = await import('./platform-lifecycle.mts')
+    const prepared = await nativePlatformRuntimeEnvironment(programRoot)
+    Object.assign(process.env, { HEP_PNPM: prepared.HEP_PNPM, PATH: prepared.PATH })
+  }
+  await checkListenPort(plan.host, plan.port)
+  initializeLocalAccount(dataRoot)
+  protectManagerCredentials(home)
+  applyCodexRetirement(planCodexRetirement(home))
+  linkProfile(programRoot, plan.profile, { includeAggregate: false })
+  migrateNativeProfileReferences(plan.profile)
+  console.log(`平台地址：${plan.public_url}（打开页面登录）`)
+  console.log('平台运行中；使用 dsh-platform stop 停止，重启复用同一平台 HOME。')
+  return launchRuntime(request, plan, workspace, extensions, binding)
+}

@@ -1,6 +1,6 @@
 ---
 name: reviewing-project-docs
-description: 审查本项目 README、设计、说明与索引的准确性、可用性、事实源和引用闭环。只读审查不修改；evaluation.md 场景和预期审查交数据侧 evaluation-review，Skill 审查使用 reviewing-agent-skills。
+description: 审查本项目 README、设计、说明与索引的准确性、可用性、事实源和引用闭环。业务用例与 Skill 审查使用各自入口。
 ---
 
 # 审查项目文档
@@ -13,4 +13,4 @@ description: 审查本项目 README、设计、说明与索引的准确性、可
 4. 涉及解析文档的程序时，比较实际解析的全部字段与原文边界；核对编辑、选择执行和历史读取的共同合同，不能只数标题或 Case。
 5. 按影响说明证据、建议与验证缺口；已有整改授权才修改。精简后仍需保留必要条件并复走受影响的读者路径。
 
-业务用例审查用 `evaluation-review`。研发 Skill 审查使用工作区的 `hep-code-review`，运行 Skill 审查使用管理 HOME 的 `reviewing-agent-skills`。
+业务用例使用管理 HOME 的 `evaluation-review`，运行 Skill 使用同仓的 `reviewing-agent-skills`，研发 Skill 使用工作区的 `hep-code-review`。

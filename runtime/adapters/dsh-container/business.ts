@@ -3,26 +3,27 @@ import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, r
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess, type InstanceProviderBindings } from '../../../platform/plugin/src/business-control/contracts.ts'
-import { createBusinessRuntimePatch } from '../../../platform/plugin/src/business-control/patch.ts'
-import { businessProviderBindingDigest } from '../../../platform/plugin/src/business-control/configuration.ts'
-import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
-import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platform/plugin/src/business-control/entry.ts'
-import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-control/runtime-address.ts'
-import { platformEntryProjectionPath, preparePlatformEntryProjection } from '../../../platform/plugin/src/platform-entry.ts'
-import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
-import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
-import { postgresInstanceRegistry, readInstanceRegistration } from '../../../platform/store/registration.mts'
-import { defaultProgramRoot } from '../../../platform/paths.mts'
-import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
-import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../platform/plugin/src/mcp/store.ts'
-import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
-import { isReplaceableMcpDeclaration, managedMcpDeclarations } from './managed-mcp-seed.mts'
+import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess, type InstanceProviderBindings, type OperationRule } from '../../../packages/host/hep-business-control/contracts/contract.ts'
+import { createBusinessRuntimePatch } from '../../../packages/runtime/hep-business-runtime/contracts/boot.ts'
+import { businessProviderBindingDigest } from '../../../packages/host/hep-business-control/contracts/configuration.ts'
+import { platformGroupUrl } from '../../../packages/host/hep-mcp/contracts/platform-links.ts'
+import { businessGatewayEntry, effectiveBusinessAccess } from '@harness-engineering-platform/hep-instances/business-access'
+import { platformEntryProjectionPath, preparePlatformEntryProjection } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
+import { resolveBusinessInstance } from '../../../packages/host/hep-instances/contracts/business-instance.ts'
+import { preflightGatewayRegistration, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
+import { postgresInstanceRegistry, readInstanceRegistration } from '../../../packages/host/hep-persistence-postgres/contracts/instance-registration.ts'
+import { defaultProgramRoot, platformServiceRoot } from '../../../packages/host/hep-context/contracts/paths.ts'
+import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, isPlatformGroupReference, isPublishedCompositionGroup, isReservedCompositionToolName } from '../../../packages/host/hep-mcp/contracts/connections.ts'
+import { createCompositionReader, publishedCompositionReadBinding } from '../../../packages/host/hep-mcp/contracts/composition-catalog.ts'
+import { workspaceConfigPath } from '../../../packages/host/hep-context/contracts/workspace.ts'
+import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../packages/host/hep-mcp/contracts/runtime-catalog.ts'
+import { parseLocalCapabilities, type LocalModelRoute } from '../../../packages/host/hep-assets/contracts/local-capabilities.ts'
+import { bindRuntimeBundle, businessRuntimeEntry, businessRuntimeManifest, verifiedRuntimeBundleRoot } from './runtime-bundle.mts'
+import { isReplaceableMcpDeclaration, managedMcpDeclarations, sdkNativeMcpGroupDeclarations } from './managed-mcp-seed.mts'
 import { managedProjectionExcluded, managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
-import { businessPluginDirectory } from '../../../platform/plugin/src/agents/version-source.ts'
-import { resourceAddressIdentity } from '../../../plugins/mcp-manager/resource-address.ts'
+import { resourceAddressIdentity } from '../../../packages/host/hep-mcp/contracts/resource-address.ts'
 import { readBoundedExisting } from './prepare-verification-home.mjs'
-export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
+export { parseLocalCapabilities, type LocalModelRoute }
 
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
@@ -153,14 +154,21 @@ export interface BusinessRenderInput {
   identityMode?: 'development' | 'published'
   accessMode?: 'anonymous' | 'authenticated'
   providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
-  feedbackMode?: boolean
+  feedbackMode?: boolean; runtimeBundle?: string; materializeRuntimeBundle?: boolean; expectedRuntimeBundle?: string
   port: number; compose: string; profileManifest: string; basePath: string; presetId?: string; workspacePath?: string; runtimeSettings?: string; managedPatch?: string
   sourcePaths?: { managed?: string }; profileSeed?: string
 }
 
 interface BusinessTarget {
+  runtimeBundle?: string
   agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
-  startupModes?: { identity_mode: 'development' | 'published'; access_mode: 'anonymous' | 'authenticated' }
+  startupModes?: { identity_mode?: 'development' | 'published'; access_mode?: 'anonymous' | 'authenticated' }
+}
+
+type BusinessSource = NonNullable<BusinessRenderInput['sourcePaths']> & { workspace: string; presets: string }
+export type BusinessPreviewInput = BusinessTarget & {
+  sourcePaths: BusinessSource; profileManifest: string; runtimeSettings?: string; feedbackMode?: boolean
+  sourceCandidate?: string; sourceRef?: string; sourcePath?: string
 }
 
 export function readLocalCapabilities(managed: string): { localTools: string[]; localModelRoutes: LocalModelRoute[] } {
@@ -217,22 +225,65 @@ export function readBusinessLaunchConfig(file: string, target?: BusinessTarget):
   if (['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) throw new Error('bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址')
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
   if (!isAbsolute(pluginRoot) || !existsSync(pluginRoot) || !statSync(pluginRoot).isDirectory() || realpathSync(pluginRoot) !== pluginRoot) throw new Error('业务插件根路径无效')
-  for (const file of ['lib/business-runtime.js', 'business/package.json', 'business/runtime.js']) {
-    if (!existsSync(join(pluginRoot, file)) || !statSync(join(pluginRoot, file)).isFile()) throw new Error('业务 Runtime 插件尚未构建')
-  }
+  const fixed = verifiedRuntimeBundleRoot(config.assetRoot, target?.runtimeBundle)
+  businessRuntimeEntry(fixed ?? pluginRoot, fixed ? 'fixed' : 'current')
   return { ...config, pluginRoot }
 }
 
-function businessLaunchModes(access: any, target?: BusinessTarget) {
+function plannedBusinessSource(config: BusinessLaunchConfig, input?: Partial<BusinessPreviewInput>) {
+  const overlay = input?.sourceCandidate && join(input.sourceCandidate, 'dsh/managed') === input.sourcePaths?.managed
+    ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef, input.sourcePath) : undefined
+  return input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
+}
+
+function previewBusinessConfig(config: BusinessLaunchConfig, input?: Partial<BusinessPreviewInput> & { previewRuntimeBundle?: boolean }) {
+  const modes = businessLaunchModes(readRuntimeBusinessAccess(config.assetRoot), input)
+  const sourceDigest = plannedBusinessSource(config, input)
+  const runtimeBundle = input?.previewRuntimeBundle ? bindRuntimeBundle(config.assetRoot, config.pluginRoot!, {
+    control: !isUnrestrictedBusinessAccess(modes) || modes.accessMode === 'authenticated' || input.feedbackMode === true,
+    feedback: input.feedbackMode === true,
+    mcp: Boolean(readManager(input.runtimeSettings) ?? readManager(join(dirname(input.profileManifest!), 'web-profile.seed.patch.yml'))),
+  }, input.runtimeBundle) : undefined
+  return { valid: true, assetRoot: config.assetRoot, pluginRoot: config.pluginRoot, ...modes,
+    ...(sourceDigest ? { sourceDigest } : {}), ...(runtimeBundle ? { runtimeBundleSha256: runtimeBundle.sha256 } : {}) }
+}
+
+export function previewBusinessLaunch(file: string, input: BusinessPreviewInput) {
+  return previewBusinessConfig(readBusinessLaunchConfig(file, input), { ...input, previewRuntimeBundle: true })
+}
+
+export function bindBusinessCommandAuthority() {
+  if (!process.env.HARNESS_PLATFORM_SERVICE_ROOT) return
+  const authority = platformServiceRoot()
+  Object.assign(process.env, { HEP_ROOT: authority, HARNESS_PROGRAM_ROOT: authority })
+}
+
+export async function registerStartedBusinessInstance(program: string, assetRoot: string, instanceId: string, previousDigest?: string, signal?: AbortSignal) {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)) throw new Error('业务实例名称无效')
+  const manifest = await readInstanceRegistration(program, assetRoot, instanceId)
+  if (!manifest) throw new Error('未找到业务实例登记')
+  const control = manifest.business_control
+  const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
+    sourceDigest: control?.source_digest, accessMode: control?.access_mode, identityMode: control?.identity_mode,
+    ...(control?.provider_bindings ? { providerBindings: control.provider_bindings } : {}) }
+  await resolveBusinessInstance(assetRoot, registration)
+  await updateGatewayRegistration(assetRoot, registration, false, previousDigest, undefined, signal)
+  return businessGatewayEntry(assetRoot, registration.agentId, instanceId)
+}
+
+const identityModes = new Set<unknown>(['development', 'published'])
+const accessModes = new Set<unknown>(['anonymous', 'authenticated'])
+
+function businessLaunchModes(access: any, target?: Partial<BusinessTarget>) {
   const selected = access.gateway?.instances?.find((item: any) => item.agentId === target?.agentId && item.instanceId === target?.name)
-  if (!selected && target?.startupModes && (!['development', 'published'].includes(target.startupModes.identity_mode)
-    || !['anonymous', 'authenticated'].includes(target.startupModes.access_mode))) throw new Error('业务实例创建模式快照无效')
+  if (!selected && target?.startupModes && (!identityModes.has(target.startupModes.identity_mode)
+    || !accessModes.has(target.startupModes.access_mode))) throw new Error('业务实例创建模式快照无效')
   // 网关是当前事实源；首次启动尚未登记时，沿用持久化的创建选择。
   const previous = selected ? { identityMode: selected.identityMode ?? 'published', accessMode: selected.accessMode ?? 'authenticated' }
     : target?.startupModes ? { identityMode: target.startupModes.identity_mode, accessMode: target.startupModes.access_mode } : undefined
-  if ([previous?.identityMode, target?.identityMode].some(mode => mode !== undefined && !['development', 'published'].includes(mode))
+  if ([previous?.identityMode, target?.identityMode].some(mode => mode !== undefined && !identityModes.has(mode))
     || previous && target?.identityMode && previous.identityMode !== target.identityMode) throw new Error('业务实例身份模式无效')
-  if ([previous?.accessMode, target?.accessMode].some(mode => mode !== undefined && !['anonymous', 'authenticated'].includes(mode))
+  if ([previous?.accessMode, target?.accessMode].some(mode => mode !== undefined && !accessModes.has(mode))
     || previous && target?.accessMode && previous.accessMode !== target.accessMode) throw new Error('业务实例访问方式无效')
   const identityMode = previous?.identityMode ?? target?.identityMode ?? 'published'
   const accessMode = previous?.accessMode ?? target?.accessMode ?? 'authenticated'
@@ -259,7 +310,7 @@ export function rebindBusinessRuntime(config: BusinessLaunchConfig, input: Busin
   const compose = yaml.load(input.compose) as { services?: { dsh?: { volumes?: Array<{ target?: string }> } } }
   const patch = yaml.load(input.patch, { schema: patchSchema })
   const volumes = compose?.services?.dsh?.volumes
-  const runtime = Array.isArray(patch) ? patch.flatMap(row => Array.isArray(row?.insert) ? row.insert : []).filter(row => row?.id === 'business-runtime') : []
+  const runtime = Array.isArray(patch) ? patch.flatMap(row => Array.isArray(row?.insert) ? row.insert : []).filter(row => ['hep-business-runtime', 'business-runtime'].includes(row?.id)) : []
   const settings = runtime[0]?.config
   if (!Array.isArray(volumes) || runtime.length !== 1 || settings?.binding?.agentId !== input.agentId
     || settings?.binding?.instanceId !== input.name || settings?.binding?.runtimeGeneration !== input.previousGeneration
@@ -290,7 +341,96 @@ function validateSigningKey(config: BusinessLaunchConfig): void {
   if (!statSync(path).isFile() || statSync(path).size < 32) throw new Error('业务数据根或共享密钥文件无效')
 }
 
-/** 只返回生成内容；实例目录由原启动器在 preflight 成功后写入。 */
+function readManager(path?: string) {
+  if (!path || !existsSync(path)) return undefined
+  const entries = yaml.load(readFileSync(path, 'utf8'), { schema: patchSchema }) ?? []
+  if (!Array.isArray(entries) || entries.some(item => item?.insert !== undefined && !Array.isArray(item.insert))) throw new Error('业务来源 MCP 配置种子无效')
+  const managers: any[] = managedMcpDeclarations(entries)
+  if (managers.length > 1 || managers.length === 1 && !isReplaceableMcpDeclaration(managers[0])) {
+    throw new Error('业务来源 MCP manager 声明冲突或配置无效')
+  }
+  return managers[0]
+}
+
+function nativeReadRule(rules: readonly OperationRule[], serverId: string, operationId: string, method: string) {
+  if (isReservedCompositionToolName(operationId)) return
+  const applicable = rules.filter(rule => rule.serverId === serverId && rule.operationId === operationId)
+  const rule = applicable[0]
+  return applicable.length === 1 && rule?.kind === 'read' && !rule.confirmation && rule.method === method ? rule : undefined
+}
+
+function nativeReadGroup(catalog: NonNullable<ReturnType<typeof readMcpRuntimeCatalog>>, id: string,
+  rules: readonly OperationRule[], directSources: ReadonlySet<string>, readCompositions: ReturnType<typeof createCompositionReader>): boolean {
+  const group = catalog.groups.find(group => group.id === id)
+  const members = group?.members
+  if (isPublishedCompositionGroup(group) && members?.length === 1 && !directSources.has(COMPOSITION_SERVICE_ID)) {
+    const [member] = members
+    if (!member.names.length || member.resourceUris?.length || member.resourceTemplates?.length) return false
+    try {
+      const { byName } = readCompositions()
+      return member.names.every(name => {
+        const entry = byName.get(name)
+        const binding = publishedCompositionReadBinding(entry)
+        const proof = entry?.versions?.find(version => version.versionId === binding?.versionId)?.readProof
+        return !!proof && !!nativeReadRule(rules, COMPOSITION_SERVICE_ID, name, 'TOOLS/CALL') && proof.leaves.every(leaf => {
+          const rule = nativeReadRule(rules, leaf.serverId, leaf.operationId, 'GET')
+          return rule?.target === leaf.target && JSON.stringify([...new Set(rule.queryParameters ?? [])].sort()) === JSON.stringify(leaf.queryParameters)
+        })
+      })
+    } catch { return false }
+  }
+  return Array.isArray(members) && members.length > 0 && members.every(member => {
+    const server = catalog.servers.find(server => server.id === member.serverId && server.enabled !== false)
+    if (!server || server.id === COMPOSITION_SERVICE_ID || directSources.has(server.id)
+      || member.resourceUris?.length || member.resourceTemplates?.length || !member.names?.length) return false
+    return member.names.every((name: string) => !!nativeReadRule(rules, member.serverId, name, server.specUrl ? 'GET' : 'TOOLS/CALL'))
+  })
+}
+
+export function sdkNativeMcpGroupIds(assetRoot: string, managed: string): string[] {
+  const config = readManager(join(managed, 'web-profile.seed.patch.yml'))?.config
+  if (config === undefined) return []
+  const ids = sdkNativeMcpGroupDeclarations(config)
+  if (!ids.length) return []
+  const catalog = readMcpRuntimeCatalog(assetRoot), access = readRuntimeBusinessAccess(assetRoot)
+  const directSources = new Set<string>(config.servers.filter((server: any) => server?.enabled !== false && server && !isPlatformGroupReference(server))
+    .map((server: any) => server.id))
+  for (const group of config.groups ?? []) for (const member of group.members ?? []) directSources.add(member.serverId)
+  const compositions = createCompositionReader(workspaceConfigPath(assetRoot, 'mcp-compositions.json'))
+  for (const id of ids) {
+    if (!access.enabled || !catalog || !nativeReadGroup(catalog, id, access.operations ?? [], directSources, compositions)) {
+      throw new Error('SDK 来源的 MCP 发布组未登记为完整原生只读组：' + id)
+    }
+  }
+  return ids
+}
+
+function selectNativeMcpPilot(input: {
+  catalog: ReturnType<typeof readMcpRuntimeCatalog>; assetRoot: string; hostPackage: string; rules: readonly OperationRule[]
+  declaredServers: any[]; retainedServers: any[]; groups: any[]; connectionEntries: any[]
+  bindGroup(server: any): { url: string } | undefined
+}) {
+  const { catalog, assetRoot, hostPackage, rules, declaredServers, retainedServers, groups, connectionEntries, bindGroup } = input
+  if (!catalog || !declaredServers.some(server => server.nativeBusiness === true)
+    || !existsSync(hostPackage) || JSON.parse(readFileSync(hostPackage, 'utf8')).hepNativeBusinessMcp !== 1) return []
+  const directSources = new Set([...declaredServers, ...retainedServers]
+    .filter(server => !bindGroup(server)).map(server => server.id))
+  for (const group of groups) for (const member of group.members) directSources.add(member.serverId)
+  const explicitRefs = [...JSON.stringify(connectionEntries.map(item => item.config))
+    .matchAll(/\/mcp\/(groups|servers)\/([A-Za-z0-9_-]{1,32})(?:\/v2)?(?=["/?#\s])/g)]
+  for (const [, kind, id] of explicitRefs) if (kind === 'servers') directSources.add(id)
+  const rawGroups = new Set(explicitRefs.filter(([, kind]) => kind === 'groups').map(([, , id]) => id))
+  const wholeGroup = (server: any) => server.enabled !== false && (server.tools?.mode ?? 'all') === 'all'
+    && (server.serverName === undefined || server.serverName === server.id) && bindGroup(server)?.url.endsWith('/v2')
+  const readCompositions = createCompositionReader(workspaceConfigPath(assetRoot, 'mcp-compositions.json'))
+  return [...new Set<string>(declaredServers.filter(server => {
+    const retained = retainedServers.find(item => item.id === server.id)
+    return server.nativeBusiness === true && wholeGroup(server) && (!retained || wholeGroup(retained))
+      && !rawGroups.has(server.id) && nativeReadGroup(catalog, server.id, rules, directSources, readCompositions)
+  }).map(server => server.id))]
+}
+
+/** 预览只计算装配；启动时在实例登记前固定所选包。 */
 export function renderBusinessInstance(config: BusinessLaunchConfig, input: BusinessRenderInput) {
   if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(input.name) || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(input.agentId)
     || !input.sourceDigest || !input.workspaceId
@@ -303,16 +443,6 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const compose = yaml.load(input.compose)
   const service = compose?.services?.dsh
   if (!service || service.network_mode !== 'host') throw new Error('业务 Compose 缺少受控 dsh 网络入口')
-  const readManager = (path?: string) => {
-    if (!path || !existsSync(path)) return undefined
-    const entries = yaml.load(readFileSync(path, 'utf8'), { schema: patchSchema }) ?? []
-    if (!Array.isArray(entries) || entries.some(item => item?.insert !== undefined && !Array.isArray(item.insert))) throw new Error('业务来源 MCP 配置种子无效')
-    const managers: any[] = managedMcpDeclarations(entries)
-    if (managers.length > 1 || managers.length === 1 && !isReplaceableMcpDeclaration(managers[0])) {
-      throw new Error('业务来源 MCP manager 声明冲突或配置无效')
-    }
-    return managers[0]
-  }
   // HOME 可能只有原生个性化设置。没有运行时覆写的 MCP 声明继续从固定来源装配。
   const sourceManager = readManager(input.profileSeed ?? join(dirname(input.profileManifest), 'web-profile.seed.patch.yml'))
   const manager = readManager(input.runtimeSettings) ?? sourceManager
@@ -345,9 +475,22 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const declaredServerIds = new Set(declaredServers.map(server => server.id))
   const retainedServerIds = new Set(retainedServers.map(server => server.id))
   const bindGroup = (server: any) => bindPlatformGroupConnection(server, id => platformGroupUrl(config.assetRoot, id))
+  const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
+  const managedEntries = input.managedPatch ? yaml.load(readFileSync(input.managedPatch, 'utf8'), { schema: patchSchema }) : []
+  if (!Array.isArray(managedEntries)) throw new Error('业务来源配置 Patch 无效')
+  const connectionEntries = managedEntries.flatMap(item => [item, ...(item?.insert ?? [])])
+    .filter(item => item?.id && item.config && item.id !== manager?.id)
+  const fixed = verifiedRuntimeBundleRoot(config.assetRoot, input.runtimeBundle)
+  const bundleRoot = fixed ?? pluginRoot
+  const runtimeEntry = businessRuntimeEntry(bundleRoot, fixed ? 'fixed' : 'current')
+  const nativeMcpGroupIds = modes.accessMode === 'authenticated' && modes.identityMode === 'published'
+    ? selectNativeMcpPilot({ catalog, assetRoot: config.assetRoot, hostPackage: join(bundleRoot, businessRuntimeManifest(runtimeEntry)), rules: access.operations ?? [],
+      declaredServers, retainedServers, groups, connectionEntries, bindGroup }) : []
+  const nativeGroups = new Set(nativeMcpGroupIds)
   const missingGroups = declaredServers.filter(server => publishedGroupIds.has(server.id) && !retainedServerIds.has(server.id) && bindGroup(server))
   const managerConfig = manager && {
     servers: [...retainedServers, ...missingGroups].flatMap(server => {
+      if (nativeGroups.has(server.id)) return []
       const group = bindGroup(server)
       if (group && catalog && !declaredServerIds.has(server.id) && !publishedGroupIds.has(server.id)) return []
       const selected = { id: server.id, enabled: server.enabled, tools: server.tools ?? { mode: 'all', names: [] } }
@@ -357,11 +500,15 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     }),
     groups,
   }
-  const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
-  if (input.feedbackMode && !existsSync(join(pluginRoot, 'business/feedback/client.js'))) throw new Error('评测反馈客户端尚未构建')
-  if (manager) for (const file of ['lib/mcp-manager.js', 'business/mcp-manager.js']) {
-    if (!existsSync(join(pluginRoot, file)) || !statSync(join(pluginRoot, file)).isFile()) throw new Error('业务 MCP manager 插件尚未构建')
-  }
+  const enabledConnections = managerConfig?.servers.filter(server => server.enabled !== false) ?? []
+  const needsCompatibilityManager = !!managerConfig && (!nativeMcpGroupIds.length || enabledConnections.length > 0 || groups.length > 0)
+  const pinnedManagerArtifact = !!input.runtimeBundle && input.runtimeBundle !== 'current' && existsSync(join(bundleRoot, 'business/mcp-manager.js'))
+  const compositionResultGroupIds = catalog?.groups.filter(group => group.members.some(member => member.serverId === COMPOSITION_SERVICE_ID)
+    && (nativeGroups.has(group.id) || enabledConnections.some(server => server.id === group.id && 'url' in server))).map(group => group.id) ?? []
+  const compositionMcpOnly = nativeMcpGroupIds.length + enabledConnections.length > 0
+    && nativeMcpGroupIds.every(id => isPublishedCompositionGroup(catalog?.groups.find(group => group.id === id)))
+    && enabledConnections.every(server => 'url' in server && isPublishedCompositionGroup(catalog?.groups.find(group => group.id === server.id)))
+    && groups.every(group => isPublishedCompositionGroup(catalog?.groups.find(saved => saved.id === group.id)))
   const capabilities = readLocalCapabilities(input.sourcePaths?.managed ?? dirname(input.profileManifest))
   const runtimeGeneration = input.runtimeGeneration ?? randomUUID()
   const businessBasePath = `/agents/${input.agentId}/instances/${input.name}/`
@@ -370,6 +517,10 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     coordinatorOrigin: config.coordinatorOrigin, basePath: businessBasePath,
     workspacePath: input.workspacePath ?? '/work/harness/workspace', presetId: input.presetId ?? input.agentId,
     localTools: capabilities.localTools,
+    ...(nativeMcpGroupIds.length ? { nativeMcpGroupIds } : {}),
+    ...(compositionResultGroupIds.length ? { compositionResultGroupIds } : {}),
+    ...(compositionMcpOnly ? { compositionMcpOnly: true as const } : {}),
+    ...(!unrestricted || modes.accessMode === 'authenticated' ? { toolControl: true } : {}),
     ...(input.feedbackMode ? { feedbackMode: true } : {}),
     ...(modes.providerBindings !== undefined ? { providerBindingRevision: runtimeGeneration } : {}),
     ...(postgresInstanceRegistry(defaultProgramRoot()) || modes.providerBindings !== undefined ? { access: {
@@ -390,10 +541,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, projectLinks(item)]))
     return value
   }
-  const managedEntries = input.managedPatch ? yaml.load(readFileSync(input.managedPatch, 'utf8'), { schema: patchSchema }) : []
-  if (!Array.isArray(managedEntries)) throw new Error('业务来源配置 Patch 无效')
-  const connectionPatches = managedEntries.flatMap(item => [item, ...(item?.insert ?? [])]).flatMap(item => {
-    if (!item?.id || !item.config || item.id === manager?.id) return []
+  const connectionPatches = connectionEntries.flatMap(item => {
     const config = projectLinks(item.config)
     return JSON.stringify(config) === JSON.stringify(item.config) ? [] : [{ id: item.id, config }]
   })
@@ -402,8 +550,8 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     ...connectionPatches,
     { id: 'web-runtime', config: { publicUrl: new URL(businessBasePath, config.coordinatorOrigin).href } },
     ...(manager ? [{ id: manager.id, disabled: true }] : []),
-    ...createBusinessRuntimePatch(runtimeConfig, `${containerPlugin}/business/runtime.js`,
-      manager ? `${containerPlugin}/business/mcp-manager.js` : undefined, managerConfig),
+    ...createBusinessRuntimePatch(runtimeConfig, `${containerPlugin}/${runtimeEntry}`,
+      needsCompatibilityManager ? `${containerPlugin}/business/mcp-manager.js` : undefined, managerConfig),
   ]
   delete service.network_mode
   service.networks = ['business']
@@ -438,8 +586,12 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     || (usesMcp && projected && (!lstatSync(dirname(projection)).isDirectory() || !lstatSync(projection).isFile()))) {
     throw new Error('业务 Runtime 配置或 MCP 运行投影尚未准备；请运行平台 prepare')
   }
+  const bundle = bindRuntimeBundle(config.assetRoot, pluginRoot, {
+    control: runtimeConfig.toolControl === true || input.feedbackMode === true, feedback: input.feedbackMode === true,
+    mcp: needsCompatibilityManager || pinnedManagerArtifact,
+  }, input.runtimeBundle, input.materializeRuntimeBundle === true, input.expectedRuntimeBundle)
   service.volumes.push(
-    { type: 'bind', source: pluginRoot, target: containerPlugin, read_only: true },
+    { type: 'bind', source: bundle.root, target: containerPlugin, read_only: true, bind: { create_host_path: false } },
     ...configMounts,
     { type: 'bind', source: dirname(platformEntryProjectionPath(config.assetRoot)),
       target: dirname(platformEntryProjectionPath(containerAssets)), read_only: true, bind: { create_host_path: false } },
@@ -449,13 +601,51 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     { type: 'bind', source: '${DSH_BUSINESS_PATCH_HOST:?业务控制 Patch 由启动器注入}', target: containerPatch, read_only: true },
   )
   return { compose: yaml.dump(compose, { lineWidth: -1, noRefs: true }), patch: yaml.dump(patch, { lineWidth: -1, noRefs: true, schema: patchSchema }),
-    registration: { runtime_generation: runtimeGeneration, source_digest: input.sourceDigest,
+    registration: { runtime_generation: runtimeGeneration, runtime_bundle: bundle.sha256, source_digest: input.sourceDigest,
       access_mode: modes.accessMode, identity_mode: modes.identityMode,
+      ...(nativeMcpGroupIds.length ? { native_mcp_group_ids: nativeMcpGroupIds } : {}),
       ...(input.feedbackMode ? { feedback_mode: true } : {}),
       ...(input.providerBindings ?? modes.providerBindings ? { provider_bindings: input.providerBindings ?? modes.providerBindings } : {}),
       ...(modes.providerConfigSha256 ? { provider_config_sha256: modes.providerConfigSha256 } : {}),
       origin: `http://127.0.0.1:${input.port}`, scheduling_supported: true },
     runtimeConfig, localModelRoutes: capabilities.localModelRoutes }
+}
+
+const businessStartupErrors = new Set([
+  'MCP 设置必须是普通文件', 'MCP 运行设置已变化，请重新预览重载', 'MCP 配置种子无效',
+  'MCP manager 声明冲突或缺少连接列表', 'MCP 连接身份无效或重复',
+  '业务数据根或共享密钥文件无效', '业务访问配置尚未启用', '协调器必须使用不含路径和凭据的 HTTP 来源地址',
+  '业务实例身份模式无效',
+  '评测反馈模式仅用于开发调试实例',
+  '实例 Runtime 包与预览不一致，请重新预览', '已固定的实例 Runtime 包丢失或摘要改变', '实例 Runtime 包文件或摘要不符',
+  '业务实例访问方式无效',
+  '业务实例提供方绑定无效', '提供方绑定或配置与预览不一致，请重新预览；本次未执行',
+  '实例现有启动合同与登记不一致',
+  '请先选择需要登录的访问方式，再绑定登录认证或身份信任提供方',
+  '业务实例创建模式快照无效',
+  'bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址', '业务插件根路径无效',
+  '业务 Runtime 插件尚未构建', '业务 MCP manager 插件尚未构建', '业务来源 MCP 配置种子无效',
+  '业务 Runtime 配置或 MCP 专用凭据目录尚未准备；请运行平台 prepare',
+  '业务来源 MCP manager 声明冲突或配置无效', '业务来源配置 Patch 无效', '业务本地能力声明必须是受控普通文件',
+  '业务本地能力声明无效', '业务资产在计划后已改变', '业务实例登记参数无效',
+  '业务 Compose 缺少受控 dsh 网络入口', '业务 Runtime 必须关闭免认证并保留明确监听配置',
+  '业务启动配置的 assetRoot 必须是已存在的规范化绝对路径',
+  '业务启动配置的 sharedSecretFile 必须是已存在的规范化绝对路径',
+  '实例未向业务网关开放', '业务网关公开来源无效', '业务实例名称无效', '业务实例归属不匹配',
+  '实例没有已核对的业务接入登记', '业务实例来源与网关登记不一致', '业务实例接入地址无效',
+  '业务 Runtime 必须使用本机或私网地址', '业务实例 Web 基址与实例入口不一致',
+  '业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖',
+  '业务网关尚未配置，无法创建受控实例',
+  '业务网关登记配置无效，拒绝删除受控实例',
+  '受控实例来源登记不完整，拒绝删除；请先核对实例与网关配置',
+  '实例名必须是小写 kebab-case',
+  '业务网关配置持续被占用或保存锁未释放；请稍后重试并核对配置锁',
+])
+
+export function businessStartupFailure(error: unknown, command?: string) {
+  if (error instanceof Error && (businessStartupErrors.has(error.message) || command === '--prepare-mounts' || command === '--prepare-managed')) return error.message
+  if (command === '--entry' || command === '--check-entry') return '业务网页入口配置或实例登记读取失败，请核对当前数据工作区与网关登记'
+  return '业务启动配置或来源文件解析失败'
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -486,50 +676,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exit(0)
     }
     // 此独立进程后续读取受管配置和登记；插件路径仍由本模块的位置决定。
-    const serviceRoot = process.env.HARNESS_PLATFORM_SERVICE_ROOT
-    if (serviceRoot) {
-      const authority = defaultProgramRoot({ ...process.env, HEP_ROOT: serviceRoot })
-      Object.assign(process.env, { HEP_ROOT: authority, HARNESS_PROGRAM_ROOT: authority })
-    }
+    bindBusinessCommandAuthority()
     if (process.argv[2] === '--preflight-registration') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
       await preflightGatewayRegistration(resolve(process.argv[3]!), input.registration, false, input.previousSourceDigest)
       console.log(JSON.stringify({ valid: true }))
       process.exit(0)
     }
-    if (process.argv[2] === '--delete') {
-      const result = await deleteBusinessInstance(resolve(process.argv[3]!), process.argv[4]!)
-      process.stdout.write(result.stdout)
-      process.stderr.write(result.stderr)
-      process.exit(0)
-    }
-    if (['--preflight-unregister', '--unregister'].includes(process.argv[2]!)) {
-      const assetRoot = resolve(process.argv[3]!), instanceId = process.argv[4]!
-      const { manifest } = JSON.parse(readFileSync(0, 'utf8'))
-      const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
-        sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,
-        identityMode: manifest.business_control?.identity_mode }
-      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)
-        || [registration.agentId, registration.sourceId, registration.sourceDigest].some(value => typeof value !== 'string' || !value)) {
-        throw new Error('受控实例来源登记不完整，请先核对实例与网关配置')
-      }
-      if (process.argv[2] === '--preflight-unregister') await preflightGatewayRegistration(assetRoot, registration, true)
-      else await updateGatewayRegistration(assetRoot, registration, true)
-      console.log('{}')
-      process.exit(0)
-    }
     if (process.argv[2] === '--register') {
       const assetRoot = resolve(process.argv[3]!), instanceId = process.argv[4]!
-      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)) throw new Error('业务实例名称无效')
-      const manifest = await readInstanceRegistration(defaultProgramRoot(), assetRoot, instanceId)
-      if (!manifest) throw new Error('未找到业务实例登记')
-      const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
-        sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,
-        identityMode: manifest.business_control?.identity_mode,
-        ...(manifest.business_control?.provider_bindings ? { providerBindings: manifest.business_control.provider_bindings } : {}) }
-      await resolveBusinessInstance(assetRoot, registration)
-      await updateGatewayRegistration(assetRoot, registration, false, process.argv[5])
-      console.log(JSON.stringify({ url: await businessGatewayEntry(assetRoot, registration.agentId, instanceId) }))
+      console.log(JSON.stringify({ url: await registerStartedBusinessInstance(defaultProgramRoot(), assetRoot, instanceId, process.argv[5]) }))
       process.exit(0)
     }
     if (process.argv[2] === '--entry') {
@@ -541,6 +697,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exit(0)
     }
     if (process.argv[2] === '--check-entry') {
+      const { checkBusinessGatewayEntry } = await import('../../../packages/host/hep-gateway/contracts/entry.ts')
       console.log(JSON.stringify(await checkBusinessGatewayEntry(resolve(process.argv[3]!), process.argv[4]!, process.argv[5]!)))
       process.exit(0)
     }
@@ -552,51 +709,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     const text = readFileSync(0, 'utf8').trim(), input = text ? JSON.parse(text) : undefined
     const config = readBusinessLaunchConfig(resolve(process.argv[2]!), input)
-    const access = readRuntimeBusinessAccess(config.assetRoot)
-    const modes = businessLaunchModes(access, input)
-    const overlay = input?.sourceCandidate && join(input.sourceCandidate, businessPluginDirectory(input.sourceCandidate)) === input.sourcePaths?.managed
-      ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef, input.sourcePath) : undefined
-    const digest = input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
-    if (input?.compose && input?.sourcePaths && digest !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
-    console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : {
-      valid: true, assetRoot: config.assetRoot, pluginRoot: config.pluginRoot, ...modes,
-      ...(digest ? { sourceDigest: digest } : {}),
-    }))
+    const preview = previewBusinessConfig(config, input)
+    if (input?.compose && input?.sourcePaths && preview.sourceDigest !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
+    console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : preview))
   } catch (error) {
-    const known = new Set([
-      'MCP 设置必须是普通文件', 'MCP 运行设置已变化，请重新预览重载', 'MCP 配置种子无效',
-      'MCP manager 声明冲突或缺少连接列表', 'MCP 连接身份无效或重复',
-      '业务数据根或共享密钥文件无效', '业务访问配置尚未启用', '协调器必须使用不含路径和凭据的 HTTP 来源地址',
-      '业务实例身份模式无效',
-      '评测反馈模式仅用于开发调试实例',
-      '评测反馈客户端尚未构建',
-      '业务实例访问方式无效',
-      '业务实例提供方绑定无效', '提供方绑定或配置与预览不一致，请重新预览；本次未执行',
-      '实例现有启动合同与登记不一致',
-      '请先选择需要登录的访问方式，再绑定登录认证或身份信任提供方',
-      '业务实例创建模式快照无效',
-      'bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址', '业务插件根路径无效',
-      '业务 Runtime 插件尚未构建', '业务 MCP manager 插件尚未构建', '业务来源 MCP 配置种子无效',
-      '业务 Runtime 配置或 MCP 专用凭据目录尚未准备；请运行平台 prepare',
-      '业务来源 MCP manager 声明冲突或配置无效', '业务来源配置 Patch 无效', '业务本地能力声明必须是受控普通文件',
-      '业务本地能力声明无效', '业务资产在计划后已改变', '业务实例登记参数无效',
-      '业务 Compose 缺少受控 dsh 网络入口', '业务 Runtime 必须关闭免认证并保留明确监听配置',
-      '业务启动配置的 assetRoot 必须是已存在的规范化绝对路径',
-      '业务启动配置的 sharedSecretFile 必须是已存在的规范化绝对路径',
-      '实例未向业务网关开放', '业务网关公开来源无效', '业务实例名称无效', '业务实例归属不匹配',
-      '实例没有已核对的业务接入登记', '业务实例来源与网关登记不一致', '业务实例接入地址无效',
-      '业务 Runtime 必须使用本机或私网地址', '业务实例 Web 基址与实例入口不一致',
-      '业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖',
-      '业务网关尚未配置，无法创建受控实例',
-      '业务网关登记配置无效，拒绝删除受控实例',
-      '受控实例来源登记不完整，拒绝删除；请先核对实例与网关配置',
-      '实例名必须是小写 kebab-case',
-      '业务网关配置持续被占用或保存锁未释放；请稍后重试并核对配置锁',
-    ])
-    const reason = error instanceof Error && (known.has(error.message) || ['--delete', '--prepare-mounts', '--prepare-managed'].includes(process.argv[2]!)) ? error.message
-      : ['--entry', '--check-entry'].includes(process.argv[2]!) ? '业务网页入口配置或实例登记读取失败，请核对当前数据工作区与网关登记'
-        : '业务启动配置或来源文件解析失败'
-    console.error(`BUSINESS_STARTUP_ERROR:${reason}`)
+    console.error(`BUSINESS_STARTUP_ERROR:${businessStartupFailure(error, process.argv[2])}`)
     process.exitCode = 1
   }
 }

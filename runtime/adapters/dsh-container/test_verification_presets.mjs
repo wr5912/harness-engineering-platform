@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { verifyEvaluationPresets } from './verification-presets.mjs'
+import { verifyEvaluationPresets } from './verification-presets.mts'
 
 const target = 'selected-business-preset'
 const required = [target, 'evaluation-judge', 'scenario-analysis']
@@ -15,6 +15,17 @@ test('evaluation preset declarations allow the built-in cordis with the selected
   const expected = { default: target, required }
   assert.deepEqual(verifyEvaluationPresets(compose(target), target, 'different'), expected)
   assert.deepEqual(verifyEvaluationPresets(compose(envDefault), target, target), expected)
+  assert.deepEqual(verifyEvaluationPresets(compose('cordis'), 'cordis'), {
+    default: 'cordis', required: ['cordis', 'evaluation-judge', 'scenario-analysis'],
+  })
+})
+
+test('evaluation preset registry rejects enabling implicit shipped and user roots', () => {
+  for (const option of ['includeShippedRoot', 'includeUserRoot']) {
+    const entries = compose(target)
+    entries[0].config[option] = true
+    assert.throws(() => verifyEvaluationPresets(entries, target), /selected preset roots/)
+  }
 })
 
 test('evaluation preset default must match the selected source without executing JS', () => {

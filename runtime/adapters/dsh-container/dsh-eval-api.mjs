@@ -7,6 +7,7 @@ import {
   SAFETY_STOP_REASONS,
   assertSessionIdentity,
   judgeCase,
+  nativeCommandTurn,
   parseArchive,
   result,
   saveCaseResult,
@@ -487,7 +488,20 @@ async function runCase(connection, payload, item, workspace, signal, traceState)
     traceState.last_successful_step = 'target-tools-ready'
   }
   let completed
+  const commandTurns = []
   for (let index = 0; index < item.inputs.length; index += 1) {
+    if (payload.business_entry) {
+      traceState.stage = 'target-native-command'
+      const entry = payload.business_entry, agentId = session.session_id
+      const commands = await rpc(connection, 'commands/list', { agentId }, signal)
+      if (!commands?.some(value => value.name === entry.name && value.definitionId === entry.definition_id)) throw new Error('native-command-definition-unavailable')
+      const input = item.inputs[index], receipt = await rpc(connection, 'commands/execute', { agentId, line: `/${entry.name} ${input}`, submittedAttachments: [] }, signal)
+      const archive = await exportSession(connection, agentId, signal)
+      traceState.targetArchive = archive
+      commandTurns.push(nativeCommandTurn(archive, entry, input, receipt))
+      completed = { archive, turns: commandTurns }
+      continue
+    }
     completed = await promptSession(
       connection, session.session_id, item.inputs[index], item.inputs.slice(0, index + 1),
       payload.timeout_ms, signal, async archive => {
@@ -518,6 +532,7 @@ async function runCase(connection, payload, item, workspace, signal, traceState)
     schema_version: '1.0',
     case_id: item.case_id,
     transport: 'api',
+    ...(payload.business_entry ? { business_entry: payload.business_entry } : {}),
     expected_behavior: item.expected_behavior,
     ...session,
     trace_format: 'dsh-session-export-envelope-v1',
@@ -577,7 +592,7 @@ async function runCase(connection, payload, item, workspace, signal, traceState)
       }
       throw error
     }
-  }, session.session_creation)
+  }, session)
   checks.judge = judge.checks
   if (signal?.aborted) throw new Error('case-hard-timeout')
   await saveEvidence(payload.evidence_root, item, response, archive, checks, judge)

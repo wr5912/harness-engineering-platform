@@ -32,6 +32,7 @@ export_packages() {
 
 import_packages() {
   temporary=
+  mkdir -p -- "$cache/.tmp"
   restored=0
   retained=0
   trap '[ -z "$temporary" ] || rm -f -- "$temporary"' EXIT
@@ -51,7 +52,7 @@ import_packages() {
       continue
     fi
     # 复制完成后以原子链接建立最终名称，保持目标目录中已有的软件包。
-    temporary="$(mktemp "$cache/.restore.XXXXXX")"
+    temporary="$(mktemp "$cache/.tmp/restore.XXXXXX")"
     cp -- "$source" "$temporary"
     chmod 0644 "$temporary"
     ln -T -- "$temporary" "$destination"

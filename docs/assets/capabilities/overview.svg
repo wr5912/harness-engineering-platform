@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="3840" height="2160" viewBox="0 0 3840 2160" role="img" aria-labelledby="title description">
-<title id="title">Harness 工程平台六项能力全景</title><desc id="description">面向个人开发者和内部团队，说明构建迁移、知识工具、跨框架访问、评测改进、算力变体和独立交付。箭头表示各任务内部的数据或访问方向。</desc>
+<title id="title">Harness工程平台六项能力全景</title><desc id="description">面向个人开发者和内部团队，说明构建迁移、知识工具、跨框架访问、评测改进、算力变体和独立交付。箭头表示各任务内部的数据或访问方向。</desc>
 <defs><linearGradient id="page" x2="0" y2="1"><stop stop-color="#f5f9ff"/><stop offset="1" stop-color="#eef4fc"/></linearGradient><filter id="shadow" x="-8%" y="-8%" width="116%" height="124%"><feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#182235" flood-opacity=".05"/></filter></defs>
 <rect width="3840" height="2160" fill="url(#page)"/>
 <g font-family="Noto Sans CJK SC,Microsoft YaHei,sans-serif" fill="#182235">
 <rect x="130" y="100" width="16" height="112" rx="8" fill="#2459cf"/>
-<text x="180" y="179" font-size="82" font-weight="600">Harness 工程平台</text>
+<text x="180" y="179" font-size="82" font-weight="600">Harness工程平台</text>
 <text x="180" y="250" font-size="40" fill="#66758b">让智能体真正可用，持续变好。</text>
 <text x="130" y="347" font-size="36" fill="#2459cf">从需求与已有工程出发，复用资产，以真实任务和证据持续改进，再运行与交付。</text>
 <g transform="translate(130 420)" aria-label="智能体构建与迁移"><rect width="1060" height="710" rx="32" fill="#fff" stroke="#e3e9f2" stroke-width="2" filter="url(#shadow)"/><rect x="40" y="40" width="94" height="74" rx="18" fill="#edf4ff"/><text x="87" y="92" text-anchor="middle" font-size="40" fill="#2459cf" font-weight="600">01</text>

@@ -1,6 +1,6 @@
 import { sitePath } from './sites.ts'
 import { createMountedWebServer, legacyLanConfig } from './index.ts'
-import { runtimeModule, runtimeRequire } from './resolve-runtime.ts'
+import { runtimeModule, runtimeRequire } from '../../../../packages/host/hep-context/contracts/dsh-runtime.ts'
 
 const { default: WebServer } = await runtimeModule('@deepseek-ai/dsh-host-webserver')
 const { default: z } = await runtimeModule('@deepseek-ai/schemastery',

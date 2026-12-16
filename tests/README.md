@@ -5,8 +5,11 @@
 ## 运行方式
 
 ```bash
-# 项目技能、仓库合同和 Research Run
-platform/test.sh test-python
+# 研究合同和锁定 KEV 原生对照
+platform/test.sh test-research
+
+# TypeScript 合同测试，包括离线预构建、Profile 和原生 Preset
+platform/test.sh test-unit
 
 # DSH 适配层的 Node 测试（统一环境由 with-env 入口加载）
 ../tools/with-env.sh node --test runtime/adapters/dsh-container/test_startup_vector.mjs \
@@ -14,7 +17,9 @@ platform/test.sh test-python
   runtime/adapters/dsh-container/test_module_boundary.mjs
 ```
 
-业务 Harness 的测试随资产保存在业务仓库 `manager-workspace/business-agents/agents/security-operations-expert/tests/`，五仓 Python 测试统一运行工作区 `tests/python.sh`。
+业务 Harness 的测试随资产保存在业务仓库 `manager-workspace/business-agents/agents/security-operations-expert/tests/`。仍由 pytest 驱动的业务 Harness、管理助手 Skill 和 LFX 测试统一运行工作区 `tools/test/python.sh`。
+
+[平台生命周期回归](platform/lifecycle.test.mjs)由 `test-runtime` 调度，使用[共享私有程序根夹具](support/resilience-program.mts)验证产品入口、初始化、重启和恢复。
 
 `test_home_submounts.mjs` 读取容器内 `/proc/self/mountinfo`，只在核验容器中执行，不加入宿主机的 Node 批量测试。
 

@@ -1,0 +1,18 @@
+- id: agent-default-model
+  config:
+    provider: !!js process.env.HEP_LLM_PROVIDER ?? 'deepseek-official'
+    model: !!js process.env.HEP_LLM_MODEL ?? 'deepseek-flash'
+    reasoningEffort: !!js "process.env.HEP_LLM_REASONING_EFFORT ?? ((process.env.HEP_LLM_PROVIDER ?? 'deepseek-official') === 'deepseek-official' ? 'off' : undefined)"
+- id: llm-deepseek
+  config:
+    apiKeyEnv: DEEPSEEK_API_KEY
+    reasoningEffort: 'off'
+- id: authentication-token
+  disabled: true
+- insert:
+    - id: hep-branding
+      name: '@harness-engineering-platform/hep-branding'
+      disabled: false
+    - id: hep-database-browser
+      name: '@harness-engineering-platform/hep-database-browser'
+      disabled: false

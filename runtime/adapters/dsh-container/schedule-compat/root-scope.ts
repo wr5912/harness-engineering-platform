@@ -3,7 +3,6 @@ import { pathToFileURL } from 'node:url'
 export const name = 'schedule-root-scope'
 export const inject = ['tools', 'agents', 'agentPresets']
 
-/** 保留旧 bundle 的全局根工具；原生工具拒绝子 Agent，既有 Guard 继续收紧目录。 */
 export async function apply(ctx: any) {
   const tools = await import(pathToFileURL('/opt/dsh/packages/schedule/tool-schedule/lib/index.js').href)
   await ctx.plugin(tools, {})

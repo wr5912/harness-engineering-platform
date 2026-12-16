@@ -1,5 +1,5 @@
-import { versionSource } from '../../../platform/plugin/src/agents/version-source.ts'
-import { businessSource } from '../../../platform/plugin/src/agents/business-source.ts'
+import { versionSource } from '../../../packages/host/hep-assets/contracts/version-source.ts'
+import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 
 try {
   const [root, id, commit] = process.argv.slice(2)

@@ -1,12 +1,44 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { join, posix, resolve } from 'node:path'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, posix, resolve } from 'node:path'
 
 type RecordValue = Record<string, any>
 export interface AssetFile { path: string; sha256: string }
 export type AssetFileCache = Record<string, { stat: string; sha256: string }>
 export const digest = (value: unknown) => `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`
+/** 同一内容库供宿主绑定与实例装载证据回读；观察器只需 Node 内建模块。 */
+export const runtimeBundleDirectory = '.hep/state/artifacts/managed-runtime'
 const ignored = /^(?:\.git|\.cache|__pycache__|sessions?|cache|attachments?|runs|evaluation\.md|(?:notes?|remarks?|备注)(?:\.md|\.txt)?)$/i
+
+const runtimeSourceContracts: Readonly<Record<string, { entry: string; path: string; packageLabel: string; contractLabel: string } | undefined>> = {
+  'hep-business-runtime': {
+    entry: './boot', path: 'contracts/boot.ts', packageLabel: '业务宿主 Runtime', contractLabel: '启动合同',
+  },
+  'hep-business-control-client': {
+    entry: './binding', path: 'contracts/binding.ts', packageLabel: '业务控制 Runtime', contractLabel: '绑定合同',
+  },
+  'hep-business-feedback': {
+    entry: './evidence', path: 'contracts/evidence.ts', packageLabel: '业务反馈 Runtime', contractLabel: '证据合同',
+  },
+}
+
+export function runtimePackageSourceContract(name: string, manifest: string) {
+  const contract = runtimeSourceContracts[name]
+  if (!contract) return
+  const { entry, path, packageLabel, contractLabel } = contract
+  const { files, exports } = JSON.parse(readFileSync(manifest, 'utf8'))
+  const listed = Array.isArray(files) && files.includes('contracts')
+  const target = exports?.[entry]
+  if (!listed && target === undefined) return
+  if (!listed || target !== './' + path) throw new Error(`${packageLabel} ${contractLabel}声明无效`)
+  const root = dirname(manifest)
+  if (!lstatSync(join(root, dirname(path)), { throwIfNoEntry: false })?.isDirectory()
+    || !lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`${packageLabel} 缺少${contractLabel} ${path}`)
+  }
+  return path
+}
 
 /** 只读装载闭包；不读取 HOME、会话、评测或备注。路径使用容器命名，避免宿主路径成为版本身份。 */
 function filesAt(host: string, target: string, files: AssetFile[], cache?: AssetFileCache, ancestors = new Set<string>(), excluded: readonly string[] = [], replaced?: ReadonlySet<string>): void {
@@ -24,6 +56,58 @@ function filesAt(host: string, target: string, files: AssetFile[], cache?: Asset
     if (cache) cache[actual] = { stat: signature, sha256 }
     files.push({ path: target, sha256 })
   } else throw new Error('装载资产不是普通文件或目录')
+}
+
+function businessRuntimeFiles(manifest: RecordValue, plugin: string, files: AssetFile[], directory?: string, cache?: AssetFileCache) {
+  const bound = manifest.business_control.runtime_bundle
+  if (bound !== undefined && (typeof bound !== 'string' || !/^[a-f0-9]{64}$/.test(bound))) throw new Error('实例登记的 Runtime 包摘要无效')
+  const business = bound ? join(manifest.asset_root, runtimeBundleDirectory, bound) : JSON.parse(readFileSync(manifest.business_control.launch_config_file, 'utf8')).pluginRoot ?? plugin
+  const patchFile = directory && join(directory, 'business.patch.yml')
+  const patch = patchFile && existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : ''
+  if (!patch) return
+  const nativeHost = '/opt/harness-platform/business/packages/hep-business-runtime/lib/index.js'
+  const legacyRuntime = '/opt/harness-platform/business/runtime.js'
+  const legacyPackages = ['host', 'control', 'feedback']
+  if (!bound && (!patch.includes(nativeHost) || patch.includes(legacyRuntime)
+    || legacyPackages.some(name => patch.includes(`/opt/harness-platform/business/${name}/dist/runtime.js`)))) {
+    throw new Error('当前业务 Runtime 装载需要独立包入口')
+  }
+  if (patch.includes(legacyRuntime)) {
+    for (const file of ['business/package.json', 'business/runtime.js', 'lib/business-runtime.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
+  }
+  if (patch.includes('/opt/harness-platform/business/mcp-manager.js')) {
+    for (const file of ['business/mcp-manager.js', 'lib/mcp-manager.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
+  }
+  for (const name of legacyPackages) {
+    const target = `/opt/harness-platform/business/${name}`
+    if (!patch.includes(target + '/dist/runtime.js')) continue
+    const source = join(business, 'business', name)
+    filesAt(join(source, 'package.json'), target + '/package.json', files, cache)
+    filesAt(join(source, 'dist'), target + '/dist', files, cache)
+  }
+  for (const name of ['hep-business-runtime', 'hep-business-control-client', 'hep-business-feedback', 'hep-business-feedback-client']) {
+    const relative = `business/packages/${name}`
+    const target = `/opt/harness-platform/${relative}`
+    if (!patch.includes(target + '/lib/index.js')) continue
+    const source = join(business, relative)
+    const manifestPath = join(source, 'package.json')
+    filesAt(manifestPath, target + '/package.json', files, cache)
+    filesAt(join(source, 'lib'), target + '/lib', files, cache)
+    const contract = runtimePackageSourceContract(name, manifestPath)
+    if (contract) filesAt(join(source, contract), target + '/' + contract, files, cache)
+  }
+}
+
+function hostNativeMcpFiles(plugin: string, files: AssetFile[], cache?: AssetFileCache) {
+  const declaration = resolve(plugin, '../../packages/host/hep-mcp/contracts/native-manager-artifact.ts')
+  const artifact: typeof import('../../../packages/host/hep-mcp/contracts/native-manager-artifact.ts') =
+    createRequire(declaration)(declaration)
+  const directory = join(plugin, artifact.nativeMcpArtifactDirectory)
+  for (const file of artifact.nativeMcpArtifactFiles) {
+    const host = join(directory, file)
+    if (!lstatSync(host, { throwIfNoEntry: false })?.isFile()) throw new Error(`原生 MCP 装载制品缺失：${host}`)
+  }
+  filesAt(directory, '/opt/harness-native-mcp', files, cache)
 }
 
 function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: boolean, directory?: string, cache?: AssetFileCache): AssetFile[] {
@@ -69,7 +153,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
   const adapter = manifest.adapter_root
   if (adapter) {
     const plugin = resolve(adapter, '../../../platform/plugin')
-    for (const file of ['runtime-compat', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'profile-bundles.mjs', 'profile-bundle-load.mjs', 'instance-assets.ts', 'instance-load.patch.yml',
+    for (const file of ['runtime-compat', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'profile-bundles.mts', 'profile-bundle-load.mts', 'instance-assets.ts', 'instance-load.patch.yml',
       'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
       'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env',
       'verification-home-controls/module-deny',
@@ -91,17 +175,9 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       }
     }
     if (manifest.model_policy) filesAt(join(plugin, 'lib/model-runtime.js'), '/opt/harness-model-runtime/model-runtime.mjs', files, cache)
-    if (manifest.native_mcp) filesAt(join(plugin, 'lib/native-mcp'), '/opt/harness-native-mcp', files, cache)
+    if (manifest.native_mcp) hostNativeMcpFiles(plugin, files, cache)
     if (contract.harness_runtime) filesAt(join(plugin, 'lib/model-binding-runtime.js'), '/opt/harness-model-runtime/model-binding-runtime.mjs', files, cache)
-    if (manifest.business_control) {
-      const saved = JSON.parse(readFileSync(manifest.business_control.launch_config_file, 'utf8'))
-      const business = saved.pluginRoot ?? plugin
-      for (const file of ['business/package.json', 'business/runtime.js', 'lib/business-runtime.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
-      if (directory && existsSync(join(directory, 'business.patch.yml'))
-        && readFileSync(join(directory, 'business.patch.yml'), 'utf8').includes('/opt/harness-platform/business/mcp-manager.js')) {
-        for (const file of ['business/mcp-manager.js', 'lib/mcp-manager.js']) filesAt(join(business, file), `/opt/harness-platform/${file}`, files, cache)
-      }
-    }
+    if (manifest.business_control) businessRuntimeFiles(manifest, plugin, files, directory, cache)
   }
   // 受管业务 Web 入口由实例身份派生，平台站点切换通过独立运行记录生效。
   if (manifest.sites_config_file && !manifest.business_control) filesAt(manifest.sites_config_file, '/opt/harness-config/sites.json', files, cache)
@@ -122,6 +198,7 @@ function configuration(contract: RecordValue, manifest: RecordValue) {
     trusted_host: manifest.trusted_host ?? null, web_base_path: manifest.web_base_path,
     business: manifest.business_control ? {
       runtime_generation: manifest.business_control.runtime_generation,
+      ...(manifest.business_control.runtime_bundle ? { runtime_bundle: manifest.business_control.runtime_bundle } : {}),
       access_mode: manifest.business_control.access_mode, identity_mode: manifest.business_control.identity_mode,
     } : null,
   }
@@ -137,9 +214,10 @@ function runtimeConfiguration(directory?: string, cache?: AssetFileCache): Asset
   return files
 }
 
-export function sourceAssets(contract: RecordValue, manifest: RecordValue, directory?: string, cache?: AssetFileCache) {
+export function sourceAssets(contract: RecordValue, manifest: RecordValue, directory?: string, cache?: AssetFileCache, includeRuntimeConfiguration = true) {
   if (manifest.profile === 'sdk' || manifest.mounts?.analysis_workspace) throw new Error('此实例没有可重载的 Web Harness 装载闭包')
-  const files = [...runtimeFiles(contract, manifest, false, directory, cache), ...runtimeConfiguration(directory, cache)]
+  const files = runtimeFiles(contract, manifest, false, directory, cache)
+  if (includeRuntimeConfiguration) files.push(...runtimeConfiguration(directory, cache))
   return { digest: digest({ configuration: configuration(contract, manifest), files }), files, configuration_digest: digest(configuration(contract, manifest)) }
 }
 

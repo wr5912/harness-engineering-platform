@@ -7,12 +7,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { once } from 'node:events'
 import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { managerSources, assertBusinessMcpBoundary } from '../../build.mjs'
+import { managerSources } from '../../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
+import { assertBusinessMcpBoundary } from '../../../../packages/tooling/hep-deploy/build/business-boundary.mts'
 
 export async function verifyMcpConsumer({ directory, platformUrl, platformToken, getName, postName, body }) {
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const outfile = join(directory, 'standalone-plugin.mjs')
-  assertBusinessMcpBoundary(await build({ entryPoints: [join(root, 'src/standalone/plugin.ts')], outfile,
+  assertBusinessMcpBoundary(await build({ entryPoints: [join(root, '../../runtime/adapters/dsh-container/standalone/plugin.mts')], outfile,
     bundle: true, metafile: true, platform: 'node', target: 'node24', format: 'esm', packages: 'bundle',
     nodePaths: [join(root, 'node_modules')], external: ['@deepseek-ai/*'], plugins: [managerSources],
     banner: { js: "import { createRequire as __standaloneCreateRequire } from 'node:module'; const require = __standaloneCreateRequire(import.meta.url);" } }))

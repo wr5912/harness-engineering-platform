@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { decodeMountPath, fileSnapshot } from './tree-digest.mjs'
 import { runtimeInstallationClosure, validateFallback } from './prepare-verification-home.mjs'
-import { managedProfileBundles } from './profile-bundles.mjs'
-import { verifyManagedProfileBundles } from './profile-bundle-load.mjs'
-import { verifyEvaluationPresets } from './verification-presets.mjs'
+import { managedProfileBundles } from './profile-bundles.mts'
+import { verifyManagedProfileBundles } from './profile-bundle-load.mts'
+import { verifyEvaluationPresets } from './verification-presets.mts'
 
 const mode = process.env.DSH_HARNESS_MODE
 if (mode !== 'verification') {
@@ -73,7 +73,7 @@ for (const script of [
   { key: 'verify_load', path: '/opt/dsh-adapter/verify-load.mjs', expected: process.env.DSH_EXPECT_VERIFY_SCRIPT_SHA },
   { key: 'prepare_home', path: '/opt/dsh-adapter/prepare-verification-home.mjs', expected: process.env.DSH_EXPECT_PREPARE_SCRIPT_SHA },
   { key: 'tree_digest', path: '/opt/dsh-adapter/tree-digest.mjs', expected: process.env.DSH_EXPECT_TREE_SCRIPT_SHA },
-  { key: 'verification_presets', path: '/opt/dsh-adapter/verification-presets.mjs', expected: process.env.DSH_EXPECT_PRESETS_SCRIPT_SHA },
+  { key: 'verification_presets', path: '/opt/dsh-adapter/verification-presets.mts', expected: process.env.DSH_EXPECT_PRESETS_SCRIPT_SHA },
 ]) {
   const digest = fileSha(script.path, 64 * 1024)
   if (!script.expected || digest !== script.expected) {
@@ -330,12 +330,11 @@ for (const marker of source.config_markers) {
   }
 }
 const { entryListSchema: schema } = installRequire('@deepseek-ai/cordis-plugin-include')
-const { load } = createRequire(bootPackage)('js-yaml')
+const { load: loadYaml } = createRequire(bootPackage)('js-yaml')
 let entries
 try {
-  entries = load(dump.stdout, { schema })
+  entries = loadYaml(dump.stdout, { schema })
 } catch {
-  // YAML 解析错误可能附带包含凭据的配置片段。
   throw new Error('DSH composed config could not be parsed with the native entry-list schema')
 }
 const evaluationPresets = verifyEvaluationPresets(entries, source.preset_id, process.env.DSH_EVAL_TARGET_PRESET)

@@ -1,52 +1,46 @@
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { delimiter, dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { preparedBuildNpm } from '../../../platform/build-env.mts'
-import { readRuntimeRole, runtimeDependenciesForRole, standaloneAdapterFiles, standaloneNativeHomeVersion } from './runtime-role.mts'
-import type { RuntimeRole } from './runtime-role.mts'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { retiredAggregateSpecifiers } from '../../../packages/host/hep-context/contracts/plugin-retirement.ts'
 
-export const runtimeFiles = standaloneAdapterFiles
-export const sdkFiles = ['sdk-runner.mts', 'sdk-preset.mts', 'sdk-profile.patch.yml', 'sdk-module-links.mts', 'prepare-verification-home.mjs', 'runtime-packages.mjs', 'profile-bundles.mjs', 'runtime-environment.mts']
-export function stageStandalone(target: string, program = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), role: RuntimeRole = 'standalone') {
-  mkdirSync(target, { recursive: true })
-  const filesForRole = role === 'managed' ? ['model-binding-runtime.js'] : runtimeFiles
-  for (const file of filesForRole) cpSync(join(program, 'platform/plugin/lib', file), join(target, file))
-  const adapter = join(program, 'runtime/adapters/dsh-container')
-  for (const file of sdkFiles) cpSync(join(adapter, file), join(target, file))
-  cpSync(join(adapter, 'runtime-compat'), join(target, 'runtime-compat'), { recursive: true })
-  const dependencies = join(target, 'dependencies')
-  cpSync(join(adapter, 'standalone-deps'), dependencies, { recursive: true, filter: source => !source.includes('/node_modules') })
-  if (role === 'managed') projectManagedLock(dependencies)
-  const web = join(program, 'runtime/adapters/dsh-web/lib')
-  const manifestPath = join(web, 'build.outputs.json')
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const files = manifest.files
-  if (manifest.schemaVersion !== 1 || !Array.isArray(files) || !files.length || new Set(files).size !== files.length
-    || !files.every((name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_-]+\.mjs$/.test(name))) throw new Error(`Web 构建输出清单无效：${manifestPath}；请重新构建 Runtime Web 适配器`)
-  mkdirSync(join(target, 'web'), { recursive: true })
-  for (const file of ['build.outputs.json', ...files]) cpSync(join(web, file), join(target, 'web', file))
-  writeFileSync(join(target, 'package.json'), JSON.stringify({ private: true, type: 'module',
-    ...(role === 'standalone' ? { nativeHarnessHome: standaloneNativeHomeVersion } : {}) }) + '\n')
-}
+export const standaloneKnowledgeFile = 'standalone-knowledge.js'
+export const runtimeFiles = [
+  'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js',
+  'standalone-connection.js', standaloneKnowledgeFile, 'model-binding-runtime.js',
+]
 
-function projectManagedLock(directory: string) {
-  const manifestPath = join(directory, 'package.json')
-  const lockPath = join(directory, 'package-lock.json')
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const sourceLock = JSON.parse(readFileSync(lockPath, 'utf8'))
-  manifest.dependencies = runtimeDependenciesForRole(manifest.dependencies, 'managed')
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  const env = { ...process.env, PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter) }
-  execFileSync(preparedBuildNpm(env), ['install', '--package-lock-only', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', '--omit=dev'], {
-    cwd: directory, env, stdio: ['ignore', 'ignore', 'inherit'],
-  })
-  const projected = JSON.parse(readFileSync(lockPath, 'utf8'))
-  for (const [path, item] of Object.entries(projected.packages)) {
-    if (!path) continue
-    const original = sourceLock.packages[path]
-    if (!original || JSON.stringify(item) !== JSON.stringify(original)) throw new Error(`托管 Runtime 离线锁投影改变了原始依赖：${path}`)
+function knowledgeArtifact(program: string) {
+  const owner = join(program, 'packages/host/hep-delivery')
+  const manifest = join(owner, 'package.json')
+  const entry = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8'))?.exports?.['./offline-knowledge'] : undefined
+  if (entry === './lib/offline-knowledge.js') return join(owner, entry)
+  if (entry !== undefined || retiredAggregateSpecifiers(program).has('@harness-engineering-platform/harness-platform/offline-knowledge')) {
+    throw new Error('H08 离线知识制品出口无效或缺失')
   }
+  return join(program, 'platform/plugin/lib', standaloneKnowledgeFile)
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) stageStandalone(resolve(process.argv[2]), undefined, readRuntimeRole(process.argv[3]))
+/** 归档提供独立入口所用的适配制品。标准镜像只提供 DSH 和依赖。 */
+export function stageStandalone(target: string, program = resolve(import.meta.dirname, '../../..')) {
+  const adapter = join(program, 'runtime/adapters/dsh-container')
+  const copy = (source: string, destination: string) => {
+    if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error('缺少独立运行适配制品：' + source)
+    mkdirSync(dirname(join(target, destination)), { recursive: true })
+    copyFileSync(source, join(target, destination))
+  }
+  for (const name of runtimeFiles) {
+    copy(name === standaloneKnowledgeFile ? knowledgeArtifact(program) : join(program, 'platform/plugin/lib', name), name)
+  }
+  for (const name of ['runtime-environment.mts', 'sdk-preset.mts', 'sdk-profile.patch.yml',
+    'runtime-compat/index.ts', 'runtime-compat/package.json']) copy(join(adapter, name), name)
+
+  const web = join(program, 'runtime/adapters/dsh-web/lib')
+  const manifest = JSON.parse(readFileSync(join(web, 'build.outputs.json'), 'utf8'))
+  const files = manifest.files
+  if (manifest.schemaVersion !== 1 || !Array.isArray(files) || new Set(files).size !== files.length
+    || !['container-webserver.mjs', 'container-web-app.mjs'].every(name => files.includes(name))
+    || !files.every((name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_-]+\.mjs$/.test(name))) {
+    throw new Error('独立包的 Web 构建输出清单无效或缺少容器入口')
+  }
+  for (const name of ['build.outputs.json', ...files]) copy(join(web, name), join('web', name))
+  writeFileSync(join(target, 'package.json'), JSON.stringify({ private: true, type: 'module' }) + '\n')
+}

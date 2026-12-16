@@ -1,0 +1,140 @@
+import { spawnSync } from 'node:child_process'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID, businessIdentityPath, businessSelector } from '../../hep-assets/contracts/business-identity.ts'
+import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from '../../hep-assets/contracts/business-asset-contract.ts'
+import { AssetOperationError } from '../../hep-assets/contracts/asset-error.ts'
+import { dataPath, sha256 } from '../../hep-assets/contracts/asset-files.ts'
+
+type Fields = Record<string, unknown>
+type Tier = 'medium' | 'low'
+export type Declaration = { schema_version: 1; id: string; agent_id: string; variant_name: string; compute_tier: Tier; source_commit: string; parent_commit: string }
+
+export type BusinessVariant = Omit<Declaration, 'schema_version'> & { source_id: string; parent_source_id: string; source_path: string; revision: string }
+
+export const commit = /^[a-f0-9]{40}$/
+const declarationFields = ['schema_version', 'id', 'agent_id', 'variant_name', 'compute_tier', 'source_commit', 'parent_commit']
+
+export function activeAgents(repository: string) {
+  return (readBusinessManifest(repository)?.agents ?? []).filter(entry => entry.status === 'active'
+    && BUSINESS_AGENT_ID.test(entry.agent_id) && entry.path === `agents/${entry.agent_id}`)
+}
+
+export function recordPath(repository: string, agent: string, id: string) {
+  return dataPath(repository, recordRelative(agent, id))
+}
+
+export function recordRelative(agent: string, id: string) {
+  return `${businessIdentityPath({ id: agent, variantId: id })}/variant.json`
+}
+
+export function view(value: Declaration, raw: string | Buffer): BusinessVariant {
+  const { id, agent_id, variant_name, compute_tier, source_commit, parent_commit } = value
+  return { id, agent_id, variant_name, compute_tier, source_commit, parent_commit,
+    source_id: businessSelector({ id: agent_id, variantId: id, tag: source_commit }),
+    parent_source_id: businessSelector({ id: agent_id, tag: parent_commit }),
+    source_path: businessIdentityPath({ id: agent_id, variantId: id }), revision: sha256(raw) }
+}
+
+export function variantDeclarationReader(ErrorType: typeof AssetOperationError) {
+  function invalid(message: string): never {
+    throw new ErrorType('invalid_request', message)
+  }
+
+  function onlyFields(body: Fields, fields: string[]) {
+    if (Object.keys(body).some(key => !fields.includes(key))) invalid('变体请求包含未支持的参数')
+  }
+
+  function name(value: unknown): string {
+    if (typeof value !== 'string' || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f]/.test(value)) invalid('变体名称须为 1 至 120 个可显示字符')
+    return value.trim()
+  }
+
+  function tier(value: unknown): Tier {
+    if (value !== 'medium' && value !== 'low') invalid('请选择中算力或低算力')
+    return value
+  }
+
+  function variantGit(repository: string, args: string[], optional = false) {
+    const result = spawnSync('git', ['--no-replace-objects', ...args], { cwd: repository, encoding: 'utf8', timeout: 8_000, maxBuffer: 2 * 1024 * 1024 })
+    if (result.status === 0) return result.stdout
+    if (optional && result.status === 128) return undefined
+    throw new ErrorType('invalid_source', '无法核对业务仓的固定 Git 来源')
+  }
+
+  function readDeclaration(repository: string, agent: string, id: string) {
+    const path = recordPath(repository, agent, id)
+    let descriptor: number
+    try { descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    let raw: Buffer
+    try {
+      const stat = fstatSync(descriptor)
+      if (!stat.isFile() || stat.size > 16 * 1024) throw new ErrorType('invalid_asset', '变体声明须为普通 JSON 文件')
+      raw = readFileSync(descriptor)
+    } finally { closeSync(descriptor) }
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) as Declaration
+    if (!value || value.schema_version !== 1 || value.id !== id || value.agent_id !== agent
+      || typeof value.source_commit !== 'string' || !commit.test(value.source_commit)
+      || typeof value.parent_commit !== 'string' || !commit.test(value.parent_commit) || value.source_commit === value.parent_commit) {
+      throw new ErrorType('invalid_asset', '变体源声明格式或身份无效')
+    }
+    validateBusinessAsset(readBusinessAssetContract(repository), 'variantRegistration', value, path)
+    onlyFields(value, declarationFields)
+    if (name(value.variant_name) !== value.variant_name) throw new ErrorType('invalid_asset', '变体名称未规范化')
+    tier(value.compute_tier)
+    return view(value, raw)
+  }
+
+  return { invalid, onlyFields, name, tier, variantGit, readDeclaration }
+}
+
+const { variantGit, readDeclaration } = variantDeclarationReader(AssetOperationError)
+
+function collectAgent(repository: string, agent: string, signal?: AbortSignal) {
+  const variants: BusinessVariant[] = []
+  const errors: Record<string, string> = Object.create(null)
+  const directory = dataPath(repository, `agents/${agent}/variants`)
+  const stat = lstatSync(directory, { throwIfNoEntry: false })
+  if (!stat) return { variants, errors }
+  if (!stat.isDirectory()) throw new AssetOperationError('invalid_asset', '变体目录格式无效')
+  for (const id of readdirSync(directory).sort()) {
+    signal?.throwIfAborted()
+    if (!BUSINESS_VARIANT_ID.test(id)) continue
+    try {
+      const item = readDeclaration(repository, agent, id)
+      if (!item) continue
+      if (existsSync(join(repository, '.git'))) {
+        const locked = variantGit(repository, ['show', `HEAD:${recordRelative(agent, id)}`], true)
+        if (!locked) continue
+        const tracked = JSON.parse(locked) as Declaration
+        if (item.agent_id !== tracked.agent_id || item.id !== tracked.id || item.source_commit !== tracked.source_commit
+          || item.parent_commit !== tracked.parent_commit || item.compute_tier !== tracked.compute_tier) {
+          throw new AssetOperationError('conflict', '变体固定来源存在未提交的变更')
+        }
+      }
+      variants.push(item)
+    } catch { errors[`${agent}/${id}`] = '变体声明无效，请核对业务仓记录。' }
+  }
+  return { variants, errors }
+}
+
+export function businessVariantDeclarations(repository: string, signal?: AbortSignal) {
+  const variants: BusinessVariant[] = []
+  const errors: Record<string, string> = Object.create(null)
+  for (const entry of activeAgents(repository)) {
+    signal?.throwIfAborted()
+    try {
+      const collected = collectAgent(repository, entry.agent_id, signal)
+      variants.push(...collected.variants)
+      Object.assign(errors, collected.errors)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      errors[entry.agent_id] = '无法读取该智能体的变体目录。'
+    }
+  }
+  return { variants, errors: { ...errors } }
+}

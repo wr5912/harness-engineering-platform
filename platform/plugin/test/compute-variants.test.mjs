@@ -3,30 +3,14 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sym
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
+import { createBusinessAgentsHandler } from '../../../apps/cli/agent-management.mts'
+import { createComputeVariants, variantGenerationInput } from '@harness-engineering-platform/hep-compute-variants'
+import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from '../../../tests/support/business-workspace.mjs'
 
 const schemaProvider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
   ?? new URL('../../../../manager-workspace/business-agents/', import.meta.url).pathname
 
 isolateBusinessEnvironment(test)
-// 保留构建位置相对插件的关系，供存储模块通过 createRequire 解析插件依赖。
-const buildRoot = mkdtempSync(new URL('../../.compute-retired-build-', import.meta.url))
-test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
-const output = join(buildRoot, 'agents.mjs')
-await build({
-  stdin: {
-    contents: "export { createAgentsHandler } from './src/agents/index.ts'; export { prepareVariantGeneration, finalizeVariantGeneration, variantGenerationInput, variantGenerationStatus } from './src/agents/variant-generation.ts'",
-    resolveDir: new URL('../', import.meta.url).pathname,
-    loader: 'ts',
-  },
-  outfile: output,
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  external: ['@deepseek-ai/dsh-client-connection'],
-})
-const { createAgentsHandler, prepareVariantGeneration, finalizeVariantGeneration, variantGenerationInput, variantGenerationStatus } = await import(`file://${output}`)
 
 test('登记原生 HOME 变体时核对 Profile、补丁和 Preset 入口', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-variant-native-'))
@@ -87,7 +71,7 @@ test('退休算力变体路线逐项拒绝且保留当前business资产与历史
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const fx = createBusinessRepository(root)
   mkdirSync(join(root, 'evolution/runs/run-11111111-1111-4111-8111-111111111111'), { recursive: true })
-  const handler = createAgentsHandler(root)
+  const handler = createBusinessAgentsHandler(root)
   await assertRetiredActions(t, (action, body) => handler(action, body, new AbortController().signal), [root],
     ['context', 'source', 'preview', 'create', 'plan-preview', 'plan-apply',
       'prepare', 'build-preview', 'build', 'freeze-preview', 'freeze', 'compare', 'confirm', 'identity-preview', 'identity-apply']
@@ -112,7 +96,7 @@ test('业务变体登记固定 Git 资产，可回读、进入评测版本目录
   const before = workspaceSnapshot(fx.agent).filter(([path]) => !path.startsWith('variants'))
   const signal = new AbortController().signal
   let changes = 0
-  const handler = createAgentsHandler(root, () => changes++, {}, undefined, undefined, 'business')
+  const handler = createBusinessAgentsHandler(root, { onChange: () => changes++ })
   const call = (method, body = {}) => handler(method, body, signal)
   const register = { agent_id: 'alpha', variant_id: 'VAR-alpha-001', variant_name: '固定变体', compute_tier: 'low',
     source_id: `business:alpha/variants/${variantId}@${target}`, parent_source_id: `business:alpha@${parent}`, confirmed: true }
@@ -166,7 +150,7 @@ test('符号链接变体声明和错误身份不进入目录，也不能被登�
   writeFileSync(join(directory, 'VAR-stale', 'variant.json'), '{"schema_version":1,"id":"VAR-different","agent_id":"alpha"}\n')
   writeFileSync(join(directory, 'VAR-cast', 'variant.json'), JSON.stringify({ schema_version: 1, id: 'VAR-cast', agent_id: 'alpha',
     variant_name: '错误摘要类型', compute_tier: 'low', source_commit: [fx.commit], parent_commit: 'f'.repeat(40) }))
-  const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+  const handler = createBusinessAgentsHandler(root)
   const signal = new AbortController().signal
   const listed = await handler('compute-variants/list', {}, signal)
   assert.equal(listed.ok, true)
@@ -183,48 +167,76 @@ test('生成任务按原请求恢复，固定并自动登记变体，只工作�
   const fx = createBusinessRepository(root)
   const session = 'authorized-management-session'
   const request = 'compute-accepted-request'
+  const runId = 'run-11111111-1111-4111-8111-111111111111'
   const input = variantGenerationInput({
     agent_id: 'alpha', source_id: 'business:alpha', source_commit: fx.commit,
     candidate_sha256: fx.sourceVersion.candidate_sha256, source_dirty: false,
-    compute_tier: 'low', variant_name: '独立低算力', source_run_ids: ['run-11111111-1111-4111-8111-111111111111'],
+    compute_tier: 'low', variant_name: '独立低算力', source_run_ids: [runId],
   }, request)
-  const draft = prepareVariantGeneration(root, input, session)
+  const run = {
+    run_id: runId, manifest: { agent_id: 'alpha', status: 'completed' },
+    source: { source_id: input.parent_source_id, source_ref: `git:${fx.commit}`, candidate_sha256: input.parent_sha256 },
+  }
+  const service = createComputeVariants(root, {
+    async readRun(id) { assert.equal(id, runId); return run },
+    requests() { assert.fail('纯代码变体不使用训练请求') },
+  })
+  const before = workspaceSnapshot(fx.agent)
+  await assert.rejects(createComputeVariants(root).prepareGeneration(input, session), { code: 'evaluation_unavailable' })
+  const mismatch = createComputeVariants(root, { async readRun() { return { ...run, source: { ...run.source, candidate_sha256: '0'.repeat(64) } } } })
+  await assert.rejects(mismatch.prepareGeneration(input, session), { code: 'invalid_source' })
+  const controller = new AbortController()
+  const interrupted = createComputeVariants(root, {
+    signal: controller.signal,
+    async readRun() { controller.abort(new Error('停止生成夹具')); return run },
+  })
+  await assert.rejects(interrupted.prepareGeneration(input, session), /停止生成夹具/)
+  assert.throws(() => service.generationStatus(request, session), { code: 'not_found' })
+  assert.deepEqual(workspaceSnapshot(fx.agent), before)
+  const draft = await service.prepareGeneration(input, session)
   assert.equal(draft.status, 'draft')
   assert.equal(draft.source_path, `agents/alpha/variants/${input.variant_id}`)
-  assert.deepEqual(prepareVariantGeneration(root, input, session), draft)
-  assert.throws(() => variantGenerationStatus(root, request, 'other-session'), { code: 'not_found' })
-  assert.throws(() => prepareVariantGeneration(root, { ...input, variant_name: '切换指令' }, session), { code: 'conflict' })
-  const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+  assert.deepEqual(await service.prepareGeneration(input, session), draft)
+  assert.deepEqual(service.generationStatus(request, session), draft)
+  assert.throws(() => service.generationStatus(request, 'other-session'), { code: 'not_found' })
+  await assert.rejects(service.prepareGeneration({ ...input, variant_name: '切换指令' }, session), { code: 'conflict' })
+  const handler = createBusinessAgentsHandler(root)
   const signal = new AbortController().signal
   const call = (method, payload = {}) => handler(method, payload, signal)
   const role = 'dsh/workspace/AGENTS.md'
+  const script = 'dsh/workspace/normalize-record.mjs'
+  const code = 'export const normalizeRecord = text => text.trim()\n'
   const old = await call('edit/read', { experiment_id: draft.working_source_id, path: role })
   assert.equal(old.ok, true, JSON.stringify(old))
   const edit = await call('edit/apply', { experiment_id: draft.working_source_id, edits: [{ path: role, content: '# 隔离变体\n', expected_sha256: old.value.sha256 }] })
   assert.equal(edit.ok, true, JSON.stringify(edit))
+  writeFileSync(join(fx.business, draft.source_path, script), code)
   const resolved = await call('compute-variants/resolve', { source_id: draft.working_source_id })
   assert.equal(resolved.ok, true, JSON.stringify(resolved))
   const digest = resolved.value.asset_sha256
   assert.notEqual(digest, input.parent_sha256)
   assert.deepEqual((await call('compute-variants/list')).value.variants, [])
-  await assert.rejects(finalizeVariantGeneration(root, { request_id: request, expected_candidate_sha256: '0'.repeat(64) }, session), { code: 'conflict' })
+  await assert.rejects(service.finalizeGeneration({ request_id: request, expected_candidate_sha256: '0'.repeat(64) }, session), { code: 'conflict' })
   writeFileSync(join(fx.business, 'concurrent.md'), '另一项工作已暂存。\n')
   fx.git(['add', 'concurrent.md'])
   const evidenceDirectory = join(fx.business, draft.source_path, 'runs')
   mkdirSync(evidenceDirectory)
   writeFileSync(join(evidenceDirectory, 'local.txt'), '运行数据保留在本机。\n')
-  const done = await finalizeVariantGeneration(root, { request_id: request, expected_candidate_sha256: digest }, session)
+  const done = await service.finalizeGeneration({ request_id: request, expected_candidate_sha256: digest }, session)
   assert.equal(done.status, 'registered')
   assert.equal(done.fixed_source_id, done.variant.source_id)
   assert.equal(done.asset_commit, fx.git(['rev-parse', 'HEAD^']))
   assert.equal(fx.git(['diff', '--cached', '--name-only']), 'concurrent.md')
   assert.equal(fx.git(['diff', 'HEAD~2', 'HEAD', '--name-only']).split('\n').every(path => path.startsWith(draft.source_path + '/')), true)
   assert.equal(fx.git(['ls-files', '--', draft.source_path + '/runs']), '')
-  assert.deepEqual(await finalizeVariantGeneration(root, { request_id: request, expected_candidate_sha256: digest }, session), done)
+  assert.deepEqual(await service.finalizeGeneration({ request_id: request, expected_candidate_sha256: digest }, session), done)
   assert.deepEqual((await call('compute-variants/list')).value.variants, [done.variant])
   const fixed = await call('edit/read', { experiment_id: done.fixed_source_id, path: role })
   assert.equal(fixed.value.content, '# 隔离变体\n')
   assert.equal(fixed.value.editable, false)
+  const fixedScript = await call('edit/read', { experiment_id: done.fixed_source_id, path: script })
+  assert.equal(fixedScript.value.content, code)
+  assert.equal(fixedScript.value.editable, false)
   const parent = await call('business/detail', { source: 'business:alpha' })
   assert.equal(parent.value.digest, 'sha256:' + input.parent_sha256)
   assert.equal(parent.value.dirty, false)

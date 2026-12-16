@@ -1,46 +1,18 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { businessSourceDigest, prepareRuntimeConfiguration, readBusinessLaunchConfig, rebindBusinessRuntime, renderBusinessInstance, syncSourceMcp } from './business.ts'
-import { McpConfigStore, mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
-import { bindPlatformEntry, platformEntryProjectionPath, processBirth, publishPlatformEntry } from '../../../platform/plugin/src/platform-entry.ts'
-import { overrideProgramRoot } from '../../../platform/testkit/index.mts'
-import { projectedRegistration, writeGatewayProjection } from '../../../platform/store/gateway-projection.mts'
-const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
-const yaml = require('js-yaml')
+import { McpConfigStore } from '../../../packages/host/hep-mcp/contracts/configuration-store.ts'
+import { mcpRuntimeCatalogPath } from '../../../packages/host/hep-mcp/contracts/runtime-catalog.ts'
+import { platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
+import { bindPlatformEntry, platformEntryProjectionPath, processBirth, publishPlatformEntry } from '../../../packages/host/hep-context/contracts/platform-entry.ts'
+import { projectedRegistration, writeGatewayProjection } from '../../../packages/host/hep-instances/contracts/route-projection-write.ts'
+import { buildNativeRuntimeFixture, businessFixture as fixture, fixedLegacyRuntime, yaml } from './fixtures/business-startup.mjs'
 
 function legacyFixtureCredential(root) {
   return join(root, '.hep/state/credentials/mcp-manager/credentials.json')
-}
-
-function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'business-startup-')); t.after(() => rmSync(root, { recursive: true, force: true }))
-  t.after(overrideProgramRoot(root))
-  const pluginRoot = join(root, 'plugin'), assetRoot = join(root, 'data'), managed = join(root, 'managed')
-  mkdirSync(join(pluginRoot, 'lib'), { recursive: true }); mkdirSync(join(assetRoot, 'config'), { recursive: true }); mkdirSync(managed)
-  mkdirSync(join(pluginRoot, 'business'))
-  writeFileSync(join(pluginRoot, 'lib/business-runtime.js'), ''); writeFileSync(join(pluginRoot, 'lib/mcp-manager.js'), '')
-  for (const name of ['package.json', 'runtime.js', 'mcp-manager.js']) writeFileSync(join(pluginRoot, 'business', name), name === 'package.json' ? '{}' : '')
-  writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true }))
-  const projection = mcpRuntimeCatalogPath(assetRoot)
-  mkdirSync(dirname(projection), { recursive: true })
-  writeFileSync(projection, JSON.stringify({ schemaVersion: 'runtime', publicationAuth: { bearerToken: 'fixture-token' },
-    servers: [{ id: 'soc', enabled: true, url: 'http://host.docker.internal:53101/mcp', tools: { mode: 'all', names: [] } }], groups: [] }))
-  const secret = join(root, 'business-secret'); writeFileSync(secret, 'a'.repeat(32))
-  const file = join(root, 'launch.json'), config = { assetRoot, pluginRoot, sharedSecretFile: secret, coordinatorOrigin: 'http://host.docker.internal:53190' }
-  writeFileSync(file, JSON.stringify(config))
-  writeFileSync(join(managed, 'web-profile.package.json'), '{}')
-  writeFileSync(join(managed, 'web-profile.seed.patch.yml'), yaml.dump([{ insert: [{ id: 'mcp-session-manager', name: 'file:///opt/dsh-managed/mcp-manager/index.mjs',
-    config: { servers: [{ id: 'soc', url: 'http://host.docker.internal:53101/mcp' }], groups: [] } }] }]))
-  const input = { name: 'business-test', agentId: 'soc', workspaceId: 'workspace-test', sourceDigest: 'sha256:fixed', runtimeGeneration: 'generation-test',
-    port: 53191, profileManifest: join(managed, 'web-profile.package.json'), basePath: '/assistant/',
-    compose: yaml.dump({ services: { 'home-init': { network_mode: 'none' }, dsh: { image: 'standard-image', network_mode: 'host',
-      command: ['--patch', 'managed.patch.yml', '--no-open', '--host', '127.0.0.1', '--port', '53191'], environment: [], volumes: [] } } }) }
-  return { root, config, file, input, managed }
 }
 
 test('启动准备覆盖私有配置目录及文件，不改写配置内容和其他数据', t => {
@@ -73,6 +45,63 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   assert.ok(!result.files.includes(credential) && !result.directories.includes(dirname(credential)))
   assert.equal(statSync(join(root, 'config/unrelated.json')).mode & 0o777, 0o640)
   assert.throws(() => prepareRuntimeConfiguration(root, join(root, 'missing.json'), uid, gid, false), /missing.json.*目标用户.*ENOENT/)
+})
+
+test('已登记的业务插件跨平台更新保持原内容，显式切换和回退使用指定摘要', t => {
+  const f = fixture(t)
+  const render = options => renderBusinessInstance(f.config, { ...f.input, ...options })
+  const mount = result => yaml.load(result.compose).services.dsh.volumes.find(volume => volume.target === '/opt/harness-platform').source
+  const first = render({})
+  const original = first.registration.runtime_bundle
+  assert.equal(existsSync(mount(first)), false)
+  render({ materializeRuntimeBundle: true, expectedRuntimeBundle: original })
+  const relative = 'business/packages/hep-business-runtime/lib/index.js'
+  const old = readFileSync(join(mount(first), relative), 'utf8')
+  writeFileSync(join(f.config.pluginRoot, relative), 'export const revision = 2')
+  assert.equal(render({ runtimeBundle: original }).registration.runtime_bundle, original)
+  assert.equal(readFileSync(join(mount(first), relative), 'utf8'), old)
+  assert.throws(() => render({ runtimeBundle: 'current', expectedRuntimeBundle: original }), /与预览不一致/)
+  const second = render({ runtimeBundle: 'current', materializeRuntimeBundle: true })
+  assert.notEqual(second.registration.runtime_bundle, original)
+  assert.equal(readFileSync(join(mount(second), relative), 'utf8'), 'export const revision = 2')
+  assert.equal(mount(render({ runtimeBundle: original })), mount(first))
+  writeFileSync(join(mount(first), relative), 'changed')
+  assert.throws(() => render({ runtimeBundle: original }), /丢失或摘要改变/)
+})
+
+test('新业务包启用独立反馈 Node 与浏览器入口，既有实例仍按原 Runtime 摘要装载', t => {
+  const f = fixture(t)
+  const render = options => renderBusinessInstance(f.config, { ...f.input, ...options })
+  const entries = rendered => yaml.load(rendered.patch).flatMap(row => row.insert ?? [])
+    .filter(entry => entry.id.startsWith('hep-business-'))
+  const legacy = fixedLegacyRuntime(f)
+  const layout = join(f.config.pluginRoot, 'business/runtime-layout.json')
+  writeFileSync(layout, '{"schemaVersion":99,"layout":"unknown"}')
+  assert.throws(() => render({ runtimeBundle: 'current' }), /独立业务 Runtime 装配声明无效/)
+  writeFileSync(layout, '{"schemaVersion":1,"layout":"independent-packages"}')
+  rmSync(join(f.config.pluginRoot, 'business/packages/hep-business-runtime/package.json'))
+  assert.throws(() => render({ runtimeBundle: 'current' }), /当前业务 Runtime 缺少独立包制品/)
+  assert.equal(render({ runtimeBundle: legacy.digest }).registration.runtime_bundle, legacy.digest)
+  buildNativeRuntimeFixture(f.config.pluginRoot)
+  const kept = render({ runtimeBundle: legacy.digest })
+  assert.equal(kept.registration.runtime_bundle, legacy.digest)
+  assert.ok(entries(kept).every(entry => !entry.name.includes('/business/packages/')))
+  const current = render({ runtimeBundle: 'current' })
+  assert.deepEqual(entries(current).map(entry => entry.id), ['hep-business-control-client', 'hep-business-runtime'])
+  const feedback = render({ identityMode: 'development', feedbackMode: true, materializeRuntimeBundle: true })
+  assert.deepEqual(entries(feedback).map(entry => entry.id), ['hep-business-control-client', 'hep-business-runtime', 'hep-business-feedback', 'hep-business-feedback-client'])
+  assert.ok(entries(feedback).every(entry => entry.name === '/opt/harness-platform/business/packages/' + entry.id + '/lib/index.js'))
+  const mount = yaml.load(feedback.compose).services.dsh.volumes.find(volume => volume.target === '/opt/harness-platform')
+  assert.ok(existsSync(join(mount.source, 'business/packages/hep-business-feedback-client/lib/client.js')))
+  assert.equal(existsSync(join(mount.source, 'business/feedback/package.json')), false)
+  rmSync(join(f.config.pluginRoot, 'business/packages/hep-business-feedback-client/lib/client.js'))
+  assert.throws(() => render({ identityMode: 'development', feedbackMode: true }), /缺少已选制品.*feedback-client\/lib\/client\.js/)
+  assert.equal(render({ runtimeBundle: feedback.registration.runtime_bundle, identityMode: 'development', feedbackMode: true }).registration.runtime_bundle, feedback.registration.runtime_bundle)
+  rmSync(join(f.managed, 'web-profile.seed.patch.yml'))
+  const normal = render({ identityMode: 'development', materializeRuntimeBundle: true })
+  const normalMount = yaml.load(normal.compose).services.dsh.volumes.find(volume => volume.target === '/opt/harness-platform')
+  assert.equal(readlinkSync(join(normalMount.source, 'node_modules')), '/opt/dsh-standalone/dependencies/node_modules')
+  assert.equal(existsSync(join(normalMount.source, 'business/mcp-manager.js')), false)
 })
 
 test('显式同步来源 MCP 只替换服务连接，预览不写入，过期设置拒绝覆盖', t => {
@@ -118,7 +147,7 @@ test('存量绑定可切换签名通道，保留 Compose 和受控 Patch 的其�
   const original = renderBusinessInstance(config, target)
   const rebindInput = { ...target, compose: original.compose, patch: original.patch, previousGeneration: input.runtimeGeneration, generation: 'updated', providerBindings: { accessAuthorization: 'mock-policy' } }
   const changed = rebindBusinessRuntime(config, rebindInput)
-  const findRuntime = patch => yaml.load(patch).flatMap(row => row.insert ?? []).find(row => row.id === 'business-runtime').config
+  const findRuntime = patch => yaml.load(patch).flatMap(row => row.insert ?? []).find(row => row.id === 'hep-business-runtime').config
   const configOf = findRuntime(changed.patch)
   assert.deepEqual(configOf.binding, { ...original.runtimeConfig.binding, runtimeGeneration: 'updated' })
   assert.equal(configOf.providerBindingRevision, 'updated')
@@ -151,8 +180,9 @@ test('网关缓存保留业务绑定和开发反馈开关，只对外投影许�
   const control = { origin: 'http://127.0.0.1:53421', runtime_generation: 'test-generation', source_digest: 'sha256:' + 'a'.repeat(64),
     access_mode: 'anonymous', identity_mode: 'development', provider_bindings: { riskAssessment: 'risk-fixture' }, feedback_mode: true,
     internal_data: '不要进入缓存' }
-  const record = { name: 'zz-test-projection', agent_id: 'daily-inspection-assistant', business_control: control }
+  const record = { name: 'zz-test-projection', agent_id: 'zz-test-projection-agent', business_control: control }
   const projected = projectedRegistration(record)
+  assert.equal(projectedRegistration({ ...record, profile: 'sdk' }), null)
   assert.equal(projected.business_control.feedback_mode, true)
   assert.deepEqual(projected.business_control.provider_bindings, control.provider_bindings)
   assert.equal(projected.business_control.internal_data, undefined)
@@ -211,7 +241,7 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   ] } }))
   const config = readBusinessLaunchConfig(f.file, f.input)
   const rendered = renderBusinessInstance(config, f.input), compose = yaml.load(rendered.compose), patch = yaml.load(rendered.patch)
-  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
+  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
   assert.equal(runtime.config.sharedSecretFile, undefined)
   assert.ok(!compose.services.dsh.volumes.some(item => item.target === '/opt/harness-business/shared-secret'))
   assert.equal(rendered.registration.identity_mode, identityMode, '保持实际发布状态')
@@ -236,7 +266,7 @@ test('开发实例两种访问方式均无需签名文件和挂载，混合登�
     const config = readBusinessLaunchConfig(f.file, f.input)
     const rendered = renderBusinessInstance(config, f.input), compose = yaml.load(rendered.compose), patch = yaml.load(rendered.patch)
     assert.ok(!compose.services.dsh.volumes.some(item => item.target === '/opt/harness-business/shared-secret'))
-    const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
+    const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
     assert.equal(runtime.config.sharedSecretFile, undefined)
     assert.throws(() => readBusinessLaunchConfig(f.file, { agentId: 'soc', name: 'published' }), /sharedSecretFile/)
     instances[0].identityMode = 'unexpected'
@@ -294,11 +324,12 @@ test('运行中同步旧 IP 后，新实例装配使用当前协调器，不改�
 
 test('隔离程序的受管启用、登记及网页入口沿用平台服务的 PostgreSQL 和投影', t => {
   const f = fixture(t)
-  const authority = join(f.root, 'service'), data = f.config.assetRoot
+  const authority = join(f.root, 'service'), authorityAlias = join(f.root, 'service-alias'), data = f.config.assetRoot
   const urlFile = join(authority, 'postgres.url')
   mkdirSync(join(authority, 'config'), { recursive: true })
   mkdirSync(join(authority, 'platform/store'), { recursive: true })
-  writeFileSync(join(authority, 'config/hep-platform.env'),
+  symlinkSync(authority, authorityAlias, 'dir')
+  writeFileSync(join(authority, '.hep/state/config/hep-platform.env'),
     `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${urlFile}\n`)
   const { name, agentId } = f.input
   const basePath = `/agents/${agentId}/instances/${name}/`
@@ -323,7 +354,7 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
   writeFileSync(file, content)
   const run = (args, input) => JSON.parse(execFileSync(process.execPath, [new URL('./business.ts', import.meta.url).pathname, ...args],
     { input: input === undefined ? undefined : JSON.stringify(input), encoding: 'utf8',
-      env: { ...process.env, HARNESS_PROGRAM_ROOT: new URL('../../../', import.meta.url).pathname, HARNESS_PLATFORM_SERVICE_ROOT: authority } }))
+      env: { ...process.env, HARNESS_PROGRAM_ROOT: new URL('../../../', import.meta.url).pathname, HARNESS_PLATFORM_SERVICE_ROOT: authorityAlias } }))
   const plugin = new URL('../../../platform/plugin', import.meta.url).pathname
   const preview = run([file], { agentId, name })
   assert.equal(preview.registered, true)
@@ -335,7 +366,7 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
   assert.deepEqual(rendered.runtimeConfig.access, { accessMode: 'anonymous', identityMode: 'development',
     providerBindings: record.business_control.provider_bindings })
   const volumes = yaml.load(rendered.compose).services.dsh.volumes
-  assert.ok(volumes.some(volume => volume.source === plugin && volume.target === '/opt/harness-platform' && volume.read_only))
+  assert.ok(volumes.some(volume => volume.source === join(data, '.hep/state/artifacts/managed-runtime', rendered.registration.runtime_bundle) && volume.target === '/opt/harness-platform' && volume.read_only))
   assert.ok(volumes.some(volume => volume.source === dirname(platformEntryProjectionPath(data)) && volume.read_only))
   const entry = `http://172.16.138.228:53106${basePath}`
   assert.deepEqual(run(['--register', data, name]), { url: entry })
@@ -436,8 +467,8 @@ test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保�
   const manager = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-mcp-manager')
   assert.deepEqual(manager.config.servers[0], { id: 'soc', tools: { mode: 'all', names: [] } })
   assert.deepEqual(manager.inject, ['businessRuntime'])
-  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
-  assert.equal(runtime.name, '/opt/harness-platform/business/runtime.js')
+  const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
+  assert.equal(runtime.name, '/opt/harness-platform/business/packages/hep-business-runtime/lib/index.js')
   assert.equal(manager.name, '/opt/harness-platform/business/mcp-manager.js')
   assert.equal(runtime.config.stateRoot, '/var/lib/dsh/business-control-state')
   assert.equal(runtime.config.assetRoot, '/opt/harness-business-assets')
@@ -479,7 +510,7 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
   writeFileSync(main, JSON.stringify({ schemaVersion: 2, publicationAuth: { bearerToken: 'fixture-token' },
     servers: [{ id: 'soc', enabled: true, specUrl: 'https://upstream.invalid/spec.json',
       auth: { type: 'header', name: 'X-API-Key', value: 'fixture-key' }, tools }], groups: [] }))
-  new McpConfigStore(root, () => {}).prepareRuntimeCatalog()
+  new McpConfigStore(platformMcpConfigurationScope(root), () => {}).prepareRuntimeCatalog()
   const seed = join(f.managed, 'web-profile.seed.patch.yml')
   writeFileSync(seed, yaml.dump([{ id: 'mcp-session-manager', name: '/opt/dsh-managed/mcp-manager/index.mjs', config: {
     servers: [{ id: 'soc', enabled: true, specUrl: 'https://old.invalid/spec.json', apiKey: 'old-key', tools },
@@ -508,12 +539,12 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
 test('业务公开根使用网关来源和实例子路径，不暴露容器监听地址', t => {
   const f = fixture(t)
   const config = { ...f.config, coordinatorOrigin: 'http://192.0.2.20:53105' }
-  const input = { ...f.input, name: 'inspection-code-only', agentId: 'inspection-delivery-demo' }
+  const input = { ...f.input, name: 'inspection-code-only', agentId: 'zz-test-code-only-agent' }
   const patch = yaml.load(renderBusinessInstance(config, input).patch)
   const publicUrl = patch.find(item => item.id === 'web-runtime').config.publicUrl
-  assert.equal(publicUrl, 'http://192.0.2.20:53105/agents/inspection-delivery-demo/instances/inspection-code-only/')
+  assert.equal(publicUrl, 'http://192.0.2.20:53105/agents/zz-test-code-only-agent/instances/inspection-code-only/')
   assert.equal(new URL('api/task-examples/artifact', publicUrl).href,
-    'http://192.0.2.20:53105/agents/inspection-delivery-demo/instances/inspection-code-only/api/task-examples/artifact')
+    'http://192.0.2.20:53105/agents/zz-test-code-only-agent/instances/inspection-code-only/api/task-examples/artifact')
 })
 
 test('免认证来源不会被转为业务实例', t => {
@@ -542,7 +573,7 @@ test('开发来源无 MCP seed 或 manager 时沿用 DSH 原生来源装载', t 
     const result = renderBusinessInstance(readBusinessLaunchConfig(f.file), f.input)
     const compose = yaml.load(result.compose), patch = yaml.load(result.patch)
     assert.ok(compose.services.dsh.command.includes('managed.patch.yml'))
-    assert.ok(patch.flatMap(item => item.insert ?? []).some(item => item.id === 'business-runtime'))
+    assert.ok(patch.flatMap(item => item.insert ?? []).some(item => item.id === 'hep-business-runtime'))
     assert.ok(!patch.some(item => item.id === 'mcp-session-manager' || item.id === 'mcp-manager'))
     assert.ok(!patch.flatMap(item => item.insert ?? []).some(item => item.id === 'business-mcp-manager'))
     assert.ok(!compose.services.dsh.volumes.some(item => item.source === dirname(mcpRuntimeCatalogPath(f.config.assetRoot))))
@@ -605,7 +636,7 @@ runtime_capabilities:
 `)
   const before = businessSourceDigest({ managed: f.managed })
   const rendered = renderBusinessInstance(f.config, { ...f.input, sourcePaths: { managed: f.managed } })
-  const runtime = yaml.load(rendered.patch).flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
+  const runtime = yaml.load(rendered.patch).flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
   assert.deepEqual(runtime.config.localTools, ['skill', 'analyze_threat_incident', 'analyze_pending_threat_incidents', 'delegate_threat_analysis', 'delegate_fault_analysis'])
   assert.deepEqual(rendered.localModelRoutes, [{ provider: 'threat-analysis-automation', model: 'scheduled-batch' }, { provider: 'threat-analysis-delivery', model: 'fixed-summary' },
     { provider: 'security-operation-delivery', model: 'fixed-operation-result' }])
@@ -707,4 +738,30 @@ test('存量业务实例装配当前发布的来源分组，剔除已下线的�
   old[0].insert[0].config.servers.push({ ...currentGroup, enabled: false })
   writeFileSync(settings, yaml.dump(old))
   assert.equal(renderServers().find(server => server.id === currentGroup.id).enabled, false)
+})
+
+test('受管实例只迁移已显式选择且全部操作均已登记为读取的分组', t => {
+  const f = fixture(t), source = join(f.managed, 'web-profile.seed.patch.yml')
+  bindPlatformEntry(f.config.assetRoot, 'http://current.example/hep/')
+  const names = ['pilot-read', 'ordinary-read', 'mixed-writes', 'with-resources', 'raw-consumer']
+  const rows = yaml.load(readFileSync(source, 'utf8'))
+  rows[0].insert[0].config.servers = names.map(id => ({ id, url: `/mcp/groups/${id}/v2`, nativeBusiness: id !== 'ordinary-read' }))
+  writeFileSync(source, yaml.dump(rows))
+  writeFileSync(join(f.config.pluginRoot, 'business/packages/hep-business-runtime/package.json'), JSON.stringify({ hepNativeBusinessMcp: 1 }))
+  const projection = mcpRuntimeCatalogPath(f.config.assetRoot)
+  const catalog = JSON.parse(readFileSync(projection, 'utf8'))
+  catalog.groups = names.map(id => ({ id, members: [{ serverId: 'soc', names: id === 'mixed-writes' ? ['list', 'update'] : ['list'],
+    ...(id === 'with-resources' ? { resourceUris: ['fixture://file'] } : {}) }] }))
+  writeFileSync(projection, JSON.stringify(catalog))
+  writeFileSync(join(f.config.assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true,
+    operations: [{ serverId: 'soc', operationId: 'list', target: 'fixture://notes', method: 'TOOLS/CALL', kind: 'read' },
+      { serverId: 'soc', operationId: 'update', target: 'fixture://notes', method: 'TOOLS/CALL', kind: 'write' }] }))
+  const managedPatch = join(f.managed, 'cordis.patch.yml')
+  writeFileSync(managedPatch, yaml.dump([{ id: 'notes-reader', config: { endpoint: 'http://old.example/mcp/groups/raw-consumer/v2' } }]))
+  const entries = yaml.load(renderBusinessInstance(f.config, { ...f.input, managedPatch,
+    accessMode: 'authenticated', identityMode: 'published' }).patch).flatMap(row => row.insert ?? [])
+  const runtime = entries.find(row => row.id === 'hep-business-runtime')
+  const legacy = entries.find(row => row.id === 'business-mcp-manager')
+  assert.deepEqual(runtime.config.nativeMcpGroupIds, ['pilot-read'])
+  assert.deepEqual(legacy.config.servers.map(row => row.id), names.slice(1))
 })

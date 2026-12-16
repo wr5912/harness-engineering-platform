@@ -10,22 +10,18 @@ import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { MemorySessionDataService, checkpointRowsOf, createLiveSession, restoreCheckpoint } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { apply as applyNativeToolExecutor } from '@deepseek-ai/dsh-tool-registry-native'
-import { build } from 'esbuild'
-import { overrideProgramRoot } from '../../testkit/index.mts'
-import { createAssistant, redactAssistant } from '../src/assistant/index.ts'
-import { managementSkills } from '../src/assistant/business-assets.ts'
-import { assistantMcp } from '../src/assistant/mcp.ts'
-import { sha256 } from '../src/tasks/files.ts'
-import { assistantActions, assistantActionContract } from '../src/assistant/tool-contracts.ts'
-import { DECISION_EXTRACTION_CONTRACT } from '../src/evaluation/decision-dataset-contract.ts'
-import { businessCasesSchema } from '../src/agents/business-cases.ts'
-import { workspaceIdentity } from '../src/workspace.ts'
-
-const instancesBuild = mkdtempSync(join(tmpdir(), 'assistant-instances-build-'))
-symlinkSync(new URL('../node_modules', import.meta.url), join(instancesBuild, 'node_modules'), 'dir')
-await build({ entryPoints: ['src/instances/index.ts'], outfile: join(instancesBuild, 'instances.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-const { createInstancesHandler } = await import(`file://${join(instancesBuild, 'instances.mjs')}`)
-test.after(() => rmSync(instancesBuild, { recursive: true, force: true }))
+import { createInstancesHandler } from '../../../packages/host/hep-instances/tests/fixtures/entrypoints.mjs'
+import { overrideProgramRoot } from '../../../tests/support/testkit.mts'
+import { createAssistant } from '../../../packages/host/hep-assistant-tools/src/assistant.ts'
+import { redactAssistant } from '../../../packages/host/hep-assistant-tools/src/assistant-output.ts'
+import { managementSkills } from '../../../packages/host/hep-assistant-tools/src/business-assets.ts'
+import { assistantMcp } from '../../../packages/host/hep-assistant-tools/src/mcp.ts'
+import { sha256 } from '../../../packages/host/hep-assets/contracts/asset-files.ts'
+import { workspaceLocalPath } from '../../../packages/host/hep-context/contracts/paths.ts'
+import { assistantActions, assistantActionContract } from '../../../packages/host/hep-assistant-tools/src/tool-contracts.ts'
+import { DECISION_EXTRACTION_CONTRACT } from '@harness-engineering-platform/hep-evaluation/decision-contract'
+import { businessCasesSchema } from '@harness-engineering-platform/hep-assistant-tools/business-cases'
+import { workspaceIdentity } from '../../../packages/host/hep-context/contracts/workspace.ts'
 
 const expressionFixture = '先说明结果、影响和用户需要采取的行动。保留失败与未知事实。'
 function fixture(t, responder, root) {
@@ -35,13 +31,13 @@ function fixture(t, responder, root) {
   mkdirSync(home, { recursive: true })
   if (!existsSync(join(home, 'AGENTS.md'))) writeFileSync(join(home, 'AGENTS.md'), '你是 Harness 工程平台管理助手。业务工作由数据工作区原则和技能指导。')
   for (const name of managementSkills) {
-    const path = join(home, '.agents/skills', name, 'SKILL.md')
+    const path = join(home, 'skills', name, 'SKILL.md')
     mkdirSync(dirname(path), { recursive: true })
     if (!existsSync(path)) writeFileSync(path, `---\nname: ${name}\ndescription: 测试技能\n---\n${name === 'user-facing-output' ? expressionFixture : `测试 ${name} 业务技能`}`)
   }
   const skills = { async get(name, options) {
     assert.equal(options.cwd, root)
-    const path = join(home, '.agents/skills', name, 'SKILL.md')
+    const path = join(home, 'skills', name, 'SKILL.md')
     if (!existsSync(path)) return undefined
     return { name, path, content: readFileSync(path, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, ''), invocation: { modelInvocable: true } }
   } }
@@ -96,7 +92,7 @@ function fixture(t, responder, root) {
     if (ownsRoot) rmSync(root, { recursive: true, force: true })
   })()
   t.after(dispose)
-  const rpc = (action, input, requestSignal = signal) => assistant.handler(action, input, requestSignal)
+  const rpc = (action, input, requestSignal = signal, peer) => assistant.handler(action, input, requestSignal, peer)
   const execute = (id, domain, action, input = {}, toolSignal = signal) => {
     const execution = (async () => tools.get(`platform_${domain}`).execute({ action, input }, { agent: { id, session: sessions.get(id)?.session }, signal: toolSignal }))()
     executions.add(execution)
@@ -374,7 +370,7 @@ test('真实 Session 投影隔离上下文、冷恢复固定任务，用户 prom
 test('旧引导名创建会话后写入规范上下文，配置、describe和模型装配使用工作区入口', async t => {
   const f = fixture(t), context = { skill: 'harness-guided-workflow', agent_id: 'fixed-agent', page: 'agents' }
   const canonical = { ...context, skill: 'workspace-management' }
-  assert.equal(existsSync(join(f.home, '.agents/skills/harness-guided-workflow/SKILL.md')), false)
+  assert.equal(existsSync(join(f.home, 'skills/harness-guided-workflow/SKILL.md')), false)
   const config = (await f.rpc('configuration', { context })).value
   assert.equal(config.ready, true)
   assert.equal(config.requested_skill, 'workspace-management')
@@ -478,7 +474,7 @@ test('原生 Session 事件冷恢复保留上下文，不新增提示词段落�
 test('管理资产诊断只报告缺失，不阻断原生装配、续接或工具执行', async t => {
   const f = fixture(t)
   const id = (await f.rpc('session', {})).value.session_id
-  rmSync(join(f.home, '.agents/skills/user-facing-output/SKILL.md'))
+  rmSync(join(f.home, 'skills/user-facing-output/SKILL.md'))
   rmSync(join(f.home, 'AGENTS.md'))
   assert.equal((await f.rpc('configuration', {})).value.core_ready, false)
   assert.equal((await f.rpc('session', { task: '新任务' })).ok, true)
@@ -489,7 +485,7 @@ test('管理资产诊断只报告缺失，不阻断原生装配、续接或工�
 
 test('配置检查区分核心和专项缺失，并拒绝原生注册表同名的程序来源', async t => {
   const f = fixture(t)
-  rmSync(join(f.home, '.agents/skills/decision-sample-extraction/SKILL.md'))
+  rmSync(join(f.home, 'skills/decision-sample-extraction/SKILL.md'))
   const general = (await f.rpc('configuration', {})).value
   assert.equal(general.ready, true)
   assert.equal(general.tasks['decision-sample-extraction'], false)
@@ -707,16 +703,10 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   let handler
   const f = fixture(t, (endpoint, input, signal) => endpoint.startsWith('instances/')
     ? handler(endpoint.slice('instances/'.length), input, signal) : undefined)
-  const previousHepPython = process.env.HEP_PYTHON
-  const previousPython = process.env.HARNESS_PYTHON
   const previousState = process.env.HARNESS_INSTANCE_STATE_ROOT
   t.after(overrideProgramRoot(f.root))
-  process.env.HEP_PYTHON = process.execPath
-  process.env.HARNESS_PYTHON = process.execPath
   process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.hep/state/instances')
   t.after(() => {
-    if (previousHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = previousHepPython
-    if (previousPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = previousPython
     if (previousState === undefined) delete process.env.HARNESS_INSTANCE_STATE_ROOT; else process.env.HARNESS_INSTANCE_STATE_ROOT = previousState
   })
   mkdirSync(join(f.root, 'config'), { recursive: true })
@@ -725,13 +715,13 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   writeFileSync(join(f.root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
     host: '127.0.0.1', port: 53105, publicOrigin: 'http://127.0.0.1:53105', instances: [],
   } }))
-  const callsPath = join(f.root, 'dsh-dev.calls')
+  const callsPath = join(f.root, 'managed-instance.calls')
   mkdirSync(adapter, { recursive: true })
   const versionRoot = join(f.root, 'business-agents/agents/real-agent')
   mkdirSync(versionRoot, { recursive: true })
   writeFileSync(join(versionRoot, 'harness.yaml'), 'agent: {id: real-agent}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: real-agent\n  profile_patch: dsh/managed/real.patch.yml\n')
-  writeFileSync(join(adapter, 'dsh-dev'), `const fs = require('node:fs')
-const args = process.argv.slice(2)
+  writeFileSync(join(adapter, 'managed-instance-fixture.cjs'), `const fs = require('node:fs')
+const args = process.argv[2] === '--repo' ? process.argv.slice(4) : process.argv.slice(2)
 fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + '\\n')
 const option = key => args[args.indexOf(key) + 1]
 if (args[0] === 'up') {
@@ -755,6 +745,7 @@ else if (args[0] === 'ps') console.log(JSON.stringify({ instances: [{ name: 'exi
 else if (args[0] === 'url') console.log('http://127.0.0.1:53105/agents/real-agent/instances/' + args[1] + '/')
 else throw new Error('unexpected command')
 `)
+  for (const operation of ['up', 'ps', 'url']) symlinkSync('managed-instance-fixture.cjs', join(adapter, `managed-instance-${operation}.mts`))
   mkdirSync(join(f.root, '.hep/state/instances/existing'), { recursive: true })
   writeFileSync(join(f.root, '.hep/state/instances/existing/instance.json'), JSON.stringify({
     name: 'existing', source_id: 'business:real-agent', agent_id: 'real-agent', asset_root: f.root, port: 3198,
@@ -1924,8 +1915,8 @@ test('停用研究动作在管理助手入口直接报未知，不向业务接�
 })
 
 test('原生管理任务核对代表 Run，并只将已授权草稿固定和自动登记', async t => {
-  const { createBusinessRepository } = await import('./fixtures/business-workspace.mjs')
-  const { businessAsset, businessEdit } = await import('../src/agents/business-source.ts')
+  const { createBusinessRepository } = await import('../../../tests/support/business-workspace.mjs')
+  const { businessAsset, businessEdit } = await import('@harness-engineering-platform/hep-assets/source')
   const environment = { ...process.env }
   const root = mkdtempSync(join(tmpdir(), 'assistant-variant-generation-'))
   let f
@@ -1942,13 +1933,13 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   f = fixture(t, async (endpoint, input, signal) => {
     if (endpoint === 'agents/runs/show') {
       assert.equal(input.run_id, run)
-      return { ok: true, value: { manifest: { agent_id: 'alpha', status: 'completed' },
-        source: { source_ref: 'git:' + fx.commit, candidate_sha256: digest } } }
+      return { ok: true, value: { run_id: run, manifest: { agent_id: 'alpha', status: 'completed' },
+        source: { source_id: 'business:alpha@' + fx.commit, source_ref: 'git:' + fx.commit, candidate_sha256: digest } } }
     }
     if (endpoint === 'agents/edit/read') return { ok: true, value: businessAsset(root, input.experiment_id, input.path) }
     if (endpoint === 'agents/edit/apply') return { ok: true, value: await businessEdit(root, input.experiment_id, input.edits, false, signal) }
     if (endpoint === 'agents/compute-variants/resolve') {
-      const { businessVariantPath } = await import('../src/agents/variant-generation.ts')
+      const { businessVariantPath } = await import('@harness-engineering-platform/hep-compute-variants/variant-generation')
       return { ok: true, value: businessVariantPath(root, input) }
     }
   }, root)
@@ -1965,6 +1956,12 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   assert.equal(submitted.ok, true, JSON.stringify(submitted))
   assert.equal(f.prompts.length, 1)
   const status = (await f.execute(id, 'agents', 'compute-variants/status', { request_id: payload.request_id })).result.value
+  const owner = { principal: { kind: 'owner' } }
+  const recovery = { request_id: payload.request_id, agent_id: 'alpha' }
+  assert.equal((await f.rpc('variant-generation/status', recovery)).ok, false)
+  assert.equal((await f.rpc('variant-generation/status', { ...recovery, agent_id: 'other' }, undefined, owner)).ok, false)
+  assert.deepEqual((await f.rpc('variant-generation/status', recovery, undefined, owner)).value, status)
+  assert.equal((await f.rpc('variant-generation/recover', recovery, undefined, owner)).ok, false)
   assert.ok(status.working_source_id.startsWith('business:alpha/variants/VAR-'))
   assert.ok(f.prompts[0].content.some(row => row.text.includes(status.source_path)))
   await assert.rejects(f.execute(id, 'agents', 'edit/apply', { experiment_id: 'business:alpha', edits: [] }), /已分配的变体草稿/)
@@ -1983,6 +1980,17 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   assert.equal(registered.status, 'registered')
   assert.equal(registered.fixed_source_id, registered.variant.source_id)
   assert.equal((await f.rpc('session', payload)).ok, true)
+  const receiptPath = workspaceLocalPath(root, 'variant-generations', payload.request_id + '.json')
+  const { variant: _settled, ...partiallySaved } = JSON.parse(readFileSync(receiptPath, 'utf8'))
+  writeFileSync(receiptPath, JSON.stringify(partiallySaved))
+  const beforeRecovery = fx.git(['rev-parse', 'HEAD'])
+  f.sessions.delete(id)
+  const reconnected = await f.rpc('variant-generation/recover', { ...recovery,
+    expected_candidate_sha256: resolved.asset_sha256 }, undefined, owner)
+  assert.deepEqual(reconnected.value, registered)
+  assert.equal(fx.git(['rev-parse', 'HEAD']), beforeRecovery)
   assert.equal(f.prompts.length, 1)
+  assert.equal((await f.rpc('variant-generation/recover', { ...recovery,
+    expected_candidate_sha256: '0'.repeat(64) }, undefined, owner)).ok, false)
   assert.equal(fx.git(['diff', 'HEAD~2', 'HEAD', '--name-only']).split('\n').every(file => file.startsWith(status.source_path + '/')), true)
 })

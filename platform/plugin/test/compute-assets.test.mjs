@@ -6,13 +6,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
-import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
+import { createBusinessAgentsHandler } from '../../../apps/cli/agent-management.mts'
+import { sha256 } from '../../../packages/host/hep-assets/contracts/asset-files.ts'
+import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from '../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
-const built = mkdtempSync(join(tmpdir(), 'business-assets-module-'))
-await build({ stdin: { contents: "export { createAgentsHandler } from './src/agents/index.ts'; export { sha256 } from './src/tasks/files.ts'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile: join(built, 'module.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-const { createAgentsHandler, sha256 } = await import(`file://${join(built, 'module.mjs')}`)
-test.after(() => rmSync(built, { recursive: true, force: true }))
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'business-assets-'))
@@ -30,7 +28,7 @@ function fixture(t) {
   chmodSync(join(business.agent, 'dsh/managed/binary.bin'), 0o640)
   put('dsh/workspace/.agents/skills/required/SKILL.md', '# 保留的业务能力\n')
   put('dsh/workspace/.agents/skills/replaced/SKILL.md', '# 明确替代的业务能力\n')
-  const handler = createAgentsHandler(root)
+  const handler = createBusinessAgentsHandler(root)
   const call = (action, payload, signal = new AbortController().signal) => handler(action, { source_id: business.source, ...payload }, signal)
   const rpc = async (action, payload, signal) => {
     const result = await call(action, payload, signal)
@@ -89,7 +87,7 @@ test('当前资产来源摘要、目标冲突、越界、交叉路径及二进�
 })
 
 test('统一agents CLI可直接预览和保存business资产，帮助只展示当前功能', t => {
-  const f = fixture(t), cli = new URL('../src/agents/cli.ts', import.meta.url).pathname
+  const f = fixture(t), cli = new URL('../../../apps/cli/agent.mts', import.meta.url).pathname
   const requestPath = join(f.root, 'request.json')
   writeFileSync(requestPath, JSON.stringify({ source_id: f.source, ...f.request }))
   const run = action => {

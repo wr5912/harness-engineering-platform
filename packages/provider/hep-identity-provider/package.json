@@ -1,0 +1,24 @@
+{
+  "name": "@harness-engineering-platform/hep-identity-provider",
+  "version": "0.1.0",
+  "description": "业务身份与信任提供方",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./http-identity": "./contracts/http-identity.ts",
+    "./local-identity": "./lib/local-identity.js",
+    "./local-identity-settings": "./contracts/local-identity-settings.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "contracts"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-business-control": "0.1.0"
+  }
+}

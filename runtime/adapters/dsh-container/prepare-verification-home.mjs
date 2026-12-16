@@ -5,7 +5,7 @@ import { runtimeInstallationClosure, projectRuntimePackages } from './runtime-pa
 export { installationClosure, runtimeInstallationClosure } from './runtime-packages.mjs'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { managedProfileBundles, profileWithoutManagedBundles } from './profile-bundles.mjs'
+import { managedProfileBundles, profileWithoutManagedBundles } from './profile-bundles.mts'
 
 const home = '/var/lib/dsh'
 const controls = '/opt/dsh-verification-controls'
@@ -148,7 +148,12 @@ function normalizeRetiredSchedule(manifest) {
   if (Array.isArray(bundles)) manifest.dsh.profile.bundles = bundles.filter(value => value !== '@deepseek-ai/dsh-experimental-schedule-bundle')
 }
 
-export function migrateVerificationMcpClient(path) {
+export function migrateVerificationMcpClient(path, moduleRoot = '/opt') {
+  // 保留当前 Harness 实际提供的入口；只有运行镜像确实提供替代模块时才迁移旧 HOME。
+  const managed = join(moduleRoot, 'dsh-managed/mcp-manager/index.mjs')
+  const standalone = join(moduleRoot, 'dsh-standalone/mcp-client-manager.js')
+  if (statSync(managed, { throwIfNoEntry: false })?.isFile()
+      || !statSync(standalone, { throwIfNoEntry: false })?.isFile()) return
   const previous = readBoundedExisting(path, lstatSync(path))
   const migrated = Buffer.from(previous.toString('latin1').replace(
     /^( *name:[ \t]*)(['"]?)file:\/\/\/opt\/dsh-managed\/mcp-manager\/index\.mjs\2([ \t]*(?:[ \t]#[^\r\n]*)?\r?)$/gm,

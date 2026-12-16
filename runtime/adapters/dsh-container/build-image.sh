@@ -4,24 +4,21 @@ set -euo pipefail
 task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
 source "$task_repo_dir/platform/tool-env.sh" --node-only
+hep_command_storage "$task_repo_dir"
 task_source_id=""
 task_arch=""
-task_runtime_role=""
 task_base_image_archive=""
 task_evidence_file=""
 task_build_network=""
 task_node="$HEP_NODE"
-# 下载源已经由统一环境入口选择，构建阶段与宿主使用同一份选择。
-task_apt_mirror="$HEP_APT_MIRROR"
-task_apt_mirror_selected=""
 task_npm_registry="$HEP_NPM_REGISTRY"
 task_pip_index_url="$HEP_PIP_INDEX_URL"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
-      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--runtime-role managed|standalone] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--apt-mirror http://mirrors.aliyun.com/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|http://deb.debian.org/debian]\n' "$0"
-      printf 'Build locked official DSH source. APT defaults to Aliyun with one Debian official fallback; --apt-mirror keeps the explicit selection.\n'
+      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host]\n' "$0"
+      printf 'Build the locked official DSH source and Debian dependency snapshot.\n'
       printf 'Loopback HTTP proxies automatically use the host build network; --build-network host selects it explicitly.\n'
       exit 0
       ;;
@@ -46,11 +43,6 @@ while [[ $# -gt 0 ]]; do
       task_arch="$2"
       shift 2
       ;;
-    --runtime-role)
-      [[ $# -ge 2 && ( "$2" == managed || "$2" == standalone ) && -z "$task_runtime_role" ]] || { printf 'Expected --runtime-role managed|standalone\n' >&2; exit 2; }
-      task_runtime_role="$2"
-      shift 2
-      ;;
     --base-image-archive)
       [[ $# -ge 2 && -f "$2" && -z "$task_base_image_archive" ]] || { printf 'Expected --base-image-archive FILE\n' >&2; exit 2; }
       task_base_image_archive="$2"
@@ -64,22 +56,12 @@ while [[ $# -gt 0 ]]; do
       task_build_network="host"
       shift 2
       ;;
-    --apt-mirror)
-      if [[ $# -lt 2 || ( "$2" != http://mirrors.aliyun.com/debian && "$2" != http://mirrors.tuna.tsinghua.edu.cn/debian && "$2" != http://deb.debian.org/debian ) || -n "$task_apt_mirror_selected" ]]; then
-        printf 'Expected one --apt-mirror with a Debian official, Aliyun, or TUNA URL\n' >&2
-        exit 2
-      fi
-      task_apt_mirror="$2"
-      task_apt_mirror_selected=1
-      shift 2
-      ;;
     *)
       printf 'Unknown option: %s\n' "$1" >&2
       exit 2
       ;;
   esac
 done
-task_runtime_role="${task_runtime_role:-standalone}"
 # 构建容器中的回环地址不指向宿主代理；只调整构建网络，不改变业务实例网络。
 if [[ -z "$task_build_network" ]]; then
   task_build_network="$("$task_node" -e '
@@ -97,25 +79,26 @@ fi
 for task_command in git docker; do
   command -v "$task_command" >/dev/null || { printf '标准 Runtime 构建缺少命令：%s；请安装后重试。\n' "$task_command" >&2; exit 1; }
 done
-printf 'hep: 正在核对锁定 DSH 公开 API 与插件类型\n' >&2
-"$task_node" "$task_repo_dir/platform/dsh/upgrade.mts" check --program-root "$task_repo_dir" --json >&2
-"$task_node" "$task_repo_dir/platform/check/dependency-rules.mts" "$task_repo_dir" >&2
+"$task_node" "$task_repo_dir/scripts/check/runner.mts" --root "$task_repo_dir" --point B --id C-DEP-07 >&2
 if ! task_buildx_version="$(docker buildx version 2>&1)"; then
   printf '标准 Runtime 构建需要 Docker Buildx 插件；docker buildx version 失败：\n%s\n请安装与当前主机架构匹配的 Buildx 后重试。\n' "$task_buildx_version" >&2
   exit 1
 fi
-printf 'hep: 正在构建 %s Runtime 制品与 Web 适配器\n' "$task_runtime_role" >&2
-"$task_node" "$task_repo_dir/platform/plugin/build-runtime.mts" "$task_runtime_role" >&2
-task_dependency_scope=(--runtime-role "$task_runtime_role")
+task_dependency_scope=()
 if [[ "$task_source_id" == business:* ]]; then
   task_dependency_scope+=(--agent "$task_source_id")
 fi
-"$task_node" "$task_repo_dir/platform/deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_dependency_scope[@]}" >&2
 if [[ -n "$task_source_id" ]]; then
   task_source_id="$("$task_node" "$task_adapter_dir/version-source.mts" "$HARNESS_ASSET_ROOT" "$task_source_id" |
     "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).source_id')"
 fi
-task_image_metadata_args=(--image-metadata --runtime-role "$task_runtime_role")
+task_temp_parent="$TMPDIR"
+task_build_directory="$(mktemp -d "$task_temp_parent/dsh-image-build.XXXXXXXX")"
+trap 'rm -rf -- "$task_build_directory"' EXIT
+task_context="$task_build_directory/standard-runtime"
+task_source_dir="$task_build_directory/dsh-source"
+mkdir -- "$task_context" "$task_source_dir"
+task_image_metadata_args=(--image-metadata --stage-context "$task_context")
 if [[ -n "$task_arch" ]]; then task_image_metadata_args+=(--image-identity-for "linux/$task_arch"); fi
 task_image_metadata="$("$task_node" "$task_adapter_dir/image-identity.mts" "${task_image_metadata_args[@]}")"
 task_image_field() {
@@ -136,21 +119,14 @@ task_platform="$(task_image_field platform)"
 task_cli_version="$(task_image_field cli_version)"
 task_image_tag="$(task_image_field local_image_tag)"
 task_image_build_fingerprint="$(task_image_field build_fingerprint)"
-task_image_input_digests="$("$task_node" "$task_adapter_dir/image-identity.mts" --image-input-digests --runtime-role "$task_runtime_role")"
+task_image_input_digests="$("$task_node" -pe 'JSON.stringify(JSON.parse(process.argv[1]).image_input_digests)' "$task_image_metadata")"
 task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
 if [[ -z "$task_evidence_file" ]]; then
-  task_data_local="$(HEP_DATA_ROOT="$HARNESS_ASSET_ROOT" "$task_node" "$task_repo_dir/platform/paths-cli.mts" --json |
+  task_data_local="$(HEP_DATA_ROOT="$HARNESS_ASSET_ROOT" "$task_node" "$task_repo_dir/apps/cli/paths.mts" --json |
     "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).local')"
   task_evidence_file="$task_data_local/image-build/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
 fi
 
-task_temp_parent="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
-task_build_directory="$(mktemp -d "$task_temp_parent/dsh-image-build.XXXXXXXX")"
-trap 'rm -rf -- "$task_build_directory"' EXIT
-task_standalone_dir="$task_build_directory/standalone-runtime"
-task_source_dir="$task_build_directory/dsh-source"
-mkdir -- "$task_standalone_dir" "$task_source_dir"
-"$task_node" "$task_adapter_dir/stage-standalone.mts" "$task_standalone_dir" "$task_runtime_role"
 git -C "$task_source_dir" init -q
 git -C "$task_source_dir" remote add origin "$task_source_repository"
 printf 'hep: 正在获取固定版本 DSH 源码（%s）\n' "$task_source_commit" >&2
@@ -162,8 +138,8 @@ import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 const [root, directory, repository, commit] = process.argv.slice(2)
-const { agentCommand } = await import(pathToFileURL(join(root, 'platform/deploy/agent/process.mts')).href)
-const { workspaceLocalPath } = await import(pathToFileURL(join(root, 'platform/paths.mts')).href)
+const { agentCommand } = await import(pathToFileURL(join(root, 'packages/tooling/hep-deploy/agent/process.mts')).href)
+const { workspaceLocalPath } = await import(pathToFileURL(join(root, 'packages/host/hep-context/contracts/paths.ts')).href)
 const candidates = [repository]
 // 同一 GitHub 来源优先 SSH；无凭据的原 HTTPS 地址仍作网络或权限失败时的后备。
 try {
@@ -228,8 +204,11 @@ task_lock_sha="$(sha256sum "$task_source_dir/pnpm-lock.yaml" | cut -d ' ' -f 1)"
 # 记录实际来源后去掉每次 fetch 都不同的 Git 元数据，保持源码构建缓存稳定。
 rm -rf -- "$task_source_dir/.git"
 
-# 使用同一固定 Node 底座与 mirror 规则先签名核验 main/updates/security 索引。
-# 如果镜像缺 security、签名或 Valid-Until 不通过，不进入耗时的 DSH 构建。
+if [[ "$task_source_commit" != "$task_declared_source_commit" || "$task_source_tree" != "$task_declared_source_tree" || "$task_lock_sha" != "$task_declared_lock_sha" ]]; then
+  printf '锁定的 DSH 提交、源码树或依赖锁与实际源码不符\n' >&2
+  exit 1
+fi
+
 if [[ -n "$task_base_image_archive" ]]; then
   docker load -i "$task_base_image_archive"
   # 按 digest 保存的 OCI 归档没有 RepoTags，恢复名称后才能离线解析同一固定引用。
@@ -246,41 +225,17 @@ if [[ "$task_locked_base_digest" =~ ^sha256:[0-9a-f]{64}$ ]] &&
     docker image tag "$task_cached_base_id" "$task_build_base"
   fi
 fi
-printf 'hep: 正在核验基础镜像与软件源\n' >&2
-task_check_apt_mirror() {
-  docker run --rm -i --platform "$task_platform" --network "$task_build_network" \
-    --env http_proxy --env https_proxy --env no_proxy \
-    --env HTTP_PROXY --env HTTPS_PROXY --env NO_PROXY \
-    --entrypoint sh \
-    "$task_build_base" \
-    -s -- "$task_apt_mirror" < "$task_adapter_dir/apt-mirror.sh" >&2
-}
-if task_check_apt_mirror; then
-  :
-elif [[ -z "$task_apt_mirror_selected" && "$task_apt_mirror" == http://mirrors.aliyun.com/debian ]]; then
-  # 每次使用全新基础容器，避免把已修改的源文件作为后备源的输入。
-  printf 'hep: 阿里云 APT 源核验失败，正在核验 Debian 官方后备源\n' >&2
-  task_apt_mirror=http://deb.debian.org/debian
-  task_check_apt_mirror
-else
-  printf 'hep: APT 源核验失败，请检查所选源或网络后重试\n' >&2
-  exit 1
-fi
-
-printf 'hep: 正在构建 %s %s 标准 Runtime 镜像\n' "$task_platform" "$task_runtime_role" >&2
+printf 'hep: 正在构建 %s 标准 Runtime 镜像\n' "$task_platform" >&2
 docker buildx build \
   --progress plain \
   --platform "$task_platform" \
-  --target "$task_runtime_role" \
   --network "$task_build_network" \
   --build-context "dsh_source=$task_source_dir" \
-  --build-context "standalone_runtime=$task_standalone_dir" \
   --build-arg "DSH_CLIENT_COMMIT_HASH=$task_source_commit" \
   --build-arg "DSH_LOCK_SHA256=$task_lock_sha" \
   --build-arg "DSH_CLI_VERSION=$task_cli_version" \
   --build-arg "DSH_PACKAGE_MANAGER=$task_package_manager" \
   --build-arg "DSH_NODE_BASE=$task_build_base" \
-  --build-arg "DSH_APT_MIRROR=$task_apt_mirror" \
   --build-arg "DSH_NPM_REGISTRY=$task_npm_registry" \
   --build-arg "DSH_PIP_INDEX_URL=$task_pip_index_url" \
   --build-arg "PIP_NO_INDEX=${PIP_NO_INDEX:-}" \
@@ -289,10 +244,10 @@ docker buildx build \
   --load \
   --label "$task_image_label_key=$task_image_build_fingerprint" \
   -t "$task_image_tag" \
-  -f "$task_adapter_dir/Dockerfile" \
-  "$task_adapter_dir" >&2
+  -f "$task_context/Dockerfile" \
+  "$task_context" >&2
 
-"$task_node" "$task_repo_dir/platform/deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_platform#linux/}" "$task_image_tag" "${task_dependency_scope[@]}" >&2
+"$task_node" "$task_repo_dir/packages/tooling/hep-deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_platform#linux/}" "$task_image_tag" "${task_dependency_scope[@]}" >&2
 
 task_diagnostic_probe() {
   local task_probe_name="$1" task_probe_output
@@ -315,14 +270,11 @@ task_runtime_version="$(task_diagnostic_probe 'DSH CLI 版本' docker run --pull
 task_dsh_command_version="$(task_diagnostic_probe 'DSH 命令版本' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" --version)"
 task_dsh_web_help="$(task_diagnostic_probe 'DSH Web 帮助' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" web --help)"
 task_pnpm_runtime_version="$(task_diagnostic_probe 'pnpm 版本' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint pnpm "$task_image_ref" --version)"
-task_chromium_diagnostic="tools-separate"
-if [[ "$task_runtime_role" == standalone ]]; then
-  task_chromium_diagnostic="$(task_diagnostic_probe 'Chromium' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium && printf available')"
-fi
+task_chromium_diagnostic="$(task_diagnostic_probe 'Chromium' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium && printf available')"
 # 使用镜像自身的 fontconfig 和字体核对中文匹配，不借用宿主字体目录。
 task_zh_font_family="$(task_diagnostic_probe '中文字体' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
 
-"$task_node" "$task_adapter_dir/image-build-evidence.mts" "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" "$task_declared_source_commit" "$task_declared_source_tree" "$task_declared_lock_sha" "$task_image_label" "$task_platform" "$task_cli_version" "$task_pnpm_version" "$task_dsh_web_help" "$task_chromium_diagnostic" "$task_runtime_role"
+"$task_node" "$task_adapter_dir/image-build-evidence.mts" "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_context/apt-snapshot.sources" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" "$task_declared_source_commit" "$task_declared_source_tree" "$task_declared_lock_sha" "$task_image_label" "$task_platform" "$task_cli_version" "$task_pnpm_version" "$task_dsh_web_help" "$task_chromium_diagnostic"
 
 printf 'DSH source commit: %s\n' "$task_source_commit"
 printf 'DSH image tag: %s\n' "$task_image_tag"
@@ -332,7 +284,6 @@ printf 'DSH CLI version: %s\n' "$task_runtime_version"
 printf 'dsh command version: %s\n' "$task_dsh_command_version"
 printf 'pnpm runtime version: %s\n' "$task_pnpm_runtime_version"
 printf 'Build network mode: %s\n' "$task_build_network"
-printf 'APT mirror main: %s\n' "$task_apt_mirror"
 printf 'npm registry: %s\n' "$task_npm_registry"
 printf 'Registry digest: not available until the image is pushed and verified\n'
 printf 'Build evidence: %s\n' "$task_evidence_file"

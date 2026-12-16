@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-deploy_scope=all
+deploy_scope=--node-only
 deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 case "${1:-}" in
-  agent-pack|agent-preview|agent-prepare|agent-runtime-update|agent-cleanup|release-plan) deploy_scope=--node-only ;;
+  lfx-prepare) deploy_scope=all ;;
   release-prepare)
     deploy_kind=platform
     deploy_prev=
@@ -15,7 +15,7 @@ case "${1:-}" in
       deploy_prev=
       if [ "$deploy_arg" = --kind ]; then deploy_prev=$deploy_arg; fi
     done
-    if [ "$deploy_kind" = agent ]; then deploy_scope=--node-only; fi
+    if [ "$deploy_kind" != agent ]; then deploy_scope=all; fi
     ;;
 esac
 deploy_lab=$(CDPATH= cd -- "$deploy_dir/../.." && pwd -P)
@@ -25,4 +25,5 @@ if [ "$deploy_scope" = all ] && [ -z "${HEP_PYTHON:-}" ] \
 else
   . "$deploy_dir/tool-env.sh" "$deploy_scope"
 fi
-exec "$HEP_NODE" "$deploy_dir/deploy/cli.mts" "$@"
+hep_command_storage "$deploy_dir/.."
+exec "$HEP_NODE" "$deploy_dir/../packages/tooling/hep-deploy/cli.mts" "$@"

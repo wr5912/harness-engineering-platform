@@ -5,27 +5,29 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { once } from 'node:events'
-import { openConfigLock, tryConfigLock } from '../../env/file-lock.mts'
+import { openConfigLock, tryConfigLock } from '../../../packages/host/hep-context/contracts/config-lock.ts'
 import { build } from 'esbuild'
+import { managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
+import { isolatedWorkspace, overrideProgramRoot } from '../../../tests/support/testkit.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'hep-configuration-lock-build-'))
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const bundled = join(buildRoot, 'writers.mjs')
 await build({ stdin: { contents: [
-  "export { readConfiguration, updateConfiguration } from './src/agent-access/store.ts'",
-  "export { createBusinessControlHandler } from './src/business-control/management.ts'",
-  "export { updateGatewayRegistration } from './src/business-control/registration.ts'",
-  "export { mutateExternal, readExternalRegistry } from './src/instances/external/registry.ts'",
+  "export { readConfiguration, updateConfiguration } from '../../packages/host/hep-instances/src/agent-access/store.ts'",
+  "export { createBusinessControlHandler } from '@harness-engineering-platform/hep-business-control/management'",
+  "export { updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'",
+  "export { mutateExternal, readExternalRegistry } from '../../packages/host/hep-instances/src/external/registry.ts'",
 ].join('\n'), resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
-  outfile: bundled, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
+  outfile: bundled, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', plugins: [managerSources] })
 const { readConfiguration, updateConfiguration, createBusinessControlHandler, updateGatewayRegistration,
   mutateExternal, readExternalRegistry } = await import(new URL('file://' + bundled))
 
 const owner = { principal: { kind: 'owner' } }
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-configuration-lock-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-configuration-lock-')
+  t.after(overrideProgramRoot(program))
   const path = join(root, 'config/business-access.json')
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.hep/state/config-locks'), { recursive: true })
@@ -59,8 +61,8 @@ test('外接登记文件锁阻止保存，释放后原修订仍可保存', t => 
 })
 
 test('首次登记保留初始化配置目录的行为', t => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-initial-external-registration-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: root, program } = isolatedWorkspace(t, 'hep-initial-external-registration-')
+  t.after(overrideProgramRoot(program))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-first-registration' }))
   const saved = externalSave(root)
   assert.deepEqual(saved.policy.subjects, ['platform-owner'])
@@ -94,7 +96,7 @@ test('外接、网关、机器授权与网关登记竞争同一访问配置锁',
 test('进程退出后保留锁文件且能重新取得锁', async t => {
   const { root } = fixture(t)
   const path = join(root, '.hep/state/config-locks/business-access.json.lock')
-  const entry = new URL('../../env/file-lock.mts', import.meta.url).href
+  const entry = new URL('../../../packages/host/hep-context/contracts/config-lock.ts', import.meta.url).href
   const worker = spawn(process.execPath, ['--input-type=module', '-e',
     `import { openConfigLock, tryConfigLock } from ${JSON.stringify(entry)}; if (!tryConfigLock(openConfigLock(process.argv[1]))) process.exit(2); process.stdout.write('ready'); setInterval(() => {}, 1000)`, path], { stdio: ['ignore', 'pipe', 'inherit'] })
   const exited = once(worker, 'exit')
