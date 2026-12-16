@@ -28,7 +28,7 @@ async function initialize({ root, host, port, programRoot, receiptFd }: Bootstra
   const accessHost = host === '0.0.0.0' ? defaultListenIPv4() : host
   const token = randomBytes(32).toString('base64url')
   const accessUrl = `http://${accessHost}:${port}/hep/?bootstrap=${token}`
-  const directory = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'harness-platform-initialize-'))
+  const directory = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'operation-platform-initialize-'))
   let interrupted = false
   let app: Awaited<ReturnType<typeof import('../../packages/tooling/hep-deploy/bootstrap/server.mts').createBootstrapServer>> | undefined
   const stop = () => { interrupted = true; void app?.close() }

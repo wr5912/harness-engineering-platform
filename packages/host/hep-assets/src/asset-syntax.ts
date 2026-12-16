@@ -39,7 +39,7 @@ export async function validateAssetSyntax(changes: Draft[], signal?: AbortSignal
   }
   const javascript = drafts.filter(draft => ['.js', '.mjs', '.cjs'].includes(extname(draft.rel)))
   if (!javascript.length) return { javascript: false }
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'harness-edit-syntax-'))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'operation-asset-syntax-'))
   try {
     for (const draft of javascript) {
       cancelled()
