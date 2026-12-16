@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed'
   | 'check-records' | 'check-quality' | 'check-baseline' | 'platform-state' | 'business-source' | 'managed-artifacts'
-  | 'standalone-state'
+  | 'standalone-state' | 'model-policy' | 'asset-syntax'
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 
 export function createWorkspaceOperation(root: string, operation: Operation, destination?: string): string {

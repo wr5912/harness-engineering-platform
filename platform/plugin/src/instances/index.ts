@@ -12,8 +12,7 @@ import { instanceState as normalizeInstanceState } from './state.ts'
 import { createInstanceOperationStore, InstanceOperationError } from './operations.ts'
 import { execFile as execFileCallback } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
@@ -23,6 +22,7 @@ import type { Arch } from '../../../deploy/manifest.mts'
 import { instanceModelSelection } from '../models/business-default.ts'
 import { checkInstanceRegistrationAvailable, listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 import type { InstanceProviderBindings, BusinessProviderKind } from '../business-control/contracts.ts'
 
 const execFile = promisify(execFileCallback)
@@ -392,7 +392,7 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   if (selected && !sameModel(selected, effective)) throw new Error('实例模型选择与实际投影不一致，请重新预览')
   const hash = policyHash(projected.policy, registered ?? null, projected.environment)
   if (expectedHash && hash !== expectedHash) throw new Error('模型设置或实例默认模型已变化，请重新预览；本次未执行。')
-  const directory = await mkdtemp(join(tmpdir(), 'hep-model-policy-'))
+  const directory = createWorkspaceOperation(assetRoot, 'model-policy')
   const file = join(directory, 'policy.json')
   try {
     await writeFile(file, JSON.stringify(projected.policy), { mode: 0o600, flag: 'wx' })

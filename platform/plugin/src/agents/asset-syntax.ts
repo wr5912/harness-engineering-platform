@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
@@ -9,6 +8,7 @@ import { programRoot } from '../workspace.ts'
 import { atomicWrite } from '../tasks/files.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { redactText } from '../redact.ts'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 
 type Draft = { rel: string; content: string | Buffer | null }
 const schema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value }))
@@ -43,7 +43,7 @@ export async function validateAssetSyntax(changes: Draft[], signal?: AbortSignal
   }
   const javascript = drafts.filter(draft => ['.js', '.mjs', '.cjs'].includes(extname(draft.rel)))
   if (!javascript.length) return { javascript: false }
-  const temporary = mkdtempSync(join(tmpdir(), 'harness-edit-syntax-'))
+  const temporary = createWorkspaceOperation(programRoot(), 'asset-syntax')
   try {
     for (const draft of javascript) {
       cancelled()
