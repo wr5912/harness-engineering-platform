@@ -21,7 +21,7 @@ function fixture(t, { postgres = false } = {}) {
   const compose = join(directory, 'compose.yaml'), instance = join(directory, 'instance.json')
   const secret = join(directory, 'runtime-environment.secret.json'), override = join(directory, 'hep-instance.env')
   const authority = join(root, 'authority.json'), operation = join(root, 'postgres-operation')
-  for (const folder of [home, join(program, 'config'), join(program, 'packages/tooling/hep-deploy/platform-support/store'), join(repository, 'config')]) {
+  for (const folder of [home, join(program, '.hep/state/config'), join(program, 'packages/tooling/hep-deploy/platform-support/store'), join(repository, 'config')]) {
     mkdirSync(folder, { recursive: true })
   }
   writeFileSync(join(repository, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
@@ -140,6 +140,33 @@ test('拒绝过期实例、错误 Compose 标签和生成路径链接，保护�
   assert.equal(rejected.status, 1, rejected.stderr)
   assert.match(rejected.stderr, /单链接普通文件/)
   assert.equal(readFileSync(outside, 'utf8'), '安全保留\n')
+})
+
+test('托管实例的凭据入口使用数据仓暂存并拒绝暂存链接', t => {
+  const f = fixture(t)
+  const { directory, repository } = f.input
+  const call = (target = directory) => spawnSync(process.execPath, [entry, 'secret'], {
+    input: JSON.stringify({ repository, directory: target, values: { FIXTURE_RUNTIME: 'updated' },
+      owner: { uid: process.geteuid?.() ?? 1000, gid: process.getegid?.() ?? 1000 } }),
+    env: { PATH: process.env.PATH, HOME: f.root, HEP_TEST_INSTANCE_REGISTRY: 'file' },
+    encoding: 'utf8', timeout: 15_000,
+  })
+  const missing = call()
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /实例登记缺失/)
+  const initial = f.call()
+  assert.equal(initial.status, 0, initial.stderr)
+  const updated = call()
+  assert.equal(updated.status, 0, updated.stderr)
+  assert.deepEqual(json(f.secret), { FIXTURE_RUNTIME: 'updated' })
+  assert.equal(statSync(f.secret).mode & 0o777, 0o600)
+  const work = join(repository, '.tmp/work')
+  assert.deepEqual(readdirSync(work), [])
+  assert.match(call(join(f.root, name)).stderr, /只能写入当前数据仓/)
+  rmSync(work, { recursive: true })
+  symlinkSync(f.root, work)
+  assert.match(call().stderr, /实体目录/)
+  assert.deepEqual(json(f.secret), { FIXTURE_RUNTIME: 'updated' })
 })
 
 test('业务私有 Patch 按 HOME 属主发布，新建才初始化心跳，重启保留已有设置', t => {

@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto'
-import { chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync,
+import { chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync,
   rmSync, writeFileSync, type Stats } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { platformServiceRoot, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, defaultAssetRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { InstancePortConflict, InstanceRegistry, instanceBelongsToWorkspace, instanceFileText, sitesConfig, workspaceId } from './evaluation-workspace.mts'
 import { execute } from './instance-execution.mts'
@@ -96,9 +96,9 @@ function restoreFiles(published: PublishedFile[]) {
   }
 }
 
-function applyInstanceFiles(directory: string, files: PublicationFile[], prepare: () => void, commit: () => void,
-  canRestore: (error: unknown) => boolean, scratchDirectory: string) {
-  const staging = mkdtempSync(join(scratchDirectory, 'operation-managed-launch-'))
+function applyInstanceFiles(repository: string, directory: string, files: PublicationFile[], prepare: () => void, commit: () => void,
+  canRestore: (error: unknown) => boolean) {
+  const staging = createWorkspaceOperation(repository, 'managed-launch', directory)
   const published: PublishedFile[] = []
   let committing = false
   let recoveryFailed = false
@@ -248,10 +248,9 @@ function verifyDirectory(directory: string) {
   if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) throw new Error('实例目录必须为当前登记的实体目录')
 }
 
-export function writeRuntimeEnvironment(directory: string, values: Record<string, string>, owner: Owner, repository?: string) {
+export function writeRuntimeEnvironment(repository: string, directory: string, values: Record<string, string>, owner: Owner) {
   verifyDirectory(directory)
-  applyInstanceFiles(directory, [secretFile(values, owner)], () => {}, () => {}, () => true,
-    repository ? workspaceScratchDirectory(repository, 'work') : directory)
+  applyInstanceFiles(repository, directory, [secretFile(values, owner)], () => {}, () => {}, () => true)
   return { written: true }
 }
 
@@ -275,13 +274,13 @@ export function publishManagedInstance(program: string, input: PublishRequest) {
   const manifest = webRegistration(input, registry.postgres, previous)
   const files = launchFiles(input)
   if (!registry.postgres) files.push({ name: 'instance.json', body: instanceFileText(manifest) })
-  applyInstanceFiles(directory, files, () => prepareBusinessHome(input, previous), () => { if (registry.postgres) registry.write(directory, manifest) }, error => {
+  applyInstanceFiles(repository, directory, files, () => prepareBusinessHome(input, previous), () => { if (registry.postgres) registry.write(directory, manifest) }, error => {
     if (error instanceof InstancePortConflict) return true
     try {
       const current = savedRegistration(registry, directory)
       return isDeepStrictEqual(current, previous) && !isDeepStrictEqual(current, manifest)
     } catch { return false }
-  }, workspaceScratchDirectory(repository, 'work'))
+  })
   return { registered: true }
 }
 
@@ -290,11 +289,23 @@ function readRequest() {
   catch { throw new Error('无法读取实例登记请求') }
 }
 
+function publishRuntimeEnvironment(program: string, request: { repository?: string; directory: string;
+  values: Record<string, string>; owner: Owner }) {
+  const repository = resolve(request.repository ?? defaultAssetRoot())
+  if (!workspaceId(repository) || request.directory !== managedInstanceDirectory(repository, basename(request.directory))) {
+    throw new Error('运行环境只能写入当前数据仓登记的实例目录')
+  }
+  verifyDirectory(request.directory)
+  const registration = savedRegistration(new InstanceRegistry(program, repository), request.directory)
+  if (!registration || !instanceBelongsToWorkspace(repository, registration)) throw new Error('运行环境的实例登记缺失或不属于当前数据仓')
+  return writeRuntimeEnvironment(repository, request.directory, request.values, request.owner)
+}
+
 if (import.meta.main) {
   try {
     const request = readRequest()
-    const result = process.argv[2] === 'secret' ? writeRuntimeEnvironment(request.directory, request.values, request.owner)
-      : publishManagedInstance(platformServiceRoot(resolve(import.meta.dirname, '../../../..')), request)
+    const program = platformServiceRoot(resolve(import.meta.dirname, '../../../..'))
+    const result = process.argv[2] === 'secret' ? publishRuntimeEnvironment(program, request) : publishManagedInstance(program, request)
     console.log(JSON.stringify(result))
   } catch (error) {
     console.error('DSH_INSTANCE_PUBLISH_ERROR:' + redactText((error as Error).message))

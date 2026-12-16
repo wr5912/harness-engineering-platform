@@ -313,7 +313,9 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
     writeFileSync(join(temporary, 'model.patch.yml'), modelPolicyPatch(contract.model_policy, localRoutes, { business: Boolean(business) }))
     writeFileSync(join(temporary, 'compose.yaml'), compose)
     const resolvedEnvironment = Object.hasOwn(contract, 'runtime_environment_values')
-    if (resolvedEnvironment) writeRuntimeEnvironment(temporary, {}, { uid: process.geteuid?.() ?? 1000, gid: process.getegid?.() ?? 1000 })
+    if (resolvedEnvironment) {
+      writeRuntimeEnvironment(input.repository, temporary, {}, { uid: process.geteuid?.() ?? 1000, gid: process.getegid?.() ?? 1000 })
+    }
     await preflightManagedLaunchCompose({ ...input, program, imageId: input.imageId ?? undefined, analysis: input.analysis ?? undefined,
       contract: { ...contract, image: contract.image ?? {} }, patchDirectory: temporary, pluginModules: input.pluginNodeModules, resolvedEnvironment }, signal)
   } finally { rmSync(temporary, { recursive: true, force: true }) }
