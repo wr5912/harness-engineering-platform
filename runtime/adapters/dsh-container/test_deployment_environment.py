@@ -40,6 +40,42 @@ def test_runtime_environment_has_no_cwd_or_transient_shell_dependency(dev, tmp_p
     assert dev.deployment_runtime_environment(tmp_path)["INSPECTION_ASSET_URL"] == "http://host.docker.internal:53001/api/v1/assets"
 
 
+def test_instance_secret_publishes_from_data_scratch(dev, tmp_path, monkeypatch):
+    monkeypatch.setattr(dev, "REPO", tmp_path)
+    directory = tmp_path / ".hep/state/instances/zz-test-scratch"
+    directory.mkdir(parents=True)
+    replace = os.replace
+    observed = []
+
+    def record(source, target):
+        observed.append(source)
+        replace(source, target)
+
+    monkeypatch.setattr(dev.os, "replace", record)
+    dev.write_runtime_environment(directory, {"FIXTURE": "updated"}, os.getuid(), os.getgid())
+    target = directory / dev.RUNTIME_ENV_SECRET_FILE
+    assert json.loads(target.read_text()) == {"FIXTURE": "updated"}
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert len(observed) == 1
+    work = tmp_path / ".tmp/work"
+    assert observed[0].parent.parent == work
+    assert list(work.iterdir()) == []
+    assert list(directory.iterdir()) == [target]
+
+
+def test_instance_secret_refuses_linked_data_scratch(dev, tmp_path, monkeypatch):
+    repository, outside = tmp_path / "data", tmp_path / "other"
+    directory = repository / ".hep/state/instances/zz-test-scratch"
+    directory.mkdir(parents=True)
+    outside.mkdir()
+    (repository / ".tmp").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(dev, "REPO", repository)
+    with pytest.raises(ValueError, match="实体目录"):
+        dev.write_runtime_environment(directory, {"FIXTURE": "blocked"}, os.getuid(), os.getgid())
+    assert list(directory.iterdir()) == []
+    assert list(outside.iterdir()) == []
+
+
 @pytest.mark.parametrize("mapping", ["[]", "null", "{BAD: 123}", "{'NOT=ENV': value}"])
 def test_runtime_environment_requires_native_environment_string_mapping(dev, tmp_path, mapping):
     configure(tmp_path, "runtimeEnvironment: " + mapping + "\n")

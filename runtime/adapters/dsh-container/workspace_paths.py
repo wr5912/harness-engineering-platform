@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from functools import cached_property, lru_cache
 from urllib.parse import unquote
@@ -23,16 +24,32 @@ def platform_service_root(program: Path) -> Path:
     return Path(configured).expanduser().resolve() if configured else program
 
 
-def _paths(*, data_root: Path | None = None) -> dict:
+def _run_paths(*flags: str, data_root: Path | None = None) -> str:
     env = dict(os.environ)
     node = env.get("HEP_NODE") or env.get("HARNESS_NODE") or _NODE
     if data_root is not None:
         env["HEP_DATA_ROOT"] = str(data_root)
-    command = [node, str(_SOURCE_ROOT / "platform/paths-cli.mts"), "--json"]
+    command = [node, str(_SOURCE_ROOT / "platform/paths-cli.mts"), *flags]
     result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
     if result.returncode:
         raise ValueError(result.stderr.strip() or "无法运行 hep paths --json")
-    return json.loads(result.stdout)
+    return result.stdout
+
+
+def _paths(*, data_root: Path | None = None) -> dict:
+    return json.loads(_run_paths("--json", data_root=data_root))
+
+
+@contextmanager
+def instance_scratch(root: Path, destination: Path | None = None):
+    flags = ["--instance-scratch", str(root.resolve(strict=True))]
+    if destination is not None:
+        flags.append(str(destination.absolute()))
+    directory = Path(json.loads(_run_paths(*flags)))
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory)
 
 
 def asset_root() -> Path:

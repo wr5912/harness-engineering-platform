@@ -44,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from instance_startup import EVALUATION_STARTUP_QUEUE_SECONDS
 from source_contract import CONTAINER_NATIVE_TASK, EXPERIMENT, IMAGE_LABEL_KEY, LOCK, REPO, effective_node, image_platform, instance_desired_source, locked_runtime_image, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
-from workspace_paths import InstancePortConflict, InstanceRegistry, business_source_identity, instance_belongs_to_workspace, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
+from workspace_paths import InstancePortConflict, InstanceRegistry, business_source_identity, instance_belongs_to_workspace, instance_scratch, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
 WEB_ADAPTER = ADAPTER.parent / "dsh-web"
@@ -554,18 +554,17 @@ def analysis_model_policy(agent_id: str, platform_policy: dict | None = None) ->
 
 def _atomic_replace(path: Path, data: bytes, *, mode: int | None = None,
                     owner: tuple[int, int] | None = None) -> None:
-    """以同目录临时文件原子替换文件，默认保留原权限。"""
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
+    """在数据仓暂存文件，核对目标同盘后原子发布，默认保留原权限。"""
+    with instance_scratch(REPO, path.parent) as stage:
+        temporary = stage / "content"
+        with temporary.open("xb") as stream:
             stream.write(data)
             if owner is not None and os.geteuid() == 0:
                 os.fchown(stream.fileno(), *owner)
-        os.chmod(temporary, mode if mode is not None else path.stat().st_mode & 0o777)
+            os.fchmod(stream.fileno(), mode if mode is not None else path.stat().st_mode & 0o777)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, path)
-    except Exception:
-        Path(temporary).unlink(missing_ok=True)
-        raise
 
 
 def create_harness(*args, **kwargs) -> dict:
@@ -875,16 +874,8 @@ INSTANCE_ENV_FILE = "hep-instance.env"
 
 
 def write_runtime_environment(directory: Path, environment: dict[str, str], uid: int, gid: int) -> None:
-    descriptor, temporary = tempfile.mkstemp(prefix=".runtime-environment-", dir=directory)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(environment, stream, ensure_ascii=False)
-            stream.write("\n")
-            if os.geteuid() == 0:
-                os.fchown(stream.fileno(), uid, gid)
-        os.replace(temporary, directory / RUNTIME_ENV_SECRET_FILE)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    body = (json.dumps(environment, ensure_ascii=False) + "\n").encode()
+    _atomic_replace(directory / RUNTIME_ENV_SECRET_FILE, body, mode=0o600, owner=(uid, gid))
 
 
 def existing_runtime_environment(args: argparse.Namespace, contract: dict,
@@ -3061,12 +3052,12 @@ def reload_one(args: argparse.Namespace) -> None:
     if launch.port is None:
         fail("实例缺少原端口，不能精确重载")
     # fixture 原始路径不属于实例登记；只重建已登记的显式映射，不回退到真实 MCP。
-    with tempfile.TemporaryDirectory(prefix="dsh-reload-") as temporary:
-        if manifest.get("mcp_fixture"):
+    with (instance_scratch(REPO) if manifest.get("mcp_fixture") else nullcontext()) as temporary:
+        if temporary is not None:
             fixture = manifest["mcp_fixture"]
             mapping = {"schema_version": 1, "mode": "mock", "connections": [
                 {key: value for key, value in connection.items() if key != "field"} for connection in fixture["connections"]]}
-            fixture_path = Path(temporary) / "fixture.json"
+            fixture_path = temporary / "fixture.json"
             fixture_path.write_text(json.dumps(mapping), encoding="utf-8")
             launch.mcp_fixture = str(fixture_path)
         if managed_preview:
@@ -3196,8 +3187,8 @@ def preflight_retained_compose(target: Path, name: str, rendered: bytes, retaine
         return json.loads(result.stdout)
 
     original = normalized(compose_command(target, name))
-    with tempfile.TemporaryDirectory(prefix=".retained-reload-", dir=target) as stage:
-        preflight = Path(stage) / "compose.yaml"
+    with instance_scratch(REPO) as stage:
+        preflight = stage / "compose.yaml"
         preflight.write_bytes(rendered)
         prospective = normalized(["docker", "compose", "--project-directory", str(target), "-p", project_name(name), "-f", str(preflight)])
     vols = prospective["services"]["dsh"]["volumes"]
@@ -3254,8 +3245,8 @@ def reload_retained_managed(args: argparse.Namespace) -> None:
             fail("未确认测试实例空闲；未复启实例")
         store.mkdir(exist_ok=True, mode=0o755)
         if not host.exists():
-            with tempfile.TemporaryDirectory(prefix=".preflight-", dir=store) as stage:
-                candidate = Path(stage) / "candidate"
+            with instance_scratch(REPO, store) as stage:
+                candidate = stage / "candidate"
                 retained_reload_helper("retained-managed.mts", {**spec, "destination": str(candidate)})
                 if host.resolve() != host or host.exists():
                     fail("保留目录在预检期间出现冲突；未复启实例")
@@ -3687,13 +3678,7 @@ def write_runtime_image_registry(state: dict) -> None:
         state.pop("verifiedById", None)
     state["updatedAt"] = datetime.now(timezone.utc).isoformat()
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".registry-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    _atomic_replace(path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode(), mode=0o600)
 
 
 def runtime_reference_prefix() -> str:
@@ -4006,10 +3991,8 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     receipt = {"name": args.name, "status": "switching", "previous": previous, "image": identity,
                "previous_manifest": manifest, "home_snapshot": home_snapshot, "activity": activity, "started_at": datetime.now(timezone.utc).isoformat()}
     def save_receipt():
-        temporary = receipt_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, receipt_path)
+        body = (json.dumps(receipt, ensure_ascii=False, indent=2) + "\n").encode()
+        _atomic_replace(receipt_path, body, mode=0o600)
     hold_runtime_image_reference(previous["image_id"])
     hold_runtime_image_reference(identity["image_id"])
     save_receipt()
@@ -5446,15 +5429,8 @@ def command_delete(args: argparse.Namespace) -> None:
                         business_command(["--preflight-unregister", str(REPO), name], {"manifest": manifest})
                 except subprocess.TimeoutExpired as error:
                     fail(f"实例 {name} 在删除预检时等待 {error.timeout:g} 秒超时，本项删除尚未开始，请稍后重试")
-                with tempfile.NamedTemporaryFile(dir=STATE_ROOT, prefix=".delete-", delete=False) as stream:
-                    temporary = Path(stream.name)
-                    try:
-                        stream.write(json.dumps({"instance_id": identity, "manifest": manifest}).encode())
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                        temporary.replace(pending)
-                    finally:
-                        temporary.unlink(missing_ok=True)
+                body = json.dumps({"instance_id": identity, "manifest": manifest}).encode()
+                _atomic_replace(pending, body, mode=0o600)
             report = (business_command(["--delete", str(REPO), name], timeout=None)
                       if manifest.get("business_control") else delete_instance(name, manifest))
             pending.unlink()
@@ -5568,8 +5544,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
                                               migrate_home=bool(getattr(args, "migrate_home", False)))
     if not MODEL_RUNTIME_HOST.is_file() or MODEL_RUNTIME_HOST.is_symlink():
         fail("模型授权插件尚未构建；请先运行 platform/plugin 的 pnpm run build")
-    with tempfile.TemporaryDirectory(prefix="dsh-dev-preflight-") as location:
-        root = Path(location)
+    with instance_scratch(REPO) as root:
         profile_modules = {}
         if not analysis_workspace:
             contract = prepare_harness_projection(dict(contract), root, copy_workspace=False)

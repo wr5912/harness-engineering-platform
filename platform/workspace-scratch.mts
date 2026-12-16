@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 
 type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed'
   | 'check-records' | 'check-quality' | 'check-baseline' | 'platform-state' | 'business-source' | 'managed-artifacts'
-  | 'docker-resources' | 'docker-buildx' | 'node-base-image' | 'web-build' | 'variant-draft' | 'write'
+  | 'docker-resources' | 'docker-buildx' | 'node-base-image' | 'web-build' | 'variant-draft' | 'write' | 'dsh-dev'
   | 'standalone-state' | 'model-policy' | 'asset-syntax'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
