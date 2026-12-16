@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { compositionVersionId, readCompositions, type Catalog, type CompositionConfig } from '../contracts/composition-catalog.ts'
-import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
+import { writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 
 type DraftInstance = { instanceId: string; sourceDigest: string }
 type DraftReference = {
