@@ -142,6 +142,7 @@ export function writeZipInstaller(directory: string, kind: 'platform' | 'agent',
     zipBootstraps.set(entry, zipBootstrap!)
   }
   const nodeEntry = kind === 'platform' ? 'install/offline/node/bin/node' : 'runtime/node/bin/node'
+  const scratchOwner = kind === 'agent' ? '/standalone' : ''
   const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : '"$media/dsh-dev" install "$@"'
   const platformNodeArchive = kind === 'platform' ? `elif zip_member 'install/offline/node/*.tar.xz' "$scratch/node.tar.xz" \\
   && tar -xJOf "$scratch/node.tar.xz" --wildcards '*/bin/node' > "$bundled" && [ -s "$bundled" ]; then
@@ -154,9 +155,37 @@ if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
 fi
 archive=$(realpath -- "$2"); shift 2
 case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
-scratch=$(mktemp -d)
+umask 077
+temporary_parent=
+requested=\${TMPDIR:-}
+case "$requested/" in
+  */.tmp/work/*)
+    if [ ! -d "$requested" ] || [ ! -O "$requested" ] || [ "$(realpath -e -- "$requested")" != "$requested" ]; then
+      echo '安装暂存须使用当前账户拥有的实体目录。' >&2; exit 2
+    fi
+    temporary_parent="$requested"
+    ;;
+esac
+if [ -z "$temporary_parent" ]; then
+  account=$(getent passwd "$(id -u)" | cut -d : -f 6)
+  if [[ "$account" != /* || "$account" = / ]] || [ ! -O "$account" ] || [ "$(realpath -e -- "$account")" != "$account" ]; then
+    echo '无法确认安装账户的实体主目录。' >&2; exit 2
+  fi
+  owner="$account${scratchOwner}"
+  temporary_parent="$owner/.tmp/work"
+  for directory in "$owner" "$owner/.tmp" "$temporary_parent"; do
+    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+      mkdir -m 700 -- "$directory" 2>/dev/null || [ -d "$directory" ] || exit 2
+    fi
+    if [ ! -d "$directory" ] || [ ! -O "$directory" ] || [ "$(realpath -e -- "$directory")" != "$directory" ]; then
+      echo '安装暂存路径须属于当前账户，且各级均为实体目录。' >&2; exit 2
+    fi
+  done
+fi
+scratch=$(mktemp -d -- "$temporary_parent/bootstrap-zip-XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 scratch=$(realpath -- "$scratch")
+export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 media="$scratch/media"
 bundled="$scratch/node"
 zip_member() {
