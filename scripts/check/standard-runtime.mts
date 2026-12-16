@@ -1,10 +1,10 @@
 import { join } from 'node:path'
 import { parse } from 'yaml'
-import { imageBuildFingerprint, imageInputDigests } from '../../runtime/adapters/dsh-container/image-identity.mts'
+import { imageBuildFingerprint, imageInputDigests } from '../../packages/runtime/hep-business-runtime/adapter/image-identity.mts'
 import { sharedRuntimeDeploymentErrors } from '../../packages/tooling/hep-deploy/deployment-environment.mts'
 import type { Check, Context, Finding } from './types.mts'
 
-const adapter = 'runtime/adapters/dsh-container/'
+const adapter = 'packages/runtime/hep-business-runtime/adapter/'
 const dockerfile = adapter + 'Dockerfile'
 const buildScript = adapter + 'build-image.sh'
 const deployConfig = 'config/deployment.yaml'

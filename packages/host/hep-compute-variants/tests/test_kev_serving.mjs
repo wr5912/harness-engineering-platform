@@ -11,7 +11,7 @@ import { ENCODING_LIMITS, HASH_CONTRACT, KEV_COMMIT, SERVING_ENV, emitKevServing
 const entrypoint = fileURLToPath(new URL('../contracts/kev-serving.ts', import.meta.url))
 const upstream = process.env.KEV_UPSTREAM_ROOT
 const python = process.env.HEP_LFX_PYTHON || process.env.HEP_PYTHON
-assert.ok(upstream && existsSync(join(upstream, 'kev/api.py')), '请通过 platform/test.sh test-research 准备并加载固定 KEV 源码')
+assert.ok(upstream && existsSync(join(upstream, 'kev/api.py')), '请通过 packages/tooling/hep-deploy/platform-support/test.sh test-research 准备并加载固定 KEV 源码')
 assert.ok(python, '请通过统一环境入口选择已有 Python Runtime')
 assert.equal(KEV_COMMIT, lockedKevRevision, 'Serving 与训练使用同一锁定 KEV 提交')
 const digest = value => createHash('sha256').update(value).digest('hex')

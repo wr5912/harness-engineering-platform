@@ -60,12 +60,12 @@ async function declaredEvaluationEntries(program: string) {
 export async function evaluationRunOwner() {
   const program = programRoot()
   const entries = await declaredEvaluationEntries(program)
-  const registration = entries?.registration ?? join(program, 'platform/store/evaluation-registration.mts')
+  const registration = entries?.registration ?? join(program, 'packages/tooling/hep-deploy/platform-support/store/evaluation-registration.mts')
   if (!entries && !await entryPresent(registration)) return
   const selected: EvaluationRegistration = await import(pathToFileURL(await selectedFile(program, registration)).href)
   const database = selected.evaluationDatabase(program)
   if (database) {
-    const legacy = join(program, 'platform/store/evaluation.mts')
+    const legacy = join(program, 'packages/tooling/hep-deploy/platform-support/store/evaluation.mts')
     return { database, staging: selected.evaluationStaging, program,
       async loadRuns(): Promise<EvaluationQueries> {
         const file = await selectedFile(program, entries?.runs ?? legacy)

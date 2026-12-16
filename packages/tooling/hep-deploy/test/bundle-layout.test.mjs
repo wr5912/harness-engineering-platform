@@ -47,7 +47,7 @@ test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役�
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(join(program, path), target)
   }
-  for (const path of ['platform/hep', 'apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json']) copy(path)
+  for (const path of ['packages/tooling/hep-deploy/platform-support/hep', 'apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json']) copy(path)
   const descriptorFile = join(root, 'apps/cli/package.json')
   const descriptor = JSON.parse(readFileSync(descriptorFile, 'utf8'))
   delete descriptor.exports['./evaluation-io']
@@ -81,7 +81,7 @@ test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役�
   assert.equal(programCliLayout(root), 'apps-cli-v2')
   let historicalRoutes = routes
   for (const name of domainImports) {
-    const oldEntry = join(root, `platform/store/${name}-cli.mts`)
+    const oldEntry = join(root, `packages/tooling/hep-deploy/platform-support/store/${name}-cli.mts`)
     mkdirSync(dirname(oldEntry), { recursive: true })
     writeFileSync(oldEntry, 'export {}\n')
     assert.throws(() => programCliLayout(root), { message: `CLI 的 ${name}.mts 入口缺件或同时含旧实现` })
@@ -90,7 +90,7 @@ test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役�
     writeFileSync(launcher, historicalRoutes)
   }
   assert.equal(programCliLayout(root), 'apps-cli-v2')
-  const old = join(root, 'platform/store/audit-import-cli.mts')
+  const old = join(root, 'packages/tooling/hep-deploy/platform-support/store/audit-import-cli.mts')
   mkdirSync(dirname(old), { recursive: true })
   writeFileSync(old, 'export {}\n')
   assert.throws(() => programCliLayout(root), /同时含旧实现/)
@@ -108,14 +108,14 @@ test('CLI 冷入口布局核对当前声明和文件，旧程序根可按原件�
   const launcher = join(root, 'apps/cli/hep.mts')
   const descriptor = join(root, 'apps/cli/package.json')
   mkdirSync(dirname(launcher), { recursive: true })
-  mkdirSync(join(root, 'platform/store'), { recursive: true })
-  writeFileSync(join(root, 'platform/hep'), '#!/bin/sh\nexec /apps/cli/hep\n', { mode: 0o755 })
+  mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
+  writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support/hep'), '#!/bin/sh\nexec /apps/cli/hep\n', { mode: 0o755 })
   writeFileSync(join(root, 'apps/cli/hep'), '#!/bin/sh\n', { mode: 0o755 })
   writeFileSync(join(root, 'apps/cli/retired-instance.mts'), 'export {}')
   writeFileSync(launcher, "join(PLATFORM_ROOT, 'paths-cli.mts')")
   writeFileSync(descriptor, '{}')
   const oldPaths = join(root, 'platform/paths-cli.mts')
-  const oldEvaluation = join(root, 'platform/store/evaluation-io-cli.mts')
+  const oldEvaluation = join(root, 'packages/tooling/hep-deploy/platform-support/store/evaluation-io-cli.mts')
   writeFileSync(oldPaths, 'export {}')
   writeFileSync(oldEvaluation, 'export {}')
   assert.equal(programCliLayout(root), 'apps-cli-v1')

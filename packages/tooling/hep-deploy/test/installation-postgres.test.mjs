@@ -18,7 +18,7 @@ import { prepareInstallationRelocation } from '../installation-relocation.mts'
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(fileURLToPath(new URL('../../../../', import.meta.url)))
-const { sql } = createRequire(new URL('../../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('kysely')
 
 function stagePostgresProjections(prefix) {
   const tool = join(prefix, 'packages/tooling/hep-deploy')
@@ -54,8 +54,8 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   const initialized = await initializeCorePostgres(prefix, data, image)
   assert.equal(initialized.status.state, 'ready')
   stagePostgresProjections(prefix)
-  mkdirSync(join(prefix, 'platform'))
-  symlinkSync(fileURLToPath(new URL('../../../../platform/store', import.meta.url)), join(prefix, 'platform/store'), 'dir')
+  mkdirSync(join(prefix, 'packages/tooling/hep-deploy/platform-support'))
+  symlinkSync(fileURLToPath(new URL('../platform-support/store', import.meta.url)), join(prefix, 'packages/tooling/hep-deploy/platform-support/store'), 'dir')
   const { source_digest: digest } = planInstanceImport(data)
   await importInstances(data, local.appUrlFile, digest)
   await activateInstanceDatabase(data, local.appUrlFile, digest)
@@ -119,8 +119,8 @@ test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作
   })
   assert.equal((await initializeCorePostgres(source.prefix, source.dataRoot, image)).status.state, 'ready')
   stagePostgresProjections(source.prefix)
-  mkdirSync(join(source.prefix, 'platform'))
-  symlinkSync(fileURLToPath(new URL('../../../../platform/store', import.meta.url)), join(source.prefix, 'platform/store'), 'dir')
+  mkdirSync(join(source.prefix, 'packages/tooling/hep-deploy/platform-support'))
+  symlinkSync(fileURLToPath(new URL('../platform-support/store', import.meta.url)), join(source.prefix, 'packages/tooling/hep-deploy/platform-support/store'), 'dir')
   const { source_digest: digest } = planInstanceImport(source.dataRoot)
   await importInstances(source.dataRoot, database.appUrlFile, digest)
   await activateInstanceDatabase(source.dataRoot, database.appUrlFile, digest)

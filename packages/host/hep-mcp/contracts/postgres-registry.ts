@@ -75,7 +75,7 @@ export async function reconcileMcpRegistry(root: string, file: string) {
 export async function loadMcpRegistryWriter(programRoot: string): Promise<typeof saveMcpRegistry> {
   const { file } = programPackageEntry(programRoot, {
     owner: 'packages/host/hep-mcp', specifier: './postgres-registry', target: './contracts/postgres-registry.ts',
-    historical: 'platform/store/mcp-credentials.mts', label: 'MCP 登记',
+    historical: 'packages/tooling/hep-deploy/platform-support/store/mcp-credentials.mts', label: 'MCP 登记',
   })
   const module = await import(pathToFileURL(file).href)
   if (typeof module.saveMcpRegistry !== 'function') throw new Error('MCP 登记缺少写入操作')

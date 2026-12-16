@@ -4,7 +4,7 @@ import { basename, join, sep } from 'node:path'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 import { declarationsRoot } from '../dsh/declarations.mts'
 import { candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
-import { installationClosure } from '../../../../runtime/adapters/dsh-container/runtime-packages.mjs'
+import { installationClosure } from '../../../runtime/hep-business-runtime/adapter/runtime-packages.mjs'
 
 type Candidate = { id: string; candidate: string; roots: string[]; rootExclusions: string[] }
 type Package = { version?: string; peerDependencies?: Record<string, string>; peerDependenciesMeta?: Record<string, { optional?: boolean }> }
@@ -12,7 +12,7 @@ const json = <T,>(path: string): T => JSON.parse(readFileSync(path, 'utf8'))
 
 /** 对等包版本取自标准依赖锁和锁定版 DSH 公开安装闭包。 */
 export function runtimePeerDependencyFindings(programRoot: string, candidates: Candidate[], lockedNode: Record<string, string>) {
-  const { satisfies } = createRequire(join(programRoot, 'platform/plugin/package.json'))('semver')
+  const { satisfies } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver')
   let dsh: string | undefined
   let closure: Map<string, string> | undefined
   const versions = new Map<string, string | undefined>()

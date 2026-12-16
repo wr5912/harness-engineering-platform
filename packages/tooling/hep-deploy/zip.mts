@@ -4,8 +4,8 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import { crc32 } from 'node:zlib'
-import yazl from '../../../platform/plugin/node_modules/yazl/index.js'
-import yauzl from '../../../platform/plugin/node_modules/yauzl/index.js'
+import yazl from './platform-support/plugin/node_modules/yazl/index.js'
+import yauzl from './platform-support/plugin/node_modules/yauzl/index.js'
 
 // Git bundle 内部已是压缩 pack，离线 tgz 也可直接存入 ZIP。
 const storedExtensions = /\.(?:bundle|tar|tgz|gz|xz|zip|png|jpg|woff2|br)$/

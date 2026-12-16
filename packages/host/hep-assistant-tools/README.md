@@ -16,4 +16,4 @@ H11 通过 H01 公开合同装载原生 DSH 模块、解析程序和本地工作
 | 仓库登记、来源身份与实际工作区切换 | [仓库登记](../../../tests/platform/hep-assistant-tools/assistant-repositories.test.mjs) |
 | 浏览器输入、访问范围与驱动回执 | [包内策略](tests/browser-policy.test.mjs) · [驱动集成](../../../tests/platform/hep-assistant-tools/assistant-browser.test.mjs) |
 
-从程序仓运行 `platform/test.sh test-plugin` 构建并执行插件回归。
+从程序仓运行 `packages/tooling/hep-deploy/platform-support/test.sh test-plugin` 构建并执行插件回归。

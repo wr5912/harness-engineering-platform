@@ -26,7 +26,7 @@ MCP 管理与组合发布（H03）。DSH 管理 Profile 按公开包名装载 `s
 
 单来源发布凭据和请求范围由 H03 管理装配持有。它按同一配置视图检查来源启用、请求范围和撤权。业务控制在执行请求时检查该范围，继续处理签名实例与 Session。每次装配拥有自己的来源请求状态，并随路由一起结束。 [发布授权合同](../../../docs/adr/0003-images-mcp.md)
 
-`platform/hep mcp probe [服务 ID] --json` 读取已启用服务的 OpenAPI 规范或 MCP 目录。探测仅进行发现。登记、分组和凭据的迁移及恢复见[存储架构](../../../docs/platform-design/03_存储架构与数据契约.md)。
+`packages/tooling/hep-deploy/platform-support/hep mcp probe [服务 ID] --json` 读取已启用服务的 OpenAPI 规范或 MCP 目录。探测仅进行发现。登记、分组和凭据的迁移及恢复见[存储架构](../../../docs/platform-design/03_存储架构与数据契约.md)。
 
 `./resource-address` 发布 [资源地址合同](contracts/resource-address.ts)。配置读取、浏览器和业务 Runtime 复用这个纯 TypeScript 文件。冷启动入口直接读取已声明的公开文件。
 
@@ -78,7 +78,7 @@ LFX Code 节点及其调用的业务函数、共用模块全部使用 Python。�
 
 宿主声明 `batch_item_failure` 时，H03 生成单项失败回执并复用节点摘要的脱敏和长度限制。LFX 原生 Worker 保持调度、结果顺序和取消语义。未声明该能力的宿主继续使用原有回执格式。
 
-[`./lfx-runtime-layout`](contracts/lfx-runtime-layout.ts) 从所选程序根定位 [LFX 原生资源](resources/lfx/)。Worker 启动、解释器准备、组合实现摘要和部署源快照使用同一位置。固定历史程序按本根的旧布局读取。在役旧制品仍通过 `platform/mcp/lfx/server.py` 链接启动 Worker，由 Python 从 H03 资源目录加载同目录模块。原生 Graph 的 [回归和夹具](tests/lfx/) 随本包维护。
+[`./lfx-runtime-layout`](contracts/lfx-runtime-layout.ts) 从所选程序根定位 [LFX 原生资源](resources/lfx/)。Worker 启动、解释器准备、组合实现摘要和部署源快照使用同一位置。固定历史程序按本根的旧布局读取。在役旧制品仍通过 `packages/tooling/hep-deploy/platform-support/mcp/lfx/server.py` 链接启动 Worker，由 Python 从 H03 资源目录加载同目录模块。原生 Graph 的 [回归和夹具](tests/lfx/) 随本包维护。
 
 冷启动合同由 `package.json` 的同名 `./contracts/<名称>.ts` 明确声明。类型解析、组合实现摘要和程序更新快照读取该声明。`C-DOC-04` 核对物理文件、命名和出口形式，业务制品的允许输入由 `C-DEP-01` 核对。
 
@@ -92,4 +92,4 @@ LFX Code 节点及其调用的业务函数、共用模块全部使用 Python。�
 
 提供方合同、工作流回执和 LFX Worker 行为随本包维护于 [tests](tests/)。依赖平台装配、原生会话或数据库的场景位于 [MCP 跨包测试](../../../tests/platform/hep-mcp/)。`test-composition-contract` 执行提供方合同，`test-composition-runtime` 执行冻结版本和实际 LFX Worker。`test-lfx-native` 由 Node 调度 Graph 和 Component 用例，使用工作区锁定的 LFX Python 引擎。数据库用例使用隔离 PostgreSQL。
 
-先从程序仓加载 `source ../tools/hep-env.sh --inherit`。可直接用 `node --experimental-transform-types --test tests/platform/hep-mcp/mcp.test.mjs` 验证当前源码。`platform/hep test test-plugin` 执行全量插件套件。
+先从程序仓加载 `source ../tools/hep-env.sh --inherit`。可直接用 `node --experimental-transform-types --test tests/platform/hep-mcp/mcp.test.mjs` 验证当前源码。`packages/tooling/hep-deploy/platform-support/hep test test-plugin` 执行全量插件套件。

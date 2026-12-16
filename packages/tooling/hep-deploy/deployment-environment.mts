@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-const { load } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('js-yaml') as { load(text: string): unknown }
+const { load } = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))('js-yaml') as { load(text: string): unknown }
 
 function mapping(value: unknown): value is Record<string, unknown> {
   if (value == null || typeof value !== 'object') return false

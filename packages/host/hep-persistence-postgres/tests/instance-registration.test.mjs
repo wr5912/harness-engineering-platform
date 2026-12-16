@@ -38,7 +38,7 @@ function currentRegistryFixture(t) {
   define(readerManifest, './instance-database', readerSource)
   define(writerManifest, './postgres-registry', writerSource)
   writeProgramFile(f.program, '.hep/state/config/hep-platform.env', `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credential}\n`)
-  writeProgramFile(f.program, 'platform/store/instances.mts', "throw new Error('current installation selected the legacy registry')")
+  writeProgramFile(f.program, 'packages/tooling/hep-deploy/platform-support/store/instances.mts', "throw new Error('current installation selected the legacy registry')")
   return { ...f, readPackage, writePackage, readerManifest, writerManifest, readerSource, writerSource, credential, define }
 }
 
@@ -67,7 +67,7 @@ test('冻结程序从公开源读取文件登记，同一函数可由冷宿主�
     const [program, data] = process.argv.slice(1)
     assert.equal(existsSync('node_modules'), false)
     assert.equal(existsSync('lib'), false)
-    assert.equal(existsSync('../../../platform/store/registration.mts'), false)
+    assert.equal(existsSync('../../../packages/tooling/hep-deploy/platform-support/store/registration.mts'), false)
     assert.equal(contract.postgresInstanceRegistry(program), false)
     assert.deepEqual(await contract.readInstanceRegistration(program, data, 'sample'), { source: 'file' })
     assert.equal(await contract.readInstanceRegistration(program, data, 'missing'), null)
@@ -106,8 +106,8 @@ test('PG 登记按指定程序选择后端，保留数据根与注入 reader 的
 
   const credential = join(pgProgram, 'fixture-database-url')
   writeFileSync(config, `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credential}\n`)
-  mkdirSync(join(pgProgram, 'platform/store'), { recursive: true })
-  writeFileSync(join(pgProgram, 'platform/store/instances.mts'), `
+  mkdirSync(join(pgProgram, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
+  writeFileSync(join(pgProgram, 'packages/tooling/hep-deploy/platform-support/store/instances.mts'), `
     import assert from 'node:assert/strict'
     export async function listInstances(dataRoot: string, file: string, name?: string) {
       assert.equal(dataRoot, ${JSON.stringify(f.data)})

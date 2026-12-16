@@ -18,7 +18,7 @@
 
 托管业务的启动提示和部署在线核验使用部署工具的 [业务就绪诊断](../../tooling/hep-deploy/business-readiness.mts)，按当前登记读取容器状态，再复用业务网关入口检查。模型投影回归调用托管 Runtime 的实际策略读取函数。
 
-托管 Web、SDK 和评测经 [模型 Hook](../../../runtime/adapters/dsh-container/managed-model-runtime.mts) 在原生流派发前检查模型策略。评测按 H06 的用量合同写可证实的原生回执，冻结 Hook 源码及实际挂载字节。
+托管 Web、SDK 和评测经 [模型 Hook](../../runtime/hep-business-runtime/adapter/managed-model-runtime.mts) 在原生流派发前检查模型策略。评测按 H06 的用量合同写可证实的原生回执，冻结 Hook 源码及实际挂载字节。
 
 `./route-projection` 提供与工作区、程序主机绑定的路由快照读取。H14 从 PostgreSQL 登记发布或失效快照时使用 `./route-projection-write`，由原实例域事务约束并发。输出采用原有 schema 1 和原子替换，保留路由所需字段。
 
@@ -26,4 +26,4 @@
 
 受控 SDK 登记从冻结 Harness 的 `dsh/managed/web-profile.seed.patch.yml` 读取显式 `nativeBusiness` 分组。预览绑定来源、机器主体、提供方和当前通过校验的原生只读组。提交重新核对同一选择。运行时从实例登记读取发布组和机器身份，使用当前 SDK 操作代次。
 
-从程序仓运行 `node packages/tooling/hep-deploy/dsh/typecheck.mts --package H07` 检查插件与公开 TypeScript 合同。`platform/test.sh test-plugin` 构建并执行插件回归。
+从程序仓运行 `node packages/tooling/hep-deploy/dsh/typecheck.mts --package H07` 检查插件与公开 TypeScript 合同。`packages/tooling/hep-deploy/platform-support/test.sh test-plugin` 构建并执行插件回归。

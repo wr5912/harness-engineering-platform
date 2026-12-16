@@ -31,12 +31,12 @@ test('语言门禁识别新增 Python 工具及无扩展名解释器入口', asy
     'examples/cross-framework/fixtures/agent-migration/agentscope/agent.py': 'import agentscope',
     'examples/cross-framework/fixtures/agent-migration/agentscope/version_tool.py': 'def total(): return 0',
     'examples/cross-framework/fixtures/agent-migration/agentscope/extra-tool.py': 'print(1)',
-    'platform/plugin/test/fixtures/agent-migration/agentscope/agent.py': 'import agentscope',
+    'packages/tooling/hep-deploy/platform-support/plugin/test/fixtures/agent-migration/agentscope/agent.py': 'import agentscope',
   })
   assert.deepEqual(findings.map(item => item.path),
     ['apps/cli/extra.py', 'tools/scan', 'mcp/tests/test-source.py', 'skills/example/scripts/scan-tool.py',
       'examples/cross-framework/fixtures/agent-migration/agentscope/extra-tool.py',
-      'platform/plugin/test/fixtures/agent-migration/agentscope/agent.py'])
+      'packages/tooling/hep-deploy/platform-support/plugin/test/fixtures/agent-migration/agentscope/agent.py'])
 })
 
 test('程序仓语言门禁在三个执行点核对已有 Python 文件的归属', async () => {
@@ -106,8 +106,8 @@ test('语言门禁阻断已迁移的预构建 Python 测试重新登记', async 
 })
 
 test('语言门禁阻断旧 LFX Python 冒烟重新登记，保留原生桥接', async () => {
-  const old = 'platform/mcp/lfx/smoke.py', current = 'tests/platform/hep-mcp/mcp-lfx-assets.test.mjs'
-  const legacy = 'platform/mcp/lfx/server.py', owned = 'packages/host/hep-mcp/resources/lfx/server.py'
+  const old = 'packages/tooling/hep-deploy/platform-support/mcp/lfx/smoke.py', current = 'tests/platform/hep-mcp/mcp-lfx-assets.test.mjs'
+  const legacy = 'packages/tooling/hep-deploy/platform-support/mcp/lfx/server.py', owned = 'packages/host/hep-mcp/resources/lfx/server.py'
   const findings = await check('L', { [old]: 'import lfx', [current]: 'export {}', [legacy]: 'import lfx', [owned]: 'import lfx' })
   assert.deepEqual(findings.map(item => item.path), [old, legacy])
 })
@@ -115,7 +115,7 @@ test('语言门禁阻断旧 LFX Python 冒烟重新登记，保留原生桥接',
 test('提交点按暂存内容核对 LFX 兼容链接，日常检查按工作树核对', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-lfx-language-boundary-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const legacy = 'platform/mcp/lfx/server.py', owned = 'packages/host/hep-mcp/resources/lfx/server.py'
+  const legacy = 'packages/tooling/hep-deploy/platform-support/mcp/lfx/server.py', owned = 'packages/host/hep-mcp/resources/lfx/server.py'
   const relativeTarget = '../../../' + owned
   const oldPath = join(root, legacy)
   const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args])
@@ -140,7 +140,7 @@ test('已退役的 LFX 模块和依赖锁禁止恢复为链接', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-lfx-retired-links-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const files = ['hep_lfx.py', 'requirements.txt']
-  const historical = 'platform/mcp/lfx/', owner = 'packages/host/hep-mcp/resources/lfx/'
+  const historical = 'packages/tooling/hep-deploy/platform-support/mcp/lfx/', owner = 'packages/host/hep-mcp/resources/lfx/'
   const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args])
   git('init', '-q')
   mkdirSync(join(root, historical), { recursive: true })
@@ -158,11 +158,11 @@ test('已退役的 LFX 模块和依赖锁禁止恢复为链接', async t => {
 })
 
 test('语言门禁禁止管理入口复接 Python 实例启动，保留独立部署的 TypeScript 入口', async () => {
-  const root = 'runtime/adapters/dsh-container/'
+  const root = 'packages/runtime/hep-business-runtime/adapter/'
   const files = { [root + 'managed-instance-up.mts']: 'export {}',
-    'apps/cli/hep.mts': "join(root, 'runtime/adapters/dsh-container/dsh-dev')",
-    'packages/host/hep-instances/src/rpc.ts': "join(root, 'runtime/adapters/dsh-container', 'dsh-dev')",
-    'packages/host/hep-instances/src/operations.ts': "join(root, 'runtime/adapters/dsh-container/dsh-dev')",
+    'apps/cli/hep.mts': "join(root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev')",
+    'packages/host/hep-instances/src/rpc.ts': "join(root, 'packages/runtime/hep-business-runtime/adapter', 'dsh-dev')",
+    'packages/host/hep-instances/src/operations.ts': "join(root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev')",
     [root + 'managed-instance-reload.mts']: 'await runManagedInstanceUp()',
     'packages/tooling/hep-deploy/agent/runtime/compact.mts': "join(runtime, 'dsh-dev.mts')",
   }
@@ -171,7 +171,7 @@ test('语言门禁禁止管理入口复接 Python 实例启动，保留独立部
 })
 
 test('语言门禁阻断旧 Python 实例程序、路径辅助和内部回归复活，即使这些文件不可执行', async () => {
-  const prefix = 'runtime/adapters/dsh-container/'
+  const prefix = 'packages/runtime/hep-business-runtime/adapter/'
   const pairs = [
     [prefix + 'dsh-dev', prefix + 'managed-instance-up.mts'],
     [prefix + 'source_contract.py', prefix + 'source-contract.mts'],
@@ -189,7 +189,7 @@ test('语言门禁阻断旧 Python 实例程序、路径辅助和内部回归复
 })
 
 test('DSH 运行适配目录拒绝任何新增 Python 模块和解释器入口', async () => {
-  const root = 'runtime/adapters/dsh-container/'
+  const root = 'packages/runtime/hep-business-runtime/adapter/'
   for (const point of ['H', 'L', 'B'] as const) {
     const findings = await check(point, {
       [root + 'compat.py']: '', [root + 'fallback-tool']: '#!/usr/bin/python3\npass',
@@ -200,7 +200,7 @@ test('DSH 运行适配目录拒绝任何新增 Python 模块和解释器入口',
 })
 
 test('语言门禁阻断旧 KEV 数据工具、测试、资源和 Python 原件恢复至旧址', async () => {
-  const directory = 'runtime/research/kev-data/'
+  const directory = 'packages/host/hep-compute-variants/tools/kev-data/'
   const files = ['kev_trace.py', 'dataset.py', 'dataset-compile.mts', 'audit-dataset.mts', 'split-dataset.mts',
     'tests/synthetic-snapshot.mts', 'assets/security-routing-contract.json', 'upstream/split_data.py'].map(path => directory + path)
   const sources = Object.fromEntries(files.map(path => [path, 'restored']))
@@ -212,7 +212,7 @@ test('语言门禁阻断旧 KEV 数据工具、测试、资源和 Python 原件�
 })
 
 test('语言门禁阻断 KEV 只读轨迹的三个旧文件恢复装载', async () => {
-  const directory = 'runtime/research/kev-data/'
+  const directory = 'packages/host/hep-compute-variants/tools/kev-data/'
   const retired = ['kev_trace.py', 'trace_adapter.py', 'security_routing.py'].map(path => directory + path)
   const sources = Object.fromEntries(retired.map(path => [path, 'pass']))
   sources['packages/host/hep-compute-variants/contracts/trace-samples.ts'] = 'export {}'

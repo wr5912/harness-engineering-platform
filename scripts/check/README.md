@@ -1,6 +1,6 @@
 # 仓库检查
 
-五仓入口为 `tools/hep-lab check`，程序仓入口为 `platform/hep check`。`--changed` 缩小文件扫描范围，棘轮仍按整仓计数。`--json` 提供门禁发现的位置和每项耗时。`--strict` 立即按规则模式处理发现的问题。
+五仓入口为 `tools/hep-lab check`，程序仓入口为 `packages/tooling/hep-deploy/platform-support/hep check`。`--changed` 缩小文件扫描范围，棘轮仍按整仓计数。`--json` 提供门禁发现的位置和每项耗时。`--strict` 立即按规则模式处理发现的问题。
 
 `--inventory` 在 L 执行点盘点命中并保留门禁判定和退出码。报告包含未豁免命中、有效豁免覆盖和过期豁免登记。加 `--json` 可查看各文件计数、逐条位置、棘轮基线、检查器版本和工作树摘要。盘点期间工作树摘要变化会报错。盘点不写入棘轮基线。
 
@@ -23,7 +23,7 @@ tools/hep-lab platform check --inventory --strict --id C-REV-01 \
 pnpm --dir scripts/check install --frozen-lockfile
 scripts/check/bootstrap-gitleaks.sh
 scripts/check/bootstrap-quality.sh
-platform/hep check --json
+packages/tooling/hep-deploy/platform-support/hep check --json
 ```
 
 打包机可预缓存已锁定的 pnpm 依赖并追加 `--offline`。gitleaks 按系统和架构验证完整制品 SHA-256 后写入 `.hep/state/check-tools/`。现场预备的 gitleaks 可由 `HEP_GITLEAKS` 指定。
@@ -40,11 +40,11 @@ platform/hep check --json
 
 需要登记阶段性例外时，编辑对应仓库的 `.hep/check-exemptions.yaml`。每条记录包含检查 `id`、匹配 `path`、说明 `reason` 和 `expires` 日期，期限最多 30 天。扫描日志、证据与纠错记录时只报告路径、行号和规则类型。
 
-检查回归由平台 `hep test test-runtime` 发现，也可单独执行 `node --test platform/test/governance-check.test.mjs`。
+检查回归由平台 `hep test test-runtime` 发现，也可单独执行 `node --test packages/tooling/hep-deploy/platform-support/test/governance-check.test.mjs`。
 
 ## 变异抽样
 
-从隔离检出的程序仓根目录，用本机已准备的 Stryker 9.4.0 运行 `stryker run platform/test/stryker.config.mjs`。`HEP_MUTATION_SAMPLE` 选择样本，缺省使用 `paths-env`。每组先运行所选原版测试，再变异指定源码范围。确认原版用例实际执行且通过，记录 JSON 中的杀死、存活、超时与异常。 [Stryker 配置](https://stryker-mutator.io/docs/stryker-js/configuration/)
+从隔离检出的程序仓根目录，用本机已准备的 Stryker 9.4.0 运行 `stryker run packages/tooling/hep-deploy/platform-support/test/stryker.config.mjs`。`HEP_MUTATION_SAMPLE` 选择样本，缺省使用 `paths-env`。每组先运行所选原版测试，再变异指定源码范围。确认原版用例实际执行且通过，记录 JSON 中的杀死、存活、超时与异常。 [Stryker 配置](https://stryker-mutator.io/docs/stryker-js/configuration/)
 
 | 样本 | 变异范围 | 现有测试 | 杀死 / 存活 / 超时 |
 | --- | --- | --- | --- |
@@ -54,11 +54,11 @@ platform/hep check --json
 | `mcp-client-core` | MCP 服务身份与名称重复检验 | `mcp-group-v2.test.mjs` 从源码构建并连接本机模拟服务 | 5 / 5 / 0 |
 | `mcp-target-identity` | MCP v2 分组目标摘要的重复服务拒绝 | `mcp-group-v2.test.mjs` 的正常分组和旧 v1/新 v2 兼容边界 | 8 / 0 / 0 |
 
-安装组使用 `HEP_PYTHON` 指定已选定的解释器。Store 组须设置 `HEP_TEST_POSTGRES_IMAGE` 为本机已缓存的 PostgreSQL 17 镜像，Compose 不拉取镜像，测试使用独立工作区与环回端口。Store 组从沙箱中的 H14 `resources/migrations/` 读取 SQL，并使用已准备的 H14 `node_modules` 解析 PostgreSQL 依赖和 H01 合同。Store 和 MCP 组均使用 `platform/plugin/node_modules`，这些依赖目录须为实体目录，供 Stryker 链接到沙箱。JSON 回执位于 `reports/mutation/`，缺省组写入 `mutation.json`，其余以样本名称命名。
+安装组使用 `HEP_PYTHON` 指定已选定的解释器。Store 组须设置 `HEP_TEST_POSTGRES_IMAGE` 为本机已缓存的 PostgreSQL 17 镜像，Compose 不拉取镜像，测试使用独立工作区与环回端口。Store 组从沙箱中的 H14 `resources/migrations/` 读取 SQL，并使用已准备的 H14 `node_modules` 解析 PostgreSQL 依赖和 H01 合同。Store 和 MCP 组均使用 `packages/tooling/hep-deploy/platform-support/plugin/node_modules`，这些依赖目录须为实体目录，供 Stryker 链接到沙箱。JSON 回执位于 `reports/mutation/`，缺省组写入 `mutation.json`，其余以样本名称命名。
 
 平台构建读取 H03 的 TypeScript 分派入口。旧变异抽样回执使用过专用格式补丁，按原回执复核历史批次。
 
-当前工作区路径和实例归属通过 `node --test platform/plugin/test/workspace-paths.test.mjs` 验证。用例运行 TypeScript 路径 API 与公开 CLI，覆盖分离的程序和数据根、来源归属、历史根、路径别名及无效定位文件。
+当前工作区路径和实例归属通过 `node --test packages/tooling/hep-deploy/platform-support/plugin/test/workspace-paths.test.mjs` 验证。用例运行 TypeScript 路径 API 与公开 CLI，覆盖分离的程序和数据根、来源归属、历史根、路径别名及无效定位文件。
 
 历史工作区变异抽样使用 mutmut 3.6.0 对原 Python `instance_belongs_to_workspace` 变异，杀死 39/74 个，35 个存活。固定提交 `778bcb44a914deb7de0f652bd4153b6904ad78a2` 保存当时的 `platform/check/mutmut.toml` 配置。该结果保留为 Python 版本的历史记录。
 

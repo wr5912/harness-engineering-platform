@@ -59,7 +59,7 @@ export function platformServiceRoot(program?: string, environment = process.env)
 export function sourceCatalogPath(dataRoot: string): string {
   const current = join(dataRoot, 'config/sources.json')
   if (existsSync(current) || existsSync(join(dataRoot, 'workspace.json'))) return current
-  return join(dataRoot, 'runtime/adapters/dsh-container/sources.json')
+  return join(dataRoot, 'packages/runtime/hep-business-runtime/adapter/sources.json')
 }
 
 export function workspaceLocator(environment = process.env): string {

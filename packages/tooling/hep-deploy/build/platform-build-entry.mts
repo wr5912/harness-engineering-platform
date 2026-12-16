@@ -5,7 +5,7 @@ import { programPackageExports } from '../../../host/hep-context/contracts/progr
 const owner = 'packages/tooling/hep-deploy'
 const specifier = './platform-bundles'
 const current = './build/platform-bundles.mts'
-const buildDirectory = 'platform/plugin'
+const buildDirectory = 'packages/tooling/hep-deploy/platform-support/plugin'
 const historical = `${buildDirectory}/build.mjs`
 
 export function platformBuildEntry(programRoot: string) {

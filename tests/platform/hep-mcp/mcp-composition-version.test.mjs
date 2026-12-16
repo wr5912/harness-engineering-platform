@@ -346,7 +346,7 @@ async function sdkSignedFixture(t) {
     "export { createPublishedCompositionClient } from '../../packages/host/hep-mcp/src/composition-protocol.ts'",
     "export { createSdkPublishedReadFromConfiguration } from '@harness-engineering-platform/hep-mcp/sdk-published-read'",
     "export { createStandaloneSignedCompositionClient } from '../../packages/host/hep-mcp/src/sdk-standalone-signed.ts'",
-    "export { openStandaloneSdkPublication } from '../../runtime/adapters/dsh-container/standalone-sdk-publication.mts'",
+    "export { openStandaloneSdkPublication } from '../../packages/runtime/hep-business-runtime/adapter/standalone-sdk-publication.mts'",
     "export { probeMcpContract } from '../../packages/host/hep-mcp/src/contract-probe.ts'",
     "export { configureBusinessControlStateRoot, managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'",
   ].join('\n'), { define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify(hash.digest('hex')) } }))

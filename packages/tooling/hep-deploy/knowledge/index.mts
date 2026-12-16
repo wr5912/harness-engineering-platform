@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { DocumentParseError, parseDocument } from '@harness-engineering-platform/hep-document-parser/parse'
 import { runtimeModule } from '../../../host/hep-context/contracts/dsh-runtime.ts'
 
-const runtimeManifest = fileURLToPath(new URL('../../../../platform/plugin/package.json', import.meta.url))
+const runtimeManifest = fileURLToPath(new URL('../platform-support/plugin/package.json', import.meta.url))
 
 export interface KnowledgeRoot { root: string; label: string; include?: string[] }
 export interface KnowledgeReference { source: string; line: number; url: string; kind: 'document' | 'service' | 'asset' | 'ambiguous'; required: boolean }

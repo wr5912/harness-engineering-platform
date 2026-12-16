@@ -1,7 +1,7 @@
 import { defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { dshSourceLockPath, readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import { readStrictJson } from '../../host/hep-context/contracts/strict-json.ts'
-import { verifyRuntimeDshVersion } from '../../../runtime/adapters/dsh-container/instance-execution.mts'
+import { verifyRuntimeDshVersion } from '../../runtime/hep-business-runtime/adapter/instance-execution.mts'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -11,15 +11,15 @@ import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Arch } from './manifest.mts'
 import { listInstanceRegistrationEntries, listInstanceRegistrations, postgresInstanceRegistry } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
-import { acquireManagedInstanceLock, confirmInheritedManagedInstanceLock } from '../../../runtime/adapters/dsh-container/managed-instance-host-lock.mts'
-import { runtimeRoleLabel } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
-import type { RuntimeRole } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
+import { acquireManagedInstanceLock, confirmInheritedManagedInstanceLock } from '../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts'
+import { runtimeRoleLabel } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
+import type { RuntimeRole } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
-import { readRuntimeImage } from '../../../runtime/adapters/dsh-container/runtime-image-inspection.mts'
-import { IMAGE_LABEL_KEY } from '../../../runtime/adapters/dsh-container/source-contract.mts'
+import { readRuntimeImage } from '../../runtime/hep-business-runtime/adapter/runtime-image-inspection.mts'
+import { IMAGE_LABEL_KEY } from '../../runtime/hep-business-runtime/adapter/source-contract.mts'
 import { loadSwitchTarget, readSwitchReceipt, switchLockedRuntimeInstance,
-  type SwitchOperations, type SwitchPrevious, type SwitchRequest } from '../../../runtime/adapters/dsh-container/managed-instance-switch.mts'
+  type SwitchOperations, type SwitchPrevious, type SwitchRequest } from '../../runtime/hep-business-runtime/adapter/managed-instance-switch.mts'
 
 export interface RuntimeImageRecord {
   id: string
@@ -48,7 +48,7 @@ interface RuntimeImageState {
   updatedAt?: string
 }
 
-const statePath = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'runtime-images/registry.json')
+const statePath = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'artifacts/runtime-images/registry.json')
 const proofDirectory = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'runtime-images/proofs')
 const internalTag = (tag: string) => /^hep-runtime-(reference|cache|prune):/.test(tag)
 const visibleTags = (info: ImageInfo) => (info.repoTags ?? []).filter(tag => !internalTag(tag))
@@ -146,7 +146,7 @@ function workspaceReadinessSelection(dataRoot: string): ReadinessSelection | und
 }
 
 async function defaultReadinessSelection(programRoot: string, targetPlatform: string, signal: AbortSignal): Promise<ReadinessSelection> {
-  const identity = join(resolve(programRoot), 'runtime/adapters/dsh-container/image-identity.mts')
+  const identity = join(resolve(programRoot), 'packages/runtime/hep-business-runtime/adapter/image-identity.mts')
   const { stdout } = await execute(process.execPath, [identity, '--image-identity-for', targetPlatform], { signal, maxBuffer: 128 * 1024 })
   const { tag, fingerprint } = JSON.parse(stdout) as { tag: string; fingerprint: string }
   if (typeof tag !== 'string' || !tag || typeof fingerprint !== 'string') throw new Error('标准 Runtime 镜像来源缺少标签或构建指纹')

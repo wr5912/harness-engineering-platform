@@ -9,7 +9,7 @@ export function copyPostgresImage(staging: string, arch: Arch, assets: string): 
   const program = join(staging, bundlePaths.program)
   const locks = [
     join(program, 'packages/tooling/hep-deploy/postgres-image.lock.json'),
-    join(program, 'platform/store/postgres-image.lock.json'),
+    join(program, 'packages/tooling/hep-deploy/platform-support/store/postgres-image.lock.json'),
   ].filter(existsSync)
   if (locks.length > 1) throw new Error('同一程序快照只能包含一个 PostgreSQL 镜像来源锁')
   const [lockPath] = locks

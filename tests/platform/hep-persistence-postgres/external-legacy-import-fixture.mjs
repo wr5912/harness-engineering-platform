@@ -10,7 +10,7 @@ import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-
 import { backupWorkspaceDatabase } from '@harness-engineering-platform/hep-deploy/postgres-archive'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 
-const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 export async function verifyExternalLegacyImport(adminFile, appFile, image) {

@@ -67,7 +67,7 @@ export function findRetiredPluginArtifacts(hasPath: (path: string) => boolean, p
 }
 
 export function assertRetiredPluginArtifactsAbsent(programRoot: string): void {
-  const remaining = findRetiredPluginArtifacts(path => Boolean(lstatSync(join(programRoot, 'platform/plugin', path), { throwIfNoEntry: false })), programRoot)
+  const remaining = findRetiredPluginArtifacts(path => Boolean(lstatSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path), { throwIfNoEntry: false })), programRoot)
   if (remaining.length) throw new Error(`当前程序携带退役插件制品：${remaining.join('、')}`)
 }
 

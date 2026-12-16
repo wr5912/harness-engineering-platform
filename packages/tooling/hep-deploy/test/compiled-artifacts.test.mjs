@@ -57,10 +57,10 @@ test('打包端从冻结源码生成插件和扩展，记录相对输出且不�
   const f = fixture(t)
   const directory = 'packages/host/hep-branding', outputPath = directory + '/lib/index.js'
   const pkg = '@harness-engineering-platform/hep-branding', source = directory + '/src/index.ts'
-  f.write(join(f.program, 'platform/plugin/catalog.json'), JSON.stringify({
+  f.write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), JSON.stringify({
     packages: { [pkg]: directory }, nodes: [{ id: 'H13', name: 'hep-branding', package: pkg, source, output: outputPath }],
   }))
-  f.write(join(f.program, 'platform/plugin/package.json'), JSON.stringify({ exports: { './host-context': './lib/support-host-context.js' } }))
+  f.write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({ exports: { './host-context': './lib/support-host-context.js' } }))
   f.write(join(f.program, 'packages/tooling/hep-deploy/package.json'), JSON.stringify({
     exports: { './platform-bundles': './build/platform-bundles.mts' },
   }))
@@ -68,14 +68,14 @@ test('打包端从冻结源码生成插件和扩展，记录相对输出且不�
   f.write(join(f.program, source), 'export const feature = "branding"')
   f.write(join(f.program, 'packages/tooling/hep-deploy/build/platform-bundles.mts'), `import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';import {dirname} from 'node:path';
 const program = new URL('../../../../', import.meta.url);
-const plugin = new URL('platform/plugin/', program);
+const plugin = new URL('packages/tooling/hep-deploy/platform-support/plugin/', program);
 for(const file of ['lib/composition-source-index.json', 'lib/support-host-context.js', 'business/mcp-manager.js',
  'lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json',
- '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']){const target=new URL(file,plugin);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export {};\\n')}
+ '../../apps/web/dsh-adapter/lib/platform-webserver.mjs']){const target=new URL(file,plugin);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export {};\\n')}
 const source = new URL('${source}', program);
 const branding = new URL('${outputPath}', program);
 if (existsSync(source)) { mkdirSync(dirname(branding.pathname), {recursive:true}); writeFileSync(branding, readFileSync(source)); }`)
-  mkdirSync(join(f.program, 'platform/plugin/node_modules'))
+  mkdirSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   f.write(join(f.program, 'platform/extensions/entries.json'), JSON.stringify({ 'fixture-extension': 'platform/extensions/fixture/build.mjs' }))
   const advice = 'export const label = "固定离线报告"'
   const specifier = '@hep-extension/report-advice'
@@ -92,26 +92,26 @@ if (existsSync(source)) { mkdirSync(dirname(branding.pathname), {recursive:true}
   f.write(join(f.program, 'platform/extensions/fixture/build.mjs'), `import {mkdirSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';import {join} from 'node:path';
 import {businessModule} from ${JSON.stringify(moduleSource)};
 const registered=businessModule(process.env.HARNESS_ASSET_ROOT,${JSON.stringify(specifier)});
-const output=join(process.env.HARNESS_ASSET_ROOT,'.hep/state/mcp/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),readFileSync(registered.file,'utf8')+';'+ 'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'platform/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
+const output=join(process.env.HARNESS_ASSET_ROOT,'.hep/state/mcp/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),readFileSync(registered.file,'utf8')+';'+ 'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'packages/tooling/hep-deploy/platform-support/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
   const previousMask = process.umask(0o077)
   let outputs
   try { outputs = compileProgramArtifacts(f.program, f.data) }
   finally { process.umask(previousMask) }
   assert.deepEqual(outputs, [{ id: 'fixture-extension', output: '.hep/state/mcp/build-cache/frozen-output' }])
-  for (const path of ['platform/plugin/lib', 'platform/plugin/business', 'runtime/adapters/dsh-web/lib', directory + '/lib']) {
+  for (const path of ['packages/tooling/hep-deploy/platform-support/plugin/lib', 'packages/tooling/hep-deploy/platform-support/plugin/business', 'apps/web/dsh-adapter/lib', directory + '/lib']) {
     assert.equal(statSync(join(f.program, path)).mode & 0o777, 0o755)
   }
-  assert.equal(statSync(join(f.program, 'platform/plugin/business/mcp-manager.js')).mode & 0o777, 0o644)
+  assert.equal(statSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/business/mcp-manager.js')).mode & 0o777, 0o644)
   const output = join(f.data, outputs[0].output)
   const extension = await import(pathToFileURL(join(output, 'plugin.js')).href)
   assert.equal(extension.default, '冻结的数据源码')
   assert.equal(extension.label, '固定离线报告')
   assert.equal(existsSync(join(output, 'node_modules')), false)
-  assert.ok(existsSync(join(f.program, 'platform/plugin/node_modules')))
+  assert.ok(existsSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')))
   const branding = await import(pathToFileURL(join(f.program, outputPath)).href)
   assert.equal(branding.feature, 'branding')
   assert.equal(statSync(join(f.program, outputPath)).mode & 0o777, 0o644)
-  const obsolete = join(f.program, 'platform/plugin/lib/client.js')
+  const obsolete = join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/client.js')
   f.write(obsolete, 'export {}\n')
   assert.throws(() => compileProgramArtifacts(f.program, f.data), /携带退役插件制品.*lib\/client\.js/)
   rmSync(obsolete)
@@ -141,7 +141,7 @@ else process.stdout.write(output + '\\n');`)
   const result = locate()
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout.trim(), output)
-  assert.equal(existsSync(join(f.program, 'platform/plugin/node_modules')), false)
+  assert.equal(existsSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')), false)
   assert.equal(existsSync(join(f.data, 'mcp/compositions.json')), false)
   rmSync(join(output, 'plugin.js'))
   const missing = locate()

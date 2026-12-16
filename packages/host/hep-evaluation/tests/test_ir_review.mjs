@@ -16,7 +16,7 @@ import { answersReadback, inputOf, IR_REVIEW_FRAGMENT_CHARACTERS, materialComman
 // 本测试只替换HTTP/WS服务边界；实际运行公开DSH Node客户端、原生mux和分页协议。
 // 所有账户、事件和模型身份均为合成材料，不构成真实18120的复核证据。
 const helper = fileURLToPath(new URL('../contracts/ir-review.ts', import.meta.url)), session = 'synthetic-ir-review-session'
-const historicalHelper = fileURLToPath(new URL('../../../../runtime/research/ir-review.mts', import.meta.url))
+const historicalHelper = fileURLToPath(new URL('../../hep-compute-variants/tools/ir-review.mts', import.meta.url))
 const model = { provider: 'synthetic-provider', model: 'synthetic-review-model', reasoningEffort: 'high' }
 const gatewayRequire = createRequire(runtimeRequire('@deepseek-ai/dsh-api-gateway').resolve('@deepseek-ai/dsh-api-gateway'))
 const { WebSocketServer } = (await import(pathToFileURL(gatewayRequire.resolve('ws')).href)).default

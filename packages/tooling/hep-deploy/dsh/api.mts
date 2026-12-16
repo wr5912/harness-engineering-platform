@@ -4,7 +4,10 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { standardNodeModulesRoot } from '../standard-dependencies.mts'
-import { managedBusinessOutputs } from '../business-build.mts'
+import { businessBuilds, managedBusinessOutputs, workspaceCandidates } from '../business-build.mts'
+import { businessPluginDirectory } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { preparedBuildNpm } from '../build/build-npm.mts'
+import { run } from '../fsutil.mts'
 import { sha256File } from '../manifest.mts'
 import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
 import { dshSourceLockFile, readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
@@ -80,12 +83,12 @@ function importedDsh(ts: typeof import('typescript'), input: string) {
 }
 
 function typeMap(programRoot: string, exports: Record<string, string[]>) {
-  const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
-  const modules = join(programRoot, 'platform/plugin/node_modules')
+  const require = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
+  const modules = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const standard = standardNodeModulesRoot(programRoot, arch)
-  const standardManifest = json<{ dependencies?: Record<string, string> }>(join(programRoot, 'runtime/adapters/dsh-container/standalone-deps/package.json'))
-  const programManifest = json<{ dependencies?: Record<string, string>, peerDependencies?: Record<string, string> }>(join(programRoot, 'platform/plugin/package.json'))
+  const standardManifest = json<{ dependencies?: Record<string, string> }>(join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json'))
+  const programManifest = json<{ dependencies?: Record<string, string>, peerDependencies?: Record<string, string> }>(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
   const mapped: Record<string, string[]> = { ...exports,
     '@harness-platform/workflow-runtime': [join(programRoot, 'packages/host/hep-engineering/src/workflow-runtime.ts')] }
   for (const dependency of Object.keys({ ...programManifest.peerDependencies, ...programManifest.dependencies, ...standardManifest.dependencies })) {
@@ -206,7 +209,7 @@ function compileBusiness(
 function platformTypeProject(programRoot: string) {
   const current = join(programRoot, 'tsconfig.platform.json')
   return existsSync(current) || existsSync(join(programRoot, 'tsconfig.base.json'))
-    ? current : join(programRoot, 'platform/plugin/tsconfig.json')
+    ? current : join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/tsconfig.json')
 }
 
 export function checkDshApi(programRoot: string, businessRoot: string, lock = readDshSourceLock(programRoot, { requireIdentity: true }), explicit?: string, dataRoot?: string) {
@@ -215,8 +218,8 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   const { require, mapped, modules } = typeMap(programRoot, paths)
   const ts: typeof import('typescript') = require('typescript')
   const compiler = require.resolve('typescript/lib/tsc.js')
-  const pluginFiles = typedSources(programRoot, ['platform/plugin/src/**/*.{ts,tsx}', 'packages/*/*/src/**/*.{ts,tsx}'])
-  const adapters = typedSources(programRoot, ['runtime/adapters/dsh-web/src/**/*.{ts,tsx}', 'plugins/mcp-manager/**/*.{ts,tsx}'])
+  const pluginFiles = typedSources(programRoot, ['packages/tooling/hep-deploy/platform-support/plugin/src/**/*.{ts,tsx}', 'packages/*/*/src/**/*.{ts,tsx}'])
+  const adapters = typedSources(programRoot, ['apps/web/dsh-adapter/src/**/*.{ts,tsx}', 'plugins/mcp-manager/**/*.{ts,tsx}'])
   const platformFiles = [...pluginFiles, ...adapters]
   const businessFiles = typedSources(businessRoot, ['agents/*/dsh/managed/**/*.{ts,tsx,mts,js,mjs}'])
     .filter(path => !/\.[cm]?js$/.test(path) || statSync(join(businessRoot, path)).size <= 1_000_000)

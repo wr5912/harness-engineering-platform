@@ -19,7 +19,7 @@ import { businessEdit } from '@harness-engineering-platform/hep-assets/source'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
-const { sql } = createRequire(new URL('../../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
 const imageAvailable = spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0
 const hash = content => createHash('sha256').update(content).digest('hex')

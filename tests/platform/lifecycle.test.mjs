@@ -45,7 +45,7 @@ test('平台 Node 堆上限默认 8 GiB，支持自定义并保留其他选项�
 
 test('-h、--help 和子命令帮助说明默认堆上限与启动参数，不启动平台', () => {
   for (const args of [['-h'], ['--help'], ['start', '-h'], ['restart', '--help'], ['autostart', 'enable', '-h']]) {
-    const result = spawnSync(join(sourceProgram, 'platform/dsh-platform'), args, { encoding: 'utf8' })
+    const result = spawnSync(join(sourceProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /--max-old-space-size MiB/)
     assert.match(result.stdout, /8192 MiB（8 GiB）/)
@@ -245,7 +245,7 @@ async function lifecycleFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
   const repo = join(root, 'program with spaces'), data = join(root, 'data')
   const programFiles = [
-    'platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh',
+    'packages/tooling/hep-deploy/platform-support/dsh-platform', 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'packages/tooling/hep-deploy/platform-support/interpreters.sh', 'packages/tooling/hep-deploy/platform-support/runtime-env.sh',
     'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/platform-readiness.mts', 'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/build/build-env.mts', 'packages/tooling/hep-deploy/build/build-npm.mts',
     'packages/tooling/hep-deploy/build/pnpm-lock.mts', 'packages/host/hep-context/contracts/paths.ts',
@@ -264,7 +264,7 @@ async function lifecycleFixture(t) {
     'packages/host/hep-instances/contracts/business-access.ts',
     'packages/host/hep-business-control/contracts/configuration.ts', 'packages/host/hep-business-control/contracts/local-provider-settings.ts',
     'packages/host/hep-business-control/contracts/runtime-address.ts', 'packages/host/hep-business-control/contracts/secret-file.ts',
-    'packages/host/hep-context/contracts/source-lock.ts', 'runtime/adapters/dsh-container/source.lock.json',
+    'packages/host/hep-context/contracts/source-lock.ts', 'packages/runtime/hep-business-runtime/adapter/source.lock.json',
     'packages/host/hep-context/contracts/listen-address.ts',
   ]
   for (const file of programFiles) {
@@ -272,8 +272,8 @@ async function lifecycleFixture(t) {
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(join(sourceProgram, file), target)
   }
-  mkdirSync(join(repo, 'platform/plugin/node_modules'), { recursive: true })
-  symlinkSync(join(sourceProgram, 'platform/plugin/node_modules/zod'), join(repo, 'platform/plugin/node_modules/zod'), 'dir')
+  mkdirSync(join(repo, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), { recursive: true })
+  symlinkSync(join(sourceProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/zod'), join(repo, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/zod'), 'dir')
   mkdirSync(join(data, 'config'), { recursive: true })
   writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-lifecycle-probe"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
@@ -311,13 +311,13 @@ export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
   env.HEP_NODE = join(serviceBin, 'node')
   symlinkSync(process.execPath, env.HEP_NODE)
   const pnpm = join(serviceBin, 'fixture-pnpm')
-  const { package_manager } = JSON.parse(readFileSync(join(repo, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+  const { package_manager } = JSON.parse(readFileSync(join(repo, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
   assert.match(package_manager, /^pnpm@\d+\.\d+\.\d+$/)
   writeFileSync(pnpm, `#!/bin/sh\ntest "$1" = --version && printf '%s\\n' '${package_manager.slice(5)}'\n`, { mode: 0o755 })
   env.HEP_PNPM = pnpm
   env.HEP_ROOT = repo
   env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.hep/state/instances')
-  const launcher = join(repo, 'platform/dsh-platform'), platform = join(repo, 'apps/cli/platform.mts')
+  const launcher = join(repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), platform = join(repo, 'apps/cli/platform.mts')
   const lifecycle = join(repo, 'packages/tooling/hep-deploy/platform-lifecycle.mts')
   const unit = join(toolHome, '.config/systemd/user/harness-engineering-platform.service')
   const serviceEnv = { ...env, PATH: `${serviceBin}:${env.PATH}` }
@@ -349,8 +349,8 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
   const manager = join(root, 'manager-workspace')
   const data = physicalWorkspace ? join(manager, 'harness-engineering-platform-data') : join(root, 'data with spaces')
   const bin = join(root, 'bin'), home = join(data, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
-  const settings = 'runtime/adapters/dsh-container/source.lock.json'
-  const launcher = join(repo, 'platform/dsh-platform'), app = join(repo, 'apps/cli/hep')
+  const settings = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
+  const launcher = join(repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), app = join(repo, 'apps/cli/hep')
   const dsh = join(bin, 'dsh'), trace = join(root, 'native-launches.jsonl'), missingPython = join(bin, 'missing-python')
   const statePath = join(data, '.hep/state/platform-service/state.json')
   const env = {
@@ -376,14 +376,14 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
   const rootManifest = join(repo, 'package.json')
   rmSync(rootManifest)
   writeFileSync(rootManifest, '{"private":true,"type":"module"}\n')
-  const plugin = join(repo, 'platform/plugin')
+  const plugin = join(repo, 'packages/tooling/hep-deploy/platform-support/plugin')
   rmSync(plugin)
   mkdirSync(plugin)
   for (const name of ['pnpm-lock.yaml', 'node_modules']) {
-    symlinkSync(join(sourceProgram, 'platform/plugin', name), join(plugin, name))
+    symlinkSync(join(sourceProgram, 'packages/tooling/hep-deploy/platform-support/plugin', name), join(plugin, name))
   }
-  const pluginManifest = JSON.parse(readFileSync(join(sourceProgram, 'platform/plugin/package.json'), 'utf8'))
-  const supportPath = 'platform/plugin/lib/support-host-context.js'
+  const pluginManifest = JSON.parse(readFileSync(join(sourceProgram, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), 'utf8'))
+  const supportPath = 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-host-context.js'
   pluginManifest.exports = { './host-context': './lib/support-host-context.js' }
   delete pluginManifest.compatibilitySources
   writeFileSync(join(plugin, 'package.json'), JSON.stringify(pluginManifest))
@@ -393,7 +393,7 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
   mkdirSync(dirname(support))
   writeFileSync(support, "export * from './chunk-fixture.js'\n")
   writeFileSync(chunk, 'export {}\n')
-  writeFileSync(supportIndex, JSON.stringify({ schema_version: 1, artifacts: [supportPath, 'platform/plugin/lib/chunk-fixture.js'].map(path => ({
+  writeFileSync(supportIndex, JSON.stringify({ schema_version: 1, artifacts: [supportPath, 'packages/tooling/hep-deploy/platform-support/plugin/lib/chunk-fixture.js'].map(path => ({
     path, sha256: createHash('sha256').update(readFileSync(join(repo, path))).digest('hex'),
   })) }))
   const catalog = readProgramPluginCatalog(sourceProgram)
@@ -409,7 +409,7 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
     '.': './lib/index.js', './required-route': './lib/required-route.js',
   } }))
   for (const output of [join(repo, node.output), route]) writeFileSync(output, 'export {}\n')
-  const webAdapter = join(repo, 'runtime/adapters/dsh-web')
+  const webAdapter = join(repo, 'apps/web/dsh-adapter')
   rmSync(webAdapter)
   mkdirSync(join(webAdapter, 'lib'), { recursive: true })
   writeFileSync(join(webAdapter, 'lib/platform-webserver.mjs'), 'export {}\n')
@@ -428,7 +428,7 @@ function nativeLifecycleFixture(t, { physicalWorkspace = false } = {}) {
   writeFileSync(join(data, '.hep/state/credentials/admin.json'), '{"username":"fixture","password":"fixture-password"}', { mode: 0o600 })
   const patch = join(profile, 'harness-platform.patch.yml')
   const initialOverlay = '[]\n'
-  copyFileSync(join(repo, 'platform/profile/package.json'), join(profile, 'package.json'))
+  copyFileSync(join(repo, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), join(profile, 'package.json'))
   writeFileSync(patch, initialOverlay)
   writeFileSync(join(profile, 'harness-platform.sources.json'), JSON.stringify({ schemaVersion: 1, dshVersion: cli_version,
     overlaySha256: createHash('sha256').update(initialOverlay).digest('hex'), extensions: [], inputs: managementHostBundleInputs(repo) }))
@@ -472,7 +472,7 @@ function browserInitializationFixture(t) {
   // 保留真实的工作区准备和 Profile 写入。编译与外部依赖由私有项目中的工具替身承担。
   writeFileSync(join(f.repo, pluginCatalogSourcePath), '{"nodes":[],"packages":{}}')
   rmSync(lfxRuntimeDirectory(f.repo), { recursive: true })
-  const { package_manager } = JSON.parse(readFileSync(join(f.repo, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+  const { package_manager } = JSON.parse(readFileSync(join(f.repo, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
   const version = package_manager.slice('pnpm@'.length), buildTrace = join(f.root, 'pnpm-build.jsonl')
   const pnpm = selectedVersion => `#!${process.execPath}
 const { appendFileSync } = require('node:fs')
@@ -585,7 +585,7 @@ test('浏览器初始化提交后真实启动器交接 PID、端口和数据根�
     const trace = JSON.parse(readFileSync(f.trace, 'utf8'))
     assert.deepEqual([trace.pid, trace.data, trace.home, trace.pnpm], [child.pid, selected, join(selected, '.hep/state/platform-home'), f.lockedPnpm])
     const builds = readFileSync(f.buildTrace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    assert.ok(builds.some(step => step.cwd === join(f.repo, 'platform/plugin') && step.args.join(' ') === 'run build'))
+    assert.ok(builds.some(step => step.cwd === join(f.repo, 'packages/tooling/hep-deploy/platform-support/plugin') && step.args.join(' ') === 'run build'))
     assert.deepEqual(readdirSync(f.temporary), [])
     const { HEP_DATA_ROOT, HARNESS_ASSET_ROOT, ...env } = f.env
     const later = spawnSync(process.execPath, [service.entry, ...service.flags, '--dry-run'], { cwd: f.cwd, env, encoding: 'utf8', timeout: 10_000 })
@@ -802,7 +802,7 @@ test('前台两次 SIGINT 退出 130，重新准备保留原生 Patch 和会话'
   const session = join(f.home, 'sessions/keep-session')
   const sessionContent = Buffer.from('retained\n')
   const patchContent = Buffer.from('- id: ui-settings-general\n  config:\n    welcomeNoticeVersion: 1\n')
-  const { cli_version: version } = JSON.parse(readFileSync(join(f.repo, 'runtime/adapters/dsh-container/source.lock.json')))
+  const { cli_version: version } = JSON.parse(readFileSync(join(f.repo, 'packages/runtime/hep-business-runtime/adapter/source.lock.json')))
   mkdirSync(dirname(session), { recursive: true })
   writeFileSync(session, sessionContent)
   writeFileSync(f.env.HEP_DSH, `#!${process.execPath}
@@ -887,9 +887,9 @@ test('实际启动预检识别旧管理制品动态调用的研究入口', async
   const port = await listeningPort(socket)
   await new Promise(resolve => socket.close(resolve))
   const preview = () => f.cli('start', '--host', '127.0.0.1', '--port', String(port), '--dry-run')
-  const inspection = 'runtime/research/inspect-source.mts'
-  const training = 'runtime/research/kev-training-provider.mts'
-  const research = join(f.repo, 'runtime/research')
+  const inspection = 'packages/host/hep-compute-variants/tools/inspect-source.mts'
+  const training = 'packages/host/hep-compute-variants/tools/kev-training-provider.mts'
+  const research = join(f.repo, 'packages/host/hep-compute-variants/tools')
   rmSync(research)
   mkdirSync(research)
   writeFileSync(f.route, `
@@ -1039,7 +1039,7 @@ test('平台状态按已选程序目录检查 H14 数据库公开合同', async 
   const { repo, root, cli, platformEnv } = await lifecycleFixture(t)
   const urlFile = join(root, 'status-fixture.url')
   const entry = join(repo, 'packages/host/hep-persistence-postgres/contracts/postgres-store.ts')
-  const legacy = join(repo, 'platform/store/store.mts')
+  const legacy = join(repo, 'packages/tooling/hep-deploy/platform-support/store/store.mts')
   mkdirSync(dirname(legacy), { recursive: true })
   writeFileSync(legacy, 'throw new Error("unexpected legacy PostgreSQL import")\n')
   const unconfigured = cli('status', '--json')
@@ -1097,7 +1097,7 @@ test('统一入口后台启停、重复启动、重启、只读预检与端口�
     mkdirSync(dirname(restored), { recursive: true })
     writeFileSync(restored, '{}')
     const auditMarker = join(data, 'runtime-audit.json')
-    const adapter = join(repo, 'runtime/adapters/dsh-container/managed-instance-runtime-image-audit.mts')
+    const adapter = join(repo, 'packages/runtime/hep-business-runtime/adapter/managed-instance-runtime-image-audit.mts')
     mkdirSync(dirname(adapter), { recursive: true })
     writeFileSync(adapter, `import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -1245,7 +1245,7 @@ console.log(JSON.stringify({instances: []}))
     assert.equal(state().publicUrl, publicUrl, '停止后启动仍保留公开入口')
     assert.equal(state().port, port, '停止后启动复用此前本机监听端口')
     assert.equal(cli('stop').status, 0)
-    const foreground = spawn(join(repo, 'platform/dsh-platform'), ['start', '--foreground'], { env, stdio: 'ignore' })
+    const foreground = spawn(join(repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), ['start', '--foreground'], { env, stdio: 'ignore' })
     const foregroundExit = new Promise(resolve => foreground.once('exit', resolve))
     for (let n = 0; n < 50 && state().status !== 'running'; n++) await new Promise(resolve => setTimeout(resolve, 100))
     assert.equal(state().status, 'running')
@@ -1262,7 +1262,7 @@ if (process.argv[3] === 'start') {
   const unit = ${JSON.stringify(unit)}
   fs.renameSync(unit, unit + '.disabled')
   try {
-    const result = spawnSync(${JSON.stringify(join(repo, 'platform/dsh-platform'))}, ['start'], { env: process.env, encoding: 'utf8', timeout: 15000 })
+    const result = spawnSync(${JSON.stringify(join(repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))}, ['start'], { env: process.env, encoding: 'utf8', timeout: 15000 })
     if (result.status !== 0) throw new Error(result.stderr || result.stdout)
   } finally { fs.renameSync(unit + '.disabled', unit) }
 }

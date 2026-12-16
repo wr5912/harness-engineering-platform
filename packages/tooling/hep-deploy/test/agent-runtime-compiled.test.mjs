@@ -9,14 +9,14 @@ import test from 'node:test'
 import { collectEntries, verifyEntries } from '../manifest.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
-const { build } = createRequire(join(programRoot, 'platform/plugin/package.json'))('esbuild')
+const { build } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('esbuild')
 const image = { tag: 'fixture/runtime', id: 'sha256:' + 'a'.repeat(64), fingerprint: 'sha256:' + 'b'.repeat(64) }
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 
 test('复制到其他目录的 compiled worker 仍从显式程序根装载运行器，刷新保留现场状态', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agent-runtime-compiled-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  symlinkSync(join(programRoot, 'platform/plugin/node_modules'), join(root, 'node_modules'), 'dir')
+  symlinkSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(root, 'node_modules'), 'dir')
   const outfile = join(root, 'relocated/plugin/lib/agent-deployment-worker.mjs')
   await build({ entryPoints: [join(programRoot, 'packages/tooling/hep-deploy/agent/runtime/index.mts')], outfile, platform: 'node', format: 'esm', bundle: true, packages: 'external' })
   const { writeRuntimeBundle, refreshAgentPreview } = await import(pathToFileURL(outfile).href)

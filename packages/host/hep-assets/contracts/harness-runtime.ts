@@ -16,11 +16,11 @@ export function assertRuntimeCandidateOrigin(assetRoot: string, candidatePath: s
     return candidate
   }
   const cached = relative(root, candidate)
-  if (/^\.hep\/state\/business-sources\/[a-f0-9]{40}\/[a-z0-9-]+\/agents\/[a-z0-9-]+$/.test(cached)) {
+  if (/^\.hep\/state\/artifacts\/business-sources\/[a-f0-9]{40}\/([a-z0-9-]+)\/agents\/\1$/.test(cached)) {
     assertCandidatePath(root, cached, true)
     return candidate
   }
-  const variant = /^\.hep\/state\/business-sources\/[a-f0-9]{40}\/_variants\/([^/]+)\/([^/]+)\/agents\/([^/]+)$/.exec(cached)
+  const variant = /^\.hep\/state\/artifacts\/business-sources\/[a-f0-9]{40}\/_variants\/([^/]+)\/([^/]+)\/agents\/([^/]+)$/.exec(cached)
   if (variant && variant[1] === variant[3] && BUSINESS_AGENT_ID.test(variant[1]) && BUSINESS_VARIANT_ID.test(variant[2])) {
     assertCandidatePath(root, cached, true)
     return candidate
@@ -44,7 +44,7 @@ export function resolveHarnessRuntime(assetRoot: string, agentId: string, candid
   if (!candidatePath) return undefined
   const candidate = assertRuntimeCandidateOrigin(assetRoot, candidatePath)
   const business = businessAssetPath(relative(businessAgentsRoot(assetRoot), candidate))
-    || /^\.hep\/state\/business-sources\/[a-f0-9]{40}\//.test(relative(resolve(assetRoot), candidate))
+    || /^\.hep\/state\/artifacts\/business-sources\/[a-f0-9]{40}\//.test(relative(resolve(assetRoot), candidate))
   const identity = load(readFileSync(assertCandidatePath(business ? candidate : dirname(candidate), business ? 'harness.yaml' : 'change.yaml'), 'utf8'))
   const agent = business && identity && typeof identity === 'object' && !Array.isArray(identity) ? Reflect.get(identity, 'agent') : identity
   if (!agent || typeof agent !== 'object' || Array.isArray(agent)) throw new Error('Harness 运行声明必须是对象')

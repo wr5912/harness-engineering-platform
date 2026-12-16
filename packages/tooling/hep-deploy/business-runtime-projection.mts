@@ -47,7 +47,7 @@ function readProjection(file: string, label: string) {
 }
 
 export function businessRuntimeArtifacts(programRoot: string) {
-  const directory = join(programRoot, 'platform/plugin/lib')
+  const directory = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib')
   const projection = readProjection(join(directory, filename), '宿主')
   for (const entry of projection.data.artifacts) {
     if (businessRuntimeSha(join(directory, entry.artifact)) !== entry.sha256) {
@@ -58,7 +58,7 @@ export function businessRuntimeArtifacts(programRoot: string) {
 }
 
 export function planBusinessRuntimeProjection(programRoot: string, target: string, candidate: string, baseSha: string, candidateSha: string) {
-  const path = join(programRoot, 'platform/plugin/lib', filename)
+  const path = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib', filename)
   const managerPath = join(dirname(path), manager)
   const live = readProjection(path, '宿主')
   const before: Record<string, string | null> = { [target]: baseSha, [path]: live.digest, [managerPath]: businessRuntimeSha(managerPath) }

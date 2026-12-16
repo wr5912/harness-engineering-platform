@@ -13,7 +13,7 @@ import { linkNativeManagementPackagePeers } from '../../../packages/tooling/hep-
 import { pdfBytes, docxBytes } from '../../support/fixtures/document-fixtures.mjs'
 
 const parserSource = new URL('../../../packages/tooling/hep-document-parser/', import.meta.url)
-const platformSource = new URL('../../../platform/plugin/', import.meta.url)
+const platformSource = new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url)
 const { strToU8, unzipSync, zipSync } = createRequire(new URL('package.json', parserSource))('fflate')
 
 test('UTF-8 Markdown/TXT 保留段落全文，摘要绑定原始字节且不转移调用方缓冲区', async () => {
@@ -138,11 +138,11 @@ test('冻结的文档工具源码从包公开入口启动私有 Worker 并读取
   for (const file of ['package.json', 'parse.mts', 'worker.mts', 'types.ts']) {
     copyFileSync(new URL(file, parserSource), join(root, directory, file))
   }
-  mkdirSync(join(root, 'platform/plugin'), { recursive: true })
-  symlinkSync(fileURLToPath(new URL('node_modules', platformSource)), join(root, 'platform/plugin/node_modules'), 'dir')
+  mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support/plugin'), { recursive: true })
+  symlinkSync(fileURLToPath(new URL('node_modules', platformSource)), join(root, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   const rootManifest = join(root, 'package.json')
   writeFileSync(rootManifest, JSON.stringify({ dependencies: { [name]: '0.1.0' } }))
-  writeFileSync(join(root, 'platform/plugin/catalog.json'), JSON.stringify({ nodes: [], packages: { [name]: directory } }))
+  writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), JSON.stringify({ nodes: [], packages: { [name]: directory } }))
   linkNativeManagementPackagePeers(root)
 
   const resolve = createRequire(rootManifest).resolve

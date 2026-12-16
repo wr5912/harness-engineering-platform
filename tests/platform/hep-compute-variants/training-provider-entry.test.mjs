@@ -8,10 +8,10 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 const owner = 'packages/host/hep-compute-variants'
 const manifest = owner + '/package.json'
 const contract = owner + '/contracts/training-provider.ts'
-const oldEntry = 'runtime/research/kev-training-provider.mts'
+const oldEntry = 'packages/host/hep-compute-variants/tools/kev-training-provider.mts'
 
 test('现役旧训练提供方地址装载同一公开实现', async () => {
-  const historical = await import('../../../runtime/research/kev-training-provider.mts')
+  const historical = await import('../../../packages/host/hep-compute-variants/tools/kev-training-provider.mts')
   const current = await import('@harness-engineering-platform/hep-compute-variants/training-provider')
   assert.equal(historical.trainingOperation, current.trainingOperation)
 })
@@ -41,7 +41,7 @@ test('H16 从指定程序根装载训练入口，并拒绝现代根的漏登记�
   assert.deepEqual(await call(historical), ['historical', 'status', directory, args])
   write(modern, manifest, declaration(undefined))
   await assert.rejects(call(modern), /公开入口未声明/)
-  write(modern, manifest, declaration('../../historical/runtime/research/kev-training-provider.mts'))
+  write(modern, manifest, declaration('../../historical/packages/host/hep-compute-variants/tools/kev-training-provider.mts'))
   await assert.rejects(call(modern), /公开入口声明无效/)
   write(modern, manifest, declaration('./contracts/training-provider.ts'))
   rmSync(join(modern, contract))

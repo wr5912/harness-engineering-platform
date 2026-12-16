@@ -11,7 +11,7 @@ import { overrideProgramRoot } from '../../support/testkit.mts'
 import { managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
-const pluginDirectory = new URL('../../../platform/plugin/', import.meta.url)
+const pluginDirectory = new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url)
 const { build } = createRequire(new URL('package.json', pluginDirectory))('esbuild')
 const buildRoot = mkdtempSync(join(tmpdir(), 'business-risk-mode-build-'))
 try {

@@ -7,7 +7,7 @@ import test from 'node:test'
 import {
   bindRuntimeBundle, businessRuntimeManifest, inspectManagedRuntimeLinks, legacyBusinessRuntimeEntry, restoreManagedRuntimeLinks,
   runtimeBundleRoot, stageManagedRuntimeLinks, verifiedRuntimeBundleRoot,
-} from '../../../../runtime/adapters/dsh-container/runtime-bundle.mts'
+} from '../../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { nativeBusinessRuntimeEntry } from '../../../runtime/hep-business-runtime/contracts/boot.ts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { copyTree, zipCreate, zipExtract } from '../fsutil.mts'
@@ -98,7 +98,7 @@ test('正式安装入口从 ZIP 读取名单，只在目标恢复 Runtime 链接
   write(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-transport-fixture"}\n')
   const sourceEntries = collectEntries(data)
   copyTree(data, stagedData)
-  write(join(staging, bundlePaths.program, 'platform/plugin/package.json'),
+  write(join(staging, bundlePaths.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'),
     '{"peerDependencies":{"@deepseek-ai/dsh-client-connection":"fixture-runtime"}}\n')
   for (const file of ['node/bin/node', 'pnpm/bin/pnpm', 'git/git', 'python/bin/python3']) {
     write(join(staging, bundlePaths.offline, file), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n', 0o755)

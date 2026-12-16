@@ -11,7 +11,7 @@ import { overrideProgramRoot } from '../../support/testkit.mts'
 const program = new URL('../../../', import.meta.url)
 const sources = registerProgramPluginSources(program)
 test.after(() => sources.deregister())
-const require = createRequire(new URL('platform/plugin/package.json', program))
+const require = createRequire(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', program))
 const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')).href)
 const plugin = await import('@harness-engineering-platform/hep-instances')
 const { instanceStateRoot } = await import('@harness-engineering-platform/hep-context/paths')

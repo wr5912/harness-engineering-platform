@@ -1185,9 +1185,9 @@ test('Candidate 固定工具复用官方 MCP 传输，过期绑定拒绝执行�
       res.writeHead(response.status, { 'content-type': 'application/json' }).end(body)
     })
     const port = await listen(server), managerDirectory = await mkdtemp(join(tmpdir(), 'fixed-common-manager-'))
-    await symlink(new URL('../../../platform/plugin/node_modules', import.meta.url).pathname, join(managerDirectory, 'node_modules'), 'dir')
+    await symlink(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url).pathname, join(managerDirectory, 'node_modules'), 'dir')
     const managerFile = join(managerDirectory, 'manager.mjs')
-    await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: new URL('../../../platform/plugin/', import.meta.url).pathname, loader: 'ts' },
+    await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url).pathname, loader: 'ts' },
       outfile: managerFile, bundle: true, platform: 'node', format: 'esm', packages: 'external',
       plugins: [(await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')).managerSources] })
     const manager = await import(managerFile)

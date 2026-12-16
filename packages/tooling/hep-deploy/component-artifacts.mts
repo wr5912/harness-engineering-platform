@@ -10,7 +10,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import { copyTree, readJson, run } from './fsutil.mts'
 import { sha256File, type Manifest } from './manifest.mts'
 
-const yaml = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('js-yaml')
+const yaml = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))('js-yaml')
 export const extensionDirectory = bundlePaths.offline + '/component-extensions'
 export type ExtensionOutput = { id: string; output: string }
 

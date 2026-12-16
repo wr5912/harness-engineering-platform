@@ -2,7 +2,7 @@ import { existsSync, globSync, lstatSync, readFileSync, readlinkSync, realpathSy
 import { isAbsolute, join } from 'node:path'
 import { isSubpath } from './fsutil.mts'
 
-export const programDependencyProjects = ['platform/plugin', 'runtime/adapters/dsh-web'] as const
+export const programDependencyProjects = ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter'] as const
 export const programDependencyContracts = ['package.json', 'pnpm-lock.yaml'] as const
 export const managerProfileProject = 'profiles/harness-platform'
 export const managerProfileAssets = 'platform-manager-dsh-home/' + managerProfileProject
@@ -65,7 +65,7 @@ export function assertOfflineProgramDependencies(programRoot: string, preparedPr
   for (const directory of programDependencyProjects) {
     try { assertProjectDependencies(join(programRoot, directory), join(preparedProgram, directory)) }
     catch (cause) {
-      throw new Error(`离线程序依赖与冻结源码不一致（${directory}）：${(cause as Error).message}。请在对应架构运行 platform/dsh-deploy release-prepare 后重新打包`, { cause })
+      throw new Error(`离线程序依赖与冻结源码不一致（${directory}）：${(cause as Error).message}。请在对应架构运行 packages/tooling/hep-deploy/platform-support/dsh-deploy release-prepare 后重新打包`, { cause })
     }
   }
 }

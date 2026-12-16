@@ -382,11 +382,11 @@ export async function migrateMcp(input: Options) {
   const environment = state ? Object.fromEntries(readFileSync(`/proc/${state.pid}/environ`, 'utf8').split('\0').filter(Boolean).map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)])) : { ...process.env, HARNESS_ASSET_ROOT: options.dataRoot, HARNESS_PROGRAM_ROOT: options.programRoot }
   const original = state ? [readlinkSync(`/proc/${state.pid}/exe`), ...readFileSync(`/proc/${state.pid}/cmdline`, 'utf8').split('\0').filter(Boolean).slice(1)] : []
   function command(args: string[]) {
-    const result = spawnSync(join(options.programRoot, 'platform/dsh-platform'), args, { cwd: options.programRoot, env: environment, encoding: 'utf8', timeout: 300_000 })
+    const result = spawnSync(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: options.programRoot, env: environment, encoding: 'utf8', timeout: 300_000 })
     if (result.status !== 0) throw new Error(`迁移激活失败：${args[0]}（退出状态 ${result.status ?? '超时'}）`)
   }
   const recovery = workspaceLocalPath(options.dataRoot, 'mcp-migrations', 'runtime-' + randomUUID())
-  const artifacts = [join(options.programRoot, 'platform/plugin/lib'), join(managerHome(options.dataRoot), 'profiles/harness-platform')]
+  const artifacts = [join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib'), join(managerHome(options.dataRoot), 'profiles/harness-platform')]
   let stopped = !state
   mkdirSync(lock)
   try {

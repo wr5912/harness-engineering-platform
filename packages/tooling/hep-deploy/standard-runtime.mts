@@ -3,7 +3,7 @@ import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, ver
 import { run } from './fsutil.mts'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../../runtime/adapters/dsh-container/python-dependency-probe.mts'
+import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../runtime/hep-business-runtime/adapter/python-dependency-probe.mts'
 import { readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import type { Arch } from './manifest.mts'
 
@@ -86,7 +86,7 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
 }
 
 function assertInstalledRanges(programRoot: string, declared: Record<string, string[]>, installed?: Record<string, string>) {
-  const { satisfies } = createRequire(join(programRoot, 'platform/plugin/package.json'))('semver')
+  const { satisfies } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver')
   for (const [name, ranges] of Object.entries(declared)) {
     const actual = installed?.[name]
     if (typeof actual !== 'string' || ranges.some(range => !satisfies(actual, range, { includePrerelease: true }))) {

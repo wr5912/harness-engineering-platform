@@ -52,7 +52,7 @@ test('客户端拒绝聚合包名及其源码和制品目录', async () => {
     name: 'legacy-source-fixture',
     setup(builder) {
       builder.onResolve({ filter: /^legacy-fixture\/(src|lib)$/ }, ({ path }) => ({
-        path: join(programRoot, 'platform/plugin', path.split('/')[1], 'restored-example.ts'),
+        path: join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path.split('/')[1], 'restored-example.ts'),
       }))
     },
   }

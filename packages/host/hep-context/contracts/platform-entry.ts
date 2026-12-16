@@ -2,10 +2,9 @@ import { execFile, spawnSync } from 'node:child_process'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { promisify } from 'node:util'
-import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { defaultProgramRoot, isSitePath, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from './paths.ts'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { defaultProgramRoot, isSitePath, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath, workspaceScratchDirectory } from './paths.ts'
 import { workspaceConfigPath, workspaceIdentity } from './workspace.ts'
 
 export type PlatformStartup = { fallback: string; publicUrl?: string; host?: string }
@@ -113,18 +112,19 @@ export function preparePlatformEntryProjection(assetRoot: string): string {
   return path
 }
 
-function writeRuntimeRecord(path: string, value: unknown, mode = 0o600): void {
-  const temporary = `${path}.${randomUUID()}.tmp`
+export function writePlatformServiceRecord(assetRoot: string, path: string, value: unknown, mode = 0o600): void {
+  const staging = mkdtempSync(join(workspaceScratchDirectory(assetRoot, 'work'), 'operation-platform-publish-'))
+  const temporary = join(staging, 'record.json')
   try {
     writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
     chmodSync(temporary, mode)
     renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
 export function publishPlatformEntry(assetRoot: string, publicUrl: string): void {
   const path = preparePlatformEntryProjection(assetRoot)
-  writeRuntimeRecord(path, {
+  writePlatformServiceRecord(assetRoot, path, {
     schemaVersion: 1,
     workspaceId: workspaceIdentity(assetRoot).id,
     publicUrl: validatePlatformEntryUrl(assetRoot, publicUrl),
@@ -138,7 +138,7 @@ export function finishPlatformBootstrap(assetRoot: string, publicUrl: string): v
   if (state.phase !== 'initializing' || state.dataRoot !== resolve(assetRoot) || state.programRoot !== defaultProgramRoot()
     || state.pid !== process.pid || !state.birth || state.birth !== processBirth(process.pid)) return
   publishPlatformEntry(assetRoot, publicUrl)
-  writeRuntimeRecord(path, { ...state, phase: 'running', publicUrl })
+  writePlatformServiceRecord(assetRoot, path, { ...state, phase: 'running', publicUrl })
 }
 
 export function bindPlatformEntry(assetRoot: string, entry: string, host?: string): void {

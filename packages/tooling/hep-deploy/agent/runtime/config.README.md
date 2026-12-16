@@ -25,7 +25,7 @@ THREAT_ANALYSIS_REASONING_EFFORT=off
 
 JSON 配置使用 UTF-8、两空格缩进，中文直接保存为可读文字。手工修改后保持合法 JSON 即可。
 
-现场模型、MCP、凭据和会话保存在 `state/home/`。使用 `./dsh-dev configure` 交互修改，或 `./dsh-dev configure --config-file /路径/config.json` 导入 `modelPatch`、`defaultModel`、`mcp`、`environment`。Web 配置修改后执行 `./dsh-dev up --replace`；SDK 后续任务自动使用新配置。原生设置页保存的模型配置在重启后保留。
+现场模型、MCP、凭据和会话保存在 `harness/dsh-home/`。使用 `./dsh-dev configure` 交互修改，或 `./dsh-dev configure --config-file /路径/config.json` 导入 `modelPatch`、`defaultModel`、`mcp`、`environment`。Web 配置修改后执行 `./dsh-dev up --replace`；SDK 后续任务自动使用新配置。原生设置页保存的模型配置在重启后保留。
 
 MCP 服务及组合执行器在平台运行。这里仅保存原生 MCP 客户端连接；平台不可达时相关工具会报错，其他对话能力仍可使用。离线包包含运行镜像与本地 Harness；远程模型、MCP、语音或外部业务接口仍须网络可达。
 

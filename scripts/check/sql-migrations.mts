@@ -1,7 +1,7 @@
 import type { Check, Finding } from './types.mts'
 
 const folder = 'packages/host/hep-persistence-postgres/resources/migrations/'
-const legacyFolder = 'platform/store/migrations/'
+const legacyFolder = 'packages/tooling/hep-deploy/platform-support/store/migrations/'
 const migration = /^\d{4}_[a-z0-9_]+\.sql$/
 
 export const sqlMigrationsCheck: Check = {

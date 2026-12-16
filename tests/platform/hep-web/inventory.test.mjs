@@ -88,8 +88,8 @@ test('已登记的评测存储失败时资产查询仍可用，运行清单不�
   const f = fixture(t), program = join(f.root, 'program')
   process.env.HARNESS_PROGRAM_ROOT = program
   put(f.root, `evolution/runs/${runId}/run.yaml`, runManifest(runId, { source: f.source, agentId: 'test-agent' }))
-  put(program, 'platform/store/evaluation-registration.mts', "export const evaluationDatabase = () => '/fixture/database'; export const evaluationStaging = () => '/fixture/staging'")
-  put(program, 'platform/store/evaluation.mts', "export async function evaluationInventory() { throw Error('评测存储不可用') }")
+  put(program, 'packages/tooling/hep-deploy/platform-support/store/evaluation-registration.mts', "export const evaluationDatabase = () => '/fixture/database'; export const evaluationStaging = () => '/fixture/staging'")
+  put(program, 'packages/tooling/hep-deploy/platform-support/store/evaluation.mts', "export async function evaluationInventory() { throw Error('评测存储不可用') }")
   const reply = await createInventoryHandler(f.root)('inventory', {}, new AbortController().signal)
   assert.equal(reply.ok, true)
   assert.equal(reply.value.agents[0].id, 'test-agent')
@@ -111,9 +111,9 @@ test('资产清单读取选定程序的 H14 评测入口，声明缺件时不回
     put(program, packageRoot + '/contracts/evaluation-registration.ts',
       `export const evaluationDatabase = owner => owner === ${JSON.stringify(program)} ? ${JSON.stringify(database)} : undefined
        export const evaluationStaging = data => data + '/.hep/state/evaluation-staging'`)
-    put(program, 'platform/store/evaluation-registration.mts',
+    put(program, 'packages/tooling/hep-deploy/platform-support/store/evaluation-registration.mts',
       "export const evaluationDatabase = () => '/fixture/legacy-database'; export const evaluationStaging = data => data")
-    put(program, 'platform/store/evaluation.mts', "export const evaluationInventory = async () => [{ id: 'legacy' }]")
+    put(program, 'packages/tooling/hep-deploy/platform-support/store/evaluation.mts', "export const evaluationInventory = async () => [{ id: 'legacy' }]")
     const current = packageRoot + '/contracts/evaluation-runs.ts'
     if (name === 'declared') put(program, current,
       `export async function evaluationInventory(root, file) {

@@ -9,7 +9,7 @@ import { AssetOperationError } from '@harness-engineering-platform/hep-assets/as
 
 const sourceInspection = {
   owner: 'packages/host/hep-engineering', specifier: './source-inspection', target: './contracts/source-inspection.ts',
-  historical: 'runtime/research/inspect-source.mts', label: '来源清点',
+  historical: 'packages/host/hep-compute-variants/tools/inspect-source.mts', label: '来源清点',
 }
 
 function inspectionEntry(program: string) {

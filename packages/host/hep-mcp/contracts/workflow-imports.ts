@@ -71,7 +71,7 @@ export function historicalExtensionRegistry(root: string) {
   return { file, entries }
 }
 
-const legacyContractDirectory = 'platform/plugin/src/mcp'
+const legacyContractDirectory = 'packages/tooling/hep-deploy/platform-support/plugin/src/mcp'
 const workflowAction = { owner: 'packages/host/hep-mcp', specifier: './workflow-action',
   target: './contracts/workflow-action.ts', historical: `${legacyContractDirectory}/action-api.ts`, label: '工作流调用' }
 

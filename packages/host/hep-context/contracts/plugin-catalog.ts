@@ -20,7 +20,7 @@ const runtimeExportConditions = new Set(['default', 'import', 'node', 'node-addo
 const catalogOwner = 'packages/host/hep-context'
 const catalogExport = './plugin-catalog-data'
 const catalogTarget = './resources/plugin-catalog.json'
-const historicalCatalogPath = 'platform/plugin/catalog.json'
+const historicalCatalogPath = 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'
 export const pluginCatalogSourcePath = catalogOwner + catalogTarget.slice(1)
 
 export function programPluginCatalogFile(root: string) {
@@ -199,7 +199,7 @@ function supportOwnerSources(programRoot: string, forwards: Iterable<SupportForw
 }
 
 export function platformSupportSources(programRoot: string) {
-  const root = join(programRoot, 'platform/plugin')
+  const root = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   const manifest = readProgramPackageManifest(root)
   const forwards = readSupportForwards(manifest)
   const sources = supportOwnerSources(programRoot, [...forwards.values()].flat())
@@ -228,7 +228,7 @@ export function platformPluginTypeSources(programRoot: string) {
   const tools = programToolPackages(programRoot).flatMap(tool => Object.entries(readProgramPackageManifest(join(programRoot, tool.directory)).exports ?? {})
     .flatMap(([key, target]) => isProgramToolSourceExport(key, target)
       ? [[tool.package + key.slice(1), [join(programRoot, tool.directory, target)]]] : []))
-  const aggregate = join(programRoot, 'platform/plugin')
+  const aggregate = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   const contracts = Object.entries(readProgramPackageManifest(aggregate).exports ?? {}).flatMap(([key, target]) =>
     isNativeSourceContract(key, target) ? [[scope + 'harness-platform' + key.slice(1), [join(aggregate, target)]]] : [])
   const compatibilitySources = platformSupportSources(programRoot).flatMap(entry => entry.source ? [[entry.specifier, [entry.source]]] : [])

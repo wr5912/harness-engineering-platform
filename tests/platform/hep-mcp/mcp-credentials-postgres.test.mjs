@@ -92,7 +92,7 @@ test('MCP 正式切换核对前序、同一备份及锁后来源', { skip: !urlF
   const workspace = workspaceIdentity(data)
   const db = createStore(readDatabaseUrl(urlFile))
   t.after(() => db.destroy())
-  const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+  const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
   const receipts = async () => (await sql`select outcome, detail->>'backup_sha256' as sha,
     detail->>'backup_audit_id' as backup_id from hep.audit_events
     where detail->>'workspaceId' = ${workspace.id} and object_kind = 'mcp-domain' order by at, id`.execute(db)).rows
@@ -147,7 +147,7 @@ test('MCP 旧暂存须核对凭据后采用，旧激活仍可直接刷新', { sk
   const change = action => call(data, env, action, '--source-digest', digest, '--url-file', urlFile, '--backup-file', archive)
   const db = createStore(readDatabaseUrl(process.env.HEP_TEST_MCP_CUTOVER_BACKUP_URL_FILE ?? urlFile))
   t.after(() => db.destroy())
-  const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+  const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
   const workspace = workspaceIdentity(data).id
   const serviceId = workspace + ':weather'
   const discardEvidence = () => sql`delete from hep.audit_events where detail->>'workspaceId' = ${workspace} and object_kind = 'mcp-domain'`.execute(db)
@@ -267,7 +267,7 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   assert.deepEqual(scoped.value.sourceTokenDigests, scopes)
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), gitAfterSave)
   assert.equal(await readFile(mcpRuntimeCatalogPath(data), 'utf8'), runtime)
-  const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+  const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
   const sourceDb = createStore(readDatabaseUrl(urlFile))
   try {
     const workspace = workspaceIdentity(data).id
@@ -361,8 +361,8 @@ test('MCP 旧运行源归档后，正式数据库恢复及刷新均重建运行�
   const runtime = mcpRuntimeCatalogPath(data)
   await assert.rejects(stat(runtime), { code: 'ENOENT' }, '激活开关关闭时只准备私有切换投影')
   setEnvironment({ root: installed, entries: ['HEP_INSTANCE_PG_ENABLED=false', 'HEP_BUSINESS_CONTROL_PG_ENABLED=false', 'HEP_EVALUATION_PG_ENABLED=false'] })
-  await mkdir(join(implicit, 'platform/plugin'), { recursive: true })
-  await symlink(join(program, 'platform/plugin/node_modules'), join(implicit, 'platform/plugin/node_modules'))
+  await mkdir(join(implicit, 'packages/tooling/hep-deploy/platform-support/plugin'), { recursive: true })
+  await symlink(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(implicit, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   setEnvironment({ root: installed, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + urlFile] })
   const groups = [{ id: 'weather-group', members: [{ serverId: 'weather', names: ['forecast'] }] }]
   const git = JSON.stringify({ schemaVersion: 2, groups }, null, 2) + '\n'

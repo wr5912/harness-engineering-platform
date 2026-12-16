@@ -28,4 +28,4 @@
 
 ## 验证
 
-从程序根执行 `node --test packages/host/hep-compute-variants/tests/kev-data/test_*.mts`，或使用 `platform/test.sh test-research` 统一调度。原生输入和平台回执的固定上游对照从统一环境入口读取 `KEV_UPSTREAM_ROOT` 和 Python，并核对锁定提交。
+从程序根执行 `node --test packages/host/hep-compute-variants/tests/kev-data/test_*.mts`，或使用 `packages/tooling/hep-deploy/platform-support/test.sh test-research` 统一调度。原生输入和平台回执的固定上游对照从统一环境入口读取 `KEV_UPSTREAM_ROOT` 和 Python，并核对锁定提交。

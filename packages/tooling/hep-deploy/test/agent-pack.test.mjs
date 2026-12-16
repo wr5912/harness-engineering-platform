@@ -17,11 +17,13 @@ import { inspectWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, rest
 import { bundlePaths } from '../bundle-layout.mts'
 import { agentSeed } from '../agent/seed.mts'
 import { readBusinessDefault, BusinessDefaultError } from '../../../host/hep-context/contracts/business-default.ts'
-import { validateStandaloneConfig } from '../../../../runtime/adapters/dsh-container/standalone/config.mts'
+import { validateStandaloneConfig } from '../../../runtime/hep-business-runtime/adapter/standalone/config.mts'
 import { agentCommand } from '../agent/process.mts'
 import { preparedBuildNpm } from '../build/build-npm.mts'
 import { candidateDigest, candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
+import { nativeHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
+import { standaloneAdapterFiles } from '../../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 
 import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
 
@@ -78,7 +80,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   write(join(installed, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: f.business }] }))
   restoreWorkspaceBusinessOutputs(installed, head, verifyWorkspaceBusinessOutputs(media, manifest), f.business)
   restoreWorkspaceBusinessArtifacts(f.business, installed, inspectWorkspaceBusinessArtifacts(media, manifest))
-  write(join(installed, '.hep/state/runtime-images/registry.json'), readFileSync(join(f.data, '.hep/state/runtime-images/registry.json')))
+  write(join(installed, '.hep/state/artifacts/runtime-images/registry.json'), readFileSync(join(f.data, '.hep/state/artifacts/runtime-images/registry.json')))
   const input = { ...f.input, assetRoot: installed, experimentId: selector }
   const one = inspectAgentSnapshot(input)
   const two = inspectAgentSnapshot({ ...input, experimentId: `business:alpha/variants/VAR-two@${fixed}` })
@@ -295,8 +297,8 @@ test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留�
   const seedFile = join(f.root, 'explicit-seed.json'), pnpm = join(f.root, 'tools/pnpm')
   write(seedFile, JSON.stringify({ mcp: { servers: [{ id: 'local', url: userUrl }, { id: 'explicit', url: '/mcp/groups/explicit/v2' }] } }))
   write(pnpm, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 11.28.5\n', 0o755)
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
-  write(join(f.program, 'platform/plugin/pnpm-lock.yaml'), readFileSync(join(f.program, 'platform/plugin/node_modules/.pnpm/lock.yaml')))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml'), readFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/.pnpm/lock.yaml')))
   write(join(f.program, 'packages/tooling/hep-deploy/build/platform-bundles.mts'), 'export {}')
   const cases = [
     [[], { local: declaredUrl('local'), inherited: declaredUrl('inherited'), history: declaredUrl('history') }],
@@ -322,8 +324,8 @@ test('独立包 CLI 离线缺少 Runtime 时不构建、不联网且不留下半
   rmSync(f.platformArchive.path)
   write(pnpm, '#!/bin/sh\necho "unexpected-pnpm" >&2\nexit 90\n', 0o755)
   write(join(f.root, 'audit-bin/docker'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(trace)}, JSON.stringify(process.argv.slice(2))+'\\n');process.exit(91)\n`, 0o755)
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
-  write(join(f.program, 'platform/plugin/pnpm-lock.yaml'), readFileSync(join(f.program, 'platform/plugin/node_modules/.pnpm/lock.yaml')))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml'), readFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/.pnpm/lock.yaml')))
   write(join(f.program, 'packages/tooling/hep-deploy/build/platform-bundles.mts'), 'throw Error("unexpected-platform-build")')
   const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
     'agent-pack', '--program-root', f.program, '--data-root', f.data, '--mode', 'offline',
@@ -353,21 +355,20 @@ test('独立包复用平台原始归档，导出过程无需 Docker save', async
   const extracted = join(f.root, 'reused-platform-archive')
   zipExtract(result.archive, extracted)
   assert.equal(sha256File(join(extracted, result.manifest.image.archive)), f.platformArchive.sha256)
-  assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
+  assert.equal(existsSync(join(f.out, '.staging')), false)
+  assert.ok(!readdirSync(join(f.input.assetRoot, '.tmp/work')).some(name => name.startsWith('operation-agent-pack-')))
   assert.equal(existsSync(archive), false)
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
   assert.ok(!calls.some(args => ['save', 'pull', 'build'].includes(args[0])))
 })
 
-test('拒绝显式提供的非平台默认归档，支持平台选定的 managed 镜像', async t => {
+test('拒绝非平台默认归档和带历史用途标签的归档', async t => {
   const f = fixture(t)
   const managed = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
   await assert.rejects(packAgent({ ...f.input, mode: 'offline', imageArchive: managed.platformArchive.path }), /原始文件/)
   assert.equal(existsSync(f.out), false)
-  const result = await packAgent({ ...managed.input, mode: 'offline' })
-  assert.equal(result.manifest.image.role, 'managed')
-  assert.equal(result.manifest.image.id, managed.platformArchive.id)
-  assert.equal(result.manifest.image.archiveSha256, managed.platformArchive.sha256)
+  await assert.rejects(packAgent({ ...managed.input, mode: 'offline' }), /共享标准 Runtime.*历史用途标签/)
+  assert.equal(existsSync(managed.out), false)
 })
 
 test('独立包拒绝相同镜像的不同归档字节', async t => {
@@ -434,7 +435,7 @@ test('独立包冻结选定的原生 Profile、Bundle、项目和配置种子', 
   const name = '@hep-business/alpha'
   rmSync(join(f.candidate, 'dsh'), { recursive: true })
   const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-    ?? fileURLToPath(new URL('../../../../manager-workspace/business-agents/', import.meta.url))
+    ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
   write(join(f.business, nativeHarnessContractPath), readFileSync(join(provider, nativeHarnessContractPath)))
   write(join(f.candidate, 'harness.yaml'), `schema_version: '2.0'
 agent: {id: alpha, name: 测试助手}
@@ -517,7 +518,8 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   assert.equal(JSON.stringify(result.manifest).includes('mcp-fixture-token'), false)
   assert.ok(messages.includes('completed'))
   assert.ok(messages.indexOf('cleanup') < messages.indexOf('completed'))
-  assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
+  assert.equal(existsSync(join(f.out, '.staging')), false)
+  assert.ok(!readdirSync(join(f.input.assetRoot, '.tmp/work')).some(name => name.startsWith('operation-agent-pack-')))
   const extracted = join(f.root, 'extracted')
   zipExtract(result.archive, extracted)
   assert.equal(readFileSync(join(extracted, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), '# 当前已保存且未提交的业务规则\n')
@@ -574,7 +576,8 @@ test('版本变化使用当前字节，真实归档损坏与取消不留下半�
   assert.ok(existsSync(completed.archive))
   const controller = new AbortController()
   await assert.rejects(packAgent(f.input, { signal: controller.signal, onProgress(value) { if (value.stage === 'snapshot') controller.abort(new Error('用户取消测试')) } }), /用户取消测试/)
-  assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
+  assert.equal(existsSync(join(f.out, '.staging')), false)
+  assert.ok(!readdirSync(join(f.input.assetRoot, '.tmp/work')).some(name => name.startsWith('operation-agent-pack-')))
   assert.equal(readdirSync(f.out).some(name => name.endsWith('.partial')), false)
   assert.ok(existsSync(completed.archive))
   write(f.platformArchive.path, '已变化')

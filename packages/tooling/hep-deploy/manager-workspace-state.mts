@@ -1,7 +1,9 @@
-import { lstatSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { lstatSync, mkdtempSync, readdirSync, renameSync, rmSync, type Stats } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { digestManagerTaskFile, isManagerTaskId, managerTaskActivityFile, managerTaskDirectory, managerTasksRelativePath,
   readManagerTaskActivity, withManagerTaskLock } from '../../host/hep-context/contracts/manager-task-files.ts'
+import { workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { run } from './fsutil.mts'
 
@@ -99,4 +101,24 @@ function inspectTaskState(root: string, tasks: string, taskDirectory: Stats, rej
     inspect(id)
   }
   return { count: ids.length, sha256: digest.digest('hex') }
+}
+
+export function restoreManagerWorkspaceTasks(previous: string, current: string, expectedDigest: string) {
+  if (assertLiveManagerWorkspace(previous)?.sha256 !== expectedDigest || assertLiveManagerWorkspace(current)) {
+    throw new Error('管理工作区任务来源或恢复目标已变化')
+  }
+  const staging = mkdtempSync(join(workspaceScratchDirectory(dirname(current), 'work'), 'operation-manager-tasks-'))
+  const staged = join(staging, 'tasks')
+  const target = join(current, managerTasksRelativePath)
+  let published = false
+  try {
+    run('/bin/cp', ['-a', '--', join(previous, managerTasksRelativePath), staged], { timeout: 0 })
+    if (lstatSync(target, { throwIfNoEntry: false })) throw new Error('恢复目标已出现管理任务目录')
+    renameSync(staged, target)
+    published = true
+    if (assertLiveManagerWorkspace(current)?.sha256 !== expectedDigest) throw new Error('管理工作区任务恢复后摘要不符')
+  } catch (error) {
+    if (published) renameSync(target, staged)
+    throw error
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }

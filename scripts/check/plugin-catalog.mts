@@ -54,7 +54,7 @@ interface PackageManifest {
 
 const catalogFile = pluginCatalogSourcePath
 const profiles = [managementProfileOverlay, managementHostPatch]
-const sdkBaseProfile = 'runtime/adapters/dsh-container/sdk-profile.patch.yml'
+const sdkBaseProfile = 'packages/runtime/hep-business-runtime/adapter/sdk-profile.patch.yml'
 const checksFile = '.hep/checks.json'
 const workspaceFile = 'pnpm-workspace.yaml'
 const platformScope = '@harness-engineering-platform/'
@@ -63,28 +63,28 @@ const compatibilityAggregates = new Map([
   'mcp-workspace', 'runtime-mcp-client', 'composition-assets', 'business-mcp-access',
 ].flatMap(name => [
   [`${aggregatePackage}/${name}`, name] as const,
-  [`platform/plugin/src/support/${name}.ts`, name] as const,
-  [`platform/plugin/lib/support-${name}.js`, name] as const,
+  [`packages/tooling/hep-deploy/platform-support/plugin/src/support/${name}.ts`, name] as const,
+  [`packages/tooling/hep-deploy/platform-support/plugin/lib/support-${name}.js`, name] as const,
 ]))
 const compatibilitySources = new Map([
   [historicalPluginCatalog, pluginCatalogPackage + pluginCatalogExport.slice(1)],
-  ['platform/plugin/src/mcp/action-api.ts', 'H03 ./workflow-action'],
-  ['platform/plugin/src/mcp/controlled-diagnostic-proposal.ts', '数据仓登记的诊断编排适配器'],
-  ['platform/plugin/src/mcp/inspection/index.ts', '数据仓登记的巡检编排适配器'],
-  ['platform/store/store.mts', 'H14 ./postgres-store'],
-  ['platform/store/instances.mts', 'H14 ./instance-database 或 H07 ./postgres-registry'],
-  ['platform/store/read-pool.mts', 'H14 ./postgres-store'],
-  ['platform/store/feedback.mts', 'H14 ./feedback-store'],
-  ['platform/store/business-control.mts', 'H04 ./postgres-authority 或 ./postgres-maintenance'],
-  ['platform/store/business-permission-audit.mts', 'H04 ./postgres-authority'],
-  ['platform/store/native-schedule.mts', 'H04 ./postgres-authority'],
-  ['platform/store/external-invocations.mts', 'H04 ./postgres-authority'],
-  ['platform/store/external-management.mts', 'H04 ./postgres-authority'],
-  ['platform/store/evaluation-registration.mts', 'H14 ./evaluation-registration'],
-  ['platform/store/evaluation.mts', 'H06 ./postgres-maintenance 或 H14 评测存储公开入口'],
-  ['platform/store/compute-training.mts', 'H14 ./training-requests'],
-  ['platform/store/instance-operations.mts', 'H14 ./instance-operations'],
-  ['platform/store/mcp-credentials.mts', 'H03 ./postgres-registry 或部署工具 ./mcp-registry-maintenance'],
+  ['packages/tooling/hep-deploy/platform-support/plugin/src/mcp/action-api.ts', 'H03 ./workflow-action'],
+  ['packages/tooling/hep-deploy/platform-support/plugin/src/mcp/controlled-diagnostic-proposal.ts', '数据仓登记的诊断编排适配器'],
+  ['packages/tooling/hep-deploy/platform-support/plugin/src/mcp/inspection/index.ts', '数据仓登记的巡检编排适配器'],
+  ['packages/tooling/hep-deploy/platform-support/store/store.mts', 'H14 ./postgres-store'],
+  ['packages/tooling/hep-deploy/platform-support/store/instances.mts', 'H14 ./instance-database 或 H07 ./postgres-registry'],
+  ['packages/tooling/hep-deploy/platform-support/store/read-pool.mts', 'H14 ./postgres-store'],
+  ['packages/tooling/hep-deploy/platform-support/store/feedback.mts', 'H14 ./feedback-store'],
+  ['packages/tooling/hep-deploy/platform-support/store/business-control.mts', 'H04 ./postgres-authority 或 ./postgres-maintenance'],
+  ['packages/tooling/hep-deploy/platform-support/store/business-permission-audit.mts', 'H04 ./postgres-authority'],
+  ['packages/tooling/hep-deploy/platform-support/store/native-schedule.mts', 'H04 ./postgres-authority'],
+  ['packages/tooling/hep-deploy/platform-support/store/external-invocations.mts', 'H04 ./postgres-authority'],
+  ['packages/tooling/hep-deploy/platform-support/store/external-management.mts', 'H04 ./postgres-authority'],
+  ['packages/tooling/hep-deploy/platform-support/store/evaluation-registration.mts', 'H14 ./evaluation-registration'],
+  ['packages/tooling/hep-deploy/platform-support/store/evaluation.mts', 'H06 ./postgres-maintenance 或 H14 评测存储公开入口'],
+  ['packages/tooling/hep-deploy/platform-support/store/compute-training.mts', 'H14 ./training-requests'],
+  ['packages/tooling/hep-deploy/platform-support/store/instance-operations.mts', 'H14 ./instance-operations'],
+  ['packages/tooling/hep-deploy/platform-support/store/mcp-credentials.mts', 'H03 ./postgres-registry 或部署工具 ./mcp-registry-maintenance'],
 ])
 const sequence = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => prefix + String(index + 1).padStart(2, '0'))
 const expected = [...sequence('H', 20), ...sequence('C', 2), ...sequence('R', 3)]
@@ -233,7 +233,8 @@ function resolutionIssue(specifier: string, path: string, { directory, manifest 
     return `依赖 ${specifier} 绕过包解析；使用包内相对导入或公开出口`
   }
   const name = specifierPackage(specifier)
-  if (name !== manifest.name && !declaredDependency(manifest, name, typeOnly || path.startsWith(directory + '/tests/'))) {
+  const development = typeOnly || path.startsWith(directory + '/tests/') || path === posix.join(directory, 'build.mjs')
+  if (name !== manifest.name && !declaredDependency(manifest, name, development)) {
     return `缺少对 ${name} 的显式依赖声明`
   }
   const other = packages.get(name)
@@ -572,6 +573,10 @@ function checkGroupDirectories(catalog: Catalog, read: Context['read'], allFiles
     if (read(file)) add(file, '插件分组目录只承担归类；包声明位于正式节点目录')
   }
   const registered = new Set(catalog.nodes.map(node => packageRoot(node) + '/package.json'))
+  const adapter = 'packages/runtime/hep-business-runtime/adapter'
+  const adapterPackages = ['browser-deps', 'business-web-defaults', 'runtime-compat', 'schedule-compat',
+    'standalone-deps', 'web-skip-testing-notice', 'web-unsafe-no-auth']
+  for (const name of adapterPackages) registered.add(posix.join(adapter, name, 'package.json'))
   for (const file of allFiles) {
     if (/^packages\/(client|host|provider|runtime)\/.*\/package\.json$/.test(file) && !registered.has(file) && read(file)) {
       add(file, '插件分组只允许正式节点的独立 workspace 包')
@@ -579,7 +584,7 @@ function checkGroupDirectories(catalog: Catalog, read: Context['read'], allFiles
   }
   const oldDeploySource = allFiles.find(file => file.startsWith('platform/deploy/') && read(file))
   if (oldDeploySource) add(oldDeploySource, '旧部署工具目录已退役；当前实现归属 packages/tooling/hep-deploy')
-  const historicalPostgresLock = 'platform/store/postgres-image.lock.json'
+  const historicalPostgresLock = 'packages/tooling/hep-deploy/platform-support/store/postgres-image.lock.json'
   const deploymentPostgresLock = 'packages/tooling/hep-deploy/postgres-image.lock.json'
   if (read(historicalPostgresLock)) add(historicalPostgresLock, '当前 PostgreSQL 镜像来源锁归部署工具包')
   if (read('packages/tooling/hep-deploy/postgres-image.mts') && !read(deploymentPostgresLock)) {
@@ -624,7 +629,7 @@ function checkOwnedRetirement(node: PluginNode, aggregate: PackageManifest | und
 
 function checkAggregateRetirement(nodes: PluginNode[], read: Context['read'], add: AddFinding, root?: string) {
   for (const source of retiredPluginSourcePaths) {
-    const path = `platform/plugin/${source}`
+    const path = `packages/tooling/hep-deploy/platform-support/plugin/${source}`
     if (read(path)) add(path, '退役插件源码不得重新进入当前程序')
   }
   const content = read(aggregateManifest)
@@ -658,7 +663,7 @@ function retiredOwnerReferences(nodes: PluginNode[]) {
     if (!ownership || !ownershipValid(ownership)) continue
     for (const path of ownership.retiredSources) references.set(path, id)
     for (const entry of Object.keys(ownership.retiredAggregateExports)) references.set(aggregatePackage + entry.slice(1), id)
-    for (const output of ownedRetiredAggregateArtifacts(ownership)) references.set(posix.join('platform/plugin', output), id)
+    for (const output of ownedRetiredAggregateArtifacts(ownership)) references.set(posix.join('packages/tooling/hep-deploy/platform-support/plugin', output), id)
   }
   return references
 }
@@ -691,7 +696,7 @@ function owningPrivateSource(target: string, owners: PrivateImportOwners) {
 
 function applicationPackages(allFiles: readonly string[], read: Context['read'], add: AddFinding) {
   const result = new Map<string, PackageInfo>()
-  for (const path of allFiles.filter(path => /^apps\/[^/]+\/package\.json$/.test(path))) {
+  for (const path of allFiles.filter(path => /^apps\/(?:web\/dsh-adapter|[^/]+)\/package\.json$/.test(path))) {
     const directory = posix.dirname(path)
     const content = read(path)
     if (!content) continue
@@ -757,7 +762,7 @@ function checkPrivateImportEdges(catalog: Catalog, packages: Packages, retired: 
     checkRawPostgresCalls(file, add)
     const expected = legacy.get(path)
     const transition = expected && { expected, found: new Set<string>() }
-    const app = /^apps\/[^/]+/.exec(path)?.[0]
+    const app = /^apps\/(?:web\/dsh-adapter|[^/]+)(?=\/)/.exec(path)?.[0]
     const owner = applications.get(app ?? '')
     const hostContract = hostContracts.get(path)
     if (app && !owner) add(path, '产品入口须声明所属应用包')

@@ -58,7 +58,7 @@ export function assertAssetPath(path: string, content?: string | Buffer): void {
   if (path.split('/').some(name => EXCLUDED.has(name) || (name === '.env' && path !== BOOTSTRAP_ENV) || name.startsWith('.env.') || name.endsWith('.llm-api-key'))) {
     throw new Error('运行状态、依赖、环境凭据和 LLM API Key 不能作为装配资产')
   }
-  if (path === BOOTSTRAP_ENV && content !== undefined && !Buffer.from(content).equals(readFileSync(join(programRoot(), 'runtime/adapters/dsh-container/verification-home-controls/locked-bootstrap.env')))) {
+  if (path === BOOTSTRAP_ENV && content !== undefined && !Buffer.from(content).equals(readFileSync(join(programRoot(), 'packages/runtime/hep-business-runtime/adapter/verification-home-controls/locked-bootstrap.env')))) {
     throw new Error('dsh/workspace/.env 必须与 Runtime 注释型占位模板逐字节一致，不能写入环境变量或凭据')
   }
 }

@@ -6,9 +6,9 @@
 
 | 功能 | 验收入口 |
 | --- | --- |
-| 原生装载、监听和卸载 | [插件装配](tests/plugin.test.mjs) · [平台监听验收](../../../platform/plugin/test/platform-entry.test.mjs) |
-| 独立包依赖 | [当前链接计划](../../../platform/plugin/test/gateway-dependencies.test.mjs) |
-| 实例入口诊断 | [回环网关验收](../../../platform/plugin/test/business-entry.test.mjs) |
-| 停机时读取业务入口 | [Runtime 维护命令与错误边界](../../../runtime/adapters/dsh-container/test_business.mjs) |
+| 原生装载、监听和卸载 | [插件装配](tests/plugin.test.mjs) · [平台监听验收](../../tooling/hep-deploy/platform-support/plugin/test/platform-entry.test.mjs) |
+| 独立包依赖 | [当前链接计划](../../tooling/hep-deploy/platform-support/plugin/test/gateway-dependencies.test.mjs) |
+| 实例入口诊断 | [回环网关验收](../../tooling/hep-deploy/platform-support/plugin/test/business-entry.test.mjs) |
+| 停机时读取业务入口 | [Runtime 维护命令与错误边界](../../runtime/hep-business-runtime/adapter/test_business.mjs) |
 
-从程序仓运行 `platform/test.sh test-plugin` 构建并执行插件回归。
+从程序仓运行 `packages/tooling/hep-deploy/platform-support/test.sh test-plugin` 构建并执行插件回归。

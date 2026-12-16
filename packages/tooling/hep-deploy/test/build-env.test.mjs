@@ -12,7 +12,7 @@ const write = (file, value, mode) => { mkdirSync(dirname(file), { recursive: tru
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'hep-build-env-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const root = join(directory, 'program'), plugin = join(root, 'platform/plugin'), web = join(root, 'runtime/adapters/dsh-web')
+  const root = join(directory, 'program'), plugin = join(root, 'packages/tooling/hep-deploy/platform-support/plugin'), web = join(root, 'apps/web/dsh-adapter')
   const bin = join(directory, 'bin'), log = join(directory, 'commands.jsonl')
   const pluginPackage = { dependencies: { 'js-yaml': '4.3.2', fflate: '0.8.3' }, devDependencies: { typescript: '5.8.0' } }
   const webPackage = { devDependencies: { '@types/node': '24.0.0', esbuild: '0.25.0', typescript: '5.8.0' } }
@@ -24,7 +24,7 @@ function fixture(t) {
     return JSON.stringify({ lockfileVersion: '9.0', importers: { '.': importer } })
   }
   const lock = projectLock(pluginPackage), webLock = projectLock(webPackage)
-  write(join(root, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
+  write(join(root, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
   write(join(plugin, 'package.json'), JSON.stringify(pluginPackage))
   write(join(plugin, 'pnpm-lock.yaml'), lock)
   write(join(web, 'package.json'), JSON.stringify(webPackage))
@@ -35,11 +35,11 @@ fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({command:'build',cwd:pro
 console.log('normal-build-output');
 if(fs.existsSync(${JSON.stringify(join(directory, 'fail-build'))}))process.exit(37);
 for(const name of ['standalone-bootstrap.js','standalone-plugin.js','standalone-bridge.js','standalone-connection.js','standalone-knowledge.js','model-binding-runtime.js', 'mcp-client-manager.js']){fs.mkdirSync('lib',{recursive:true});fs.copyFileSync('source.js',path.join('lib',name))}
-const web=path.resolve('../../runtime/adapters/dsh-web/lib');fs.mkdirSync(web,{recursive:true});fs.writeFileSync(path.join(web,'platform-webserver.mjs'),'export {};\\n');fs.writeFileSync(path.join(web,'build.outputs.json'),JSON.stringify({schemaVersion:1,files:['platform-webserver.mjs']}));
+const web=path.resolve('../../apps/web/dsh-adapter/lib');fs.mkdirSync(web,{recursive:true});fs.writeFileSync(path.join(web,'platform-webserver.mjs'),'export {};\\n');fs.writeFileSync(path.join(web,'build.outputs.json'),JSON.stringify({schemaVersion:1,files:['platform-webserver.mjs']}));
 `)
   write(join(bin, '.keep'), '')
   symlinkSync(process.execPath, join(bin, 'node'))
-  const shim = join(root, 'platform/bin/pnpm')
+  const shim = join(root, 'packages/tooling/hep-deploy/platform-support/bin/pnpm')
   write(shim, '#!/bin/sh\necho "不应执行转发器自身" >&2\nexit 88\n', 0o755)
   const pnpm = `#!${process.execPath}\nconst fs=require('node:fs'),path=require('node:path');
 if(process.argv.includes('--version')) {console.log('11.28.5');process.exit(0)}
@@ -183,7 +183,7 @@ test('真实 release-plan 只读现有生成制品计算镜像身份并输出 JS
   write(join(yaml, 'index.js'), 'exports.load = JSON.parse')
   const generated = join(f.plugin, 'lib/standalone-bootstrap.js')
   write(generated, 'export const source = 0;\n')
-  write(join(f.root, 'runtime/adapters/dsh-container/image-identity.mts'), `import { appendFileSync, readFileSync } from 'node:fs'\nimport { createHash } from 'node:crypto'\nappendFileSync(${JSON.stringify(f.log)}, '{"command":"identity"}\\n')\nconst fingerprint = createHash('sha256').update(readFileSync(${JSON.stringify(generated)})).digest('hex')\nconsole.log(JSON.stringify({ tag: 'fixture-arm64', fingerprint: 'sha256:' + fingerprint }))\n`)
+  write(join(f.root, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), `import { appendFileSync, readFileSync } from 'node:fs'\nimport { createHash } from 'node:crypto'\nappendFileSync(${JSON.stringify(f.log)}, '{"command":"identity"}\\n')\nconst fingerprint = createHash('sha256').update(readFileSync(${JSON.stringify(generated)})).digest('hex')\nconsole.log(JSON.stringify({ tag: 'fixture-arm64', fingerprint: 'sha256:' + fingerprint }))\n`)
   const result = spawnSync(process.execPath, [cli, 'release-plan', '--program-root', f.root, '--data-root', data, '--environment', 'lab'], { env: f.env, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).arch, 'arm64')
@@ -202,7 +202,7 @@ test('平台打包与显式资源准备正常构建当前源码，不因旧制�
   for (const command of ['release-prepare', 'pack', 'agent-preview', 'agent-prepare']) {
     const f = fixture(t)
     await prepareBuildEnvironment(command, f.root, f.env)
-    assert.ok(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')), command)
+    assert.ok(existsSync(join(f.root, 'apps/web/dsh-adapter/lib/build.outputs.json')), command)
     assert.ok(existsSync(join(f.plugin, 'lib/model-binding-runtime.js')), command)
     const before = f.rows()
     await prepareBuildEnvironment(command, f.root, f.env)
@@ -220,21 +220,21 @@ test('真实 CLI 无镜像打包先按锁准备依赖，进入打包前不构建
   assert.equal(result.status, 1)
   assert.match(result.stderr, /离线资源缺少已构建的 DSH CLI/)
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm'])
-  assert.equal(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib')), false)
+  assert.equal(existsSync(join(f.root, 'apps/web/dsh-adapter/lib')), false)
 })
 
 test('正常构建失败保留阶段和非零状态，重试沿用已准备依赖', async t => {
   const f = fixture(t)
   write(join(f.directory, 'fail-build'), '1')
   await assert.rejects(prepareBuildEnvironment('release-prepare', f.root, f.env), /运行制品构建失败（37）/)
-  assert.equal(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')), false)
+  assert.equal(existsSync(join(f.root, 'apps/web/dsh-adapter/lib/build.outputs.json')), false)
   rmSync(join(f.directory, 'fail-build'))
   await prepareBuildEnvironment('release-prepare', f.root, f.env)
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'pnpm', 'build', 'build'])
 })
 
 test('已有Web清单无效或引用文件缺失时由正常构建恢复生成物', async t => {
-  const f = fixture(t), manifest = join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')
+  const f = fixture(t), manifest = join(f.root, 'apps/web/dsh-adapter/lib/build.outputs.json')
   await prepareBuildEnvironment('release-prepare', f.root, f.env)
   for (const value of ['{broken', JSON.stringify({ schemaVersion: 9, files: ['platform-webserver.mjs'] }),
     JSON.stringify({ schemaVersion: 1, files: ['missing-output.mjs'] })]) {
@@ -249,7 +249,7 @@ test('LFX依赖准备不计算镜像身份，不会在离线安装路径隐式�
   const f = fixture(t)
   await prepareBuildEnvironment('lfx-prepare', f.root, f.env)
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm'])
-  assert.equal(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')), false)
+  assert.equal(existsSync(join(f.root, 'apps/web/dsh-adapter/lib/build.outputs.json')), false)
   const before = f.rows()
   await prepareBuildEnvironment('lfx-prepare', f.root, { ...f.env, HEP_OFFLINE: '1' })
   assert.deepEqual(f.rows(), before)

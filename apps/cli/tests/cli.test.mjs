@@ -8,7 +8,7 @@ import { addUnregisteredCatalogFixture, installCatalogFixture } from '../../../t
 import { tmpdir } from 'node:os'
 import { installPathsCliFixture } from './fixtures/paths.mts'
 
-const platform = new URL('../../../platform/', import.meta.url).pathname
+const platform = new URL('../../../packages/tooling/hep-deploy/platform-support/', import.meta.url).pathname
 const project = new URL('../../../', import.meta.url).pathname
 const hep = join(platform, 'hep')
 const app = join(project, 'apps/cli/hep')
@@ -186,7 +186,7 @@ test('数据库恢复从选定程序根读取业务权威合同，缺件时停�
   assert.match(result.stderr, /业务控制 PostgreSQL 公开入口缺失：packages\/host\/hep-persistence-postgres\/contracts\/business-authority-store\.ts/)
   assert.doesNotMatch(result.stderr, /unexpected database restore|unexpected MCP projection/)
 
-  const old = join(root, 'platform/store')
+  const old = join(root, 'packages/tooling/hep-deploy/platform-support/store')
   mkdirSync(old, { recursive: true })
   writeFileSync(join(old, 'restore-authorities.mts'), 'throw new Error("unexpected historical fallback")\n')
   rmSync(join(tool, 'postgres-projections.mts'))
@@ -222,7 +222,7 @@ test('Node 管理和部署命令在没有 Python 的工具环境中进入真实 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, 'bin'), program = join(root, 'program')
   mkdirSync(bin)
-  mkdirSync(join(program, 'platform'), { recursive: true })
+  mkdirSync(join(program, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
   installPathsCliFixture(program)
   for (const name of ['bash', 'dirname', 'uname']) symlinkSync(`/usr/bin/${name}`, join(bin, name))
   const env = { PATH: bin, HEP_NODE: process.execPath, HARNESS_PROGRAM_ROOT: program, HARNESS_ASSET_ROOT: root,
@@ -301,20 +301,20 @@ test('clean archive launches both CLI paths before dependency installation', () 
     mkdirSync(checkout)
     const unpack = run('tar', ['-xf', archive, '-C', checkout])
     assert.equal(unpack.status, 0, unpack.stderr)
-    assert.ok(existsSync(join(checkout, 'platform/dsh-deploy')))
+    assert.ok(existsSync(join(checkout, 'packages/tooling/hep-deploy/platform-support/dsh-deploy')))
     assert.ok(existsSync(join(checkout, 'packages/tooling/hep-deploy/cli.mts')))
     assert.equal(existsSync(join(checkout, 'platform/deploy/cli.mts')), false)
-    const entries = ['apps/cli/hep', 'platform/hep'].map(path => spawnSync(join(checkout, path), ['--help', '--json'], { cwd: root, encoding: 'utf8' }))
+    const entries = ['apps/cli/hep', 'packages/tooling/hep-deploy/platform-support/hep'].map(path => spawnSync(join(checkout, path), ['--help', '--json'], { cwd: root, encoding: 'utf8' }))
     for (const entry of entries) {
       assert.equal(entry.status, 0, entry.error?.message ?? entry.stderr)
       assert.equal(JSON.parse(entry.stdout).name, 'hep')
     }
     assert.equal(entries[0].stdout, entries[1].stdout)
-    const result = spawnSync(join(checkout, 'platform/dsh-deploy'), ['--help'], { cwd: root, encoding: 'utf8' })
+    const result = spawnSync(join(checkout, 'packages/tooling/hep-deploy/platform-support/dsh-deploy'), ['--help'], { cwd: root, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /dsh-deploy/)
     assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND|js-yaml/)
-    const rejected = spawnSync(join(checkout, 'platform/hep'), ['restore', '--fictional-option'], { cwd: root, encoding: 'utf8' })
+    const rejected = spawnSync(join(checkout, 'packages/tooling/hep-deploy/platform-support/hep'), ['restore', '--fictional-option'], { cwd: root, encoding: 'utf8' })
     assert.equal(rejected.status, 1, rejected.error?.message ?? rejected.stderr)
     assert.match(rejected.stderr, /不支持的选项：--fictional-option/)
   } finally { rmSync(root, { recursive: true, force: true }) }

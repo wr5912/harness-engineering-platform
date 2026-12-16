@@ -8,7 +8,7 @@ import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { migrateNativeProfileReferences } from './native-profile-references.mts'
 import { assertDurableRuntimePaths, defaultAssetRoot, isSitePath } from '../../host/hep-context/contracts/paths.ts'
-import { requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
+import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { applyCodexRetirement, planCodexRetirement } from './profile/codex-retirement.mts'
 import { overlayName, readManagementProjection } from './profile/management-projection.mts'
 import { linkProfile } from './profile/program-links.mts'
@@ -46,7 +46,7 @@ function sitePath(dataRoot: string, binding?: AppliedPlatformBinding) {
 
 function asDshCommand(programRoot: string, patch: string, executable: string, host: string, port: number, publicUrl?: string) {
   const command = [executable, '--profile', profileName, '--patch', patch]
-  if (host === '0.0.0.0') command.push('--patch', join(programRoot, 'platform/profile/listen-all.patch.yml'))
+  if (host === '0.0.0.0') command.push('--patch', join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/listen-all.patch.yml'))
   else command.push('--host', host)
   command.push('--port', String(port), '--no-open')
   if (publicUrl) command.push('--public-url', publicUrl, '--trusted-host', new URL(publicUrl).host,
@@ -56,7 +56,7 @@ function asDshCommand(programRoot: string, patch: string, executable: string, ho
 
 function startPlan(request: RuntimeRequest, options: StartOptions, workspace: WorkspaceDescriptor, binding?: AppliedPlatformBinding) {
   const { programRoot, dataRoot, home } = request
-  requirePlatformLayout(programRoot, dataRoot, home)
+  requireLayout(requirePlatformLayout(programRoot, dataRoot, home))
   assertDurableRuntimePaths([programRoot, dataRoot], [home, request.managerRoot, request.businessRoot, request.python])
   const artifacts = inspectManagementArtifacts(programRoot, { required: true })
   const executable = dshExecutable(process.env)

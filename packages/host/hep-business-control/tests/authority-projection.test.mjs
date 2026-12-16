@@ -81,7 +81,7 @@ test('H04 PostgreSQL 定位器只读所选程序根，所选程序缺件即拒�
   const { loadBusinessAuthorityStore } = await import('@harness-engineering-platform/hep-business-control/postgres-authority')
   const root = fixture(t), dataRoot = join(root, 'business-data'), urlFile = join(root, 'connection.fixture')
   for (const [name, sessions] of [['source # one', 1], ['source two', 2]]) {
-    const program = join(root, name), module = join(program, 'platform', 'store', 'business-control.mts')
+    const program = join(root, name), module = join(program, 'packages/tooling/hep-deploy/platform-support', 'store', 'business-control.mts')
     fs.mkdirSync(dirname(module), { recursive: true })
     fs.writeFileSync(module, `export async function refreshBusinessProjection(dataRoot, urlFile) {
       if (dataRoot !== ${JSON.stringify(dataRoot)} || urlFile !== ${JSON.stringify(urlFile)}) throw new Error('业务权威范围不符')
@@ -100,8 +100,8 @@ test('H04 从安装根 H14 事务读取业务权威，仅按调用意图发布�
   const pkg = join(root, 'packages/host/hep-persistence-postgres'), manifest = join(pkg, 'package.json')
   const entry = join(pkg, 'contracts/business-authority-store.ts'), url = join(root, 'fixture.url')
   fs.mkdirSync(dirname(entry), { recursive: true })
-  fs.mkdirSync(join(root, 'platform/store'), { recursive: true })
-  fs.writeFileSync(join(root, 'platform/store/business-control.mts'), 'throw new Error("不应回退到历史程序入口")')
+  fs.mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
+  fs.writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support/store/business-control.mts'), 'throw new Error("不应回退到历史程序入口")')
   const publish = target => fs.writeFileSync(manifest, JSON.stringify({ type: 'module', exports: { './business-authority-store': target } }))
   publish('./wrong-target.ts')
   await assert.rejects(loadBusinessAuthorityStore(root), /声明无效/)
@@ -154,7 +154,7 @@ test('H04 三个必需数据库定位器先检查配置，再按各自物理地�
   ]
   for (const name of ['source-one', 'source-two']) {
     const program = join(root, name), connection = join(program, 'connection.fixture')
-    const config = join(program, 'config', 'hep-platform.env'), store = join(program, 'platform', 'store')
+    const config = join(program, 'config', 'hep-platform.env'), store = join(program, 'packages/tooling/hep-deploy/platform-support', 'store')
     fs.mkdirSync(dirname(config), { recursive: true })
     fs.mkdirSync(store, { recursive: true })
     process.env.HEP_ROOT = program
@@ -244,7 +244,7 @@ test('H04 按所选程序根的 H14 声明装载日程与审计，现代审计�
   const other = { ...accepted, id: 'other-action', action: 'session:create' }
   const events = [allowed, other, accepted]
   for (const program of [modern, legacy]) {
-    const url = config(program), pkg = join(program, 'packages/host/hep-persistence-postgres'), old = join(program, 'platform/store')
+    const url = config(program), pkg = join(program, 'packages/host/hep-persistence-postgres'), old = join(program, 'packages/tooling/hep-deploy/platform-support/store')
     fs.mkdirSync(join(pkg, 'contracts'), { recursive: true })
     fs.mkdirSync(old, { recursive: true })
     fs.writeFileSync(join(pkg, 'package.json'), JSON.stringify({ type: 'module', exports: program === modern ? declared : {} }))
@@ -266,7 +266,7 @@ test('H04 按所选程序根的 H14 声明装载日程与审计，现代审计�
   const broken = join(root, 'broken'), pkg = join(broken, 'packages/host/hep-persistence-postgres')
   config(broken)
   fs.mkdirSync(pkg, { recursive: true })
-  fs.symlinkSync(join(legacy, 'platform'), join(broken, 'platform'), 'dir')
+  fs.symlinkSync(join(legacy, 'packages/tooling/hep-deploy/platform-support'), join(broken, 'packages/tooling/hep-deploy/platform-support'), 'dir')
   process.env.HEP_ROOT = broken
   const manifest = join(pkg, 'package.json')
   fs.writeFileSync(manifest, JSON.stringify({ type: 'module', exports: declared }))

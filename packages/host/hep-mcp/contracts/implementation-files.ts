@@ -20,7 +20,7 @@ export function mcpImplementationFiles(programRoot: string): string[] {
   const catalog = programPluginCatalogFile(programRoot)
   const catalogSource = catalog && relative(programRoot, catalog)
   const implementationFiles = ['packages/host/hep-context/contracts/dsh-runtime.ts',
-      'packages/tooling/hep-deploy/build/platform-bundles.mts', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml',
+      'packages/tooling/hep-deploy/build/platform-bundles.mts', 'packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml',
       'packages/tooling/hep-deploy/build/runtime-bundles.mts', 'packages/tooling/hep-deploy/build/business-boundary.mts',
       'packages/host/hep-context/contracts/platform-entry.ts', 'packages/host/hep-assets/contracts/business-identity.ts',
       'packages/host/hep-instances/package.json', 'packages/host/hep-instances/contracts/registration-identity.ts',
@@ -34,7 +34,7 @@ export function mcpImplementationFiles(programRoot: string): string[] {
       'packages/host/hep-evaluation/contracts/workflow-model-route.ts',
       'packages/host/hep-business-control/contracts/runtime-control-state.ts',
       'packages/host/hep-business-control/contracts/provider-factories.ts',
-      'packages/tooling/hep-deploy/build/business-packages.mts', 'runtime/adapters/dsh-container/runtime-package-layout.mts',
+      'packages/tooling/hep-deploy/build/business-packages.mts', 'packages/runtime/hep-business-runtime/adapter/runtime-package-layout.mts',
       'packages/tooling/hep-deploy/mcp-store-prepare.mts',
       'packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/mcp-registry-maintenance.mts',
       'packages/tooling/hep-deploy/mcp-schema-migration.mts',

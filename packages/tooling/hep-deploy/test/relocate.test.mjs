@@ -11,7 +11,7 @@ function fixture(t, managedConfiguration = false) {
   const base = mkdtempSync(join(tmpdir(), managedConfiguration ? 'hep-relocate-' : 'hep relocate '))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const prefix = join(base, 'program'), fromDataRoot = join(base, managedConfiguration ? 'old-data' : 'old data'), dataRoot = join(base, managedConfiguration ? 'new-data' : 'new data')
-  for (const dir of [join(prefix, '.hep/state'), join(prefix, 'bin'), join(prefix, 'platform'), fromDataRoot]) mkdirSync(dir, { recursive: true })
+  for (const dir of [join(prefix, '.hep/state'), join(prefix, 'bin'), join(prefix, 'packages/tooling/hep-deploy/platform-support'), fromDataRoot]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(prefix, '.hep/state/installation.json'), '{}')
   writeFileSync(join(prefix, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${fromDataRoot}'}\n`)
   writeFileSync(join(prefix, 'platform/lifecycle.mts'), 'export const managedState = () => undefined; export const ownsPort = () => false')
@@ -26,9 +26,9 @@ function stageEnvironment(prefix) {
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(new URL(`../../../../${context}/${file}`, import.meta.url), target)
   }
-  const dependencies = join(prefix, 'platform/plugin/node_modules')
+  const dependencies = join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
   mkdirSync(dependencies, { recursive: true })
-  symlinkSync(realpathSync(new URL('../../../../platform/plugin/node_modules/zod', import.meta.url)), join(dependencies, 'zod'), 'dir')
+  symlinkSync(realpathSync(new URL('../platform-support/plugin/node_modules/zod', import.meta.url)), join(dependencies, 'zod'), 'dir')
 }
 
 function relocationStdin() {
@@ -66,7 +66,7 @@ test('迁移同步安装级数据根和随数据移动的 HOME，失败后恢复
   mkdirSync(tools)
   const systemdCalls = join(home, 'systemd-calls')
   writeFileSync(join(tools, 'systemctl'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${systemdCalls}'\n`, { mode: 0o755 })
-  const launcher = join(prefix, 'platform/dsh-platform')
+  const launcher = join(prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const run = () => spawnSync(process.execPath, ['--input-type=module', '-e',
     `import {relocate} from ${JSON.stringify(new URL('../relocate.mts', import.meta.url).href)}; console.log(JSON.stringify(await relocate(${JSON.stringify(options)})))`],
   { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: tools + ':' + process.env.PATH, XDG_CONFIG_HOME: join(home, 'conf'),
@@ -143,7 +143,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
     const id = 'workspace-' + randomUUID()
     writeFileSync(join(fromDataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id, legacyRoots: [] }))
     stageEnvironment(prefix)
-    const legacyStore = join(prefix, 'platform/store')
+    const legacyStore = join(prefix, 'packages/tooling/hep-deploy/platform-support/store')
     const legacyWorkspaceRelocation = join(legacyStore, 'workspace-relocation.mts')
     const legacyProjections = join(legacyStore, 'restore-authorities.mts')
     const persistence = join(prefix, 'packages/host/hep-persistence-postgres')
@@ -167,7 +167,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
     writeFileSync(legacyProjections, projectionForwarder)
     const image = process.env.HEP_TEST_POSTGRES_IMAGE
     const local = corePostgresPaths(fromDataRoot, id)
-    const launcher = join(prefix, 'platform/dsh-platform')
+    const launcher = join(prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
     const childOptions = { encoding: 'utf8', env: { ...process.env, HOME: prefix, XDG_CONFIG_HOME: join(prefix, 'test-config') } }
     const run = () => spawnSync(process.execPath, ['--input-type=module', '-e',
       `import {relocate} from ${JSON.stringify(new URL('../relocate.mts', import.meta.url).href)}; console.log(JSON.stringify(await relocate(${JSON.stringify(options)})))`],
@@ -275,7 +275,7 @@ test('prepare 失败恢复原目录、启动定位、工作区历史和管理 Pr
   mkdirSync(profile, { recursive: true })
   writeFileSync(join(profile, 'harness-platform.patch.yml'), overlay)
   writeFileSync(join(profile, 'harness-platform.sources.json'), sources(overlay), { mode: 0o600 })
-  writeFileSync(join(options.prefix, 'platform/dsh-platform'), `#!/bin/sh
+  writeFileSync(join(options.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), `#!/bin/sh
 set -eu
 test "$1" = prepare
 profile="$HARNESS_ASSET_ROOT/.hep/state/platform-home/profiles/harness-platform"
@@ -313,7 +313,7 @@ exit 9
 
 test('同文件系统迁移保留 inode、历史 Session 和挂载别名，重复执行幂等', async t => {
   const options = fixture(t)
-  writeFileSync(join(options.prefix, 'platform/dsh-platform'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  writeFileSync(join(options.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   const header = '{"type":"session/header","cwd":"/historical/data"}\n'
   writeFileSync(join(options.fromDataRoot, 'session-history'), header)
   const inode = statSync(options.fromDataRoot).ino
@@ -344,7 +344,7 @@ test('中断迁移按匹配回执恢复平台，核对原生工作区和会话�
   const options = fixture(t)
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
-  writeFileSync(join(options.prefix, 'platform/dsh-platform'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  writeFileSync(join(options.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   const code = `
     import { relocate } from ${JSON.stringify(module)};
     import * as fs from 'node:fs'; import {createServer} from 'node:http';
@@ -362,7 +362,7 @@ test('中断迁移按匹配回执恢复平台，核对原生工作区和会话�
     const flag=options.prefix+'/started';
     // fixture 使用首次导入的生命周期模块；其函数每次读取标记。
     globalThis.__relocationTestState={flag,url:'http://127.0.0.1:'+server.address().port+'/'};
-    fs.writeFileSync(options.prefix+'/platform/dsh-platform','#!/bin/sh\\nprintf "%s\\\\n" "$*" > "'+options.prefix+'/start-args"\\ntouch "'+flag+'"\\n',{mode:0o755});
+    fs.writeFileSync(options.prefix+'/packages/tooling/hep-deploy/platform-support/dsh-platform','#!/bin/sh\\nprintf "%s\\\\n" "$*" > "'+options.prefix+'/start-args"\\ntouch "'+flag+'"\\n',{mode:0o755});
     try{const result=await relocate({...options,resume:true});console.log(JSON.stringify(result))}finally{server.closeAllConnections();server.close()}
   `
   writeFileSync(join(options.prefix, 'platform/lifecycle.mts'), `import {existsSync} from 'node:fs'; export const managedState=()=>{const s=globalThis.__relocationTestState;return s&&existsSync(s.flag)?{pid:123,host:'127.0.0.1',port:1,url:s.url}:undefined}; export const ownsPort=()=>true`)
@@ -379,7 +379,7 @@ test('启动后的连接错误保留新数据与平台，按回执继续核对�
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   writeFileSync(join(options.prefix, 'platform/lifecycle.mts'), 'export const managedState=()=>({pid:123,host:"127.0.0.1",port:18121,url:"http://fixture.invalid/"}); export const ownsPort=()=>true')
-  writeFileSync(join(options.prefix, 'platform/dsh-platform'), '#!/bin/sh\nprintf "%s\\n" "$1" >> "' + join(options.prefix, 'commands') + '"\n', { mode: 0o755 })
+  writeFileSync(join(options.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), '#!/bin/sh\nprintf "%s\\n" "$1" >> "' + join(options.prefix, 'commands') + '"\n', { mode: 0o755 })
   mkdirSync(join(options.fromDataRoot, '.hep/state/credentials'), { recursive: true })
   writeFileSync(join(options.fromDataRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-user', password: 'test-password' }))
   const code = `

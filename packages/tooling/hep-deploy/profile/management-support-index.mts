@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-export const managementSupportIndex = 'platform/plugin/lib/composition-source-index.json'
+export const managementSupportIndex = 'packages/tooling/hep-deploy/platform-support/plugin/lib/composition-source-index.json'
 
 export function validateManagementSupportIndex(programRoot: string, index: string, sourceFor = (target: string): string | undefined => target) {
   if (!statSync(index, { throwIfNoEntry: false })?.isFile()) {
@@ -13,7 +13,7 @@ export function validateManagementSupportIndex(programRoot: string, index: strin
   const targets = new Set<string>()
   for (const entry of value.artifacts) {
     const { path, sha256 } = entry ?? {}
-    if (typeof path !== 'string' || !/^platform\/plugin\/lib\/[A-Za-z0-9_-]+\.js$/.test(path)
+    if (typeof path !== 'string' || !/^packages\/tooling\/hep-deploy\/platform-support\/plugin\/lib\/[A-Za-z0-9_-]+\.js$/.test(path)
       || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
       throw new Error(`管理平台聚合构建索引条目无效：${managementSupportIndex}`)
     }

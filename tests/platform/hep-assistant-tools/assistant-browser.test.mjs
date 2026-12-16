@@ -11,11 +11,11 @@ import { PassThrough, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { expectedImage } from '@harness-engineering-platform/hep-deploy/image'
 import { inspectRuntimeImage, listRuntimeImages } from '@harness-engineering-platform/hep-deploy/runtime-image'
-import { availableBrowserTools, browserToolsLabel, browserToolsReference } from '../../../runtime/adapters/dsh-container/browser-tools.mts'
+import { availableBrowserTools, browserToolsLabel, browserToolsReference } from '../../../packages/runtime/hep-business-runtime/adapter/browser-tools.mts'
 import { createBrowserInspector } from '../../../packages/host/hep-assistant-tools/src/browser.ts'
 import { bindPlatformEntry } from '@harness-engineering-platform/hep-context/platform-entry'
 
-const requireFromPlatform = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
+const requireFromPlatform = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { unzipSync, strFromU8 } = requireFromPlatform('fflate')
 const program = new URL('../../../', import.meta.url).pathname.replace(/\/$/, '')
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -39,7 +39,7 @@ function runtimePlatform(root, calls = []) {
 async function browserFixture(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'browser-image-selection-'))
   t.after(async () => {
-    assert.equal(await readFile(join(root, '.hep/state/runtime-images/registry.json'), 'utf8'), registryBefore)
+    assert.equal(await readFile(join(root, '.hep/state/artifacts/runtime-images/registry.json'), 'utf8'), registryBefore)
     await rm(root, { recursive: true, force: true })
   })
   const previous = { DSH_IMAGE_TAG: process.env.DSH_IMAGE_TAG, HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT }
@@ -53,12 +53,12 @@ async function browserFixture(t, options = {}) {
   })
   const images = options.images ?? [image(selectedId, expected.tag, expected.fingerprint)]
   const selected = options.selected === false ? null : { id: selectedId, tag: selectedTag, arch, fingerprint: selectedFingerprint }
-  await mkdir(join(root, '.hep/state/runtime-images/proofs'), { recursive: true })
-  await writeFile(join(root, '.hep/state/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', selected, previousByInstance: {} }))
-  if (options.proof !== false) await writeFile(join(root, `.hep/state/runtime-images/proofs/${selectedId.slice(7)}.json`), JSON.stringify({
+  await mkdir(join(root, '.hep/state/artifacts/runtime-images/proofs'), { recursive: true })
+  await writeFile(join(root, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', selected, previousByInstance: {} }))
+  if (options.proof !== false) await writeFile(join(root, `.hep/state/artifacts/runtime-images/proofs/${selectedId.slice(7)}.json`), JSON.stringify({
     id: selectedId, arch, fingerprint: selectedFingerprint, source: { kind: 'build-evidence', commit: '1'.repeat(40), tree: '2'.repeat(40) },
   }))
-  const registryBefore = await readFile(join(root, '.hep/state/runtime-images/registry.json'), 'utf8')
+  const registryBefore = await readFile(join(root, '.hep/state/artifacts/runtime-images/registry.json'), 'utf8')
   const commands = [], platformCalls = []
   let driver = async args => {
     const mount = args.find(value => value.startsWith('type=bind,src=') && value.endsWith(',dst=/work/evidence'))
@@ -395,7 +395,7 @@ async function driverFixture(t, input, scenario = {}) {
   const trace = join(root, 'fixture-calls.json')
   const payload = { target_url: 'http://fixture.test/instance/', evidence_root: root, actions: [], screenshot: { scope: 'viewport' }, timeout_ms: 1000, ...input }
   const child = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', browserDriverHarness,
-    join(program, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs'), trace, JSON.stringify(scenario)], { input: JSON.stringify(payload), encoding: 'utf8', timeout: 10000 })
+    join(program, 'packages/runtime/hep-business-runtime/adapter/dsh-browser-inspect.mjs'), trace, JSON.stringify(scenario)], { input: JSON.stringify(payload), encoding: 'utf8', timeout: 10000 })
   assert.equal(child.error, undefined, child.stderr)
   assert.ok([0, 1, 2].includes(child.status), child.stderr)
   const result = JSON.parse(child.stdout.trim().split('\n').at(-1))
@@ -519,7 +519,7 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
     const source = process.env.HEP_BROWSER_TEST_IMAGE_PROOF
     const proof = JSON.parse(await readFile(source, 'utf8'))
     assert.match(proof.id, /^sha256:[a-f0-9]{64}$/)
-    const directory = join(root, '.hep/state/runtime-images/proofs')
+    const directory = join(root, '.hep/state/artifacts/runtime-images/proofs')
     await mkdir(directory, { recursive: true })
     await copyFile(source, join(directory, `${proof.id.slice(7)}.json`))
   }

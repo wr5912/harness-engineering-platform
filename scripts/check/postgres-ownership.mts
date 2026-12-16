@@ -9,7 +9,7 @@ const sqlHelpers = new Set(['val', 'value', 'ref', 'table', 'id', 'lit', 'litera
 function isRawPostgresModule(path: string, specifier: string) {
   if (!specifier.startsWith('.')) return specifier === '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
   const target = posix.join(posix.dirname(path), specifier.split(/[?#]/, 1)[0])
-  return target === 'platform/store/store.mts' || target === 'packages/host/hep-persistence-postgres/contracts/postgres-store.ts'
+  return target === 'packages/tooling/hep-deploy/platform-support/store/store.mts' || target === 'packages/host/hep-persistence-postgres/contracts/postgres-store.ts'
 }
 
 function rawPostgresBindings(file: ts.SourceFile) {
@@ -44,7 +44,7 @@ function rawPostgresOperation(expression: ts.Expression, checker: ts.TypeChecker
 }
 
 export function checkRawPostgresCalls(file: ts.SourceFile, add: AddFinding) {
-  if (!file.fileName.startsWith('platform/store/') && !file.fileName.startsWith('packages/tooling/hep-deploy/')) return
+  if (!file.fileName.startsWith('packages/tooling/hep-deploy/platform-support/store/') && !file.fileName.startsWith('packages/tooling/hep-deploy/')) return
   const bindings = rawPostgresBindings(file)
   if (!bindings.size) return
   // 用单文件符号区分 import 和同名局部参数，不读取依赖或工作区数据。

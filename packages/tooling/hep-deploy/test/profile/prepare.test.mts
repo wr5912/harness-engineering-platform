@@ -43,21 +43,21 @@ function fixture(t: TestContext) {
   const launcher = join(bin, 'dsh')
   const session = join(home, 'sessions/keep.txt'), credentials = join(home, '.credentials.yaml')
   const descriptor = join(data, 'workspace.json')
-  const web = join(program, 'runtime/adapters/dsh-web/lib/platform-webserver.mjs')
+  const web = join(program, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')
   const sources = join(home, 'profiles/harness-platform/harness-platform.sources.json')
   write(launcher, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`, 0o700)
   write(session, sessionContent)
   write(credentials, credentialsContent)
   write(descriptor, JSON.stringify({ schemaVersion: 1, id: 'workspace-prebuilt', extensions: [] }))
-  write(join(program, 'platform/plugin/catalog.json'), '{"nodes":[],"packages":{}}')
-  const { name, dsh } = JSON.parse(readFileSync(new URL('platform/plugin/package.json', programUrl), 'utf8'))
-  write(join(program, 'platform/plugin/package.json'), JSON.stringify({ name, dsh, peerDependencies: { '@deepseek-ai/dsh-base': version } }))
-  const legacyPatch = 'platform/plugin/management-host.patch.yml'
+  write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), '{"nodes":[],"packages":{}}')
+  const { name, dsh } = JSON.parse(readFileSync(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programUrl), 'utf8'))
+  write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({ name, dsh, peerDependencies: { '@deepseek-ai/dsh-base': version } }))
+  const legacyPatch = 'packages/tooling/hep-deploy/platform-support/plugin/management-host.patch.yml'
   symlinkSync(readlinkSync(new URL(legacyPatch, programUrl)), join(program, legacyPatch))
-  write(join(program, 'platform/plugin/pnpm-lock.yaml'), 'lockfileVersion: "9.0"\n')
-  write(join(program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ cli_version: version }))
+  write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml'), 'lockfileVersion: "9.0"\n')
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ cli_version: version }))
   for (const name of ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml']) {
-    write(join(program, 'platform/profile', name), readFileSync(new URL(`platform/profile/${name}`, programUrl), 'utf8'))
+    write(join(program, 'packages/tooling/hep-deploy/platform-support/profile', name), readFileSync(new URL(`packages/tooling/hep-deploy/platform-support/profile/${name}`, programUrl), 'utf8'))
   }
   for (const path of [hostBundleManifest, hostBundlePatch]) write(join(program, path), readFileSync(new URL(path, programUrl), 'utf8'))
 
@@ -73,7 +73,7 @@ process.stdout.write(${JSON.stringify(reply)})
   subprocess('packages/tooling/hep-deploy/mcp-store-prepare.mts')
   build()
   write(web, 'export {}\n')
-  mkdirSync(join(program, 'platform/plugin/node_modules'))
+  mkdirSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
 
   const context = prepareContext(program, data, { HOME: home, PATH: bin, HEP_DSH: launcher,
     HARNESS_MANAGER_DSH_HOME: home, HEP_PYTHON: '/must-not-execute/python' })
@@ -108,9 +108,9 @@ function prepareLauncherFixture(t: TestContext) {
     .map(name => join(root, name))
   for (const path of [bin, cwd, user]) mkdirSync(path)
   prepareResilienceProgram(program, source)
-  for (const path of ['package.json', 'platform/plugin']) rmSync(join(program, path))
+  for (const path of ['package.json', 'packages/tooling/hep-deploy/platform-support/plugin']) rmSync(join(program, path))
   rmSync(lfxRuntimeDirectory(program), { recursive: true })
-  const plugin = join(program, 'platform/plugin')
+  const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin')
   const catalog = readProgramPluginCatalog(source)
   const web = catalog.nodes.find(node => node.id === 'H12')!
   assert.ok(web)
@@ -121,9 +121,9 @@ function prepareLauncherFixture(t: TestContext) {
   write(join(program, pluginCatalogSourcePath), JSON.stringify({ nodes: [web], packages: { [web.package]: catalog.packages[web.package] } }))
   mkdirSync(plugin, { recursive: true })
   for (const name of ['package.json', 'pnpm-lock.yaml', 'node_modules']) {
-    symlinkSync(join(source, 'platform/plugin', name), join(plugin, name))
+    symlinkSync(join(source, 'packages/tooling/hep-deploy/platform-support/plugin', name), join(plugin, name))
   }
-  const webserver = join(program, 'runtime/adapters/dsh-web/lib/platform-webserver.mjs')
+  const webserver = join(program, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')
   // Web 制品目录与源码分开，pnpm 替身只向本次程序根写入输出。
   const webAdapter = dirname(dirname(webserver))
   rmSync(webAdapter)
@@ -289,7 +289,7 @@ test('预构建按安装登记读取扩展，移除安装登记后可以从当�
   const { install, record, plugin } = declareExtension(f)
   preparePlatform(f.context, prebuilt)
   assert.deepEqual(f.readSources().extensions, [record])
-  assert.equal(realpathSync(join(dirname(plugin), 'node_modules')), join(programRoot, 'platform/plugin/node_modules'))
+  assert.equal(realpathSync(join(dirname(plugin), 'node_modules')), join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   rmSync(install)
   const rendered = renderPreparedProfile(programRoot, dataRoot, f.context.env)
   assert.equal(rendered.extensions[0]?.output, dirname(plugin))
@@ -307,7 +307,7 @@ test('已安装 Profile 从目标程序根调用部署工具校验已应用的�
   assert.deepEqual(f.calls()[1], ['validate-component-extensions', '--program-root', programRoot, '--data-root', dataRoot])
   assert.deepEqual(f.readSources().extensions, [record])
   assert.match(readFileSync(join(profile, 'harness-platform.patch.yml'), 'utf8'), /fixture-frozen-output\/plugin\.js/)
-  assert.equal(realpathSync(join(dirname(plugin), 'node_modules')), join(programRoot, 'platform/plugin/node_modules'))
+  assert.equal(realpathSync(join(dirname(plugin), 'node_modules')), join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   f.assertKept()
 })
 
@@ -341,12 +341,12 @@ test('待应用 Profile 按候选模板和目标路径生成一致的清单及 O
   assert.deepEqual(sources.extensions, [record])
   assert.equal(sources.dshVersion, version)
   assert.equal(sources.overlaySha256, sha256(Buffer.from(candidate.overlay)))
-  const manifest = 'platform/profile/package.json'
+  const manifest = 'packages/tooling/hep-deploy/platform-support/profile/package.json'
   assert.equal(sources.inputs[manifest], sha256(readFileSync(join(programRoot, manifest))))
   for (const path of [hostBundleManifest, hostBundlePatch]) {
     assert.equal(sources.inputs[path], sha256(readFileSync(join(programRoot, path))))
   }
-  assert.ok(candidate.overlay.includes(join(targetProgram, 'runtime/adapters/dsh-web/lib/platform-webserver.mjs')))
+  assert.ok(candidate.overlay.includes(join(targetProgram, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')))
   assert.ok(candidate.overlay.includes(join(output, 'plugin.js')))
   assert.equal(existsSync(output), false)
   assert.equal(existsSync(profile), false)
@@ -361,7 +361,7 @@ test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级
 
   const { context } = fixture(t)
   const profile = context.profile
-  const manifest = readFileSync(new URL('platform/profile/package.json', programUrl), 'utf8')
+  const manifest = readFileSync(new URL('packages/tooling/hep-deploy/platform-support/profile/package.json', programUrl), 'utf8')
   write(join(profile, 'package.json'), manifest)
   linkProfile(context.programRoot, profile)
   write(join(profile, 'cordis.yml'), '[]\n')
@@ -369,7 +369,7 @@ test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级
   const { overlay } = renderPreparedProfileProjection(programSource, context.dataRoot, required, [], [])
   const patch = join(profile, 'harness-platform.patch.yml')
   write(patch, overlay)
-  const { parse } = createRequire(new URL('platform/plugin/package.json', programUrl))('yaml') as typeof import('../../../../../platform/plugin/node_modules/yaml/dist/index.js')
+  const { parse } = createRequire(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programUrl))('yaml') as typeof import('../../platform-support/plugin/node_modules/yaml/dist/index.js')
   const rows = (args: string[], mode = '--dump-config') => {
     const result = spawnSync(native, ['--profile', 'harness-platform', ...args, mode], {
       env: { ...process.env, DSH_HOME: context.home }, encoding: 'utf8', timeout: 20_000,

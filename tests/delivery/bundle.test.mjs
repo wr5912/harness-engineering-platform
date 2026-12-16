@@ -8,11 +8,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 import test from 'node:test'
 import { writeStandaloneBundles } from '../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
-import { runtimeFiles } from '../../runtime/adapters/dsh-container/stage-standalone.mts'
-import { runtimeArtifactSources } from '../../runtime/adapters/dsh-container/image-identity.mts'
+import { runtimeFiles } from '../../packages/runtime/hep-business-runtime/adapter/stage-standalone.mts'
+import { runtimeArtifactSources } from '../../packages/runtime/hep-business-runtime/adapter/image-identity.mts'
 
 const programRoot = new URL('../../', import.meta.url)
-const pluginRoot = new URL('platform/plugin/', programRoot)
+const pluginRoot = new URL('packages/tooling/hep-deploy/platform-support/plugin/', programRoot)
 const require = createRequire(new URL('package.json', pluginRoot))
 const { build } = require('esbuild')
 
@@ -37,7 +37,7 @@ test('镜像 Runtime 入口按角色生成最小制品，字节与完整构建�
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dependencyArtifacts = ['mcp-manager.js', 'business-runtime-dependencies.json']
   const runtimeEntry = 'business/packages/hep-business-runtime/lib/index.js'
-  const web = new URL('runtime/adapters/dsh-web/lib/', programRoot)
+  const web = new URL('apps/web/dsh-adapter/lib/', programRoot)
   const manifest = JSON.parse(readFileSync(new URL('build.outputs.json', web), 'utf8'))
   const program = fileURLToPath(programRoot)
   for (const [role, bundles] of [['managed', ['model-binding-runtime.js']], ['standalone', runtimeFiles]]) {

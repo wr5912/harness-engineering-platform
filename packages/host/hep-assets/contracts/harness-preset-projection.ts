@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync
 import { dirname, join, relative } from 'node:path'
 import { DEFAULT_SCHEMA, Type, dump, load } from 'js-yaml'
 import { assertCandidatePath } from './candidate-path.ts'
-import type { HarnessModelSelection, HarnessRuntime } from './harness-runtime-config.ts'
+import { nativeHarnessBundle, nativeHarnessHome, readHarnessDeclaration, type HarnessModelSelection, type HarnessRuntime } from './harness-runtime-config.ts'
 
 const CANDIDATE_MOUNT = '/opt/harness-candidate'
 const MODEL_BINDING_CONTAINER = '/opt/harness-model-runtime/model-binding-runtime.mjs'
@@ -21,13 +21,18 @@ function assertPlainTree(root: string): void {
 }
 
 export function projectHarnessPresets(candidate: string, destination: string, runtime: HarnessRuntime): void {
-  const source = assertCandidatePath(candidate, 'dsh/presets', true)
+  const harness = readHarnessDeclaration(readFileSync(assertCandidatePath(candidate, 'harness.yaml'), 'utf8'))
+  const home = nativeHarnessHome(harness.schema_version)
+  const presetsRoot = home ? nativeHarnessBundle(harness.loadable_assets?.profile, home) + '/presets' : 'dsh/presets'
+  const source = assertCandidatePath(candidate, presetsRoot, true)
   assertPlainTree(source)
   if (existsSync(destination)) throw new Error('Preset 投影目标已存在')
   cpSync(source, destination, { recursive: true })
   const allBindings: Record<string, HarnessModelSelection> = runtime.model_bindings ? { [runtime.main_preset]: runtime.model_bindings.main, ...runtime.model_bindings.presets } : {}
   for (const [id, file] of Object.entries(runtime.preset_files)) {
-    const target = join(destination, relative('dsh/presets', file)), rows = load(readFileSync(target, 'utf8'), { schema: presetSchema })
+    if (!file.startsWith(presetsRoot + '/')) throw new Error('Preset 路径必须位于已声明的来源目录')
+    assertCandidatePath(candidate, file)
+    const target = join(destination, relative(presetsRoot, file)), rows = load(readFileSync(target, 'utf8'), { schema: presetSchema })
     if (!Array.isArray(rows)) throw new Error(`Preset 配置必须是插件列表：${id}`)
     const projectRows = (plugins: any[]): any[] => plugins.map(value => {
       if (!value || typeof value !== 'object' || value.disabled === true) return value

@@ -1,9 +1,9 @@
 import { cp, mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
-import type { BuildOptions } from '../../../../platform/plugin/node_modules/esbuild/lib/main.js'
+import type { BuildOptions } from '../platform-support/plugin/node_modules/esbuild/lib/main.js'
 import { platformPluginTypeSources, selectedNativePlugins } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 import { businessRuntimePackages } from '../../../runtime/hep-business-runtime/contracts/boot.ts'
-import { businessRuntimeV1PackageFiles } from '../../../../runtime/adapters/dsh-container/runtime-package-layout.mts'
+import { businessRuntimeV1PackageFiles } from '../../../runtime/hep-business-runtime/adapter/runtime-package-layout.mts'
 
 const scope = '@harness-engineering-platform/'
 const inputs = (name: string, paths: string[]) => paths.map(path => scope + name + path)

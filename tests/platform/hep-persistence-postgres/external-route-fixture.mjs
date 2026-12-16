@@ -25,7 +25,7 @@ import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-
 import { verifyExternalSaves } from './external-save-fixture.mjs'
 import { installPostgresContracts } from '../../support/postgres-program-contracts.mjs'
 
-const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
+const require = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { sql } = require('kysely')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const runFile = promisify(execFile)
@@ -185,7 +185,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     const { backfillExternalBusinessControl: publicBackfill } = await import('@harness-engineering-platform/hep-persistence-postgres/external-backfill')
     assert.equal(publicBackfill, backfillExternalBusinessControl)
     const backfillCommand = async options => {
-      const cli = fileURLToPath(new URL('../../../platform/hep', import.meta.url))
+      const cli = fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/hep', import.meta.url))
       const args = ['data', 'migrate-domain', 'business-control', '--backfill-external',
         '--root', install, '--data-root', old.data, '--url-file', appFile, '--json', ...options]
       return JSON.parse((await runFile(cli, args)).stdout)

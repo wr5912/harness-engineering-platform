@@ -58,7 +58,7 @@ type ProcessEvidence = ProcessResult & { stage: string }
 
 async function imageRef(signal: AbortSignal, processes: ProcessEvidence[]): Promise<BrowserImage> {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const source = join(programRoot(), 'runtime/adapters/dsh-container/browser-tools.mts')
+  const source = join(programRoot(), 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts')
   const result = await runProcess(process.execPath, [source, 'inspect-tools', '--arch', arch, '--json'], AbortSignal.any([signal, AbortSignal.timeout(30_000)]))
   processes.push({ stage: 'image_inspect', ...result })
   signal.throwIfAborted()

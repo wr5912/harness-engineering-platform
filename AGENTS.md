@@ -5,7 +5,7 @@
 ## 项目定位与工作方式
 
 - 【判断】以现有任务和可见结果为目标。能直接可靠实现的需求直接开发，技术或效果不明时先验证。修复共同根因、直接调用链和失败恢复，保留已有正常路径及并行改动，仅交付当前任务需要的能力。
-- 【判断】复用锁定 DSH 的原生会话、执行循环、交互和权限。管理身份、工具与业务能力使用原生 AGENTS、Skill、Preset、配置和公开插件入口；平台提供导航、容器及业务工具。禁止修改 DSH 源码、复制原生会话能力或给会话附加平台资格、白名单、审批及重复的上下文注入。既有“思考中”文案保留原生计时、动画、无障碍与交互。具体适用范围见[平台运行规则](platform/AGENTS.md)。
+- 【判断】复用锁定 DSH 的原生会话、执行循环、交互和权限。管理身份、工具与业务能力使用原生 AGENTS、Skill、Preset、配置和公开插件入口；平台提供导航、容器及业务工具。禁止修改 DSH 源码、复制原生会话能力或给会话附加平台资格、白名单、审批及重复的上下文注入。既有“思考中”文案保留原生计时、动画、无障碍与交互。具体适用范围见[平台运行规则](packages/tooling/hep-deploy/platform-support/AGENTS.md)。
 - 【判断】可恢复的数据、故障隔离、可重复安装升级和外部变化韧性是准生产的交付条件。保持单一 PostgreSQL 和审计表，不增加 RBAC、审批流、租户、策略平台或第二套运行存储。[数据归属](docs/adr/0001-data-ownership.md)。
 - 【判断】优先通过管理助手验证实际业务任务，只有源码、构建、审查和 Git 由研发工具直接维护。外部接口可用隔离 Mock，明确其边界与证据层。执行第三方脚本、写外部状态、发布和破坏性操作按用户授权及实际目标核对。
 - 【判断】平台热更新、原生重载和页面刷新优先。业务实例按需定向重启；先核对在途任务、持久状态和影响范围，保留应有的 HOME、会话、端口和配置。构建或提交本身无需重启。远端操作以用户本次明确授权为准。
@@ -53,12 +53,12 @@
 
 ## 界面交付质量
 
-【判断】前端变更沿[插件目录规则](platform/plugin/AGENTS.md)完成实际页面、交互、异常和恢复核验。
+【判断】前端变更沿[插件目录规则](packages/tooling/hep-deploy/platform-support/plugin/AGENTS.md)完成实际页面、交互、异常和恢复核验。
 
 ## 验收层级
 
 - 受影响套件见[平台验收入口](docs/acceptance.md)，报告与证据见 [ADR-0007](docs/adr/0007-acceptance-evidence.md)。完成前执行 `hep check`，失败先修复或登记附理由、期限的豁免。[执行点](docs/adr/0002-checks.md)。
-- 【判断】区分文件与构建、静态与 Mock、实际 DSH 和页面、真实业务 Run、现场部署与远端同步。写清每项已验证结果、失败和未知，保留回执。界面、运行、部署的具体交付规则分别见[插件](platform/plugin/AGENTS.md)、[运行时](runtime/AGENTS.md)和[部署](packages/tooling/hep-deploy/AGENTS.md)。
+- 【判断】区分文件与构建、静态与 Mock、实际 DSH 和页面、真实业务 Run、现场部署与远端同步。写清每项已验证结果、失败和未知，保留回执。界面、运行、部署的具体交付规则分别见[插件](packages/tooling/hep-deploy/platform-support/plugin/AGENTS.md)、[运行时](packages/runtime/hep-business-runtime/adapter/AGENTS.md)和[部署](packages/tooling/hep-deploy/AGENTS.md)。
 - TypeScript 新增代码见 C-TS-01，测试发现见 C-TEST-01，复杂度见 C-REV-01，异步与外壳依赖隔离见 C-ISO-01、C-ISO-02。
 
 跨仓研发上下文和共享开发 Skill 由 [hep-lab](https://github.com/wr5912/hep-lab) 维护。从此仓启动时使用本仓入口与目标目录规则，核对实际加载。

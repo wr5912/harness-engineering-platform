@@ -79,7 +79,7 @@ test('实例域缺少数据库连接时仅能预览文件登记', () => {
 test('历史三参数实例删除后端拒绝 finish-delete，保留普通 delete', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-legacy-delete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const directory = join(root, 'platform', 'store'), data = join(root, 'data')
+  const directory = join(root, 'packages/tooling/hep-deploy/platform-support', 'store'), data = join(root, 'data')
   const app = join(root, 'apps', 'cli'), cli = join(app, 'instance-io.mts')
   const calls = join(data, 'delete-calls.jsonl'), legacy = join(directory, 'instance-io-cli.mts')
   mkdirSync(directory, { recursive: true })
@@ -397,7 +397,7 @@ test('实例登记事务回滚、提交后路由恢复及同名新实例保护',
   assert.deepEqual(restored.sessions.map(item => item.sessionId), [session.sessionId])
   invalidateBusinessAuthorityProjection(data)
   assert.equal(readBusinessAuthorityProjection(data), undefined)
-  const refreshed = spawnSync(join(program, 'platform/hep'), ['data', 'migrate-domain', 'business-control',
+  const refreshed = spawnSync(join(program, 'packages/tooling/hep-deploy/platform-support/hep'), ['data', 'migrate-domain', 'business-control',
     '--refresh-projection', '--root', root, '--data-root', data, '--url-file', file, '--json'], {
     cwd: program, encoding: 'utf8', timeout: 15000,
   })
@@ -715,9 +715,9 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const configuredPreview = dataCommand('migrate-domain', 'business-control', '--dry-run')
     assert.equal(configuredPreview.status, 0, configuredPreview.stderr)
     assert.equal(configuredPreview.json.instance_authority, 'postgres')
-    mkdirSync(join(root, 'platform', 'store'), { recursive: true })
+    mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support', 'store'), { recursive: true })
     installRegistryPackages(root)
-    writeFileSync(join(root, 'platform', 'store', 'business-control.mts'), "throw new Error('当前程序根不应选择历史业务权威入口')\n")
+    writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support', 'store', 'business-control.mts'), "throw new Error('当前程序根不应选择历史业务权威入口')\n")
     assert.equal((await readInstanceRegistration(root, data, 'saved-instance')).status, 'running')
     const duplicatePort = spawnSync(process.execPath, [fileURLToPath(instanceIo), 'write', root, data], {
       input: JSON.stringify({ ...JSON.parse(raw), name: 'competing-port' }), encoding: 'utf8',

@@ -78,7 +78,7 @@ async function sessionSnapshot(url: string, dataRoot: string, expected?: string[
 
 function platformCommand(prefix: string, root: string, args: string[], log: string) {
   console.error(`dsh-deploy relocate: ${args.join(' ')} (${root})`)
-  const result = spawnSync(join(prefix, 'platform/dsh-platform'), args, {
+  const result = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, {
     cwd: prefix, env: { ...process.env, HARNESS_PROGRAM_ROOT: prefix, HARNESS_ASSET_ROOT: root, HEP_DATA_ROOT: root }, encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024,
   })
   writeFileSync(log, (result.stdout ?? '') + (result.stderr ?? ''), { mode: 0o600, flag: 'a' })
@@ -94,7 +94,7 @@ function verifyWorkspace(dataRoot: string) {
 async function loadWorkspaceRelocation(prefix: string) {
   const packageRoot = join(prefix, 'packages/host/hep-persistence-postgres')
   const manifestFile = join(packageRoot, 'package.json')
-  let source = join(prefix, 'platform/store/workspace-relocation.mts')
+  let source = join(prefix, 'packages/tooling/hep-deploy/platform-support/store/workspace-relocation.mts')
   if (lstatSync(manifestFile, { throwIfNoEntry: false })) {
     const manifest = json(manifestFile) as { exports?: Record<string, unknown> } | null
     if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)

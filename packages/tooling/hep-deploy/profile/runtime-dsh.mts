@@ -45,7 +45,7 @@ function probeVersion(executable: string, env?: NodeJS.ProcessEnv): string {
 }
 
 function verifyPeers(programRoot: string, version: string) {
-  const manifest = join(programRoot, 'platform/plugin/package.json')
+  const manifest = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
   let requirements: [string, unknown][]
   try {
     const peers = readManifest(manifest).peerDependencies

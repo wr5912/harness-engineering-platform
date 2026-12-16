@@ -17,7 +17,7 @@ test('现行 H03 实现摘要使用所属源码及目录，兼容转发只供旧
     'packages/host/hep-business-control/src/mcp-access.ts',
     'packages/host/hep-context/contracts/workspace.ts',
   ]) assert.ok(files.includes(path), path)
-  assert.deepEqual(files.filter(path => path.startsWith('platform/plugin/src/support/')), [])
+  assert.deepEqual(files.filter(path => path.startsWith('packages/tooling/hep-deploy/platform-support/plugin/src/support/')), [])
 })
 
 test('历史程序根的 MCP 实现摘要继续包含本根的历史支持项', () => {
@@ -27,10 +27,10 @@ test('历史程序根的 MCP 实现摘要继续包含本根的历史支持项', 
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, JSON.stringify(json))
   }
-  const oldCatalog = 'platform/plugin/catalog.json'
-  const oldSupport = 'platform/plugin/src/support/composition-assets.ts'
+  const oldCatalog = 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'
+  const oldSupport = 'packages/tooling/hep-deploy/platform-support/plugin/src/support/composition-assets.ts'
   write(oldCatalog, { nodes: [], packages: {} })
-  write('platform/plugin/package.json', { exports: { './composition-assets': './lib/support-composition-assets.js' } })
+  write('packages/tooling/hep-deploy/platform-support/plugin/package.json', { exports: { './composition-assets': './lib/support-composition-assets.js' } })
   for (const directory of ['agent-access', 'external']) {
     mkdirSync(join(scratch.path, 'packages/host/hep-instances/src', directory), { recursive: true })
   }

@@ -11,7 +11,7 @@ import { zipExtract } from '../fsutil.mts'
 import { createOfflineKnowledgeProvider } from '../../../host/hep-delivery/src/offline-knowledge.ts'
 import { mcpImplementationFiles } from '../../../host/hep-mcp/contracts/implementation-files.ts'
 import { describeStandaloneSdkAdapter, standaloneSdkAdapterFiles, standaloneSdkAdapterSourceFiles,
-  standaloneSdkControlPackage } from '../../../../runtime/adapters/dsh-container/standalone-sdk-adapter.mts'
+  standaloneSdkControlPackage } from '../../../runtime/hep-business-runtime/adapter/standalone-sdk-adapter.mts'
 
 const sdkLegacyFiles = ['prepare-verification-home.mjs', 'runtime-environment.mts', 'runtime-packages.mjs',
   'sdk-module-links.mts', 'sdk-runner.mts', 'sdk-task.mts']
@@ -31,7 +31,7 @@ function sdkFixture(t) {
   const runtimeBuild = 'packages/tooling/hep-deploy/build/runtime-bundles.mts'
   assert.equal(realpathSync(join(f.program, runtimeBuild)), realpathSync(new URL(runtimeBuild, program)))
   for (const name of standaloneSdkAdapterSourceFiles.filter(file => file !== 'runtime-environment.mts')) {
-    write(join(f.program, 'runtime/adapters/dsh-container', name), readFileSync(new URL(`../../../../runtime/adapters/dsh-container/${name}`, import.meta.url), 'utf8'))
+    write(join(f.program, 'packages/runtime/hep-business-runtime/adapter', name), readFileSync(new URL(`../../../runtime/hep-business-runtime/adapter/${name}`, import.meta.url), 'utf8'))
   }
   return f
 }
@@ -69,7 +69,7 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   assert.deepEqual(files, standaloneSdkAdapterFiles)
   assert.equal(standaloneSdkControlPackage(root, result.manifest.sdkAdapter), join(adapter, 'r02'))
   for (const file of standaloneSdkAdapterSourceFiles) {
-    assert.equal(sha256File(join(adapter, file)), sha256File(join(f.program, 'runtime/adapters/dsh-container', file)))
+    assert.equal(sha256File(join(adapter, file)), sha256File(join(f.program, 'packages/runtime/hep-business-runtime/adapter', file)))
   }
   command(process.execPath, ['--input-type=module', '-e', `
     import { pathToFileURL } from 'node:url'
@@ -88,7 +88,7 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   write(runner, 'export {}\n')
   assert.throws(() => exportedCompose(root), /SDK 适配器摘要不符/)
   rmSync(runner)
-  symlinkSync(join(f.program, 'runtime/adapters/dsh-container/sdk-runner.mts'), runner)
+  symlinkSync(join(f.program, 'packages/runtime/hep-business-runtime/adapter/sdk-runner.mts'), runner)
   assert.throws(() => exportedCompose(root), /SDK 适配器文件必须是普通文件/)
   rmSync(runner)
   write(runner, original)
@@ -141,7 +141,7 @@ test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项�
   write(join(f.candidate, 'roles/main.md'), '# 主角色\n')
   write(join(f.candidate, 'dsh/workspace/reviewer.md'), '# 评审角色\n')
   write(join(f.candidate, 'project/package.json'), '{"name":"sdk-project","private":true}\n')
-  write(join(f.program, 'platform/plugin/lib/model-binding-runtime.js'), 'export {}\n')
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'), 'export {}\n')
   const sourcePreset = readFileSync(join(f.candidate, 'dsh/presets/alpha-main/agent.cordis.yml'), 'utf8')
   const snapshot = inspectAgentSnapshot(f.input)
   assert.ok(snapshot.files.some(file => file.path === 'assets/candidate/project/package.json'))
@@ -191,7 +191,7 @@ for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGE
     write(join(f.candidate, location), location.endsWith('.yml') ? `# 业务正文\n# 任务前阅读[业务规则](${url})。\n[]\n` : `# 业务正文\n\n任务前阅读[业务规则](${url})。\n`)
     write(join(f.candidate, 'dsh/workspace/reference.md'), '# 固定规则\n\n输出必须保留 source_revision。\n')
     write(join(f.candidate, 'unselected.md'), '不属于装载资产的参考 https://docs.agent-fixture.test/unselected.md\n')
-    write(join(f.program, 'platform/plugin/lib/model-binding-runtime.js'), 'export {}\n')
+    write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'), 'export {}\n')
     const input = { ...f.input, mode: 'offline', knowledgeSources: [{ url, path: 'dsh/workspace/reference.md' }] }
     const preview = previewAgentPackage(input)
     assert.deepEqual(preview.knowledge.references.filter(ref => ref.kind === 'document').map(ref => ref.url), [url])
@@ -212,7 +212,7 @@ test('外层角色的背景资料获取失败仅提醒，显式本地快照缺�
   const url = 'http://127.0.0.1:1/missing.md'
   write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: roles/main.md\n')
   write(join(f.candidate, 'roles/main.md'), `请阅读[背景资料](${url})。\n`)
-  write(join(f.program, 'platform/plugin/lib/model-binding-runtime.js'), 'export {}\n')
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'), 'export {}\n')
   const input = { ...f.input, mode: 'offline' }
   const references = previewAgentPackage(input).knowledge.references
   assert.equal(references.filter(ref => ref.url === url).length, 1)
@@ -234,7 +234,7 @@ test('SDK 外层依赖缺口提示后可导出，宿主依赖不进入包', asyn
   assert.ok(before.dependencyPackages.some(item => item.path === 'python/candidate/project' && !item.ready))
   write(join(f.candidate, 'project/node_modules/fixture-sdk-lib/index.js'), 'export const ready = true\n')
   write(join(f.candidate, 'project/vendor/site-packages/fixture_py_lib/__init__.py'), 'READY = True\n')
-  write(join(f.program, 'platform/plugin/lib/model-binding-runtime.js'), 'export {}\n')
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'), 'export {}\n')
   catalog(f, { 'fixture-sdk-lib': '1.0.0' }, 'fixture_py_lib==1.0.0\n')
   const result = await packAgent(f.input), root = join(f.root, 'sdk-project-dependencies')
   zipExtract(result.archive, root)

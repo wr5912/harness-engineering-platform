@@ -15,7 +15,7 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 isolateBusinessEnvironment(test)
 
 const programRoot = new URL('../../../', import.meta.url)
-const platformDependencies = new URL('platform/plugin/package.json', programRoot).href
+const platformDependencies = new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programRoot).href
 const nativeDependencies = registerHooks({ resolve(name, context, next) {
   if (context.parentURL === import.meta.url && name.startsWith('@deepseek-ai/')) {
     return next(name, { ...context, parentURL: platformDependencies })
@@ -50,7 +50,7 @@ const { registerMcpRoutes } = await import('@harness-engineering-platform/hep-mc
 const { runtimeModule } = await import('@harness-engineering-platform/hep-context/dsh-runtime')
 const { WorkingDirectoryService } = await runtimeModule('@deepseek-ai/dsh-working-directory')
 const TokenAuthentication = await runtimeModule('@deepseek-ai/dsh-host-authentication-token')
-const { default: WebServer } = await import('../../../runtime/adapters/dsh-web/lib/platform-webserver.mjs')
+const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
 
 test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie 被拒绝且退出可撤销会话', async t => {
   const root = new Context()

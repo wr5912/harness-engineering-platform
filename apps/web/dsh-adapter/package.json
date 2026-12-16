@@ -1,0 +1,31 @@
+{
+  "name": "@harness-engineering-platform/dsh-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "test:integration": "node --test test/*.integration.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0"
+  },
+  "dependencies": {
+    "typescript": "^5.8.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-context": "0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-host-webserver": {
+      "optional": true
+    },
+    "@harness-engineering-platform/hep-context": {
+      "optional": true
+    }
+  }
+}

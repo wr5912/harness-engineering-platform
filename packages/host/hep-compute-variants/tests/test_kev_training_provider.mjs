@@ -18,8 +18,8 @@ before(async () => {
   if (!cached) return
   isolation = mkdtempSync(join(tmpdir(), 'kev-provider-pg-'))
   program = join(isolation, 'program'); const root = join(isolation, 'data')
-  mkdirSync(join(program,'platform'), {recursive:true}); mkdirSync(root)
-  symlinkSync(fileURLToPath(new URL('../../../../platform/plugin',import.meta.url)),join(program,'platform/plugin'),'dir')
+  mkdirSync(join(program,'packages/tooling/hep-deploy/platform-support'), {recursive:true}); mkdirSync(root)
+  symlinkSync(fileURLToPath(new URL('../../../tooling/hep-deploy/platform-support/plugin',import.meta.url)),join(program,'packages/tooling/hep-deploy/platform-support/plugin'),'dir')
   file(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'workspace-kt-'+randomUUID()}))
   pg = corePostgresPaths(root)
   const initialized = await initializeCorePostgres(program, root, image)

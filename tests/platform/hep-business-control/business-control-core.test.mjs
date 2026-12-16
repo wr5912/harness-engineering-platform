@@ -24,7 +24,7 @@ import { createSdkControlAuthority } from '../../../packages/host/hep-business-c
 const program = new URL('../../../', import.meta.url)
 const programSources = registerProgramPluginSources(program)
 test.after(() => programSources.deregister())
-const require = createRequire(new URL('platform/plugin/package.json', program))
+const require = createRequire(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', program))
 const { build } = require('esbuild')
 const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')))
 const sources = platformPluginTypeSources(fileURLToPath(program))
@@ -558,7 +558,7 @@ async function checkSdkPrivateAction({ ctx, service, controlled, request, signal
   const channel = await import('../../../packages/host/hep-sdk/src/control-channel.ts')
   const { sdkToolAuthority } = await import('../../../packages/host/hep-sdk/src/control-tools.ts')
   const { bootstrapSdkControl, acknowledgeSdkControl, sdkControlStatus, authorizeSdkText } =
-    await import('../../../runtime/adapters/dsh-container/sdk-control-client.mts')
+    await import('../../../packages/runtime/hep-business-runtime/adapter/sdk-control-client.mts')
   const { name, sdk_operation_id: operationId } = controlled
   const read = ctx.platformInstanceDirectory.readSdkMachine
   const expected = await read(name, operationId)
@@ -810,12 +810,12 @@ test('PostgreSQL 业务权威按当前程序根动态装载，显式状态根独
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const root = join(temp, 'program'), assetRoot = join(temp, 'assets'), urlFile = join(root, 'database-url.fixture')
   mkdirSync(join(root, 'config'), { recursive: true })
-  mkdirSync(join(root, 'platform/store'), { recursive: true })
+  mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
   writeFileSync(urlFile, 'fixture-only\n', { mode: 0o600 })
   writeFileSync(join(root, '.hep/state/config/hep-platform.env'), [
     'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', `HEP_DATABASE_URL_FILE=${urlFile}`, '',
   ].join('\n'))
-  writeFileSync(join(root, 'platform/store/business-control.mts'), `export async function loadBusinessAuthority(asset, url, update) {
+  writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support/store/business-control.mts'), `export async function loadBusinessAuthority(asset, url, update) {
     if (asset !== ${JSON.stringify(assetRoot)} || url !== ${JSON.stringify(urlFile)} || update !== true) throw new Error('unexpected source')
     return { restrictionVersion: 3, sessions: [], restrictions: [] }
   }`)

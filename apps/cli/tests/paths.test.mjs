@@ -80,7 +80,7 @@ test('兼容旧工作区时通过同一 XDG 定位文件发现数据根，拒绝
 test('冷启动从选定程序根执行声明的路径入口，历史根保留自身入口', t => {
   const program = mkdtempSync(join(tmpdir(), 'selected paths root '))
   t.after(() => rmSync(program, { recursive: true, force: true }))
-  const app = join(program, 'apps/cli'), old = join(program, 'platform')
+  const app = join(program, 'apps/cli'), old = join(program, 'packages/tooling/hep-deploy/platform-support')
   mkdirSync(app, { recursive: true })
   mkdirSync(old)
   writeFileSync(join(app, 'paths.mts'), 'console.log("current paths")\n')
@@ -93,7 +93,7 @@ test('冷启动从选定程序根执行声明的路径入口，历史根保留�
   `)
   const manifest = join(app, 'package.json')
   writeFileSync(manifest, JSON.stringify({ exports: { './paths': './paths.mts' } }))
-  const runtime = fileURLToPath(new URL('../../../platform/runtime-env.sh', import.meta.url))
+  const runtime = fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/runtime-env.sh', import.meta.url))
   const resolveProgram = () => spawnSync('bash', ['-c', 'source "$1" --node-only || exit $?; printf "%s" "$HEP_PROGRAM_LOCAL"',
     'paths-test', runtime], {
     env: { HOME: program, HARNESS_PROGRAM_ROOT: program, HEP_NODE: process.execPath, PATH: '/usr/bin:/bin' },

@@ -24,7 +24,7 @@ function inspect(path, env = process.env, executable = entrypoint) {
 }
 
 test('现役制品使用的旧命令地址透传来源清点回执和退出码', t => {
-  const compatibility = fileURLToPath(new URL('../../../../runtime/research/inspect-source.mts', import.meta.url))
+  const compatibility = fileURLToPath(new URL('../../hep-compute-variants/tools/inspect-source.mts', import.meta.url))
   const source = root(t)
   writeFileSync(join(source, '.env'), 'SYNTHETIC_LABEL=demo\n')
   const current = inspect(source)

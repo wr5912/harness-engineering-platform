@@ -5,7 +5,7 @@ import { programPackageExports } from '../../hep-context/contracts/program-io.ts
 const owner = 'packages/host/hep-mcp'
 const entry = './contracts/lfx-runtime-layout.ts'
 export const lfxRuntimeResourcePath = `${owner}/resources/lfx`
-export const lfxHistoricalRuntimePath = 'platform/mcp/lfx'
+export const lfxHistoricalRuntimePath = 'packages/tooling/hep-deploy/platform-support/mcp/lfx'
 export const lfxPythonModuleValidator = 'validate_modules.py'
 
 export function lfxRuntimeDirectory(root: string) {

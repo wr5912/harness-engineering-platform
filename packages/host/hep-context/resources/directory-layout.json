@@ -140,16 +140,28 @@
         ".hep/state/credentials": "平台账号及本机凭据"
       },
       "directories": [
-        ".hep/state/mcp/runtime/<instance-id>/<config-revision>"
+        ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
+        ".hep/state/platform-service",
+        ".hep/state/platform-service/public",
+        ".hep/state/platform-service/operation.lock"
       ],
       "strictFiles": [
         ".hep/state/mcp/runtime",
         ".hep/state/mcp/runtime/<instance-id>",
-        ".hep/state/mcp/runtime/<instance-id>/<config-revision>"
+        ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
+        ".hep/state/platform-service",
+        ".hep/state/platform-service/public",
+        ".hep/state/platform-service/operation.lock"
       ],
       "files": [
         "mcp/compositions/README.md",
-        ".hep/state/mcp/runtime/<instance-id>/<config-revision>/manager.json"
+        ".hep/state/mcp/runtime/<instance-id>/<config-revision>/manager.json",
+        ".hep/state/platform-service/state.json",
+        ".hep/state/platform-service/last-exit.json",
+        ".hep/state/platform-service/explicit-stop",
+        ".hep/state/platform-service/platform.log",
+        ".hep/state/platform-service/public/entry.json",
+        ".hep/state/platform-service/operation.lock/owner.json"
       ]
     },
     "instances": {

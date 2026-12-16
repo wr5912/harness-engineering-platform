@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
 const programRoot = new URL('../../../', import.meta.url)
-const platformRequire = createRequire(new URL('platform/plugin/package.json', programRoot))
+const platformRequire = createRequire(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programRoot))
 const webAppRequire = createRequire(platformRequire.resolve('@deepseek-ai/dsh-web-app'))
 const loadNative = specifier => import(pathToFileURL(platformRequire.resolve(specifier)).href)
 const programSources = registerProgramPluginSources(programRoot)

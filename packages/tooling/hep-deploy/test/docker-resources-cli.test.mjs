@@ -21,7 +21,7 @@ function fixture(t) {
     'packages/tooling/hep-deploy/base-image-resources.mts', 'packages/tooling/hep-deploy/image.mts', 'packages/tooling/hep-deploy/fsutil.mts',
     'packages/host/hep-context/contracts/paths.ts', 'packages/host/hep-context/contracts/environment-schema.ts', 'packages/host/hep-context/contracts/source-lock.ts',
     'packages/host/hep-context/contracts/program-io.ts', 'packages/host/hep-context/contracts/strict-json.ts',
-    'runtime/adapters/dsh-container/runtime-role.mts']) {
+    'packages/runtime/hep-business-runtime/adapter/runtime-role.mts']) {
     mkdirSync(dirname(join(program, file)), { recursive: true })
     copyFileSync(join(repository, file), join(program, file))
   }
@@ -72,8 +72,8 @@ test('正式 CLI 在无插件依赖/源码锁的环境跨架构准备并复用�
   assert.equal(reusedBuildx.status, 0, reusedBuildx.stderr)
   assert.deepEqual(JSON.parse(reusedBuildx.stdout), JSON.parse(withBuildx.stdout))
   const baseSource = baseArchiveFixture(join(f.root, 'base-source')), baseOutput = join(f.root, 'base-cache')
-  mkdirSync(join(f.program, 'runtime/adapters/dsh-container'), { recursive: true })
-  writeFileSync(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: baseSource.reference }))
+  mkdirSync(join(f.program, 'packages/runtime/hep-business-runtime/adapter'), { recursive: true })
+  writeFileSync(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ node_base: baseSource.reference }))
   const withBase = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--base-image-out', baseOutput,
     '--base-image-source-directory', dirname(baseSource.archive), '--offline'])
   assert.equal(withBase.status, 0, withBase.stderr)
@@ -84,7 +84,7 @@ test('正式 CLI 在无插件依赖/源码锁的环境跨架构准备并复用�
   assert.equal(reusedBase.status, 0, reusedBase.stderr)
   assert.deepEqual(JSON.parse(reusedBase.stdout), JSON.parse(withBase.stdout))
   assert.equal(existsSync(f.forbidden), false)
-  assert.equal(existsSync(join(f.program, 'platform/plugin/lib')), false)
+  assert.equal(existsSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib')), false)
 })
 
 test('帮助、参数和离线缺失资源均在实际前置条件处反馈，不准备构建依赖', t => {

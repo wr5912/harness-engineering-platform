@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { existsSync, lstatSync, linkSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { HasModifiers, Node, SourceFile } from '../../../../../platform/plugin/node_modules/typescript/lib/typescript.js'
+import type { HasModifiers, Node, SourceFile } from '../../platform-support/plugin/node_modules/typescript/lib/typescript.js'
 
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 // 固定旧包缺少角色声明，按已验原件内容保留原装配，不从插件名称推断。
@@ -26,7 +26,7 @@ const legacyPlatformOnlyDigests = new Set([
   'ebfee780bb8877ce63a22409b8d5a5f4772a23f509d767aa2adcd55cea9cd59f',
 ])
 
-type TypeScript = typeof import('../../../../../platform/plugin/node_modules/typescript/lib/typescript.js')
+type TypeScript = typeof import('../../platform-support/plugin/node_modules/typescript/lib/typescript.js')
 type Edit = { start: number; end: number; content: string }
 
 function namedExport(ts: TypeScript, node: HasModifiers) {
@@ -72,7 +72,7 @@ function explicitPlatformEdits(ts: TypeScript, file: SourceFile): Edit[] {
 export function projectStandaloneBoundary(source: string, programRoot: string): { content: string; changed: boolean } {
   const usesPlatformRuntime = source.includes('businessRuntime')
   if (!usesPlatformRuntime && !source.includes('standaloneProjection')) return { content: source, changed: false }
-  const ts = createRequire(process.env.STANDALONE_RUNTIME ? join(process.env.STANDALONE_RUNTIME, 'package.json') : join(programRoot, 'platform/plugin/package.json'))('typescript') as TypeScript
+  const ts = createRequire(process.env.STANDALONE_RUNTIME ? join(process.env.STANDALONE_RUNTIME, 'package.json') : join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('typescript') as TypeScript
   const file = ts.createSourceFile('managed.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
   const role = standaloneRole(ts, file)
   if (role === 'native-v1' || (!role && !usesPlatformRuntime)) return { content: source, changed: false }

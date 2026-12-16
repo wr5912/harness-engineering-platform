@@ -12,10 +12,10 @@ import { mcpImplementationFiles } from '../../../../host/hep-mcp/contracts/imple
 import { buildBusinessNode } from '../../build/business-packages.mts'
 import { describeStandaloneSdkAdapter, standaloneSdkAdapterPath, standaloneSdkAdapterSourceFiles,
   standaloneSdkBootstrapFile, standaloneSdkControlPackageDirectory, standaloneSdkControlPackageFiles,
-} from '../../../../../runtime/adapters/dsh-container/standalone-sdk-adapter.mts'
+} from '../../../../runtime/hep-business-runtime/adapter/standalone-sdk-adapter.mts'
 
-import { stageStandalone } from '../../../../../runtime/adapters/dsh-container/stage-standalone.mts'
-import { standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../../runtime/adapters/dsh-container/standalone-runtime-adapter.mts'
+import { stageStandalone } from '../../../../runtime/hep-business-runtime/adapter/stage-standalone.mts'
+import { standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
 
 export function nodeForTarget(programRoot: string, arch: 'amd64' | 'arm64') {
   if ((arch === 'amd64' ? 'x64' : 'arm64') === process.arch) return process.execPath
@@ -55,7 +55,7 @@ export function writeRuntimeEntrypoint(staging: string, programRoot: string, arc
   const node = join(staging, 'runtime/node/bin/node')
   copyFileSync(nodeForTarget(programRoot, arch), node)
   chmodSync(node, 0o755)
-  const { buildSync } = createRequire(join(programRoot, 'platform/plugin/package.json'))('esbuild')
+  const { buildSync } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('esbuild')
   const publicSources: Record<string, string[]> = platformPluginTypeSources(programRoot)
   const alias = Object.fromEntries(Object.entries(publicSources).map(([name, sources]) => [name, sources[0]]))
   const build = (options: object) => buildSync({ ...options, absWorkingDir: programRoot, alias })
@@ -65,7 +65,7 @@ export function writeRuntimeEntrypoint(staging: string, programRoot: string, arc
     for (const file of mcpImplementationFiles(programRoot)) digest.update(file).update('\0').update(readFileSync(join(programRoot, file)))
     define.__PLATFORM_MCP_IMPLEMENTATION_DIGEST__ = JSON.stringify(digest.digest('hex'))
   }
-  const source = join(programRoot, 'runtime/adapters/dsh-container')
+  const source = join(programRoot, 'packages/runtime/hep-business-runtime/adapter')
   copyFileSync(join(source, 'runtime-environment.mts'), join(staging, 'runtime/runtime-environment.mts'))
   build({ entryPoints: [join(source, 'dsh-dev.mts')], bundle: true, platform: 'node', target: 'node24', format: 'esm',
     outfile: join(staging, 'runtime/dsh-dev.mjs'), define,

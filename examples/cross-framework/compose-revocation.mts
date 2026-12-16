@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { AgentAccessService, changeExternalManagement, currentExternalDetail, currentExternalInstance, currentExternalList, probeExternal } from '@harness-engineering-platform/hep-instances/instance-access'
 
 // 使用独立登记、key 与授予作恢复见证，绝不撤销三框架样本正在使用的凭据。
-const action = process.argv[2], root = resolve(process.argv[3]), platform = join(root, 'platform'), id = 'compose-revocation-probe'
+const action = process.argv[2], root = resolve(process.argv[3]), platform = join(root, 'packages/tooling/hep-deploy/platform-support'), id = 'compose-revocation-probe'
 const privateFile = workspaceLocalPath(platform, 'credentials/compose-revocation.json')
 if (action === 'prepare') {
   const source = await currentExternalDetail(platform, 'remote-opencode-sample')

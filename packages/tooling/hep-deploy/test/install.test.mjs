@@ -23,8 +23,8 @@ import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixtur
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
 import { verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
-import { managedPayloads, prepareManagedMount } from '../../../../runtime/adapters/dsh-container/managed-artifacts.mts'
-import { businessSourceDigest } from '../../../../runtime/adapters/dsh-container/business.ts'
+import { managedPayloads, prepareManagedMount } from '../../../runtime/hep-business-runtime/adapter/managed-artifacts.mts'
+import { businessSourceDigest } from '../../../runtime/hep-business-runtime/adapter/business.ts'
 import { managerTaskActivityFile } from '../../../host/hep-context/contracts/manager-task-files.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
@@ -32,7 +32,7 @@ const previousConfigHome = process.env.XDG_CONFIG_HOME
 process.env.XDG_CONFIG_HOME = join(root, 'user-config')
 const selectedPython = process.env.HEP_PYTHON
 assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运行测试')
-const sourceLock = new URL('../../../../runtime/adapters/dsh-container/source.lock.json', import.meta.url)
+const sourceLock = new URL('../../../runtime/hep-business-runtime/adapter/source.lock.json', import.meta.url)
 const { cli_version: bundledDshVersion } = JSON.parse(readFileSync(sourceLock, 'utf8'))
 const dockerDshVersionProbe = `if (a[0] === 'run' && a.includes('--read-only') && a.at(-3) === '-e' && a.at(-1) === 'standalone') {
   console.log(${JSON.stringify(bundledDshVersion)}); process.exit(0)
@@ -57,9 +57,9 @@ function bundle(name, deployLayout) {
   write(join(path, 'install/offline/python/bin/python3'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} -S "$@"\n`, true)
   write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/bin/sh\necho 11.28.5\n', true)
   write(join(path, 'install/offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.3.0-rc.1")\n')
-  write(join(path, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.3.0-rc.1'}}))
-  write(join(path, 'harness-engineering-platform/platform/interpreters.sh'), readFileSync(new URL('../../../../platform/interpreters.sh', import.meta.url), 'utf8'))
-  write(join(path, 'harness-engineering-platform/platform/runtime-env.sh'), readFileSync(new URL('../../../../platform/runtime-env.sh', import.meta.url), 'utf8'))
+  write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.3.0-rc.1'}}))
+  write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/interpreters.sh'), readFileSync(new URL('../platform-support/interpreters.sh', import.meta.url), 'utf8'))
+  write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/runtime-env.sh'), readFileSync(new URL('../platform-support/runtime-env.sh', import.meta.url), 'utf8'))
   write(join(path, 'harness-engineering-platform/platform/paths-cli.mts'), `
     import assert from 'node:assert/strict'
     import { join } from 'node:path'
@@ -71,7 +71,7 @@ function bundle(name, deployLayout) {
   if (deployLayout) write(join(deploy, 'package.json'), '{"name":"@harness-engineering-platform/hep-deploy"}')
   for (const file of ['dsh-dev.mts', 'image-identity.mts', 'instance-compose.mts', 'instance.compose.json', 'instance-execution.mts',
     'instance-workspace.mts', 'instance-startup.json', 'runtime-role.mts', 'source.lock.json']) {
-    write(join(path, 'harness-engineering-platform/runtime/adapters/dsh-container', file), readFileSync(new URL(`../../../../runtime/adapters/dsh-container/${file}`, import.meta.url)))
+    write(join(path, 'harness-engineering-platform/packages/runtime/hep-business-runtime/adapter', file), readFileSync(new URL(`../../../runtime/hep-business-runtime/adapter/${file}`, import.meta.url)))
   }
   write(join(path, 'harness-engineering-platform/packages/host/hep-context/contracts/redaction.ts'),
     readFileSync(new URL('../../../../packages/host/hep-context/contracts/redaction.ts', import.meta.url)))
@@ -80,7 +80,7 @@ function bundle(name, deployLayout) {
 }
 function writeLauncher(path, code) {
   write(join(path, 'harness-engineering-platform/platform/fixture.py'), code)
-  write(join(path, 'harness-engineering-platform/platform/dsh-platform'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} "$(dirname "$0")/fixture.py" "$@"\n`, true)
+  write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/dsh-platform'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} "$(dirname "$0")/fixture.py" "$@"\n`, true)
 }
 function manifest(path, image) {
   write(join(path, 'install/manifest.json'), JSON.stringify({
@@ -298,7 +298,7 @@ test('npm 全局布局的 pnpm 入口被解引用后仍从包目录启动并支�
 test('全量更新保留现场身份、配置和会话，删除旧业务资产；prepare 失败恢复后可重试', async () => {
   const path = bundle('full-update-bundle'), prefix = join(root, 'full-update-program'), dataRoot = prefix + '-data'
   const programBundle = join(path, bundlePaths.program)
-  const aggregateManifest = 'platform/plugin/package.json'
+  const aggregateManifest = 'packages/tooling/hep-deploy/platform-support/plugin/package.json'
   const aggregateName = '@harness-engineering-platform/harness-platform'
   const retiredExport = './assistant-tools-services'
   const assistant = 'packages/host/hep-assistant-tools'
@@ -331,12 +331,12 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   m.data = { sensitive: true }; m.extensions = [extension]; write(join(path, 'install/manifest.json'), JSON.stringify(m))
   write(join(prefix, 'old-program'), 'old')
   write(join(prefix, aggregateManifest), JSON.stringify({ ...candidateAggregate, exports: { [retiredExport]: './lib/support-assistant-tools-services.js' } }))
-  write(join(prefix, 'platform/plugin/lib/support-assistant-tools-services.js'), 'export const revision = "previous"\n')
+  write(join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-assistant-tools-services.js'), 'export const revision = "previous"\n')
   write(join(prefix, assistant, 'package.json'), assistantManifest)
   write(join(prefix, assistantEntry), `export { revision } from "${aggregateName}/assistant-tools-services"\n`)
   const peers = join(prefix, assistant, 'node_modules/@harness-engineering-platform')
   mkdirSync(peers, { recursive: true })
-  symlinkSync('../../../../../platform/plugin', join(peers, 'harness-platform'), 'dir')
+  symlinkSync('../../../../../packages/tooling/hep-deploy/platform-support/plugin', join(peers, 'harness-platform'), 'dir')
   assert.equal(readAssistant(), 'previous')
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', legacyRoots: ['/old-root'], extensions: [{ id: 'removed-extension' }] }))
   write(join(dataRoot, 'config/site.json'), 'target-config')
@@ -409,7 +409,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.ok(result.warnings.some(message => message.includes('未保留安装来源清单')))
   assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
   assert.equal(readAssistant(), 'candidate')
-  assert.equal(existsSync(join(prefix, 'platform/plugin/lib/support-assistant-tools-services.js')), false)
+  assert.equal(existsSync(join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-assistant-tools-services.js')), false)
   assert.equal(existsSync(oldManager), false)
   assert.equal(existsSync(oldCredentials), false)
   assert.equal(readFileSync(join(result.backups.dataRoot, 'config/mcp-manager.json'), 'utf8'), legacyManager)
@@ -594,10 +594,10 @@ if os.environ.get("HEP_TEST_MANAGER_TASK_COPY_CONFLICT"):
     task.write_text("模拟准备阶段意外改写交付件")
 `)
   const outputs = ['lib/composition-source-index.json', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js',
-    'lib/native-mcp/package.json', 'business/mcp-manager.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']
-  const standalone = 'runtime/adapters/dsh-container/standalone-deps/'
+    'lib/native-mcp/package.json', 'business/mcp-manager.js', '../../apps/web/dsh-adapter/lib/platform-webserver.mjs']
+  const standalone = 'packages/runtime/hep-business-runtime/adapter/standalone-deps/'
   const lock = 'lockfileVersion: 9\n'
-  write(join(program, 'runtime/adapters/dsh-web/package.json'), '{}')
+  write(join(program, 'apps/web/dsh-adapter/package.json'), '{}')
   for (const project of programDependencyProjects) {
     const offlineProject = join(assetsDir, 'program', project)
     write(join(program, project, 'pnpm-lock.yaml'), lock)
@@ -605,7 +605,7 @@ if os.environ.get("HEP_TEST_MANAGER_TASK_COPY_CONFLICT"):
     write(join(offlineProject, 'pnpm-lock.yaml'), lock)
     write(join(offlineProject, 'node_modules/.pnpm/lock.yaml'), lock)
   }
-  write(join(assetsDir, 'program/platform/plugin/node_modules/@deepseek-ai/dsh-client-connection/package.json'),
+  write(join(assetsDir, 'program/packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai/dsh-client-connection/package.json'),
     JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', version: '0.3.0-rc.1' }))
   const deployPackage = '@harness-engineering-platform/hep-deploy'
   const buildTools = ['build-env', 'build-npm', 'pnpm-lock', 'source-build']
@@ -616,18 +616,18 @@ if os.environ.get("HEP_TEST_MANAGER_TASK_COPY_CONFLICT"):
     [deployToolDirectory + '/package.json']: JSON.stringify({ name: deployPackage, private: true, exports }),
     ...Object.fromEntries(buildTools.map(name => [`${deployToolDirectory}/build/${name}.mts`, 'export {}\n'])),
     [deployToolDirectory + '/frozen-compositions.mts']: `export { materializeFrozenCompositionSources, publishFrozenCompositions } from ${JSON.stringify(new URL('../frozen-compositions.mts', import.meta.url).href)}\n`,
-    'platform/plugin/catalog.json': JSON.stringify({ nodes: [], packages: { [deployPackage]: deployToolDirectory } }),
-    'runtime/adapters/dsh-container/source.lock.json': '{"package_manager":"pnpm@11.28.5"}',
+    'packages/tooling/hep-deploy/platform-support/plugin/catalog.json': JSON.stringify({ nodes: [], packages: { [deployPackage]: deployToolDirectory } }),
+    'packages/runtime/hep-business-runtime/adapter/source.lock.json': '{"package_manager":"pnpm@11.28.5"}',
     [standalone + 'package.json']: '{"dependencies":{}}', [standalone + 'package-lock.json']: '{"packages":{"":{"dependencies":{}}}}',
     [standalone + 'requirements.txt']: '',
     'packages/tooling/hep-deploy/build/platform-bundles.mts': `import {mkdirSync,writeFileSync} from 'node:fs';
-const plugin = new URL('../../../../platform/plugin/', import.meta.url);
+const plugin = new URL('../platform-support/plugin/', import.meta.url);
 for(const name of ${JSON.stringify(outputs)}) {
 const path = new URL(name,plugin); mkdirSync(new URL('./',path),{recursive:true}); writeFileSync(path,'{}');
 }`,
-    'platform/plugin/lib/mcp-manager.js': 'export {}\n' })
+    'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js': 'export {}\n' })
   writeRuntimeProjection(program)
-  symlinkSync(new URL('../../../../platform/plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(new URL('../platform-support/plugin/node_modules', import.meta.url), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   write(join(assetsDir, 'git/git'), `#!/bin/sh\nexec '${archivedGit}' "$@"\n`, true)
   write(join(assetsDir, 'standard-node/node_modules/stub'), '')
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -957,7 +957,7 @@ test('安装入口按启动和准备各自的工具范围处理通用 Python 与
   copyTree(join(path, 'harness-engineering-platform'), prefix)
   const installed = installRuntime(path, prefix, prefix + '-data')
   for (const filename of ['dsh-platform', 'tool-env.sh']) {
-    write(join(prefix, 'platform', filename), readFileSync(new URL(`../../../../platform/${filename}`, import.meta.url)), true)
+    write(join(prefix, 'platform', filename), readFileSync(new URL(`../platform-support/${filename}`, import.meta.url)), true)
   }
   write(join(prefix, 'apps/cli/platform.mts'), `console.log(JSON.stringify([
   process.env.HEP_PYTHON ?? null, process.env.HARNESS_PYTHON ?? null,
@@ -966,7 +966,7 @@ test('安装入口按启动和准备各自的工具范围处理通用 Python 与
   const missing = join(prefix, 'missing-python')
   const env = { ...process.env, HEP_PYTHON: missing, HARNESS_PYTHON: missing, HEP_LFX_PYTHON: missing,
     HEP_NODE: '', HARNESS_NODE: '', HEP_PNPM: '', PYTHONHOME: '', PYTHONPATH: '' }
-  const launch = (action, configuration = env) => spawnSync(join(prefix, 'platform/dsh-platform'), [action], {
+  const launch = (action, configuration = env) => spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), [action], {
     env: configuration, encoding: 'utf8', timeout: 15_000,
   })
   const withBundle = launch('start')
@@ -1134,7 +1134,7 @@ test('Docker 导入读取实际镜像，平台安装登记核验通过的原始�
     assert.equal(reused.image.id, id)
     assert.equal(reused.image.tag, id, '未返回实际RepoTags时使用已读取的真实ID，不回显无法证明的声明tag')
     assert.equal(reused.image.reused, true)
-    const lockPath = join(path, 'harness-engineering-platform/runtime/adapters/dsh-container/source.lock.json')
+    const lockPath = join(path, 'harness-engineering-platform/packages/runtime/hep-business-runtime/adapter/source.lock.json')
     const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
     write(lockPath, JSON.stringify({ ...lock, local_image_tag: 'hep:rebuilt' }))
     manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
@@ -1163,7 +1163,7 @@ test('首次安装绑定实际随包镜像供新实例选择，更新保留现�
   const path = bundle('default-image-bundle'), prefix = join(root, 'default-image-program')
   const bundled = 'sha256:' + 'd'.repeat(64), source = 'sha256:' + 'e'.repeat(64), onsite = 'sha256:' + 'f'.repeat(64)
   const dataPath = 'manager-workspace/harness-engineering-platform-data'
-  const registry = '.hep/state/runtime-images/registry.json', fakeBin = join(root, 'default-image-bin'), calls = join(root, 'default-image-calls.jsonl')
+  const registry = '.hep/state/artifacts/runtime-images/registry.json', fakeBin = join(root, 'default-image-bin'), calls = join(root, 'default-image-calls.jsonl')
   const loaded = join(root, 'default-image-loaded')
   write(join(path, dataPath, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-default-image","legacyRoots":[]}')
   write(join(path, dataPath, registry), JSON.stringify({ schemaVersion: 1, environment: 'source', selected: { id: source }, previousByInstance: {} }))
@@ -1202,7 +1202,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
     assert.equal(JSON.parse(readFileSync(join(data, registry))).selected.id, bundled)
     assert.equal(JSON.parse(readFileSync(join(path, dataPath, registry))).selected.id, source, '不修改来源环境的默认选择')
     const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:HEP_|HARNESS_|PYTHON|DSH_HOME$|LD_LIBRARY_PATH$)/.test(key)))
-    const adapter = new URL('../../../../runtime/adapters/dsh-container/source-contract.mts', import.meta.url)
+    const adapter = new URL('../../../runtime/hep-business-runtime/adapter/source-contract.mts', import.meta.url)
     const code = `import { selectedWorkspaceImage } from ${JSON.stringify(adapter.href)};
       console.log(JSON.stringify(selectedWorkspaceImage(process.argv[1])));`
     const selected = spawnSync('bash', ['-eu', '-c', '. "$1/bin/hep-env.sh" --inherit; "$HEP_NODE" --input-type=module -e "$2" "$3"',
@@ -1225,7 +1225,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
     assert.equal(skipped.image.loaded, false)
     assert.ok(skipped.warnings.includes('按要求跳过镜像导入'))
     assert.equal(JSON.parse(readFileSync(join(skippedPrefix + '-data', registry))).selected.id, source)
-    assert.equal(existsSync(join(skippedPrefix + '-data', '.hep/state/runtime-images/proofs')), false)
+    assert.equal(existsSync(join(skippedPrefix + '-data', '.hep/state/artifacts/runtime-images/proofs')), false)
     process.env.HEP_FIXTURE_IMAGE_UNLOADED = '1'
     const imported = install({ ...options(path, join(root, 'imported-default-image-program')), skipPrepare: true })
     assert.equal(imported.image.loaded, true)

@@ -2,14 +2,14 @@ import { posix } from 'node:path'
 import { isNativeSourceContract, nativeRuntimeExportPath } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import type { Context, Finding } from './types.mts'
 
-export const aggregateManifest = 'platform/plugin/package.json'
+export const aggregateManifest = 'packages/tooling/hep-deploy/platform-support/plugin/package.json'
 export const aggregatePackage = '@harness-engineering-platform/harness-platform'
 
 type Manifest = { name?: string; exports?: Record<string, unknown>; compatibilitySources?: unknown }
 type PackageEntry = { directory: string; manifest: Manifest }
 type Packages = ReadonlyMap<string, PackageEntry | undefined>
 
-const oldSupportSource = /^platform\/plugin\/src\/support\/([a-z0-9-]+)\.ts$/
+const oldSupportSource = /^packages\/tooling\/hep-deploy\/platform-support\/plugin\/src\/support\/([a-z0-9-]+)\.ts$/
 const publicPluginSubpath = /^@harness-engineering-platform\/hep-[a-z0-9-]+\/[a-z][a-z0-9-]*$/
 const namedForward = /^([A-Za-z_$][\w$]*)(?: as ([A-Za-z_$][\w$]*))?$/
 
@@ -21,7 +21,7 @@ function compatibleRetiredKeys(retired: ReadonlyMap<string, string>) {
   const expected = new Set<string>()
   for (const path of retired.keys()) {
     const name = oldSupportSource.exec(path)?.[1]
-    if (name && !retired.has(`${aggregatePackage}/${name}`) && !retired.has(`platform/plugin/lib/support-${name}.js`)) expected.add(`./${name}`)
+    if (name && !retired.has(`${aggregatePackage}/${name}`) && !retired.has(`packages/tooling/hep-deploy/platform-support/plugin/lib/support-${name}.js`)) expected.add(`./${name}`)
   }
   return expected
 }

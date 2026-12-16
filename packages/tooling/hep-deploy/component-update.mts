@@ -382,7 +382,7 @@ export function validateAppliedDataExtensions(prefix: string, dataRoot: string) 
     }
     const dependencies = join(installed, 'node_modules')
     const link = lstatSync(dependencies, { throwIfNoEntry: false })
-    if (link && (!link.isSymbolicLink() || realpathSync(dependencies) !== realpathSync(join(prefix, 'platform/plugin/node_modules')))) {
+    if (link && (!link.isSymbolicLink() || realpathSync(dependencies) !== realpathSync(join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')))) {
       throw new Error(`已应用扩展的程序依赖链接无效：${id}`)
     }
     const expected = media.bundle.files.filter(file => file.path.startsWith(output + '/'))

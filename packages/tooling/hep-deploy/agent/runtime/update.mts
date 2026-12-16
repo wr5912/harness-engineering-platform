@@ -6,10 +6,10 @@ import { ensureDirectory } from '../../../../host/hep-context/contracts/director
 import { collectEntries, writeChecksums } from '../../manifest.mts'
 import type { AgentPackageManifest } from '../types.mts'
 import { writeRuntimeEntrypoint } from './compact.mts'
-import { standaloneSdkAdapterPath } from '../../../../../runtime/adapters/dsh-container/standalone-sdk-adapter.mts'
+import { standaloneSdkAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-sdk-adapter.mts'
 
-import { stageStandalone } from '../../../../../runtime/adapters/dsh-container/stage-standalone.mts'
-import { standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../../runtime/adapters/dsh-container/standalone-runtime-adapter.mts'
+import { stageStandalone } from '../../../../runtime/hep-business-runtime/adapter/stage-standalone.mts'
+import { standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
 
 interface RuntimeImageUpdate { tag: string; id: string; fingerprint?: string }
 

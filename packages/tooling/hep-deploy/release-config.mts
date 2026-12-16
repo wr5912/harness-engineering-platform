@@ -70,7 +70,7 @@ function agentSettings(dataRoot: string, config: { resourcesDir: string; mode?: 
 /** 部署控制面只保存引用；沿用原生模型、接入和 HOME 配置，不复制连接值。 */
 export function releasePlan(programRoot: string, dataRoot: string, environment: string,
   { strictImage = false, strictAgentImage = false }: { strictImage?: boolean; strictAgentImage?: boolean } = {}) {
-  const yaml = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml')
+  const yaml = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml')
   const configPath = join(dataRoot, 'config/deployment.yaml')
   const config = yaml.load(readFileSync(configPath, 'utf8'))
   const errors = sharedRuntimeDeploymentErrors(config)
@@ -121,7 +121,7 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
     environment, arch, platform, agent, warnings,
     image,
     agentImage: planImage(arch, expected, copyProblems.length || !shared ? undefined : (agentCopy ?? shared)),
-    runtime: { ref: 'program:runtime/adapters/dsh-container/source.lock.json', sha256: runtimeSha256 },
+    runtime: { ref: 'program:packages/runtime/hep-business-runtime/adapter/source.lock.json', sha256: runtimeSha256 },
     config: { path: relative(join(programRoot, '..'), configPath), sha256: sha256File(configPath), references },
   }
 }

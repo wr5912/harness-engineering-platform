@@ -84,7 +84,7 @@ function readArtifact(path: string) {
   return { code, manifest, sha256: digest(code) }
 }
 function checkDependencies(path: string, programRoot: string) {
-  const link = join(path, 'node_modules'), expected = realpathSync(join(programRoot, 'platform/plugin/node_modules'))
+  const link = join(path, 'node_modules'), expected = realpathSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   if (!lstatSync(link).isSymbolicLink() || realpathSync(link) !== expected || !lstatSync(expected).isDirectory()) throw new Error(`扩展依赖未指向现有平台依赖：${link}`)
 }
 
@@ -171,5 +171,5 @@ export function installSecurityOperationsExtension(plan: ExtensionPlan) {
   directory(targetDir)
   writeFileSync(join(targetDir, 'plugin.js'), candidate.code, { mode: 0o600, flag: 'wx' })
   writeFileSync(join(targetDir, 'package.json'), candidate.manifest, { mode: 0o600, flag: 'wx' })
-  symlinkSync(join(plan.programRoot, 'platform/plugin/node_modules'), join(targetDir, 'node_modules'), 'dir')
+  symlinkSync(join(plan.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(targetDir, 'node_modules'), 'dir')
 }

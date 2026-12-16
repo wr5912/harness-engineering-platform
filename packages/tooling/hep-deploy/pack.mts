@@ -1,11 +1,11 @@
 import { userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
-import { requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
+import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { bundledGlibcWarnings, copyTree, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
+import { bundledGlibcWarnings, copyTree, isGlibcLibrary, publishArchive, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
 import { assertGitBundle, collectSystemGit } from './git.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
@@ -18,8 +18,8 @@ import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { legacyManagementHostBundle, managementHostBundle, managementHostBundleInputs, managementHostLink } from './profile/management-host-bundle.mts'
 import { packWorkspace } from './workspace.mts'
 import { businessArtifactStoreDirectory } from './agent/artifact-groups.mts'
-import { managedProjectionDirectory } from '../../../runtime/adapters/dsh-container/managed-artifacts.mts'
-import { stageManagedRuntimeLinks } from '../../../runtime/adapters/dsh-container/runtime-bundle.mts'
+import { managedProjectionDirectory } from '../../runtime/hep-business-runtime/adapter/managed-artifacts.mts'
+import { stageManagedRuntimeLinks } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { installedBusinessBuildDirectory } from './business-build.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
@@ -94,7 +94,7 @@ function releaseWarnings(programRoot: string, programCommit: string, dirty: bool
   const lockPath = join(root, layout, 'workspace.lock.yaml')
   if (!existsSync(lockPath)) return warnings
   try {
-    const load = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml').load as (text: string) => unknown
+    const load = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml').load as (text: string) => unknown
     const lock = load(readFileSync(lockPath, 'utf8')) as { repositories?: Record<string, { commit?: string }> }
     const sources: Record<string, string | undefined> = {
       workspace: workspace?.repositories.find(item => item.name === 'control')?.commit,
@@ -130,17 +130,16 @@ export function copyProgram(programRoot: string, staging: string, assetsDir?: st
   const runtimeDirectories = workingTree
     ? [managementHostBundle, ...nativePlugins(programRoot), ...programToolPackages(programRoot)].map(pkg => pkg.directory + '/') : []
   const repository = snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), workingTree,
-    file => /^(?:apps\/cli\/|scripts\/test\/|packages\/business-(?:feedback|host|control)\/|platform\/(?:plugin|profile)\/|runtime\/(?:research|adapters\/dsh-(?:container|web))\/)/.test(file)
+    file => /^(?:apps\/(?:cli|web\/dsh-adapter)\/|scripts\/test\/|packages\/(?:tooling\/hep-deploy\/platform-support|runtime\/hep-business-runtime\/adapter|host\/hep-compute-variants\/tools)\/)/.test(file)
       || file === 'package.json' || file === 'pnpm-workspace.yaml'
       || /^tsconfig\.(?:base|types|platform)\.json$/.test(file) || file === 'scripts/check/types/js-yaml.d.ts'
-      || /^platform\/env\/(?:runtime-environment|listen-address)\.mts$/.test(file)
       || runtimeDirectories.some(directory => file.startsWith(directory)))
   managementHostBundleInputs(target)
   removeTree(join(target, '.git'))
   if (lfxRuntimeDirectory(target) === join(target, lfxRuntimeResourcePath)) removeTree(join(target, lfxHistoricalRuntimePath))
   // 标准镜像指纹包含已编译的 Web 文件集；Git 快照不包含这些生成文件。
-  const web = join(programRoot, 'runtime/adapters/dsh-web/lib')
-  if (existsSync(web)) copyTree(web, join(target, 'runtime/adapters/dsh-web/lib'))
+  const web = join(programRoot, 'apps/web/dsh-adapter/lib')
+  if (existsSync(web)) copyTree(web, join(target, 'apps/web/dsh-adapter/lib'))
   if (assetsDir) {
     const prepared = join(assetsDir, 'program')
     assertOfflineProgramDependencies(target, prepared)
@@ -334,7 +333,7 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
 
 function inspectPackData(programRoot: string, dataRoot: string | undefined) {
   if (!dataRoot) return undefined
-  requirePlatformLayout(programRoot, dataRoot, managerHome(dataRoot))
+  requireLayout(requirePlatformLayout(programRoot, dataRoot, managerHome(dataRoot)))
   assertStandardRuntimeDependencies(programRoot, dataRoot)
   const dataCheck = inspectDataRoot(dataRoot)
   if (dataCheck.missing.length) console.warn(`pack warning: 数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
@@ -421,16 +420,22 @@ function platformArchiveManifest(options: PackOptions, input: {
 function writePlatformArchive(out: string, staging: string, manifest: Manifest) {
   writeManifest(join(staging, bundlePaths.manifest), manifest)
   const archive = join(out, `${manifest.package.name}.zip`)
+  const staged = join(dirname(staging), 'platform.zip')
   console.error('pack: 正在压缩安装包')
   const zipStarted = performance.now()
-  zipCreate(staging, archive)
-  console.error(`pack: ZIP 归档用时 ${Math.round((performance.now() - zipStarted) / 1000)} 秒`)
-  writeZipInstaller(out, 'platform')
-  console.error('pack: 正在计算安装包校验和')
-  const checksum = `${sha256File(archive)}  ${basename(archive)}\n`
-  writeFileSync(`${archive}.sha256`, checksum, { mode: 0o644 })
-  const size = statSync(archive).size
-  return { archive, size }
+  try {
+    zipCreate(staging, staged)
+    console.error(`pack: ZIP 归档用时 ${Math.round((performance.now() - zipStarted) / 1000)} 秒`)
+    console.error('pack: 正在计算安装包校验和')
+    const checksum = `${sha256File(staged)}  ${basename(archive)}\n`
+    const size = statSync(staged).size
+    writeZipInstaller(out, 'platform')
+    publishArchive(staged, archive, true)
+    writeFileSync(`${archive}.sha256`, checksum, { mode: 0o644 })
+    return { archive, size }
+  } finally {
+    rmSync(staged, { force: true })
+  }
 }
 
 export function pack(options: PackOptions): { archive: string; size: number } {
@@ -452,8 +457,10 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
   const dataCheck = inspectPackData(programRoot, dataRoot)
   const parent = workspaceScratchDirectory(programRoot, 'work')
-  const staging = mkdtempSync(join(parent, 'operation-platform-pack-'))
+  const temporary = mkdtempSync(join(parent, 'operation-platform-pack-'))
+  const staging = join(temporary, 'bundle')
   try {
+    mkdirSync(staging, { mode: 0o700 })
     const runtime = stageOfflineRuntime(assetsDir, staging, options.arch)
     const sources = stagePackageSources(options, staging, programRoot, assetsDir, dataRoot)
     if (sources.knowledge) runtime.knowledge = sources.knowledge
@@ -465,6 +472,6 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     const manifest = platformArchiveManifest(options, { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings })
     return writePlatformArchive(out, staging, manifest)
   } finally {
-    if (!options.keepStaging) removeTree(staging)
+    if (!options.keepStaging) removeTree(temporary)
   }
 }

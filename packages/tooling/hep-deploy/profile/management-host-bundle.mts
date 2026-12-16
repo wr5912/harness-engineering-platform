@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const managementHostBundle = { package: '@harness-engineering-platform/hep-management-host', directory: 'apps/cli/management-host' }
-export const legacyManagementHostBundle = { package: '@harness-engineering-platform/harness-platform', directory: 'platform/plugin' }
+export const legacyManagementHostBundle = { package: '@harness-engineering-platform/harness-platform', directory: 'packages/tooling/hep-deploy/platform-support/plugin' }
 const bundleManifestPath = `${managementHostBundle.directory}/package.json`
 const patchName = 'cordis.patch.yml'
 const bundlePatchPath = `${managementHostBundle.directory}/${patchName}`
@@ -21,7 +21,7 @@ function bundleList(manifest: string) {
 
 function usesManagementHostBundle(program: string) {
   if (existsSync(join(program, bundleManifestPath)) || existsSync(join(program, bundlePatchPath))) return true
-  const template = join(program, 'platform/profile/package.json')
+  const template = join(program, 'packages/tooling/hep-deploy/platform-support/profile/package.json')
   return existsSync(template) && bundleList(readFileSync(template, 'utf8')).includes(managementHostBundle.package)
 }
 

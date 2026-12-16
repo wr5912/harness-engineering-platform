@@ -15,7 +15,7 @@ const config = JSON.parse(readFileSync(join(directory, 'worker.json'), 'utf8')) 
 const operation = readSdkOperation(directory)
 const secrets = config.secret_env_keys.map(key => process.env[key]).filter((value): value is string => Boolean(value))
 const redact = (text: string) => secrets.reduce((text, secret) => text.split(secret).join('[REDACTED]'), redactText(text))
-const cli = config.cli ?? join(config.program, 'runtime/adapters/dsh-container/managed-instance-sdk-run.mts')
+const cli = config.cli ?? join(config.program, 'packages/runtime/hep-business-runtime/adapter/managed-instance-sdk-run.mts')
 const stopFile = join(directory, 'stop-requested')
 const environment = { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: config.root, HARNESS_PROGRAM_ROOT: config.program,
   HARNESS_SDK_OPERATION_ID: operation.id, HARNESS_SDK_STOP_FILE: stopFile, HARNESS_SDK_CONTROL_FILE: config.controlFile }
@@ -33,7 +33,7 @@ const stop = async () => {
       child.kill('SIGTERM')
       return false
     }
-    await stopSdkInstance(config.root, operation, config.stopCli ?? join(config.program, 'runtime/adapters/dsh-container/managed-instance-stop.mts'), environment)
+    await stopSdkInstance(config.root, operation, config.stopCli ?? join(config.program, 'packages/runtime/hep-business-runtime/adapter/managed-instance-stop.mts'), environment)
     child.kill('SIGTERM')
     return true
   })().catch(error => {

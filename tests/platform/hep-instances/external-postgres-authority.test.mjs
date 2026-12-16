@@ -20,7 +20,7 @@ for (const { label, domain, methods } of contracts) test(`${label}按所选根�
   const { program } = isolatedWorkspace(t, 'hep-external-postgres-')
   const load = () => loadExternalPostgresAuthority(program, domain)
   const connection = join(program, 'fixture.url'), env = join(program, '.hep/state/config/hep-platform.env')
-  const legacy = join(program, 'platform/store', domain + '.mts')
+  const legacy = join(program, 'packages/tooling/hep-deploy/platform-support/store', domain + '.mts')
   const pkg = join(program, 'packages/host/hep-persistence-postgres'), manifest = join(pkg, 'package.json')
   const target = './contracts/' + domain + '.ts', file = join(pkg, target), key = './' + domain
   assert.equal(await load(), undefined)

@@ -10,15 +10,15 @@ test('冷入口只记入实际解析到聚合目录的模块引用', () => {
   const root = '/project'
   const files = new Map([
     ['packages/tooling/archive/zip.mts', [
-      "import zip from '../../../platform/plugin/node_modules/yauzl/index.js'",
-      "// import old from '../../../platform/plugin/node_modules/retired/index.js'",
-      "const marker = '../../../platform/plugin/node_modules/marker/index.js'",
+      "import zip from '../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules/yauzl/index.js'",
+      "// import old from '../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules/retired/index.js'",
+      "const marker = '../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules/marker/index.js'",
       "import different from '../../../runtime/node_modules/different/index.js'",
     ].join('\n')],
-    ['runtime/research/check.mts', "import { parse } from '../../platform/plugin/node_modules/@fixture/toml/index.js'"],
+    ['packages/host/hep-compute-variants/tools/check.mts', "import { parse } from '../../packages/tooling/hep-deploy/platform-support/plugin/node_modules/@fixture/toml/index.js'"],
   ])
   const read = (path: string) => files.has(path) ? Buffer.from(files.get(path)!) : undefined
-  assert.deepEqual(coldAggregateConsumers({ root, read, allFiles: [...files.keys()] }, join(root, 'platform/plugin/node_modules')), new Set(['yauzl', '@fixture/toml']))
+  assert.deepEqual(coldAggregateConsumers({ root, read, allFiles: [...files.keys()] }, join(root, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')), new Set(['yauzl', '@fixture/toml']))
 })
 
 test('选中原生包的 peer 和客户端公开制品消费真实供给，局部和未选中依赖保留发现', t => {

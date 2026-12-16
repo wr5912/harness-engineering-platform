@@ -9,7 +9,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { copyWorkspaceBusinessOutputs } from './business-build.mts'
 import { assertManagerWorkspaceHistory, isControlWorkingFile, managerWorkspaceMarker, managerWorkspaceRoot } from './manager-workspace-state.mts'
-import { installationHome } from '../../../runtime/adapters/dsh-container/install-location.mts'
+import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 
 export function resolveFullInstallationTargets(options: { prefix?: string; dataRoot?: string } = {}, accountHome = installationHome()) {
   const root = join(accountHome, 'hep-lab')

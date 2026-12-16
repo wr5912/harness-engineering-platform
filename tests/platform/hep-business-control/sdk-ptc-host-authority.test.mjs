@@ -14,7 +14,7 @@ import { overrideProgramRoot } from '../../support/testkit.mts'
 const program = new URL('../../../', import.meta.url)
 const sources = registerProgramPluginSources(program)
 test.after(() => sources.deregister())
-const fromPlatform = createRequire(new URL('platform/plugin/package.json', program))
+const fromPlatform = createRequire(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', program))
 const { Context } = await import(pathToFileURL(fromPlatform.resolve('@deepseek-ai/cordis')).href)
 const platform = name => import(`@harness-engineering-platform/${name}`)
 const [instances, controlPlugin, identityPlugin, policyPlugin] = await Promise.all([
@@ -25,7 +25,7 @@ const { sdkPtcRootOperation, sdkPtcRootPermission } = await platform('hep-busine
 const { instanceStateRoot } = await platform('hep-context/paths')
 const { readSdkReleasedText } = await platform('hep-instances/sdk-control-receipt')
 const { acknowledgeSdkControl, authorizeSdkText, bootstrapSdkControl, openSdkPtcWorker, releaseSdkText, sdkControlStatus, waitSdkPtcWorker } =
-  await import(new URL('runtime/adapters/dsh-container/sdk-control-client.mts', program))
+  await import(new URL('packages/runtime/hep-business-runtime/adapter/sdk-control-client.mts', program))
 
 const sha256 = value => 'sha256:' + createHash('sha256').update(value).digest('hex')
 

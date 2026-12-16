@@ -22,7 +22,7 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
   '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', join(directory, 'key.pem'), '-out', join(directory, 'ca.pem')], { stdio: 'ignore' })
 const tls = { key: await readFile(join(directory, 'key.pem')), cert: await readFile(join(directory, 'ca.pem')) }
 const previousEntry = process.env.HARNESS_DSH_ENTRY
-process.env.HARNESS_DSH_ENTRY ??= fileURLToPath(new URL('../../../platform/plugin/package.json', import.meta.url))
+process.env.HARNESS_DSH_ENTRY ??= fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY })
 const connection = JSON.stringify(fileURLToPath(new URL('../../../packages/host/hep-mcp/src/openapi-connection.ts', import.meta.url)))
 const output = await buildMcpFixture(directory, [

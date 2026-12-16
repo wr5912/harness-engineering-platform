@@ -150,7 +150,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'export HEP_NODE=${HEP_NODE:-${HARNESS_NODE:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/node/bin/node"}}',
     'case "$HEP_NODE" in /*) ;; *) HEP_NODE="$PWD/$HEP_NODE" ;; esac',
     'export HARNESS_NODE="$HEP_NODE"',
-    '. "$HARNESS_PROGRAM_ROOT/platform/interpreters.sh"',
+    '. "$HARNESS_PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support/interpreters.sh"',
     'hep_interpreter_compatible node "$HEP_NODE" || { echo "hep-env: HEP_NODE 需要可执行的 Node.js ^24.22.3 || >=26.13.1：$HEP_NODE" >&2; return 2; }',
     'export HEP_PNPM=${HEP_PNPM:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/pnpm/bin/pnpm"}',
     'export HEP_ENV_ACTIVE=1',
@@ -173,7 +173,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'fi',
     'export PATH="$(dirname -- "$HEP_NODE")${HEP_PYTHON:+:$(dirname -- "$HEP_PYTHON")}:$(dirname -- "$HEP_PNPM"):$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/git:$HARNESS_PROGRAM_ROOT/bin:$PATH"',
     'hash -r 2>/dev/null || :',
-    '. "$HARNESS_PROGRAM_ROOT/platform/runtime-env.sh" "${hep_installed_tool_scope:-all}" || return 2',
+    '. "$HARNESS_PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support/runtime-env.sh" "${hep_installed_tool_scope:-all}" || return 2',
     'if [ -n "${BASH_VERSION:-}" ]; then hep_env_proxy "$@" || return 2; else hep_env_proxy --inherit || return 2; fi',
   ]
   writeFileSync(envFile, lines.join('\n') + '\n', { mode: 0o644 })
@@ -189,7 +189,7 @@ exec "$HEP_NODE" "$HEP_DSH" "$@"
   writeFileSync(dshPath, dshWrapper, { mode: 0o755 })
   const startWrapper = `#!/bin/sh
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec "$BASE/../platform/dsh-platform" start "$@"
+exec "$BASE/../packages/tooling/hep-deploy/platform-support/dsh-platform" start "$@"
 `
   writeFileSync(join(bin, 'hep-start'), startWrapper, { mode: 0o755 })
   chmodSync(dshPath, 0o755)

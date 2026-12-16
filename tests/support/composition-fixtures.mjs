@@ -10,7 +10,7 @@ import { nativeManagementPackages, platformSupportSources, programPluginCatalogF
 const configuredProgramRoot = process.env.HARNESS_PROGRAM_ROOT
 const moduleProgramRoot = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
 const programRoot = configuredProgramRoot && programPluginCatalogFile(configuredProgramRoot) ? configuredProgramRoot : moduleProgramRoot
-const parentURL = pathToFileURL(join(programRoot, 'platform/plugin/package.json')).href
+const parentURL = pathToFileURL(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')).href
 const workflowAliases = workflowImports(programRoot, process.env.HARNESS_ASSET_ROOT).aliases
 const standardModules = process.env.HEP_TEST_STANDARD_NODE === '1' ? standardNodeModulesRoot(programRoot) : undefined
 const standardParentURL = standardModules ? pathToFileURL(join(dirname(standardModules), 'package.json')).href : undefined

@@ -7,7 +7,7 @@ export function runtimeRequire(name: string, containerManifest?: string): NodeRe
   const candidates = selected ? [selected] : [
     process.argv[1],
     fileURLToPath(import.meta.url),
-    new URL('../../../../platform/plugin/package.json', import.meta.url).pathname,
+    new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url).pathname,
   ]
   for (const entry of candidates) {
     if (!entry) continue

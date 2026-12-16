@@ -6,7 +6,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 
-const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 const hash = payload => createHash('sha256').update(JSON.stringify(payload)).digest('hex')
 
 export async function verifyExternalInvocations(adminFile, appFile) {

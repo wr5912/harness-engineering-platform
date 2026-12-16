@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 
-const yaml = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('yaml') as typeof import('../../../platform/plugin/node_modules/yaml')
+const yaml = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))('yaml') as typeof import('./platform-support/plugin/node_modules/yaml')
 
 export interface PathMapping {
   from: string

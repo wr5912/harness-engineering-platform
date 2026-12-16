@@ -10,13 +10,13 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 const program = new URL('../../../', import.meta.url)
 const programSources = registerProgramPluginSources(program)
 test.after(() => programSources.deregister())
-const { openStandaloneSdkAuthority } = await import(new URL('runtime/adapters/dsh-container/standalone-sdk-authority.mts', program))
+const { openStandaloneSdkAuthority } = await import(new URL('packages/runtime/hep-business-runtime/adapter/standalone-sdk-authority.mts', program))
 const { openSdkControlChannel } = await import('@harness-engineering-platform/hep-sdk/control-channel')
 const { readSdkReleasedText } = await import('@harness-engineering-platform/hep-instances/sdk-control-receipt')
 const { sdkPublishedToolRevision } = await import('@harness-engineering-platform/hep-business-control/authorization-binding')
 const { standaloneBinding } = await import(new URL('packages/runtime/hep-business-control-client/contracts/binding.ts', program))
 const { acknowledgeSdkControl, authorizeSdkText, bootstrapSdkControl, invokeSdkTool, listSdkTools, releaseSdkText, sdkControlStatus } =
-  await import(new URL('runtime/adapters/dsh-container/sdk-control-client.mts', program))
+  await import(new URL('packages/runtime/hep-business-runtime/adapter/sdk-control-client.mts', program))
 
 function fixture(t, riskAssessment = false, operation) {
   const assetRoot = mkdtempSync(join(tmpdir(), 'hep-standalone-sdk-authority-'))
@@ -187,7 +187,7 @@ test('独立宿主用现行 H03 私有配置向 OpenAPI 发出获准读取，配
     groups: [{ id: 'inventory', members: [{ serverId: 'fixture-assets', names: ['find_asset', 'change_asset'] }] }],
   })
   writeFileSync(config, contents, { mode: 0o600 })
-  const { openStandaloneSdkPublication } = await import(new URL('runtime/adapters/dsh-container/standalone-sdk-publication.mts', program))
+  const { openStandaloneSdkPublication } = await import(new URL('packages/runtime/hep-business-runtime/adapter/standalone-sdk-publication.mts', program))
   assert.throws(() => openStandaloneSdkPublication(options.assetRoot, ['other'], options.lifetime), /缺少仅发布已命名工具的组/)
   const publication = openStandaloneSdkPublication(options.assetRoot, registration.nativeMcpGroupIds, options.lifetime)
   const { connection, binding, signal } = await startPublicationSession(t, options, registration, publication)

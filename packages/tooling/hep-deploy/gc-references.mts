@@ -58,7 +58,7 @@ function protectedReleasePaths(root: string) {
 }
 
 export function releaseLocks(programRoot: string, controlRoot?: string) {
-  const paths = [workspaceLocalPath(programRoot, 'installation.json'), join(programRoot, 'runtime/adapters/dsh-container/source.lock.json')]
+  const paths = [workspaceLocalPath(programRoot, 'installation.json'), join(programRoot, 'packages/runtime/hep-business-runtime/adapter/source.lock.json')]
   if (controlRoot) {
     for (const layout of ['.hep', '.hep-lab']) {
       paths.push(join(controlRoot, layout, 'workspace.lock.yaml'), join(controlRoot, layout, 'workspace.lock.previous.yaml'))
@@ -69,7 +69,7 @@ export function releaseLocks(programRoot: string, controlRoot?: string) {
 }
 
 export function runtimeSelections(dataRoot: string) {
-  const text = lockText(workspaceLocalPath(dataRoot, 'runtime-images', 'registry.json'))
+  const text = lockText(workspaceLocalPath(dataRoot, 'artifacts', 'runtime-images', 'registry.json'))
   if (!text) return []
   type Image = { id?: string; tag?: string }
   const state = JSON.parse(text) as { selected?: Image; previousByInstance?: Record<string, Image> }

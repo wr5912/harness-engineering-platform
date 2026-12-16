@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { assertGitBundle, collectSystemGit, copyGitBundle } from '../git.mts'
 import { isGlibcLibrary, run } from '../fsutil.mts'
-import { gitVersion } from '../../../../runtime/adapters/dsh-container/run-record-files.mts'
+import { gitVersion } from '../../../runtime/hep-business-runtime/adapter/run-record-files.mts'
 
 test('系统 Git 收集使用宿主 glibc，完整执行初始化、归档与离线克隆', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-git-'))
@@ -129,8 +129,8 @@ test('安装器生成工具与三个入口不污染程序Git，源码修改及�
     git(['init', '-b', 'main'])
     git(['config', 'core.excludesFile', '/dev/null'])
     copyFileSync(new URL('../../../../.gitignore', import.meta.url), join(root, '.gitignore'))
-    const source = 'runtime/adapters/dsh-container/evaluation-wait.mts'
-    mkdirSync(join(root, 'runtime/adapters/dsh-container'), { recursive: true })
+    const source = 'packages/runtime/hep-business-runtime/adapter/evaluation-wait.mts'
+    mkdirSync(join(root, 'packages/runtime/hep-business-runtime/adapter'), { recursive: true })
     copyFileSync(new URL('../../../../' + source, import.meta.url), join(root, source))
     git(['add', '.'])
     git(['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', '安装来源夹具'])
@@ -154,7 +154,7 @@ test('安装器生成工具与三个入口不污染程序Git，源码修改及�
     assert.match(git(['status', '--porcelain']), /evaluation-wait\.mts/)
     copyFileSync(new URL('../../../../' + source, import.meta.url), join(root, source))
     clean()
-    for (const path of ['bin/new-tool.mts', 'runtime/adapters/dsh-container/new-source.mts']) {
+    for (const path of ['bin/new-tool.mts', 'packages/runtime/hep-business-runtime/adapter/new-source.mts']) {
       writeFileSync(join(root, path), 'export const source = true\n')
       assert.equal(version().dirty, true)
       assert.ok(git(['status', '--porcelain', '--untracked-files=all']).includes(path))

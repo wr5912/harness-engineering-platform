@@ -16,7 +16,7 @@ type ArchiveProof = ArchiveIdentity & { sha256: string }
 
 function archiveDirectory(dataRoot: string, id: string) {
   if (!imageIdentity.test(id)) throw new Error('必须提供标准 Runtime 的完整 Image ID')
-  return workspaceLocalPath(resolve(dataRoot), 'runtime-images/archives', id.slice(7))
+  return workspaceLocalPath(resolve(dataRoot), 'artifacts/runtime-images/archives', id.slice(7))
 }
 
 function assertArchiveFile(path: string, expected: string) {

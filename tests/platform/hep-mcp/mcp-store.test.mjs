@@ -11,7 +11,7 @@ import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../../packag
 import { spawnSync } from 'node:child_process'
 import { connectionIssue, assertConnectionReady } from '../../../packages/host/hep-mcp/contracts/connection-readiness.ts'
 
-process.env.HARNESS_DSH_ENTRY ??= new URL('../../../platform/plugin/package.json', import.meta.url).pathname
+process.env.HARNESS_DSH_ENTRY ??= new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url).pathname
 const { validateConfiguration } = await import('../../../packages/host/hep-mcp/lib/index.js')
 test.beforeEach(useFileMcpRegistries)
 
@@ -297,7 +297,7 @@ test('真实配置校验允许待补充登录和无授权来源，仍拒绝非�
 
 test('平台 MCP 入口不暴露原生 Settings 配置，业务入口保留自身配置合同', async () => {
   const previous = process.env.HARNESS_DSH_ENTRY
-  process.env.HARNESS_DSH_ENTRY ??= new URL('../../../platform/plugin/package.json', import.meta.url).pathname
+  process.env.HARNESS_DSH_ENTRY ??= new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url).pathname
   try {
     const platform = await import('@harness-engineering-platform/hep-mcp')
     const business = await import('@harness-engineering-platform/hep-mcp/platform-gateway')

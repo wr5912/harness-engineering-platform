@@ -52,7 +52,7 @@ export async function runDsh(assetRoot: string, args: string[], signal?: AbortSi
   if (!['up', 'logs', 'ps', 'url', 'stop', 'reload', 'delete', 'provider-rebind', 'sdk-register'].includes(operation)) throw new Error('未知的实例命令')
   const program = programRoot(), dataRoot = resolve(assetRoot)
   const executable = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
-  const command = [join(program, 'runtime/adapters/dsh-container', `managed-instance-${operation}.mts`), '--repo', dataRoot, ...args]
+  const command = [join(program, 'packages/runtime/hep-business-runtime/adapter', `managed-instance-${operation}.mts`), '--repo', dataRoot, ...args]
   try {
     return await execFile(executable, command, {
       cwd: assetRoot,

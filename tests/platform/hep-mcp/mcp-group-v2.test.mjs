@@ -22,7 +22,7 @@ const { Client, StreamableHTTPClientTransport, UriTemplate } = await platformTes
 const { McpServer, createMcpHandler } = await platformTestDependency('@modelcontextprotocol/server')
 const { toNodeHandler } = await platformTestDependency('@modelcontextprotocol/node')
 
-const pluginRoot = fileURLToPath(new URL('../../../platform/plugin/', import.meta.url))
+const pluginRoot = fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url))
 
 async function waitFor(check) {
   for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10))
@@ -31,7 +31,7 @@ async function waitFor(check) {
 
 async function managerModule(t, sharedClientHttp, includeBusinessControl = false) {
   const previousEntry = process.env.HARNESS_DSH_ENTRY
-  process.env.HARNESS_DSH_ENTRY ??= new URL('../../../platform/plugin/package.json', import.meta.url).pathname
+  process.env.HARNESS_DSH_ENTRY ??= new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url).pathname
   t.after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry })
   const directory = await mkdtemp(join(tmpdir(), 'mcp-group-v2-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

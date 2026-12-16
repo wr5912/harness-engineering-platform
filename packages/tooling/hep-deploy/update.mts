@@ -23,7 +23,7 @@ import { retiredPluginOutputs, findRetiredPluginArtifacts } from '../../../packa
 import { nativeBusinessRuntimeEntry } from '../../runtime/hep-business-runtime/contracts/boot.ts'
 import { activeSecurityOperationsExtension, extensionReadyTimeout, installSecurityOperationsExtension, planSecurityOperationsExtension, securityOperationsExtension, stageSecurityOperationsExtension, verifyExtensionOnDisk, type ExtensionArtifact, type ExtensionPlan } from './security-operations-extension.mts'
 import { publishUpdateExtensions, stageUpdateProfile, verifyUpdateExtensionCandidates } from './update-profile.mts'
-import { evaluationImplementationFiles } from '../../../runtime/adapters/dsh-container/evaluation-implementation.mts'
+import { evaluationImplementationFiles } from '../../runtime/hep-business-runtime/adapter/evaluation-implementation.mts'
 import { platformBuildEntry } from './build/platform-build-entry.mts'
 import { businessMcpManagerArtifact, nativeMcpManifestSource } from '../../host/hep-mcp/contracts/native-manager-artifact.ts'
 
@@ -80,7 +80,7 @@ function sdkWorkerOutput(programRoot: string) {
 function scopedTarget(options: UpdateOptions) {
   const scope = options.clientOnly ? 'client' : options.preparedArtifact?.scope
   if (!scope || scope === 'security-operations-extension') return undefined
-  const target = scope === 'business-runtime' ? join(options.programRoot, 'platform/plugin', nativeBusinessRuntimeEntry)
+  const target = scope === 'business-runtime' ? join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', nativeBusinessRuntimeEntry)
     : currentPluginOutput(options.programRoot, scope === 'client' ? 'C01' : 'H03')
   const label = scope === 'business-runtime' ? '业务 Runtime' : scope === 'client' ? 'C01 客户端' : 'H03 MCP 管理插件'
   if (!target || !lstatSync(target, { throwIfNoEntry: false })?.isFile()) throw new Error(`缺少当前独立 ${label} 制品，请执行完整平台更新`)
@@ -96,7 +96,7 @@ function mcpManagerUpdateFiles(programRoot: string) {
   try {
     const mcp = nativeManagementPackages(programRoot).find(node => node.id === 'H03')
     if (!mcp?.entries.some(entry => entry.key === './client-core')) throw new Error('H03 清单缺少独立客户端出口：./client-core')
-    const platformManifest = join(programRoot, 'platform/plugin/package.json')
+    const platformManifest = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
     const manifest = join(programRoot, mcp.directory, 'package.json')
     const fromPlatform = createRequire(platformManifest), fromMcp = createRequire(manifest)
     const outputs = mcp.entries.map(entry => installedMcpOutput(fromPlatform, mcp.package + entry.key.slice(1), join(programRoot, entry.output)))
@@ -156,7 +156,7 @@ function files(path: string): string[] {
 function retiringOutputs(options: UpdateOptions) {
   if (options.clientOnly || options.preparedArtifact || !currentPluginOutput(options.programRoot, 'C01')) return []
   return retiredPluginOutputs(options.programRoot).filter(path => !options.managementOnly || path.startsWith('lib/') && path !== 'lib/business-runtime.js')
-    .map(path => join(options.programRoot, 'platform/plugin', path)).filter(path => Boolean(lstatSync(path, { throwIfNoEntry: false })))
+    .map(path => join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path)).filter(path => Boolean(lstatSync(path, { throwIfNoEntry: false })))
 }
 function retirementSnapshot(paths: readonly string[]) {
   return Object.fromEntries(paths.flatMap(files).map(path => [path, sha(path)]))
@@ -171,13 +171,13 @@ function mcpCompatibilityOutputs(programRoot: string, outputs: string[]) {
   for (const file of outputs) {
     const source = readFileSync(file, 'utf8')
     if (![...required].some(specifier => source.includes(specifier))) continue
-    parser ??= createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('typescript') as JavaScriptParser
+    parser ??= createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))('typescript') as JavaScriptParser
     const tree = parser.createSourceFile(file, source, parser.ScriptTarget.Latest, false, parser.ScriptKind.JS)
     for (const specifier of compiledModuleReferences(parser, tree)) {
       if (!required.has(specifier)) continue
       const support = supports.find(entry => entry.specifier === specifier)
       if (!support) throw new Error(`H03 旧制品兼容出口未声明：${specifier}`)
-      const output = join(programRoot, 'platform/plugin/lib', support.entry + '.js')
+      const output = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib', support.entry + '.js')
       paths.add(installedMcpOutput(createRequire(file), specifier, output))
       required.delete(specifier)
     }
@@ -249,12 +249,12 @@ function sourceSnapshot(options: UpdateOptions) {
   }
   if (options.preparedArtifact) return sha(options.preparedArtifact.path)
   const lfx = relative(options.programRoot, lfxRuntimeDirectory(options.programRoot))
-  const roots = ['platform/plugin/src', 'platform/plugin/contracts', 'platform/plugin/assets', 'platform/plugin/business',
+  const roots = ['packages/tooling/hep-deploy/platform-support/plugin/src', 'packages/tooling/hep-deploy/platform-support/plugin/contracts', 'packages/tooling/hep-deploy/platform-support/plugin/assets', 'packages/tooling/hep-deploy/platform-support/plugin/business',
     ...['hep_lfx.py', 'server.py', lfxPythonModuleValidator, 'requirements.txt', 'requirements.in', 'python-runtime.json'].map(file => join(lfx, file)),
-    'platform/extensions', 'plugins/mcp-manager', 'runtime/adapters/dsh-web/src',
-    'platform/profile', 'packages/tooling/hep-deploy/profile', 'packages/tooling/hep-deploy/extensions']
+    'platform/extensions', 'plugins/mcp-manager', 'apps/web/dsh-adapter/src',
+    'packages/tooling/hep-deploy/platform-support/profile', 'packages/tooling/hep-deploy/profile', 'packages/tooling/hep-deploy/extensions']
   const selected = roots.flatMap(path => files(join(options.programRoot, path)))
-  for (const path of ['runtime/adapters/dsh-container/dsh-browser-inspect.mjs', 'runtime/adapters/dsh-container/runtime-package-layout.mts',
+  for (const path of ['packages/runtime/hep-business-runtime/adapter/dsh-browser-inspect.mjs', 'packages/runtime/hep-business-runtime/adapter/runtime-package-layout.mts',
     'packages/tooling/hep-deploy/build/platform-build-entry.mts', 'packages/tooling/hep-deploy/build/runtime-bundles.mts',
     'packages/tooling/hep-deploy/build/business-boundary.mts', 'packages/tooling/hep-deploy/build/business-packages.mts',
     'packages/client/hep-platform-client/build.mjs', nativeMcpManifestSource]) {
@@ -262,16 +262,16 @@ function sourceSnapshot(options: UpdateOptions) {
   }
   selected.push(platformBuildEntry(options.programRoot).file)
   if (existsSync(join(options.programRoot, 'package.json'))) selected.push(join(options.programRoot, 'package.json'))
-  selected.push(...['platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'runtime/adapters/dsh-web/package.json',
-    'runtime/adapters/dsh-web/pnpm-lock.yaml', 'runtime/adapters/dsh-web/build.mjs'].map(path => join(options.programRoot, path)))
-  for (const name of ['platform/dsh-platform', 'apps/cli/platform.mts', 'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/update.mts',
+  selected.push(...['packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'apps/web/dsh-adapter/package.json',
+    'apps/web/dsh-adapter/pnpm-lock.yaml', 'apps/web/dsh-adapter/build.mjs'].map(path => join(options.programRoot, path)))
+  for (const name of ['packages/tooling/hep-deploy/platform-support/dsh-platform', 'apps/cli/platform.mts', 'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/update.mts',
     'packages/tooling/hep-deploy/platform-readiness.mts',
     'packages/tooling/hep-deploy/update-activity.mts', 'packages/tooling/hep-deploy/update-recovery.mts', 'packages/tooling/hep-deploy/update-build-artifacts.mts',
     'packages/tooling/hep-deploy/business-runtime-projection.mts',
     'packages/tooling/hep-deploy/update-profile.mts', 'packages/tooling/hep-deploy/security-operations-extension.mts',
     'apps/cli/manager-start.mts', 'apps/cli/manager-process.mts', 'apps/cli/manager-initialize.mts', 'apps/cli/agent-access-connector.mts',
     'packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/manager-launch.mts', 'packages/tooling/hep-deploy/bootstrap-preflight.mts',
-    'platform/runtime-env.sh', 'platform/paths-cli.mts', 'apps/cli/paths.mts', 'apps/cli/package.json',
+    'packages/tooling/hep-deploy/platform-support/runtime-env.sh', 'platform/paths-cli.mts', 'apps/cli/paths.mts', 'apps/cli/package.json',
     'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/native-profile-references.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
     'packages/tooling/hep-deploy/bootstrap/server.mts', 'packages/tooling/hep-deploy/bootstrap/workspace.ts',
@@ -280,21 +280,21 @@ function sourceSnapshot(options: UpdateOptions) {
     'tsconfig.platform.json', 'scripts/check/types/js-yaml.d.ts']) {
     selected.push(join(options.programRoot, name))
   }
-  selected.push(join(options.programRoot, 'platform/plugin/cordis.patch.yml'))
+  selected.push(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/cordis.patch.yml'))
   const catalog = programPluginCatalogFile(options.programRoot)
   if (catalog) selected.push(catalog)
   selected.push(...nativeUpdateSources(options))
   if (!options.clientOnly) {
-    selected.push(...files(join(options.programRoot, 'runtime/adapters/dsh-container/standalone')))
+    selected.push(...files(join(options.programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone')))
     for (const { directory } of programToolPackages(options.programRoot)) {
       const packageRoot = join(options.programRoot, directory)
       selected.push(...files(packageRoot).filter(path => !relative(packageRoot, path).startsWith('test/')))
     }
-    selected.push(join(options.programRoot, 'platform/hep'), ...files(join(options.programRoot, 'apps/cli')))
+    selected.push(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/hep'), ...files(join(options.programRoot, 'apps/cli')))
     selected.push(...files(join(options.programRoot, 'scripts/test')))
     selected.push(...evaluationImplementationFiles(options.programRoot).flatMap(([name, path]) => name.includes('/lib/') ? [] : [path]))
   }
-  if (options.managementOnly) selected.push(...files(join(options.programRoot, 'platform/store')))
+  if (options.managementOnly) selected.push(...files(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/store')))
   const workspace = join(options.dataRoot, 'workspace.json')
   if (existsSync(workspace)) selected.push(workspace)
   selected.push(...workspaceExtensionSources(options))
@@ -325,12 +325,12 @@ function liveSnapshot(options: UpdateOptions, mcpUpdateFiles: readonly string[] 
     return files(dirname(path))
   }) : []
   return Object.fromEntries([
-    ...files(join(options.programRoot, 'platform/plugin/lib')),
+    ...files(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib')),
     ...mcpUpdateFiles,
     ...(options.preparedArtifact ? [] : nativePlugins(options.programRoot).flatMap(plugin => plugin.artifacts.flatMap(artifact => files(join(options.programRoot, artifact.output))))),
-    ...files(join(options.programRoot, 'runtime/adapters/dsh-web/lib')),
-    ...[join(options.programRoot, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs')].filter(existsSync),
-    ...files(join(options.programRoot, 'platform/plugin/business/mcp-manager.js')),
+    ...files(join(options.programRoot, 'apps/web/dsh-adapter/lib')),
+    ...[join(options.programRoot, 'packages/runtime/hep-business-runtime/adapter/dsh-browser-inspect.mjs')].filter(existsSync),
+    ...files(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/business/mcp-manager.js')),
     ...retiringOutputs(options).flatMap(files),
     ...files(join(managerHome(options.dataRoot), 'profiles/harness-platform')).filter(path => !path.includes('/node_modules/') && !path.endsWith('/node_modules')),
     ...activeExtensions,
@@ -357,7 +357,7 @@ function command(program: string, args: string[], options: { cwd: string; env: N
   return result.stdout
 }
 function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv) {
-  for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+  for (const directory of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
     const root = join(options.programRoot, directory)
     if (sha(join(root, 'pnpm-lock.yaml')) !== sha(join(root, 'node_modules/.pnpm/lock.yaml')) || !sha(join(root, 'pnpm-lock.yaml'))) {
       console.error(`hep-deploy warning: ${directory} 已装依赖与锁文件不符；继续使用当前已安装依赖并记录 warning`)
@@ -366,7 +366,7 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
   if (options.clientOnly) return {}
   if (options.managementOnly) {
     const names = (path: string) => new Set([...readFileSync(path, 'utf8').matchAll(/^\s+name:\s+['"]?(@harness-engineering-platform\/[a-z0-9-]+)['"]?\s*$/gm)].map(row => row[1]))
-    const template = names(join(options.programRoot, 'platform/profile/cordis.patch.yml'))
+    const template = names(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'))
     const applied = names(join(managerHome(options.dataRoot), 'profiles/harness-platform/harness-platform.patch.yml'))
     const missing = nativeManagementPackages(options.programRoot).find(node => template.has(node.package) && !applied.has(node.package))
     if (missing) throw new Error(`管理 Profile 尚未接入 ${missing.package}；首次装配切换使用完整平台更新。`)
@@ -480,7 +480,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
   }
   const entries = collectManagementArtifacts(options, output, files(output))
   if (options.managementOnly) return entries
-  const browserDriver = join(options.programRoot, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs')
+  const browserDriver = join(options.programRoot, 'packages/runtime/hep-business-runtime/adapter/dsh-browser-inspect.mjs')
   if (existsSync(browserDriver)) {
     const stagedDriver = join(stage, 'dsh-browser-inspect.mjs')
     writeFileSync(stagedDriver, readFileSync(browserDriver))
@@ -495,9 +495,9 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
 async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection) {
   const extensionUpdate = options.preparedArtifact?.scope === 'security-operations-extension'
   if (action === 'restore') { await restoreManagedProcess(inspection.state, inspection.command ?? [], inspection.environment, extensionUpdate ? extensionReadyTimeout : undefined); return }
-  if (action === 'stop' && !extensionUpdate && serviceOwner(options.dataRoot)) command(join(options.programRoot, 'platform/dsh-platform'), ['autostart', 'enable'], { cwd: options.programRoot, env: inspection.environment })
+  if (action === 'stop' && !extensionUpdate && serviceOwner(options.dataRoot)) command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), ['autostart', 'enable'], { cwd: options.programRoot, env: inspection.environment })
   const args = action === 'start' ? ['start', ...platformAddressArgs(inspection.state), ...(extensionUpdate ? ['--ready-timeout-ms', String(extensionReadyTimeout)] : [])] : ['stop']
-  command(join(options.programRoot, 'platform/dsh-platform'), args, { cwd: options.programRoot, env: inspection.environment, timeout: extensionUpdate && action === 'start' ? 840_000 : 120_000 })
+  command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: options.programRoot, env: inspection.environment, timeout: extensionUpdate && action === 'start' ? 840_000 : 120_000 })
 }
 async function verify(options: UpdateOptions, activation: UpdateReport['activation']): Promise<UpdateInspection> {
   const verified = await inspect(options)
@@ -507,7 +507,7 @@ async function verify(options: UpdateOptions, activation: UpdateReport['activati
 const defaults: UpdateServices = { inspect, build, lifecycle, verify, prepareMcpManagerReload }
 
 function validateManagementArtifacts(programRoot: string, stage: string, entries: UpdateEntry[]) {
-  const lib = join(programRoot, 'platform/plugin/lib')
+  const lib = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib')
   const byTarget = new Map(entries.map(entry => [entry.target, entry.source]))
   const indexTarget = join(programRoot, managementSupportIndex)
   const index = byTarget.get(indexTarget)
@@ -660,7 +660,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       report.workspaceExtension = { id: candidateSecurityOperations.id, previousDigest: previousWorkspaceExtension, candidateDigest: candidateWorkspaceExtension }
     }
     if (profile) verifyUpdateExtensionCandidates(options.programRoot, options.dataRoot, profile.extensions)
-    const pluginRoot = join(options.programRoot, 'platform/plugin')
+    const pluginRoot = join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
     const stagedTargets = entries.map(entry => relative(pluginRoot, entry.target))
     const stale = findRetiredPluginArtifacts(path => stagedTargets.some(target => target === path || target.startsWith(path + '/')), options.programRoot)
     if (stale.length) throw new Error(`更新含退役插件制品：${stale.join('、')}`)

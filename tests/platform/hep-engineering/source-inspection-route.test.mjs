@@ -10,7 +10,7 @@ const program = new URL('../../../', import.meta.url)
 const owner = 'packages/host/hep-engineering'
 const implementation = owner + '/src/source-inspection'
 const publicTarget = './contracts/source-inspection.ts'
-const historicalEntry = 'runtime/research/inspect-source.mts'
+const historicalEntry = 'packages/host/hep-compute-variants/tools/inspect-source.mts'
 isolateBusinessEnvironment(test)
 
 test('旧来源的管理入口只读所选程序根，保留状态、退出码和路径限制', async t => {

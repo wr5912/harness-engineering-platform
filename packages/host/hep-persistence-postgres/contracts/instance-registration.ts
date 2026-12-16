@@ -33,7 +33,7 @@ export async function loadProgramInstanceBackend<Backend extends keyof InstanceP
   const [packageName, specifier, target] = backendEntries[backend]
   const { file, declared } = programPackageEntry(programRoot, {
     owner: join('packages/host', packageName), specifier, target,
-    historical: 'platform/store/instances.mts', label: '实例登记',
+    historical: 'packages/tooling/hep-deploy/platform-support/store/instances.mts', label: '实例登记',
   }, requireDeclaredEntry)
   const entry = await import(pathToFileURL(file).href)
   return declared && backend === 'registry' ? entry.createPostgresRegistry(programRoot) : entry

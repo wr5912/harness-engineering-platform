@@ -60,7 +60,7 @@ export function linkNativeManagementPackagePeers(programRoot: string, developmen
   for (const { root, peer, requirement } of nativePackageLinkDeclarations(programRoot, development)) {
     if (!/^(?:@[a-z0-9-]+\/)?[a-z0-9.-]+$/.test(peer)) throw new Error(`${root} 的依赖名称无效：${peer}`)
     const internal = plan.packages[peer]
-    const dependency = internal ? join(programRoot, internal) : join(programRoot, 'platform/plugin/node_modules', peer)
+    const dependency = internal ? join(programRoot, internal) : join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', peer)
     const version = internal && requirement === 'workspace:*' ? manifest(dependency).version : requirement
     const former = internal === deployToolDirectory ? join(programRoot, legacyDeployToolDirectory) : undefined
     linkPeer(root, join(root, 'node_modules', peer), dependency, version, former)

@@ -10,7 +10,7 @@ import test from 'node:test'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
 const programRoot = new URL('../../../', import.meta.url)
-const platformDependencies = new URL('platform/plugin/package.json', programRoot).href
+const platformDependencies = new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programRoot).href
 const nativeDependencies = registerHooks({
   resolve(name, context, next) {
     if (context.parentURL === import.meta.url && name.startsWith('@deepseek-ai/')) {

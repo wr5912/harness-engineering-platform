@@ -9,7 +9,7 @@ function rewriteCompositionIndex(path: string, output: string) {
   const index = JSON.parse(readFileSync(path, 'utf8'))
   index.artifacts = index.artifacts.map((artifact: { path: string }) => {
     const name = basename(artifact.path), file = join(output, name)
-    return { path: 'platform/plugin/lib/' + name, sha256: existsSync(file) ? sha256File(file) : null }
+    return { path: 'packages/tooling/hep-deploy/platform-support/plugin/lib/' + name, sha256: existsSync(file) ? sha256File(file) : null }
   })
   writeFileSync(path, JSON.stringify(index, null, 2) + '\n')
 }
@@ -17,9 +17,9 @@ function rewriteCompositionIndex(path: string, output: string) {
 function stagedTarget(root: string, path: string, native: string | undefined): string {
   if (native) return join(root, native)
   if (path.startsWith('native-packages/')) throw new Error(`未在目录声明的独立管理插件制品：${path}`)
-  if (path.startsWith('dsh-web/')) return join(root, 'runtime/adapters/dsh-web/lib', path.slice(8))
-  if (path.startsWith('business/')) return join(root, 'platform/plugin/business', path.slice(9))
-  return join(root, 'platform/plugin/lib', path)
+  if (path.startsWith('dsh-web/')) return join(root, 'apps/web/dsh-adapter/lib', path.slice(8))
+  if (path.startsWith('business/')) return join(root, 'packages/tooling/hep-deploy/platform-support/plugin/business', path.slice(9))
+  return join(root, 'packages/tooling/hep-deploy/platform-support/plugin/lib', path)
 }
 
 export function collectManagementArtifacts(options: Pick<UpdateOptions, 'programRoot' | 'managementOnly'>,

@@ -1,5 +1,5 @@
 import { nativeHarnessBundle, nativeHarnessHome } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
-import { standalonePathsForSource, nativeStandaloneProfile } from '../../../../runtime/adapters/dsh-container/standalone/source.mts'
+import { standalonePathsForSource, nativeStandaloneProfile } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'

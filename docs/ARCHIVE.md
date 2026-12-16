@@ -13,21 +13,21 @@
 
 ## 历史测试回执
 
-原 `platform/plugin/test/evidence/` 目录中仍在程序提交 `eb45e549f600c0510940afbcb3d40649bd321a98` 的 2,288 份历史记录已归档。校验逐件覆盖 Git blob 和原始文件字节。归档对象 SHA-256 为 `bc45995150988cbb55552225922a6582b3eb792681ce31eaa2f0ade1f983c5bc`，共 156,425,264 字节，存放在控制仓工作区的 `.hep/evidence/artifacts/sha256/`。先用 `sha256sum` 核验该对象，再以 `tar -xzf <归档对象> -C <独立恢复目录>` 恢复。归档保留原有路径，供历史说明、冻结快照和组成回执按原路径定位。
+原 `packages/tooling/hep-deploy/platform-support/plugin/test/evidence/` 目录中仍在程序提交 `eb45e549f600c0510940afbcb3d40649bd321a98` 的 2,288 份历史记录已归档。校验逐件覆盖 Git blob 和原始文件字节。归档对象 SHA-256 为 `bc45995150988cbb55552225922a6582b3eb792681ce31eaa2f0ade1f983c5bc`，共 156,425,264 字节，存放在控制仓工作区的 `.hep/evidence/artifacts/sha256/`。先用 `sha256sum` 核验该对象，再以 `tar -xzf <归档对象> -C <独立恢复目录>` 恢复。归档保留原有路径，供历史说明、冻结快照和组成回执按原路径定位。
 
 较早独立归档的媒体继续使用[证据归档索引](evidence-archive-index.json)。上述对象仅覆盖该提交中的目录快照。完整 Git 历史的改写、旧只读镜像与被引用提交的恢复按 T26 另行验收。
 
 <a id="evidence-mcp-http-ports-20261119"></a>
-2026-11-19 的 MCP 上游端口传输验收原件保存在程序提交 `9d838dd30a069d0a36f94c64e61f37b761ff98ef`。使用 `git show 9d838dd30a069d0a36f94c64e61f37b761ff98ef:platform/plugin/test/evidence/mcp-http-ports-20261119/README.md` 回读报告，使用 `git archive 9d838dd30a069d0a36f94c64e61f37b761ff98ef platform/plugin/test/evidence/mcp-http-ports-20261119` 取出完整记录。
+2026-11-19 的 MCP 上游端口传输验收原件保存在程序提交 `9d838dd30a069d0a36f94c64e61f37b761ff98ef`。使用 `git show 9d838dd30a069d0a36f94c64e61f37b761ff98ef:packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-http-ports-20261119/README.md` 回读报告，使用 `git archive 9d838dd30a069d0a36f94c64e61f37b761ff98ef packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-http-ports-20261119` 取出完整记录。
 
 设计文档引用以下归档成员。路径中的片段对应原报告小节。
 
-- <a id="evidence-openapi-partial"></a>`platform/plugin/test/evidence/mcp-openapi-partial-20261118/README.md`
-- <a id="evidence-mcp-layout"></a>`platform/plugin/test/evidence/stage1-mcp-layout-review-20261013.md`
-- <a id="evidence-standalone-dual-arch"></a>`platform/plugin/test/evidence/dsh-rc5-20261102/README.md#双架构离线安装与运行`
-- <a id="evidence-cross-framework-simplified"></a>`platform/plugin/test/evidence/cross-framework-simplified-20261103/README.md#限制`
-- <a id="evidence-agentscope-defaults"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/runtime/agentscope-defaults-final.json`
-- <a id="evidence-cross-framework-formal"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/README.md`
+- <a id="evidence-openapi-partial"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-partial-20261118/README.md`
+- <a id="evidence-mcp-layout"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/stage1-mcp-layout-review-20261013.md`
+- <a id="evidence-standalone-dual-arch"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/dsh-rc5-20261102/README.md#双架构离线安装与运行`
+- <a id="evidence-cross-framework-simplified"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/cross-framework-simplified-20261103/README.md#限制`
+- <a id="evidence-agentscope-defaults"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/cross-framework-formal-20261103/runtime/agentscope-defaults-final.json`
+- <a id="evidence-cross-framework-formal"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/cross-framework-formal-20261103/README.md`
 
 ## 研究方法的历史来源
 
@@ -44,7 +44,7 @@
 
 | 原路径 | 内容 | 查看命令 |
 |---|---|---|
-| <a id="evidence-mcp-openapi-https-20261117"></a>`docs/acceptance-reports/mcp-openapi-https-20261117.md` | 2026-11-17 HTTPS Swagger/OpenAPI 接入专项验收。原始报告、日志与截图见[证据归档索引](evidence-archive-index.json)中的 `platform/plugin/test/evidence/mcp-openapi-https-20261117/`。 | `git show 5678ef090564b76a9448acc627fd06f4152872a1:docs/acceptance-reports/mcp-openapi-https-20261117.md` |
+| <a id="evidence-mcp-openapi-https-20261117"></a>`docs/acceptance-reports/mcp-openapi-https-20261117.md` | 2026-11-17 HTTPS Swagger/OpenAPI 接入专项验收。原始报告、日志与截图见[证据归档索引](evidence-archive-index.json)中的 `packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/`。 | `git show 5678ef090564b76a9448acc627fd06f4152872a1:docs/acceptance-reports/mcp-openapi-https-20261117.md` |
 | <a id="archived-21b297b629d9"></a>`docs/DSH-Harness研究管理CLI设计方案.md` | DSH-Harness研究管理CLI设计方案 | `git show "docs-archive-2026-11:docs/DSH-Harness研究管理CLI设计方案.md"` |
 | <a id="archived-45b30b409506"></a>`docs/DSH容器开发启动器设计方案.md` | DSH容器开发启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH容器开发启动器设计方案.md"` |
 | <a id="archived-a7d82849a060"></a>`docs/DSH开发与评测启动器设计方案.md` | DSH开发与评测启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH开发与评测启动器设计方案.md"` |
@@ -84,7 +84,7 @@
 | <a id="archived-666478c24a86"></a>`docs/项目对抗审查与实机验收_2026-10-15.md` | 项目对抗审查与实机验收_2026-10-15 | `git show "docs-archive-2026-11:docs/项目对抗审查与实机验收_2026-10-15.md"` |
 | <a id="archived-f9170217c4f9"></a>`docs/项目对抗审查与实机验收_2026-10-16.md` | 项目对抗审查与实机验收_2026-10-16 | `git show "docs-archive-2026-11:docs/项目对抗审查与实机验收_2026-10-16.md"` |
 | <a id="archived-f6dafe9c1cc1"></a>`docs/项目对抗性审查_2026-11-03.md` | 项目对抗性审查_2026-11-03 | `git show "docs-archive-2026-11:docs/项目对抗性审查_2026-11-03.md"` |
-| <a id="archived-61eb4edbcde7"></a>`platform/mcp/security-operations/tests/security-inspection-skill-contract.offline.test.mjs` | 已退役 Experiment 的文案断言 | `git show "docs-archive-2026-11:platform/mcp/security-operations/tests/security-inspection-skill-contract.offline.test.mjs"` |
-| <a id="archived-b5343ff0c496"></a>`platform/plugin/test/evidence/adversarial-guide-20261103/artifact-sha256.json` | 2026-11-03 对抗指南验收制品摘要 | `git show "docs-archive-2026-11:platform/plugin/test/evidence/adversarial-guide-20261103/artifact-sha256.json"` |
-| <a id="archived-a9cd4250be4c"></a>`platform/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-fork-rc2-artifacts.json` | 2026-10-19 DSH RC2 分支构建制品摘要 | `git show "docs-archive-2026-11:platform/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-fork-rc2-artifacts.json"` |
-| <a id="archived-92b602d2d810"></a>`platform/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-main-rc2-artifacts.json` | 2026-10-19 DSH RC2 主线构建制品摘要 | `git show "docs-archive-2026-11:platform/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-main-rc2-artifacts.json"` |
+| <a id="archived-61eb4edbcde7"></a>`packages/tooling/hep-deploy/platform-support/mcp/security-operations/tests/security-inspection-skill-contract.offline.test.mjs` | 已退役 Experiment 的文案断言 | `git show "docs-archive-2026-11:packages/tooling/hep-deploy/platform-support/mcp/security-operations/tests/security-inspection-skill-contract.offline.test.mjs"` |
+| <a id="archived-b5343ff0c496"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/adversarial-guide-20261103/artifact-sha256.json` | 2026-11-03 对抗指南验收制品摘要 | `git show "docs-archive-2026-11:packages/tooling/hep-deploy/platform-support/plugin/test/evidence/adversarial-guide-20261103/artifact-sha256.json"` |
+| <a id="archived-a9cd4250be4c"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-fork-rc2-artifacts.json` | 2026-10-19 DSH RC2 分支构建制品摘要 | `git show "docs-archive-2026-11:packages/tooling/hep-deploy/platform-support/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-fork-rc2-artifacts.json"` |
+| <a id="archived-92b602d2d810"></a>`packages/tooling/hep-deploy/platform-support/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-main-rc2-artifacts.json` | 2026-10-19 DSH RC2 主线构建制品摘要 | `git show "docs-archive-2026-11:packages/tooling/hep-deploy/platform-support/plugin/test/evidence/dsh-rc2-upgrade-20261019/hep-main-rc2-artifacts.json"` |

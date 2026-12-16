@@ -32,7 +32,7 @@ export interface VerifyOptions {
 
 /** 安装器尚未进入目标运行环境，在线核验必须通过目标的正式入口。 */
 export async function verifyInstalledDeployment(options: VerifyOptions): Promise<{ checks: DeploymentCheck[]; onlineVerified: boolean; ok: boolean }> {
-  const launcher = join(resolve(options.prefix), 'platform/dsh-deploy')
+  const launcher = join(resolve(options.prefix), 'packages/tooling/hep-deploy/platform-support/dsh-deploy')
   try {
     const { stdout } = await promisify(execFile)(launcher, ['verify', '--prefix', resolve(options.prefix),
       '--data-root', resolve(options.dataRoot), ...(options.url ? ['--url', options.url] : []), '--json'], {
@@ -178,7 +178,7 @@ function managerWorkspaceCheck(home: string, dataRoot: string): DeploymentCheck 
 }
 
 function platformLauncherCheck(prefix: string, dataRoot: string): DeploymentCheck {
-  const launcher = join(prefix, 'platform', 'dsh-platform')
+  const launcher = join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform')
   try {
     accessSync(launcher, constants.X_OK)
     const result = spawnSync(launcher, ['start', '--dry-run'], { env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot }, encoding: 'utf8', timeout: 30_000 })

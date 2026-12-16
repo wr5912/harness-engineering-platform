@@ -20,7 +20,7 @@ async function execute(command: string, args: string[], cwd: string, environment
 }
 
 function pnpmVersion(candidate: string, root: string, environment: NodeJS.ProcessEnv): string | undefined {
-  const shim = join(root, 'platform/bin/pnpm')
+  const shim = join(root, 'packages/tooling/hep-deploy/platform-support/bin/pnpm')
   try { if (existsSync(shim) && realpathSync(candidate) === realpathSync(shim)) return undefined } catch { /* PATH 名称由 spawn 查找。 */ }
   const result = spawnSync(candidate, ['--version'], { env: environment, encoding: 'utf8', timeout: 15_000 })
   return result.status === 0 ? result.stdout.trim() : undefined
@@ -170,8 +170,8 @@ export async function prepareNativePnpm(programRoot: string, environment: NodeJS
 }
 
 const buildDependencyProjects = {
-  'platform/plugin': '插件依赖',
-  'runtime/adapters/dsh-web': 'Web 构建依赖',
+  'packages/tooling/hep-deploy/platform-support/plugin': '插件依赖',
+  'apps/web/dsh-adapter': 'Web 构建依赖',
 } as const
 type BuildDependencyProject = keyof typeof buildDependencyProjects
 
@@ -179,7 +179,7 @@ function dependenciesReady(root: string, project: BuildDependencyProject): boole
   const directory = join(root, project), manifest = join(directory, 'package.json')
   try {
     const require = createRequire(manifest), pkg = JSON.parse(readFileSync(manifest, 'utf8'))
-    const { load } = createRequire(join(root, 'platform/plugin/package.json'))('js-yaml')
+    const { load } = createRequire(join(root, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml')
     const wanted = readFileSync(join(directory, 'pnpm-lock.yaml'), 'utf8')
     if (!pnpmInstalledLockMatches(wanted, readFileSync(join(directory, 'node_modules/.pnpm/lock.yaml'), 'utf8'), load)) return false
     const importer = load(wanted).importers['.']
@@ -206,7 +206,7 @@ export async function prepareBuildDependencies(programRoot: string, environment:
   }
   environment.HEP_PNPM = selected
   environment.PATH = `${dirname(selected)}${delimiter}${environment.PATH ?? ''}`
-  const projects: BuildDependencyProject[] = includeWeb ? ['platform/plugin', 'runtime/adapters/dsh-web'] : ['platform/plugin']
+  const projects: BuildDependencyProject[] = includeWeb ? ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter'] : ['packages/tooling/hep-deploy/platform-support/plugin']
   for (const project of projects) {
     if (dependenciesReady(root, project)) continue
     const label = buildDependencyProjects[project]

@@ -11,7 +11,7 @@ import { loadWebSource, requireFromWebPackage } from '../../../packages/host/hep
 test('真实登录 HTTP 的 CSP 允许且仅允许当前脚本，错误登录、成功登录及退出保持原认证流程', async t => {
   const { Context, Service } = await import(pathToFileURL(requireFromWebPackage.resolve('@deepseek-ai/cordis')).href)
   const Connection = await import(pathToFileURL(requireFromWebPackage.resolve('@deepseek-ai/dsh-client-connection')).href)
-  const { default: WebServer } = await import('../../../runtime/adapters/dsh-web/lib/platform-webserver.mjs')
+  const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
   const { applyAuthentication } = await loadWebSource('auth.ts')
   const root = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'harness-login-page-'))

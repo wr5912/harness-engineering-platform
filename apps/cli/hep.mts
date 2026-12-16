@@ -6,7 +6,7 @@ import { refuseRetiredInstanceCommand } from './retired-instance.mts'
 
 const CLI_ROOT = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = resolve(CLI_ROOT, '../..')
-const PLATFORM_ROOT = join(PROJECT_ROOT, 'platform')
+const PLATFORM_ROOT = join(PROJECT_ROOT, 'packages/tooling/hep-deploy/platform-support')
 const DEPLOY = join(PLATFORM_ROOT, 'dsh-deploy')
 
 type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'image' | 'mcp' | 'data' | 'test' | 'check' | 'dsh' | 'paths' | 'config' | 'backup' | 'restore' | 'uninstall' | 'db' | 'gc' | 'doctor'
@@ -20,9 +20,9 @@ const domains: Record<Domain, { description: string; command?: string[] }> = {
   platform: { description: '平台 prepare/start/stop/restart/status/autostart', command: [effectiveNode, join(CLI_ROOT, 'platform.mts')] },
   deploy: { description: '部署、安装、更新、迁移与独立 Agent 包', command: [DEPLOY] },
   agent: { description: 'Agent 资产、版本、迁移与融合', command: [effectiveNode, '--experimental-transform-types', join(CLI_ROOT, 'agent.mts')] },
-  eval: { description: '确定性评测与 DSH 评测执行器', command: [effectiveNode, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-eval.mts')] },
+  eval: { description: '确定性评测与 DSH 评测执行器', command: [effectiveNode, join(PROJECT_ROOT, 'packages/runtime/hep-business-runtime/adapter/dsh-eval.mts')] },
   instance: { description: 'DSH 实例创建、启停、重载和状态' },
-  image: { description: '构建共享 Runtime 和浏览器工具镜像', command: [effectiveNode, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/browser-tools.mts')] },
+  image: { description: '构建共享 Runtime 和浏览器工具镜像', command: [effectiveNode, join(PROJECT_ROOT, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts')] },
   mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: [effectiveNode, join(CLI_ROOT, 'mcp.mts')] },
   data: { description: '诊断数据仓一致性，预演和对账迁移域', command: [effectiveNode, join(CLI_ROOT, 'mcp.mts')] },
   db: { description: '检查、迁移、备份和恢复 PostgreSQL 存储', command: [effectiveNode, join(CLI_ROOT, 'db.mts')] },
@@ -43,7 +43,7 @@ function usage(jsonOutput = false) {
     schema_version: 1,
     name: 'hep',
     status: 'succeeded',
-    usage: `platform/hep <${Object.keys(domains).join('|')}> [参数]`,
+    usage: `apps/cli/hep <${Object.keys(domains).join('|')}> [参数]`,
     domains: Object.entries(domains).map(([id, item]) => ({ id, description: item.description })),
     contract: { json: '--json', request_id: '--request-id <id>', preview: '--dry-run/--plan-only', receipt: '下游命令的 JSON 回执原样保留' },
   }
@@ -134,7 +134,7 @@ function instanceInvocation(args: string[]) {
   if (!Object.hasOwn(instanceOperations, operation)) {
     throw Object.assign(new Error(`未知实例命令：${operation}。运行 hep instance --help 查看用法。`), { code: 'unknown_command' })
   }
-  return [effectiveNode, join(PROJECT_ROOT, 'runtime/adapters/dsh-container', `managed-instance-${operation}.mts`)]
+  return [effectiveNode, join(PROJECT_ROOT, 'packages/runtime/hep-business-runtime/adapter', `managed-instance-${operation}.mts`)]
 }
 
 const argv = process.argv.slice(2)

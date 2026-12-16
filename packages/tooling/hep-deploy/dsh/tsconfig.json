@@ -8,9 +8,9 @@
     "allowJs": true,
     "allowImportingTsExtensions": true,
     "types": ["node"],
-    "typeRoots": ["../../../../platform/plugin/node_modules/@types"],
+    "typeRoots": ["../platform-support/plugin/node_modules/@types"],
     "paths": {
-      "typescript": ["../../../../platform/plugin/node_modules/typescript/lib/typescript.d.ts"]
+      "typescript": ["../platform-support/plugin/node_modules/typescript/lib/typescript.d.ts"]
     }
   },
   "include": ["*.mts", "../../../../apps/cli/dsh.mts", "../../../../scripts/check/external-checks.mts", "../../../../scripts/check/types/js-yaml.d.ts"]

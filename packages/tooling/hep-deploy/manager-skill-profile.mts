@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
 export function checkManagerSkillProfile(home: string): void {
-  const parser = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('js-yaml')
+  const parser = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))('js-yaml')
   const schema = parser.DEFAULT_SCHEMA.extend(new parser.Type('tag:yaml.org,2002:js', {
     kind: 'scalar', construct: (value: string) => ({ expression: value }),
   }))

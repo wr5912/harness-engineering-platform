@@ -6,7 +6,7 @@ import { checkMcpGroupShape, checkMcpServerShape, isRecord, mcpServerFields, onl
 import type { McpConfiguration } from '@harness-engineering-platform/hep-mcp/configuration-shape'
 import { decode, encode } from '../../host/hep-mcp/contracts/configuration-codec.ts'
 
-const { parseDocument, isMap, isSeq, isScalar, isAlias, visit } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('yaml') as typeof import('../../../platform/plugin/node_modules/yaml/dist/index.js')
+const { parseDocument, isMap, isSeq, isScalar, isAlias, visit } = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))('yaml') as typeof import('./platform-support/plugin/node_modules/yaml/dist/index.js')
 const legacyId = 'mcp-session-manager'
 const packageLib = 'node_modules/@harness-engineering-platform/harness-platform/lib'
 const names = new Set(['mcp.js', 'mcp-manager.js', 'platform-mcp-manager.js'])

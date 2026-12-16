@@ -11,7 +11,7 @@ export function platformClientBuildOptions(programRoot, client, plugins) {
   const evaluationEntries = (evaluation?.entries ?? []).filter(entry => browserContracts.has(entry.key))
     .map(entry => [evaluation.package + entry.key.slice(1), join(programRoot, entry.source)])
   const alias = Object.fromEntries([...evaluationEntries, ...contracts])
-  const legacyPlugin = join(programRoot, 'platform/plugin')
+  const legacyPlugin = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   return {
     entryPoints: [join(programRoot, client.source)],
     bundle: true,

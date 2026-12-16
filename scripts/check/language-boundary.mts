@@ -6,35 +6,35 @@ import { pluginCatalogSourcePath } from '../../packages/host/hep-context/contrac
 import type { Check, Context, Finding } from './types.mts'
 
 const retiredInstanceFiles = [
-  ['runtime/adapters/dsh-container/dsh-dev', 'runtime/adapters/dsh-container/managed-instance-up.mts'],
-  ['runtime/adapters/dsh-container/source_contract.py', 'runtime/adapters/dsh-container/source-contract.mts'],
-  ['runtime/adapters/dsh-container/workspace_paths.py', 'packages/host/hep-context/contracts/paths.ts'],
-  ['runtime/adapters/dsh-container/test_dsh_dev.py', 'runtime/adapters/dsh-container/test_managed_instance_launch_confirmation.mjs'],
-  ['runtime/adapters/dsh-container/test_business_startup.py', 'runtime/adapters/dsh-container/test_managed_launch_business.mjs'],
-  ['runtime/adapters/dsh-container/test_source_contract.py', 'runtime/adapters/dsh-container/test_source_contract.mjs'],
-  ['runtime/adapters/dsh-container/test_source_contract_strict.py', 'runtime/adapters/dsh-container/test_source_contract.mjs'],
-  ['runtime/adapters/dsh-container/test_workspace_paths.py', 'platform/plugin/test/workspace-paths.test.mjs'],
-  ['runtime/adapters/dsh-container/test_instance_reload.py', 'runtime/adapters/dsh-container/test_managed_instance_reload.mjs'],
-  ['runtime/adapters/dsh-container/test_harness_runtime.py', 'runtime/adapters/dsh-container/test_managed_launch_assembly.mjs'],
-  ['runtime/adapters/dsh-container/test_native_compose.py', 'runtime/adapters/dsh-container/test_managed_launch_assembly.mjs'],
-  ['runtime/adapters/dsh-container/test_runtime_configuration.py', 'runtime/adapters/dsh-container/test_managed_launch_assembly.mjs'],
-  ['runtime/adapters/dsh-container/test_deployment_environment.py', 'runtime/adapters/dsh-container/test-managed-launch-environment.mts'],
-  ['runtime/adapters/dsh-container/test_build_network.py', 'runtime/adapters/dsh-container/test-image-build-network.mts'],
-  ['runtime/adapters/dsh-container/test_build_diagnostics.py', 'runtime/adapters/dsh-container/test-image-build-diagnostics.mts'],
-  ['runtime/adapters/dsh-container/test_image_inputs.py', 'runtime/adapters/dsh-container/test-image-inputs.mts'],
-  ['runtime/adapters/dsh-container/test_download_sources.py', 'runtime/adapters/dsh-container/test-image-download-sources.mts'],
-  ['runtime/adapters/dsh-container/test_source_fetch.py', 'runtime/adapters/dsh-container/test-image-source-fetch.mts'],
-  ['runtime/adapters/dsh-container/test_runtime_fonts.py', 'runtime/adapters/dsh-container/test-runtime-fonts.mts'],
-  ['tests/business_fixture.py', 'runtime/adapters/dsh-container/test_dsh_eval_access.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/dsh-dev', 'packages/runtime/hep-business-runtime/adapter/managed-instance-up.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/source_contract.py', 'packages/runtime/hep-business-runtime/adapter/source-contract.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/workspace_paths.py', 'packages/host/hep-context/contracts/paths.ts'],
+  ['packages/runtime/hep-business-runtime/adapter/test_dsh_dev.py', 'packages/runtime/hep-business-runtime/adapter/test_managed_instance_launch_confirmation.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_business_startup.py', 'packages/runtime/hep-business-runtime/adapter/test_managed_launch_business.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_source_contract.py', 'packages/runtime/hep-business-runtime/adapter/test_source_contract.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_source_contract_strict.py', 'packages/runtime/hep-business-runtime/adapter/test_source_contract.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_workspace_paths.py', 'packages/tooling/hep-deploy/platform-support/plugin/test/workspace-paths.test.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_instance_reload.py', 'packages/runtime/hep-business-runtime/adapter/test_managed_instance_reload.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_harness_runtime.py', 'packages/runtime/hep-business-runtime/adapter/test_managed_launch_assembly.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_native_compose.py', 'packages/runtime/hep-business-runtime/adapter/test_managed_launch_assembly.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_runtime_configuration.py', 'packages/runtime/hep-business-runtime/adapter/test_managed_launch_assembly.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/test_deployment_environment.py', 'packages/runtime/hep-business-runtime/adapter/test-managed-launch-environment.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/test_build_network.py', 'packages/runtime/hep-business-runtime/adapter/test-image-build-network.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/test_build_diagnostics.py', 'packages/runtime/hep-business-runtime/adapter/test-image-build-diagnostics.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/test_image_inputs.py', 'packages/runtime/hep-business-runtime/adapter/test-image-inputs.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/test_download_sources.py', 'packages/runtime/hep-business-runtime/adapter/test-image-download-sources.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/test_source_fetch.py', 'packages/runtime/hep-business-runtime/adapter/test-image-source-fetch.mts'],
+  ['packages/runtime/hep-business-runtime/adapter/test_runtime_fonts.py', 'packages/runtime/hep-business-runtime/adapter/test-runtime-fonts.mts'],
+  ['tests/business_fixture.py', 'packages/runtime/hep-business-runtime/adapter/test_dsh_eval_access.mjs'],
 ] as const
 const retiredTools = [
   ['.agents/skills/ai-correction-log/scripts/record_correction.py', '.agents/skills/ai-correction-log/scripts/record-correction.mts'],
-  ['runtime/research/inspect_source.py', 'packages/host/hep-engineering/src/source-inspection/inspect-source.mts'],
+  ['packages/host/hep-compute-variants/tools/inspect_source.py', 'packages/host/hep-engineering/src/source-inspection/inspect-source.mts'],
   ['platform/dsh-platform-internal.py', 'packages/tooling/hep-deploy/profile/prepare.mts'],
   ['platform/test_dsh_platform.py', 'tests/platform/lifecycle.test.mjs'],
   ['platform/test_prebuilt_prepare.py', 'packages/tooling/hep-deploy/test/profile/prepare.test.mts'],
-  ['platform/mcp/lfx/smoke.py', 'tests/platform/hep-mcp/mcp-lfx-assets.test.mjs'],
-  ['runtime/adapters/dsh-container/instance_startup.py', 'runtime/adapters/dsh-container/instance-startup.json'],
+  ['packages/tooling/hep-deploy/platform-support/mcp/lfx/smoke.py', 'tests/platform/hep-mcp/mcp-lfx-assets.test.mjs'],
+  ['packages/runtime/hep-business-runtime/adapter/instance_startup.py', 'packages/runtime/hep-business-runtime/adapter/instance-startup.json'],
   ['mcp/validate_catalog.py', 'mcp/validate-catalog.mts'],
   ['mcp/validate_sources.py', 'mcp/validate-sources.mts'],
   ['skills/reviewing-agent-skills/scripts/inspect_skill.py', 'skills/reviewing-agent-skills/scripts/inspect-skill.mts'],
@@ -53,7 +53,7 @@ const pythonShebang = /^#![^\r\n]*\bpython(?:3(?:\.\d+)?)?\b/
 const externalSamples = /^examples\/cross-framework\/fixtures\/agent-migration\/agentscope\/(?:agent|version_tool)\.py$/
 const kevOwner = 'packages/host/hep-compute-variants/'
 const kevDataTests = kevOwner + 'tests/kev-data/'
-const retiredKevData = 'runtime/research/kev-data/'
+const retiredKevData = 'packages/host/hep-compute-variants/tools/kev-data/'
 const fixedKevSource = kevOwner + 'assets/kev-data/upstream/split_data.py'
 const kevHomeScripts = 'skills/kev-training/scripts/'
 const nativeKevAdapter = kevHomeScripts + 'check_encoding.py'
@@ -84,7 +84,7 @@ function legacyLfxPaths({ root, point, read, git }: Context): Finding[] {
   return findings
 }
 
-const managedRuntime = 'runtime/adapters/dsh-container/'
+const managedRuntime = 'packages/runtime/hep-business-runtime/adapter/'
 const retiredInstancePaths = new Set<string>(retiredInstanceFiles.map(([path]) => path))
 
 function pythonInstanceFiles(files: string[], read: Context['read']): Finding[] {

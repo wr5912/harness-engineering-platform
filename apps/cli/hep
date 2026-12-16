@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 APP_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-ROOT=$(CDPATH= cd -- "$APP_ROOT/../../platform" && pwd -P)
+PROGRAM_ROOT=$(CDPATH= cd -- "$APP_ROOT/../.." && pwd -P)
+ROOT="$PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support"
 if [ "${1:-}" = deploy ]; then
   shift
-  cd -- "$ROOT/.."
+  cd -- "$PROGRAM_ROOT"
   exec "$ROOT/dsh-deploy" "$@"
 fi
 case "${1:-}:${2:-}" in
@@ -21,5 +22,5 @@ case "${1:-}:${2:-}" in
   test:*) . "$ROOT/tool-env.sh" ;;
   *) . "$ROOT/tool-env.sh" --node-only ;;
 esac
-hep_command_storage "$ROOT/.."
+hep_command_storage "$PROGRAM_ROOT"
 exec "$HEP_NODE" "$APP_ROOT/hep.mts" "$@"

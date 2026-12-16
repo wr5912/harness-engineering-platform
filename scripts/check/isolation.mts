@@ -3,7 +3,7 @@ import { join, matchesGlob, relative } from 'node:path'
 import type { Check, Context, Finding } from './types.mts'
 
 export const promiseSourcePatterns = [
-  'platform/plugin/src/**/*.{ts,tsx}',
+  'packages/tooling/hep-deploy/platform-support/plugin/src/**/*.{ts,tsx}',
   'packages/client/hep-platform-client/src/**/*.{ts,tsx}',
   'packages/host/hep-mcp/src/manager-ui/**/*.{ts,tsx}',
   'packages/host/hep-mcp/src/lfx-{runtime,worker}.ts',

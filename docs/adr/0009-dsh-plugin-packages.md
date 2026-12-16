@@ -1,6 +1,6 @@
 # ADR-0009 采用 DSH 的插件 workspace 包结构
 
-> 状态 **源码装配已实施**，现场升级与正式发布按项目验收合同核对。平台运行时以 `source.lock.json` 锁定的提交为准。`bb6cdc38265d` 对应标签 `dsh-v0.3.0-rc.1`。[DSH 来源锁](../../runtime/adapters/dsh-container/source.lock.json)
+> 状态 **源码装配已实施**，现场升级与正式发布按项目验收合同核对。平台运行时以 `source.lock.json` 锁定的提交为准。`bb6cdc38265d` 对应标签 `dsh-v0.3.0-rc.1`。[DSH 来源锁](../../packages/runtime/hep-business-runtime/adapter/source.lock.json)
 
 ## 节点与包
 
@@ -20,7 +20,7 @@
 - 包内文件使用相对路径。跨包依赖由使用方写入清单并使用所有者的明确公开出口。需要在工作区链接建立前装载的 Runtime 合同可以按文件读取已声明依赖的公开 `contracts/` 源码。`C-DOC-04` 核对文件与清单中声明的出口。浏览器插件之间通过原生服务或 slot 对接。
 - 正式节点的生产清单不得声明 `harness-platform` 聚合包。`C-DOC-04` 检查常规、peer 和可选依赖，项目级回归核对实际链接计划。已编译的旧消费者沿原制品与兼容出口运行，随同批制品换代复核。
 - C01 维护自己的浏览器构建选项，通过 DSH ModuleLoader 注册工厂。客户端专用、管理和完整装配共用此入口。构建拒绝聚合包名及聚合源码、制品路径。程序仓的源码装配测试在内存中核对 Loader 交接和拒绝行为。 [客户端说明](../../packages/client/hep-platform-client/README.md)
-- 产品命令由 [apps/cli](../../apps/cli/README.md) 持有，依赖插件时使用包公开出口。`platform/hep` 承接已发布脚本的兼容路径，将原参数转发到同一程序。工程工具使用 TypeScript 并声明运行入口，项目级测试负责跨包及制品装配。`C-DOC-04` 核对目录和入口，五仓 `C-TS-01` 核对新增工具的文件和解释器声明，阻断已切换工具恢复旧入口。程序仓在提交、日常和构建源码三个执行点核对受管 Python 文件及解释器入口。LFX 原生引擎、AgentScope 被测资产和 KEV 固定上游原件逐文件登记。
+- 产品命令由 [apps/cli](../../apps/cli/README.md) 持有，依赖插件时使用包公开出口。`packages/tooling/hep-deploy/platform-support/hep` 承接已发布脚本的兼容路径，将原参数转发到同一程序。工程工具使用 TypeScript 并声明运行入口，项目级测试负责跨包及制品装配。`C-DOC-04` 核对目录和入口，五仓 `C-TS-01` 核对新增工具的文件和解释器声明，阻断已切换工具恢复旧入口。程序仓在提交、日常和构建源码三个执行点核对受管 Python 文件及解释器入口。LFX 原生引擎、AgentScope 被测资产和 KEV 固定上游原件逐文件登记。
 - 共享测试夹具、组合和报告 Loader 归 `tests/support/`。平台套件、合同门禁、控制仓和数据仓从程序根读取同一实现。`C-DOC-04` 拦截恢复旧测试目录和套件指向。
 - 领域迁移同时交接实际实现、调用者和行为测试。节点的 `ownership` 记录已退出的旧源码、出口与制品，现有私有引用按来源和规范化目标精确登记到 `legacyPrivateImports`。调用者迁移成功后立即删除对应旧引用的登记。`C-DOC-04` 同时检查聚合层的反向引用，构建和更新依据同一节点记录拒绝旧制品重入。
 - 插件独立运行的 Node 子进程使用目录中的 `privateNodeEntries`。构建、Profile、打包和更新都检查同一组制品，Node 子进程入口保持包内私有。
@@ -41,7 +41,7 @@
 - H03 的 `./contract-catalog` 持有 MCP 目录兼容判断和摘要。管理宿主与停机命令 `hep mcp probe` 在调用 H14 的存储入口时传入同一套策略。H14 持有工作区、事务、目录制品读取与持久登记，等待登记写入器期间如工作区或连接变化则拒绝该次写入。既有 H14 制品使用的旧存储路径转发到同一实现。
 - H03 的 `./mcp-configuration-scope` 供管理宿主、网关、业务 Runtime 和维护命令读取同一工作区的配置。`./native-client-loader` 使用 H01 的原生 DSH 解析从同一依赖闭包装载客户端。定向更新把两项公开源码纳入快照，旧 JS 的兼容出口按该制品实际导入核对。业务制品依赖门禁核对两个现代路径及原生加载范围。
 - 管理制品的九个兼容出口由聚合包清单的 `compatibilitySources` 声明。构建从各所属包的公开实现生成具名转发，连同实际产生的共享制品一起登记摘要。原聚合转发源码已退役。已安装的旧消费者继续使用本批旧 JS，成组替换并核对引用后退役。现行候选和业务 Runtime 使用所属包的公开入口。
-- H14 持有 PostgreSQL 查询、事务和连接生命周期。`platform/store/` 与部署工具的生产入口使用 H14 面向领域的公开操作。旧具名转发和传入 H14 的依赖接线随现役消费者保留。C-DOC-04 核对上述维护入口直接调用原始存储 API 的情况。
+- H14 持有 PostgreSQL 查询、事务和连接生命周期。`packages/tooling/hep-deploy/platform-support/store/` 与部署工具的生产入口使用 H14 面向领域的公开操作。旧具名转发和传入 H14 的依赖接线随现役消费者保留。C-DOC-04 核对上述维护入口直接调用原始存储 API 的情况。
 - H07 的实例来源入口按请求读取同一工作区的算力变体目录。H16 在原生 Loader 中提供目录，继续读取固定 Harness 和 Git 声明，卸载后撤下服务。冷部署消费 H16 的 `./declarations` 核对固定来源。H12 直接消费 H07 的只读投影路径，原 H10 路径兼容仍在用的上一代 H12 制品。
 - Node 插件使用 DSH 的 `apply` 和公开插件装配，功能足够独立后由所属包持有。浏览器使用 DSH 的客户端清单，业务侧的 Node、浏览器和 SDK 装载分别遵循实际目标 Profile。
 - 管理宿主、托管业务运行、独立包与 SDK 按各自声明装配插件制品。标准镜像指纹覆盖锁定的 DSH、镜像依赖和实际复制的运行制品。SDK 专用运行器、模块链接、Preset 和 Profile 配置从工作区或独立包只读挂载，独立包用清单单独锁定挂载目录。现行镜像、挂载、MCP 发布工具集和业务隔离规则见 [ADR-0003](0003-images-mcp.md) 与[公开 API 边界](0005-dsh-public-api.md)。
@@ -54,12 +54,12 @@
 - H08 的交付和托管 Runtime 通过 [部署环境合同](../../packages/tooling/hep-deploy/deployment-environment.mts) 读取所选数据根的运行变量或构建变量。部署工具声明 `js-yaml`，冷入口直接使用程序离线依赖目录中的锁定版本。已有 `release-config` 具名导出转发至同一合同。当前评测记录新文件路径和字节摘要。
 - 管理启动和部署核对共用 [管理 Profile 校验](../../packages/tooling/hep-deploy/manager-skill-profile.mts)。校验在启动原生 DSH 前拒绝覆盖 Skill 发现根的配置，YAML 表达式作为数据读取。程序更新记录真实启动调用方及该合同作为摘要输入。
 - 管理 Profile、托管 HOME 和配置迁移共用 H01 的 [Profile 文件合同](../../packages/host/hep-context/contracts/profile-files.ts)和[原子发布合同](../../packages/host/hep-context/contracts/migration-file.ts)。文件锁使用原生 `package.json.lock`，发布阶段复核调用方读取的文件身份。[部署 Profile 装配](../../packages/tooling/hep-deploy/profile/rendered-profile.mts)使用本程序根锁定的 YAML 依赖。MCP 实现与评测输入记录当前合同源码，目录门禁阻断已退役地址。
-- [平台 Profile 准备](../../packages/tooling/hep-deploy/profile/prepare.mts)和[已应用配置的发布](../../packages/tooling/hep-deploy/profile/applied-platform-prepare.mts)由部署工具声明。管理启动和更新调用该包的 Profile 实现，装配模板从 `platform/profile/` 读取。目录门禁核对源码归属、启动分派和更新摘要输入。
+- [平台 Profile 准备](../../packages/tooling/hep-deploy/profile/prepare.mts)和[已应用配置的发布](../../packages/tooling/hep-deploy/profile/applied-platform-prepare.mts)由部署工具声明。管理启动和更新调用该包的 Profile 实现，装配模板从 `packages/tooling/hep-deploy/platform-support/profile/` 读取。目录门禁核对源码归属、启动分派和更新摘要输入。
 - `hep platform` 和 `dsh-platform` 共用[产品入口](../../apps/cli/platform.mts)，启停、状态、就绪与进程恢复由[部署生命周期](../../packages/tooling/hep-deploy/platform-lifecycle.mts)提供。远端增量和数据根迁移按目标程序的声明读取生命周期实体文件，历史安装从本根读取自己的实现。
 - 构建工具位于 `hep-deploy/build/`。控制仓和程序仓的环境入口使用[只读 pnpm 发现](../../packages/tooling/hep-deploy/build/build-env.mts)，生命周期与 Profile 准备调用[源码构建入口](../../packages/tooling/hep-deploy/build/source-build.mts)，工程检查与部署工具复用 [pnpm 锁比对](../../packages/tooling/hep-deploy/build/pnpm-lock.mts)。目录门禁核对包出口与实际调用方。
-- [平台制品构建](../../packages/tooling/hep-deploy/build/platform-bundles.mts)通过 `hep-deploy` 的 `./platform-bundles` 声明。平台依赖项目的 pnpm 命令、评测准备、本机更新和冻结程序的增量构建均使用该入口。显式输出目录相对于调用目录解析，编译和默认产物位置由所选程序的 `platform/plugin/` 确定。增量更新读取所选程序根的部署声明，历史快照可使用其本代入口。
-- [Runtime 构建工具](../../packages/tooling/hep-deploy/build/runtime-bundles.mts)供平台构建、标准镜像构建和独立 SDK 制品准备调用。`C-DEP-01` 在内存中按同一编译选项生成依赖图，并使用[业务构建边界](../../packages/tooling/hep-deploy/build/business-boundary.mts)检查角色闭包。编译器继续从 `platform/plugin` 当前锁定的开发依赖解析，部署工具和业务 Runtime 复用同一锁。
-- [业务包构建](../../packages/tooling/hep-deploy/build/business-packages.mts)从 H01 的目录和各包清单读取 R01、R02、R03 和 C02 的源码。构建和实例固定制品共用 [v1 运行布局](../../runtime/adapters/dsh-container/runtime-package-layout.mts)。R03 的 `lib/evidence.js` 作为私有 Node 制品登记，更新暂存同时核对发布的文件路径和其目录声明。
+- [平台制品构建](../../packages/tooling/hep-deploy/build/platform-bundles.mts)通过 `hep-deploy` 的 `./platform-bundles` 声明。平台依赖项目的 pnpm 命令、评测准备、本机更新和冻结程序的增量构建均使用该入口。显式输出目录相对于调用目录解析，编译和默认产物位置由所选程序的 `packages/tooling/hep-deploy/platform-support/plugin/` 确定。增量更新读取所选程序根的部署声明，历史快照可使用其本代入口。
+- [Runtime 构建工具](../../packages/tooling/hep-deploy/build/runtime-bundles.mts)供平台构建、标准镜像构建和独立 SDK 制品准备调用。`C-DEP-01` 在内存中按同一编译选项生成依赖图，并使用[业务构建边界](../../packages/tooling/hep-deploy/build/business-boundary.mts)检查角色闭包。编译器继续从 `packages/tooling/hep-deploy/platform-support/plugin` 当前锁定的开发依赖解析，部署工具和业务 Runtime 复用同一锁。
+- [业务包构建](../../packages/tooling/hep-deploy/build/business-packages.mts)从 H01 的目录和各包清单读取 R01、R02、R03 和 C02 的源码。构建和实例固定制品共用 [v1 运行布局](../../packages/runtime/hep-business-runtime/adapter/runtime-package-layout.mts)。R03 的 `lib/evidence.js` 作为私有 Node 制品登记，更新暂存同时核对发布的文件路径和其目录声明。
 - H03 的[原生 MCP 制品合同](../../packages/host/hep-mcp/contracts/native-manager-artifact.ts)供部署构建、启动挂载和资产摘要共同读取。装载清单模板随 H03 源码维护，生成制品继续写入 `lib/native-mcp`。既有业务 Runtime 的 `business/mcp-manager.js` 由构建生成，继续使用同批 MCP 管理器。
 - [工作区扩展定位](../../packages/tooling/hep-deploy/extensions/entries.mts)由部署包声明。当前扩展在数据仓 `workspace.json` 声明入口，准备、启动、工作区初始化和更新共用解析。历史安装从所选历史根回读原登记，入口和符号链接均受根边界约束。业务报告导出和内容摘要由 H02 的 [公开模块合同](../../packages/host/hep-assets/contracts/business-module.ts)读取，固定组合由 H03 的 [来源锁与回读合同](../../packages/host/hep-mcp/contracts/lfx-frozen-assets.ts)处理。目录门禁拦截退役入口，更新记录当前源码。
 - PostgreSQL 镜像架构锁由部署工具包持有。打包读取选定程序快照中的锁。固定历史快照可以使用其原锁路径，同一快照出现两个锁文件时停止。当前源码的锁文件归属由 `C-DOC-04` 核对。 [镜像来源锁](../../packages/tooling/hep-deploy/postgres-image.lock.json)
@@ -68,11 +68,11 @@
 - H08 持有[离线知识提供方](../../packages/host/hep-delivery/src/offline-knowledge.ts)。管理 Profile 从 H08 的包出口装载。独立 Runtime 的复制和镜像指纹读取同一个 H08 制品，独立运行名称为 `standalone-knowledge.js`。历史程序根继续使用自己的制品合同。
 - [产品 CLI](../../apps/cli/README.md) 管理启动参数、退出码和进程交接，部署工具的 [公开装配合同](../../packages/tooling/hep-deploy/manager-launch.mts) 准备管理运行环境。平台生命周期读取选定程序根下的 CLI 入口。源码门禁阻止旧入口恢复，程序更新记录两个 CLI 文件和装配合同的摘要。
 - 平台生命周期和部署在线核验共用 [托管业务就绪诊断](../../packages/tooling/hep-deploy/business-readiness.mts)。部署工具从 H07、H11 和 H14 的公开合同读取入口和登记信息，避免实例插件反向依赖网关。H07 类型检查显式纳入公开合同。`C-DOC-04` 阻止恢复旧诊断及模型策略的测试专用命令。
-- [托管模型 Hook](../../runtime/adapters/dsh-container/managed-model-runtime.mts) 在容器适配器注册原生 `llm/stream`，沿用 `harness-model-runtime` 和现有只读挂载。H06 公开用量合同生成完整回执，新 Run 冻结该合同、Hook 源码和实际编译制品。待执行 Run 若遇实现漂移须重新预览，已封存 Run 从原证据读取。`C-DOC-04` 拒绝恢复原聚合源码。
-- [角色模型绑定](../../runtime/adapters/dsh-container/model-binding-runtime.mts) 归托管与独立 Runtime 共用的容器适配器，使用 H02 的角色模型声明。容器内沿用 `model-binding-runtime.mjs`。当前 Run 冻结适配源码和 `model-binding-runtime.js`，部署工具将同一源码纳入更新输入。目录门禁阻止旧聚合源文件回流。
-- H08 [独立 Bootstrap](../../runtime/adapters/dsh-container/standalone/bootstrap.mts)及其同目录适配器维护独立 HOME、原生 Profile、连接和 SDK 入口。编译结果按原制品名进入标准独立 Runtime。源码更新快照纳入当前目录，`C-DOC-04` 拒绝恢复旧源码，`C-DEP-01` 按独立运行角色核对依赖。
+- [托管模型 Hook](../../packages/runtime/hep-business-runtime/adapter/managed-model-runtime.mts) 在容器适配器注册原生 `llm/stream`，沿用 `harness-model-runtime` 和现有只读挂载。H06 公开用量合同生成完整回执，新 Run 冻结该合同、Hook 源码和实际编译制品。待执行 Run 若遇实现漂移须重新预览，已封存 Run 从原证据读取。`C-DOC-04` 拒绝恢复原聚合源码。
+- [角色模型绑定](../../packages/runtime/hep-business-runtime/adapter/model-binding-runtime.mts) 归托管与独立 Runtime 共用的容器适配器，使用 H02 的角色模型声明。容器内沿用 `model-binding-runtime.mjs`。当前 Run 冻结适配源码和 `model-binding-runtime.js`，部署工具将同一源码纳入更新输入。目录门禁阻止旧聚合源文件回流。
+- H08 [独立 Bootstrap](../../packages/runtime/hep-business-runtime/adapter/standalone/bootstrap.mts)及其同目录适配器维护独立 HOME、原生 Profile、连接和 SDK 入口。编译结果按原制品名进入标准独立 Runtime。源码更新快照纳入当前目录，`C-DOC-04` 拒绝恢复旧源码，`C-DEP-01` 按独立运行角色核对依赖。
 - H03 以[分组成员合同](../../packages/host/hep-mcp/contracts/connections.ts)区分含平台编排来源的发布分组与普通资源分组。HTTP 协议、工具绑定、托管挂载及本地分组使用同一判据。纯编排形状继续供签名逐叶授权判断。平台原生直连的[构建入口](../../packages/host/hep-mcp/src/native-gateway-entry.ts)归 H03，保持现行制品的具名出口。
-- H03 的 `./workflow-sequence` 提供固定顺序图。H05 只允许公开的业务工作流 SDK 通过受控编译入口使用该合同，构建回执记录 H03 文件及摘要。旧 SDK 源地址仍由现役 H05 编译器从磁盘读取。替换 H05 后先核验同一 SDK 的新编译回执，再清除 [旧图文件](../../platform/plugin/src/workflows/graph.ts)。
+- H03 的 `./workflow-sequence` 提供固定顺序图。H05 只允许公开的业务工作流 SDK 通过受控编译入口使用该合同，构建回执记录 H03 文件及摘要。旧 SDK 源地址仍由现役 H05 编译器从磁盘读取。替换 H05 后先核验同一 SDK 的新编译回执，再清除 [旧图文件](../../packages/tooling/hep-deploy/platform-support/plugin/src/workflows/graph.ts)。
 - H06 的 [模型尝试观测](../../packages/host/hep-evaluation/contracts/model-attempts.ts)与 [工作流本地路由](../../packages/host/hep-evaluation/contracts/workflow-model-route.ts)供用量、模型运行时与工作流 SDK 共用。H05 的受控编译只从 SDK 及指定的合同依赖解析这两个源码入口，普通候选源码不能直接导入内部实现。现役旧编译器仍使用保留的历史路径。
 - H03 的 [固定组合客户端](../../packages/host/hep-mcp/contracts/fixed-composition.ts)负责工具登记和固定发布版本核验。工作流 SDK 的登记和执行共用该模块的异步上下文。混合工作流的 [模型角色校验](../../packages/host/hep-engineering/src/workflow-model-roles.ts)归 H05，业务资产依旧通过工作流 SDK 调用。H05 的新回执记录这两份源码，旧 H05 继续使用原文件至制品切换。
 - 工作流 SDK 的新源码根位于 [H05](../../packages/host/hep-engineering/src/workflow-runtime.ts)。受控 TypeScript 编译、esbuild 和 `hep dsh check` 从所选程序根解析该文件，业务入口仍为 `@harness-platform/workflow-runtime`。旧 H05 的磁盘读取继续使用逐字节固定的旧根。切换编译器后验证预览、执行和历史回执，再退役旧根。
@@ -81,8 +81,8 @@
 ## 当前制品与固定历史包
 
 - 25 个正式节点使用独立入口。H21–H23 分别并入 H18–H20。旧能力编号和配置实现标识可继续映射到相应领域。新服务以 `providerPluginId` 选择领域，以 `providerMode` 选择 `local` 或 `http`，两种登记可以并存。共享服务和浏览器支持的兼容出口由聚合包声明，离线知识出口归 H08，插件装载由各独立包负责。旧聚合入口、分模式 Provider 入口、旧的托管 Runtime 单文件和业务 `host`、`control`、`feedback` 目录退出当前源码和制品链路。退役路径使用同一份代码清单。 [退役清单](../../packages/host/hep-context/contracts/plugin-retirement.ts)
-- 当前托管业务 Runtime 需要 `independent-packages` 布局声明、独立宿主包清单及入口文件，并校验此次选择的控制、反馈和 MCP 依赖。定向更新 C01、H03 或业务 Runtime 时要求对应的当前独立制品。声明无效或所选制品缺失时阻断操作，由完整更新补齐。 [运行解析](../../runtime/adapters/dsh-container/runtime-bundle.mts) · [定向更新](../../packages/tooling/hep-deploy/update.mts)
-- 既有实例按已登记的摘要读取固定 Runtime。载入前检查整包内容摘要，并在同一包中检查本次选择的文件。历史布局从该包原有入口读取，其内容、摘要和发布回执按原样保存。历史包缺失、内容变化或缺少所选制品时停止，补全需要取得与原摘要一致的完整归档。 [历史包验收](../../runtime/adapters/dsh-container/test_runtime_bundle.mjs)
+- 当前托管业务 Runtime 需要 `independent-packages` 布局声明、独立宿主包清单及入口文件，并校验此次选择的控制、反馈和 MCP 依赖。定向更新 C01、H03 或业务 Runtime 时要求对应的当前独立制品。声明无效或所选制品缺失时阻断操作，由完整更新补齐。 [运行解析](../../packages/runtime/hep-business-runtime/adapter/runtime-bundle.mts) · [定向更新](../../packages/tooling/hep-deploy/update.mts)
+- 既有实例按已登记的摘要读取固定 Runtime。载入前检查整包内容摘要，并在同一包中检查本次选择的文件。历史布局从该包原有入口读取，其内容、摘要和发布回执按原样保存。历史包缺失、内容变化或缺少所选制品时停止，补全需要取得与原摘要一致的完整归档。 [历史包验收](../../packages/runtime/hep-business-runtime/adapter/test_runtime_bundle.mjs)
 - 源码平台更新在应用前核验来源、运行工作区、暂存制品和现场旧文件。退役旧制品随更新记录并在同一更新目录保存备份。成功应用或完成回滚核验后回收本批派生目录，保留备份及回执。并发变化或恢复结果未知时保留现场供核对。 [更新实现](../../packages/tooling/hep-deploy/update.mts) · [更新回归](../../packages/tooling/hep-deploy/test/update.test.mjs)
 - 管理平台冷启动与重启预检检查独立包制品、Web 入口和退役依赖，也与管理更新共享聚合构建索引的 SHA-256 校验。聚合索引登记公开兼容出口和共享分片。现行候选在启停前检查独立 Node 制品及聚合分片的实际依赖，引用已退役或仅供旧制品装载的聚合出口时保留现役进程和制品。现行 MCP 实现摘要使用所属包的实现和选定目录，历史程序根按本根读取原支持输入。完整恢复若需要启动原管理平台，等受管进程和模块就绪通过后才报告成功。 [聚合索引](../../packages/tooling/hep-deploy/profile/management-support-index.mts) · [制品引用校验](../../packages/tooling/hep-deploy/profile/artifact-references.mts) · [启停回归](../../tests/platform/lifecycle.test.mjs) · [安装恢复入口](../../packages/tooling/hep-deploy/installation-engine.mts)
 - 统一启动读取生成的 `harness-platform.patch.yml` 与 `harness-platform.sources.json`，校验 Overlay 和管理 Host Bundle 的文件摘要。配置包在原生 Bundle 层提供模型默认值和共享 Host 声明。程序模板与版本化管理 HOME 引用同一包，仍选旧包名的 Profile 从同一份 Patch 装载。C-DOC-04 校验声明顺序、唯一来源与旧 Patch 路径退役。定向扩展更新共用 Overlay 校验，目录搬迁失败时两份生成文件随工作区一并恢复。用户 `cordis.patch.yml` 由 DSH 原生维护。 [管理 Host Bundle](../../apps/cli/management-host/package.json) · [管理 Profile 校验](../../packages/tooling/hep-deploy/profile/management-projection.mts) · [原生装配回归](../../packages/tooling/hep-deploy/test/profile/prepare.test.mts)
@@ -112,10 +112,10 @@ DSH 的 `docs/testing.md` 和 `.agents/skills/dsh-pre-push-checks/SKILL.md` 要�
 | --- | --- | --- |
 | 源码 | `C-DOC-04` 核对独立节点、公开依赖、原生装配和测试登记，阻断生产依赖循环、`legacyPackageCycles`、`legacyNodes`、分模式 Provider 装配、已退役的源码路径、旧 `main`、聚合包旧出口及指向退役制品的条件或通配符别名。目录检查和制品清单共用运行出口解析，多个运行条件指向同一制品。`types` 条件由 TypeScript 消费者使用。提前装载的 `contracts/*.ts` 继续以直接路径声明。`C-TEST-01` 核对实际测试发现。 | [目录规则](../../scripts/check/plugin-catalog.mts) · [目录反例](../../scripts/check/plugin-catalog.test.mts) · [测试划分](../../.hep/checks.json) |
 | 构建 | 分别从空目录构建仅 C01 客户端、21 个管理节点和 25 个全量节点。核对实际制品文件、业务独立布局、MCP 制品索引摘要和旧制品缺席。 | [空目录构建验收](../../packages/tooling/hep-deploy/test/plugin-retirement.test.mjs) |
-| 打包与升级 | 冻结程序快照正常出包，必要制品和清单齐备，暂存目录混入退役文件时阻断。验证当前制品缺件拒绝、固定包的历史装配，以及应用失败后的恢复。 | [编译及出包反例](../../packages/tooling/hep-deploy/test/compiled-artifacts.test.mjs) · [ZIP 测试](../../packages/tooling/hep-deploy/test/deploy.test.mjs) · [安装和回退夹具](../../packages/tooling/hep-deploy/test/install.test.mjs) · [Runtime 布局反例](../../runtime/adapters/dsh-container/test_runtime_bundle.mjs) |
+| 打包与升级 | 冻结程序快照正常出包，必要制品和清单齐备，暂存目录混入退役文件时阻断。验证当前制品缺件拒绝、固定包的历史装配，以及应用失败后的恢复。 | [编译及出包反例](../../packages/tooling/hep-deploy/test/compiled-artifacts.test.mjs) · [ZIP 测试](../../packages/tooling/hep-deploy/test/deploy.test.mjs) · [安装和回退夹具](../../packages/tooling/hep-deploy/test/install.test.mjs) · [Runtime 布局反例](../../packages/runtime/hep-business-runtime/adapter/test_runtime_bundle.mjs) |
 | 现场 | 在目标平台确认实际启用的独立插件包、C01 浏览器模块、监听端口和工作区身份。按受影响的节点验证正常路径、故障隔离和卸载。C01 与 C02 验证实际页面交互，业务运行插件按适用的托管、独立安装和 SDK 路径分别取证。使用本地 Mock 时记录替代对象和真实运行结果。 | [验收证据合同](0007-acceptance-evidence.md) |
 
-`hep check --id C-DOC-04` 提供源码证据，`hep test test-plugin` 和 `hep test test-deploy` 通过 `scripts/test/run` 执行构建和部署回归。管理资产与工程的[原生装配测试](../../platform/plugin/test/management-plugin-loader.test.mjs)从产品 Profile 解析真实包出口，核对请求、权限和卸载。实际安装、在线升级、业务 Run 和发布签收各记录自己的版本、执行结果和证据来源。
+`hep check --id C-DOC-04` 提供源码证据，`hep test test-plugin` 和 `hep test test-deploy` 通过 `scripts/test/run` 执行构建和部署回归。管理资产与工程的[原生装配测试](../../packages/tooling/hep-deploy/platform-support/plugin/test/management-plugin-loader.test.mjs)从产品 Profile 解析真实包出口，核对请求、权限和卸载。实际安装、在线升级、业务 Run 和发布签收各记录自己的版本、执行结果和证据来源。
 
 已登记到测试套件的入口也受源码退役清单约束。`C-DOC-04` 检查实际模块引用，阻断直接导入退役源码和聚合出口。历史场景需要的原路径保存在隔离夹具或固定历史程序根。
 

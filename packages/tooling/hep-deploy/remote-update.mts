@@ -18,7 +18,7 @@ type Target = { prefix: string; dataRoot: string; dryRun?: boolean; installDeps?
 type File = { path: string; before: string | null; accepted?: (string | null)[]; content: string | null; mode: number }
 type Repository = { root: string; before: string; commit: string; bundle?: string; files: File[] }
 type Update = { repositories: Repository[]; artifacts: File[]; deployLayout?: typeof deployToolLayout | null; blobs?: Record<string, string>; sourceDataCommit?: string; sourceManagerHomeCommit?: string; dependencies?: { directory: string; archive: string; remove: string[]; bins: Record<string,string> }[] }
-const dependencyRoots = ['platform/plugin', 'runtime/adapters/dsh-web']
+const dependencyRoots = ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']
 const changedDependencyRoots = (paths: string[]) => dependencyRoots.filter(directory => paths.some(path => path === `${directory}/package.json` || path === `${directory}/pnpm-lock.yaml`))
 const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
@@ -108,10 +108,10 @@ function safe(root: string, path: string) {
   return current
 }
 const digest = (path: string) => existsSync(path) ? hash(readFileSync(path)) : null
-const artifactPath = (path: string) => /^(platform\/plugin\/(lib|business)|runtime\/adapters\/dsh-web\/lib|packages\/(host|provider|client|runtime)\/hep-[a-z0-9-]+\/lib)\//.test(path) && !path.endsWith('.ts')
+const artifactPath = (path: string) => /^(packages\/tooling\/hep-deploy\/platform-support\/plugin\/(lib|business)|apps\/web\/dsh-adapter\/lib|packages\/(host|provider|client|runtime)\/hep-[a-z0-9-]+\/lib)\//.test(path) && !path.endsWith('.ts')
 
 function artifactDirectories(root: string) {
-  const installed = ['platform/plugin/lib', 'platform/plugin/business', 'runtime/adapters/dsh-web/lib']
+  const installed = ['packages/tooling/hep-deploy/platform-support/plugin/lib', 'packages/tooling/hep-deploy/platform-support/plugin/business', 'apps/web/dsh-adapter/lib']
   for (const group of ['host', 'provider', 'client', 'runtime']) {
     const relative = `packages/${group}`, directory = join(root, relative)
     if (!existsSync(directory)) continue
@@ -182,7 +182,7 @@ export function cancelPreparation(target: Target, pid: number) {
   const parent = (id: number) => Number(readFileSync(`/proc/${id}/status`, 'utf8').match(/^PPid:\s+(\d+)/m)?.[1])
   const args = command(pid), owner = command(parent(parent(pid)))
   const environment = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
-  const prepareEntries = ['packages/tooling/hep-deploy/profile/prepare.mts', 'platform/profile/prepare.mts']
+  const prepareEntries = ['packages/tooling/hep-deploy/profile/prepare.mts', 'packages/tooling/hep-deploy/platform-support/profile/prepare.mts']
   const substrate = prepareEntries.some(path => args[1] === join(target.prefix, path))
     ? 1 : args.indexOf(join(target.prefix, 'platform/dsh-platform-internal.py'))
   const [action, offline, pnpmFlag, pnpm, ...extra] = args.slice(substrate + 1)
@@ -255,14 +255,14 @@ function inspectDependencies(prefix: string, files: FileEntry[]) {
 function rebuiltArtifactPath(path: string, plugin: boolean) {
   if (path.startsWith('packages/')) return 'native-' + path
   if (plugin && path.startsWith('runtime/')) return `dsh-web/${basename(path)}`
-  if (plugin && path.startsWith('platform/plugin/business/')) return `business/${path.slice('platform/plugin/business/'.length)}`
+  if (plugin && path.startsWith('packages/tooling/hep-deploy/platform-support/plugin/business/')) return `business/${path.slice('packages/tooling/hep-deploy/platform-support/plugin/business/'.length)}`
   return basename(path)
 }
 
 function verifyRebuiltArtifacts(prefix: string, revalidated: string[], artifacts: Record<string, { sha256: string; mode: number }>) {
   if (!revalidated.length) return
-  const plugin = revalidated.some(path => !path.startsWith('runtime/adapters/dsh-web/lib/'))
-  const adapter = plugin ? 'platform/plugin' : 'runtime/adapters/dsh-web'
+  const plugin = revalidated.some(path => !path.startsWith('apps/web/dsh-adapter/lib/'))
+  const adapter = plugin ? 'packages/tooling/hep-deploy/platform-support/plugin' : 'apps/web/dsh-adapter'
   const temporary = mkdtempSync(join(tmpdir(), 'hep-web-verify-'))
   try {
     // 原生实例预检会原地构建；使用现场源码与依赖核验实际制品，不以工作树状态拒绝。
@@ -510,7 +510,7 @@ export function applyUpdate(target: Target, update: Update) {
   let activationWritten = false
   const dependencyDirectories = [...new Set([...changedDependencyRoots(update.repositories[0].files.map(file => file.path)), ...state.repairDependencies])]
   for (const directory of dependencyDirectories) {
-    if (!['platform/plugin', 'runtime/adapters/dsh-web'].includes(directory)) throw new Error(`尚不支持此依赖目录的增量准备：${directory}`)
+    if (!['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter'].includes(directory)) throw new Error(`尚不支持此依赖目录的增量准备：${directory}`)
     if (!target.installDeps) throw new Error('依赖合同已变化；请使用 --install-deps 由工具在目标架构上准备匹配依赖')
     if (!update.dependencies?.some(item => item.directory === directory)) throw new Error(`缺少离线依赖增量：${directory}`)
   }
@@ -759,7 +759,7 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
     const archive = join(temporary, 'source.tar'); writeFileSync(archive, git(programRoot, 'archive', repositories[0].commit))
     run('tar', ['-xf', archive, '-C', buildRoot])
     const entry = platformBuildEntry(buildRoot)
-    for (const path of ['platform/plugin', 'runtime/adapters/dsh-web']) symlinkSync(join(resolve(programRoot), path, 'node_modules'), join(buildRoot, path, 'node_modules'))
+    for (const path of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) symlinkSync(join(resolve(programRoot), path, 'node_modules'), join(buildRoot, path, 'node_modules'))
     run(process.execPath, [entry.file], entry.cwd)
     const artifacts = changedBuildArtifacts(buildRoot, state.artifacts)
     const directories = [...new Set([...changedDependencyRoots(repositories[0].files.map(file => file.path)), ...state.repairDependencies])]
@@ -812,7 +812,7 @@ export async function activationSnapshot(target: Target, recover = false,
 export async function activateUpdate(target: Target) {
   let before = await activationSnapshot(target, true)
   const pending = workspaceLocalPath(target.prefix, 'deploy-activation.json')
-  const command = (args: string[]) => run(join(target.prefix, 'platform/dsh-platform'), args, target.prefix)
+  const command = (args: string[]) => run(join(target.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, target.prefix)
   const prepare = () => {
     command(['prepare', '--offline'])
     applyUpdate(target, { repositories: [target.prefix, target.dataRoot].map(root => ({ root, before: head(root), commit: head(root), files: [] })), artifacts: [] })

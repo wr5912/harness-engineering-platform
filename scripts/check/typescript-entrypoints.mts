@@ -78,7 +78,7 @@ function checkProfileToolLayout(read: Context['read']): Finding[] {
   for (const name of ['prepare.mts', 'applied-platform-prepare.mts', 'codex-retirement.mts', 'manager-context.mts',
     'native-store.mts', 'native-store-system.mts', 'program-links.mts', 'rendered-profile.mts', 'runtime-dsh.mts']) {
     const current = `${directory}/${name}`
-    const retired = name === 'applied-platform-prepare.mts' ? `platform/${name}` : `platform/profile/${name}`
+    const retired = name === 'applied-platform-prepare.mts' ? `platform/${name}` : `packages/tooling/hep-deploy/platform-support/profile/${name}`
     if (read(retired)) findings.push({ path: retired, message: `部署 Profile 实现已归 ${current}` })
     if (!read(current)) findings.push({ path: current, message: '缺少部署 Profile 实现' })
   }
@@ -98,7 +98,7 @@ function checkProfileToolLayout(read: Context['read']): Finding[] {
     [`${owner}/update-profile.mts`, ['./profile/prepare.mts', './profile/program-links.mts']],
   ] as const) {
     const source = read(path)?.toString('utf8') ?? ''
-    if (targets.some(target => !source.includes(`'${target}'`)) || source.includes('platform/profile/prepare.mts')) {
+    if (targets.some(target => !source.includes(`'${target}'`)) || source.includes('packages/tooling/hep-deploy/platform-support/profile/prepare.mts')) {
       findings.push({ path, message: '平台准备、管理启动与更新须复用部署 Profile 实现' })
     }
   }
@@ -146,7 +146,7 @@ function checkNativePackageLinkTool(read: Context['read']): Finding[] {
   const deploy = 'packages/tooling/hep-deploy'
   const entry = 'profile/native-package-links.mts'
   const current = `${deploy}/${entry}`
-  const retired = 'platform/plugin/native-packages.mts'
+  const retired = 'packages/tooling/hep-deploy/platform-support/plugin/native-packages.mts'
   const manifest = `${deploy}/package.json`
   const findings: Finding[] = []
   if (read(retired)) findings.push({ path: retired, message: `插件依赖建链已归 ${current}` })
@@ -169,10 +169,10 @@ function checkNativePackageLinkTool(read: Context['read']): Finding[] {
 function checkBuildToolEntrypoints(read: Context['read']): Finding[] {
   const owner = 'packages/tooling/hep-deploy'
   const directory = `${owner}/build`
-  const runtimeLayout = 'runtime/adapters/dsh-container/runtime-package-layout.mts'
+  const runtimeLayout = 'packages/runtime/hep-business-runtime/adapter/runtime-package-layout.mts'
   const names = ['build-env', 'build-npm', 'business-boundary', 'business-packages', 'platform-bundles', 'pnpm-lock', 'runtime-bundles', 'source-build']
-  const retired = ['platform/build-env.mts', 'platform/source-build.mts', 'platform/plugin/build.mjs',
-    'platform/plugin/build-runtime.mts', 'platform/plugin/business-boundary.mts', 'packages/business-package-build.mjs']
+  const retired = ['platform/build-env.mts', 'platform/source-build.mts', 'packages/tooling/hep-deploy/platform-support/plugin/build.mjs',
+    'packages/tooling/hep-deploy/platform-support/plugin/build-runtime.mts', 'packages/tooling/hep-deploy/platform-support/plugin/business-boundary.mts', 'packages/business-package-build.mjs']
   const findings = retired.filter(path => read(path)).map(path => ({ path, message: '构建工具已归部署包，禁止恢复旧路径' }))
   if (!read(runtimeLayout)) findings.push({ path: runtimeLayout, message: '缺少构建与固定 Runtime 共用的 v1 制品布局' })
   for (const name of [...names, 'platform-build-entry']) {
@@ -187,21 +187,21 @@ function checkBuildToolEntrypoints(read: Context['read']): Finding[] {
     findings.push({ path: manifest, message: '部署包须声明构建、角色依赖边界与锁比对的出口' })
   }
   const routes = [
-    ['platform/tool-env.sh', [`${directory}/build-env.mts`]],
+    ['packages/tooling/hep-deploy/platform-support/tool-env.sh', [`${directory}/build-env.mts`]],
     [`${owner}/platform-lifecycle.mts`, ['./build/build-env.mts', './build/source-build.mts']],
     [`${owner}/profile/prepare.mts`, [`${directory}/source-build.mts`]],
     ['scripts/check/dependency-rules.mts', [`${directory}/pnpm-lock.mts`, `${directory}/runtime-bundles.mts`]],
     ['scripts/check/distribute.mts', [`${directory}/pnpm-lock.mts`]],
     [`${directory}/platform-bundles.mts`, ["from './runtime-bundles.mts'", "from './business-boundary.mts'"]],
-    ['platform/plugin/package.json', [`node ../../${directory}/platform-bundles.mts`]],
+    ['packages/tooling/hep-deploy/platform-support/plugin/package.json', ['node ../../build/platform-bundles.mts']],
     ['scripts/test/run', [`$ROOT/${directory}/platform-bundles.mts`]],
     [`${directory}/build-env.mts`, ["from './platform-build-entry.mts'", 'platformBuildEntry(root)']],
     [`${owner}/compiled-artifacts.mts`, ["from './build/platform-build-entry.mts'", 'platformBuildEntry(programRoot)']],
     [`${owner}/remote-update.mts`, ["from './build/platform-build-entry.mts'", 'platformBuildEntry(buildRoot)']],
-    ['runtime/adapters/dsh-container/build-image.sh', ['--stage-context', 'image-identity.mts']],
+    ['packages/runtime/hep-business-runtime/adapter/build-image.sh', ['--stage-context', 'image-identity.mts']],
     [`${directory}/runtime-bundles.mts`, ["from './business-packages.mts'"]],
-    [`${directory}/business-packages.mts`, ['platformPluginTypeSources(programRoot)', `from '../../../../${runtimeLayout}'`]],
-    ['runtime/adapters/dsh-container/runtime-bundle.mts', ["from './runtime-package-layout.mts'"]],
+    [`${directory}/business-packages.mts`, ['platformPluginTypeSources(programRoot)', "from '../../../runtime/hep-business-runtime/adapter/runtime-package-layout.mts'"]],
+    ['packages/runtime/hep-business-runtime/adapter/runtime-bundle.mts', ["from './runtime-package-layout.mts'"]],
     [`${owner}/agent/runtime/compact.mts`, [`${directory}/runtime-bundles.mts`, "from '../../build/business-packages.mts'"]],
     [`${owner}/dsh/typecheck.mts`, ["from '../build/business-packages.mts'"]],
     [`${owner}/agent/dependencies.mts`, ["from '../build/business-boundary.mts'"]],
@@ -220,8 +220,8 @@ function checkNativeManagerArtifacts(read: Context['read']): Finding[] {
   const contract = 'contracts/native-manager-artifact.ts'
   const template = `${owner}/resources/native-manager/manifest.json`
   const descriptor = `${owner}/package.json`
-  const former = 'platform/plugin/native-mcp/package.json'
-  const obsolete = 'platform/plugin/business/mcp-manager.ts'
+  const former = 'packages/tooling/hep-deploy/platform-support/plugin/native-mcp/package.json'
+  const obsolete = 'packages/tooling/hep-deploy/platform-support/plugin/business/mcp-manager.ts'
   const findings: Finding[] = []
   if (read(former)) findings.push({ path: former, message: `原生 MCP 制品清单已归 ${template}` })
   try {
@@ -241,8 +241,8 @@ function checkNativeManagerArtifacts(read: Context['read']): Finding[] {
     [`${deploy}/update.mts`, ['nativeMcpManifestSource', './update-build-artifacts.mts', 'collectManagementArtifacts']],
     [`${deploy}/update-build-artifacts.mts`, ['native-manager-artifact.ts', 'businessMcpManagerModule']],
     [`${deploy}/compiled-artifacts.mts`, ['nativeMcpArtifactFiles']],
-    ['runtime/adapters/dsh-container/managed-launch-assembly.mts', ['nativeMcpArtifactDirectory', 'nativeMcpArtifactFiles']],
-    ['runtime/adapters/dsh-container/instance-assets.ts', ['nativeMcpArtifactDirectory']],
+    ['packages/runtime/hep-business-runtime/adapter/managed-launch-assembly.mts', ['nativeMcpArtifactDirectory', 'nativeMcpArtifactFiles']],
+    ['packages/runtime/hep-business-runtime/adapter/instance-assets.ts', ['nativeMcpArtifactDirectory']],
   ], [former, obsolete, "'business/mcp-manager.ts'"], '原生 MCP 构建、制品核验和更新须使用 H03 的制品合同')]
 }
 
@@ -281,7 +281,7 @@ function checkAgentAccessConnector(read: Context['read']): Finding[] {
   const app = 'apps/cli/agent-access-connector.mts'
   const owner = 'packages/host/hep-instances'
   const contract = `${owner}/contracts/resource-connector.ts`
-  const retired = 'platform/plugin/src/agent-access/connector.ts'
+  const retired = 'packages/tooling/hep-deploy/platform-support/plugin/src/agent-access/connector.ts'
   const findings: Finding[] = []
   if (read(retired)) findings.push({ path: retired, message: '实例连接器与启动入口已移出旧聚合目录' })
   if (!read(contract)) findings.push({ path: contract, message: '缺少 H07 实例连接器' })
@@ -296,7 +296,7 @@ function checkAgentAccessConnector(read: Context['read']): Finding[] {
   }
   const routes = [
     [app, [`'../../${contract}'`]],
-    ['packages/tooling/hep-deploy/build/platform-bundles.mts', [`'../../${app}'`, "outputPath('lib/agent-access-connector.js')"]],
+    ['packages/tooling/hep-deploy/build/platform-bundles.mts', [`join(programRoot, '${app}')`, "outputPath('lib/agent-access-connector.js')"]],
     ['examples/cross-framework/opencode-setup.mts', [`'../../${app}'`]],
     ['packages/host/hep-mcp/contracts/implementation-files.ts', [`'${app}'`, `'${contract}'`]],
     ['packages/tooling/hep-deploy/update.mts', [`'${app}'`]],
@@ -317,7 +317,7 @@ function checkOfflineKnowledgeEntrypoint(read: Context['read']): Finding[] {
   const profile = [['packages/tooling/hep-deploy/profile/rendered-profile.mts', ['@harness-engineering-platform/hep-delivery/offline-knowledge']]] as const
   const routes = [
     ['packages/tooling/hep-deploy/build/runtime-bundles.mts', ["entry.key === './offline-knowledge'", 'nativeNodeBuildOptions(program, knowledge.source, target)']],
-    ['runtime/adapters/dsh-container/stage-standalone.mts', ['knowledgeArtifact(program)']],
+    ['packages/runtime/hep-business-runtime/adapter/stage-standalone.mts', ['knowledgeArtifact(program)']],
   ] as const
   return [...findings, ...checkSourceRoutes(read, profile, ['harness-platform/offline-knowledge'], '管理 Profile 须使用 H08 的离线知识出口'),
     ...checkSourceRoutes(read, routes, ['src/standalone-knowledge/'],
@@ -334,7 +334,7 @@ function checkPlatformLifecycleEntrypoint(read: Context['read'], launcher: strin
   if (!read(lifecycle)) findings.push({ path: lifecycle, message: '缺少平台生命周期实现' })
   for (const [oldTest, currentTest] of [
     ['platform/test_lifecycle.mjs', 'tests/platform/lifecycle.test.mjs'],
-    ['platform/test/resilience-program.mts', 'tests/support/resilience-program.mts'],
+    ['packages/tooling/hep-deploy/platform-support/test/resilience-program.mts', 'tests/support/resilience-program.mts'],
   ]) {
     if (read(oldTest)) findings.push({ path: oldTest, message: `生命周期测试文件已归 ${currentTest}` })
     if (!read(currentTest)) findings.push({ path: currentTest, message: '缺少生命周期测试或共享程序根夹具' })
@@ -346,7 +346,7 @@ function checkPlatformLifecycleEntrypoint(read: Context['read'], launcher: strin
   } catch {
     findings.push({ path: manifest, message: '部署工具须声明 ./platform-lifecycle 出口' })
   }
-  const shell = 'platform/dsh-platform'
+  const shell = 'packages/tooling/hep-deploy/platform-support/dsh-platform'
   const routes = [
     [entry, read(entry)?.toString() ?? '', `'../../${lifecycle}'`],
     [shell, read(shell)?.toString() ?? '', `exec "$HEP_NODE" "$HEP_ROOT/${entry}" "$@"`],
@@ -365,13 +365,13 @@ function checkPlatformLifecycleEntrypoint(read: Context['read'], launcher: strin
 
 function checkCliWorkspaceDeclaration(read: Context['read']): Finding[] {
   const findings: Finding[] = []
-  const instanceIo = 'apps/cli/instance-io.mts', oldInstanceIo = 'platform/store/instance-io-cli.mts'
-  const evaluationIo = 'apps/cli/evaluation-io.mts', oldEvaluationIo = 'platform/store/evaluation-io-cli.mts'
+  const instanceIo = 'apps/cli/instance-io.mts', oldInstanceIo = 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts'
+  const evaluationIo = 'apps/cli/evaluation-io.mts', oldEvaluationIo = 'packages/tooling/hep-deploy/platform-support/store/evaluation-io-cli.mts'
   const paths = 'apps/cli/paths.mts', oldPaths = 'platform/paths-cli.mts'
   const contract = 'packages/host/hep-context/contracts/program-io.ts'
   if (!read(contract)) findings.push({ path: contract, message: '缺少当前程序根的登记与评测入口合同' })
   findings.push(...checkSourceRoutes(read, [
-    ['runtime/adapters/dsh-container/evaluation-workspace.mts', [contract, "programIoEntry(this.program, 'instance-io')"]],
+    ['packages/runtime/hep-business-runtime/adapter/evaluation-workspace.mts', ['hep-context/contracts/program-io.ts', "programIoEntry(this.program, 'instance-io')"]],
     ['packages/tooling/hep-deploy/bundle-layout.mts', ['hep-context/contracts/program-io.ts', "programIoEntry(program, 'instance-io')"]],
   ], [], '托管 Runtime 和安装布局须共用实例登记入口合同'))
   if (!read(instanceIo)) findings.push({ path: instanceIo, message: '缺少实例登记的 TypeScript 入口' })
@@ -382,12 +382,12 @@ function checkCliWorkspaceDeclaration(read: Context['read']): Finding[] {
   if (read(oldPaths)) {
     findings.push({ path: oldPaths, message: '当前程序的路径入口已归应用 CLI，历史入口随原程序根保留' })
   }
-  const buildImage = 'runtime/adapters/dsh-container/build-image.sh'
+  const buildImage = 'packages/runtime/hep-business-runtime/adapter/build-image.sh'
   const imageSource = read(buildImage)?.toString('utf8') ?? ''
   if (!imageSource.includes('/apps/cli/paths.mts') || imageSource.includes('/platform/paths-cli.mts')) {
     findings.push({ path: buildImage, message: '当前 Runtime 的路径解析须直接使用产品 CLI' })
   }
-  const runtimeEnvironment = 'platform/runtime-env.sh'
+  const runtimeEnvironment = 'packages/tooling/hep-deploy/platform-support/runtime-env.sh'
   const environmentSource = read(runtimeEnvironment)?.toString('utf8') ?? ''
   if (!environmentSource.includes('apps/cli/paths.mts') || !environmentSource.includes('./paths')) {
     findings.push({ path: runtimeEnvironment, message: '冷启动须按所选程序根的 ./paths 声明读取路径入口' })
@@ -428,7 +428,7 @@ function checkEngineeringScripts(read: Context['read'], launcher: string): Findi
 function checkSharedTestSupport(read: Context['read'], allFiles: readonly string[]): Finding[] {
   const support = 'tests/support/'
   const retired = 'platform/testkit/'
-  const retiredTest = 'platform/test/testkit.test.mjs'
+  const retiredTest = 'packages/tooling/hep-deploy/platform-support/test/testkit.test.mjs'
   const findings = [...allFiles.filter(path => path.startsWith(retired)), retiredTest]
     .filter(path => read(path)).map(path => ({ path, message: '共享测试支持已迁至 tests/support，禁止恢复旧路径' }))
   const composition = support + 'composition-fixtures.mjs'
@@ -465,7 +465,7 @@ function checkDshMaintenanceEntrypoints(read: Context['read'], launcher: string)
   const app = 'apps/cli/dsh.mts'
   const tools = ['api', 'boundary', 'typecheck', 'upgrade']
   const retired = ['api', 'boundary', 'source', 'upgrade'].map(name => `platform/dsh/${name}.mts`)
-  retired.push('platform/dsh/README.md', 'platform/dsh/tsconfig.json', 'platform/plugin/typecheck.mts')
+  retired.push('platform/dsh/README.md', 'platform/dsh/tsconfig.json', 'packages/tooling/hep-deploy/platform-support/plugin/typecheck.mts')
   const findings = retired.filter(path => read(path)).map(path => ({ path, message: 'DSH 维护已迁至应用入口与部署工具' }))
   const manifest = `${owner}/package.json`
   try {
@@ -483,7 +483,7 @@ function checkDshMaintenanceEntrypoints(read: Context['read'], launcher: string)
   const routes = [
     [app, [`../../${owner}/dsh/api.mts`, `../../${owner}/dsh/upgrade.mts`]],
     ['scripts/check/external-checks.mts', [`../../${owner}/dsh/boundary.mts`, `../../${owner}/dsh/api.mts`]],
-    ['platform/plugin/package.json', [`node ../../${owner}/dsh/typecheck.mts`]],
+    ['packages/tooling/hep-deploy/platform-support/plugin/package.json', ['node ../../dsh/typecheck.mts']],
     [`${owner}/dsh/api.mts`, ["'./typecheck.mts'", 'hep-context/contracts/source-lock.ts', 'tsconfig.platform.json']],
   ] as const
   return [...findings, ...checkSourceRoutes(read, routes, retired, 'DSH 维护调用须引用现行入口与来源锁')]
@@ -492,7 +492,7 @@ function checkDshMaintenanceEntrypoints(read: Context['read'], launcher: string)
 function checkTypeScriptProjects(read: Context['read']): Finding[] {
   const base = 'tsconfig.base.json', types = 'tsconfig.types.json', aggregate = 'tsconfig.platform.json'
   const yaml = 'scripts/check/types/js-yaml.d.ts', deploy = 'packages/tooling/hep-deploy/dsh'
-  const retired = ['platform/plugin/tsconfig.json', 'platform/plugin/src/agents/yaml.d.ts']
+  const retired = ['packages/tooling/hep-deploy/platform-support/plugin/tsconfig.json', 'packages/tooling/hep-deploy/platform-support/plugin/src/agents/yaml.d.ts']
   const findings = retired.filter(path => read(path)).map(path => ({ path, message: '旧平台类型工程或声明已退役' }))
   const shapes = [
     [base, (config: Record<string, unknown>) => Object.keys(config).length === 1
@@ -518,7 +518,7 @@ function checkTypeScriptProjects(read: Context['read']): Finding[] {
 }
 
 function checkGcEntrypoints(read: Context['read'], launcher: string): Finding[] {
-  const retired = ['gc.mts', 'gc-docker.mts', 'gc-audit.mts', 'gc-references.mts'].map(file => `platform/store/${file}`)
+  const retired = ['gc.mts', 'gc-docker.mts', 'gc-audit.mts', 'gc-references.mts'].map(file => `packages/tooling/hep-deploy/platform-support/store/${file}`)
   const findings = retired.filter(path => read(path)).map(path => ({ path, message: '存储回收已归应用 CLI 和部署工具，禁止恢复旧入口' }))
   const cli = 'apps/cli/gc.mts'
   if (!read(cli) || launcher.split("join(CLI_ROOT, 'gc.mts')").length !== 3) {
@@ -529,7 +529,7 @@ function checkGcEntrypoints(read: Context['read'], launcher: string): Finding[] 
 
 function checkHostPostgresEntrypoints(read: Context['read']): Finding[] {
   const retired = ['core.mts', 'backup.mts', 'core.compose.yaml', 'installation-provider.mts', 'restore-authorities.mts']
-    .map(file => `platform/store/${file}`)
+    .map(file => `packages/tooling/hep-deploy/platform-support/store/${file}`)
   const findings = retired.filter(path => read(path)).map(path => ({ path, message: '宿主 PostgreSQL 实现已迁至 hep-deploy，禁止恢复旧路径' }))
   const owner = 'packages/tooling/hep-deploy'
   const contracts = ['postgres-core', 'postgres-archive', 'postgres-installation-provider', 'postgres-projections']
@@ -552,9 +552,9 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   const base = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
-    'PROGRAM_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)',
+    'PROGRAM_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../../.." && pwd -P)',
   ]
-  for (const [old, current] of [['platform/hep', 'apps/cli/hep'], ['platform/test.sh', 'scripts/test/run']]) {
+  for (const [old, current] of [['packages/tooling/hep-deploy/platform-support/hep', 'apps/cli/hep'], ['packages/tooling/hep-deploy/platform-support/test.sh', 'scripts/test/run']]) {
     const forwarding = [...base, `exec "$PROGRAM_ROOT/${current}" "$@"`].join('\n')
     if (read(old)?.toString('utf8').trim() !== forwarding) findings.push({ path: old, message: `旧路径只能将参数原样交给 ${current}` })
   }
@@ -583,12 +583,12 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   findings.push(...checkWorkspaceExtensionLayout(read))
   findings.push(...checkAgentAccessConnector(read))
   findings.push(...checkOfflineKnowledgeEntrypoint(read))
-  const modelBinding = 'runtime/adapters/dsh-container/model-binding-runtime.mts'
+  const modelBinding = 'packages/runtime/hep-business-runtime/adapter/model-binding-runtime.mts'
   if (!read(modelBinding)) findings.push({ path: modelBinding, message: '缺少 Runtime 角色模型绑定' })
   findings.push(...checkSourceRoutes(read, [
-    ['packages/tooling/hep-deploy/build/runtime-bundles.mts', [`'../../${modelBinding}'`, "join(outputDirectory, 'model-binding-runtime.js')"]],
+    ['packages/tooling/hep-deploy/build/runtime-bundles.mts', [`join(program, '${modelBinding}')`, "join(outputDirectory, 'model-binding-runtime.js')"]],
     ['packages/tooling/hep-deploy/build/platform-bundles.mts', ["...modelBindingRuntimeOptions, outfile: 'lib/model-binding-runtime.js'"]],
-    ['runtime/adapters/dsh-container/evaluation-implementation.mts', [`'${modelBinding}'`, "'platform/plugin/lib/model-binding-runtime.js'"]],
+    ['packages/runtime/hep-business-runtime/adapter/evaluation-implementation.mts', [`'${modelBinding}'`, "'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'"]],
   ], ['src/models/binding-runtime.ts'], 'Runtime 角色模型绑定构建与评测摘要须使用现行源码和制品'))
   findings.push(...checkNativeProfilePreparation(read))
   findings.push(...checkBuildToolEntrypoints(read))
@@ -604,12 +604,12 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
       findings.push({ path: configDispatcher, message: `${domain}维护命令须共用产品 CLI 入口` })
     }
   }
-  const retiredModelCli = 'runtime/adapters/dsh-container/managed-launch-model-policy.mts'
+  const retiredModelCli = 'packages/runtime/hep-business-runtime/adapter/managed-launch-model-policy.mts'
   if (read(retiredModelCli)) findings.push({ path: retiredModelCli, message: '模型策略使用生产读取合同，测试专用命令已退役' })
   for (const entry of ['apps/cli/agent.mts', 'apps/cli/agent-management.mts']) {
     if (!read(entry)) findings.push({ path: entry, message: '缺少产品 CLI 的智能体入口或装配' })
   }
-  for (const retired of ['platform/plugin/src/agents/cli.ts', 'platform/plugin/src/agents/index.ts']) {
+  for (const retired of ['packages/tooling/hep-deploy/platform-support/plugin/src/agents/cli.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/agents/index.ts']) {
     if (read(retired)) findings.push({ path: retired, message: '智能体 CLI 及装配已迁至 apps/cli' })
   }
   if (!launcher.includes("join(CLI_ROOT, 'agent.mts')")) {
@@ -619,11 +619,11 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
 }
 
 export function checkEvaluationRuntime(read: Context['read'], allFiles: readonly string[]): Finding[] {
-  const adapter = 'runtime/adapters/dsh-container/'
+  const adapter = 'packages/runtime/hep-business-runtime/adapter/'
   const retired = ['dsh-eval', 'run_record.py', 'scenario_analysis.py', 'evaluation_asset.py', 'preflight-access.py', 'mutation-receipt.py']
-    .map(name => adapter + name).concat(['runtime/research/evaluation_contract.py', 'runtime/research/validate_experiment.py',
-      'runtime/research/validate_experiment.mts', 'runtime/research/validate_repository.py', 'runtime/research/validate-repository.mts',
-      'runtime/research/requirements.txt', 'runtime/research/kev-data/platform_export.py', 'runtime/research/test_validate_repository.mjs'])
+    .map(name => adapter + name).concat(['packages/host/hep-compute-variants/tools/evaluation_contract.py', 'packages/host/hep-compute-variants/tools/validate_experiment.py',
+      'packages/host/hep-compute-variants/tools/validate_experiment.mts', 'packages/host/hep-compute-variants/tools/validate_repository.py', 'packages/host/hep-compute-variants/tools/validate-repository.mts',
+      'packages/host/hep-compute-variants/tools/requirements.txt', 'packages/host/hep-compute-variants/tools/kev-data/platform_export.py', 'packages/host/hep-compute-variants/tools/test_validate_repository.mjs'])
   const required = ['dsh-eval.mts', 'run-record.mts', 'scenario-analysis.mts', 'source-contract.mts', 'evaluation-instance.mts',
     'preflight-access.mts', 'mutation-receipt.mts', 'evaluation-input.mts', 'evaluation-implementation.mts'].map(name => adapter + name)
   const references: Record<string, string[]> = {
@@ -658,7 +658,7 @@ export function checkEvaluationRuntime(read: Context['read'], allFiles: readonly
       content.split('\n').some(line => line.includes(entry) && line.includes('--node-only')))) {
       return [{ path, message: 'H06 CLI 正常路径不得要求初始化 Python 环境' }]
     }
-    if (path === adapter + 'run-record.mts' && content.includes('platform/store/evaluation-io-cli.mts')) {
+    if (path === adapter + 'run-record.mts' && content.includes('packages/tooling/hep-deploy/platform-support/store/evaluation-io-cli.mts')) {
       return [{ path, message: 'Run 记录必须按所选服务程序根解析评测存储子进程' }]
     }
     if ((references[path] ?? []).some(entry => !content.includes(entry)) || legacy.test(content)) {
@@ -669,7 +669,7 @@ export function checkEvaluationRuntime(read: Context['read'], allFiles: readonly
 }
 
 export function checkProfileBundleRuntime(read: Context['read']): Finding[] {
-  const adapter = 'runtime/adapters/dsh-container/'
+  const adapter = 'packages/runtime/hep-business-runtime/adapter/'
   const consumers = [
     ['profile-bundles', ['profile-compat.mts', 'prepare-verification-home.mjs', 'standalone/bootstrap.mts',
       'instance-load-observer.ts', 'instance-assets.ts', 'verify-load.mjs']],
@@ -690,7 +690,7 @@ export function checkProfileBundleRuntime(read: Context['read']): Finding[] {
 }
 
 export function checkResearchInspection(read: Context['read']): Finding[] {
-  const oldRoot = 'runtime/research/'
+  const oldRoot = 'packages/host/hep-compute-variants/tools/'
   const owner = 'packages/host/hep-engineering'
   const privateRoot = owner + '/src/source-inspection/'
   const entry = privateRoot + 'inspect-source.mts'

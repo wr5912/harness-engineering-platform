@@ -48,7 +48,7 @@ test('品牌配置迁移到独立包并保留原有配置值', () => {
 })
 
 test('数据库浏览器迁移识别所用程序的旧绝对路径并保留配置', () => {
-  const legacyPath = join(programSource, 'platform/plugin/lib/platform-database-browser.js')
+  const legacyPath = join(programSource, 'packages/tooling/hep-deploy/platform-support/plugin/lib/platform-database-browser.js')
   const config = '  config: { pageSize: 25 }\n'
   const previous = `- id: platform-database-browser\n  name: '${legacyPath}' # 本地设置\n${config}`
   const expected = `- id: hep-database-browser\n  name: '@harness-engineering-platform/hep-database-browser' # 本地设置\n${config}`
@@ -131,14 +131,14 @@ function modelLauncher(t, { versioned = false, applied = false } = {}) {
   const data = join(root, 'manager-workspace', 'data with spaces'), home = join(root, 'manager-home')
   const trace = join(root, 'dsh-start.jsonl'), pnpmTrace = join(root, 'pnpm.jsonl')
   prepareResilienceProgram(program)
-  const plugin = join(program, 'platform/plugin'), web = join(program, 'runtime/adapters/dsh-web')
+  const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), web = join(program, 'apps/web/dsh-adapter')
   for (const path of [plugin, web]) rmSync(path)
   rmSync(lfxRuntimeDirectory(program), { recursive: true })
   for (const path of [cwd, bin, join(data, 'config'), join(dirname(data), 'business-agents'), plugin, join(web, 'lib')]) {
     mkdirSync(path, { recursive: true })
   }
   const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value))
-  const version = JSON.parse(readFileSync(join(program, 'runtime/adapters/dsh-container/source.lock.json'))).cli_version
+  const version = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'))).cli_version
   writeJson(join(data, 'workspace.json'), { schemaVersion: 1, id: 'workspace-profile-references', legacyRoots: [] })
   writeJson(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
   writeJson(join(data, 'config/assistant-workspace.json'), { workspaceRoot: '..', defaultRepositoryId: 'manager-workspace' })
@@ -146,14 +146,14 @@ function modelLauncher(t, { versioned = false, applied = false } = {}) {
   writeJson(join(program, pluginCatalogSourcePath), { nodes: [], packages: {} })
   writeFileSync(join(plugin, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   writeFileSync(join(web, 'lib/platform-webserver.mjs'), 'export default class FixtureWebServer {}\n')
-  symlinkSync(join(programSource, 'platform/plugin/node_modules'), join(plugin, 'node_modules'), 'dir')
+  symlinkSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(plugin, 'node_modules'), 'dir')
   if (applied) {
     mkdirSync(join(program, '.hep/state'), { recursive: true })
     writeJson(join(program, '.hep/state/installation.json'), { workspace: { repositories: [] }, data: { commit: 'fixture' } })
   }
   if (versioned) {
     mkdirSync(join(home, '.git'))
-    for (const name of ['package.json', 'pnpm-workspace.yaml']) copyFileSync(join(program, 'platform/profile', name), join(directory, name))
+    for (const name of ['package.json', 'pnpm-workspace.yaml']) copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/profile', name), join(directory, name))
     writeFileSync(join(directory, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   }
   const dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm')

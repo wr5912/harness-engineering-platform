@@ -62,7 +62,7 @@ export function prepareDshUpgrade(root: string, business: string | undefined,
     phases: [
       { id: 'source', state: 'pass' },
       { id: 'api', state: 'pending', command: `hep dsh upgrade --to ${options.to} --declarations <候选 DSH 声明目录>` },
-      { id: 'image', state: 'pending', command: 'runtime/adapters/dsh-container/build-image.sh --arch <amd64|arm64>' },
+      { id: 'image', state: 'pending', command: 'packages/runtime/hep-business-runtime/adapter/build-image.sh --arch <amd64|arm64>' },
       { id: 'contracts', state: 'pending', command: 'tools/hep-lab workspace test node' },
       { id: 'resilience', state: 'pending', command: 'tools/hep-lab workspace test resilience' },
       { id: 'switch_lock', state: 'pending' },

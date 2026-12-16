@@ -12,7 +12,7 @@ import { installPostgresContracts } from '../../support/postgres-program-contrac
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 import { overrideProgramRoot } from '../../support/testkit.mts'
 
-const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 const cli = fileURLToPath(new URL('../../../apps/cli/hep.mts', import.meta.url))
 
 export async function verifyBusinessControlCutover({ admin, adminFile, appFile, postgresImage }) {
@@ -61,7 +61,7 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     const phase = (mode, report, archive) => migrate(mode, '--source-digest', report.source_digest,
       '--instance-binding-digest', report.instance_binding_digest, ...(archive ? ['--backup-file', archive] : []))
     const run = (mode, report, archive) => invoke(...phase(mode, report, archive))
-    const publicPhase = (mode, report, archive) => success(spawnSync(fileURLToPath(new URL('../../../platform/hep', import.meta.url)),
+    const publicPhase = (mode, report, archive) => success(spawnSync(fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/hep', import.meta.url)),
       [...phase(mode, report, archive), '--root', root, '--data-root', data, '--json'], opts))
     const outcome = async () => (await sql`select
       (select activated_at is not null from hep.domain_imports where workspace_id = ${workspace}
@@ -121,7 +121,7 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     assert.equal(updated.source_digest, digest)
     assert.notEqual(updated.instance_binding_digest, plan.instance_binding_digest)
 
-    const oldImport = await import('../../../platform/store/business-control.mts')
+    const oldImport = await import('../../../packages/tooling/hep-deploy/platform-support/store/business-control.mts')
     const current = await import('@harness-engineering-platform/hep-business-control/postgres-maintenance')
     assert.equal(oldImport.importBusinessControl, current.importBusinessControl)
     assert.equal(oldImport.activateBusinessControl, current.activateBusinessControl)

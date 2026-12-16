@@ -76,14 +76,14 @@ function validateManagementSupport(programRoot: string) {
   const index = join(programRoot, managementSupportIndex)
   if (!support.length && !statSync(index, { throwIfNoEntry: false })) return
   const indexed = validateManagementSupportIndex(programRoot, index)
-  const paths = support.map(({ entry }) => `platform/plugin/lib/${entry}.js`)
+  const paths = support.map(({ entry }) => `packages/tooling/hep-deploy/platform-support/plugin/lib/${entry}.js`)
   const omitted = paths.filter(path => !indexed.has(join(programRoot, path)))
   if (omitted.length) throw new Error(`管理平台聚合构建索引未登记：${omitted.join('、')}`)
 }
 
 export function inspectManagementArtifacts(programRoot: string, { required = false } = {}) {
   const entries = nativeManagementPackages(programRoot)
-  const webserver = 'runtime/adapters/dsh-web/lib/platform-webserver.mjs'
+  const webserver = 'apps/web/dsh-adapter/lib/platform-webserver.mjs'
   const declared = [...entries.flatMap(({ id, output, artifacts }) =>
     [...new Set([output, ...artifacts.map(artifact => artifact.output)])].map(path => ({ id, path }))), { id: 'Web', path: webserver }]
   const missing = declared.filter(({ path }) => !statSync(join(programRoot, path), { throwIfNoEntry: false })?.isFile())

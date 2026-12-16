@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { runtimeModule, runtimeRequire } from '@harness-engineering-platform/hep-context/dsh-runtime'
-import { executeNative } from '../../../platform/plugin/test/fixtures/native-tool.mjs'
+import { executeNative } from '../../../packages/tooling/hep-deploy/platform-support/plugin/test/fixtures/native-tool.mjs'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
@@ -11,7 +11,7 @@ const programSources = registerProgramPluginSources(programRoot)
 test.after(() => programSources.deregister())
 isolateBusinessEnvironment(test)
 
-const platformManifest = fileURLToPath(new URL('platform/plugin/package.json', programRoot))
+const platformManifest = fileURLToPath(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programRoot))
 const controllerName = '@deepseek-ai/dsh-api-session-controller'
 const controllerEntry = runtimeRequire(controllerName, platformManifest).resolve(controllerName)
 const sdk = name => runtimeModule(name, controllerEntry)

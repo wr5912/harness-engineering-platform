@@ -13,7 +13,7 @@ import { nativeBusinessRuntimeEntry } from '../../../runtime/hep-business-runtim
 const hash = value => createHash('sha256').update(value).digest('hex')
 export function write(path, text, mode) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, mode ? { mode } : {}) }
 export function writeRuntimeProjection(program, managerImports = [], runtimeImports = []) {
-  const library = join(program, 'platform/plugin/lib')
+  const library = join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib')
   const runtimeArtifact = '../' + nativeBusinessRuntimeEntry
   const runtime = join(library, runtimeArtifact)
   if (!existsSync(runtime)) write(runtime, 'export {}\n')
@@ -55,23 +55,31 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role, tagles
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '原始测试资产'], business)
   if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
   write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
-  write(join(program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ cli_version: '1.0.0' }))
-  write(join(program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
-  symlinkSync(new URL('../../../../runtime/adapters/dsh-container/dsh-dev.mts', import.meta.url), join(program, 'runtime/adapters/dsh-container/dsh-dev.mts'))
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ cli_version: '1.0.0' }))
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
+  symlinkSync(new URL('../../../runtime/hep-business-runtime/adapter/dsh-dev.mts', import.meta.url), join(program, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.mts'))
   for (const name of ['runtime-environment.mts', 'sdk-preset.mts', 'sdk-profile.patch.yml']) {
-    copyFileSync(new URL('../../../../runtime/adapters/dsh-container/' + name, import.meta.url), join(program, 'runtime/adapters/dsh-container', name))
+    copyFileSync(new URL('../../../runtime/hep-business-runtime/adapter/' + name, import.meta.url), join(program, 'packages/runtime/hep-business-runtime/adapter', name))
   }
-  for (const name of ['mcp-manager.js', 'model-binding-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
+  for (const name of ['mcp-manager.js', 'model-binding-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib', name), 'export {}\n')
   writeRuntimeProjection(program)
-  symlinkSync(new URL('../../../../platform/plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(new URL('../platform-support/plugin/node_modules', import.meta.url), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   const web = ['container-webserver.mjs', 'container-web-app.mjs']
-  for (const name of web) write(join(program, 'runtime/adapters/dsh-web/lib', name), 'export {}\n')
-  write(join(program, 'runtime/adapters/dsh-web/lib/build.outputs.json'), JSON.stringify({ schemaVersion: 1, files: web }))
-  write(join(program, 'runtime/adapters/dsh-container/runtime-compat/index.ts'), 'export {}\n')
-  write(join(program, 'runtime/adapters/dsh-container/runtime-compat/package.json'), '{"type":"module"}')
+  for (const name of web) write(join(program, 'apps/web/dsh-adapter/lib', name), 'export {}\n')
+  write(join(program, 'apps/web/dsh-adapter/lib/build.outputs.json'), JSON.stringify({ schemaVersion: 1, files: web }))
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/runtime-compat/index.ts'), 'export {}\n')
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/runtime-compat/package.json'), '{"type":"module"}')
   mkdirSync(join(program, 'packages/tooling/hep-deploy'), { recursive: true })
-  for (const group of ['client', 'provider', 'runtime', 'tooling/hep-document-parser']) {
+  for (const group of ['client', 'provider', 'tooling/hep-document-parser']) {
     symlinkSync(new URL(`../../../../packages/${group}`, import.meta.url), join(program, 'packages', group), 'dir')
+  }
+  const runtime = new URL('../../../runtime/', import.meta.url)
+  for (const name of readdirSync(runtime).filter(name => name !== 'hep-business-runtime')) {
+    symlinkSync(new URL(name, runtime), join(program, 'packages/runtime', name), 'dir')
+  }
+  const businessRuntime = new URL('hep-business-runtime/', runtime)
+  for (const name of readdirSync(businessRuntime).filter(name => name !== 'adapter')) {
+    symlinkSync(new URL(name, businessRuntime), join(program, 'packages/runtime/hep-business-runtime', name))
   }
   const host = new URL('../../../../packages/host/', import.meta.url)
   const context = new URL('hep-context/', host)
@@ -120,9 +128,9 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role, tagles
   writeChecksums(hostResources, hostFiles)
   const resourceManifest = { schemaVersion: 1, arch, createdAt: '2026-10-29T00:00:00Z', image: { tag, id: `sha256:${imageId}`, arch, fingerprint, archive: 'images/dsh-runtime.tar' }, docker: { files: collectEntries(join(resources, 'docker')) }, dependencies: [] }
   write(join(resources, 'resources.json'), JSON.stringify(resourceManifest))
-  write(join(data, '.hep/state/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', previousByInstance: {}, selected: { ...resourceManifest.image, role } }))
+  write(join(data, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 1, environment: 'lab', previousByInstance: {}, selected: { ...resourceManifest.image, role } }))
   const platformArchive = retainPlatformRuntimeArchive(data, resourceManifest.image, join(resources, resourceManifest.image.archive))
-  write(join(program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: {} }))
+  write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({ dependencies: {} }))
   catalog({ program })
   const beforePath = process.env.PATH, bin = join(root, 'audit-bin'), trace = join(root, 'audit-calls.jsonl')
   write(join(bin, 'docker'), `#!${process.execPath}
@@ -136,7 +144,7 @@ if (args[0] === 'image' && args[1] === 'inspect') {
 } else if (args[0] === 'run') {
   const input = fs.readFileSync(0, 'utf8')
   const contract = JSON.parse(input.match(/^const contract = (.+);$/m)[1])
-  const path = ${JSON.stringify(join(program, 'runtime/adapters/dsh-container/standalone-deps'))}
+  const path = ${JSON.stringify(join(program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps'))}
   const node = JSON.parse(fs.readFileSync(path + '/package.json', 'utf8')).dependencies
   const python = fs.readFileSync(path + '/requirements.txt', 'utf8')
   for (const requirement of contract.python) {
@@ -168,7 +176,7 @@ export function writeLockedDshPeers(t, program, dependencies) {
   for (const [name, peerVersion] of Object.entries(dependencies)) {
     write(join(runtime, 'node_modules', name, 'package.json'), JSON.stringify({ name, version: peerVersion }))
   }
-  write(join(program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({
     commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: version, repository: 'https://example.invalid/dsh.git',
     package_manager: packageManager, pnpm_lock_sha256: hash(pnpmLock),
   }))
@@ -181,9 +189,9 @@ export function writeLockedDshPeers(t, program, dependencies) {
 }
 
 export function catalog(f, dependencies = {}, python = '') {
-  write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package.json'), JSON.stringify({ dependencies }))
-  write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies }, ...Object.fromEntries(Object.entries(dependencies).map(([name, version]) => ['node_modules/' + name, { version, integrity: 'sha512-fixture' }])) } }))
-  write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/requirements.txt'), python)
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json'), JSON.stringify({ dependencies }))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies }, ...Object.fromEntries(Object.entries(dependencies).map(([name, version]) => ['node_modules/' + name, { version, integrity: 'sha512-fixture' }])) } }))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/requirements.txt'), python)
 }
 export function exportRecord(f, result) {
   return JSON.parse(readFileSync(join(f.data, '.hep/state/artifacts/agent-deployments', result.manifest.package.name + '.export.json'), 'utf8'))

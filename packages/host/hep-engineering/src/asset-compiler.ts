@@ -43,9 +43,9 @@ export class AssetCompileError extends Error {
   }
 }
 export function assetCompiler(program: string) {
-  const require = createRequire(join(program, 'platform/plugin/package.json'))
+  const require = createRequire(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
   const ts = require('typescript') as typeof import('typescript'), esbuild = require('esbuild') as typeof import('esbuild')
-  return { ts, esbuild, receipt: { typescript: ts.version, esbuild: esbuild.version, platform_lock_sha256: hash(readFileSync(join(program, 'platform/plugin/pnpm-lock.yaml'))), standard_lock_sha256: hash(readFileSync(join(program, 'runtime/adapters/dsh-container/standalone-deps/package-lock.json'))) } }
+  return { ts, esbuild, receipt: { typescript: ts.version, esbuild: esbuild.version, platform_lock_sha256: hash(readFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml'))), standard_lock_sha256: hash(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json'))) } }
 }
 function dependencyDeclaration(name: string, candidate: string, importer: string) {
   for (let directory = dirname(importer); inside(candidate, directory); directory = dirname(directory)) {
@@ -62,7 +62,7 @@ export async function compileManagedAsset(input: { program: string; candidate: s
   standardDependencyIssues: (manifest: Record<string, unknown>, name: string) => string[];
   define?: Record<string, string>; beforeBundle?: (sources: { path: string; sha256: string }[], compiler: { typescript: string; esbuild: string }, platformSources: { path: string; sha256: string }[]) => Record<string, string> | void }, signal?: AbortSignal) {
   const { program } = input
-  const { ts, esbuild } = assetCompiler(program), modules = join(program, 'platform/plugin/node_modules'), runtime = join(program, WORKFLOW_RUNTIME)
+  const { ts, esbuild } = assetCompiler(program), modules = join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), runtime = join(program, WORKFLOW_RUNTIME)
   const modelRolesFile = join(program, WORKFLOW_MODEL_ROLES)
   const workflowContracts = new Map([...workflowContractSources].map(([name, file]) => [name, join(program, file)]))
   workflowContracts.set(modelRolesFile, modelRolesFile)
@@ -74,6 +74,7 @@ export async function compileManagedAsset(input: { program: string; candidate: s
   const legacySource = (file: string) => {
     const path = programPath(file)
     return historicalBuildSources.has(path) || path.startsWith('platform/plugin/src/workflows/')
+      || path.startsWith('packages/tooling/hep-deploy/platform-support/plugin/src/workflows/')
   }
   const sdkImport = (specifier: string, importer: string) => {
     if (importer === runtime && specifier === './workflow-model-roles.ts') return modelRolesFile
@@ -88,9 +89,9 @@ export async function compileManagedAsset(input: { program: string; candidate: s
   }
   const rejectWorkflowContract = () => rejectSource('Managed 入口不能直接导入平台工作流内部实现')
   const packageName = (name: string) => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]
-  const standardLock = JSON.parse(readFileSync(join(program, 'runtime/adapters/dsh-container/standalone-deps/package.json'), 'utf8')).dependencies ?? {}
+  const standardLock = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json'), 'utf8')).dependencies ?? {}
   const standardImports = new Map<string, { file: string; version: string; directory: string }>(), declarations = new Map<string, string>()
-  const prepareCommand = `platform/dsh-deploy release-prepare --environment lab --kind platform --program-root ${program}`
+  const prepareCommand = `packages/tooling/hep-deploy/platform-support/dsh-deploy release-prepare --environment lab --kind platform --program-root ${program}`
   const options: import('typescript').CompilerOptions = { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, skipLibCheck: true, noEmit: true, allowImportingTsExtensions: true,
     esModuleInterop: true, resolveJsonModule: true, types: ['node'], typeRoots: [join(modules, '@types')], baseUrl: program,
@@ -135,7 +136,7 @@ export async function compileManagedAsset(input: { program: string; candidate: s
       && !isBuiltin(name) && name !== SDK && !name.startsWith('@deepseek-ai/')) return standardImport(name, containing)
     const resolved = ts.resolveModuleName(name, containing, options, host).resolvedModule
       ?? (input.legacyWorkflow || name.startsWith('@deepseek-ai/')
-        ? ts.resolveModuleName(name, join(program, 'platform/plugin/index.ts'), options, host).resolvedModule : undefined)
+        ? ts.resolveModuleName(name, join(program, 'packages/tooling/hep-deploy/platform-support/plugin/index.ts'), options, host).resolvedModule : undefined)
     if (resolved) {
       const file = host.realpath?.(resolved.resolvedFileName) ?? resolved.resolvedFileName
       if (legacySource(file) || (file === runtime && name !== SDK)
@@ -163,7 +164,7 @@ export async function compileManagedAsset(input: { program: string; candidate: s
       try { return ((item.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(item) : item).flags & ts.SymbolFlags.Value) !== 0 } catch { return false }
     }).map(item => item.name))
   }
-  const declaredDsh = JSON.parse(readFileSync(join(program, 'platform/plugin/package.json'), 'utf8'))
+  const declaredDsh = JSON.parse(readFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), 'utf8'))
   const nativePackages = new Set(Object.keys({ ...declaredDsh.peerDependencies, ...declaredDsh.devDependencies }).filter(name => name.startsWith('@deepseek-ai/')))
   const standardExports = new Map([...standardImports].map(([name, source]) => {
     const symbol = checker.getSymbolAtLocation(compiler.getSourceFile(source.file)!)
@@ -202,7 +203,7 @@ export async function compileManagedAsset(input: { program: string; candidate: s
       build.onLoad({ filter: /.*/, namespace: 'native-dsh' }, args => {
         const values = dshExports.get(args.path) ?? []
         const named = values.filter(name => name !== 'default' && /^[A-Za-z_$][\w$]*$/.test(name))
-        const require = createRequire(join(program, 'platform/plugin/package.json'))
+        const require = createRequire(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
         const metadata = JSON.parse(readFileSync(require.resolve(`${packageName(args.path)}/package.json`), 'utf8'))
         const manifest = metadata.repository?.directory ? `/opt/dsh/${metadata.repository.directory}/package.json` : ''
         return { contents: `import {existsSync} from 'node:fs';import {runtimeModule} from ${JSON.stringify(join(program, RESOLVER))};const manifest=${JSON.stringify(manifest)};const native=await runtimeModule(${JSON.stringify(args.path)},existsSync(manifest)?manifest:undefined);\n${named.map((name, index) => `const value${index}=native[${JSON.stringify(name)}];export {value${index} as ${name}};`).join('\n')}\n${values.includes('default') ? 'export default native.default;' : ''}`, loader: 'js', resolveDir: program }

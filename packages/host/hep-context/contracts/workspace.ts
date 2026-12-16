@@ -63,7 +63,7 @@ export function workspaceConfigPath(assetRoot: string, name: string): string {
   if (existsSync(join(assetRoot, 'workspace.json')) || existsSync(current)) return current
   const legacy: Record<string, string> = {
     'mcp-compositions.json': 'platform/mcp-compositions.json',
-    'sites.json': 'runtime/adapters/dsh-web/sites.json',
+    'sites.json': 'apps/web/dsh-adapter/sites.json',
   }
   return legacy[name] ? join(resolve(assetRoot), legacy[name]) : current
 }

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 统一测试入口：先加载 platform/tool-env.sh，再调用既有 Node、Python、pnpm
+# 统一测试入口先加载工具环境，再调用既有 Node、Python、pnpm
 # 测试命令。这里不实现另一套路径查找，也不要求安装新的工具链。
 ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-ENV_FILE="$ROOT/platform/tool-env.sh"
+SUPPORT="$ROOT/packages/tooling/hep-deploy/platform-support"
+ADAPTER="$ROOT/packages/runtime/hep-business-runtime/adapter"
+ENV_FILE="$SUPPORT/tool-env.sh"
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "test: 缺少统一环境入口：$ENV_FILE" >&2
@@ -22,23 +24,23 @@ hep_command_storage "$ROOT"
 usage() {
   cat <<'EOF'
 用法：
-  platform/test.sh env-check   显示统一生效的 Node/Python/pnpm
-  platform/test.sh check       执行插件 TypeScript 类型检查
-  platform/test.sh test-unit   使用 Node 执行无需外部服务的本地单元测试
-  platform/test.sh test-composition-contract  使用固定工作流和模拟回执执行组合合同测试
-  platform/test.sh test-composition-runtime   用本地 LFX 和固定回执验证编排运行
-  platform/test.sh test-lfx-native  使用 Node 和锁定 LFX 验证 Graph、Component 与取消
-  platform/test.sh test-report-browser  使用本机 Chromium 和 Playwright 执行离线报告回归
+  scripts/test/run env-check   显示统一生效的 Node/Python/pnpm
+  scripts/test/run check       执行插件 TypeScript 类型检查
+  scripts/test/run test-unit   使用 Node 执行无需外部服务的本地单元测试
+  scripts/test/run test-composition-contract  使用固定工作流和模拟回执执行组合合同测试
+  scripts/test/run test-composition-runtime   用本地 LFX 和固定回执验证编排运行
+  scripts/test/run test-lfx-native  使用 Node 和锁定 LFX 验证 Graph、Component 与取消
+  scripts/test/run test-report-browser  使用本机 Chromium 和 Playwright 执行离线报告回归
     HARNESS_BROWSER_EXECUTABLE、HARNESS_BROWSER_MODULE 可指定本机浏览器和 Playwright 入口
-  platform/test.sh test-store  使用 HEP_TEST_POSTGRES_IMAGE 指定的本机镜像执行隔离存储集成测试
-  platform/test.sh test-fast   执行平台 Python、部署和 Runtime 回归
-  platform/test.sh test-plugin 执行插件构建和全部 Node 测试
-  platform/test.sh test-feedback 使用当前工作区验证原生反馈、复核与用例写入
-  platform/test.sh resilience [--scenario 场景] 执行隔离故障注入
-  platform/test.sh test-runtime [--image ID或tag] 执行宿主 Runtime、CLI 与 Web 适配测试
-  platform/test.sh test-research 准备固定 KEV 源码并执行全部研究 Node 与原生 API 回归
-  platform/test.sh test-business-access 执行业务访问合同测试
-  platform/test.sh test        执行 test-fast 与插件全量测试
+  scripts/test/run test-store  使用 HEP_TEST_POSTGRES_IMAGE 指定的本机镜像执行隔离存储集成测试
+  scripts/test/run test-fast   执行平台 Python、部署和 Runtime 回归
+  scripts/test/run test-plugin 执行插件构建和全部 Node 测试
+  scripts/test/run test-feedback 使用当前工作区验证原生反馈、复核与用例写入
+  scripts/test/run resilience [--scenario 场景] 执行隔离故障注入
+  scripts/test/run test-runtime [--image ID或tag] 执行宿主 Runtime、CLI 与 Web 适配测试
+  scripts/test/run test-research 准备固定 KEV 源码并执行全部研究 Node 与原生 API 回归
+  scripts/test/run test-business-access 执行业务访问合同测试
+  scripts/test/run test        执行 test-fast 与插件全量测试
 EOF
 }
 
@@ -107,7 +109,7 @@ test_runtime() {
   if [[ "${1:-}" == --image && $# == 2 ]]; then task_runtime_image=$2
   elif [[ $# != 0 ]]; then echo '用法：test-runtime [--image ID或tag]' >&2; return 2; fi
   if [[ -z "$task_runtime_image" ]]; then
-    task_image_json=$(run_node runtime/adapters/dsh-container/image-identity.mts --image-identity-for "linux/$HEP_RUNTIME_ARCH")
+    task_image_json=$(run_node "$ADAPTER/image-identity.mts" --image-identity-for "linux/$HEP_RUNTIME_ARCH")
     task_runtime_image=$(run_node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$task_image_json")
   fi
   prepare_evaluation
@@ -115,7 +117,7 @@ test_runtime() {
 }
 
 test_plugin() {
-  cd "$ROOT/platform/plugin"
+  cd "$SUPPORT/plugin"
   run_pnpm run build
   run_node "$ROOT/packages/tooling/hep-deploy/profile/native-package-links.mts" --development
   run_node_suite "${1:-test-plugin}" --experimental-transform-types
@@ -133,7 +135,7 @@ case "${1:-help}" in
     run_pnpm --version
     ;;
   check)
-    cd "$ROOT/platform/plugin"
+    cd "$SUPPORT/plugin"
     run_pnpm run check
     ;;
   test-unit)
@@ -188,13 +190,13 @@ case "${1:-help}" in
     ;;
   resilience|test-resilience)
     shift
-    run_node "$ROOT/platform/test/resilience.mts" "$@"
+    run_node "$SUPPORT/test/resilience.mts" "$@"
     ;;
   test-business-access)
-    cd "$ROOT/platform/plugin"
+    cd "$SUPPORT/plugin"
     run_pnpm run build
     run_node --test --test-concurrency=1 test/business-control-core.test.mjs test/business-control-management.test.mjs test/business-gateway.test.mjs test/business-entry.test.mjs test/business-registration.test.mjs test/business-group-v2.test.mjs test/business-mcp-overlay.test.mjs test/business-control-access-state.test.mjs test/gateway-overview-client.test.mjs test/platform-entry.test.mjs test/instances.test.mjs
-    run_node --test ../../runtime/adapters/dsh-container/test_business.mjs ../../runtime/adapters/dsh-container/test_business_composition.mjs
+    run_node --test "$ADAPTER/test_business.mjs" "$ADAPTER/test_business_composition.mjs"
     ;;
   test-fast)
     run_node_suite test-unit --import "$ROOT/tests/support/report-advice-loader.mjs"
@@ -209,7 +211,7 @@ case "${1:-help}" in
     test_deploy
     test_runtime
     test_research
-    run_pnpm --dir "$ROOT/platform/plugin" run check
+    run_pnpm --dir "$SUPPORT/plugin" run check
     test_plugin
     ;;
   *)

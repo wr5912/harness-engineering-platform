@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { platformSupportSources, pluginCatalogSourcePath, programPluginCatalogFile, readOptionalProgramPluginCatalog, readProgramPluginCatalog } from '../contracts/plugin-catalog.ts'
 
-const historical = 'platform/plugin/catalog.json'
+const historical = 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'
 const manifest = 'packages/host/hep-context/package.json'
 const resourceExport = './plugin-catalog-data'
 const resourceTarget = './resources/plugin-catalog.json'
@@ -34,7 +34,7 @@ test('现行目录由 H01 声明并且可以脱离历史地址读取', t => {
 
 test('历史程序根从自己保留的实体目录读取', t => {
   const f = fixture(t)
-  const catalog = { nodes: [], packages: { legacy: 'platform/plugin' } }
+  const catalog = { nodes: [], packages: { legacy: 'packages/tooling/hep-deploy/platform-support/plugin' } }
   f.write(manifest, { exports: { './plugin-catalog': './contracts/plugin-catalog.ts' } })
   f.write(historical, catalog)
   assert.equal(programPluginCatalogFile(f.root), f.path(historical))
@@ -72,7 +72,7 @@ test('现行读取只使用声明的目录且不读取旧兼容地址', t => {
   const catalog = { nodes: [], packages: { modern: 'packages/host/hep-context' } }
   f.declare()
   f.write(pluginCatalogSourcePath, catalog)
-  f.write(historical, { nodes: [], packages: { legacy: 'platform/plugin' } })
+  f.write(historical, { nodes: [], packages: { legacy: 'packages/tooling/hep-deploy/platform-support/plugin' } })
   assert.deepEqual(readProgramPluginCatalog(f.root), catalog)
 })
 
@@ -86,16 +86,16 @@ test('三个旧兼容制品使用所属插件的公开源，旧聚合源码已�
   }
   for (const [name, file] of Object.entries(expected)) {
     assert.equal(relative(program, sources.get('support-' + name).forward[0].source), file)
-    assert.equal(lstatSync(join(program, 'platform/plugin/src/support', name + '.ts'), { throwIfNoEntry: false }), undefined)
+    assert.equal(lstatSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/support', name + '.ts'), { throwIfNoEntry: false }), undefined)
   }
 })
 
 test('历史程序根使用自己声明的兼容制品和原始源码布局', t => {
   const f = fixture(t)
-  f.write('platform/plugin/package.json', { exports: { './runtime-mcp-client': './lib/support-runtime-mcp-client.js' } })
+  f.write('packages/tooling/hep-deploy/platform-support/plugin/package.json', { exports: { './runtime-mcp-client': './lib/support-runtime-mcp-client.js' } })
   assert.deepEqual(platformSupportSources(f.root), [{
     specifier: '@harness-engineering-platform/harness-platform/runtime-mcp-client',
     entry: 'support-runtime-mcp-client',
-    source: f.path('platform/plugin/src/support/runtime-mcp-client.ts'),
+    source: f.path('packages/tooling/hep-deploy/platform-support/plugin/src/support/runtime-mcp-client.ts'),
   }])
 })

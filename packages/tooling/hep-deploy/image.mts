@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { run } from './fsutil.mts'
 import { sha256Text } from './manifest.mts'
 import type { Arch } from './manifest.mts'
-import { runtimeRoleLabel } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
+import { runtimeRoleLabel } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 
 export interface ImageInfo {
   id: string
@@ -49,7 +49,7 @@ export function inspectImage(target: string): ImageInfo {
 }
 
 export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env): { tag: string; fingerprint: string } {
-  const script = join(programRoot, 'runtime', 'adapters', 'dsh-container', 'image-identity.mts')
+  const script = join(programRoot, 'packages/runtime/hep-business-runtime/adapter', 'image-identity.mts')
   const node = env.HEP_NODE || env.HARNESS_NODE || process.execPath
   const args = [script, '--image-identity-for', `linux/${arch}`]
   return JSON.parse(run(node, args, { env }))

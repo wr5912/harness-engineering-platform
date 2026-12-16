@@ -1,11 +1,11 @@
-import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
-import { zipArguments, writeZipInstaller } from '../fsutil.mts'
+import { publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
 import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, saveAgentRuntimeImage, selectAgentRuntime } from './prepare.mts'
@@ -123,13 +123,14 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const out = resolve(input.out ?? workspaceLocalPath(input.assetRoot, 'artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
   const name = `${input.agentId}-${snapshot.candidateSha256.slice(0, 12)}-${input.arch}-${input.mode}-${randomUUID().slice(0, 8)}`
-  const stagingParent = join(out, '.staging')
-  mkdirSync(stagingParent, { recursive: true, mode: 0o700 })
-  const staging = mkdtempSync(join(stagingParent, 'agent-'))
-  const imagePath = runtime.archive ?? staging + '.image.tar'
-  const archive = join(out, `${name}.zip`), partial = archive + '.partial'
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.assetRoot, 'work'), 'operation-agent-pack-'))
+  const staging = join(temporary, 'bundle')
+  const imagePath = runtime.archive ?? join(temporary, 'runtime-image.tar')
+  const archive = join(out, `${name}.zip`), partial = join(temporary, 'agent.zip')
+  let published = false
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
+    mkdirSync(staging, { mode: 0o700 })
     if (!runtime.archive) {
       hooks.onProgress?.({ stage: 'image', message: '正在归档本机已核验的共享标准 Runtime' })
       await saveAgentRuntimeImage(image.id, imagePath, hooks)
@@ -184,7 +185,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
         paths,
         harnessSha256: harnessDigest(join(staging, 'harness')),
         files: paths.home === 'harness/dsh-home' ? authoredHarnessFiles(join(staging, 'harness')) : [], omitted: [] },
-      image: { ...actualImage, archive: 'images/dsh-runtime.tar', archiveSha256 }, knowledge: { mode: input.mode, local: input.mode === 'offline' && existsSync(join(staging, 'harness/dsh/workspace/knowledge/offline/index.json')) },
+      image: { ...actualImage, archive: 'images/dsh-runtime.tar', archiveSha256 }, knowledge: { mode: input.mode, local: input.mode === 'offline' && existsSync(join(staging, 'harness', knowledgeDirectory, 'index.json')) },
       files: [], sdkAdapter, runtimeAdapterSha256, sensitivePaths: ['config/seed/standalone.json', 'config/seed/environment.llm-api-key'],
     }
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
@@ -197,19 +198,20 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, actualImage.id, archiveSha256)
-    renameSync(partial, archive)
+    publishArchive(partial, archive)
+    published = true
     writeZipInstaller(out, 'agent', input.programRoot)
     writeFileSync(archive + '.sha256', `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     writeExportRecord(input.assetRoot, name, { manifest, sourceFiles: snapshot.files, omitted: snapshot.omitted, knowledge, dependencies: audit.agentReports }, input.evidenceDir)
     result = { archive, size: statSync(archive).size, sha256, manifest }
   } catch (error) {
-    rmSync(archive, { force: true })
-    rmSync(archive + '.sha256', { force: true })
+    if (published) {
+      rmSync(archive, { force: true })
+      rmSync(archive + '.sha256', { force: true })
+    }
     throw error
   } finally {
-    rmSync(staging, { recursive: true, force: true })
-    if (!runtime.archive) rmSync(imagePath, { force: true })
-    if (existsSync(partial)) rmSync(partial)
+    rmSync(temporary, { recursive: true, force: true })
     hooks.onProgress?.({ stage: 'cleanup', message: '本次导出的临时资产和半包已清理' })
   }
   hooks.onProgress?.({ stage: 'completed', message: '独立运行包已生成，临时资产已清理' })

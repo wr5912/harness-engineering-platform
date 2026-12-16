@@ -14,7 +14,7 @@ test('H03 合同目录在冷安装包中独立装载，维持既有摘要、漂�
   copyFileSync(manifest, join(root, 'package.json'))
   mkdirSync(join(root, 'contracts'))
   copyFileSync(new URL(target, manifest), join(root, target))
-  for (const path of ['lib', 'node_modules', 'platform/mcp/contracts.mts']) {
+  for (const path of ['lib', 'node_modules', 'packages/tooling/hep-deploy/platform-support/mcp/contracts.mts']) {
     assert.equal(existsSync(join(root, path)), false)
   }
   execFileSync(process.execPath, ['--input-type=module', '-e', `

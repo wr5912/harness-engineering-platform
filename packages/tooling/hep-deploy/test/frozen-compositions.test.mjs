@@ -140,7 +140,7 @@ test('打包终检用已准备的同批 H03 核对历史合同，冷源码无需
   const source = fileURLToPath(project)
   const { packages } = readProgramPluginCatalog(source)
   const plugin = nativeManagementPackages(source).find(node => node.id === 'H03')
-  const { buildSync } = createRequire(new URL('platform/plugin/package.json', project))('esbuild')
+  const { buildSync } = createRequire(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', project))('esbuild')
   const frozenSources = buildSync({ absWorkingDir: fileURLToPath(project), entryPoints: ['packages/tooling/hep-deploy/frozen-compositions.mts'],
     bundle: true, packages: 'external', platform: 'node', format: 'esm', write: false, metafile: true }).metafile.inputs
   const copy = (target, path) => {
@@ -195,7 +195,7 @@ test('打包终检用已准备的同批 H03 核对历史合同，冷源码无需
   { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' }, timeout: 10000 })
   assert.equal(cold.status, 0, cold.stderr || cold.error?.message)
 
-  symlinkSync(new URL('platform/plugin/node_modules', project), join(preparedProgram, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(new URL('packages/tooling/hep-deploy/platform-support/plugin/node_modules', project), join(preparedProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   const frozen = loadPackFrozenCompositions(preparedProgram)
   const archived = readFileSync(old.file)
   frozen.exportFrozenCompositionSource(data, entry.id)

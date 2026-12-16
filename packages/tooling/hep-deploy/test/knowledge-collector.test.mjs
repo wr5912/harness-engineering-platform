@@ -231,19 +231,19 @@ test('两仓 main 文档引用使用本包冻结快照，包括尚未提交的�
   const dataUrl = 'https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/research.md'
   const codeUrl = 'https://github.com/wr5912/harness-engineering-platform/blob/main/runtime/research/evaluation_contract.py'
   f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/AGENTS.md', `[资产归拢](${url})\n[研究方法](${dataUrl})\n[评测实现](${codeUrl})`)
-  f.write('harness-engineering-platform/runtime/research/compute-assets.md', '# 本次冻结版本的实际用法\n')
+  f.write('harness-engineering-platform/packages/host/hep-compute-variants/tools/compute-assets.md', '# 本次冻结版本的实际用法\n')
   f.write('manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/docs/research.md', '# 数据工作树当前尚未提交的内容\n')
-  f.write('harness-engineering-platform/runtime/research/evaluation_contract.py', 'raise RuntimeError("只读归档，不应执行")\n')
+  f.write('harness-engineering-platform/packages/host/hep-compute-variants/tools/evaluation_contract.py', 'raise RuntimeError("只读归档，不应执行")\n')
   const metadata = collectPlatformKnowledge(f.root)
   const index = JSON.parse(readFileSync(join(f.root, metadata.path), 'utf8'))
   assert.equal(index.missing.length, 0)
   assert.equal(index.sources[0].url, url)
-  assert.equal(index.sources[0].providedFrom, 'program/runtime/research/compute-assets.md')
+  assert.equal(index.sources[0].providedFrom, 'program/packages/host/hep-compute-variants/tools/compute-assets.md')
   assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/knowledge/offline', index.sources[0].path), 'utf8'), '# 本次冻结版本的实际用法\n')
   assert.equal(index.sources[1].url, dataUrl)
   assert.equal(index.sources[1].providedFrom, 'management/docs/research.md')
   assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/knowledge/offline', index.sources[1].path), 'utf8'), '# 数据工作树当前尚未提交的内容\n')
-  assert.equal(index.sources[2].providedFrom, 'program/runtime/research/evaluation_contract.py')
+  assert.equal(index.sources[2].providedFrom, 'program/packages/host/hep-compute-variants/tools/evaluation_contract.py')
   assert.equal(readFileSync(join(f.root, 'manager-workspace/harness-engineering-platform-data/knowledge/offline', index.sources[2].path), 'utf8'), 'raise RuntimeError("只读归档，不应执行")\n')
 })
 

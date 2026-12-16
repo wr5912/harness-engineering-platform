@@ -131,8 +131,8 @@ const roleInputs = {
     'packages/host/hep-assets/contracts/harness-runtime-config.ts',
     'packages/host/hep-assets/contracts/harness-preset-projection.ts',
     'packages/host/hep-context/contracts/redaction.ts',
-    'runtime/adapters/dsh-container/runtime-packages.mjs',
-    'runtime/adapters/dsh-container/profile-bundles.mts',
+    'packages/runtime/hep-business-runtime/adapter/runtime-packages.mjs',
+    'packages/runtime/hep-business-runtime/adapter/profile-bundles.mts',
   ],
   'native-mcp': [
     'packages/host/hep-mcp/src/group-server.ts',
@@ -145,8 +145,8 @@ const roleInputs = {
   ],
 }
 const adapterDirectories = {
-  managed: ['platform/plugin/src/business-control/'],
-  standalone: ['runtime/adapters/dsh-container/standalone/'],
+  managed: ['packages/tooling/hep-deploy/platform-support/plugin/src/business-control/'],
+  standalone: ['packages/runtime/hep-business-runtime/adapter/standalone/'],
   'native-mcp': [],
 }
 const sharedPackages = ['@modelcontextprotocol/client', 'jose', 'js-yaml', 'zod']

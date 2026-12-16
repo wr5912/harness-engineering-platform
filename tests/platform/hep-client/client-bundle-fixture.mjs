@@ -4,7 +4,7 @@ import { nativeManagementPackages } from '@harness-engineering-platform/hep-cont
 import { platformClientBuildOptions } from '../../../packages/client/hep-platform-client/build.mjs'
 
 export const programRoot = fileURLToPath(new URL('../../../', import.meta.url))
-export const pluginRoot = join(programRoot, 'platform/plugin')
+export const pluginRoot = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
 const plugins = nativeManagementPackages(programRoot)
 export const client = plugins.find(node => node.id === 'C01')
 

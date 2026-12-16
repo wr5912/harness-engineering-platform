@@ -10,7 +10,7 @@ const labels = { 'instance-io': '实例登记', 'evaluation-io': '评测存储' 
 export function programIoLayout(command: IoCommand, exportMap: Record<string, unknown> | undefined, present: (name: string) => boolean) {
   const target = exportMap?.['./' + command]
   const modern = 'apps/cli/' + command + '.mts'
-  const historical = 'platform/store/' + command + '-cli.mts'
+  const historical = 'packages/tooling/hep-deploy/platform-support/store/' + command + '-cli.mts'
   const label = labels[command]
   if (target === undefined) {
     if (present(modern) || present(contractName)) throw new Error(label + ' CLI 入口未声明')

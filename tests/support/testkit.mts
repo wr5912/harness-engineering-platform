@@ -55,7 +55,7 @@ function linkStagedPackage(installed: string, staged: string, stagedPackages: Re
 export async function linkPlatformFixtureModules(directory: string, stagedPackages: ReadonlyMap<string, string> = new Map()) {
   const { nativePlugins, pluginCatalogSourcePath, programToolPackages } = await import('../../packages/host/hep-context/contracts/plugin-catalog.ts')
   const program = fileURLToPath(new URL('../../', import.meta.url))
-  const plugin = join(program, 'platform/plugin')
+  const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin')
   const installed = join(plugin, 'node_modules'), modules = join(directory, 'node_modules')
   const scope = '@harness-engineering-platform', internal = join(modules, scope)
   mkdirSync(internal, { recursive: true })

@@ -63,7 +63,7 @@ export const forbiddenKey = /^(?:DSH_.+|XDG_.+|HOME|PATH|NODE_OPTIONS|BASH_ENV|E
 const inlineSecretKeys = new Set(['HEP_LLM_API_KEY', 'HEP_DATABASE_URL', 'HEP_DATABASE_BROWSER_URL', 'HEP_GATEWAY_SHARED_TOKEN'])
 const validPort = (value: string) => /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535
 const require = createRequire(process.env.HARNESS_PROGRAM_ROOT && isAbsolute(process.env.HARNESS_PROGRAM_ROOT)
-  ? join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/package.json') : new URL('../../../../platform/plugin/package.json', import.meta.url))
+  ? join(process.env.HARNESS_PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support/plugin/package.json') : new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 
 function httpUrl(value: string) {
   try {

@@ -104,7 +104,7 @@ test('慢 Git 查询期间事件循环继续处理心跳，取消后终止查询
   await assert.rejects(pending, /abort/i)
 })
 
-const adapter = new URL('runtime/adapters/dsh-container/', program).pathname
+const adapter = new URL('packages/runtime/hep-business-runtime/adapter/', program).pathname
 const yaml = createRequire(new URL('packages/host/hep-assets/package.json', program))('js-yaml')
 const id = 'EXP-alpha-001-raaaaaaaaaaaa'
 const write = (root, path, text) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), text) }
@@ -259,7 +259,7 @@ test('旧 Experiment Run 来源明确拒绝，并要求迁移到 business 来源
   const f = businessFixture(t)
   const service = mkdtempSync(join(tmpdir(), 'business-run-service-'))
   t.after(() => rmSync(service, { recursive: true, force: true }))
-  symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT, 'platform'), join(service, 'platform'), 'dir')
+  symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support'), join(service, 'packages/tooling/hep-deploy/platform-support'), 'dir')
   const before = workspaceSnapshot(f.root)
   const run = spawnSync(process.execPath, [join(adapter, 'run-record.mts'), '--repo', f.root, 'init', '--source', 'experiment:' + id,
     '--source-ref', f.ref, '--case', 'U-BASIC-001', '--executor', 'api'], { encoding: 'utf8' })

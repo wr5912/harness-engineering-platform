@@ -45,8 +45,8 @@ const nativeClient = clientNode.directory + '/lib/client.js'
 const nativeMcp = mcpNode.directory + '/lib/index.js'
 const nativeDeliveryWorker = deliveryNode.directory + '/lib/worker.js'
 const nativeSdkWorker = sdkNode.directory + '/lib/worker.js'
-const nativeBusiness = 'platform/plugin/business/packages/hep-business-runtime/lib/index.js'
-const runtimeProjectionFile = 'platform/plugin/lib/business-runtime-dependencies.json'
+const nativeBusiness = 'packages/tooling/hep-deploy/platform-support/plugin/business/packages/hep-business-runtime/lib/index.js'
+const runtimeProjectionFile = 'packages/tooling/hep-deploy/platform-support/plugin/lib/business-runtime-dependencies.json'
 const deployManifest = 'packages/tooling/hep-deploy/package.json'
 const platformBuilder = 'packages/tooling/hep-deploy/build/platform-bundles.mts'
 
@@ -56,8 +56,8 @@ function fixture(t, { target = 'support-host-context.js', initialBusy = [], afte
   t.after(() => rmSync(programRoot, { recursive: true, force: true }))
   const write = (path, value) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, value) }
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-update-test', legacyRoots: [] }))
-  write(join(programRoot, 'platform/plugin/src/index.ts'), 'source')
-  write(join(programRoot, 'platform/plugin/package.json'), '{"name":"@harness-engineering-platform/harness-platform","exports":{}}')
+  write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts'), 'source')
+  write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), '{"name":"@harness-engineering-platform/harness-platform","exports":{}}')
   write(join(programRoot, deployManifest), JSON.stringify({ exports: { './platform-bundles': './build/platform-bundles.mts' } }))
   write(join(programRoot, platformBuilder), 'export {}\n')
   const selected = [clientNode, mcpNode]
@@ -67,12 +67,12 @@ function fixture(t, { target = 'support-host-context.js', initialBusy = [], afte
     source: directory + '/src/' + (node.id === 'C01' ? 'client.tsx' : 'index.ts'),
     output: directory + '/lib/' + (node.id === 'C01' ? 'client.js' : 'index.js') }))
   const packages = Object.fromEntries(nodes.map(({ package: name }, i) => [name, selected[i].directory]))
-  write(join(programRoot, 'platform/plugin/catalog.json'), JSON.stringify({ nodes, packages }))
+  write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), JSON.stringify({ nodes, packages }))
   write(join(programRoot, nativeClient), 'old-client')
   write(join(programRoot, clientNode.directory, 'lib/index.js'), 'old-client-loader')
   if (target !== 'mcp.js') write(join(programRoot, nativeMcp), 'old-mcp')
-  const live = join(programRoot, target.includes('/') ? target : 'platform/plugin/lib/' + target); write(live, 'old-code')
-  mkdirSync(join(programRoot, 'platform/plugin/lib'), { recursive: true })
+  const live = join(programRoot, target.includes('/') ? target : 'packages/tooling/hep-deploy/platform-support/plugin/lib/' + target); write(live, 'old-code')
+  mkdirSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib'), { recursive: true })
   const state = { pid: 123, birth: 'birth', programRoot, dataRoot, url: 'http://127.0.0.1:18120/hep/', host: '127.0.0.1', port: 18120, log: 'log', phase: 'running', detached: true }
   const events = []; let inspections = 0, verifications = 0
   let generation = 0
@@ -136,11 +136,11 @@ test('更新预览只核对，不创建stage、构建、启停或改制品', asy
 })
 
 function stageManagementFixture(f, additionalArtifacts = {}) {
-  const build = f.services.build, lib = join(f.programRoot, 'platform/plugin/lib')
+  const build = f.services.build, lib = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib')
   const directory = 'packages/host/hep-branding', name = 'hep-branding'
   const pkg = '@harness-engineering-platform/hep-branding'
   const source = directory + '/src/index.ts', output = directory + '/lib/index.js'
-  const catalog = join(f.programRoot, 'platform/plugin/catalog.json')
+  const catalog = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
   const previous = JSON.parse(readFileSync(catalog, 'utf8'))
   writeFileSync(catalog, JSON.stringify({ packages: { ...previous.packages, [pkg]: directory }, nodes: [...previous.nodes, { id: 'H13', name, package: pkg, source, output }] }))
   const pluginSource = join(f.programRoot, source), target = join(f.programRoot, output)
@@ -152,7 +152,7 @@ function stageManagementFixture(f, additionalArtifacts = {}) {
     assert.equal(options.managementOnly, true)
     const entries = await build(options, stage, inspection)
     const manifest = join(stage, 'composition-source-index.json')
-    writeFileSync(manifest, JSON.stringify({ artifacts: [{ path: 'platform/plugin/lib/support-host-context.js', sha256: sha256File(entries[0].source) }] }))
+    writeFileSync(manifest, JSON.stringify({ artifacts: [{ path: 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-host-context.js', sha256: sha256File(entries[0].source) }] }))
     const drivers = driverNames.map(name => {
       const source = join(stage, 'artifacts', name)
       mkdirSync(join(source, '..'), { recursive: true })
@@ -189,14 +189,14 @@ test('现行管理更新拒绝重新引用仍可解析的兼容聚合出口，�
   const staged = stageManagementFixture(f, { [nativeMcp]: `export { fixture } from ${JSON.stringify(legacy)}` })
   prepareCurrentCatalog(f, staged.catalog)
   const liveMcp = join(f.programRoot, nativeMcp)
-  const libDir = join(f.programRoot, 'platform/plugin/lib')
+  const libDir = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib')
   const dependency = join(f.programRoot, 'packages/host/hep-mcp/node_modules/@harness-engineering-platform')
   mkdirSync(dependency, { recursive: true })
   symlinkSync(join(libDir, '..'), join(dependency, 'harness-platform'), 'dir')
   writeFileSync(join(libDir, '../package.json'), JSON.stringify({ name: scope, exports: { './host-context': './lib/support-host-context.js' } }))
   writeFileSync(f.live, legacyCode)
   writeFileSync(join(libDir, 'composition-source-index.json'), JSON.stringify({
-    artifacts: [{ path: 'platform/plugin/lib/support-host-context.js', sha256: sha256File(f.live) }],
+    artifacts: [{ path: 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-host-context.js', sha256: sha256File(f.live) }],
   }))
   assert.equal(createRequire(liveMcp).resolve(legacy), f.live)
   await assert.rejects(updatePlatform({ ...f.options, managementOnly: true }, f.services), error =>
@@ -209,7 +209,7 @@ test('现行管理更新拒绝重新引用仍可解析的兼容聚合出口，�
 test('仅管理平台更新在共享制品变化时受管重启，保留业务产物与 Profile', async t => {
   const f = fixture(t)
   const native = stageManagementFixture(f)
-  const runtime = join(f.programRoot, 'platform/plugin/lib/model-runtime.js')
+  const runtime = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-runtime.js')
   writeFileSync(runtime, 'old-model-runtime')
   const profile = join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform')
   mkdirSync(profile, { recursive: true })
@@ -219,7 +219,7 @@ test('仅管理平台更新在共享制品变化时受管重启，保留业务�
   assert.equal(report.status, 'applied')
   assert.equal(report.activation, 'managed-restart')
   assert.deepEqual(f.events, ['build', 'stop', 'start', 'verify'])
-  assert.deepEqual(report.changed, ['platform/plugin/lib/support-host-context.js', 'platform/plugin/lib/composition-source-index.json', native.output])
+  assert.deepEqual(report.changed, ['packages/tooling/hep-deploy/platform-support/plugin/lib/support-host-context.js', 'packages/tooling/hep-deploy/platform-support/plugin/lib/composition-source-index.json', native.output])
   assert.equal(readFileSync(native.target, 'utf8'), 'new-branding')
   assert.equal(readFileSync(runtime, 'utf8'), 'old-model-runtime')
   assert.equal(readFileSync(userPatch, 'utf8'), 'old-profile')
@@ -228,15 +228,15 @@ test('仅管理平台更新在共享制品变化时受管重启，保留业务�
 test('全量更新把旧聚合文件和业务目录移出活动根，并在启动验证失败时恢复', async t => {
   for (const failVerify of [true, false]) {
     const f = fixture(t, { failVerify })
-    const catalogPath = join(f.programRoot, 'platform/plugin/catalog.json')
+    const catalogPath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
     const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
     catalog.nodes.find(node => node.id === 'H03').ownership = { retiredAggregateExports: {
       './mcp-services': './lib/support-mcp-services.js', './mcp-configuration': './lib/support-mcp-configuration.js',
     } }
     catalog.nodes.find(node => node.id === 'C01').ownership = { retiredAggregateExports: { './browser': './lib/support-browser.js' } }
     writeFileSync(catalogPath, JSON.stringify(catalog))
-    const oldPaths = ['platform/plugin/lib/mcp.js', 'platform/plugin/lib/support-mcp-services.js',
-      'platform/plugin/lib/support-mcp-configuration.js', 'platform/plugin/lib/support-browser.js', 'platform/plugin/business/host/dist/runtime.js']
+    const oldPaths = ['packages/tooling/hep-deploy/platform-support/plugin/lib/mcp.js', 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-mcp-services.js',
+      'packages/tooling/hep-deploy/platform-support/plugin/lib/support-mcp-configuration.js', 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-browser.js', 'packages/tooling/hep-deploy/platform-support/plugin/business/host/dist/runtime.js']
     for (const path of oldPaths) {
       const file = join(f.programRoot, path)
       mkdirSync(join(file, '..'), { recursive: true })
@@ -254,7 +254,7 @@ test('全量更新把旧聚合文件和业务目录移出活动根，并在启�
       assert.equal(report.activation, 'managed-restart')
       for (const path of oldPaths) {
         assert.equal(existsSync(join(f.programRoot, path)), false)
-        const relative = path.slice('platform/plugin/'.length)
+        const relative = path.slice('packages/tooling/hep-deploy/platform-support/plugin/'.length)
         assert.equal(readFileSync(join(report.stage, 'retired', relative), 'utf8'), 'previous-runtime')
       }
     }
@@ -264,20 +264,20 @@ test('全量更新把旧聚合文件和业务目录移出活动根，并在启�
 
 test('管理更新在检查平台前拒绝 H14 缺少的退役源，历史同根文件仍可用', async t => {
   const f = fixture(t)
-  const catalogPath = join(f.programRoot, 'platform/plugin/catalog.json')
+  const catalogPath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
   const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
   const declared = readProgramPluginCatalog(sourceProgram)
   const h14 = declared.nodes.find(node => node.id === 'H14')
   catalog.nodes.push(h14)
   catalog.packages[h14.package] = declared.packages[h14.package]
   writeFileSync(catalogPath, JSON.stringify(catalog))
-  const output = join(f.programRoot, h14.output), retired = 'platform/store/engineering.mts'
+  const output = join(f.programRoot, h14.output), retired = 'packages/tooling/hep-deploy/platform-support/store/engineering.mts'
   const historicalSource = join(f.programRoot, retired)
   const oldFactory = (input, loader = 'return import(pathToFileURL(join(rawRoot, file)).href);') => `
     import { join } from 'node:path';
     import { pathToFileURL } from 'node:url';
     async function createPlatformPersistence(scope) {
-      const rawRoot = join(scope().programRoot, 'platform/store');
+      const rawRoot = join(scope().programRoot, 'packages/tooling/hep-deploy/platform-support/store');
       function importStore(file) { ${loader} }
       const result = await Promise.all([${input}]);
       return result;
@@ -325,18 +325,18 @@ test('管理更新在启停前检查候选 H05 制品的退役引用', async t =
     const loader = join(f.programRoot, node.output)
     const modules = join(f.programRoot, directory, 'node_modules/@harness-engineering-platform')
     mkdirSync(modules, { recursive: true })
-    symlinkSync(join(f.programRoot, 'platform/plugin'), join(modules, 'harness-platform'), 'dir')
+    symlinkSync(join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin'), join(modules, 'harness-platform'), 'dir')
     mkdirSync(join(loader, '..'), { recursive: true })
     writeFileSync(join(f.programRoot, directory, 'package.json'), JSON.stringify({ name: node.package, type: 'module', exports: { '.': './lib/index.js' } }))
     writeFileSync(loader, oldBytes, { mode: 0o640 })
     const compatible = mode === '旧兼容出口仍可解析'
-    const packagePath = join(f.programRoot, 'platform/plugin/package.json')
+    const packagePath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
     if (compatible) {
       const manifest = JSON.parse(readFileSync(packagePath, 'utf8'))
       const target = node.ownership.retiredAggregateExports['./engineering-services']
       manifest.exports = { ...manifest.exports, './engineering-services': target }
       writeFileSync(packagePath, JSON.stringify(manifest))
-      const legacy = join(f.programRoot, 'platform/plugin', target)
+      const legacy = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', target)
       writeFileSync(legacy, 'export const run = () => undefined\n')
       assert.equal(createRequire(loader).resolve(retired), legacy)
     } else assert.throws(() => createRequire(loader).resolve(retired), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
@@ -362,11 +362,11 @@ test('客户端热更新只替换 C01，管理更新负责退役旧浏览器制�
   for (const mode of ['client', 'management', 'negative']) {
     const f = fixture(t, mode === 'client' ? { target: nativeClient } : {})
     if (mode !== 'client') stageManagementFixture(f)
-    const catalogFile = join(f.programRoot, 'platform/plugin/catalog.json')
+    const catalogFile = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
     const catalog = JSON.parse(readFileSync(catalogFile, 'utf8'))
     catalog.nodes.find(node => node.id === 'C01').ownership = { retiredAggregateExports: { './browser': './lib/support-browser.js' } }
     writeFileSync(catalogFile, JSON.stringify(catalog))
-    const previous = join(f.programRoot, 'platform/plugin/lib/support-browser.js')
+    const previous = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-browser.js')
     writeFileSync(previous, 'old browser support')
     if (mode === 'negative') {
       const build = f.services.build
@@ -390,7 +390,7 @@ test('客户端热更新只替换 C01，管理更新负责退役旧浏览器制�
 })
 
 test('停止期间有并行写入的退役文件保持原样，当前制品不被覆盖', async t => {
-  const f = fixture(t), target = join(f.programRoot, 'platform/plugin/lib/mcp.js')
+  const f = fixture(t), target = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp.js')
   writeFileSync(target, 'previous-runtime')
   const lifecycle = f.services.lifecycle
   f.services.lifecycle = async action => {
@@ -426,7 +426,7 @@ test('仅管理平台更新拒绝清单外制品和不匹配的摘要，不启�
     const build = f.services.build
     f.services.build = async (...args) => {
       const entries = await build(...args)
-      if (variant === 'unexpected') entries.push({ source: entries[0].source, target: join(f.programRoot, 'platform/plugin/lib/model-runtime.js') })
+      if (variant === 'unexpected') entries.push({ source: entries[0].source, target: join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-runtime.js') })
       if (variant === 'changed') writeFileSync(entries[0].source, 'changed')
       if (variant === 'missing-native') entries.pop()
       if (variant === 'misplaced-native') entries.at(-1).source = entries[0].source
@@ -440,8 +440,8 @@ test('仅管理平台更新拒绝清单外制品和不匹配的摘要，不启�
 
 test('本机更新在构建前核对旧聚合索引，缺件或摘要变化无法作为回退', async t => {
   const f = fixture(t)
-  const index = join(f.programRoot, 'platform/plugin/lib/composition-source-index.json')
-  const path = 'platform/plugin/lib/support-host-context.js'
+  const index = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/composition-source-index.json')
+  const path = 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-host-context.js'
   writeFileSync(index, JSON.stringify({ artifacts: [{ path, sha256: sha256File(f.live) }] }))
   assert.equal((await updatePlatform({ ...f.options, managementOnly: true, dryRun: true }, f.services)).status, 'planned')
 
@@ -521,7 +521,7 @@ async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relate
     writeFileSync(join(f.programRoot, manifestPath), manifest)
     const loader = join(f.programRoot, node.output)
     const installed = newOutput ? join(f.programRoot, directory, newOutput) : undefined
-    const previous = retired.map(path => ({ destination: path, file: join(f.programRoot, 'platform/plugin', path) }))
+    const previous = retired.map(path => ({ destination: path, file: join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path) }))
     writeFileSync(loader, 'old loader')
     for (const { destination, file } of previous) writeFileSync(file, destination, { mode: 0o640 })
     const lifecycle = f.services.lifecycle
@@ -604,7 +604,7 @@ test('本机完整和管理更新在旧 H11 无法解析退役出口时拒绝构
   const declared = readProgramPluginCatalog(sourceProgram)
   const h11 = declared.nodes.find(node => node.id === 'H11')
   const directory = declared.packages[h11.package]
-  const catalogPath = join(f.programRoot, 'platform/plugin/catalog.json')
+  const catalogPath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
   const catalog = JSON.parse(readFileSync(catalogPath))
   catalog.nodes.push(h11)
   catalog.packages[h11.package] = directory
@@ -613,7 +613,7 @@ test('本机完整和管理更新在旧 H11 无法解析退役出口时拒绝构
   const aggregate = '@harness-engineering-platform/harness-platform'
   const subpath = './assistant-tools-services'
   const specifier = aggregate + subpath.slice(1)
-  const aggregateRoot = join(f.programRoot, 'platform/plugin')
+  const aggregateRoot = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   const retired = join(aggregateRoot, h11.ownership.retiredAggregateExports[subpath])
   const retiredBytes = 'export const createAssistant = () => null'
   const loader = join(f.programRoot, h11.output)
@@ -648,7 +648,7 @@ test('本机完整和管理更新在旧 H11 无法解析退役出口时拒绝构
   writeFileSync(loader, `// import ${JSON.stringify(specifier)}\nconst note = ${JSON.stringify(legacyBytes)}`)
   const preview = await updatePlatform({ ...f.options, managementOnly: true, dryRun: true }, f.services)
   assert.equal(preview.status, 'planned')
-  assert.ok(preview.changed.includes('platform/plugin/' + h11.ownership.retiredAggregateExports[subpath].slice(2)))
+  assert.ok(preview.changed.includes('packages/tooling/hep-deploy/platform-support/plugin/' + h11.ownership.retiredAggregateExports[subpath].slice(2)))
   assert.deepEqual(f.events, [])
 })
 
@@ -702,7 +702,7 @@ test('构建期间并行制品修改保留原样，不被更新覆盖', async t 
 
 test('独立运行适配源码在受管构建期间变化会阻止更新启停', async t => {
   const f = fixture(t), build = f.services.build
-  const directory = join(f.programRoot, 'runtime/adapters/dsh-container/standalone')
+  const directory = join(f.programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone')
   mkdirSync(directory, { recursive: true })
   const source = join(directory, 'bootstrap.mts')
   writeFileSync(source, 'export const version = 1')
@@ -719,8 +719,8 @@ test('独立运行适配源码在受管构建期间变化会阻止更新启停',
 test('已登记扩展的程序源码在构建期间变化时拒绝应用', async t => {
   const f = fixture(t), build = f.services.build
   const entries = join(f.programRoot, 'platform/extensions/entries.json')
-  const moduleDirectory = join(f.programRoot, 'platform/mcp/fixture-module')
-  const entry = 'platform/mcp/fixture-module/build.mjs'
+  const moduleDirectory = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/mcp/fixture-module')
+  const entry = 'packages/tooling/hep-deploy/platform-support/mcp/fixture-module/build.mjs'
   const source = join(moduleDirectory, 'implementation.mjs')
   mkdirSync(join(entries, '..'), { recursive: true })
   mkdirSync(moduleDirectory, { recursive: true })
@@ -763,7 +763,7 @@ test('工作区显式扩展入口从所属目录构建并纳入并行变化检�
 
 test('源码或stage在准备期间变化时拒绝应用，不停止平台', async t => {
   const f = fixture(t), build = f.services.build
-  f.services.build = async (...args) => { const entries = await build(...args); writeFileSync(join(f.programRoot, 'platform/plugin/src/index.ts'), 'parallel-source'); return entries }
+  f.services.build = async (...args) => { const entries = await build(...args); writeFileSync(join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts'), 'parallel-source'); return entries }
   await assert.rejects(updatePlatform(f.options, f.services), /构建期间变化/)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, ['build'])
   const stageCase = fixture(t), stageBuild = stageCase.services.build, inspect = stageCase.services.inspect
@@ -821,13 +821,13 @@ test('MCP 管理插件定向热更新校验原制品摘要，失败时重新装�
   const h03 = join(f.programRoot, mcpNode.directory)
   const packageName = '@harness-engineering-platform/hep-mcp'
   const sdkPackage = '@modelcontextprotocol/client', serverPackage = '@modelcontextprotocol/server', sdkVersion = '2.0.0'
-  const platformManifest = join(f.programRoot, 'platform/plugin/package.json')
-  const catalogPath = join(f.programRoot, 'platform/plugin/catalog.json')
+  const platformManifest = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
+  const catalogPath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
   const coldContracts = ['native-client-loader', 'mcp-configuration-scope']
   const legacySupports = ['runtime-mcp-client', 'mcp-workspace']
   const platform = JSON.parse(readFileSync(platformManifest, 'utf8'))
   const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
-  catalog.packages[platform.name] = 'platform/plugin'
+  catalog.packages[platform.name] = 'packages/tooling/hep-deploy/platform-support/plugin'
   writeFileSync(catalogPath, JSON.stringify(catalog))
   const transport = ['http', 'openapi-http', 'client-http']
   const bundle = [...transport, 'client-core', 'group-server', 'platform-gateway', 'discovery']
@@ -846,7 +846,7 @@ test('MCP 管理插件定向热更新校验原制品摘要，失败时重新装�
   writeFileSync(join(f.programRoot, 'package.json'), JSON.stringify({ dependencies: { [packageName]: '0.1.0' } }))
   writeFileSync(join(f.programRoot, clientNode.directory, 'package.json'), '{}')
   for (const [dependency, expectedVersion] of [['undici', version], [sdkPackage, sdkVersion], [serverPackage, sdkVersion]]) {
-    const directory = join(f.programRoot, 'platform/plugin/node_modules', dependency)
+    const directory = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', dependency)
     mkdirSync(directory, { recursive: true })
     writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: dependency, version: expectedVersion, exports: './index.js' }))
     writeFileSync(join(directory, 'index.js'), '')
@@ -866,15 +866,15 @@ test('MCP 管理插件定向热更新校验原制品摘要，失败时重新装�
   writeFileSync(clientCore, legacySupports.map(name => `import '${platform.name}/${name}'`).join('\n'))
   for (const name of legacySupports) {
     await rejectMissing(name)
-    writeFileSync(join(f.programRoot, 'platform/plugin/lib', 'support-' + name + '.js'), 'export {}')
+    writeFileSync(join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib', 'support-' + name + '.js'), 'export {}')
   }
   writeFileSync(clientCore, 'export {}')
-  for (const name of legacySupports) rmSync(join(f.programRoot, 'platform/plugin/lib', 'support-' + name + '.js'))
+  for (const name of legacySupports) rmSync(join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib', 'support-' + name + '.js'))
   const discovery = join(h03, 'lib/discovery.js')
   rmSync(discovery)
   await rejectMissing('discovery')
   writeFileSync(discovery, 'export {}')
-  const serverManifest = join(f.programRoot, 'platform/plugin/node_modules', serverPackage, 'package.json')
+  const serverManifest = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', serverPackage, 'package.json')
   const installedServer = readFileSync(serverManifest, 'utf8')
   writeFileSync(serverManifest, JSON.stringify({ ...JSON.parse(installedServer), version: '1.0.0' }))
   await rejectMissing(serverPackage)
@@ -913,12 +913,12 @@ function businessRuntimeFixture(t, overrides) {
   const sha = value => createHash('sha256').update(value).digest('hex')
   const artifact = { scope: 'business-runtime', path: prepared, baseSha256: sha('old-code') }
   const projection = join(f.programRoot, runtimeProjectionFile), evidence = join(f.programRoot, 'business-runtime-dependencies.json')
-  const manager = join(f.programRoot, 'platform/plugin/lib/mcp-manager.js')
+  const manager = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js')
   writeFileSync(manager, 'preserve-shared-mcp')
   function writeProjection(path, runtime) {
     writeFileSync(path, JSON.stringify({ schemaVersion: 1, artifacts: [
       { artifact: 'mcp-manager.js', sha256: sha256File(manager), imports: [] },
-      { artifact: '../' + nativeBusiness.slice('platform/plugin/'.length), sha256: sha256File(runtime), imports: ['node:fs'] },
+      { artifact: '../' + nativeBusiness.slice('packages/tooling/hep-deploy/platform-support/plugin/'.length), sha256: sha256File(runtime), imports: ['node:fs'] },
     ] }))
   }
   writeProjection(projection, f.live); writeProjection(evidence, prepared)
@@ -934,7 +934,7 @@ test('业务 Runtime 制品和依赖投影同时写入回读，现有进程继�
   assert.deepEqual(report.artifact, { target: nativeBusiness, baseSha256: f.artifact.baseSha256, candidateSha256: f.sha('new-code') })
   assert.equal(existsSync(join(f.programRoot, '.hep/state/platform-updates')), false)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, [])
-  const otherPaths = ['index.js', 'mcp.js', 'mcp-manager.js', 'composition-source-index.json'].map(name => join(f.programRoot, 'platform/plugin/lib', name))
+  const otherPaths = ['index.js', 'mcp.js', 'mcp-manager.js', 'composition-source-index.json'].map(name => join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib', name))
   for (const path of otherPaths) writeFileSync(path, 'preserve-shared-mcp')
   const applied = await updatePlatform(f.options, f.services)
   assert.equal(applied.status, 'applied'); assert.equal(applied.activation, 'next-instance-reload'); assert.equal(applied.activityChecked, false)
@@ -1053,7 +1053,7 @@ test('显式客户端更新保留并行数据扩展与服务端制品，不激�
   const f = fixture(t, { target: nativeClient, initialBusy: busy, afterBuildBusy: busy }), build = f.services.build, inspect = f.services.inspect
   const preview = await updatePlatform({ ...f.options, clientOnly: true, dryRun: true }, f.services)
   assert.equal(preview.status, 'planned'); assert.deepEqual(preview.busy, busy); assert.deepEqual(f.events, [])
-  const source = join(f.options.dataRoot, 'mcp/src/index.ts'), server = join(f.programRoot, 'platform/plugin/lib/index.js')
+  const source = join(f.options.dataRoot, 'mcp/src/index.ts'), server = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/index.js')
   mkdirSync(join(source, '..'), { recursive: true }); writeFileSync(source, 'old-extension'); writeFileSync(server, 'old-server')
   writeFileSync(join(f.options.dataRoot, 'workspace.json'), JSON.stringify({ extensions: [{ path: 'mcp' }] }))
   f.services.inspect = async (...args) => ({ ...await inspect(...args), pendingActivation: true })
@@ -1090,7 +1090,7 @@ test('客户端构建后拒绝装配、资源或启动诊断源码已变化的�
     const f = fixture(t, { target: nativeClient }), build = f.services.build
     const write = (file, value) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, value) }
     const name = value => `@harness-engineering-platform/${value}`
-    const catalogFile = join(f.programRoot, 'platform/plugin/catalog.json'), catalog = JSON.parse(readFileSync(catalogFile, 'utf8'))
+    const catalogFile = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), catalog = JSON.parse(readFileSync(catalogFile, 'utf8'))
     for (const [id, nodeName] of [['H06', 'hep-evaluation'], ['H12', 'hep-web']]) {
       const directory = `packages/host/${nodeName}`, pkg = name(nodeName)
       catalog.nodes.push({ id, name: nodeName, package: pkg, source: `${directory}/src/index.ts`, output: `${directory}/lib/index.js` })
@@ -1153,16 +1153,16 @@ test('H09 有在途 SDK 操作时，单独更新独立 Worker 也不能一并退
   const busy = [{ kind: 'sdk', id: 'sdk-running', state: 'running' }]
   const f = fixture(t, { target: nativeSdkWorker, initialBusy: busy, afterBuildBusy: busy })
   const declared = readProgramPluginCatalog(sourceProgram)
-  const catalogPath = join(f.programRoot, 'platform/plugin/catalog.json')
+  const catalogPath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
   const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
   catalog.nodes.find(node => node.id === 'H09').ownership = declared.nodes.find(node => node.id === 'H09').ownership
   writeFileSync(catalogPath, JSON.stringify(catalog))
-  const retired = join(f.programRoot, 'platform/plugin/lib/sdk-worker.js')
+  const retired = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/sdk-worker.js')
   writeFileSync(retired, 'old aggregate worker', { mode: 0o640 })
   const report = await updatePlatform(f.options, f.services)
   assert.equal(report.status, 'busy')
   assert.equal(report.activation, 'none')
-  assert.deepEqual(report.changed, [nativeSdkWorker, 'platform/plugin/lib/sdk-worker.js'])
+  assert.deepEqual(report.changed, [nativeSdkWorker, 'packages/tooling/hep-deploy/platform-support/plugin/lib/sdk-worker.js'])
   assert.deepEqual(f.events, ['build'])
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
   assert.equal(readFileSync(retired, 'utf8'), 'old aggregate worker')
@@ -1234,10 +1234,10 @@ test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核
     write(join(dataRoot, previous, 'package.json'), '{"name":"fixture-extension","type":"module"}\n')
     if (failure === 'occupied-cache') write(nextPlugin, 'parallel extension')
     mkdirSync(join(dataRoot, 'mcp/compositions'), { recursive: true })
-    mkdirSync(join(programRoot, 'platform/plugin/node_modules'), { recursive: true })
-    write(join(programRoot, 'platform/profile/package.json'), '{}\n')
-    write(join(programRoot, 'platform/profile/pnpm-workspace.yaml'), 'packages: []\n')
-    write(join(programRoot, 'platform/profile/cordis.patch.yml'), '# fixture\n')
+    mkdirSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), { recursive: true })
+    write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), '{}\n')
+    write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/pnpm-workspace.yaml'), 'packages: []\n')
+    write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'), '# fixture\n')
     write(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-update-test',
       legacyRoots: [], extensions: [{ id, path: 'mcp', entry }] }))
     write(join(dataRoot, entry), `import { mkdirSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
@@ -1333,7 +1333,7 @@ test('原地构建与stage相同但尚未激活时仍定向重载；在途任务
 
 test('应用后核验失败恢复旧制品和原启动参数，不改源码或数据', async t => {
   const f = fixture(t, { failVerify: true })
-  const programSource = join(f.programRoot, 'platform/plugin/src/index.ts')
+  const programSource = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts')
   const sourceDigest = sha256File(programSource)
   const workspace = join(f.options.dataRoot, 'workspace.json')
   const workspaceDigest = sha256File(workspace)

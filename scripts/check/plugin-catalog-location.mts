@@ -3,7 +3,7 @@ import { posix, resolve } from 'node:path'
 import { pluginCatalogSourcePath } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import type { Context, Finding } from './types.mts'
 
-export const historicalPluginCatalog = 'platform/plugin/catalog.json'
+export const historicalPluginCatalog = 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'
 export const pluginCatalogPackage = '@harness-engineering-platform/hep-context'
 export const pluginCatalogExport = './plugin-catalog-data'
 const catalogOwner = posix.dirname(posix.dirname(pluginCatalogSourcePath))

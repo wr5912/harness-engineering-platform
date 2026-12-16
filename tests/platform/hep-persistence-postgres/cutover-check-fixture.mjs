@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 
-const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 const cli = fileURLToPath(new URL('../../../apps/cli/hep.mts', import.meta.url))
 
 async function verifyReadLock(admin, workspace, instance, launch) {

@@ -8,7 +8,7 @@ import { platformTestDependency } from './platform-dependencies.mjs'
 const { build } = await platformTestDependency('esbuild')
 
 export const programRoot = fileURLToPath(new URL('../../../', import.meta.url))
-export const pluginRoot = join(programRoot, 'platform/plugin')
+export const pluginRoot = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
 
 export async function buildMcpFixture(directory, contents, { define, alias } = {}) {
   await linkPlatformFixtureModules(directory)

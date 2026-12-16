@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { delimiter, join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeAppliedPlatform } from './applied-platform-prepare.mts'
-import { requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { requireLayout, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { executablePath, runtimeEnvironment, type RuntimeRequest } from '../../../host/hep-context/contracts/runtime-environment.ts'
 import { workspaceExtensionPaths, type WorkspaceExtensionPaths } from '../extensions/entries.mts'
 import { migrateNativeProfileReferences } from '../native-profile-references.mts'
@@ -21,7 +21,7 @@ import { renderProfile } from './rendered-profile.mts'
 import { runtimeDsh } from './runtime-dsh.mts'
 
 const profileTemplates = ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml'] as const
-const packageSources = ['runtime/adapters/dsh-container/source.lock.json', 'platform/plugin/pnpm-lock.yaml', 'platform/profile/package.json']
+const packageSources = ['packages/runtime/hep-business-runtime/adapter/source.lock.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'packages/tooling/hep-deploy/platform-support/profile/package.json']
 const deployEntry = 'packages/tooling/hep-deploy/cli.mts'
 const isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() === true
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
@@ -79,7 +79,7 @@ function resolvedExtensions(context: PrepareContext, workspace: WorkspaceDescrip
 }
 
 function loadTemplate(programRoot: string, name: typeof profileTemplates[number]) {
-  const file = join(programRoot, 'platform/profile', name)
+  const file = join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile', name)
   try { return readFileSync(file, 'utf8') }
   catch { throw new Error(`缺少平台 Profile 模板：${file}`) }
 }
@@ -88,7 +88,7 @@ function rendered(programRoot: string, dataRoot: string, extensions: ProfileExte
   const templates = Object.fromEntries(profileTemplates.map(name => [name, loadTemplate(programRoot, name)])) as Record<typeof profileTemplates[number], string>
   const knowledge = join(dataRoot, 'knowledge/offline/index.json')
   return renderProfile({ templates,
-    webserverPath: join(targetProgramRoot, 'runtime/adapters/dsh-web/lib/platform-webserver.mjs'),
+    webserverPath: join(targetProgramRoot, 'apps/web/dsh-adapter/lib/platform-webserver.mjs'),
     extensions: extensions.map(({ id, output }) => ({ id, path: join(output, 'plugin.js') })),
     knowledgeIndex: isFile(knowledge) ? knowledge : null,
     manifestSource: manifestPath === undefined ? undefined : existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : null,
@@ -159,7 +159,7 @@ function prepareDependencies(context: PrepareContext, options: PrepareOptions, v
   if (options.offline) { console.log('离线模式：使用已安装的 Profile 依赖。'); return }
   if (migrated) return
   const pnpm = options.nativePnpm || context.env.HEP_PNPM || executablePath('pnpm', context.env)
-  const tools = join(context.programRoot, 'platform/bin')
+  const tools = join(context.programRoot, 'packages/tooling/hep-deploy/platform-support/bin')
   const path = (context.env.PATH ?? '').split(delimiter).filter(entry => entry && entry !== tools)
   const env = runtimeEnvironment(context, { ...context.env, HEP_PNPM: pnpm, PATH: [tools, ...path].join(delimiter),
     npm_config_manage_package_manager_versions: 'false' })
@@ -190,7 +190,7 @@ function installedExtensions(context: PrepareContext, manifest: { workspace?: un
 
 function applyProfile(context: PrepareContext, files: Partial<ReturnType<typeof renderProfile>>, extensions: ResolvedExtension[]) {
   const { programRoot, dataRoot, profile, node, env } = context
-  for (const extension of extensions) linkProgramAsset(programRoot, join(extension.output, 'node_modules'), 'platform/plugin/node_modules')
+  for (const extension of extensions) linkProgramAsset(programRoot, join(extension.output, 'node_modules'), 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
   mkdirSync(profile, { recursive: true })
   const patch = join(profile, 'cordis.patch.yml')
   if (!existsSync(patch)) writeFileSync(patch, '[]\n')
@@ -215,7 +215,7 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   if (options.offline) context = { ...context, env: { ...context.env, HEP_OFFLINE: '1' } }
   if (options.buildOnly) { sourceBuild(context, options.offline); return }
   const { programRoot, dataRoot, home, profile, managerRoot, businessRoot } = context
-  requirePlatformLayout(programRoot, dataRoot, home)
+  requireLayout(requirePlatformLayout(programRoot, dataRoot, home))
   managementHostBundleInputs(programRoot)
   const workspace = managerWorkspaceDescriptor(dataRoot)
   const { executable, version } = nativeVersion(context)
@@ -245,7 +245,7 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   writeFileSync(join(profile, profileSourcesName), sources)
   synchronizeRuntimeImageReferences(context)
   if (manifest.workspace && manifest.data) writeAppliedPlatform(programRoot, dataRoot, { managerRoot, businessRoot, extensions, generation: selected.generation })
-  console.log(`平台准备完成：DSH ${version} (${executable})\nProfile：${profile}\n启动：./platform/dsh-platform start`)
+  console.log(`平台准备完成：DSH ${version} (${executable})\nProfile：${profile}\n启动：./packages/tooling/hep-deploy/platform-support/dsh-platform start`)
 }
 
 if (import.meta.main) {

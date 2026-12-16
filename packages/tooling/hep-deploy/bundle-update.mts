@@ -12,13 +12,13 @@ import { readUpdateActivity } from './update.mts'
 import { deploymentFirewall, firewallRuleIdentity, reconcileDeploymentFirewall } from './firewall.mts'
 import { assertRealInstallationDirectory, workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
-import { inspectManagerWorkspaceTasks } from './manager-workspace-state.mts'
+import { assertLiveManagerWorkspace, restoreManagerWorkspaceTasks } from './manager-workspace-state.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { containedBy, installedLocation, type InstallationLocation } from './installation-files.mts'
 import { acquireInstallationGuard, installationLockRoot } from './installation-lock.mts'
 import { installationEnvironment } from './installation-host.mts'
 import { prepareInstallationRelocation } from './installation-relocation.mts'
-import { installationHome } from '../../../runtime/adapters/dsh-container/install-location.mts'
+import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 
 type UpdateOptions = InstallOptions & { fromPrefix?: string; fromDataRoot?: string; canonical?: boolean }
 
@@ -76,8 +76,10 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
     roots: targets ? [{ id: 'workspace', path: previousRoot }] : [{ id: 'program', path: previousPrefix }, { id: 'data', path: previousData }],
   }
   if (relocating) report.migratedFrom = { root: previousRoot, prefix: previousPrefix, dataRoot: previousData }
+  const managerWorkspace = targets && dirname(dataRoot)
   const previousManagerWorkspace = targets && dirname(previousData)
-  if (previousManagerWorkspace) assertLiveManagerWorkspace(previousManagerWorkspace)
+  const tasks = previousManagerWorkspace ? assertLiveManagerWorkspace(previousManagerWorkspace) : undefined
+  if (tasks) report.managerTasks = tasks
   if (!existsSync(workspaceLocalPath(previousPrefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
   inspectMcpUpgradeSources(previousData)
   const state = managedState(previousData, previousPrefix)
@@ -107,7 +109,7 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
   const previousRules = new Set(deploymentFirewall(previousData).filter(rule => rule.added).map(firewallRuleIdentity))
   const moved: Array<{ path: string; backup: string; mode: number }> = []
   const command = (where: InstallationLocation, args: string[]) => {
-    const result = spawnSync(join(where.prefix, 'platform/dsh-platform'), args, {
+    const result = spawnSync(join(where.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, {
       cwd: where.prefix, stdio: 'inherit', env: installationEnvironment(where),
     })
     if (result.error || result.status !== 0) throw new Error(`平台 ${args[0]} 失败（退出码 ${result.status}）`)
@@ -141,7 +143,9 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
     } else if (managedState(previousData, previousPrefix)) {
       throw new Error('目标刚启动平台，未更新')
     }
-    if (previousManagerWorkspace) assertLiveManagerWorkspace(previousManagerWorkspace)
+    if (previousManagerWorkspace && assertLiveManagerWorkspace(previousManagerWorkspace)?.sha256 !== tasks?.sha256) {
+      throw new Error('管理工作区任务已变化，请重新检查更新')
+    }
     modifying = true
     await relocation?.detach()
     for (const { path } of source.roots) {
@@ -160,11 +164,11 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
     installing = true
     const installed = install({ ...options, start: false, deferLocator: true, preserveFrom: report.backups,
       ...(relocating && { previousPaths: { prefix: previousPrefix, dataRoot: previousData, home: source.home, workspace: previousRoot } }) })
-    if (managerWorkspace && report.managerTasks) {
-      if (inspectManagerWorkspaceTasks(managerWorkspace)?.sha256 !== report.managerTasks.sha256) {
-        throw new Error('管理工作区任务恢复后摘要不符')
-      }
-      installed.managerTasks = report.managerTasks
+    if (managerWorkspace && tasks) {
+      const priorWorkspace = moved.find(item => item.path === previousRoot)?.backup
+      if (!priorWorkspace) throw new Error('缺少已登记的管理工作区备份')
+      restoreManagerWorkspaceTasks(join(priorWorkspace, dirname(bundlePaths.data)), managerWorkspace, tasks.sha256)
+      installed.managerTasks = tasks
     }
     await relocation?.attach()
     if (relocation?.unitEnabled) installed.autostart = 'enabled'

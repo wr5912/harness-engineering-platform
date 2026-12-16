@@ -1,12 +1,12 @@
 {
   "extends": ["./tsconfig.base.json", "./tsconfig.types.json"],
   "include": [
-    "platform/plugin/src/**/*.ts", "platform/plugin/src/**/*.tsx",
+    "packages/tooling/hep-deploy/platform-support/plugin/src/**/*.ts", "packages/tooling/hep-deploy/platform-support/plugin/src/**/*.tsx",
     "packages/*/*/src/**/*.ts", "packages/*/*/src/**/*.tsx",
     "packages/provider/*/contracts/**/*.ts",
     "packages/host/hep-gateway/contracts/entry.ts",
-    "runtime/adapters/dsh-container/managed-model-runtime.mts",
-    "runtime/adapters/dsh-container/standalone/*.mts",
+    "packages/runtime/hep-business-runtime/adapter/managed-model-runtime.mts",
+    "packages/runtime/hep-business-runtime/adapter/standalone/*.mts",
     "packages/tooling/hep-deploy/build/platform-bundles.mts",
     "packages/tooling/hep-deploy/build/runtime-bundles.mts",
     "packages/tooling/hep-document-parser/*.mts"

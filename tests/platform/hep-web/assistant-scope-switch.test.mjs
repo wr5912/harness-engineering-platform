@@ -14,7 +14,7 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 isolateBusinessEnvironment(test)
 
 const programRoot = new URL('../../../', import.meta.url)
-const platformDependencies = new URL('platform/plugin/package.json', programRoot)
+const platformDependencies = new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programRoot)
 const nativeDependencies = registerHooks({ resolve(name, context, next) {
   if (context.parentURL === import.meta.url && name.startsWith('@deepseek-ai/')) {
     return next(name, { ...context, parentURL: platformDependencies.href })

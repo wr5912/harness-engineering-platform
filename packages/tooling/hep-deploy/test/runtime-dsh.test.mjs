@@ -23,19 +23,19 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-runtime-version-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const program = join(root, 'program fixture'), data = join(root, 'data fixture'), home = join(data, '.hep/state/platform-home')
-  const lock = 'runtime/adapters/dsh-container/source.lock.json'
+  const lock = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
   for (const file of [lock, 'packages/host/hep-context/contracts/source-lock.ts', 'apps/cli/package.json', 'apps/cli/paths.mts', 'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/applied-platform.ts', 'packages/host/hep-context/contracts/runtime-environment.ts',
     'packages/tooling/hep-deploy/profile/runtime-dsh.mts', 'packages/tooling/hep-deploy/extensions/entries.mts',
     'packages/host/hep-mcp/contracts/workflow-imports.ts',
-    'packages/tooling/hep-deploy/profile/rendered-profile.mts', 'platform/profile/package.json', 'platform/profile/cordis.patch.yml', 'platform/profile/pnpm-workspace.yaml']) {
+    'packages/tooling/hep-deploy/profile/rendered-profile.mts', 'packages/tooling/hep-deploy/platform-support/profile/package.json', 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml', 'packages/tooling/hep-deploy/platform-support/profile/pnpm-workspace.yaml']) {
     const target = join(program, file)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(join(source, file), target)
   }
   const version = JSON.parse(readFileSync(join(program, lock), 'utf8')).cli_version
-  write(join(program, 'platform/plugin/package.json'), { peerDependencies: { '@deepseek-ai/dsh-base': version } })
-  write(join(program, 'platform/plugin/catalog.json'), { nodes: [], packages: {} })
+  write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), { peerDependencies: { '@deepseek-ai/dsh-base': version } })
+  write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), { nodes: [], packages: {} })
   write(join(data, 'workspace.json'), { schemaVersion: 1, id: workspaceId, legacyRoots: [] })
   write(join(data, '.hep/state/credentials/admin.json'), { username: 'fixture', password: 'fixture' })
   const profile = join(home, 'profiles/harness-platform'), overlay = join(profile, 'harness-platform.patch.yml')

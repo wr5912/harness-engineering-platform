@@ -30,7 +30,7 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   const commit = command('git', ['rev-parse', 'HEAD'], f.business)
   const verify = () => preparePlatformBusinessBuilds(f.data, {}, { offline: true, verifyOnly: true })
   await assert.rejects(verify(), /业务插件构建产物尚未准备/)
-  assert.equal(existsSync(join(f.data, '.hep/state/business-sources')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-sources')), false)
 
   const mediaRoot = join(f.root, 'media'), media = join(mediaRoot, bundlePaths.business)
   const restore = (pkg, output) => {
@@ -44,7 +44,7 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   }
   restore(declaration, 'export const weather = "固定准备结果"\n')
   await verify()
-  assert.equal(existsSync(join(f.data, '.hep/state/business-sources')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-sources')), false)
   await preparePlatformBusinessBuilds(f.data, { onProgress() { assert.fail('已安装制品不能重新构建') } }, { offline: true })
   assert.equal(existsSync(join(f.data, '.hep/state/build-cache/business-plugins')), false)
 
@@ -169,7 +169,7 @@ test('本架构平台资源离线缺原生锁定 pnpm 时在 Docker 前停止', 
       else process.env[key] = value
     }
   })
-  const sourceLock = join(f.program, 'runtime/adapters/dsh-container/source.lock.json')
+  const sourceLock = join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json')
   write(sourceLock, JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const assetsDir = join(f.root, 'native-assets')
@@ -184,8 +184,8 @@ test('离线平台资源准备给程序、管理 Profile 和 Skill 的 pnpm 子�
   const assetsDir = join(f.root, 'native-assets'), imageArchive = join(f.resources, 'images/dsh-runtime.tar')
   const home = join(f.root, 'platform-manager-dsh-home'), profile = managerProfileProject
   const python = join(f.program, '.hep/toolchain/installed/python/bin/python3'), installTrace = join(f.root, 'pnpm-calls.jsonl')
-  const projects = ['platform/plugin', 'runtime/adapters/dsh-web']
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
+  const projects = ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
   write(join(f.program, 'packages/host/hep-mcp/resources/lfx/python-runtime.json'), '{"version":"3.12.0"}')
   write(join(f.program, 'packages/host/hep-mcp/resources/lfx/requirements.txt'), 'lfx==1.0.0\n')
   write(python, `#!${process.execPath}\nconsole.log(JSON.stringify({executable:process.argv[1],version:[3,12]}))\n`, 0o755)
@@ -257,9 +257,9 @@ test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行�
   const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
   const f = fixture(t, arch)
   const assetsDir = join(f.root, 'cross-platform'), imageArchive = join(f.resources, 'images/dsh-runtime.tar')
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
   for (const path of ['node', 'python', 'dsh', 'standard-node/node_modules']) write(join(assetsDir, path, 'fixture'), '')
-  for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+  for (const directory of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
     const source = join(f.program, directory), asset = join(assetsDir, 'program', directory)
     for (const [name, text] of [['package.json', '{"dependencies":{}}'], ['pnpm-lock.yaml', 'lockfileVersion: 9.0\n']]) {
       write(join(source, name), text)
@@ -315,7 +315,7 @@ test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行�
   await assert.rejects(preparePlatformResources(input), /管理助手 Skill 离线依赖.*pnpm-lock.yaml 与冻结项目快照不同/)
 
   const digest = sha256File(imageArchive)
-  rmSync(join(assetsDir, 'program/platform/plugin/node_modules/.pnpm/lock.yaml'))
+  rmSync(join(assetsDir, 'program/packages/tooling/hep-deploy/platform-support/plugin/node_modules/.pnpm/lock.yaml'))
   await assert.rejects(preparePlatformResources(input), /离线程序依赖与冻结源码不一致.*node_modules\/\.pnpm\/lock.yaml/)
   assert.equal(sha256File(imageArchive), digest)
   assert.ok(existsSync(join(assetsDir, 'node/fixture')))
@@ -361,8 +361,8 @@ test('部署解释器尊重已有选择，版本和资源摘要差异只提醒�
 
 test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复用仍执行断网检查', async t => {
   const f = fixture(t)
-  rmSync(join(f.data, '.hep/state/runtime-images/registry.json'))
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
+  rmSync(join(f.data, '.hep/state/artifacts/runtime-images/registry.json'))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), '{}')
   const configuration = join(f.data, 'config/deployment.yaml')
   const yaml = `schemaVersion: 1\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`
   write(configuration, yaml)
@@ -430,12 +430,12 @@ writeFileSync('lib/revision.js', 'export default ' + JSON.stringify(process.env.
 
 function releaseFixture(t, arch, role) {
   const f = fixture(t, arch, 'business:alpha', { role })
-  const plugin = join(f.program, 'platform/plugin'), modules = join(plugin, 'node_modules')
+  const plugin = join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin'), modules = join(plugin, 'node_modules')
   const dependencyTree = realpathSync(modules)
   const buildTrace = join(f.root, 'build-executed')
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
   rmSync(modules)
-  for (const project of [plugin, join(f.program, 'runtime/adapters/dsh-web')]) {
+  for (const project of [plugin, join(f.program, 'apps/web/dsh-adapter')]) {
     write(join(project, 'package.json'), '{"dependencies":{}}')
     const lock = "lockfileVersion: '9.0'\nimporters:\n  .: {}\n"
     write(join(project, 'pnpm-lock.yaml'), lock)
@@ -501,7 +501,7 @@ test('独立准备复用同一归档与 Image ID，原位刷新资源清单', t 
 
 test('源码指纹不一致的归档不可绕过校验复用', async t => {
   const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar')
-  write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), 'console.log(JSON.stringify({ tag: "new:source", fingerprint: "sha256:new" }))\n')
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), 'console.log(JSON.stringify({ tag: "new:source", fingerprint: "sha256:new" }))\n')
   await assert.rejects(prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data))
 })
 
@@ -514,9 +514,9 @@ test('部署显式ARM归档优先于平台AMD默认镜像，计划和准备保�
   const f = fixture(t, 'arm64'), amd = fixture(t, 'amd64'), archive = join(f.resources, 'images/dsh-runtime.tar'), amdArchive = join(amd.resources, 'images/dsh-runtime.tar')
   const originalPath = process.env.PATH, actual = inspectImageArchive(archive, 'dsh:fixture-arm64'), other = inspectImageArchive(amdArchive, 'dsh:fixture-amd64'), checksum = sha256File(archive)
   t.after(() => { process.env.PATH = originalPath })
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), '{}')
   write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  lab:\n    arch: arm64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n`)
-  const registry = join(f.data, '.hep/state/runtime-images/registry.json'), selected = { id: other.id, tag: 'dsh:fixture-amd64', arch: 'amd64' }
+  const registry = join(f.data, '.hep/state/artifacts/runtime-images/registry.json'), selected = { id: other.id, tag: 'dsh:fixture-amd64', arch: 'amd64' }
   write(registry, JSON.stringify({ schemaVersion: 1, selected, previousByInstance: {} }))
   const calls = join(f.root, 'docker-calls.jsonl'), metadata = { Id: actual.id, Architecture: 'arm64', Os: 'linux', Config: { Labels: actual.labels }, RepoTags: ['dsh:fixture-arm64'] }
   write(join(f.root, 'bin/docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');if(args[0]==='image')console.log(JSON.stringify([${JSON.stringify(metadata)}]));else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(amdArchive)},args[args.indexOf('-o')+1]);else process.exit(92)\n`, 0o755)

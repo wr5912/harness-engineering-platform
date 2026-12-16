@@ -8,7 +8,7 @@ import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspac
 import { dependencyPackages, pythonPackages, runtimeDependencyRoots } from './snapshot.mts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { standardDependencies } from '../../../../runtime/adapters/dsh-container/standard-dependencies.mts'
+import { standardDependencies } from '../../../runtime/hep-business-runtime/adapter/standard-dependencies.mts'
 import { runtimePeerDependencyFindings } from './peer-dependencies.mts'
 import { modulePackage } from '../build/business-boundary.mts'
 import { runtimeBusinessOutputs } from '../business-build.mts'
@@ -45,7 +45,7 @@ function buildDependencyScope(source?: string): RuntimeDependencyScope {
 }
 
 function runtimeCandidates(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope) {
-  const { load } = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml')
+  const { load } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml')
   const repository = businessAgentsRoot(assetRoot)
   const requested = scope.kind === 'selected' ? scope.source : undefined
   const selected = requested === undefined ? undefined : businessIdentity(requested)
@@ -88,7 +88,7 @@ export function runtimeBuildDependencySelection(programRoot: string, assetRoot: 
 }
 
 export function checkRuntimePeerDependencies(programRoot: string, assetRoot: string, options: { source?: string } = {}) {
-  const lockedNode = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/standalone-deps/package.json'), 'utf8')).dependencies
+  const lockedNode = JSON.parse(readFileSync(join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json'), 'utf8')).dependencies
   return runtimePeerDependencyFindings(programRoot, runtimeCandidates(programRoot, assetRoot, buildDependencyScope(options.source)), lockedNode)
 }
 
@@ -115,11 +115,11 @@ function verifyRuntimeNodeLock(directory: string) {
 }
 
 function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope, options: Omit<RuntimeDependencyOptions, 'source'>) {
-  const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
+  const directory = join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
   const lockedNode = options.reuseDefault ? undefined : verifyRuntimeNodeLock(directory)
   const catalog = lockedNode && standardDependencies(programRoot)
   const candidates = runtimeCandidates(programRoot, assetRoot, scope)
-  const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
+  const require = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
   const { buildSync } = require('esbuild')
   const specifiers = (path: string): string[] => {
     const result = buildSync({ entryPoints: [path], bundle: false, platform: 'node', format: 'esm', write: false, metafile: true, logLevel: 'silent' })
@@ -178,7 +178,7 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
     for (const line of agentPython) python.add(line)
     problems.push(...agentProblems)
   }
-  const pluginManifest = JSON.parse(readFileSync(join(programRoot, 'platform/plugin/package.json'), 'utf8'))
+  const pluginManifest = JSON.parse(readFileSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), 'utf8'))
   for (const { artifact, imports: required } of businessRuntimeArtifacts(programRoot)) {
     const specifiers = required.filter(name => !name.startsWith('@deepseek-ai/'))
     for (const specifier of specifiers) imports.add(specifier)

@@ -26,7 +26,7 @@ import { bundlePaths, deployToolDirectory, legacyDeployToolDirectory, programCli
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
-import { inspectManagedRuntimeLinks, restoreManagedRuntimeLinks } from '../../../runtime/adapters/dsh-container/runtime-bundle.mts'
+import { inspectManagedRuntimeLinks, restoreManagedRuntimeLinks } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
@@ -378,7 +378,7 @@ export function install(options: InstallOptions): InstallReport {
     } else {
       if (options.preserveFrom) migrateMcpForUpgrade({ programRoot: prefix, dataRoot }, options.preserveFrom.dataRoot, env)
       console.error('install: 正在使用随包制品离线配置平台')
-      const prepared = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
+      const prepared = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
         cwd: prefix,
         env,
         stdio: 'inherit',
@@ -431,10 +431,10 @@ export function install(options: InstallOptions): InstallReport {
         throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
       }
     }
-    const started = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio: 'inherit' })
-    if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/platform/dsh-platform start`)
-    const autostart = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
-    if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/platform/dsh-platform autostart enable`)
+    const started = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio: 'inherit' })
+    if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform start`)
+    const autostart = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
+    if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform autostart enable`)
     report.autostart = 'enabled'
   }
   if (manifest.data) {

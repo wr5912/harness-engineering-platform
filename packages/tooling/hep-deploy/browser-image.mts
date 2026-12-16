@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { availableBrowserTools, browserToolsLabel, browserToolsReference } from '../../../runtime/adapters/dsh-container/browser-tools.mts'
+import { availableBrowserTools, browserToolsLabel, browserToolsReference } from '../../runtime/hep-business-runtime/adapter/browser-tools.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { run, safeRelative } from './fsutil.mts'
 import { findAvailableImage, inspectImageArchive, loadImageArchive, saveImage, type ImageInfo } from './image.mts'
@@ -13,7 +13,7 @@ function assertBrowserImage(info: ImageInfo, arch: Arch, fingerprint: string, id
 }
 
 export function browserToolsForProgram(root: string, arch: Arch) {
-  if (!existsSync(join(root, 'runtime/adapters/dsh-container/Dockerfile.tools'))) return undefined
+  if (!existsSync(join(root, 'packages/runtime/hep-business-runtime/adapter/Dockerfile.tools'))) return undefined
   return availableBrowserTools(arch, root)
 }
 

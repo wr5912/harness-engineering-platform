@@ -77,7 +77,7 @@ test('Run 引用包含登记文本和链接目标，运行镜像保留当前与�
   assert.equal(mentions([encodeURI(external)], [external]), true)
   assert.equal(mentions(runReferences(dataRoot), ['链接文件正文', '普通运行文件', '']), false)
 
-  write(join(dataRoot, '.hep/state/runtime-images/registry.json'), { selected: { id: 'fixture-current', tag: 'current:tag' },
+  write(join(dataRoot, '.hep/state/artifacts/runtime-images/registry.json'), { selected: { id: 'fixture-current', tag: 'current:tag' },
     previousByInstance: { request: { id: 'fixture-previous', tag: 'previous:tag' } } })
   assert.deepEqual(runtimeSelections(dataRoot), ['fixture-current', 'current:tag', 'fixture-previous', 'previous:tag'])
   assert.equal(postgresRunReferences, persistedRunReferences)
@@ -87,7 +87,7 @@ test('发行引用保留安装、Runtime 来源、当前与上次工作区锁及
   const { programRoot, controlRoot } = fixture(t)
   const locals = ['安装镜像 ID', 'Runtime 来源摘要', '当前工作区锁', '上一版工作区锁']
   write(join(programRoot, '.hep/state/installation.json'), locals[0])
-  write(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), locals[1])
+  write(join(programRoot, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), locals[1])
   write(join(controlRoot, '.hep-lab/workspace.lock.yaml'), locals[2])
   write(join(controlRoot, '.hep-lab/workspace.lock.previous.yaml'), locals[3])
 

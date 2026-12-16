@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import test from 'node:test'
+import { assertManagedReplacementIdentity } from './managed-instance-target.mts'
+import { switchedSource } from './managed-instance-switch-input.mts'
+import { readModelPolicy } from './run-record-policy.mts'
+
+const program = resolve(import.meta.dirname, '../../../..')
+const hep = join(program, 'packages/tooling/hep-deploy/platform-support/hep')
+const digest = char => 'sha256:' + char.repeat(64)
+const declaredAsset = 'FIXTURE_RELOAD_ASSET_URL', deployedAsset = 'http://runtime.example.invalid/assets'
+
+function writeReloadDocker(bin, dockerState, inputTrace, source) {
+  const image = digest('c'), arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const lock = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
+  writeFileSync(join(bin, 'docker'), `#!${process.execPath}
+import { createHash } from 'node:crypto'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const args = process.argv.slice(2), state = ${JSON.stringify(dockerState)}, targets = JSON.parse(readFileSync(state, 'utf8'))
+const image = ${JSON.stringify(image)}, format = args[args.indexOf('--format') + 1]
+const row = (target, name) => ({ ID: target.id, ConfigFiles: target.directory + '/compose.yaml', WorkingDir: target.directory,
+  State: target.running ? 'running' : 'exited', Status: target.running ? 'running' : 'Exited (0)', Service: 'dsh', Name: name, name })
+if (args[0] === 'ps') {
+  const project = args.find(value => value.startsWith('label=com.docker.compose.project='))
+  const name = project?.replace('label=com.docker.compose.project=dsh-dev-', '')
+  const target = targets[name]
+  if (!target || target.removed || !target.running && !args.includes('-a')) process.exit(0)
+  console.log(format === '{{.ID}}' ? target.id : JSON.stringify(row(target, name)))
+} else if (args[0] === 'inspect') {
+  const target = Object.values(targets).find(item => item.id === args.at(-1))
+  if (!target) process.exit(1)
+  console.log(format === '{{.Image}}' ? image : JSON.stringify([{Id:target.id,Image:image,State:{Running:target.running,StartedAt:target.generation}}]))
+} else if (args[0] === 'image' && args[1] === 'inspect') {
+  console.log(JSON.stringify({ Id: image, Os: 'linux', Architecture: ${JSON.stringify(arch)}, Config: { Labels: { 'io.hep.runtime-role': 'managed' } } }))
+} else if (args[0] === 'run' && args.includes('--version')) console.log(${JSON.stringify(lock.cli_version)})
+else if (args[0] === 'volume' && args[1] === 'ls') process.exit(0)
+else if (args[0] === 'compose') {
+  const name = args[args.indexOf('-p') + 1].replace('dsh-dev-', ''), target = targets[name]
+  const operation = ['config', 'up', 'down'].find(command => args.includes(command))
+  if (operation === 'config' && target?.failure === 'preflight') {
+    console.error('fixture refused compose config')
+    process.exit(1)
+  }
+  if (operation === 'config') process.exit(0)
+  if (!target || !operation) throw new Error('unexpected Docker Compose target')
+  appendFileSync(${JSON.stringify(inputTrace)}, JSON.stringify({ name, operation }) + '\\n')
+  if (operation === 'up' && target.failure === 'unknown') process.exit(1)
+  if (operation === 'down' && target.failure === 'source-drift') {
+    writeFileSync(${JSON.stringify(join(source, 'dsh/workspace/AGENTS.md'))}, '启动后发生的源码变化')
+  }
+  target.running = operation === 'up'
+  target.removed = !target.running
+  if (target.running) target.generation = '2026-12-08T09:40:00Z'
+  writeFileSync(state, JSON.stringify(targets))
+} else if (args[0] === 'exec' && args[2] === 'node') process.exit(0)
+else if (args[0] === 'exec' && args[2] === 'cat') {
+  const target = Object.values(targets).find(item => item.id === args[1])
+  const { nonce, source_id, digest, preset_id, files } = JSON.parse(readFileSync(join(target.directory, 'asset-load/expected.json'), 'utf8'))
+  console.log(JSON.stringify({ ok: true, nonce, source_id, digest, preset_id, pid: 42, loaded_at: target.generation,
+    files_digest: 'sha256:' + createHash('sha256').update(JSON.stringify(files)).digest('hex') }))
+} else if (args[0] === 'image' && args[1] === 'ls') process.exit(0)
+else {
+  throw new Error('unexpected Docker call ' + args.join(' '))
+}
+`, { mode: 0o755 })
+}
+
+function fixture(t, names = ['reload-a'], { deployEnvironment = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-managed-reload-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, 'bin'), source = join(root, 'business-agents/agents/reload-fixture')
+  const dockerState = join(root, 'docker.json'), inputTrace = join(root, 'mutations.jsonl')
+  const modelFile = join(root, 'config/fixture-model.json')
+  mkdirSync(bin)
+  mkdirSync(join(root, 'config'))
+  writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: 'business-agents' }] }))
+  writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ assistant: '/assistant/' }))
+  if (deployEnvironment) writeFileSync(join(root, 'config/deployment.yaml'), JSON.stringify({
+    runtimeEnvironment: { [declaredAsset]: deployedAsset, UNDECLARED_RUNTIME: 'configured-private-fixture' },
+  }))
+  for (const item of ['dsh/workspace', 'dsh/managed', 'dsh/presets/reload-fixture']) mkdirSync(join(source, item), { recursive: true })
+  writeFileSync(join(source, 'harness.yaml'), JSON.stringify({
+    schema_version: '1.0', agent: { id: 'reload-fixture', name: 'Reload Fixture' },
+    ...(deployEnvironment ? { credential_environment_keys: [declaredAsset] } : {}),
+    loadable_assets: { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed',
+      preset_id: 'reload-fixture', profile_patch: 'dsh/managed/main.patch.yml' },
+  }))
+  writeFileSync(join(source, 'dsh/workspace/AGENTS.md'), '隔离的原生重载夹具\n')
+  writeFileSync(join(source, 'dsh/managed/main.patch.yml'), '[]\n')
+  writeFileSync(join(source, 'dsh/presets/reload-fixture/agent.cordis.yml'), '[]\n')
+  const { agent_id, allowed, default: selected, patch, credential_refs, manifest_sha256, business_model_revision } =
+    readModelPolicy(root, 'reload-fixture', undefined, { contract: { reference_root: source } })
+  writeFileSync(modelFile, JSON.stringify({ agent_id, allowed, default: selected, patch, credential_refs, manifest_sha256, business_model_revision }))
+  const targets = {}
+  for (const [index, name] of names.entries()) {
+    const directory = join(root, '.hep/state/instances', name)
+    mkdirSync(join(directory, 'dsh-home/profiles/web'), { recursive: true })
+    targets[name] = { directory, id: String(index + 1).repeat(64), generation: '2026-12-08T09:30:00Z', running: true }
+    writeFileSync(join(directory, 'instance.json'), JSON.stringify({
+      name, asset_root: root, source_id: 'business:reload-fixture', agent_id, profile: 'web', mode: 'verification', port: 24178 + index,
+      schema_version: '2.8', project: 'dsh-dev-' + name, workspace_path: '/work/harness/workspace', status: 'running',
+      image_id: digest('c'), image_tag: 'fixture-runtime', image_platform: 'linux/' + (process.arch === 'arm64' ? 'arm64' : 'amd64'),
+      model_policy: { source: 'business-config', default: selected },
+      trusted_host: 'example.test', lan_access: false, unsafe_no_auth: false, skip_testing_notice: true,
+      home_directory: join(directory, 'dsh-home'), session_preset: 'reload-fixture',
+      ...(deployEnvironment ? { runtime_environment_secret: 'runtime-environment.secret.json' } : {}),
+      mounts: { workspace: join(source, 'dsh/workspace'), managed: join(source, 'dsh/managed'), presets: join(source, 'dsh/presets') },
+      asset_load: { digest: digest('d') },
+    }))
+    if (deployEnvironment) writeFileSync(join(directory, 'runtime-environment.secret.json'),
+      JSON.stringify({ [declaredAsset]: 'http://old-saved.example.invalid/assets' }), { mode: 0o600 })
+    writeFileSync(join(directory, 'compose.yaml'), 'services: {}\n')
+  }
+  writeFileSync(dockerState, JSON.stringify(targets))
+  writeReloadDocker(bin, dockerState, inputTrace, source)
+  const python = join(bin, 'absent-python')
+  const environment = { ...process.env, PATH: bin + ':' + process.env.PATH, HARNESS_BUSINESS_AGENTS_ROOT: join(root, 'business-agents'),
+    HARNESS_ASSET_ROOT: root, HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: python, HARNESS_PYTHON: python,
+    ...(deployEnvironment ? { [declaredAsset]: 'http://old-shell.example.invalid/assets', UNDECLARED_RUNTIME: 'ambient-private-fixture' } : {}),
+    DOCKER_HOST: 'unix://' + join(root, 'blocked-docker.sock') }
+  delete environment.HEP_INSTANCE_PREVIEW_KEY
+  delete environment.HARNESS_INSTANCE_STATE_ROOT
+  function call(args, env = {}) {
+    const result = spawnSync(hep, ['instance', '--repo=' + root, 'reload', ...args], { env: { ...environment, ...env }, encoding: 'utf8', timeout: 80_000 })
+    if (result.error) throw result.error
+    return { ...result, receipt: result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
+  }
+  return { root, source, targets, call, environment, modelFile, update: () => writeFileSync(dockerState, JSON.stringify(targets)),
+    refresh: () => Object.assign(targets, JSON.parse(readFileSync(dockerState, 'utf8'))),
+    received: () => existsSync(inputTrace) ? readFileSync(inputTrace, 'utf8').trim().split('\n').map(JSON.parse) : [] }
+}
+
+function expected(...plans) {
+  return plans.flatMap(plan => ['--expected-asset-digest', plan.current_asset_digest, '--expected-generation-digest', plan.generation_digest])
+}
+
+function assertPreview(result) {
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.receipt.current_asset_digest, /^sha256:[0-9a-f]{64}$/)
+  assert.match(result.receipt.generation_digest, /^sha256:[0-9a-f]{64}$/)
+  return result.receipt
+}
+
+test('公开普通预览只观察已登记代次，不需要 Python、不写状态和资产缓存', t => {
+  const f = fixture(t)
+  const directory = f.targets['reload-a'].directory, record = join(directory, 'instance.json')
+  const before = readFileSync(record, 'utf8')
+  const preview = assertPreview(f.call(['reload-a', '--dry-run'], {
+    HEP_PYTHON: join(f.root, 'absent-python'), HARNESS_PYTHON: join(f.root, 'absent-python'),
+  }))
+  assert.equal(preview.name, 'reload-a')
+  assert.equal(preview.asset_status.status, 'unknown')
+  assert.equal(preview.workspace_mode, 'read-only')
+  const { asset_load, ...manifest } = JSON.parse(before)
+  const registration = { manifest, generation: { id: f.targets['reload-a'].id, started_at: f.targets['reload-a'].generation, running: true } }
+  assert.equal(preview.generation_digest, 'sha256:' + createHash('sha256').update(JSON.stringify(registration)).digest('hex'))
+  assert.equal(readFileSync(record, 'utf8'), before)
+  assert.ok(!existsSync(join(directory, 'asset-file-cache.json')))
+  assert.deepEqual(f.received(), [])
+  f.targets['reload-a'].running = false
+  f.update()
+  rmSync(join(f.source, 'harness.yaml'))
+  const stopped = f.call(['reload-a', '--dry-run'])
+  assert.equal(stopped.status, 1)
+  assert.match(stopped.stderr, /已停止的实例不能重载/)
+})
+
+test('指定同步来源 MCP 的预览只读原生设置并保留独立 HOME', t => {
+  const f = fixture(t)
+  const directory = f.targets['reload-a'].directory, registration = join(directory, 'instance.json')
+  const manifest = JSON.parse(readFileSync(registration, 'utf8'))
+  writeFileSync(registration, JSON.stringify({ ...manifest, business_control: { access_mode: 'anonymous' } }))
+  const settings = join(manifest.home_directory, 'profiles/web/cordis.patch.yml')
+  const seed = join(f.source, 'dsh/managed/web-profile.seed.patch.yml')
+  const patch = id => JSON.stringify([{ id: 'mcp-session-manager', config: { servers: [{ id }], unrelated: 'preserved' } }])
+  writeFileSync(settings, patch('previous'))
+  writeFileSync(seed, patch('next'))
+  const plan = assertPreview(f.call(['reload-a', '--dry-run', '--apply-source-mcp']))
+  assert.equal(plan.mcp_connection_sync.applied, false)
+  assert.deepEqual(plan.mcp_connection_sync.previous_server_ids, ['previous'])
+  assert.deepEqual(plan.mcp_connection_sync.server_ids, ['next'])
+  assert.equal(readFileSync(settings, 'utf8'), patch('previous'))
+  assert.deepEqual(f.received(), [])
+})
+
+test('重载预览保留 SDK 实例缺少 Web 装载闭包的原生拒绝理由', t => {
+  const f = fixture(t)
+  const file = join(f.targets['reload-a'].directory, 'instance.json')
+  const manifest = { ...JSON.parse(readFileSync(file, 'utf8')), profile: 'sdk' }
+  writeFileSync(file, JSON.stringify(manifest))
+  const reply = f.call(['reload-a', '--dry-run'])
+  assert.equal(reply.status, 1)
+  assert.match(reply.stderr, /无法核对实例装载闭包[\s\S]+此实例没有可重载的 Web Harness 装载闭包/)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), manifest)
+  assert.deepEqual(f.received(), [])
+})
+
+test('管理预览只接回受管投影字段，执行前因同一代次存续验证拒绝过期确认', t => {
+  const f = fixture(t, undefined, { deployEnvironment: true })
+  const key = { HEP_INSTANCE_PREVIEW_KEY: '9'.repeat(64) }
+  const target = f.targets['reload-a']
+  const session = join(target.directory, 'dsh-home/session.v4.jsonl')
+  writeFileSync(session, '保留原会话')
+  const plan = assertPreview(f.call(['reload-a', '--dry-run', '--model-policy', f.modelFile], key))
+  assert.match(plan.launch_digest, /^sha256:[0-9a-f]{64}$/)
+  assert.equal(plan.image_id, digest('c'))
+  assert.equal(plan.candidate, undefined)
+  assert.deepEqual(plan.runtime_environment_sources, { [declaredAsset]: 'deployment' })
+  assert.deepEqual(plan.runtime_environment_changes, [declaredAsset])
+  assert.doesNotMatch(JSON.stringify(plan), /runtime\.example\.invalid|UNDECLARED_RUNTIME/)
+  assert.deepEqual(f.received(), [])
+  const action = f.call(['reload-a', ...expected(plan), '--expected-launch-digest', plan.launch_digest, '--model-policy', f.modelFile], key)
+  assert.equal(action.status, 0, action.stderr)
+  assert.equal(action.receipt.asset_status.status, 'current')
+  assert.equal(action.receipt.trusted_host, 'example.test')
+  assert.equal(action.receipt.lan_access, false)
+  assert.equal(action.receipt.unsafe_no_auth, false)
+  assert.equal(action.receipt.skip_testing_notice, true)
+  assert.deepEqual(JSON.parse(readFileSync(join(target.directory, 'runtime-environment.secret.json'), 'utf8')), { [declaredAsset]: deployedAsset })
+  assert.doesNotMatch(action.stdout + action.stderr, /runtime\.example\.invalid|(?:configured|ambient)-private-fixture/)
+  assert.deepEqual(f.received(), [{ name: 'reload-a', operation: 'down' }, { name: 'reload-a', operation: 'up' }])
+  assert.equal(readFileSync(session, 'utf8'), '保留原会话')
+  f.refresh()
+  f.targets['reload-a'].generation = '2026-12-08T09:31:00Z'
+  f.update()
+  const stale = f.call(['reload-a', ...expected(plan)])
+  assert.equal(stale.status, 1)
+  assert.match(stale.stderr, /来源或运行代次已变化/)
+  assert.equal(f.received().length, 2)
+})
+
+test('真实共享 up 事务在启动锁内经 Node 快照再次拒绝过期代次', t => {
+  const f = fixture(t)
+  const plan = assertPreview(f.call(['reload-a', '--dry-run']))
+  const target = f.targets['reload-a'], record = join(target.directory, 'instance.json')
+  target.generation = '2026-12-08T09:35:00Z'
+  f.update()
+  const before = readFileSync(record, 'utf8')
+  const fixtureStart = `
+import { readFileSync } from 'node:fs'
+import { runManagedInstanceUp } from ${JSON.stringify(new URL('./managed-instance-up.mts', import.meta.url).href)}
+try { await runManagedInstanceUp(process.argv[1], process.argv[2], JSON.parse(readFileSync(0, 'utf8')), new AbortController().signal) }
+catch (error) { console.error(error.message); process.exitCode = 1 }
+`
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', fixtureStart, program, f.root], {
+    encoding: 'utf8', env: f.environment, timeout: 60_000,
+    input: JSON.stringify({ source: 'business:reload-fixture', mode: 'verification', name: 'reload-a', port: 24178,
+      replace: true, startup_progress: true, reload_manifest: JSON.parse(before),
+      expected_asset_digest: plan.current_asset_digest, expected_generation_digest: plan.generation_digest }),
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /来源或运行代次已变化/)
+  assert.equal(readFileSync(record, 'utf8'), before)
+  assert.match(result.stderr, /host-startup-lock[\s\S]+prepare[\s\S]+来源或运行代次已变化/)
+  assert.deepEqual(f.received(), [])
+})
+
+test('批量保留成功及失败回执，确认失败可继续，未知装载暂停剩余目标', t => {
+  const names = ['reload-a', 'reload-b', 'reload-c']
+  const f = fixture(t, names)
+  const preview = f.call([...names, '--dry-run'])
+  assert.equal(preview.status, 0, preview.stderr)
+  const confirmation = expected(...preview.receipt.items.map(row => row.value))
+  const duplicate = f.call(['reload-a', 'reload-a', '--dry-run'])
+  assert.equal(duplicate.status, 1)
+  assert.match(duplicate.stderr, /重复目标/)
+  f.targets['reload-b'].failure = 'preflight'
+  f.update()
+  const partial = f.call([...names, ...confirmation])
+  assert.equal(partial.status, 1)
+  assert.equal(partial.receipt.partial_success, true)
+  assert.deepEqual(partial.receipt.items.map(row => row.ok), [true, false, true])
+  const refreshed = f.call([...names, '--dry-run'])
+  assert.equal(refreshed.status, 0, refreshed.stderr)
+  f.refresh()
+  f.targets['reload-b'].failure = 'unknown'
+  f.update()
+  const pending = f.call([...names, ...expected(...refreshed.receipt.items.map(row => row.value))])
+  assert.equal(pending.status, 1)
+  assert.deepEqual(pending.receipt.items.map(row => row.name), names)
+  assert.equal(pending.receipt.items[2].status, 'not_executed')
+  assert.deepEqual(f.received().filter(item => item.operation === 'up').map(item => item.name), ['reload-a', 'reload-c', 'reload-a', 'reload-b'])
+  const stored = JSON.parse(readFileSync(join(f.targets['reload-b'].directory, 'instance.json'), 'utf8'))
+  assert.deepEqual(stored.asset_load, { digest: digest('d') })
+  assert.equal(stored.asset_reload_attempt.status, 'unknown')
+})
+
+test('来源在停止旧容器后变化时保留最后装载回执并标记未知', t => {
+  const f = fixture(t)
+  const plan = assertPreview(f.call(['reload-a', '--dry-run']))
+  f.targets['reload-a'].failure = 'source-drift'
+  f.update()
+  const action = f.call(['reload-a', ...expected(plan)])
+  assert.equal(action.status, 1)
+  assert.match(action.stderr, /重载期间来源已变化/)
+  assert.deepEqual(f.received(), [{ name: 'reload-a', operation: 'down' }])
+  const saved = JSON.parse(readFileSync(join(f.targets['reload-a'].directory, 'instance.json'), 'utf8'))
+  assert.deepEqual(saved.asset_load, { digest: digest('d') })
+  assert.equal(saved.asset_reload_attempt.status, 'unknown')
+})
+
+test('重载固定 Git 提交不随来源标签移动，拒绝旧 Experiment 来源', t => {
+  const f = fixture(t), repo = join(f.root, 'business-agents')
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  git('init', '--quiet')
+  git('add', '.')
+  git('commit', '--quiet', '-m', '启动来源')
+  const commit = git('rev-parse', 'HEAD')
+  git('tag', 'baseline')
+  writeFileSync(join(f.source, 'dsh/workspace/AGENTS.md'), '标签移动后的内容')
+  git('commit', '-am', '移动标签')
+  git('tag', '-f', 'baseline')
+  for (const source_id of ['business:reload-fixture', 'business:reload-fixture@baseline']) {
+    const selected = switchedSource(f.root, { source_id, source_ref: 'git:' + commit })
+    assert.equal(selected.source_id, source_id)
+    assert.equal(readFileSync(join(selected.workspace, 'AGENTS.md'), 'utf8'), '隔离的原生重载夹具\n')
+  }
+  assert.throws(() => switchedSource(f.root, { source_id: 'experiment:EXP-fixture-027-r0123456789ab' }), /incompatible legacy source/)
+})
+
+test('替换允许同一业务版本，变体切换须核对原固定来源并保留执行模式', t => {
+  const f = fixture(t)
+  const saved = JSON.parse(readFileSync(join(f.targets['reload-a'].directory, 'instance.json'), 'utf8'))
+  const fixed = 'business:reload-fixture@' + 'a'.repeat(40)
+  const next = { source_id: fixed, agent_id: 'reload-fixture' }
+  assert.doesNotThrow(() => assertManagedReplacementIdentity(f.root, saved.name, saved, next, saved.mode))
+  const variant = 'business:reload-fixture/variants/VAR-one@' + 'b'.repeat(40)
+  const original = { ...saved, source_id: variant, source_ref: 'git:' + 'b'.repeat(40) }
+  assert.throws(() => assertManagedReplacementIdentity(f.root, saved.name, original, next, saved.mode), /来源\/模式不同/)
+  assert.throws(() => assertManagedReplacementIdentity(f.root, saved.name, original, { ...next, source_switch_from: fixed }, saved.mode), /来源\/模式不同/)
+  const confirmed = { ...next, source_switch_from: variant }
+  assert.doesNotThrow(() => assertManagedReplacementIdentity(f.root, saved.name, original, confirmed, saved.mode))
+  assert.throws(() => assertManagedReplacementIdentity(f.root, saved.name, original, confirmed, 'different'), /来源\/模式不同/)
+  assert.throws(() => assertManagedReplacementIdentity(f.root, saved.name, original, { ...confirmed, agent_id: 'other-agent' }, saved.mode),
+    /来源\/模式不同/)
+})

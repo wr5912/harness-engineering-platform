@@ -4,9 +4,9 @@ import { inspectDshInternals } from '../../packages/tooling/hep-deploy/dsh/bound
 import { businessAgentsRoot } from '../../packages/host/hep-context/contracts/workspace.ts'
 import type { Check, Context, Finding } from './types.mts'
 
-const sourceLocation = /^(?:platform\/plugin\/src|packages\/(?:host|provider|client|runtime)\/[^/]+\/src|runtime\/adapters\/dsh-web\/src|plugins|agents\/[^/]+\/dsh\/managed)\//
+const sourceLocation = /^(?:packages\/tooling\/hep-deploy\/platform-support\/plugin\/src|packages\/(?:host|provider|client|runtime)\/[^/]+\/src|apps\/web\/dsh-adapter\/src|packages\/runtime\/hep-business-runtime\/adapter|plugins|agents\/[^/]+\/(?:dsh\/managed|dsh-home\/profiles\/(?:web|sdk)\/harness-bundle\/plugins))\//
 const sourceFile = /\.(?:[cm]?[tj]s|tsx|jsx|css)$/
-const generated = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence)(?:\/|$)|\.test\.[cm]?[tj]sx?$/
+const generated = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence)(?:\/|$)|\.test\.[cm]?[tj]sx?$|(?:^|\/)test_[^/]+\.[cm]?[tj]sx?$/
 function sourceBoundary(context: Context): Finding[] {
   const eligible = context.files.filter(path => sourceLocation.test(path) && sourceFile.test(path) && !generated.test(path)
     && context.size(path) <= 1_000_000)

@@ -43,7 +43,7 @@ export async function prepareBrowserTools(programRoot: string, arch: Arch, hooks
   if (hooks.offline) throw new Error(`离线准备缺少浏览器工具镜像 ${expected.tag}。请先导入指纹为 ${expected.fingerprint} 的镜像`)
   await ensureBuildHost(programRoot, hooks)
   hooks.onProgress?.({ stage: 'resources', message: `正在打包机准备浏览器工具镜像 ${expected.tag}` })
-  await agentCommand(process.execPath, [join(programRoot, 'runtime/adapters/dsh-container/browser-tools.mts'),
+  await agentCommand(process.execPath, [join(programRoot, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts'),
     'build-tools', '--arch', arch, '--json'], { signal: hooks.signal, cwd: programRoot, capture: false })
   const built = browserToolsForProgram(programRoot, arch)
   if (!built?.id || built.fingerprint !== expected.fingerprint) throw new Error('浏览器工具镜像构建结果与准备时的源码身份不一致')
@@ -63,7 +63,7 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, so
     await ensureBuildHost(programRoot, hooks)
     hooks.onProgress?.({ stage: 'resources', message: '正在构建目标架构的标准 Runtime 镜像' })
     const baseImage = cachedBaseImage(programRoot, arch)
-    await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
+    await agentCommand('bash', [join(programRoot, 'packages/runtime/hep-business-runtime/adapter/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
       ...(baseImage ? ['--base-image-archive', baseImage] : [])], {
       signal: hooks.signal, cwd: programRoot, capture: false, env: { ...process.env, ...sources, HARNESS_ASSET_ROOT: dataRoot },
     })
@@ -335,7 +335,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   const target = input.target ?? (selectedManaged ? selectedRoot! : workspaceLocalPath(input.programRoot, 'lfx-runtime', input.arch, 'python'))
   const executable = join(target, 'bin/python3')
   if (existsSync(executable)) return reuse(executable)
-  if (input.offline) throw new Error(`离线资源缺少与当前 requirements SHA ${digest} 对应的 LFX 环境：${executable}；请在准备机执行 ./platform/hep platform prepare 或重新生成完整安装包`)
+  if (input.offline) throw new Error(`离线资源缺少与当前 requirements SHA ${digest} 对应的 LFX 环境：${executable}；请在准备机执行 ./packages/tooling/hep-deploy/platform-support/hep platform prepare 或重新生成完整安装包`)
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.lfx-runtime-'))
   try {
@@ -404,7 +404,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   await preparePlatformBusinessBuilds(dataRoot, hooks)
   await prepareDockerResources(input.arch, workspaceLocalPath(programRoot, 'docker-resources', input.arch), hooks)
   if (!nativePnpm) {
-    if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
+    if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/packages/tooling/hep-deploy/platform-support/plugin/node_modules', 'program/apps/web/dsh-adapter/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
       assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
       assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
       assertOfflineManagerProfileDependencies(home, assetsDir)
@@ -414,6 +414,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     }
     throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
+  const buildPnpm = process.env.HEP_PNPM || nativePnpm
   const python = await selectRuntimePython(programRoot, input.arch, input.python, hooks)
   let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot, input.imageId)
   const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot,
@@ -425,7 +426,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     ...dependencyRoots.flatMap(source => projectDependencyFiles(source).map(file => join(source, file)))].filter(existsSync)
   const pnpmDigest = (executable: string) => sha256File(join(pnpmPackageRoot(executable), 'package.json'))
   const digest = () => JSON.stringify({ format: 4, arch: input.arch, image: image.id, python, node: process.version,
-    pnpm: pnpmDigest, buildPnpm: pnpmDigest, contracts: contracts.map(file => sha256File(file)) })
+    pnpm: pnpmDigest(nativePnpm), buildPnpm: pnpmDigest(buildPnpm), contracts: contracts.map(file => sha256File(file)) })
   const ready = join(assetsDir, 'prepared.json')
   if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) {
     try {
@@ -458,7 +459,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     // Profile 的生命周期子进程也应通过统一具名转发器使用原生版本。
     const profileNode = process.env.HEP_NODE || process.execPath
     const profileEnvironment = { ...dependencyEnvironment, HEP_NODE: profileNode, HEP_PNPM: nativePnpm,
-      PATH: [join(programRoot, 'platform/bin'), dirname(profileNode), process.env.PATH ?? ''].join(delimiter),
+      PATH: [join(programRoot, 'packages/tooling/hep-deploy/platform-support/bin'), dirname(profileNode), process.env.PATH ?? ''].join(delimiter),
       npm_config_manage_package_manager_versions: 'false' }
     for (const [pnpm, environment, source, target, installOptions] of [
       ...programDependencyProjects.map(directory => [buildPnpm, dependencyEnvironment, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),

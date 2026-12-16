@@ -17,7 +17,7 @@ test('已提交的 SQL 迁移允许后续追加，拒绝修改和删除', async 
 })
 
 test('已提交的旧路径迁移必须原字节归至 H14，禁止旧位置重入', async () => {
-  const legacy = 'platform/store/migrations/0001_initial.sql'
+  const legacy = 'packages/tooling/hep-deploy/platform-support/store/migrations/0001_initial.sql'
   const canonical = 'packages/host/hep-persistence-postgres/resources/migrations/0001_initial.sql'
   const source = 'SELECT 1;\n'
   const git = (args: string[]) => args[0] === 'ls-tree' ? legacy + '\0' : source

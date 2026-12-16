@@ -6,18 +6,18 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { createRequire } from 'node:module'
-import type { build, BuildOptions, BuildResult, OutputFile, Plugin } from '../../../../platform/plugin/node_modules/esbuild/lib/main.js'
-import type TypeScript from '../../../../platform/plugin/node_modules/typescript/lib/typescript.js'
+import type { build, BuildOptions, BuildResult, OutputFile, Plugin } from '../platform-support/plugin/node_modules/esbuild/lib/main.js'
+import type TypeScript from '../platform-support/plugin/node_modules/typescript/lib/typescript.js'
 import { assertBusinessMcpBoundary, runtimeImports } from './business-boundary.mts'
-import { readRuntimeRole, type RuntimeRole } from '../../../../runtime/adapters/dsh-container/runtime-role.mts'
-import { standaloneKnowledgeFile } from '../../../../runtime/adapters/dsh-container/stage-standalone.mts'
+import { readRuntimeRole, type RuntimeRole } from '../../../runtime/hep-business-runtime/adapter/runtime-role.mts'
+import { standaloneKnowledgeFile } from '../../../runtime/hep-business-runtime/adapter/stage-standalone.mts'
 import { buildBusinessNode, buildNativeBusinessPackages, nativeBusinessRuntimeSource } from './business-packages.mts'
 import { nativeBusinessRuntimeEntry } from '../../../runtime/hep-business-runtime/contracts/boot.ts'
 import { nativeManagementPackages, platformPluginTypeSources, platformSupportSources, selectedNativePlugins } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 import { nativeMcpArtifactDirectory, nativeMcpHostSource } from '../../../host/hep-mcp/contracts/native-manager-artifact.ts'
 
 const program = fileURLToPath(new URL('../../../../', import.meta.url))
-const pluginDirectory = join(program, 'platform/plugin')
+const pluginDirectory = join(program, 'packages/tooling/hep-deploy/platform-support/plugin')
 const buildDependency = createRequire(join(pluginDirectory, 'package.json'))
 const { build: esbuild } = buildDependency('esbuild') as { build: typeof build }
 const feedbackPath = '@harness-engineering-platform/hep-business-feedback/path'
@@ -74,16 +74,16 @@ export const managementSources = managerSourceResolver(false)
 const modelRuntimeOptions = { absWorkingDir: pluginDirectory, bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' } satisfies BuildOptions
 export const managedModelRuntimeOptions = { ...modelRuntimeOptions,
-  entryPoints: ['../../runtime/adapters/dsh-container/managed-model-runtime.mts'], plugins: [managerSources] }
+  entryPoints: [join(program, 'packages/runtime/hep-business-runtime/adapter/managed-model-runtime.mts')], plugins: [managerSources] }
 export const modelBindingRuntimeOptions = { ...modelRuntimeOptions,
-  entryPoints: ['../../runtime/adapters/dsh-container/model-binding-runtime.mts'] }
+  entryPoints: [join(program, 'packages/runtime/hep-business-runtime/adapter/model-binding-runtime.mts')] }
 const boundaryOptions = { bundle: true, metafile: true, platform: 'node', target: 'node24', format: 'esm',
   legalComments: 'none', plugins: [managerSources] } satisfies BuildOptions
 export const standaloneOptions = { ...boundaryOptions, absWorkingDir: pluginDirectory, entryPoints: {
-  'standalone-bootstrap': '../../runtime/adapters/dsh-container/standalone/bootstrap.mts',
-  'standalone-plugin': '../../runtime/adapters/dsh-container/standalone/plugin.mts',
-  'standalone-connection': '../../runtime/adapters/dsh-container/standalone/connection.mts',
-  'standalone-bridge': '../../runtime/adapters/dsh-container/standalone/bridge.mts',
+  'standalone-bootstrap': join(program, 'packages/runtime/hep-business-runtime/adapter/standalone/bootstrap.mts'),
+  'standalone-plugin': join(program, 'packages/runtime/hep-business-runtime/adapter/standalone/plugin.mts'),
+  'standalone-connection': join(program, 'packages/runtime/hep-business-runtime/adapter/standalone/connection.mts'),
+  'standalone-bridge': join(program, 'packages/runtime/hep-business-runtime/adapter/standalone/bridge.mts'),
 }, outdir: 'lib', packages: 'bundle',
   external: ['@deepseek-ai/*'],
   banner: { js: "import { createRequire as __standaloneCreateRequire } from 'node:module'; const require = __standaloneCreateRequire(import.meta.url);" } } satisfies BuildOptions
@@ -137,7 +137,7 @@ async function buildStandaloneRuntimeFiles(outputDirectory: string, entryPoints:
 }
 
 export function buildRuntimeWeb(outputDirectory?: string) {
-  execFileSync(process.execPath, [join(program, 'runtime/adapters/dsh-web/build.mjs'),
+  execFileSync(process.execPath, [join(program, 'apps/web/dsh-adapter/build.mjs'),
     ...(outputDirectory ? ['--out-dir', resolve(outputDirectory, 'dsh-web')] : [])], { stdio: 'inherit' })
 }
 

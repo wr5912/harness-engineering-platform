@@ -9,7 +9,7 @@ import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { workspaceConfigPath } from '../../../host/hep-context/contracts/workspace.ts'
 import { bindPublishedMcpConnection } from '@harness-engineering-platform/hep-mcp/connections'
 import { mcpConnectionsFromPatches } from '@harness-engineering-platform/hep-mcp/harness-connections'
-import { standalonePathsForSource, standaloneSourcePatches } from '../../../../runtime/adapters/dsh-container/standalone/source.mts'
+import { standalonePathsForSource, standaloneSourcePatches } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import { runningPlatformEntry } from '../../../host/hep-context/contracts/platform-entry.ts'
 
 type ModelProjection = (agentId: string, selection?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string) => Promise<{ policy: any; environment: Record<string, string> }>

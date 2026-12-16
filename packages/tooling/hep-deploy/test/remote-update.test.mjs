@@ -61,7 +61,7 @@ function fixture(t) {
 
 test('平台构建入口按所选快照声明选择，声明缺件不回退', t => {
   const { target: { prefix } } = fixture(t)
-  const cwd = join(prefix, 'platform/plugin')
+  const cwd = join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin')
   const owner = join(prefix, 'packages/tooling/hep-deploy')
   const manifest = join(owner, 'package.json')
   const current = join(owner, 'build/platform-bundles.mts')
@@ -77,13 +77,13 @@ test('平台构建入口按所选快照声明选择，声明缺件不回退', t 
   assert.throws(() => platformBuildEntry(prefix), /平台构建公开入口缺失.*build\/platform-bundles\.mts/)
   writeFileSync(current, 'export {}\n')
   assert.deepEqual(platformBuildEntry(prefix), { file: current, cwd, declared: true })
-  writeFileSync(manifest, JSON.stringify({ exports: { './platform-bundles': '../../platform/plugin/build.mjs' } }))
+  writeFileSync(manifest, JSON.stringify({ exports: { './platform-bundles': '../../packages/tooling/hep-deploy/platform-support/plugin/build.mjs' } }))
   assert.throws(() => platformBuildEntry(prefix), /平台构建公开入口声明无效.*platform-bundles/)
 })
 
 test('平台构建入口拒绝所选快照中的外部链接', t => {
   const { target: { prefix, dataRoot } } = fixture(t)
-  const cwd = join(prefix, 'platform/plugin')
+  const cwd = join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin')
   const owner = join(prefix, 'packages/tooling/hep-deploy')
   const external = join(dataRoot, 'unrelated-build.mjs')
   mkdirSync(cwd, { recursive: true })
@@ -110,7 +110,7 @@ test('远端按目标程序选择历史生命周期，当前声明缺件或异�
   const root = mkdtempSync(join(tmpdir(), 'zz-test-lifecycle-target-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const prefix = join(root, 'program with spaces'), tool = join(prefix, 'packages/tooling/hep-deploy')
-  mkdirSync(join(prefix, 'platform'), { recursive: true })
+  mkdirSync(join(prefix, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
   mkdirSync(tool, { recursive: true })
   const historical = join(prefix, 'platform/lifecycle.mts')
   writeFileSync(historical, 'export {}')
@@ -132,7 +132,7 @@ catch (error) { console.log(error.message) }`
 test('恢复增量部署时可取消带锁定 pnpm 的离线准备，保留其他进程', t => {
   const target = { prefix: '/hep-test/program', dataRoot: '/hep-test/data' }
   const currentScript = join(target.prefix, 'packages/tooling/hep-deploy/profile/prepare.mts')
-  const previousScript = join(target.prefix, 'platform/profile/prepare.mts')
+  const previousScript = join(target.prefix, 'packages/tooling/hep-deploy/platform-support/profile/prepare.mts')
   const pythonScript = join(target.prefix, 'platform/dsh-platform-internal.py')
   let launch = ['node', currentScript]
   const parents = new Map([[51001, 51002], [51002, 51003], [51003, 1], [51004, 51001], [51005, 1]])
@@ -264,17 +264,17 @@ function localUpdateSources(target) {
     writeFileSync(join(tools, `${name}.mts`), `export * from ${JSON.stringify(new URL(`../${name}.mts`, import.meta.url).href)}\n`)
   }
   writeFileSync(join(tools, 'verify.mts'), 'export const verifyDeployment = async () => ({ok:true,checks:[]})\n')
-  for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+  for (const directory of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
     mkdirSync(join(program, directory, 'node_modules'), { recursive: true })
     writeFileSync(join(program, directory, '.gitignore'), 'node_modules/\nlib/\nbusiness/\n')
   }
-  writeFileSync(join(program, 'platform/plugin/build.mjs'), 'throw new Error("不得回退到历史平台构建入口")\n')
+  writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/build.mjs'), 'throw new Error("不得回退到历史平台构建入口")\n')
   writeFileSync(join(tools, 'build/platform-bundles.mts'), `import {mkdirSync,writeFileSync} from 'node:fs';
-for (const directory of ['lib','business','../../runtime/adapters/dsh-web/lib']) {mkdirSync(directory,{recursive:true});writeFileSync(directory+'/index.js','built')}\n`)
+for (const directory of ['lib','business','../../apps/web/dsh-adapter/lib']) {mkdirSync(directory,{recursive:true});writeFileSync(directory+'/index.js','built')}\n`)
   // business 是生成的发布描述，不是有独立 node_modules 的依赖项目。
-  mkdirSync(join(program, 'platform/plugin/business'), { recursive: true })
-  writeFileSync(join(program, 'platform/plugin/business/package.json'), '{"type":"module"}')
-  git(program, ['add', '-f', 'platform/plugin/business/package.json'])
+  mkdirSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/business'), { recursive: true })
+  writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/business/package.json'), '{"type":"module"}')
+  git(program, ['add', '-f', 'packages/tooling/hep-deploy/platform-support/plugin/business/package.json'])
   for (const source of sources) {
     execFileSync('git', ['-C', source, 'add', '.'])
     execFileSync('git', ['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'update'])
@@ -297,8 +297,8 @@ test('本机安装目录复用增量工具，冻结提交、预演、应用和�
   assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'old')
   assert.equal(updateRemote(undefined, target, ...sources), 0)
   for (const root of [target.prefix, target.dataRoot]) assert.equal(readFileSync(join(root, 'asset'), 'utf8'), 'new')
-  assert.equal(readFileSync(join(target.prefix, 'platform/plugin/lib/index.js'), 'utf8'), 'built')
-  assert.equal(readFileSync(join(target.prefix, 'platform/plugin/business/package.json'), 'utf8'), '{"type":"module"}')
+  assert.equal(readFileSync(join(target.prefix, 'packages/tooling/hep-deploy/platform-support/plugin/lib/index.js'), 'utf8'), 'built')
+  assert.equal(readFileSync(join(target.prefix, 'packages/tooling/hep-deploy/platform-support/plugin/business/package.json'), 'utf8'), '{"type":"module"}')
   assert.equal(JSON.parse(readFileSync(join(target.prefix, '.hep/state/installation.json'))).package.deployLayout, 'tooling-deploy-v1')
   assert.equal(readFileSync(join(target.dataRoot, 'config/local.json'), 'utf8'), 'private-local')
   assert.equal(updateRemote(undefined, target, ...sources), 0)
@@ -306,7 +306,7 @@ test('本机安装目录复用增量工具，冻结提交、预演、应用和�
 
 function installedActivation(target, programSource) {
   const { prefix, dataRoot } = target
-  mkdirSync(join(prefix, 'platform'), { recursive: true })
+  mkdirSync(join(prefix, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
   mkdirSync(join(prefix, deployToolDirectory), { recursive: true })
   for (const file of ['package.json', 'platform-lifecycle.mts']) {
     writeFileSync(join(prefix, deployToolDirectory, file), readFileSync(join(programSource, deployToolDirectory, file)))
@@ -314,7 +314,7 @@ function installedActivation(target, programSource) {
   for (const path of ['.hep/state/platform-service', '.hep/state/credentials']) mkdirSync(join(dataRoot, path), { recursive: true })
   writeFileSync(join(dataRoot, '.hep/state/credentials/admin.json'), '{"username":"fixture","password":"fixed"}')
   const state = join(dataRoot, '.hep/state/platform-service/state.json')
-  const script = join(prefix, 'platform/dsh-platform')
+  const script = join(prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   writeFileSync(script, `#!${process.execPath}
 import { createServer } from 'node:http'
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -683,7 +683,7 @@ test('准备期间并行HEAD推进被CAS识别，不覆盖新HEAD或暂存状态
 
 test('Web 制品可由现场源码复现即修订清单，暂存、未暂存和未跟踪源码不阻塞', t => {
   const { target, update } = fixture(t)
-  const adapter = join(target.prefix, 'runtime/adapters/dsh-web'), path = 'runtime/adapters/dsh-web/lib/index.mjs'
+  const adapter = join(target.prefix, 'apps/web/dsh-adapter'), path = 'apps/web/dsh-adapter/lib/index.mjs'
   mkdirSync(join(adapter, 'lib'), { recursive: true })
   writeFileSync(join(adapter, '.gitignore'), 'lib/\n')
   writeFileSync(join(adapter, 'source.txt'), 'rebuilt-with-local-dependency-path')
@@ -695,7 +695,7 @@ test('Web 制品可由现场源码复现即修订清单，暂存、未暂存和�
   const original = JSON.stringify({ schemaVersion: 1, files: [{ path: `${bundlePaths.program}/${path}`, sha256: hash('packaged-with-other-path'), mode: 0o644 }], package: {}, data: {} })
   writeFileSync(manifest, original)
   writeFileSync(join(adapter, 'source.txt'), 'staged local source')
-  git(target.prefix, ['add', 'runtime/adapters/dsh-web/source.txt'])
+  git(target.prefix, ['add', 'apps/web/dsh-adapter/source.txt'])
   const originalIndex = readFileSync(indexPath(target.prefix))
   writeFileSync(join(adapter, 'source.txt'), 'rebuilt-from-local-source')
   writeFileSync(join(adapter, 'local-notes.txt'), 'untracked local notes')
@@ -709,7 +709,7 @@ test('Web 制品可由现场源码复现即修订清单，暂存、未暂存和�
   assert.equal(inspectUpdate(target).revalidated.length, 0)
   assert.equal(readFileSync(join(report.backup, 'installation.json'), 'utf8'), original)
   assert.deepEqual(readFileSync(indexPath(target.prefix)), originalIndex)
-  assert.equal(git(target.prefix, ['show', ':runtime/adapters/dsh-web/source.txt']).toString(), 'staged local source')
+  assert.equal(git(target.prefix, ['show', ':apps/web/dsh-adapter/source.txt']).toString(), 'staged local source')
   assert.equal(readFileSync(join(adapter, 'source.txt'), 'utf8'), 'rebuilt-from-local-source')
   assert.equal(readFileSync(join(adapter, 'local-notes.txt'), 'utf8'), 'untracked local notes')
   writeFileSync(join(target.prefix, path), 'tampered')
@@ -802,7 +802,7 @@ test('最小更新从五仓管理 HOME 固定提交投影到旧安装，回读�
 })
 
 test('离线依赖增量只携带缺少的纯 JS 依赖，保留目标架构已有二进制', t => {
-  const { target } = fixture(t), directory = 'platform/plugin', base = join(target.prefix, directory)
+  const { target } = fixture(t), directory = 'packages/tooling/hep-deploy/platform-support/plugin', base = join(target.prefix, directory)
   mkdirSync(join(base, 'node_modules/.pnpm/native/node_modules/native'), { recursive: true })
   mkdirSync(join(base, 'node_modules/.pnpm/pure/node_modules/pure'), { recursive: true })
   writeFileSync(join(base, 'node_modules/.pnpm/native/node_modules/native/addon.node'), Buffer.from([127, 69, 76, 70]))
@@ -856,7 +856,7 @@ test('旧安装清单只按 HEAD 修订；现场源码保留且只在实际覆�
 })
 
 test('离线准备损坏依赖后，从工具备份验证恢复并重建可执行入口', t => {
-  const { target, update } = fixture(t), directory = 'platform/plugin'
+  const { target, update } = fixture(t), directory = 'packages/tooling/hep-deploy/platform-support/plugin'
   const backup = join(target.prefix, '.hep/state/deploy-updates/previous'), modules = join(backup, 'node_modules-0')
   const packagePath = '.pnpm/native/node_modules/native'
   mkdirSync(join(target.prefix, directory, 'node_modules'), { recursive: true })
@@ -880,7 +880,7 @@ test('离线准备损坏依赖后，从工具备份验证恢复并重建可执�
 })
 
 test('依赖仍可解析但内容被改写时，只复用完整分组并通过离线增量修复', t => {
-  const { target, update } = fixture(t), directory = 'platform/plugin'
+  const { target, update } = fixture(t), directory = 'packages/tooling/hep-deploy/platform-support/plugin'
   const modules = join(target.prefix, directory, 'node_modules'), packagePath = '.pnpm/native/node_modules/native'
   mkdirSync(join(modules, packagePath), { recursive: true })
   mkdirSync(join(modules, '.pnpm/unchanged'))

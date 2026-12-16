@@ -67,7 +67,7 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   if (existsSync(join(sourceRoot, 'plugins'))) project('plugins', [])
   project('runtime', [], ['adapters'])
   project('runtime/adapters', [], ['dsh-container'])
-  const adapter = 'runtime/adapters/dsh-container'
+  const adapter = 'packages/runtime/hep-business-runtime/adapter'
   // 容器以此目录作为挂载闭包，Node CLI 也按入口自身的位置执行。
   cpSync(join(sourceRoot, adapter), join(program, adapter), { recursive: true, force: false, errorOnExist: true })
   const prepared = join(sourceRoot, '.hep/state/deploy-platform-assets')

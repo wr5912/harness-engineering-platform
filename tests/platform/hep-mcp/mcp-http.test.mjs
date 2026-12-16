@@ -172,9 +172,9 @@ test('真实第三方 MCP 10080 经管理页面 API 发现、SDK SSE 调用及�
     requests.push(req.method)
     return toNodeHandler(handler)(req, res)
   }), 10080)
-  await symlink(fileURLToPath(new URL('../../../platform/plugin/node_modules', import.meta.url)), join(directory, 'node_modules'), 'dir')
-  process.env.HARNESS_DSH_ENTRY ??= fileURLToPath(new URL('../../../platform/plugin/package.json', import.meta.url))
-  await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: fileURLToPath(new URL('../../../platform/plugin/', import.meta.url)), loader: 'ts' },
+  await symlink(fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url)), join(directory, 'node_modules'), 'dir')
+  process.env.HARNESS_DSH_ENTRY ??= fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
+  await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url)), loader: 'ts' },
     outfile: join(directory, 'manager.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const manager = await import(pathToFileURL(join(directory, 'manager.mjs')))
   const routes = [], disposers = [], token = 'a'.repeat(64)

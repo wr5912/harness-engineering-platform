@@ -15,7 +15,7 @@ import { contractDigest } from '@harness-engineering-platform/hep-mcp/contract-c
 import { encode } from '@harness-engineering-platform/hep-mcp/configuration-codec'
 import { saveDraftBinding, withDraftInstance } from '@harness-engineering-platform/hep-mcp/draft-bindings'
 
-const appRequire = createRequire(new URL('../../../../platform/plugin/package.json', import.meta.url))
+const appRequire = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { Loader } = await import(pathToFileURL(appRequire.resolve('@deepseek-ai/cordis-plugin-loader')).href)
 const { default: Include, entryListSchema } = await import(pathToFileURL(appRequire.resolve('@deepseek-ai/cordis-plugin-include')).href)
 const workspaceId = 'workspace-h03-fixture'
@@ -142,7 +142,7 @@ test('H03 从管理 Profile 裸包名经原生 Loader 装配，管理权限、�
     finally { rmSync(root, { recursive: true, force: true }) }
   })
 
-  const profile = readFileSync(new URL('../../../../platform/profile/cordis.patch.yml', import.meta.url), 'utf8')
+  const profile = readFileSync(new URL('../../../tooling/hep-deploy/platform-support/profile/cordis.patch.yml', import.meta.url), 'utf8')
   const { load } = appRequire('js-yaml')
   const rows = load(profile.replace('{{HARNESS_PLATFORM_WEBSERVER}}', './unused-webserver.mjs'), { schema: entryListSchema })
   const entry = rows.flatMap(row => row.insert ?? []).find(row => row.id === 'hep-mcp')

@@ -2,7 +2,7 @@ import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { agentCandidateDigest, copyAgentSnapshot } from './snapshot.mts'
-import { standalonePathsForSource } from '../../../../runtime/adapters/dsh-container/standalone/source.mts'
+import { standalonePathsForSource } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import type { AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
 
 export { harnessDigest } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'

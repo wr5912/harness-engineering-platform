@@ -20,7 +20,7 @@ import { isolatedWorkspace, overrideProgramRoot } from '../../support/testkit.mt
 import { installPackageContracts, installPostgresContracts } from '../../support/postgres-program-contracts.mjs'
 
 const programRoot = new URL('../../../', import.meta.url)
-const platformDependencies = new URL('platform/plugin/package.json', programRoot).href
+const platformDependencies = new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programRoot).href
 const nativeDependencies = registerHooks({
   resolve(name, context, next) {
     if (context.parentURL === import.meta.url && name.startsWith('@deepseek-ai/')) {
@@ -109,8 +109,8 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
     }
   })
   await writeFile(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))
-  await mkdir(join(program, 'platform'))
-  await symlink(fileURLToPath(new URL('platform/plugin', programRoot)), join(program, 'platform/plugin'))
+  await mkdir(join(program, 'packages/tooling/hep-deploy/platform-support'))
+  await symlink(fileURLToPath(new URL('packages/tooling/hep-deploy/platform-support/plugin', programRoot)), join(program, 'packages/tooling/hep-deploy/platform-support/plugin'))
   installPackageContracts(program, 'hep-compute-variants', ['./training-provider'])
   await root.plugin(Loader)
   const mountPlugin = id => {

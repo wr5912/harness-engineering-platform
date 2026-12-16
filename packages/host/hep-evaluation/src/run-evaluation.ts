@@ -24,7 +24,7 @@ function currentDocument(root: string, manifest: JsonMap, inputs: JsonMap) {
   const commit = /^git:([a-f0-9]{40})$/.exec(inputs.source_ref ?? '')
   if (commit) {
     const suffix = source.variantId ? join('_variants', source.id, source.variantId) : source.id
-    roots.push(workspaceLocalPath(root, 'business-sources', commit[1], suffix))
+    roots.push(workspaceLocalPath(root, 'artifacts', 'business-sources', commit[1], suffix))
   }
   const name = inputs.evaluation_path === undefined ? manifest.evaluation_ref : inputs.evaluation_path
   if (typeof name !== 'string') throw new Error('缺少评测文件路径')

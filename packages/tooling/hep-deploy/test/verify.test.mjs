@@ -14,8 +14,8 @@ import { processBirth } from '../../../host/hep-context/contracts/platform-entry
 test('安装后的在线核验使用目标入口装载随包环境，忽略安装器的宿主 Python', async t => {
   const prefix = mkdtempSync(join(tmpdir(), 'hep-installed-verify-'))
   t.after(() => rmSync(prefix, { recursive: true, force: true }))
-  mkdirSync(join(prefix, 'platform'))
-  const launcher = join(prefix, 'platform/dsh-deploy')
+  mkdirSync(join(prefix, 'packages/tooling/hep-deploy/platform-support'))
+  const launcher = join(prefix, 'packages/tooling/hep-deploy/platform-support/dsh-deploy')
   writeFileSync(launcher, `#!/bin/sh
 export HARNESS_PYTHON=target-bundled-python
 exec '${process.execPath}' -e 'if(process.env.HARNESS_PYTHON!=="target-bundled-python")process.exit(9); console.log(JSON.stringify({ok:true,onlineVerified:true,checks:[],args:process.argv.slice(1),dataRoot:process.env.HARNESS_ASSET_ROOT}))' -- "$@"
@@ -56,7 +56,7 @@ test('更新后确认和部署在线核验都要求同一受管平台的模块�
   const root = mkdtempSync(join(tmpdir(), 'zz-test-hep-activation-readiness-'))
   const prefix = join(root, 'program'), dataRoot = join(root, 'data'), workspaceId = 'workspace-zz-test-online-readiness'
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const path of [join(prefix, 'platform'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'),
+  for (const path of [join(prefix, 'packages/tooling/hep-deploy/platform-support'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'),
     join(dataRoot, '.hep/state/platform-service')]) mkdirSync(path, { recursive: true })
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   writeFileSync(join(dataRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'fixture' }), { mode: 0o600 })
@@ -112,7 +112,7 @@ test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期�
   const root = mkdtempSync(join(tmpdir(), 'hep-runtime-source-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, '.hep/state'))
-  const adapter = join(root, 'runtime/adapters/dsh-container')
+  const adapter = join(root, 'packages/runtime/hep-business-runtime/adapter')
   mkdirSync(adapter, { recursive: true })
   writeFileSync(join(adapter, 'image-identity.mts'), `import assert from 'node:assert/strict'
 assert.deepEqual(process.argv.slice(2), ['--image-identity-for', 'linux/arm64'])

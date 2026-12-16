@@ -22,16 +22,16 @@ test('宿主插件的公开子入口和私有 Worker 进入同一制品清单', 
   const source = directory + '/src/index.ts', output = directory + '/lib/index.js'
   mkdirSync(join(root, directory, 'src'), { recursive: true })
   mkdirSync(join(root, directory, 'contracts'))
-  mkdirSync(join(root, 'platform/plugin'), { recursive: true })
+  mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support/plugin'), { recursive: true })
   mkdirSync(join(root, 'packages/tooling/hep-deploy/agent'), { recursive: true })
   const tool = '@harness-engineering-platform/hep-deploy', pack = 'packages/tooling/hep-deploy/agent/pack.mts'
   writeFileSync(join(root, 'packages/tooling/hep-deploy/package.json'), JSON.stringify({ name: tool, exports: { './agent-pack': './agent/pack.mts' } }))
   writeFileSync(join(root, pack), 'export function pack() {}')
-  writeFileSync(join(root, 'platform/plugin/catalog.json'), JSON.stringify({
+  writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), JSON.stringify({
     nodes: [{ id: 'H02', name: 'hep-assets', package: packageName, source, output, privateNodeEntries: ['worker'] }],
     packages: { [packageName]: directory, [tool]: 'packages/tooling/hep-deploy' },
   }))
-  writeFileSync(join(root, 'platform/plugin/package.json'), '{"name":"@harness-engineering-platform/harness-platform"}')
+  writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), '{"name":"@harness-engineering-platform/harness-platform"}')
   const manifest = { name: packageName, type: 'module', exports: {
     '.': './lib/index.js', './source': { types: './lib/types/source.d.ts', default: './lib/source.js' },
     './test-contract': './contracts/test-contract.ts', './package.json': './package.json',
@@ -73,7 +73,7 @@ test('宿主插件的公开子入口和私有 Worker 进入同一制品清单', 
 test('已迁移节点的旧共享输出由目录合同阻断', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-native-retired-output-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const plugin = join(root, 'platform/plugin')
+  const plugin = join(root, 'packages/tooling/hep-deploy/platform-support/plugin')
   mkdirSync(join(plugin, 'lib'), { recursive: true })
   writeFileSync(join(plugin, 'catalog.json'), JSON.stringify({ nodes: [
     { id: 'H02', ownership: { retiredAggregateExports: { './assets-services': './lib/support-assets-services.js' } } },
@@ -98,7 +98,7 @@ function stagedBuild(t, options, folder = tmpdir()) {
   const stage = mkdtempSync(join(folder, 'hep-plugin-retirement-'))
   t.after(() => rmSync(stage, { recursive: true, force: true }))
   const run = spawnSync(process.execPath, [buildEntry, '--out-dir', stage, ...options], {
-    cwd: join(program, 'platform/plugin'), encoding: 'utf8', timeout: 120_000,
+    cwd: join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), encoding: 'utf8', timeout: 120_000,
   })
   assert.equal(run.status, 0, run.error?.message ?? run.stderr)
   const remaining = findRetiredPluginArtifacts(path => Boolean(lstatSync(join(stage, path.replace(/^lib\//, '')), { throwIfNoEntry: false })), program)
@@ -144,7 +144,7 @@ for (const managementOnly of [true, false]) {
       mkdirSync(join(installed, 'lib'))
       symlinkSync(managerPath, join(installed, 'lib/mcp-manager.js'))
       const manifest = join(installedBusiness, 'package.json')
-      copyFileSync(join(program, 'platform/plugin/business/package.json'), manifest)
+      copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/business/package.json'), manifest)
       writeFileSync(join(installedBusiness, 'mcp-manager.js'), businessMcpManagerModule())
       const installedEntry = createRequire(manifest).resolve('@harness-engineering-platform/business-mcp-compat/mcp-manager')
       assert.deepEqual(await import(pathToFileURL(installedEntry).href), manager)
@@ -177,7 +177,7 @@ test('管理更新的实际 Node 支持制品可在当前安装的依赖布局�
   const artifacts = candidate ? resolve(candidate) : stagedBuild(t, ['--management-only'])
   const stage = mkdtempSync(join(tmpdir(), 'hep-management-load-'))
   t.after(() => rmSync(stage, { recursive: true, force: true }))
-  const aggregate = join(stage, 'platform/plugin')
+  const aggregate = join(stage, 'packages/tooling/hep-deploy/platform-support/plugin')
   const packages = join(artifacts, 'native-packages')
   mkdirSync(aggregate, { recursive: true })
   cpSync(artifacts, join(aggregate, 'lib'), { recursive: true, verbatimSymlinks: true, filter: source => source !== packages })
@@ -201,9 +201,9 @@ test('管理更新的实际 Node 支持制品可在当前安装的依赖布局�
   const h20 = nodes.find(node => node.id === 'H20')
   const owners = new Map(nodes.map(node => [node.package, join(stage, node.directory)]))
   owners.set('@harness-engineering-platform/harness-platform', aggregate)
-  copyFileSync(join(program, 'platform/plugin/package.json'), join(aggregate, 'package.json'))
-  symlinkSync(join(program, 'platform/plugin/src'), join(aggregate, 'src'), 'dir')
-  cpSync(join(program, 'platform/plugin/contracts'), join(aggregate, 'contracts'), { recursive: true })
+  copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), join(aggregate, 'package.json'))
+  symlinkSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/src'), join(aggregate, 'src'), 'dir')
+  cpSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/contracts'), join(aggregate, 'contracts'), { recursive: true })
   for (const folder of ['env', 'store']) {
     symlinkSync(join(program, 'platform', folder), join(stage, 'platform', folder), 'dir')
   }

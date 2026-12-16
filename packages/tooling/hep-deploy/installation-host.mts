@@ -31,7 +31,7 @@ export function installationEnvironment(location: InstallationLocation): NodeJS.
 }
 
 export function platformCommand(location: InstallationLocation, ...args: string[]) {
-  return run(join(location.prefix, 'platform/dsh-platform'), args, { cwd: location.prefix, env: installationEnvironment(location), timeout: 120_000 })
+  return run(join(location.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: location.prefix, env: installationEnvironment(location), timeout: 120_000 })
 }
 
 function discoverUnit(location: InstallationLocation): UnitState | undefined {

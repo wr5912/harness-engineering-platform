@@ -35,7 +35,7 @@ test('真实 systemd 归属配合 XDG 定位和 CLI 链接可精确清除并恢�
     }
     rmSync(root, { recursive: true, force: true })
   })
-  for (const path of [join(prefix, '.hep/state'), join(prefix, 'platform'), dataRoot, bin, dirname(unit)]) mkdirSync(path, { recursive: true })
+  for (const path of [join(prefix, '.hep/state'), join(prefix, 'packages/tooling/hep-deploy/platform-support'), dataRoot, bin, dirname(unit)]) mkdirSync(path, { recursive: true })
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   process.env.PATH = bin + ':' + previous.PATH
@@ -48,7 +48,7 @@ test('真实 systemd 归属配合 XDG 定位和 CLI 链接可精确清除并恢�
   symlinkSync(join(prefix, 'platform/dsh'), join(bin, 'dsh'))
   const unitContent = `[Service]\nEnvironment=HARNESS_PROGRAM_ROOT=${prefix}\nEnvironment=HARNESS_ASSET_ROOT=${dataRoot}\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=default.target\n`
   writeFileSync(unit, unitContent, { mode: 0o600, flag: 'wx' })
-  writeFileSync(join(prefix, 'platform/dsh-platform'), `#!${process.execPath}
+  writeFileSync(join(prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), `#!${process.execPath}
 const {spawnSync}=require('node:child_process');
 const [command,action]=process.argv.slice(2),service=${JSON.stringify(service)};
 const ctl=(...args)=>spawnSync('systemctl',['--user',...args,service],{encoding:'utf8',env:${JSON.stringify(Object.fromEntries(Object.entries(systemdUserEnvironment()).filter(([key]) => ['PATH', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'].includes(key))))}});

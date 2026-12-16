@@ -9,12 +9,12 @@ import { unresolvedManagementArtifactReferences } from '../../profile/artifact-r
 
 const platformPackage = '@harness-engineering-platform/harness-platform'
 const compatibility = platformPackage + '/runtime-mcp-client'
-const supportOutput = 'platform/plugin/lib/support-runtime-mcp-client.js'
+const supportOutput = 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-runtime-mcp-client.js'
 const manager = 'packages/host/hep-mcp'
 const clientCore = manager + '/lib/client-core.js'
 const runtime = 'packages/runtime/hep-business-feedback'
 const runtimeWorker = runtime + '/lib/evidence.js'
-const supportChunk = 'platform/plugin/lib/chunk-fixture.js'
+const supportChunk = 'packages/tooling/hep-deploy/platform-support/plugin/lib/chunk-fixture.js'
 
 function fixture(t, current = true) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-artifact-references-'))
@@ -30,7 +30,7 @@ function fixture(t, current = true) {
     { id: 'R03', name: 'hep-business-feedback', directory: runtime, privateNodeEntries: ['evidence'] },
   ].map(({ id, name, directory, privateNodeEntries }) => ({ id, name, package: `@harness-engineering-platform/${name}`,
     source: directory + '/src/index.ts', output: directory + '/lib/index.js', privateNodeEntries }))
-  write(current ? pluginCatalogSourcePath : 'platform/plugin/catalog.json', {
+  write(current ? pluginCatalogSourcePath : 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json', {
     nodes, packages: { [nodes[0].package]: manager, [nodes[1].package]: runtime },
   })
   if (current) write('packages/host/hep-context/package.json', {
@@ -38,11 +38,11 @@ function fixture(t, current = true) {
   })
   write(manager + '/package.json', { exports: { './client-core': './lib/client-core.js' } })
   write(runtime + '/package.json', { exports: { '.': './lib/index.js' } })
-  write('platform/plugin/package.json', { name: platformPackage, exports: { './runtime-mcp-client': './lib/support-runtime-mcp-client.js' } })
+  write('packages/tooling/hep-deploy/platform-support/plugin/package.json', { name: platformPackage, exports: { './runtime-mcp-client': './lib/support-runtime-mcp-client.js' } })
   write(supportOutput, 'export const legacyClient = true')
   const link = join(root, 'node_modules', platformPackage)
   mkdirSync(dirname(link), { recursive: true })
-  symlinkSync(join(root, 'platform/plugin'), link, 'dir')
+  symlinkSync(join(root, 'packages/tooling/hep-deploy/platform-support/plugin'), link, 'dir')
   return {
     root, write,
     stage: (path, source) => [join(root, path), write('stage/' + path, source)],
@@ -72,7 +72,7 @@ test('现盘旧 Node 入口仍可解析，候选中的注释和普通 chunk 导�
   assert.deepEqual(unresolvedManagementArtifactReferences(f.root), [])
   const staged = new Map([
     f.stage(clientCore, `// ${source}\nexport const note = ${JSON.stringify(compatibility)}`),
-    f.stage('platform/plugin/lib/entry-fixture.js', 'export * from "./chunk-fixture.js"'),
+    f.stage('packages/tooling/hep-deploy/platform-support/plugin/lib/entry-fixture.js', 'export * from "./chunk-fixture.js"'),
     f.stage(supportChunk, 'export const result = true'),
   ])
   assert.deepEqual(unresolvedManagementArtifactReferences(f.root, staged), [])

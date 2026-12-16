@@ -7,7 +7,7 @@ import { extensionArtifact, workspaceExtensionPaths } from './extensions/entries
 import { nativePlugins, platformSupportSources } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { businessMcpManagerArtifact, nativeMcpArtifactDirectory, nativeMcpArtifactFiles } from '../../host/hep-mcp/contracts/native-manager-artifact.ts'
 import { assertRetiredPluginArtifactsAbsent } from '../../../packages/host/hep-context/contracts/plugin-retirement.ts'
-import { businessRuntimeEntry } from '../../../runtime/adapters/dsh-container/runtime-bundle.mts'
+import { businessRuntimeEntry } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { platformBuildEntry } from './build/platform-build-entry.mts'
 
 /** 从安装包已冻结的源码和依赖构建；目标机只装载这些制品。 */
@@ -32,10 +32,10 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
     throw new Error(`打包端编译程序快照失败：${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
   assertRetiredPluginArtifactsAbsent(programRoot)
-  for (const file of ['platform/plugin/lib/composition-source-index.json',
-    ...nativeMcpArtifactFiles.map(file => `platform/plugin/${nativeMcpArtifactDirectory}/${file}`),
-    `platform/plugin/${businessMcpManagerArtifact}`, 'runtime/adapters/dsh-web/lib/platform-webserver.mjs',
-    ...platformSupportSources(programRoot).map(entry => `platform/plugin/lib/${entry.entry}.js`)]) {
+  for (const file of ['packages/tooling/hep-deploy/platform-support/plugin/lib/composition-source-index.json',
+    ...nativeMcpArtifactFiles.map(file => `packages/tooling/hep-deploy/platform-support/plugin/${nativeMcpArtifactDirectory}/${file}`),
+    `packages/tooling/hep-deploy/platform-support/plugin/${businessMcpManagerArtifact}`, 'apps/web/dsh-adapter/lib/platform-webserver.mjs',
+    ...platformSupportSources(programRoot).map(entry => `packages/tooling/hep-deploy/platform-support/plugin/lib/${entry.entry}.js`)]) {
     if (!lstatSync(join(programRoot, file), { throwIfNoEntry: false })?.isFile()) throw new Error(`打包端构建未生成运行制品：${file}`)
   }
   for (const plugin of nativePackages) for (const file of [...plugin.artifacts.map(artifact => artifact.output), `${plugin.directory}/package.json`]) {
@@ -44,7 +44,7 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
   }
   if (nativePackages.some(node => node.id === 'R01')) businessRuntimeEntry(plugin)
   // 这些目录由安装后的非 root 进程读取，构建端的 umask 只应约束暂存区。
-  run('/bin/chmod', ['-R', 'a+rX', '--', join(plugin, 'lib'), join(plugin, 'business'), join(programRoot, 'runtime/adapters/dsh-web/lib'),
+  run('/bin/chmod', ['-R', 'a+rX', '--', join(plugin, 'lib'), join(plugin, 'business'), join(programRoot, 'apps/web/dsh-adapter/lib'),
     ...nativePackages.flatMap(plugin => [join(programRoot, dirname(plugin.output)), join(programRoot, plugin.directory, 'package.json')])])
   if (!dataRoot || !existsSync(join(dataRoot, 'workspace.json'))) return []
   const { extensions = [] } = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'))

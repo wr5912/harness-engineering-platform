@@ -177,8 +177,8 @@ test('C-EXT-03 只降级受必填字段或接口改名影响的操作，旧目�
 
 test('C-EXT-03 回放 Springfox Swagger 2 逐操作隔离与 JSON 请求媒体类型', async t => {
   // 73415ed5 的真实 Springfox 2.9.2 规范录制，仅移除原回环端口。
-  // platform/plugin/test/evidence/mcp-openapi-partial-20261118/springfox/generated-swagger.json
-  const recorded = JSON.parse(await readFile(new URL('../../../platform/plugin/test/fixtures/springfox-2.9.2/recorded-swagger.json', import.meta.url), 'utf8'))
+  // packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-partial-20261118/springfox/generated-swagger.json
+  const recorded = JSON.parse(await readFile(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/test/fixtures/springfox-2.9.2/recorded-swagger.json', import.meta.url), 'utf8'))
   const body = { name: '固定测试条目', count: 2 }
   const sent = []
   let required = false
@@ -276,7 +276,7 @@ test('共用原生发现的探测都记录目录失败阶段，其他来源保�
       const statuses = await durable.status([mcp.id, healthy.id])
       assert.equal(statuses.get(mcp.id).lkgDigest, previous.lkgDigest)
       assert.equal(statuses.get(healthy.id).state, 'ready')
-      const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+      const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
       const db = createStore(readDatabaseUrl(postgresFile))
       try {
         const serviceId = workspaceIdentity(data).id + ':' + mcp.id
@@ -411,7 +411,7 @@ test('同一毫秒开始的通知刷新仍会按先后保存', { timeout: 10000 
 test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍可发布', async t => {
   const { data, root } = isolatedWorkspace(t, 'hep-mcp-publish-')
   const { openapi } = await fixture(t)
-  const plugin = fileURLToPath(new URL('../../../platform/plugin/', import.meta.url))
+  const plugin = fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url))
   const outfile = join(root, 'mcp.mjs')
   await linkPlatformFixtureModules(root)
   const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
@@ -525,7 +525,7 @@ test('数据库审计按所属工作区读取未标注归属的旧 MCP 事件', 
   const rowPrefix = scopeIds[0] + ':fixture-mcp-history:'
   const accepted = 'mcp_contract_accepted', updated = 'compatible_catalog_update', kind = 'mcp_service'
   const oldDetail = JSON.stringify({ previous: 'sample-old', current: 'sample-new' })
-  const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+  const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(postgresFile))
   try {
     const rows = [
@@ -642,7 +642,7 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.equal(tools.value.tools.find(tool => tool.name === 'forecast')._meta.harness.expectedImplementationDigest, afterAffected)
   assert.deepEqual(JSON.parse(await readFile(join(data, '.hep/state', 'artifacts', 'mcp-contracts', workspaceIdentity(data).id, baseline.lkgDigest + '.json'), 'utf8')), original)
 
-  const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+  const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(postgresFile))
   try {
     const { rows } = await sql`select actor, outcome, detail from hep.audit_events where action = 'mcp_contract_accepted'
@@ -657,9 +657,9 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   const { data, program, env } = isolatedWorkspace(t, 'hep-mcp-pg-')
   const { openapi, replies } = await fixture(t)
   const store = await openMcpContractStore(contractStoreProgram, data, mcpCatalogPolicy, postgresFile)
-  await mkdir(join(program, 'platform', 'plugin'), { recursive: true })
-  await symlink(fileURLToPath(new URL('../../../platform/plugin/node_modules', import.meta.url)), join(program, 'platform', 'plugin', 'node_modules'))
-  await symlink(join(contractStoreProgram, 'platform', 'store'), join(program, 'platform', 'store'), 'dir')
+  await mkdir(join(program, 'packages/tooling/hep-deploy/platform-support', 'plugin'), { recursive: true })
+  await symlink(fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url)), join(program, 'packages/tooling/hep-deploy/platform-support', 'plugin', 'node_modules'))
+  await symlink(join(contractStoreProgram, 'packages/tooling/hep-deploy/platform-support', 'store'), join(program, 'packages/tooling/hep-deploy/platform-support', 'store'), 'dir')
   setEnvironment({ root: program, entries: ['HEP_DATABASE_URL_FILE=' + postgresFile] })
   await mkdir(join(data, 'mcp'))
   const configure = auth => writeFile(join(data, 'mcp', 'manager.json'), JSON.stringify({ schemaVersion: 2,
@@ -689,7 +689,7 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   assert.equal((await store.observe(contractService(openapi), old)).state, 'spec_drift')
   assert.equal((await store.status(['weather'])).get('weather').state, 'spec_drift')
   await store.recordToolCall('weather', 18, 'tool_error')
-  const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+  const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(postgresFile))
   try {
     const logs = await sql`select latency_ms, error_class from hep.contract_probes where stage = 'tool'`.execute(db)
@@ -843,7 +843,7 @@ test('相同 MCP 目录按工作区独立登记，继续读取且保留老路径
     assert.deepEqual(retained, catalog)
   }))
 
-  const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+  const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(postgresFile))
   try {
     const registration = async artifactId => (await sql`select id, sha256, rel_path from hep.artifacts where id = ${artifactId}`.execute(db)).rows[0]

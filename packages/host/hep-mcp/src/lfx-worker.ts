@@ -116,7 +116,7 @@ export function createLfxWorker(resolveLaunch: () => Launch) {
 export const lfxWorker = createLfxWorker(() => {
   const python = process.env.HEP_LFX_PYTHON
   if (!python || !existsSync(python)) {
-    throw new Error('LFX 运行环境未准备；请执行 ./platform/hep platform prepare，启动入口会统一加载 HEP_LFX_PYTHON')
+    throw new Error('LFX 运行环境未准备；请执行 ./packages/tooling/hep-deploy/platform-support/hep platform prepare，启动入口会统一加载 HEP_LFX_PYTHON')
   }
   return { python, entry: join(lfxRuntimeDirectory(programRoot()), 'server.py') }
 })

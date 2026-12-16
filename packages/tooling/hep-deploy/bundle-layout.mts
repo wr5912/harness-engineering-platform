@@ -4,17 +4,17 @@ import { programIoEntry } from '../../host/hep-context/contracts/program-io.ts'
 
 export const cliApplicationEntries = ['apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json', 'apps/cli/retired-instance.mts'] as const
 export const cliDataImport = 'apps/cli/data-import.mts'
-export const retiredDataImports = ['platform/store/audit-import-cli.mts', 'platform/store/instance-import-cli.mts'] as const
+export const retiredDataImports = ['packages/tooling/hep-deploy/platform-support/store/audit-import-cli.mts', 'packages/tooling/hep-deploy/platform-support/store/instance-import-cli.mts'] as const
 const cliAgentEntries = ['apps/cli/agent.mts', 'apps/cli/agent-management.mts'] as const
-const retiredAgentEntries = ['platform/plugin/src/agents/cli.ts', 'platform/plugin/src/agents/index.ts'] as const
+const retiredAgentEntries = ['packages/tooling/hep-deploy/platform-support/plugin/src/agents/cli.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/agents/index.ts'] as const
 const managerTaskContract = './contracts/manager-task-files.ts'
 const retiredTaskEntries = ['platform/task-files.mts', 'platform/manager-task-paths.mts'] as const
 const retiredMcpEntries = ['platform/mcp-cli.mts'] as const
-const retiredCutoverEntries = ['platform/store/cutover-cli.mts'] as const
-const retiredBacklogEntries = ['platform/store/runtime-audit-backlog-cli.mts', 'platform/store/runtime-audit-backlog.mts'] as const
-const retiredGcEntries = ['gc.mts', 'gc-docker.mts', 'gc-audit.mts', 'gc-references.mts'].map(file => `platform/store/${file}`)
+const retiredCutoverEntries = ['packages/tooling/hep-deploy/platform-support/store/cutover-cli.mts'] as const
+const retiredBacklogEntries = ['packages/tooling/hep-deploy/platform-support/store/runtime-audit-backlog-cli.mts', 'packages/tooling/hep-deploy/platform-support/store/runtime-audit-backlog.mts'] as const
+const retiredGcEntries = ['gc.mts', 'gc-docker.mts', 'gc-audit.mts', 'gc-references.mts'].map(file => `packages/tooling/hep-deploy/platform-support/store/${file}`)
 const currentDatabaseEntry = 'apps/cli/db.mts'
-const legacyDatabaseEntry = 'platform/store/cli.mts'
+const legacyDatabaseEntry = 'packages/tooling/hep-deploy/platform-support/store/cli.mts'
 export type CliApplicationLayout = 'apps-cli-v1' | 'apps-cli-v2'
 
 export const deployToolDirectory = 'packages/tooling/hep-deploy'
@@ -51,7 +51,7 @@ export function platformLifecycleEntry(program: string): string {
 export function programDeployLayout(program: string, allowLegacy = false): typeof deployToolLayout | undefined {
   function readProfilePrepareSource(exports: Record<string, unknown> | undefined) {
     const directory = join(program, deployToolDirectory, 'profile')
-    const legacy = join(program, 'platform/profile/prepare.mts')
+    const legacy = join(program, 'packages/tooling/hep-deploy/platform-support/profile/prepare.mts')
     const info = (path: string) => lstatSync(path, { throwIfNoEntry: false })
     const selected = exports?.['./profile-prepare']
     if (selected === undefined && !info(directory)) return info(legacy)?.isFile() ? readFileSync(legacy, 'utf8') : ''
@@ -63,7 +63,7 @@ export function programDeployLayout(program: string, allowLegacy = false): typeo
       throw new Error('平台 Profile 准备入口缺件或声明无效')
     }
     if (info(join(program, 'platform/applied-platform-prepare.mts'))
-      || files.some(file => info(join(program, 'platform/profile', file)))) {
+      || files.some(file => info(join(program, 'packages/tooling/hep-deploy/platform-support/profile', file)))) {
       throw new Error('平台 Profile 准备同时含旧实现')
     }
     return readFileSync(join(directory, 'prepare.mts'), 'utf8')
@@ -176,7 +176,7 @@ function checkCliDatabase(program: string, launcher: string): void {
 function checkCliColdHelpers(program: string, launcher: string, exports: Record<string, unknown> = {}) {
   programIoEntry(program, 'instance-io')
   const evaluation = programIoEntry(program, 'evaluation-io')
-  if (evaluation?.descriptor && lstatSync(join(program, 'platform/store/evaluation-io-cli.mts'), { throwIfNoEntry: false })) {
+  if (evaluation?.descriptor && lstatSync(join(program, 'packages/tooling/hep-deploy/platform-support/store/evaluation-io-cli.mts'), { throwIfNoEntry: false })) {
     throw new Error('评测存储 CLI 入口同时含退役路径')
   }
   const paths = lstatSync(join(program, 'apps/cli/paths.mts'), { throwIfNoEntry: false })
@@ -211,7 +211,7 @@ function checkManagerInitialization(program: string) {
 }
 
 export function programCliLayout(program: string): CliApplicationLayout | undefined {
-  const entry = join(program, 'platform/hep')
+  const entry = join(program, 'packages/tooling/hep-deploy/platform-support/hep')
   const info = lstatSync(entry, { throwIfNoEntry: false })
   const forwards = info?.isFile() && readFileSync(entry, 'utf8').includes('/apps/cli/hep')
   const files = cliApplicationEntries.map(path => lstatSync(join(program, path), { throwIfNoEntry: false }))
@@ -230,9 +230,9 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
   checkCliDatabase(program, launcher)
   checkCliTaskFiles(program, launcher)
   checkRelocatedCliEntry(program, launcher, 'mcp.mts', retiredMcpEntries)
-  checkRelocatedCliEntry(program, launcher, 'mcp-registry.mts', ['platform/store/mcp-credentials-cli.mts'])
-  checkRelocatedCliEntry(program, launcher, 'business-import.mts', ['platform/store/business-import-cli.mts'])
-  checkRelocatedCliEntry(program, launcher, 'evaluation-import.mts', ['platform/store/evaluation-import-cli.mts'])
+  checkRelocatedCliEntry(program, launcher, 'mcp-registry.mts', ['packages/tooling/hep-deploy/platform-support/store/mcp-credentials-cli.mts'])
+  checkRelocatedCliEntry(program, launcher, 'business-import.mts', ['packages/tooling/hep-deploy/platform-support/store/business-import-cli.mts'])
+  checkRelocatedCliEntry(program, launcher, 'evaluation-import.mts', ['packages/tooling/hep-deploy/platform-support/store/evaluation-import-cli.mts'])
   checkRelocatedCliEntry(program, launcher, 'cutover-check.mts', retiredCutoverEntries)
   checkRelocatedCliEntry(program, launcher, 'gc.mts', retiredGcEntries)
   const backlog = checkRelocatedCliEntry(program, launcher, 'audit-backlog.mts', retiredBacklogEntries)

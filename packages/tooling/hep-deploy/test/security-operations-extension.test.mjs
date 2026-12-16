@@ -47,8 +47,8 @@ function fixture(t, { activity = [], staleLoad = false } = {}) {
   const home = join(dataRoot, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
   const oldDir = join(dataRoot, cache, priorDigest), targetDir = join(dataRoot, cache, candidateDigest), candidateDir = join(folder, candidateDigest)
   const overlay = join(profile, 'harness-platform.patch.yml'), sources = join(profile, 'harness-platform.sources.json')
-  const dependencies = join(programRoot, 'platform/plugin/node_modules')
-  const main = join(programRoot, 'platform/plugin/lib/index.js'), access = join(dataRoot, 'config/business-access.json')
+  const dependencies = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
+  const main = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/index.js'), access = join(dataRoot, 'config/business-access.json')
   const userPatch = join(profile, 'cordis.patch.yml')
   function write(path, text) { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text) }
   const oldOverlay = `- insert:\n    - id: "${extension}"\n      name: ${JSON.stringify(join(oldDir, 'plugin.js'))}\n      disabled: false\n`

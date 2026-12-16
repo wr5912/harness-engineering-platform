@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { createRequire } from 'node:module'
-import type { build as compile, BuildOptions } from '../../../../platform/plugin/node_modules/esbuild/lib/main.js'
+import type { build as compile, BuildOptions } from '../platform-support/plugin/node_modules/esbuild/lib/main.js'
 import { platformClientBuildOptions } from '../../../client/hep-platform-client/build.mjs'
 import { assertBusinessMcpBoundary } from './business-boundary.mts'
 import { mcpImplementationFiles } from '../../../host/hep-mcp/contracts/implementation-files.ts'
@@ -18,7 +18,7 @@ import { buildRuntimeBundles, buildRuntimeWeb, managementSources, managedModelRu
   nativeNodeBuildOptions, writeStandaloneBundles } from './runtime-bundles.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
-const pluginDirectory = join(programRoot, 'platform/plugin')
+const pluginDirectory = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
 const { build: esbuild } = createRequire(join(pluginDirectory, 'package.json'))('esbuild') as { build: typeof compile }
 
 async function main() {
@@ -67,8 +67,8 @@ async function main() {
     ...(platformClientBuildOptions(programRoot, nativeClient, nativeManagement) as BuildOptions), outfile: nativeOutput(nativeClient),
   })
   const buildEvaluationDriver = () => build({ entryPoints: {
-    'evaluation-wait': '../../runtime/adapters/dsh-container/evaluation-wait.mts',
-    'dsh-eval-common': '../../runtime/adapters/dsh-container/dsh-eval-common.mjs',
+    'evaluation-wait': join(programRoot, 'packages/runtime/hep-business-runtime/adapter/evaluation-wait.mts'),
+    'dsh-eval-common': join(programRoot, 'packages/runtime/hep-business-runtime/adapter/dsh-eval-common.mjs'),
   }, outdir: 'lib', outExtension: { '.js': '.mjs' }, bundle: true,
     platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
   const buildManagedModelRuntime = () => build({ ...managedModelRuntimeOptions, outfile: 'lib/model-runtime.js' })
@@ -137,7 +137,7 @@ async function main() {
   if (managementOnly) { await Promise.all([buildClient(), buildEvaluationDriver()]); return }
   await buildRuntimeBundles(outputDirectory, 'standalone', outputPath('business'),
     stageDirectory ? join(outputDirectory, 'native-packages') : undefined)
-  await build({ entryPoints: ['../../apps/cli/agent-access-connector.mts'], outfile: outputPath('lib/agent-access-connector.js'), bundle: true,
+  await build({ entryPoints: [join(programRoot, 'apps/cli/agent-access-connector.mts')], outfile: outputPath('lib/agent-access-connector.js'), bundle: true,
     platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
   await buildManagedModelRuntime()
   await buildEvaluationDriver()

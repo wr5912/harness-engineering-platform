@@ -9,11 +9,11 @@ import { workspaceLocalPath } from '../../packages/host/hep-context/contracts/pa
 import { lfxPythonModuleValidator, lfxRuntimeResourcePath } from '../../packages/host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { nativePlugins, platformSupportSources, pluginCatalogSourcePath, programPluginCatalogFile,
   readProgramPluginCatalog } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
-import type { build as esbuild, Metafile } from '../../platform/plugin/node_modules/esbuild/lib/main.js'
+import type { build as esbuild, Metafile } from '../../packages/tooling/hep-deploy/platform-support/plugin/node_modules/esbuild/lib/main.js'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
 const checks = 'scripts/check'
-const plugin = 'platform/plugin'
+const plugin = 'packages/tooling/hep-deploy/platform-support/plugin'
 const pluginLock = `${plugin}/pnpm-lock.yaml`
 const checkerLock = `${checks}/pnpm-lock.yaml`
 const moduleRoot = join(program, checks, 'node_modules')
@@ -187,7 +187,7 @@ function writeLauncher(root: string) {
 set -euo pipefail
 root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
 HARNESS_PROGRAM_ROOT="$root"
-. "$root/platform/interpreters.sh"
+. "$root/packages/tooling/hep-deploy/platform-support/interpreters.sh"
 node="\${HEP_NODE:-$(hep_find_interpreter node || true)}"
 if ! hep_interpreter_compatible node "$node"; then
   echo 'hep-check 需要 Node.js ^24.22.3 || >=26.13.1' >&2
@@ -203,7 +203,7 @@ async function distribute(target: string) {
   const { build } = requirePlugin('esbuild') as { build: typeof esbuild }
   const graph = await dependencyGraph(program, build)
   const assets = readdirSync(join(program, checks)).filter(name => name.endsWith('.toml') || name.endsWith('.json') || name.endsWith('.yaml'))
-  const files = [...new Set([...graph.files, ...assets.map(name => join(checks, name)), pluginLock, 'platform/interpreters.sh'])]
+  const files = [...new Set([...graph.files, ...assets.map(name => join(checks, name)), pluginLock, 'packages/tooling/hep-deploy/platform-support/interpreters.sh'])]
   const inputs = [...files, `${checks}/distribute.mts`, `${plugin}/package.json`,
     ...['plugin-catalog', 'program-io', 'strict-json'].map(name => `packages/host/hep-context/contracts/${name}.ts`)]
   // 依赖图从当前检出解析，发布字节固定取同一 Git 提交。

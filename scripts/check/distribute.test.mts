@@ -40,8 +40,8 @@ function fixture(t: TestContext) {
   const source = join(temporary, 'source'), cwd = join(temporary, 'unrelated-cwd')
   mkdirSync(source)
   mkdirSync(cwd)
-  for (const path of ['scripts/check/distribute.mts', 'platform/interpreters.sh', 'packages/tooling/hep-deploy/build/pnpm-lock.mts', 'packages/host/hep-context/contracts/paths.ts',
-    'platform/plugin/pnpm-lock.yaml', 'packages/host/hep-context/contracts/source-lock.ts', 'packages/host/hep-mcp/contracts/lfx-runtime-layout.ts',
+  for (const path of ['scripts/check/distribute.mts', 'packages/tooling/hep-deploy/platform-support/interpreters.sh', 'packages/tooling/hep-deploy/build/pnpm-lock.mts', 'packages/host/hep-context/contracts/paths.ts',
+    'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'packages/host/hep-context/contracts/source-lock.ts', 'packages/host/hep-mcp/contracts/lfx-runtime-layout.ts',
     'packages/host/hep-context/contracts/plugin-catalog.ts', 'packages/host/hep-context/contracts/program-io.ts',
     'packages/host/hep-context/contracts/strict-json.ts']) {
     const target = join(source, path)
@@ -56,11 +56,11 @@ function fixture(t: TestContext) {
     import { fixtureFlag } from '${fixturePackage}/fixture-contract'
     console.log(publicSource() + ':' + fixtureFlag)\n`)
   write(source, 'packages/tooling/hep-deploy/read-source.mts', `export { publicSource } from '${fixturePackage}/source'\n`)
-  write(source, 'platform/plugin/package.json', JSON.stringify({ name: supportPackage, version: '0.1.0', type: 'module',
+  write(source, 'packages/tooling/hep-deploy/platform-support/plugin/package.json', JSON.stringify({ name: supportPackage, version: '0.1.0', type: 'module',
     exports: { './asset-foundation': './lib/support-asset-foundation.js' } }))
-  write(source, 'platform/plugin/src/support/asset-foundation.ts', `import { load } from 'js-yaml'
+  write(source, 'packages/tooling/hep-deploy/platform-support/plugin/src/support/asset-foundation.ts', `import { load } from 'js-yaml'
     export const result = load('value: ready') as { value: string }\n`)
-  write(source, 'platform/plugin/catalog.json', JSON.stringify({ packages: { [supportPackage]: 'platform/plugin', [fixturePackage]: fixtureDirectory },
+  write(source, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json', JSON.stringify({ packages: { [supportPackage]: 'packages/tooling/hep-deploy/platform-support/plugin', [fixturePackage]: fixtureDirectory },
     nodes: [{ id: 'H02', name: 'hep-assets', package: fixturePackage, source: `${fixtureDirectory}/src/index.ts`, output: `${fixtureDirectory}/lib/index.js` }] }))
   write(source, `${fixtureDirectory}/package.json`, JSON.stringify({ name: fixturePackage, version: '0.1.0', type: 'module',
     exports: { '.': './lib/index.js', './source': './lib/source.js', './fixture-contract': './contracts/fixture-contract.ts' } }))
@@ -69,7 +69,7 @@ function fixture(t: TestContext) {
     export function publicSource() { return result.value }\n`)
   write(source, `${fixtureDirectory}/contracts/fixture-contract.ts`, "export { fixtureFlag } from './fixture-values.ts'\n")
   write(source, `${fixtureDirectory}/contracts/fixture-values.ts`, 'export const fixtureFlag = true\n')
-  symlinkSync(realpathSync(join(program, 'platform/plugin/node_modules')), join(source, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(realpathSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')), join(source, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   git(source, ['init', '-q'])
   git(source, ['add', '-A'])
   git(source, ['commit', '-m', '冻结公开检查器源码'])
@@ -79,34 +79,34 @@ function fixture(t: TestContext) {
 }
 
 function currentCatalog(source: string) {
-  const previous = join(source, 'platform/plugin/catalog.json')
+  const previous = join(source, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json')
   const catalog = join(source, pluginCatalogSourcePath)
   mkdirSync(dirname(catalog), { recursive: true })
   renameSync(previous, catalog)
   symlinkSync('../../' + pluginCatalogSourcePath, previous)
   write(source, 'packages/host/hep-context/package.json', JSON.stringify({ exports: { './plugin-catalog-data': './resources/plugin-catalog.json' } }))
-  const aggregate = JSON.parse(readFileSync(join(source, 'platform/plugin/package.json'), 'utf8'))
+  const aggregate = JSON.parse(readFileSync(join(source, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), 'utf8'))
   aggregate.compatibilitySources = { './asset-foundation': { from: fixturePackage + '/source', exports: ['publicSource'] } }
-  write(source, 'platform/plugin/package.json', JSON.stringify(aggregate))
+  write(source, 'packages/tooling/hep-deploy/platform-support/plugin/package.json', JSON.stringify(aggregate))
 }
 
-const { build } = createRequire(join(program, 'platform/plugin/package.json'))('esbuild') as { build: Parameters<typeof dependencyGraph>[1] }
+const { build } = createRequire(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('esbuild') as { build: Parameters<typeof dependencyGraph>[1] }
 
 test('检查器依赖图选择当前实体资源与声明并保留历史目录', async t => {
   const { source } = fixture(t)
   const historical = await dependencyGraph(source, build)
-  assert.ok(historical.files.has('platform/plugin/catalog.json'))
+  assert.ok(historical.files.has('packages/tooling/hep-deploy/platform-support/plugin/catalog.json'))
   assert.ok(!historical.files.has(pluginCatalogSourcePath))
-  assert.ok(historical.outputs.has('platform/plugin/lib/support-asset-foundation.js'))
+  assert.ok(historical.outputs.has('packages/tooling/hep-deploy/platform-support/plugin/lib/support-asset-foundation.js'))
 
   currentCatalog(source)
   write(source, `${fixtureDirectory}/src/source.ts`, "export function publicSource() { return 'ready' }\n")
   const current = await dependencyGraph(source, build)
   assert.ok(current.files.has(pluginCatalogSourcePath))
   assert.ok(current.files.has('packages/host/hep-context/package.json'))
-  assert.ok(!current.files.has('platform/plugin/catalog.json'))
+  assert.ok(!current.files.has('packages/tooling/hep-deploy/platform-support/plugin/catalog.json'))
   assert.ok(current.outputs.has(`${fixtureDirectory}/lib/source.js`))
-  assert.ok(!current.outputs.has('platform/plugin/lib/support-asset-foundation.js'))
+  assert.ok(!current.outputs.has('packages/tooling/hep-deploy/platform-support/plugin/lib/support-asset-foundation.js'))
   assert.ok(!existsSync(join(source, '.hep-check-build')))
 })
 

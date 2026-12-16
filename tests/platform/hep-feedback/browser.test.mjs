@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import { buildBusinessFeedbackClient } from '../../../packages/tooling/hep-deploy/build/business-packages.mts'
 import manifest from '../../../packages/client/hep-business-feedback-client/package.json' with { type: 'json' }
 
-const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
+const require = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { build } = require('esbuild')
 const program = fileURLToPath(new URL('../../../', import.meta.url))
 const { outputFiles } = await buildBusinessFeedbackClient(program, options => build({ ...options, write: false }), 'client.js', manifest.name)

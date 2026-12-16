@@ -29,7 +29,7 @@ export function versionSource(root: string, id: string, commit: string): MapValu
   const harness = text ? load(text) as MapValue : undefined
   let legacy: MapValue | undefined
   if (!harness?.loadable_assets) {
-    for (const path of ['config/sources.json', 'runtime/adapters/dsh-container/sources.json']) {
+    for (const path of ['config/sources.json', 'packages/runtime/hep-business-runtime/adapter/sources.json']) {
       const old = read(path, true)
       if (old) { legacy = JSON.parse(old).sources?.[id]; break }
     }

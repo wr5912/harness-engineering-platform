@@ -110,7 +110,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
           {issues.length > 0 && <ul className="agent-deployment-issues">{issues.map((issue: any, index: number) => <li key={index}>{issue.message ?? String(issue)}</li>)}</ul>}
           {!ready && <>
             <button type="button" onClick={() => setResourcesHelp(!resourcesHelp)}>查看运行资源准备步骤</button>
-            {resourcesHelp && <section aria-label="运行资源准备步骤"><p>先在平台选择同架构、支持独立运行的默认标准 Runtime，再激活工作区环境。</p><pre className="harness-asset-content">{`source ./tools/hep-env.sh --inherit\n./harness-engineering-platform/platform/dsh-deploy agent-prepare --agent-id ${target.agent_id} --source ${target.experiment_id} --mode online`}</pre><p>可通过 --image-archive 提供同一镜像 ID 的归档。准备完成后重新点击“检查安装包”。</p></section>}
+            {resourcesHelp && <section aria-label="运行资源准备步骤"><p>先在平台选择同架构、支持独立运行的默认标准 Runtime，再激活工作区环境。</p><pre className="harness-asset-content">{`source ./tools/hep-env.sh --inherit\n./harness-engineering-platform/packages/tooling/hep-deploy/platform-support/dsh-deploy agent-prepare --agent-id ${target.agent_id} --source ${target.experiment_id} --mode online`}</pre><p>可通过 --image-archive 提供同一镜像 ID 的归档。准备完成后重新点击“检查安装包”。</p></section>}
           </>}
           {preview.notices?.map((notice: string) => <p key={notice} className="agent-muted">{notice}</p>)}
           {mode === 'offline' && preview.knowledge?.references?.some((ref: any) => ref.kind === 'document') && <>

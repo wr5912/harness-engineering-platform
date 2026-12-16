@@ -51,7 +51,7 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
 function checkImageDependencies(root: string, imageId: string, node: Record<string, Record<string, unknown>>, python: string[]) {
   if (!python.length && Object.values(node).every(deps => !Object.keys(deps).length)) return
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
-  const adapter = join(root, 'runtime/adapters/dsh-container')
+  const adapter = join(root, 'packages/runtime/hep-business-runtime/adapter')
   const output = run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--env', 'PYTHONDONTWRITEBYTECODE=1',
     '--mount', `type=bind,source=${adapter},target=/opt/dsh-adapter,readonly`,

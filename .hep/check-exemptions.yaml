@@ -1,18 +1,10 @@
 - id: C-REV-01
-  path: platform/plugin/src/business-control/gateway.ts
+  path: packages/tooling/hep-deploy/platform-support/plugin/src/business-control/gateway.ts
   reason: 原生日程试点复用签名控制入口，签名信封与匿名实例校验增加一处嵌套。保留拒绝顺序，限期与现有控制入口复杂度一起复核。
   expires: '2026-12-15'
 
 - id: C-REV-01
-  path: platform/plugin/src/workflows/runtime.ts
-  reason: 现役旧 H05 编译器按物理地址读取该 SDK 根。固定原文件并仅识别与 H05 新 SDK 根的兼容重复。对应制品切换验证后删除旧根和本登记。
-  expires: '2026-12-24'
-  frozenCompatibility:
-    sha256: 19886fe4272a8b945b66612357643a1e2d59d0931d1962e2df37629e89986d32
-    currentPath: packages/host/hep-engineering/src/workflow-runtime.ts
-
-- id: C-REV-01
-  path: platform/plugin/src/workflows/graph.ts
+  path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/graph.ts
   reason: 现役旧 H05 SDK 读取旧顺序图，保留原件至制品切换。
   expires: '2026-12-24'
   frozenCompatibility:
@@ -20,7 +12,7 @@
     currentPath: packages/host/hep-mcp/contracts/workflow-sequence.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/workflows/fixed-composition.ts
+  path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/fixed-composition.ts
   reason: 现役旧 H05 SDK 读取旧固定组合客户端，保留原件至制品切换。
   expires: '2026-12-24'
   frozenCompatibility:
@@ -28,7 +20,7 @@
     currentPath: packages/host/hep-mcp/contracts/fixed-composition.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/workflows/code-only-route.ts
+  path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/code-only-route.ts
   reason: 现役旧 H05 SDK 读取旧本地路由，保留原件至制品切换。
   expires: '2026-12-24'
   frozenCompatibility:
@@ -36,7 +28,7 @@
     currentPath: packages/host/hep-evaluation/contracts/workflow-model-route.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/evaluation/model-attempts.ts
+  path: packages/tooling/hep-deploy/platform-support/plugin/src/evaluation/model-attempts.ts
   reason: 现役旧 H05 SDK 读取旧模型观测，保留原件至制品切换。
   expires: '2026-12-24'
   frozenCompatibility:
@@ -44,7 +36,7 @@
     currentPath: packages/host/hep-evaluation/contracts/model-attempts.ts
 
 - id: C-REV-01
-  path: platform/plugin/src/workflows/model-roles.ts
+  path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/model-roles.ts
   reason: 现役旧 H05 SDK 读取旧模型角色校验，保留原件至制品切换。
   expires: '2026-12-24'
   frozenCompatibility:

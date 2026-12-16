@@ -31,7 +31,7 @@ type EvalModelPolicyProvider = (agentId: string, selection?: { provider: string;
 
 const EXP_ID = VERSION_ID
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const DSH_EVAL = 'runtime/adapters/dsh-container/dsh-eval.mts'
+const DSH_EVAL = 'packages/runtime/hep-business-runtime/adapter/dsh-eval.mts'
 const nodeExecutable = () => process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
 
 function failure(error: unknown): ConnectionRpcResult<never> {

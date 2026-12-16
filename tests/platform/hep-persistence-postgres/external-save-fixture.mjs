@@ -3,7 +3,7 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 
-const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
+const require = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { sql } = require('kysely')
 const fs = require('node:fs')
 

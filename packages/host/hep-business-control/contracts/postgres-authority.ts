@@ -83,7 +83,7 @@ function postgresAuthorityEntry(root: string, name: PostgresAuthority) {
   const historical = name === 'business-authority-store' ? 'business-control' : name
   const { file, declared } = programPackageEntry(root, {
     owner: 'packages/host/hep-persistence-postgres', specifier: `./${name}`, target: `./contracts/${name}.ts`,
-    historical: `platform/store/${historical}.mts`, label: '业务控制 PostgreSQL ',
+    historical: `packages/tooling/hep-deploy/platform-support/store/${historical}.mts`, label: '业务控制 PostgreSQL ',
   })
   return { moduleUrl: pathToFileURL(file).href, declared }
 }

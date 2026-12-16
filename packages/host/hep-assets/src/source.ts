@@ -14,7 +14,7 @@ import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset,
 import { assetText } from './asset-text.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
-import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalRelativePath, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 export { businessIdentity }
 
@@ -91,7 +91,7 @@ function git(repository: string, args: string[]): string {
 export function businessSourceSelector(root: string, selector: string, candidatePath?: string) {
   const identity = businessIdentity(selector), { id, tag, variantId } = identity
   if (tag !== undefined || !candidatePath) return selector
-  const cacheRoot = resolve(dataPath(root, workspaceLocalRelativePath('business-sources')))
+  const cacheRoot = resolve(dataPath(root, workspaceLocalRelativePath('artifacts', 'business-sources')))
   const [commit, ...cached] = relative(cacheRoot, resolve(candidatePath)).replaceAll('\\', '/').split('/')
   if (/^[a-f0-9]{40}$/.test(commit ?? '')) {
     if (!variantId && cached.join('/') === `${id}/agents/${id}`) return businessSelector({ id, tag: commit })
@@ -132,14 +132,14 @@ function parseBusinessHarness(id: string, text: string, repository: string, comm
 
 function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessIdentity, commit: string) {
   const { id, variantId } = identity
-  const cacheRoot = dataPath(root, workspaceLocalRelativePath('business-sources'))
+  const cacheRoot = dataPath(root, workspaceLocalRelativePath('artifacts', 'business-sources'))
   const location = variantId ? `${commit}/_variants/${id}/${variantId}` : `${commit}/${id}`
   const repository = dataPath(cacheRoot, location)
   const base = `agents/${id}`, manifest = `${base}/harness.yaml`
   if (existsSync(dataPath(repository, manifest))) return repository
   const container = dirname(repository)
   mkdirSync(container, { recursive: true })
-  const temporary = mkdtempSync(join(container, `${variantId ?? id}-`))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(root, 'work'), 'operation-business-source-'))
   try {
     const archive = spawnSync('git', ['--no-replace-objects', 'archive', commit, '--', ...businessGitPathspec(identity)], {
       cwd: origin, maxBuffer: 256 * 1024 * 1024,

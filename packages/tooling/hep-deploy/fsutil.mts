@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -123,6 +123,17 @@ export function zipCreate(directory: string, archive: string): void {
   run(process.execPath, zipArguments('create', directory, archive), { timeout: 0 })
 }
 
+/** 归档先在工作区 .tmp 写完。跨设备输出时保留同样的摘要签发顺序。 */
+export function publishArchive(staged: string, target: string, replace = false): void {
+  try {
+    if (replace) renameSync(staged, target)
+    else linkSync(staged, target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+    copyFileSync(staged, target, replace ? 0 : constants.COPYFILE_EXCL)
+  }
+}
+
 export function zipExtract(archive: string, directory: string): void {
   run(process.execPath, zipArguments('extract', archive, directory), { timeout: 0 })
 }
@@ -134,7 +145,7 @@ export function writeZipInstaller(directory: string, kind: 'platform' | 'agent',
   const entry = zipEntry(programRoot)
   let zipBootstrap = zipBootstraps.get(entry)
   if (!zipBootstrap) {
-    const require = createRequire(programRoot ? join(programRoot, 'platform/plugin/package.json') : new URL('../../../platform/plugin/package.json', import.meta.url))
+    const require = createRequire(programRoot ? join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json') : new URL('./platform-support/plugin/package.json', import.meta.url))
     const { buildSync } = require('esbuild')
     zipBootstrap = buildSync({ entryPoints: [entry], bundle: true, platform: 'node', target: 'node24', format: 'esm', write: false,
       banner: { js: "import { createRequire as createZipRequire } from 'node:module'; const require = createZipRequire(import.meta.url);" },

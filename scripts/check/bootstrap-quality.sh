@@ -2,7 +2,7 @@
 set -euo pipefail
 
 check_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-. "$check_dir/../../platform/tool-env.sh"
+. "$check_dir/../../packages/tooling/hep-deploy/platform-support/tool-env.sh"
 hep_command_storage "$HEP_ROOT"
 quality_venv="$HEP_PROGRAM_LOCAL/check-tools/quality"
 requirements=(-r "$check_dir/quality-requirements.txt")

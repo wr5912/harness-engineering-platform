@@ -113,7 +113,7 @@ async function clientModule(path, exports, stubs) {
   const source = readFileSync(url, 'utf8'), resolveDir = url.pathname.replace(/\/[^/]+$/, '')
   return (await build({ stdin: { contents: source + '\n' + exports, resolveDir, loader: 'tsx' },
     bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'], logLevel: 'silent',
-    nodePaths: [fileURLToPath(new URL('../../../platform/plugin/node_modules', import.meta.url))],
+    nodePaths: [fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url))],
     plugins: [{ name: 'isolated-child-views', setup(builder) {
       builder.onResolve({ filter: /.*/ }, args => {
         const path = args.resolveDir === resolveDir ? args.path : undefined

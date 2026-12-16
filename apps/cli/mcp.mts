@@ -56,7 +56,7 @@ function receipt(status: string, options: Options, value?: unknown, error?: { co
 
 function usage(jsonOutput = false, dataDoctor = false) {
   if (dataDoctor) {
-    const usage = 'platform/hep data doctor [--data-root <数据根>] [--request-id <id>] [--json]'
+    const usage = 'packages/tooling/hep-deploy/platform-support/hep data doctor [--data-root <数据根>] [--request-id <id>] [--json]'
     if (jsonOutput) return emit({ schema_version: 1, name: 'hep-data', status: 'succeeded', usage }, { json: true })
     process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录并报告各数据域的权威与对账状态。\n`)
     return
@@ -65,7 +65,7 @@ function usage(jsonOutput = false, dataDoctor = false) {
     schema_version: 1,
     name: 'hep-mcp',
     status: 'succeeded',
-    usage: 'platform/hep mcp <catalog|validate|show|migrate|probe [服务 ID]> [选项]',
+    usage: 'packages/tooling/hep-deploy/platform-support/hep mcp <catalog|validate|show|migrate|probe [服务 ID]> [选项]',
     options: ['--data-root <数据根>', '--id <组合或服务 ID>', '--request-id <id>', '--json', '--dry-run（migrate）'],
     notes: ['catalog/validate/show 只读当前 MCP 清单和 server/group ID。', '配置保存、发布、下架和实际执行继续通过平台 GUI/RPC。', 'migrate 转发到 dsh-deploy mcp-migrate。'],
   }

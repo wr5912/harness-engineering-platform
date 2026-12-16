@@ -34,12 +34,12 @@ Harness工程平台（Harness Engineering Platform，简称 HEP）是面向专�
 
 ## 快速启动
 
-准备 Node.js `^24.22.3 || >=26.13.1`、pnpm、与[插件兼容声明](platform/plugin/package.json)匹配的系统全局 DSH，以及 Python 3.10+ 和 PyYAML。工作区控制工具只需要 Node.js 和 Git。业务实例另需 Docker 和匹配的标准 Runtime 镜像；目标架构与依赖准备见[源码主机部署](docs/platform-design/23_离线一键打包与安装.md#源码主机部署)。
+准备 Node.js `^24.22.3 || >=26.13.1`、pnpm、与[插件兼容声明](packages/tooling/hep-deploy/platform-support/plugin/package.json)匹配的系统全局 DSH，以及 Python 3.10+ 和 PyYAML。工作区控制工具只需要 Node.js 和 Git。业务实例另需 Docker 和匹配的标准 Runtime 镜像；目标架构与依赖准备见[源码主机部署](docs/platform-design/23_离线一键打包与安装.md#源码主机部署)。
 
 ```bash
 git clone https://github.com/wr5912/harness-engineering-platform.git
 cd harness-engineering-platform
-./platform/dsh-platform start
+./packages/tooling/hep-deploy/platform-support/dsh-platform start
 ```
 
 五仓联合开发从工作区控制仓进入。`tools/hep-lab workspace init` 按固定提交准备四个独立子仓及开发 Skill。已有工作区可用 `workspace sync` 同步开发上下文，通过 `tools/hep-lab-repos status` 查看控制仓和四个子仓。 [工作区控制仓](https://github.com/wr5912/hep-lab)
@@ -47,33 +47,33 @@ cd harness-engineering-platform
 Bootstrap 入口获取控制仓，并由控制仓的 `.hep/workspace.lock.yaml` 准备四个子仓。
 
 ```bash
-./platform/hep-lab-bootstrap.sh --destination "$HOME/hep-lab"
+./packages/tooling/hep-deploy/platform-support/hep-lab-bootstrap.sh --destination "$HOME/hep-lab"
 ```
 
 打开终端给出的 `/hep/` 地址，按首次引导连接、克隆配套数据仓库或创建空白工作区。默认端口 `18120`；已有部署保留账号和配置。私有仓库使用主机已有 Git 认证；日志只记录初始化入口文件位置，不输出访问凭据。PyYAML 缺失时可先进入初始化页，平台准备阶段会提示补齐。
 
-登录账号保存在数据根 `.hep/state/credentials/admin.json`；修改后重启生效，旧登录会话失效。查询和编辑不需要模型密钥；使用管理对话前，在“设置 → 模型”配置模型。平台 HOME 和 Session 位于数据根 `.hep/state/platform-home/`，启动和准备会保留；`.hep/state/` 的运行状态默认被 Git 忽略，凭据可按根级规则随所属配置提交，新主机须恢复必要状态或重新配置。完整条件见[平台接入合同](docs/platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)。
+登录账号保存在数据根 `.hep/state/credentials/admin.json`；修改后重启生效，旧登录会话失效。查询和编辑不需要模型密钥；使用管理对话前，在“设置 → 模型”配置模型。管理助手的 DSH HOME 和 Session 位于工作区的 `platform-manager-dsh-home/`，启动和准备会保留；`.hep/state/` 的运行状态默认被 Git 忽略，凭据可按根级规则随所属配置提交，新主机须恢复必要状态或重新配置。完整条件见[平台接入合同](docs/platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)。
 
 使用配套数据后，在评测中心查看安全运营专家的 `U-INS-001` 与历史 Run：当前用例和运行时冻结预期分别显示，无需发起模型请求。空白工作区没有历史样例，可先连接配套数据。
 
 ```bash
-./platform/dsh-platform status
-./platform/dsh-platform start --dry-run
-./platform/dsh-platform stop
+./packages/tooling/hep-deploy/platform-support/dsh-platform status
+./packages/tooling/hep-deploy/platform-support/dsh-platform start --dry-run
+./packages/tooling/hep-deploy/platform-support/dsh-platform stop
 ```
 
 Linux 主机可用同一个入口设置用户级自启动，AMD64 与 ARM64 使用相同的 systemd 文本单元：
 
 ```bash
-source platform/tool-env.sh
-./platform/dsh-platform autostart enable
-./platform/dsh-platform autostart status
-./platform/dsh-platform autostart disable
+source packages/tooling/hep-deploy/platform-support/tool-env.sh
+./packages/tooling/hep-deploy/platform-support/dsh-platform autostart enable
+./packages/tooling/hep-deploy/platform-support/dsh-platform autostart status
+./packages/tooling/hep-deploy/platform-support/dsh-platform autostart disable
 ```
 
 启用会固定当前程序根和 `HARNESS_ASSET_ROOT`，并启用用户驻留；不会重启当前平台。使用离线安装包的一键运行命令 `./install.sh --start` 时，安装器会在平台启动成功后自动执行同一自启动配置。主机仍需具备对应架构的 Node.js、Python、DSH 和其他运行依赖。自启动单元由 `~/.config/systemd/user/harness-engineering-platform.service` 管理。
 
-源码更新使用 `./platform/dsh-deploy update --dry-run` 核对来源、制品与在途任务，再执行 `update`。生命周期、监听地址、打包安装和恢复见[部署说明](docs/platform-design/23_离线一键打包与安装.md)。
+源码更新使用 `./packages/tooling/hep-deploy/platform-support/dsh-deploy update --dry-run` 核对来源、制品与在途任务，再执行 `update`。生命周期、监听地址、打包安装和恢复见[部署说明](docs/platform-design/23_离线一键打包与安装.md)。
 
 ## 按任务查找
 
@@ -81,7 +81,7 @@ source platform/tool-env.sh
 |---|---|
 | 描述需求、构建、评测或改进智能体 | 首页或管理对话，见[核心服务接口](docs/platform-design/04_核心业务闭环与服务接口.md) |
 | 接入已有框架的运行实例 | 实例管理 → 接入实例；[登记与访问](docs/platform-design/27_跨框架接入使用说明.md#登记与访问) |
-| 启动或评测 DSH 业务实例 | [容器适配器说明](runtime/adapters/dsh-container/README.md) |
+| 启动或评测 DSH 业务实例 | [容器适配器说明](packages/runtime/hep-business-runtime/adapter/README.md) |
 | 接入 MCP、维护工具分组或组合编排 | MCP 管理；[平台设计入口](docs/platform-design/README.md) |
 | 交付单个业务智能体 | 版本 → 更多操作 → 导出独立运行包；[使用说明](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) |
 | 配置统一网关 | `/hep/#/gateway`，见[业务访问与运行控制插件规范](docs/platform-design/20_业务访问与运行控制插件开发规范.md) |
@@ -93,9 +93,9 @@ source platform/tool-env.sh
 
 平台通过系统全局 DSH 装载 Cordis 插件，复用已有 CLI。平台托管的业务智能体由独立的 DSH 容器实例执行，默认数据工作区为 `~/harness-engineering-platform-data`。
 
-平台入口加载 `platform/tool-env.sh`，通过 `HEP_NODE`、`HEP_PYTHON`、`HEP_PNPM` 及对应 `HARNESS_*` 变量定位工具。独立包准备与导出校验 Node.js `^24.22.3 || >=26.13.1`，托管实例登记、平台评测和 LFX 等操作还使用 Python 3.10+。构建、实例、评测和部署子进程沿用已解析的工具路径。直接调用脚本前先 `source platform/tool-env.sh`，或使用平台入口。
+平台入口加载 `packages/tooling/hep-deploy/platform-support/tool-env.sh`，通过 `HEP_NODE`、`HEP_PYTHON`、`HEP_PNPM` 及对应 `HARNESS_*` 变量定位工具。独立包准备与导出校验 Node.js `^24.22.3 || >=26.13.1`，托管实例登记、平台评测和 LFX 等操作还使用 Python 3.10+。构建、实例、评测和部署子进程沿用已解析的工具路径。直接调用脚本前先 `source packages/tooling/hep-deploy/platform-support/tool-env.sh`，或使用平台入口。
 
-统一命令入口为 `platform/hep`。`platform/hep platform|deploy|agent|eval|instance|mcp <参数>` 分发到现有子命令，`platform/hep test env-check|check|test-fast|test` 先加载同一环境再执行验证。工作区初始化和五仓状态使用控制仓的 `tools/hep-lab workspace ...`。原有 `platform/dsh-deploy`、`runtime/adapters/dsh-container/dsh-dev` 等脚本仍可直接调用。
+统一命令入口为 `packages/tooling/hep-deploy/platform-support/hep`。`packages/tooling/hep-deploy/platform-support/hep platform|deploy|agent|eval|instance|mcp <参数>` 分发到现有子命令，`packages/tooling/hep-deploy/platform-support/hep test env-check|check|test-fast|test` 先加载同一环境再执行验证。工作区初始化和五仓状态使用控制仓的 `tools/hep-lab workspace ...`。原有 `packages/tooling/hep-deploy/platform-support/dsh-deploy`、`packages/runtime/hep-business-runtime/adapter/dsh-dev` 等脚本仍可直接调用。
 
 程序仓检查使用 `./.hep/hooks/hep-check`，读取本仓登记和棘轮基线。规则和离线检查包位于 [scripts/check](scripts/check/README.md)。
 

@@ -43,7 +43,7 @@ export const runtimeDependencyScopeCheck: Check = {
   },
 }
 
-const pnpmProjects = ['platform/plugin', 'runtime/adapters/dsh-web']
+const pnpmProjects = ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']
 
 function frozenPnpmFindings(root: string, path: string, parse: (value: string) => { packages?: Record<string, unknown> }) {
   const source = join(root, path, 'pnpm-lock.yaml')
@@ -65,7 +65,7 @@ function frozenPnpmFindings(root: string, path: string, parse: (value: string) =
 }
 
 function inspectPnpmProjects(root: string) {
-  const { parse } = createRequire(join(root, 'platform/plugin/package.json'))('yaml')
+  const { parse } = createRequire(join(root, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('yaml')
   return pnpmProjects.flatMap(path => frozenPnpmFindings(root, path, parse))
 }
 

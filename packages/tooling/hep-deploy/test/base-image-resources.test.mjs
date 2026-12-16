@@ -16,7 +16,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-base-image-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const input = baseArchiveFixture(join(root, 'source')), program = join(root, 'program')
-  write(join(program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: input.reference }))
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ node_base: input.reference }))
   return { root, input, program, cache: baseImageSource(program, 'arm64').cache }
 }
 
@@ -66,11 +66,11 @@ test('基础镜像的架构、摘要和来源登记差异只提醒，回执使�
     assert.deepEqual(readdirSync(output), ['node-base.tar'])
     if (options.legacy) assert.equal(inspectImageArchive(input.archive, 'node:fixture', 'arm64').arch, 'arm64')
   }
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: 'node:fixture@sha256:' + 'e'.repeat(64) }))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ node_base: 'node:fixture@sha256:' + 'e'.repeat(64) }))
   const result = await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true, command })
   assert.equal(result.id, f.input.digest)
   assert.ok(warnings.some(message => /摘要不同|摘要.*不同|来源记录.*不同/.test(message)))
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: 'node:fixture' }))
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ node_base: 'node:fixture' }))
   assert.equal(baseImageSource(f.program, 'arm64').reference, 'node:fixture')
 })
 
@@ -121,9 +121,9 @@ test('Runtime 冷构建沿用固定基础镜像并只传递部署配置中的下
 runtimeEnvironment:
   HEP_PIP_INDEX_URL: https://business-only.example/simple
 `)
-  write(join(f.program, 'platform/plugin/package.json'), '{}')
-  symlinkSync(new URL('../../../../platform/plugin/node_modules', import.meta.url), join(f.program, 'platform/plugin/node_modules'), 'dir')
-  write(join(f.program, 'platform/plugin/lib/mcp-manager.js'), 'export {}\n')
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), '{}')
+  symlinkSync(new URL('../platform-support/plugin/node_modules', import.meta.url), join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js'), 'export {}\n')
   writeRuntimeProjection(f.program)
   catalog(f)
   const fingerprint = 'sha256:' + 'a'.repeat(64), tag = 'fixture/runtime:fixed'
@@ -132,9 +132,9 @@ runtimeEnvironment:
   write(join(runtimeFiles, digest + '.json'), config)
   write(join(runtimeFiles, 'manifest.json'), JSON.stringify([{ Config: digest + '.json', RepoTags: [tag], Layers: [] }]))
   execFileSync('tar', ['-cf', runtimeArchive, '-C', runtimeFiles, 'manifest.json', digest + '.json'])
-  write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
   write(join(f.program, 'packages/tooling/hep-deploy/bootstrap-docker.sh'), '#!/bin/sh\nexit 0\n', 0o755)
-  write(join(f.program, 'runtime/adapters/dsh-container/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nprintf '%s\\n' "$HEP_APT_MIRROR" "$HEP_NPM_REGISTRY" "$HEP_PIP_INDEX_URL" "\${UNRELATED_BUILD_ENV_FIXTURE:-unset}" > '${sourcesFile}'\ntouch '${built}'\n`, 0o755)
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nprintf '%s\\n' "$HEP_APT_MIRROR" "$HEP_NPM_REGISTRY" "$HEP_PIP_INDEX_URL" "\${UNRELATED_BUILD_ENV_FIXTURE:-unset}" > '${sourcesFile}'\ntouch '${built}'\n`, 0o755)
   const metadata = { Id: 'sha256:' + digest, Architecture: 'arm64', Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } }
   write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='image'){if(!fs.existsSync(${JSON.stringify(built)}))process.exit(1);console.log(JSON.stringify([${JSON.stringify(metadata)}]));}else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(runtimeArchive)},args[2]);else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));\n`, 0o755)
   process.env.PATH = bin + ':' + originalPath

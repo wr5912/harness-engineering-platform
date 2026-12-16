@@ -23,7 +23,7 @@ test('同一平台镜像的原始归档可再次登记，但重新归档的字�
 })
 
 test('在线独立准备拦截异架构和不同 ID 的归档，缺少平台默认时不触发替代构建', async t => {
-  const f = fixture(t), registry = join(f.data, '.hep/state/runtime-images/registry.json')
+  const f = fixture(t), registry = join(f.data, '.hep/state/artifacts/runtime-images/registry.json')
   const state = JSON.parse(readFileSync(registry, 'utf8'))
   const cli = new URL('../cli.mts', import.meta.url)
   const args = ['agent-prepare', '--program-root', f.program, '--data-root', f.data, '--agent-id', 'alpha', '--source', f.id]
@@ -151,7 +151,7 @@ test('本机标签改动不改变平台默认镜像归档', t => {
 
 test('独立交付只复用已选 Image ID，正式准备按共享指纹拒绝错误归档', t => {
   const f = fixture(t)
-  const registry = join(f.data, '.hep/state/runtime-images/registry.json')
+  const registry = join(f.data, '.hep/state/artifacts/runtime-images/registry.json')
   const state = JSON.parse(readFileSync(registry, 'utf8'))
   const selected = state.selected
   const alternate = { ...selected, id: 'sha256:' + 'b'.repeat(64), role: 'managed' }
@@ -160,7 +160,7 @@ test('独立交付只复用已选 Image ID，正式准备按共享指纹拒绝�
   assert.throws(() => assertAgentRuntimeStillSelected(f.input, selected.id), /镜像已更换/)
   assert.equal(selectAgentRuntime({ ...f.input, currentRuntime: true, expectedImageId: selected.id }).image.id, selected.id)
   assert.throws(() => selectAgentRuntime({ ...f.input, currentRuntime: true, expectedImageId: alternate.id }), /镜像 ID 不符/)
-  const script = join(f.program, 'runtime/adapters/dsh-container/image-identity.mts')
+  const script = join(f.program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts')
   write(script, 'console.log(' + JSON.stringify(JSON.stringify({ tag: selected.tag, fingerprint: 'sha256:' + 'c'.repeat(64) })) + ')\n')
   assert.throws(() => selectAgentRuntime({ ...f.input, currentRuntime: true }), /镜像构建指纹不符/)
   assert.equal(JSON.parse(readFileSync(registry, 'utf8')).selected.id, alternate.id)
@@ -180,7 +180,7 @@ test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前�
 
 test('来源指纹变化时仍可导出通过实测的默认镜像', async t => {
   const f = fixture(t), previous = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
-  write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag: 'source-edited:new', fingerprint: 'sha256:' + '0'.repeat(64) })}))\n`)
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag: 'source-edited:new', fingerprint: 'sha256:' + '0'.repeat(64) })}))\n`)
   const preview = previewAgentPackage(f.input)
   assert.ok(preview.image.warnings.some(warning => warning.includes('构建指纹不符')))
   assert.ok(!preview.issues.some(issue => issue.code === 'dependencies_missing'))

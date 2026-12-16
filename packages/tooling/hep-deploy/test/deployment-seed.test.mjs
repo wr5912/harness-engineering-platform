@@ -11,7 +11,7 @@ import { agentSeed } from '../agent/seed.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
 
-const { dump } = createRequire(new URL('../../../../platform/plugin/package.json', import.meta.url))('js-yaml')
+const { dump } = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('js-yaml')
 const signal = () => new AbortController().signal
 const project = async () => ({ policy: { patch: [] }, environment: {} })
 function native(f, servers) {

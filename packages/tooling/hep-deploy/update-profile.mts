@@ -43,7 +43,7 @@ function readCandidate(dataRoot: string, stagedDataRoot: string, id: string, out
 }
 
 function stageBuilderProgram({ programRoot, dataRoot, businessRoot, programEntries }: ProfileStage, program: string) {
-  const generated = new Set(['platform/plugin/lib', 'platform/plugin/business/packages', 'runtime/adapters/dsh-web/lib',
+  const generated = new Set(['packages/tooling/hep-deploy/platform-support/plugin/lib', 'packages/tooling/hep-deploy/platform-support/plugin/business/packages', 'apps/web/dsh-adapter/lib',
     ...nativePlugins(programRoot).flatMap(plugin => plugin.artifacts.map(artifact => dirname(artifact.output)))])
   const programInput = (source: string) => sourceFile(source) && source !== dataRoot && source !== businessRoot
     && !generated.has(relative(programRoot, source))
@@ -52,7 +52,7 @@ function stageBuilderProgram({ programRoot, dataRoot, businessRoot, programEntri
     const source = join(programRoot, name)
     if (programInput(source)) copyTree(source, join(program, name), programInput)
   }
-  for (const folder of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+  for (const folder of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
     const dependencies = join(programRoot, folder, 'node_modules')
     if (existsSync(dependencies)) symlinkSync(dependencies, join(program, folder, 'node_modules'), 'dir')
   }
@@ -82,8 +82,8 @@ function stageBuilderRoots(options: ProfileStage): BuilderRoots {
 }
 
 function stageProfileProgram({ programRoot, programEntries, stage }: ProfileStage) {
-  const inputs = ['platform/profile', managementHostBundle.directory, legacyManagementHostPatch,
-    `${legacyManagementHostBundle.directory}/package.json`, 'platform/plugin/pnpm-lock.yaml', 'runtime/adapters/dsh-container/source.lock.json']
+  const inputs = ['packages/tooling/hep-deploy/platform-support/profile', managementHostBundle.directory, legacyManagementHostPatch,
+    `${legacyManagementHostBundle.directory}/package.json`, 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'packages/runtime/hep-business-runtime/adapter/source.lock.json']
   const replacements = programEntries.map(({ source, target }) => ({ source, path: relative(programRoot, target) }))
     .filter(({ path }) => inputs.some(input => path === input || path.startsWith(input + '/')))
   if (!replacements.length) return programRoot
@@ -137,7 +137,7 @@ function verifyPublished(programRoot: string, candidate: Candidate) {
   const directory = lstatSync(candidate.target, { throwIfNoEntry: false })
   const dependency = join(candidate.target, 'node_modules')
   if (!directory?.isDirectory() || !lstatSync(dependency, { throwIfNoEntry: false })?.isSymbolicLink()
-    || realpathSync(dependency) !== realpathSync(join(programRoot, 'platform/plugin/node_modules'))
+    || realpathSync(dependency) !== realpathSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
     || verifyEntries(candidate.target, candidate.files, ['node_modules']).length) {
     throw new Error(`扩展 ${candidate.id} 的现有目标制品或依赖与本批不符，未覆盖`)
   }
@@ -158,7 +158,7 @@ function publishCandidate(programRoot: string, candidate: Candidate) {
   const pending = mkdtempSync(join(dirname(candidate.target), '.update-extension-'))
   try {
     copyTree(candidate.source, pending, sourceFile)
-    linkProgramAsset(programRoot, join(pending, 'node_modules'), 'platform/plugin/node_modules')
+    linkProgramAsset(programRoot, join(pending, 'node_modules'), 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
     try { renameSync(pending, candidate.target) }
     catch (error) {
       if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error

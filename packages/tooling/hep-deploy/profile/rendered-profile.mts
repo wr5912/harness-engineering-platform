@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { legacyManagementHostBundle, managementHostBundle } from './management-host-bundle.mts'
 
 const require = createRequire(import.meta.url)
-const yamlDirectories = ['../../../../platform/plugin/node_modules/yaml', '../../../../node_modules/yaml'].map(path => new URL(path, import.meta.url))
+const yamlDirectories = ['../platform-support/plugin/node_modules/yaml', '../../../../node_modules/yaml'].map(path => new URL(path, import.meta.url))
 
 export function loadProfileYaml() {
   for (const directory of yamlDirectories) {
@@ -13,7 +13,7 @@ export function loadProfileYaml() {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       continue
     }
-    return require(installed) as typeof import('../../../../platform/plugin/node_modules/yaml/dist/index.js')
+    return require(installed) as typeof import('../platform-support/plugin/node_modules/yaml/dist/index.js')
   }
 }
 

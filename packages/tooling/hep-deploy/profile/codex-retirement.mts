@@ -1,6 +1,6 @@
 import { mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { Document, Node, YAMLSeq } from '../../../../platform/plugin/node_modules/yaml/dist/index.js'
+import type { Document, Node, YAMLSeq } from '../platform-support/plugin/node_modules/yaml/dist/index.js'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { loadProfileYaml } from './rendered-profile.mts'
 import { profileFileStat, readProfileFile, sameProfileFile, withProfileLock } from '../../../host/hep-context/contracts/profile-files.ts'

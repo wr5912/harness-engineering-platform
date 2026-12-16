@@ -45,7 +45,7 @@ export function createBusinessRepository(root, { id = 'alpha', tag, dirty = fals
   write(join(business, 'manifest.yaml'), `schema_version: 1\nagents:\n- {agent_id: ${id}, path: agents/${id}, status: active}\n`)
   write(join(agent, 'harness.yaml'), `schema_version: '1.0'\nagent: {id: ${id}, name: 固定测试身份}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: ${id}\n  preset_file: ${id}/agent.cordis.yml\n  profile_patch: dsh/managed/main.patch.yml\ncredential_environment_keys: []\n`)
   write(join(agent, 'dsh/workspace/AGENTS.md'), '# 固定测试角色\n\n只读取固定示例资料。\n')
-  copyFileSync(join(program, 'runtime/adapters/dsh-container/verification-home-controls/locked-bootstrap.env'), join(agent, 'dsh/workspace/.env'))
+  copyFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/verification-home-controls/locked-bootstrap.env'), join(agent, 'dsh/workspace/.env'))
   write(join(agent, `dsh/presets/${id}/agent.cordis.yml`), '[]\n')
   write(join(agent, 'dsh/managed/main.patch.yml'), '[]\n')
   const git = args => {

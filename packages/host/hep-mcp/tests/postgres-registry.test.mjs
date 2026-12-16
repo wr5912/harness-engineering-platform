@@ -14,8 +14,8 @@ test('MCP 登记写入从选定的现代或历史程序根加载，损坏的声�
   const entry = './contracts/postgres-registry.ts'
   for (const root of [current, historical]) {
     await mkdir(join(packageRoot(root), 'contracts'), { recursive: true })
-    await mkdir(join(root, 'platform/store'), { recursive: true })
-    await writeFile(join(root, 'platform/store/mcp-credentials.mts'), 'export const saveMcpRegistry = () => ' + JSON.stringify(root))
+    await mkdir(join(root, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
+    await writeFile(join(root, 'packages/tooling/hep-deploy/platform-support/store/mcp-credentials.mts'), 'export const saveMcpRegistry = () => ' + JSON.stringify(root))
   }
   const load = async root => (await loadMcpRegistryWriter(root))()
   assert.equal(await load(historical), historical)
@@ -38,9 +38,9 @@ test('现行 MCP 登记漏声明或越界时停止装载', async t => {
   const owner = join(root, 'packages/host/hep-mcp')
   const manifest = join(owner, 'package.json')
   const entry = join(owner, 'contracts/postgres-registry.ts')
-  const legacy = join(root, 'platform/store/mcp-credentials.mts')
+  const legacy = join(root, 'packages/tooling/hep-deploy/platform-support/store/mcp-credentials.mts')
   await mkdir(join(owner, 'contracts'), { recursive: true })
-  await mkdir(join(root, 'platform/store'), { recursive: true })
+  await mkdir(join(root, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
   await writeFile(legacy, 'export const saveMcpRegistry = () => "legacy"')
   await writeFile(entry, 'export const saveMcpRegistry = () => "current"')
   await writeFile(manifest, '{"exports":{}}')

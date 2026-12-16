@@ -13,7 +13,7 @@ import { collectEntries } from '../../manifest.mts'
 import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
 
 const project = fileURLToPath(new URL('../../../../../', import.meta.url))
-const lockPath = 'runtime/adapters/dsh-container/source.lock.json'
+const lockPath = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
 const cli = join(project, 'apps/cli/dsh.mts')
 
 function testSources(t, { historicalTypeProject = false } = {}) {
@@ -51,7 +51,7 @@ function testSources(t, { historicalTypeProject = false } = {}) {
     local_image_tag: 'hep_standard_image:' + git(native, 'rev-parse', 'HEAD').slice(0, 9),
   }
   write(program, lockPath, candidate)
-  write(program, 'runtime/adapters/dsh-container/standalone-deps/package.json', { dependencies: {} })
+  write(program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json', { dependencies: {} })
   const catalog = readProgramPluginCatalog(project)
   write(program, pluginCatalogSourcePath, catalog)
   for (const directory of Object.values(catalog.packages)) {
@@ -61,13 +61,13 @@ function testSources(t, { historicalTypeProject = false } = {}) {
   }
   const compilerOptions = { target: 'ES2023', module: 'NodeNext', skipLibCheck: true, strict: true, allowJs: true, allowImportingTsExtensions: true }
   if (historicalTypeProject) {
-    write(program, 'platform/plugin/tsconfig.json', { compilerOptions, include: ['src/**/*.ts'] })
+    write(program, 'packages/tooling/hep-deploy/platform-support/plugin/tsconfig.json', { compilerOptions, include: ['src/**/*.ts'] })
   } else {
     write(program, 'tsconfig.base.json', { compilerOptions })
-    write(program, 'tsconfig.platform.json', { extends: './tsconfig.base.json', include: ['platform/plugin/src/**/*.ts'] })
+    write(program, 'tsconfig.platform.json', { extends: './tsconfig.base.json', include: ['packages/tooling/hep-deploy/platform-support/plugin/src/**/*.ts'] })
   }
-  symlinkSync(join(project, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'))
-  write(program, 'platform/plugin/src/index.ts', 'export const platform = true\n')
+  symlinkSync(join(project, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
+  write(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts', 'export const platform = true\n')
   write(business, 'agents/sample/dsh/managed/hello.ts', 'import { formatLabel } from "@deepseek-ai/dsh-contract-fixture"\nexport const label = formatLabel("item")\n')
   write(native, 'packages/fixture/labels/package.json', {
     name: '@deepseek-ai/dsh-contract-fixture', exports: { '.': { types: './index.d.ts' } },
@@ -81,7 +81,7 @@ function testSources(t, { historicalTypeProject = false } = {}) {
   }
   return { root, program, business, native, version, candidate, write, git, data,
     run: invoke.bind(undefined, false, process.execPath, [cli]), runBound: invoke.bind(undefined, true, process.execPath, [cli]),
-    runPlatform: invoke.bind(undefined, true, join(project, 'platform/hep'), ['dsh']) }
+    runPlatform: invoke.bind(undefined, true, join(project, 'packages/tooling/hep-deploy/platform-support/hep'), ['dsh']) }
 }
 
 test('C-EXT-02 从锁定声明读取签名，破坏性变化定位到业务插件文件和行', t => {
@@ -102,7 +102,7 @@ test('hep dsh check 使用 H05 工作流 SDK 源码并定位业务签名不兼�
   const { program, business, native, write, runPlatform } = testSources(t)
   const sdk = 'packages/host/hep-engineering/src/workflow-runtime.ts'
   const source = 'agents/sample/dsh/managed/hello.ts'
-  const old = 'platform/plugin/src/workflows/runtime.ts'
+  const old = 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/runtime.ts'
   assert.equal(existsSync(join(program, old)), false)
   write(business, source, 'import { defineWorkflow } from "@harness-platform/workflow-runtime"\nexport const definition = defineWorkflow({ id: "catalog" })\n')
   write(program, sdk, 'export function defineWorkflow(value: { id: string }) { return value }\n')
@@ -131,9 +131,9 @@ test('C-EXT-02 从指定程序根识别包目录并拒绝不一致的源码入�
 
 test('C-EXT-02 平台适配器使用依赖声明并检查可空值', t => {
   const { program, native, write, run } = testSources(t, { historicalTypeProject: true })
-  const manifestPath = 'platform/plugin/package.json'
+  const manifestPath = 'packages/tooling/hep-deploy/platform-support/plugin/package.json'
   const manifest = JSON.parse(readFileSync(join(program, manifestPath), 'utf8'))
-  const dependency = join(project, 'platform/plugin/node_modules/kysely')
+  const dependency = join(project, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/kysely')
   manifest.dependencies = { kysely: JSON.parse(readFileSync(join(dependency, 'package.json'), 'utf8')).version }
   write(program, manifestPath, manifest)
   const packageRoot = 'packages/host/hep-persistence-postgres'
@@ -151,7 +151,7 @@ test('C-EXT-02 平台适配器使用依赖声明并检查可空值', t => {
     '  return rows[0] ?? { id }',
     '}',
   ].join('\n'))
-  const adapter = 'runtime/adapters/dsh-web/src/type-fixture.ts'
+  const adapter = 'apps/web/dsh-adapter/src/type-fixture.ts'
   const entry = `export { row } from "../../../../${packageRoot}/contracts/type-fixture.ts"\n`
   write(program, adapter, entry)
   const ready = run('check', '--declarations', native)
@@ -179,12 +179,12 @@ test('C-EXT-02 使用工作区核验的业务导出及平台框架合同', t => 
     source: 'business:sample', package: 'dsh/managed/labels', export: './label',
     sha256: createHash('sha256').update(module).digest('hex'),
   } } }] })
-  write(program, 'platform/plugin/src/mcp/formatter.ts', 'export function format(value: string): string { return value }\n')
-  write(program, 'platform/plugin/src/index.ts', 'import { label } from "@hep-extension/inspection-report"\nimport { format } from "@harness-platform/mcp/formatter"\nexport const value = format(label)\n')
+  write(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/mcp/formatter.ts', 'export function format(value: string): string { return value }\n')
+  write(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts', 'import { label } from "@hep-extension/inspection-report"\nimport { format } from "@harness-platform/mcp/formatter"\nexport const value = format(label)\n')
   const check = () => runBound('check', '--declarations', native)
   const compatible = check()
   assert.equal(compatible.code, 0, JSON.stringify(compatible.receipt))
-  write(program, 'platform/plugin/src/mcp/formatter.ts', 'export function format(value: number): number { return value }\n')
+  write(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/mcp/formatter.ts', 'export function format(value: number): number { return value }\n')
   const incompatible = check()
   assert.equal(incompatible.code, 1)
   assert.ok(incompatible.receipt.findings.some(item => item.path.endsWith('src/index.ts') && item.line === 3 && /TS2345/.test(item.message)))
@@ -288,11 +288,11 @@ test('C-EXT-02 拒绝候选源码中的未发布私有包，即使仓库内有�
 test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败', t => {
   const { root, program, business, native, write } = testSources(t)
   write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: number): string\n')
-  const build = 'runtime/adapters/dsh-container/build-image.sh'
+  const build = 'packages/runtime/hep-business-runtime/adapter/build-image.sh'
   copyFileSync(join(project, build), join(program, build))
   mkdirSync(join(program, 'apps/cli'), { recursive: true })
   symlinkSync(cli, join(program, 'apps/cli/dsh.mts'))
-  write(program, 'platform/tool-env.sh', 'export HEP_APT_MIRROR=test HEP_NPM_REGISTRY=test HEP_PIP_INDEX_URL=test\n')
+  write(program, 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'export HEP_APT_MIRROR=test HEP_NPM_REGISTRY=test HEP_PIP_INDEX_URL=test\n')
   const docker = join(root, 'bin/docker')
   write(root, 'bin/docker', '#!/usr/bin/env bash\nprintf touched > "$HEP_DOCKER_TEST_MARKER"\nexit 99\n')
   chmodSync(docker, 0o755)

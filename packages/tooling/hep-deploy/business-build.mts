@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { allocateTemporaryDirectory, contract as directoryContract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
 import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
-import { defaultProgramRoot, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
+import { isHepLabRoot, userHome, workspaceLocalPath, workspaceLocalRelativePath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { preparedBuildNpm } from './build/build-npm.mts'
 import { businessSource, runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
@@ -155,9 +155,11 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   const target = cachePath(dataRoot, build, commit)
   if (cachedFiles(target, build, commit, localReceipt)) return
   mkdirSync(dirname(target), { recursive: true })
-  const workspace = requirePlatformLayout(defaultProgramRoot(), dataRoot)
-  const temporary = allocateTemporaryDirectory(workspace,
-    `${directoryContract.repositories.data}/.tmp/work/operation-build-${randomUUID()}`)
+  const workspace = resolve(dataRoot, '../..')
+  const temporary = isHepLabRoot(workspace)
+    ? allocateTemporaryDirectory(requirePlatformLayout(join(workspace, directoryContract.repositories.program), dataRoot),
+        `${directoryContract.repositories.data}/.tmp/work/operation-build-${randomUUID()}`)
+    : mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-build-'))
   const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
   try {
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
@@ -214,7 +216,7 @@ export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: Age
   } else {
     const tree = run('git', ['-C', repository, 'ls-tree', '-r', '--name-only', commit, '--', 'agents']).split('\n')
     const harnesses = new Set(tree.filter(path => /^agents\/[a-z0-9-]+\/harness\.yaml$/.test(path)).map(path => path.split('/')[1]))
-    const manifests = tree.filter(path => /^agents\/[a-z0-9-]+\/dsh\/(?:managed|profiles\/(?:web|sdk)\/harness-bundle\/plugins)\/[^/]+\/package\.json$/.test(path)
+    const manifests = tree.filter(path => /^agents\/[a-z0-9-]+\/(?:dsh\/managed|dsh(?:-home)?\/profiles\/(?:web|sdk)\/harness-bundle\/plugins)\/[^/]+\/package\.json$/.test(path)
       && harnesses.has(path.split('/')[1]))
     const selected = new Set(manifests.filter(path => JSON.parse(run('git', ['-C', repository, 'show', `${commit}:${path}`])).hep?.build !== undefined)
       .map(path => path.split('/')[1]))

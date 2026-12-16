@@ -17,7 +17,7 @@ description: 实施已授权的 DSH Harness 工程平台、通用 CLI 和 Runtim
 
 ## 实施与接入
 
-管理助手接入按[平台运行规则](../../../platform/AGENTS.md)核对原生交互、工作区与插件边界；修改原生展示适配时核对对应行为测试。
+管理助手接入按[平台运行规则](../../../packages/tooling/hep-deploy/platform-support/AGENTS.md)核对原生交互、工作区与插件边界；修改原生展示适配时核对对应行为测试。
 
 优先复用 DSH 和本仓库已有能力。按根级工程语言取向维护源码与构建制品，检查同一变化直接影响的调用方、配置与消费者。
 

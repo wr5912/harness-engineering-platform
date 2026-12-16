@@ -2,7 +2,7 @@
 
 应用 CLI 负责命令参数和回执。部署工具共用公开 API 检查、插件类型映射与候选来源维护。来源锁由 H01 的公开合同读取。
 
-在五仓工作区执行 `tools/hep-lab platform dsh check`。程序仓单独运行时用 `platform/hep dsh check --business-root <业务仓>`。同一检查在标准 Runtime 调用 Docker 前执行。
+在五仓工作区执行 `tools/hep-lab platform dsh check`。程序仓单独运行时用 `packages/tooling/hep-deploy/platform-support/hep dsh check --business-root <业务仓>`。同一检查在标准 Runtime 调用 Docker 前执行。
 
 声明默认从锁定版 `.hep/toolchain/installed/dsh` 或对应架构的离线平台资产读取。构建机可设置 `HEP_DSH_DECLARATIONS_ROOT`，CLI 预演可显式指定 `--declarations`。声明目录包括原生 `package.json`、`pnpm-lock.yaml` 和已生成声明的 DSH 工作区包。候选源码可在验证目录按上游锁执行 `pnpm install --frozen-lockfile`，再执行 DSH 自带的 `pnpm run build --scope typecheck`。
 

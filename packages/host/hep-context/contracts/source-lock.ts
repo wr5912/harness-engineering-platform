@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export const dshSourceLockFile = 'runtime/adapters/dsh-container/source.lock.json'
+export const dshSourceLockFile = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
 export const dshSourceLockPath = (programRoot: string) => join(programRoot, dshSourceLockFile)
 
 export type DshSourceLock = {

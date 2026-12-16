@@ -5,8 +5,8 @@ import { nativeManagementPackages, nativePlugins, platformSupportSources, plugin
   readOptionalProgramPluginCatalog } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 import { retiredAggregateSpecifiers } from '../../../host/hep-context/contracts/plugin-retirement.ts'
 
-export type JavaScriptParser = typeof import('../../../../platform/plugin/node_modules/typescript/lib/typescript.js')
-type JavaScriptNode = import('../../../../platform/plugin/node_modules/typescript/lib/typescript.js').Node
+export type JavaScriptParser = typeof import('../platform-support/plugin/node_modules/typescript/lib/typescript.js')
+type JavaScriptNode = import('../platform-support/plugin/node_modules/typescript/lib/typescript.js').Node
 type JavaScriptSource = ReturnType<JavaScriptParser['createSourceFile']>
 
 export function compiledModuleReferences(parser: JavaScriptParser, tree: JavaScriptSource) {
@@ -23,8 +23,8 @@ export function compiledModuleReferences(parser: JavaScriptParser, tree: JavaScr
   return references
 }
 
-const legacyStoreDirectory = 'platform/store'
-const legacyResearchSources = ['runtime/research/inspect-source.mts', 'runtime/research/kev-training-provider.mts']
+const legacyStoreDirectory = 'packages/tooling/hep-deploy/platform-support/store'
+const legacyResearchSources = ['packages/host/hep-compute-variants/tools/inspect-source.mts', 'packages/host/hep-compute-variants/tools/kev-training-provider.mts']
 
 function legacyResearchReferences(parser: JavaScriptParser, tree: JavaScriptSource, missing: Set<string>) {
   const pathJoin = new Set<string>()
@@ -125,7 +125,7 @@ function unresolvedAggregateReferences(parser: JavaScriptParser, tree: JavaScrip
 function managementArtifactFiles(programRoot: string, native: ReturnType<typeof nativePlugins>, staged?: ReadonlyMap<string, string>) {
   const paths = new Set(native.flatMap(node => [node.nodeOutput, ...[...node.entries, ...node.privateEntries].map(entry => entry.output)]))
   if (!staged) {
-    for (const entry of platformSupportSources(programRoot)) paths.add('platform/plugin/lib/' + entry.entry + '.js')
+    for (const entry of platformSupportSources(programRoot)) paths.add('packages/tooling/hep-deploy/platform-support/plugin/lib/' + entry.entry + '.js')
     return [...paths].map(path => {
       const file = join(programRoot, path)
       return [file, file] as const
@@ -133,14 +133,14 @@ function managementArtifactFiles(programRoot: string, native: ReturnType<typeof 
   }
   return [...staged].filter(([file]) => {
     const path = relative(programRoot, file)
-    return paths.has(path) || /^platform\/plugin\/lib\/[A-Za-z0-9_-]+\.js$/.test(path)
+    return paths.has(path) || /^packages\/tooling\/hep-deploy\/platform-support\/plugin\/lib\/[A-Za-z0-9_-]+\.js$/.test(path)
   })
 }
 
 function candidateCompatibilityReferences(programRoot: string, staged: boolean) {
   if (!staged || programPluginCatalogFile(programRoot) !== join(programRoot, pluginCatalogSourcePath)) return
   return new Set(platformSupportSources(programRoot).flatMap(({ specifier, entry }) =>
-    [specifier, join(programRoot, 'platform/plugin/lib', entry + '.js')]))
+    [specifier, join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib', entry + '.js')]))
 }
 
 export function unresolvedManagementArtifactReferences(programRoot: string, stagedArtifacts?: ReadonlyMap<string, string>): string[] {
@@ -162,7 +162,7 @@ export function unresolvedManagementArtifactReferences(programRoot: string, stag
     const checkStore = storeSources.size > 0 && path === persistenceOutput && source.includes(legacyStoreDirectory)
     const checkResearch = [...missingResearch].some(target => source.includes(target))
     if (!compatibility.size && !checkStore && !checkResearch && ![...retired].some(specifier => source.includes(specifier))) continue
-    parser ??= createRequire(new URL('../../../../platform/plugin/package.json', import.meta.url))('typescript') as JavaScriptParser
+    parser ??= createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('typescript') as JavaScriptParser
     const tree = parser.createSourceFile(file, source, parser.ScriptTarget.Latest, true, parser.ScriptKind.JS)
     const missing = unresolvedAggregateReferences(parser, tree, file, retired, compatibility, staged)
     const storeImports = checkStore ? legacyStoreReferences(parser, tree) : []

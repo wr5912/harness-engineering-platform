@@ -23,4 +23,4 @@ source ../tools/hep-env.sh --inherit
 "$HEP_NODE" --experimental-transform-types --test packages/host/hep-assets/tests/*.test.mjs tests/platform/hep-assets/*.test.mjs
 ```
 
-`C-CON-04` 从该测试目录校验业务仓提供的合同样例。合并后的插件装配回归使用 `platform/test.sh test-plugin`。
+`C-CON-04` 从该测试目录校验业务仓提供的合同样例。合并后的插件装配回归使用 `packages/tooling/hep-deploy/platform-support/test.sh test-plugin`。

@@ -1,6 +1,6 @@
 import type { Arch, FileEntry, ImageEntry } from '../manifest.mts'
 import type { BusinessArtifact } from './artifact-groups.mts'
-import type { StandaloneSdkAdapterRecord } from '../../../../runtime/adapters/dsh-container/standalone-sdk-adapter.mts'
+import type { StandaloneSdkAdapterRecord } from '../../../runtime/hep-business-runtime/adapter/standalone-sdk-adapter.mts'
 
 export type DeploymentMode = 'online' | 'offline'
 export interface AgentSeed {

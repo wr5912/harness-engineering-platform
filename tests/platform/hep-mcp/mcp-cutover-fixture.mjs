@@ -8,11 +8,11 @@ import { backupWorkspaceDatabase, postgresImage } from '@harness-engineering-pla
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { workspaceIdentity } from '../../../packages/host/hep-context/contracts/workspace.ts'
 
-const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 
 export async function seedMcpPredecessors(data, program, urlFile) {
-  await mkdir(join(program, 'platform/plugin'), { recursive: true })
-  await symlink(fileURLToPath(new URL('../../../platform/plugin/node_modules', import.meta.url)), join(program, 'platform/plugin/node_modules'))
+  await mkdir(join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), { recursive: true })
+  await symlink(fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url)), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   const workspace = workspaceIdentity(data)
   const db = createStore(readDatabaseUrl(urlFile))
   try {

@@ -12,7 +12,7 @@ import { standardNodeModulesRoot } from '@harness-engineering-platform/hep-deplo
 import { overrideProgramRoot } from '../../support/testkit.mts'
 
 const programRoot = fileURLToPath(new URL('../../../', import.meta.url))
-const pluginRoot = join(programRoot, 'platform/plugin')
+const pluginRoot = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
 const pluginManifest = join(pluginRoot, 'package.json')
 const pluginRequire = createRequire(pluginManifest)
 const { build } = pluginRequire('esbuild')
@@ -197,7 +197,7 @@ sys.stderr.buffer.write(errors)
 sys.exit(child.returncode)
 `
   const bridge = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || 'python3', ['-c', delayedReader,
-    process.execPath, '--experimental-transform-types', '--import', sourceHook, join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/harness-runtime.mts'),
+    process.execPath, '--experimental-transform-types', '--import', sourceHook, join(process.env.HARNESS_PROGRAM_ROOT, 'packages/runtime/hep-business-runtime/adapter/harness-runtime.mts'),
     '--build-evidence', f.data, id], { encoding: 'utf8', env: process.env, timeout: 30_000 })
   assert.equal(bridge.status, 0, bridge.stderr)
   assert.deepEqual(JSON.parse(bridge.stdout), evidence)
@@ -314,24 +314,24 @@ test('类型错误、外部源码导入和陈旧CAS不能落盘', async t => {
 test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码', async t => {
   const f = fixture(t), originalProgram = process.env.HARNESS_PROGRAM_ROOT, program = join(dirname(f.data), 'program')
   const historicalPaths = [
-    'platform/plugin/src/evaluation/model-attempts.ts',
-    'platform/plugin/src/workflows/code-only-route.ts',
-    'platform/plugin/src/workflows/fixed-composition.ts',
-    'platform/plugin/src/workflows/graph.ts',
-    'platform/plugin/src/workflows/model-roles.ts',
-    'platform/plugin/src/workflows/runtime.ts',
-    'runtime/adapters/dsh-web/src/resolve-runtime.ts',
+    'packages/tooling/hep-deploy/platform-support/plugin/src/evaluation/model-attempts.ts',
+    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/code-only-route.ts',
+    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/fixed-composition.ts',
+    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/graph.ts',
+    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/model-roles.ts',
+    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/runtime.ts',
+    'apps/web/dsh-adapter/src/resolve-runtime.ts',
   ]
   const resolver = 'packages/host/hep-context/contracts/dsh-runtime.ts'
-  for (const path of ['platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml',
-    'runtime/adapters/dsh-container/standalone-deps/package.json', 'runtime/adapters/dsh-container/standalone-deps/package-lock.json',
+  for (const path of ['packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml',
+    'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json', 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json',
     resolver]) write(program, path, readFileSync(join(originalProgram, path)))
   const frozenSources = JSON.parse(readFileSync(join(originalProgram,
     'packages/host/hep-engineering/resources/historical-workflow-sources.json'), 'utf8'))
   assert.equal(frozenSources.schemaVersion, 1)
   assert.deepEqual(frozenSources.files.map(file => file.path), historicalPaths)
   for (const file of frozenSources.files) write(program, file.path, file.content)
-  symlinkSync(join(originalProgram, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(join(originalProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   t.after(overrideProgramRoot(program))
 
   const digest = value => createHash('sha256').update(value).digest('hex')
@@ -371,7 +371,7 @@ test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码
   writeReceipt([{ ...first, sha256: '0'.repeat(64) }, ...rest])
   assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
 
-  const extra = 'platform/plugin/src/workflows/fixture-extra.ts'
+  const extra = 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/fixture-extra.ts'
   write(program, extra, 'export const value = 1; export type Fixture = number\n')
   writeReceipt([...historical, row(extra)])
   assert.deepEqual(inspectAssetBuild(f.data, id, entry).reasons, ['共享运行器已变化'])
@@ -392,19 +392,19 @@ test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码
 test('旧工作流编译模式使用当前 SDK 并保留 DSH 插件导出校验', async t => {
   const f = fixture(t), originalProgram = process.env.HARNESS_PROGRAM_ROOT, program = join(dirname(f.data), 'program')
   for (const path of [
-    'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml',
-    'runtime/adapters/dsh-container/standalone-deps/package.json', 'runtime/adapters/dsh-container/standalone-deps/package-lock.json',
+    'packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml',
+    'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json', 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json',
     'packages/host/hep-engineering/src/workflow-runtime.ts', 'packages/host/hep-engineering/src/workflow-model-roles.ts',
     'packages/host/hep-mcp/contracts/workflow-sequence.ts', 'packages/host/hep-mcp/contracts/fixed-composition.ts',
     'packages/host/hep-evaluation/package.json', 'packages/host/hep-evaluation/contracts/model-attempt.ts',
     'packages/host/hep-evaluation/contracts/model-attempts.ts', 'packages/host/hep-evaluation/contracts/workflow-model-route.ts',
     'packages/host/hep-context/contracts/dsh-runtime.ts',
   ]) write(program, path, readFileSync(join(originalProgram, path)))
-  symlinkSync(join(originalProgram, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(join(originalProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   const scope = join(program, 'node_modules/@harness-engineering-platform')
   mkdirSync(scope, { recursive: true })
   symlinkSync(join(program, 'packages/host/hep-evaluation'), join(scope, 'hep-evaluation'), 'dir')
-  assert.equal(existsSync(join(program, 'platform/plugin/src/workflows')), false)
+  assert.equal(existsSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows')), false)
 
   const source = join(f.candidate, entry)
   const output = join(f.candidate, 'dsh/managed/plugin/legacy.mjs')
@@ -412,7 +412,7 @@ test('旧工作流编译模式使用当前 SDK 并保留 DSH 插件导出校验'
   write(f.root, `${base}/${entry}`, "import {defineWorkflow} from '@harness-platform/workflow-runtime'; export const name='alpha'; export const inject=[]; export function apply(){return typeof defineWorkflow}\n")
   const result = await compileManagedAsset(input)
   assert.ok(result.platform_sources.some(item => item.path === 'packages/host/hep-engineering/src/workflow-runtime.ts'))
-  assert.ok(!result.platform_sources.some(item => item.path.startsWith('platform/plugin/src/workflows/')))
+  assert.ok(!result.platform_sources.some(item => item.path.startsWith('packages/tooling/hep-deploy/platform-support/plugin/src/workflows/')))
   writeFileSync(output, result.artifact)
   const plugin = await import(`file://${output}`)
   assert.equal(plugin.apply(), 'function')
@@ -448,15 +448,15 @@ test('业务Harness生成制品复用原生Cordis、消息工厂与工具输出�
   result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
   assert.equal(result.ok, true, JSON.stringify(result))
   const workflowContracts = [
-    [null, 'packages/host/hep-engineering/src/workflow-runtime.ts', 'platform/plugin/src/workflows/runtime.ts'],
-    ['@harness-engineering-platform/hep-mcp/workflow-sequence', 'packages/host/hep-mcp/contracts/workflow-sequence.ts', 'platform/plugin/src/workflows/graph.ts'],
-    ['@harness-engineering-platform/hep-mcp/fixed-composition', 'packages/host/hep-mcp/contracts/fixed-composition.ts', 'platform/plugin/src/workflows/fixed-composition.ts'],
-    ['@harness-engineering-platform/hep-evaluation/model-attempts', 'packages/host/hep-evaluation/contracts/model-attempts.ts', 'platform/plugin/src/evaluation/model-attempts.ts'],
-    ['@harness-engineering-platform/hep-evaluation/workflow-model-route', 'packages/host/hep-evaluation/contracts/workflow-model-route.ts', 'platform/plugin/src/workflows/code-only-route.ts'],
-    [null, 'packages/host/hep-engineering/src/workflow-model-roles.ts', 'platform/plugin/src/workflows/model-roles.ts'],
+    [null, 'packages/host/hep-engineering/src/workflow-runtime.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/runtime.ts'],
+    ['@harness-engineering-platform/hep-mcp/workflow-sequence', 'packages/host/hep-mcp/contracts/workflow-sequence.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/graph.ts'],
+    ['@harness-engineering-platform/hep-mcp/fixed-composition', 'packages/host/hep-mcp/contracts/fixed-composition.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/fixed-composition.ts'],
+    ['@harness-engineering-platform/hep-evaluation/model-attempts', 'packages/host/hep-evaluation/contracts/model-attempts.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/evaluation/model-attempts.ts'],
+    ['@harness-engineering-platform/hep-evaluation/workflow-model-route', 'packages/host/hep-evaluation/contracts/workflow-model-route.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/code-only-route.ts'],
+    [null, 'packages/host/hep-engineering/src/workflow-model-roles.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/model-roles.ts'],
   ]
   const program = process.env.HARNESS_PROGRAM_ROOT
-  const legacyResolver = 'runtime/adapters/dsh-web/src/resolve-runtime.ts'
+  const legacyResolver = 'apps/web/dsh-adapter/src/resolve-runtime.ts'
   for (const [specifier, path, legacy] of workflowContracts) {
     if (specifier) assert.equal(pluginRequire.resolve(specifier), join(program, path))
     const sha256 = createHash('sha256').update(readFileSync(join(program, path))).digest('hex')
@@ -483,8 +483,8 @@ test('业务Harness生成制品复用原生Cordis、消息工厂与工具输出�
     assert.match(rejected.error.message, /不能直接导入平台工作流内部实现/)
   }
 })
-const runtimeDependencies = JSON.parse(readFileSync(join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/standalone-deps/package.json'), 'utf8')).dependencies
-const pythonLock = readFileSync(join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/standalone-deps/requirements.txt'), 'utf8').trim()
+const runtimeDependencies = JSON.parse(readFileSync(join(process.env.HARNESS_PROGRAM_ROOT, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json'), 'utf8')).dependencies
+const pythonLock = readFileSync(join(process.env.HARNESS_PROGRAM_ROOT, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/requirements.txt'), 'utf8').trim()
 function dependencyHandler(f) {
   const calls = [], handler = createAssetDependenciesHandler(f.data, { command: async (...args) => { calls.push(args); throw new Error('不得调用安装器') } })
   return { calls, handler }
@@ -655,10 +655,10 @@ test('真实标准镜像zod依赖从准备资源编译和装载，声明变化�
 })
 test('标准编译资源缺失或错版明确pending，不回退平台自身不同版本（隔离资源夹具）', async t => {
   const f = fixture(t), originalProgram = process.env.HARNESS_PROGRAM_ROOT, program = join(dirname(f.data), 'program')
-  for (const path of ['platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'runtime/adapters/dsh-container/standalone-deps/package.json', 'runtime/adapters/dsh-container/standalone-deps/package-lock.json']) {
+  for (const path of ['packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json', 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json']) {
     write(program, path, readFileSync(join(originalProgram, path)))
   }
-  symlinkSync(join(originalProgram, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'), 'dir')
+  symlinkSync(join(originalProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   t.after(overrideProgramRoot(program))
   write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
   write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export function apply(value:unknown){return z.string().parse(value)}\n")

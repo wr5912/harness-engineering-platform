@@ -50,7 +50,7 @@ test('冻结程序仅装入 H01 的工作区合同也能通过实际 CLI 分配�
   assert.equal(result.code, 0, JSON.stringify(result.receipt))
   assert.equal(result.receipt.task_root, join(manager, '.tmp', result.receipt.task_id))
   assert.equal(result.receipt.tmp, join(manager, '.tmp', result.receipt.task_id, 'tmp'))
-  assert.equal(existsSync(join(program, 'platform')), false)
+  assert.equal(existsSync(join(program, 'packages/tooling/hep-deploy/platform-support')), false)
   assert.equal(existsSync(join(program, 'packages/host/hep-assets')), false)
 })
 

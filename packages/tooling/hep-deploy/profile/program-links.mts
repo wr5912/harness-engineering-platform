@@ -48,7 +48,12 @@ export function linkProgramAsset(program: string, target: string, directory: str
   if (original?.isSymbolicLink()) {
     const { previous, oldRoot } = oldProgramRoot(target, directory)
     if (previous === canonicalIfMissing(source)) return
-    if (!oldRoot || (statSync(oldRoot, { throwIfNoEntry: false }) && !isFile(join(oldRoot, 'platform/dsh-platform')))) {
+    const movedManagementHost = directory === 'apps/cli/management-host'
+      && previous === join(program, 'packages/bundle/hep-management-host')
+      && !lstatSync(previous, { throwIfNoEntry: false })
+      && isFile(join(source, 'package.json'))
+    if (!movedManagementHost && (!oldRoot
+      || statSync(oldRoot, { throwIfNoEntry: false }) && !isFile(join(oldRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform')))) {
       throw unknownSource(target)
     }
     const current = lstatSync(target, { bigint: true, throwIfNoEntry: false })

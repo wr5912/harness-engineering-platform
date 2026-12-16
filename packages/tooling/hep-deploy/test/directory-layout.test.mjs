@@ -7,6 +7,7 @@ import {
   allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, initInstanceWorkspace,
   initStandaloneWorkspace, inspectLayout, requireLayoutIdentity,
 } from '@harness-engineering-platform/hep-context/directory-layout'
+import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
 import { cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
@@ -39,6 +40,33 @@ test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => 
   assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
   symlinkSync(join(root, contract.repositories.business), manager)
   assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
+})
+
+test('托管 MCP 投影固定到实例修订，预览不写文件，核对时拒绝被替换的内容', t => {
+  const root = workspace(t)
+  const dataRoot = join(root, contract.repositories.data)
+  const program = join(root, contract.repositories.program)
+  const catalog = {
+    sharedToken: 'fixture-local-token',
+    servers: [{ id: 'selected', enabled: true }, { id: 'other', enabled: true }],
+    groups: [{ id: 'inventory', members: [{ serverId: 'selected', names: ['inventory_list'] }] },
+      { id: 'other-group', members: [{ serverId: 'other' }] }],
+  }
+  const args = { program, dataRoot, name: 'test-instance', catalog, selected: ['inventory'], unrestricted: false }
+  const preview = scopedManagedMcpCatalog({ ...args, materialize: false })
+  assert.equal(existsSync(preview.path), false)
+  const saved = scopedManagedMcpCatalog({ ...args, materialize: true })
+  assert.deepEqual(saved, preview)
+  const projection = JSON.parse(readFileSync(saved.path, 'utf8'))
+  assert.deepEqual(projection.servers.map(server => server.id), ['selected'])
+  assert.deepEqual(projection.groups.map(group => group.id), ['inventory'])
+  assert.equal(projection.publicationAuth.bearerToken, '')
+  assert.equal(verifyManagedMcpCatalog(program, dataRoot, args.name, saved.revision), saved.path)
+  const updated = scopedManagedMcpCatalog({ ...args, selected: ['other-group'], materialize: true })
+  assert.notEqual(updated.revision, saved.revision)
+  assert.equal(verifyManagedMcpCatalog(program, dataRoot, args.name, saved.revision), saved.path)
+  writeFileSync(saved.path, '{}')
+  assert.throws(() => verifyManagedMcpCatalog(program, dataRoot, args.name, saved.revision), /摘要不符/)
 })
 
 test('受管目录拒绝未知路径，临时文件须归入已分配的任务暂存', t => {

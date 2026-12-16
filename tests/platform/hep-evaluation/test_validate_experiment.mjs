@@ -7,9 +7,9 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { validSourceVerification } from '@harness-engineering-platform/hep-evaluation/experiment-validation'
-import { validateExperiment } from '../../../runtime/adapters/dsh-container/validate-experiment.mts'
+import { validateExperiment } from '../../../packages/runtime/hep-business-runtime/adapter/validate-experiment.mts'
 
-const validator = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/validate-experiment.mts', import.meta.url))
+const validator = fileURLToPath(new URL('../../../packages/runtime/hep-business-runtime/adapter/validate-experiment.mts', import.meta.url))
 const sha = value => createHash('sha256').update(value).digest('hex')
 const toYaml = fields => Object.entries(fields).map(([key, value]) => key + ': ' + JSON.stringify(value)).join('\n')
 const contents = '# Evaluation\n\n## 基础\n\n#### U-CASE-001 基础\n**评估档位：** `fast`\n\n**用户输入**\n> ping\n\n**预期**\n返回 pong。\n'

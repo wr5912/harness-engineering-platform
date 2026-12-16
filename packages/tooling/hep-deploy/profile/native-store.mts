@@ -10,7 +10,7 @@ import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { nativeProfileExchange } from './native-store-system.mts'
 import { canonicalIfMissing, linkProfile } from './program-links.mts'
 
-const require = createRequire(new URL('../../../../platform/plugin/package.json', import.meta.url))
+const require = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))
 const inputs = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs']
 const ownerFile = '.hep-native-pnpm-migration.json'
 const migrationPrefix = (profile: string) => `.${basename(profile)}-hep-pnpm11-`
@@ -131,7 +131,7 @@ function validateStagedModules(staging: string, modules: string) {
 }
 
 function installStagedModules(program: string, staging: string, pnpm: string, offline: boolean) {
-  const tools = join(program, 'platform/bin')
+  const tools = join(program, 'packages/tooling/hep-deploy/platform-support/bin')
   const path = (process.env.PATH ?? '').split(delimiter).filter(entry => entry && entry !== tools)
   const result = spawnSync(pnpm, ['install', '--frozen-lockfile', ...(offline ? ['--offline'] : [])], {
     cwd: staging, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
@@ -194,7 +194,7 @@ export async function upgradeNativeProfileStore(request: StoreUpgrade) {
   const { profile, runtime, pnpm } = request
   const legacy = isLegacyStore(profile)
   if (!legacy && ownedMigrations(profile).next().done) return { preserveManifest: false, migrated: false }
-  if (!pnpm) throw new Error('旧版管理助手 Profile 迁移缺少锁定的 pnpm；请运行 ./platform/dsh-platform prepare。')
+  if (!pnpm) throw new Error('旧版管理助手 Profile 迁移缺少锁定的 pnpm；请运行 ./packages/tooling/hep-deploy/platform-support/dsh-platform prepare。')
   const { withFileLock } = await runtimeModule<{
     withFileLock<T>(path: string, operation: () => Promise<T>, options: { waitMs: number }): Promise<T>
   }>('@deepseek-ai/dsh-atomic-write', runtime)

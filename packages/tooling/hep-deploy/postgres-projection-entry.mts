@@ -18,7 +18,7 @@ export async function loadPostgresProjections(prefix: string, requireInstalled =
   const modern = entry !== undefined || manifest.exports?.['./postgres-installation-provider'] !== undefined
     || lstatSync(current, { throwIfNoEntry: false }) !== undefined
   if (modern && entry !== './postgres-projections.mts') throw new Error('目标程序的 PostgreSQL 投影入口声明无效')
-  const historical = join(prefix, 'platform/store/restore-authorities.mts')
+  const historical = join(prefix, 'packages/tooling/hep-deploy/platform-support/store/restore-authorities.mts')
   const selected = modern || requireInstalled || info || lstatSync(historical, { throwIfNoEntry: false })
     || lstatSync(workspaceLocalPath(prefix, 'installation.json'), { throwIfNoEntry: false })
   if (!selected) return import('./postgres-projections.mts')

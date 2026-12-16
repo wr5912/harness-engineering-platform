@@ -32,16 +32,16 @@ test('链接发布目录中的扩展编译使用一致的真实程序和数据�
     const program = join(staging, 'harness-engineering-platform')
     const data = join(staging, 'manager-workspace/harness-engineering-platform-data')
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
-    write(join(program, 'platform/plugin/catalog.json'), '{"nodes":[]}')
-    write(join(program, 'platform/plugin/package.json'), '{}')
+    write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), '{"nodes":[]}')
+    write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), '{}')
     write(join(program, 'packages/tooling/hep-deploy/package.json'), JSON.stringify({
       exports: { './platform-bundles': './build/platform-bundles.mts' },
     }))
     write(join(program, 'packages/tooling/hep-deploy/build/platform-bundles.mts'), `import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
-const plugin = new URL('../../../../platform/plugin/', import.meta.url);
+const plugin = new URL('../platform-support/plugin/', import.meta.url);
 for(const file of ['lib/composition-source-index.json', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
-  'business/mcp-manager.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+  'business/mcp-manager.js', '../../apps/web/dsh-adapter/lib/platform-webserver.mjs']) {
  const path=new URL(file,plugin);mkdirSync(dirname(path.pathname),{recursive:true});writeFileSync(path,'built');
 }`)
     write(join(data, 'workspace.json'), JSON.stringify({ extensions: [{ id: 'example', path: 'extensions/example' }] }))
@@ -75,18 +75,18 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
     const git = (...args) => run('git', ['-C', source, ...args])
     git('init', '-b', 'main'); git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
     git('remote', 'add', 'origin', 'https://example.invalid/program.git')
-    writeFileSync(join(source, '.gitignore'), 'runtime/adapters/dsh-web/lib/\n')
+    writeFileSync(join(source, '.gitignore'), 'apps/web/dsh-adapter/lib/\n')
     writeFileSync(join(source, 'source.mjs'), 'committed')
     const committedDigest = sha256File(join(source, 'source.mjs'))
     git('add', '.'); git('commit', '-m', 'fixture')
     writeFileSync(join(source, 'source.mjs'), 'uncommitted')
-    const web = join(source, 'runtime/adapters/dsh-web/lib')
+    const web = join(source, 'apps/web/dsh-adapter/lib')
     mkdirSync(web, { recursive: true })
     writeFileSync(join(web, 'index.mjs'), 'entry')
     writeFileSync(join(web, 'chunk-existing.mjs'), 'existing image input')
     copyProgram(source, staging)
     assert.equal(sha256File(join(staging, 'harness-engineering-platform/source.mjs')), committedDigest)
-    assert.deepEqual(collectEntries(join(staging, 'harness-engineering-platform/runtime/adapters/dsh-web/lib')), collectEntries(web))
+    assert.deepEqual(collectEntries(join(staging, 'harness-engineering-platform/apps/web/dsh-adapter/lib')), collectEntries(web))
     assert.equal(existsSync(join(staging, 'harness-engineering-platform/.git')), false)
     assert.ok(existsSync(join(staging, 'install/repositories/program.bundle')))
 
@@ -99,10 +99,10 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
       [`${tooling}/package.json`]: JSON.stringify({ name: tool, private: true, type: 'module', exports: { './agent-pack': './agent/pack.mts' } }),
       [`${tooling}/agent/pack.mts`]: 'export default "frozen-agent-pack"\n',
     }
-    mkdirSync(join(source, 'platform/plugin'), { recursive: true })
+    mkdirSync(join(source, 'packages/tooling/hep-deploy/platform-support/plugin'), { recursive: true })
     mkdirSync(join(source, brandSource, '..'), { recursive: true })
     mkdirSync(join(source, brandOutput, '..'), { recursive: true })
-    writeFileSync(join(source, 'platform/plugin/catalog.json'), JSON.stringify({
+    writeFileSync(join(source, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), JSON.stringify({
       packages: { [contextPackage]: context, [pkg]: directory, [tool]: tooling },
       nodes: [
         { id: 'H01', name: 'hep-context', package: contextPackage, source: `${context}/src/index.ts`, output: `${context}/lib/index.js` },
@@ -131,8 +131,8 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
       `${tooling}/bootstrap-preflight.mts`,
       `${tooling}/bootstrap/server.mts`, `${tooling}/bootstrap/workspace.ts`, `${tooling}/bootstrap/client.ts`,
       'packages/host/hep-context/contracts/listen-address.ts',
-      'runtime/adapters/dsh-container/instance-startup.json',
-      'runtime/adapters/dsh-container/managed-instance-runtime-image-audit.mts']
+      'packages/runtime/hep-business-runtime/adapter/instance-startup.json',
+      'packages/runtime/hep-business-runtime/adapter/managed-instance-runtime-image-audit.mts']
     for (const tool of platformRuntimeFiles) {
       mkdirSync(join(source, tool, '..'), { recursive: true })
       writeFileSync(join(source, tool), tool, { mode: 0o600 })
@@ -165,7 +165,7 @@ test('程序封包使用冻结源码核对离线依赖，拒绝陈旧锁和缺�
   t.after(close)
   const program = join(root, 'program'), assets = join(root, 'assets')
   const write = (path, content) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content) }
-  const plugin = 'platform/plugin', web = 'runtime/adapters/dsh-web'
+  const plugin = 'packages/tooling/hep-deploy/platform-support/plugin', web = 'apps/web/dsh-adapter'
   const pkg = '{"dependencies":{"ajv":"8.20.0"}}\n', lock = 'lockfileVersion: 9\n'
   for (const [directory, manifest] of [[plugin, pkg], [web, '{}\n']]) {
     write(join(program, directory, 'package.json'), manifest)
@@ -413,7 +413,7 @@ test('打包时拒绝未构建的 DSH 和缺少二进制的 Git 资源', () => {
     for (const name of ['platform', 'runtime', 'plugins']) mkdirSync(join(program, name), { recursive: true })
     mkdirSync(join(program, 'platform', 'deploy'), { recursive: true })
     writeFileSync(join(program, 'platform', 'deploy', 'install.sh'), '#!/bin/sh\n')
-    for (const path of ['program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules', 'node', 'pnpm', 'git/root']) {
+    for (const path of ['program/packages/tooling/hep-deploy/platform-support/plugin/node_modules', 'program/apps/web/dsh-adapter/node_modules', 'node', 'pnpm', 'git/root']) {
       mkdirSync(join(assets, path), { recursive: true })
     }
     const options = { programRoot: program, assetsDir: assets, out: join(root, 'out'), arch: 'arm64',
@@ -491,7 +491,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         agent: { scope: { agentId: 'agent' }, reason: 'portable-agent-policy' }, subject: { scope: { subjectId: 'user' }, reason: 'portable-subject-policy' },
       },
       events: [{ id: 'historical-event' }], additionalHistory: 'keep-history' }
-    const historicalBuilder = 'platform/plugin/build.mjs'
+    const historicalBuilder = 'packages/tooling/hep-deploy/platform-support/plugin/build.mjs'
     const platformBuilder = 'packages/tooling/hep-deploy/build/platform-bundles.mts'
     for (const [repo, file] of [[program, 'platform/deploy/install.sh'], [data, 'workspace.json']]) {
       write(join(repo, file), '{}')
@@ -508,29 +508,29 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(data, plugin, 'package.json'), '{"dependencies":{"fixture-runtime":"1.0.0"}}')
         write(join(data, oldRun), '固定历史运行\n')
       } else {
-        write(join(program, 'platform/plugin/catalog.json'), '{"nodes":[]}')
+        write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), '{"nodes":[]}')
         write(join(program, 'platform/deploy/cli.mts'), 'export {}\n')
         const frozen = new URL('../frozen-compositions.mts', import.meta.url).href
         write(join(program, 'platform/deploy/frozen-compositions.mts'),
           `export { materializeFrozenCompositionSources, publishFrozenCompositions } from ${JSON.stringify(frozen)}\n`)
-        const standalone = join(program, 'runtime/adapters/dsh-container/standalone-deps')
+        const standalone = join(program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
         write(join(standalone, '../source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
         write(join(standalone, 'package.json'), '{"dependencies":{}}')
         write(join(standalone, 'package-lock.json'), '{"packages":{"":{"dependencies":{}}}}')
         write(join(standalone, 'requirements.txt'), '')
-        for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+        for (const directory of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
           write(join(program, directory, 'package.json'), '{}')
           write(join(program, directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
         }
-        write(join(program, 'platform/plugin/lib/mcp-manager.js'), 'export default true\n')
+        write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js'), 'export default true\n')
         writeRuntimeProjection(program)
         write(join(program, 'runtime-identity.json'), JSON.stringify(identityA))
-        write(join(program, 'runtime/adapters/dsh-container/image-identity.mts'), 'import { readFileSync } from "node:fs"\nconsole.log(readFileSync(new URL("../../../runtime-identity.json", import.meta.url), "utf8"))\n')
+        write(join(program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), 'import { readFileSync } from "node:fs"\nconsole.log(readFileSync(new URL("../../../runtime-identity.json", import.meta.url), "utf8"))\n')
         write(join(program, historicalBuilder), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {dirname,join} from 'node:path';
 const program = process.env.HARNESS_PROGRAM_ROOT;
-const plugin = join(program, 'platform/plugin');
+const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin');
 const root=process.env.HARNESS_ASSET_ROOT, asset=join(root,${JSON.stringify(frozenFixtures[1].path)});
 if(!existsSync(asset))throw new Error('构建前未物化固定源版本');
 if (existsSync(join(dirname(asset),'bundle.asset.json'))) {
@@ -542,7 +542,7 @@ if (existsSync(join(dirname(asset),'bundle.asset.json'))) {
 const current=join(program,'packages/tooling/hep-deploy/install.sh');
 const source=readFileSync(existsSync(current)?current:join(program,'platform/deploy/install.sh'),'utf8');
 for(const file of ['lib/composition-source-index.json', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
-  'business/mcp-manager.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+  'business/mcp-manager.js', '../../apps/web/dsh-adapter/lib/platform-webserver.mjs']) {
  const target=join(plugin,file);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
 }
 const advance=${JSON.stringify(join(program, '.hep/state/advance-source'))};
@@ -558,7 +558,7 @@ if(existsSync(advance)) {
       git('remote', 'add', 'origin', 'https://example.invalid/repo.git')
       git('add', '.'); git('commit', '-m', 'fixture')
     }
-    symlinkSync(new URL('../../../../platform/plugin/node_modules/', import.meta.url), join(program, 'platform/plugin/node_modules'))
+    symlinkSync(new URL('../platform-support/plugin/node_modules/', import.meta.url), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
     write(join(data, '.hep/state/mcp/cache/host/manager.json'), 'generated catalog')
     const patch = '.hep/state/platform-home/profiles/harness-platform/cordis.patch.yml'
     const hostResources = join(program, '.hep/state/docker-resources/amd64')
@@ -581,10 +581,10 @@ if(existsSync(advance)) {
     write(join(data, '.hep/state/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
     write(join(data, '.hep/state/business-control/state.json'), JSON.stringify(controlState))
     write(join(data, '.hep/state/artifacts/research/report.md'), 'historical-report')
-    write(join(data, '.hep/state/business-sources/managed-projections/fixture/runtime.wasm'), 'source-host projection')
-    write(join(data, '.hep/state/business-sources/retained/source.txt'), 'other source state')
+    write(join(data, '.hep/state/artifacts/business-sources/managed-projections/fixture/runtime.wasm'), 'source-host projection')
+    write(join(data, '.hep/state/artifacts/business-sources/retained/source.txt'), 'other source state')
     for (const path of ['node/stub', 'pnpm/stub', 'python/stub', 'dsh/apps/cli/lib/bin.js']) write(join(assets, path), '')
-    for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+    for (const directory of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
       write(join(assets, 'program', directory, 'package.json'), '{}')
       write(join(assets, 'program', directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
       write(join(assets, 'program', directory, 'node_modules/.pnpm/lock.yaml'), 'lockfileVersion: 9\n')
@@ -609,7 +609,7 @@ process.exit(result.status ?? 1)
     mkdirSync(join(assets, 'data', profile, 'node_modules'), { recursive: true })
     writePlatformPnpmFixture(assets, '10.30.3')
     assert.throws(() => pack({ ...options, out: join(root, 'old-pnpm-out') }), /与来源锁 pnpm@11\.28\.5 不一致/)
-    const sourceLock = join(program, 'runtime/adapters/dsh-container/source.lock.json')
+    const sourceLock = join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json')
     const originalDshLock = readFileSync(sourceLock)
     write(sourceLock, '{"package_manager":"pnpm@10.30.3"}')
     assert.throws(() => pack({ ...options, out: join(root, 'old-pnpm-live-lock-out') }), /与来源锁 pnpm@11\.28\.5 不一致/)
@@ -653,8 +653,8 @@ process.exit(result.status ?? 1)
     assert.equal(readFileSync(join(bundleData, oldRun), 'utf8'), '固定历史运行\n')
     assert.equal(readFileSync(join(bundleData, plugin, 'package.json'), 'utf8'), '{"dependencies":{"fixture-runtime":"1.0.0"}}')
     assert.match(run('git', ['bundle', 'list-heads', join(unpacked, 'install/repositories/data.bundle')]), /[a-f0-9]{40} HEAD/)
-    assert.equal(existsSync(join(bundleData, '.hep/state/business-sources/managed-projections')), false)
-    assert.equal(readFileSync(join(bundleData, '.hep/state/business-sources/retained/source.txt'), 'utf8'), 'other source state')
+    assert.equal(existsSync(join(bundleData, '.hep/state/artifacts/business-sources/managed-projections')), false)
+    assert.equal(readFileSync(join(bundleData, '.hep/state/artifacts/business-sources/retained/source.txt'), 'utf8'), 'other source state')
     const fileData = Buffer.from(large.bytes), rawDigest = createHash('sha256').update(fileData).digest('hex')
     assert.deepEqual(packedManifest.frozenCompositions, [{ id: large.entry.id, publishedVersionId: large.entry.publishedVersionId,
       flowDigest: large.flowDigest, sha256: rawDigest, bytes: fileData.length }])
@@ -741,9 +741,9 @@ process.exit(result.status ?? 1)
     zipExtract(packagedAgain.archive, repacked)
     assert.equal(sha256File(join(repacked, objectPath)), rawDigest)
     assert.equal(existsSync(join(repacked, 'manager-workspace/harness-engineering-platform-data/.hep/state/artifacts/lfx-compositions')), false)
-    const frozenManager = await import(pathToFileURL(join(unpacked, 'harness-engineering-platform/platform/plugin/business/mcp-manager.js')).href)
+    const frozenManager = await import(pathToFileURL(join(unpacked, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/plugin/business/mcp-manager.js')).href)
     assert.equal(frozenManager.default, run('git', ['-C', program, 'show', 'HEAD:platform/deploy/install.sh']))
-    assert.equal(existsSync(join(unpacked, 'harness-engineering-platform/platform/plugin/business/runtime.js')), false)
+    assert.equal(existsSync(join(unpacked, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/plugin/business/runtime.js')), false)
     assert.equal(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data', patch), 'utf8'), readFileSync(join(data, patch), 'utf8'))
     assert.equal(existsSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.hep/state/platform-home/sessions')), true)
     const bundledCredential = join(unpacked, 'manager-workspace/harness-engineering-platform-data', homeCredential)
@@ -778,7 +778,7 @@ process.exit(result.status ?? 1)
     const exports = Object.fromEntries([...buildTools, 'platform-bundles'].map(name => [`./${name}`, `./build/${name}.mts`]))
     for (const name of buildTools) write(join(currentTool, 'build', `${name}.mts`), 'export {}\n')
     write(join(currentTool, 'package.json'), JSON.stringify({ name: deployPackage, private: true, exports }))
-    write(join(program, 'platform/plugin/catalog.json'), JSON.stringify({
+    write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), JSON.stringify({
       nodes: [], packages: { [deployPackage]: 'packages/tooling/hep-deploy' },
     }))
     write(join(data, 'workspace.json'), '{"id":"current-workspace"}')
@@ -792,7 +792,7 @@ process.exit(result.status ?? 1)
     assert.equal(sha256File(join(currentRoot, 'harness-engineering-platform', platformBuilder)), sha256File(join(program, platformBuilder)))
     assert.equal(existsSync(join(currentRoot, 'harness-engineering-platform', historicalBuilder)), false)
     assert.equal(readManifest(join(currentRoot, 'install/manifest.json')).package.deployLayout, 'tooling-deploy-v1')
-    const currentManager = await import(pathToFileURL(join(currentRoot, 'harness-engineering-platform/platform/plugin/business/mcp-manager.js')).href)
+    const currentManager = await import(pathToFileURL(join(currentRoot, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/plugin/business/mcp-manager.js')).href)
     assert.equal(currentManager.default, currentInstaller)
     assert.equal(readFileSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/agents/new-agent.txt'), 'utf8'), 'uncommitted-agent')
     assert.equal(JSON.parse(readFileSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/workspace.json'), 'utf8')).id, 'current-workspace')
@@ -944,7 +944,7 @@ test('安装接受仍位于旧HOME中的完整目标路径，保留字面特殊�
   try {
     const bundle = join(root, 'bundle'), prefix = join(root, 'program-$&'), dataRoot = join(root, 'data-$&')
     const write = (path, content, mode = 0o600) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content, { mode }) }
-    write(join(bundle, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({ peerDependencies: { '@deepseek-ai/dsh-client-connection': 'fixture-runtime' } }))
+    write(join(bundle, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({ peerDependencies: { '@deepseek-ai/dsh-client-connection': 'fixture-runtime' } }))
     const oldHome = tmpdir(), oldProgram = join(oldHome, 'source-program'), oldData = join(oldHome, 'source-data')
     write(join(bundle, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'workspace-path-test', program: oldProgram, data: join(oldData, 'agents/item'), home: join(oldHome, 'other') }))
     for (const path of ['node/bin/node', 'pnpm/bin/pnpm', 'git/git', 'python/bin/python3']) write(join(bundle, 'install/offline', path), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n', 0o755)

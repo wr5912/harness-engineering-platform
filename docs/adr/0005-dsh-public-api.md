@@ -1,6 +1,6 @@
 # ADR-0005 DSH 公开 API 与升级验证
 
-标准 Runtime 使用 [DSH 来源锁](../../runtime/adapters/dsh-container/source.lock.json)。构建前校验 DSH 声明目录的目标版本、包管理器和依赖锁摘要。保留 Git 元数据的声明目录还校验提交与树。`C-EXT-02` 将公开 `exports` 对应的声明注入平台、通用插件及所有业务 managed 插件的 `tsc --noEmit` 检查。
+标准 Runtime 使用 [DSH 来源锁](../../packages/runtime/hep-business-runtime/adapter/source.lock.json)。构建前校验 DSH 声明目录的目标版本、包管理器和依赖锁摘要。保留 Git 元数据的声明目录还校验提交与树。`C-EXT-02` 将公开 `exports` 对应的声明注入平台、通用插件及所有业务 managed 插件的 `tsc --noEmit` 检查。
 
 业务插件的 TypeScript 使用锁定声明。JavaScript 文件同样进入项目并核对公开导入，源文件开启 `@ts-check` 时也检查类型。已构建的 `lib`、`dist` 和超过入仓尺寸上限的大型 JavaScript 制品由对应源文件或镜像装载检查覆盖。业务插件使用自己的 React 类型，避免开发机前端类型版本影响 DSH API 判断。
 

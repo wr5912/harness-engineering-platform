@@ -262,7 +262,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
           }
         }
         else {
-          await stopSdkInstance(root, operation, options.stopCli ?? join(programRoot(), 'runtime/adapters/dsh-container/managed-instance-stop.mts'),
+          await stopSdkInstance(root, operation, options.stopCli ?? join(programRoot(), 'packages/runtime/hep-business-runtime/adapter/managed-instance-stop.mts'),
             { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: root })
           operation.status = 'stopped'; operation.final_response = ''; operation.error = undefined
           saveSdkOperation(directory, operation)

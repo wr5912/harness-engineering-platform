@@ -4,7 +4,7 @@ import { parseEnv } from 'node:util'
 import { withoutPlatformInjectedModelCredential } from '../../../host/hep-context/contracts/model-credential.ts'
 import { bindPlatformGroupConnection, isPlatformGroupReference } from '../../../host/hep-mcp/contracts/connections.ts'
 import { mcpConnectionsFromPatches, harnessProfileRowsFromFiles, harnessProfileSchema } from '@harness-engineering-platform/hep-mcp/harness-connections'
-import { standalonePathsForSource, standaloneSourcePatches } from '../../../../runtime/adapters/dsh-container/standalone/source.mts'
+import { standalonePathsForSource, standaloneSourcePatches } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import type { AgentSeed, AgentSourceSnapshot } from './types.mts'
 
 const modelSchema = harnessProfileSchema(value => ({ __dshExpression: value }))

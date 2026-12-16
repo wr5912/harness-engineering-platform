@@ -45,7 +45,7 @@ function buildCommand(label: string, command: string, args: string[], options: {
 export function buildSourceArtifacts(programRoot: string, dataRoot: string, offline: boolean) {
   if (existsSync(dataRoot)) dataRoot = realpathSync(dataRoot)
   const declared = extensions(programRoot, dataRoot)
-  const plugin = join(programRoot, 'platform/plugin')
+  const plugin = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   const pnpm = process.env.HEP_PNPM || 'pnpm'
   const environment = { ...process.env, DSH_HOME: managerHome(dataRoot),
     HARNESS_PROGRAM_ROOT: programRoot, HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: businessAgentsRoot(dataRoot),
@@ -54,7 +54,7 @@ export function buildSourceArtifacts(programRoot: string, dataRoot: string, offl
   }
   if (!existsSync(join(plugin, 'pnpm-lock.yaml'))) console.error(`警告：缺少插件依赖锁：${join(plugin, 'pnpm-lock.yaml')}。`)
   if (offline) {
-    for (const directory of [plugin, join(programRoot, 'runtime/adapters/dsh-web')]) {
+    for (const directory of [plugin, join(programRoot, 'apps/web/dsh-adapter')]) {
       const dependencies = join(directory, 'node_modules')
       if (!statSync(dependencies, { throwIfNoEntry: false })?.isDirectory()) console.error(`警告：离线依赖目录不存在：${dependencies}；继续执行实际构建。`)
     }

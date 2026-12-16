@@ -11,7 +11,7 @@ import { prepareRuntimeImage } from '../prepare.mts'
 import { assertOfflineProgramDependencies } from '../program-dependencies.mts'
 import { releasePlan } from '../release-config.mts'
 import { pnpmLockCheck } from '../../../../scripts/check/dependency-rules.mts'
-import { pythonDependencyQuery, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../../../runtime/adapters/dsh-container/python-dependency-probe.mts'
+import { pythonDependencyQuery, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../../runtime/hep-business-runtime/adapter/python-dependency-probe.mts'
 import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
 
 test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
@@ -97,8 +97,8 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /alpha.*@modelcontextprotocol\/server/s)
   write(join(f.candidate, 'dsh/managed/entry.mjs'), 'export {}\n')
   catalog(f, { jose: '6.2.12' })
-  write(join(f.program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: { jose: '^7.0.0' } }))
-  write(join(f.program, 'platform/plugin/lib/mcp-manager.js'), "import 'jose'\n")
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({ dependencies: { jose: '^7.0.0' } }))
+  write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js'), "import 'jose'\n")
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /依赖投影与产物不一致.*mcp-manager\.js/)
   writeRuntimeProjection(f.program, ['jose'])
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/mcp-manager\.js.*jose/s)
@@ -218,7 +218,7 @@ test('原生 DSH 交付裁剪只删除 MCP 服务端测试依赖', t => {
   assert.equal(probe.status, 1, probe.stderr)
   assert.match(probe.stderr, /原生 DSH.*@modelcontextprotocol\/node/)
 
-  const script = fileURLToPath(new URL('../../../../runtime/adapters/dsh-container/omit-dsh-mcp-test-deps.mts', import.meta.url))
+  const script = fileURLToPath(new URL('../../../runtime/hep-business-runtime/adapter/omit-dsh-mcp-test-deps.mts', import.meta.url))
   const prune = () => spawnSync(process.execPath, [script, root], { encoding: 'utf8' })
   write(join(root, 'package.json'), '{"optionalDependencies":{"@modelcontextprotocol/node":"2.0.0"}}')
   assert.match(prune().stderr, /运行时依赖.*@modelcontextprotocol\/node/)
@@ -240,7 +240,7 @@ test('原生 DSH 交付裁剪只删除 MCP 服务端测试依赖', t => {
 test('标准依赖版本或完整性摘要未锁定即失败', t => {
   const f = fixture(t)
   catalog(f, { zod: '4.6.6' })
-  const path = join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package-lock.json')
+  const path = join(f.program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json')
   const lock = JSON.parse(readFileSync(path, 'utf8'))
   delete lock.packages['node_modules/zod'].integrity
   write(path, JSON.stringify(lock))
@@ -262,7 +262,7 @@ test('C-DEP-03 按来源检查对等依赖，兼容的可选缺失不影响打�
 
 test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装闭包仍限制实际根', t => {
   const f = fixture(t), runtime = join(f.root, 'locked-dsh')
-  const { cli_version: dshVersion, package_manager: packageManager } = JSON.parse(readFileSync(new URL('../../../runtime/adapters/dsh-container/source.lock.json', import.meta.url), 'utf8'))
+  const { cli_version: dshVersion, package_manager: packageManager } = JSON.parse(readFileSync(new URL('../../../packages/runtime/hep-business-runtime/adapter/source.lock.json', import.meta.url), 'utf8'))
   const lock = 'lockfileVersion: 9.0\n'
   write(join(runtime, 'pnpm-lock.yaml'), lock)
   write(join(runtime, 'package.json'), JSON.stringify({ version: '0.3.0-rc.1', packageManager: 'pnpm@11.28.5' }))
@@ -273,7 +273,7 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   }
   write(join(runtime, 'apps/web/node_modules/.keep'), '')
   symlinkSync(join(runtime, 'node_modules/.pnpm/react@19.3.1/node_modules/react'), join(runtime, 'apps/web/node_modules/react'), 'dir')
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
+  write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({
     commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: '0.3.0-rc.1', repository: 'https://example.test/dsh.git',
     package_manager: 'pnpm@11.28.5', pnpm_lock_sha256: createHash('sha256').update(lock).digest('hex'),
   }))
@@ -303,15 +303,15 @@ test('C-DEP-04 拒绝当前锁以外的包与被替换的实际安装锁', t => 
   // 用同一个解析器安装链接为夹具提供 YAML 解析；项目依赖树留在独立空目录。
   const root = join(f.root, 'dependency-closure')
   const lock = 'packages:\n  sample@1.0.0: {}\n'
-  for (const path of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+  for (const path of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
     write(join(root, path, 'package.json'), '{}\n')
     write(join(root, path, 'pnpm-lock.yaml'), lock)
     write(join(root, path, 'node_modules/.pnpm/lock.yaml'), lock)
     write(join(root, path, 'node_modules/.pnpm/sample@1.0.0/node_modules/sample/package.json'), '{"name":"sample","version":"1.0.0"}')
   }
-  symlinkSync(new URL('../../../../platform/plugin/node_modules/yaml', import.meta.url), join(root, 'platform/plugin/node_modules/yaml'), 'dir')
-  const web = join(root, 'runtime/adapters/dsh-web/node_modules/.pnpm')
-  write(join(root, 'runtime/adapters/dsh-web/pnpm-lock.yaml'), lock + 'patchedDependencies:\n  sample@1.0.0: { hash: patch123, path: patches/sample.patch }\n')
+  symlinkSync(new URL('../platform-support/plugin/node_modules/yaml', import.meta.url), join(root, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/yaml'), 'dir')
+  const web = join(root, 'apps/web/dsh-adapter/node_modules/.pnpm')
+  write(join(root, 'apps/web/dsh-adapter/pnpm-lock.yaml'), lock + 'patchedDependencies:\n  sample@1.0.0: { hash: patch123, path: patches/sample.patch }\n')
   const installed = lock + 'patchedDependencies:\n  sample@1.0.0: patch123\n'
   write(join(web, 'lock.yaml'), installed)
   assert.deepEqual(pnpmLockCheck.run({ root }), [])
@@ -400,7 +400,7 @@ test('正式计划接受换名的同一镜像，拒绝来源指纹漂移和损�
   command('tar', ['-C', fixtureImage, '-cf', archive, 'manifest.json', entry.Config])
   assert.deepEqual(plan({ strictImage: true }).image, { ...initial, tag })
 
-  const identity = join(f.program, 'runtime/adapters/dsh-container/image-identity.mts')
+  const identity = join(f.program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts')
   write(identity, `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint: 'sha256:' + 'a'.repeat(64) })}))\n`)
   assert.deepEqual(plan().image, { ...initial, tag })
   assert.ok(plan().warnings.some(message => message.includes('镜像构建指纹不符')))

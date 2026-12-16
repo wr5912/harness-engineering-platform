@@ -11,7 +11,7 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 isolateBusinessEnvironment(test)
 
 const programRoot = new URL('../../../', import.meta.url)
-const requireFromPlatform = createRequire(new URL('platform/plugin/package.json', programRoot))
+const requireFromPlatform = createRequire(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programRoot))
 const sources = registerProgramPluginSources(programRoot)
 test.after(() => sources.deregister())
 

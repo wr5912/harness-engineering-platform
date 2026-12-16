@@ -62,13 +62,13 @@ function pythonQuality(snapshot: string, files: string[], original: Map<string, 
 }
 
 function unusedJavaScript(context: Context): Finding[] {
-  if (!context.allFiles.includes('platform/plugin/package.json')) return []
-  const project = join(context.root, 'platform/plugin')
+  if (!context.allFiles.includes('packages/tooling/hep-deploy/platform-support/plugin/package.json')) return []
+  const project = join(context.root, 'packages/tooling/hep-deploy/platform-support/plugin')
   const result = JSON.parse(tool(process.execPath, [join(directory, 'node_modules/knip/bin/knip.js'), '--config', join(directory, 'quality-knip.mts'),
     '--reporter', 'json', '--no-progress', '--no-config-hints'], project, [0, 1]))
   const sourcePath = (path: string) => relative(context.root, resolve(project, path))
   type DependencyIssue = { name: string; line?: number }
-  const importer = 'platform/plugin/package.json'
+  const importer = 'packages/tooling/hep-deploy/platform-support/plugin/package.json'
   const issues: { file: string; exports?: DependencyIssue[]; dependencies?: DependencyIssue[]; devDependencies?: DependencyIssue[] }[] = result.issues ?? []
   const deps = (issue: typeof issues[number]) => [...issue.dependencies ?? [], ...issue.devDependencies ?? []]
   const aggregate = new Set(issues.filter(issue => sourcePath(issue.file) === importer).flatMap(issue => deps(issue).map(item => item.name)))

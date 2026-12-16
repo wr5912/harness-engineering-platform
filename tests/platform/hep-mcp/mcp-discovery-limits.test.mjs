@@ -9,9 +9,9 @@ import { platformTestDependency } from './platform-dependencies.mjs'
 
 const { build } = await platformTestDependency('esbuild')
 const folder = mkdtempSync(join(tmpdir(), 'mcp-discovery-test-')), outfile = join(folder, 'discovery.mjs')
-symlinkSync(new URL('../../../platform/plugin/node_modules', import.meta.url).pathname, join(folder, 'node_modules'), 'dir')
+symlinkSync(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url).pathname, join(folder, 'node_modules'), 'dir')
 await build({ stdin: { contents: `export * from '@harness-engineering-platform/hep-mcp/discovery'; export * from '../../packages/host/hep-mcp/contracts/limits.ts'; export * from '@harness-engineering-platform/hep-mcp/openapi-manager'`,
-  resolveDir: new URL('../../../platform/plugin/', import.meta.url).pathname, loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
+  resolveDir: new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url).pathname, loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
 const { discover, DiscoveryBudget, limitedText, loadOpenApi } = await import(outfile)
 test.after(() => rmSync(folder, { recursive: true, force: true }))
 

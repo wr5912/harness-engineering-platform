@@ -10,7 +10,7 @@ import { dataPath, sha256 } from './asset-files.ts'
 
 export const assetContractPath = 'contract/asset-contract.v1.schema.json'
 export const nativeHarnessContractPath = 'contract/asset-contract.v2.schema.json'
-export const currentHarnessContractPath = 'contract/asset-contract.v3.schema.json'
+export const currentHarnessContractPath = metadata.hepHarnessAssetContractPath
 const contractPaths = { 1: assetContractPath, 2: nativeHarnessContractPath, 3: currentHarnessContractPath } as const
 export type AssetContractMajor = keyof typeof contractPaths
 const definitions = ['harness', 'manifest', 'releaseManifest'] as const

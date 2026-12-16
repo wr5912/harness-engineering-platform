@@ -38,7 +38,7 @@ type GenerationInput = Parameters<typeof prepareVariantGeneration>[1]
 type RunView = { run_id?: string; manifest?: { agent_id?: string; status?: string }; source?: { source_id?: string; source_ref?: string; candidate_sha256?: string } }
 type ReadRun = (id: string) => Promise<unknown>
 const trainingProvider = { owner: 'packages/host/hep-compute-variants', specifier: './training-provider',
-  target: './contracts/training-provider.ts', historical: 'runtime/research/kev-training-provider.mts', label: 'KEV 训练提供方' }
+  target: './contracts/training-provider.ts', historical: 'packages/host/hep-compute-variants/tools/kev-training-provider.mts', label: 'KEV 训练提供方' }
 
 function requireParentRun(input: GenerationInput, id: string, value: unknown) {
   const run = value as RunView | undefined

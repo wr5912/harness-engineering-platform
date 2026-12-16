@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { browserToolsLabel, browserToolsReference } from '../../../../runtime/adapters/dsh-container/browser-tools.mts'
+import { browserToolsLabel, browserToolsReference } from '../../../runtime/hep-business-runtime/adapter/browser-tools.mts'
 import { copyBrowserTools, installBrowserTools } from '../browser-image.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { prepareBrowserTools } from '../prepare.mts'
@@ -12,7 +12,7 @@ import { command, write } from './agent-fixture.mjs'
 
 function browserToolsFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-browser-archive-'))
-  const program = join(root, bundlePaths.program), adapter = 'runtime/adapters/dsh-container/'
+  const program = join(root, bundlePaths.program), adapter = 'packages/runtime/hep-business-runtime/adapter/'
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const name of ['source.lock.json', 'Dockerfile.tools', 'apt-mirror.sh', 'browser-deps/package.json',
     'browser-deps/package-lock.json', 'dsh-browser-inspect.mjs', 'dsh-eval-browser.mjs']) {
@@ -70,7 +70,7 @@ test('完整打包复用匹配的浏览器工具镜像，冷缓存只在线构�
   const { root, program, imageState, tag } = browserToolsFixture(t)
   const build = join(root, 'browser-build.json')
   write(join(program, 'packages/tooling/hep-deploy/bootstrap-docker.sh'), 'exit 0\n')
-  write(join(program, 'runtime/adapters/dsh-container/browser-tools.mts'), `
+  write(join(program, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts'), `
 import { readFileSync, writeFileSync } from 'node:fs'
 const path = process.env.HEP_BROWSER_TEST_IMAGE
 const state = JSON.parse(readFileSync(path, 'utf8'))

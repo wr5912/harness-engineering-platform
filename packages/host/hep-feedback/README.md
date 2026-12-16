@@ -6,4 +6,4 @@
 
 反馈节点在装配时直接声明证据、控制和存储的所属包。历史编译制品所用的聚合入口随对应制品换代复核。
 
-从程序仓运行 `platform/test.sh test-plugin` 构建并执行插件回归。
+从程序仓运行 `packages/tooling/hep-deploy/platform-support/test.sh test-plugin` 构建并执行插件回归。

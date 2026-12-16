@@ -37,7 +37,7 @@ printf '%s\\n' "${name}" >> "${unexpected}"
 exit 91
 `, { mode: 0o755 })
   const before = snapshot(root)
-  const run = (...args) => spawnSync(join(program, 'platform/hep'), ['instance', ...args], {
+  const run = (...args) => spawnSync(join(program, 'packages/tooling/hep-deploy/platform-support/hep'), ['instance', ...args], {
     cwd: root, encoding: 'utf8', timeout: 15_000,
     env: { ...process.env, HOME: root, PATH: root + ':' + process.env.PATH, HEP_NODE: process.execPath,
       HEP_PYTHON: join(root, 'python3'), HARNESS_ASSET_ROOT: data, HEP_DATA_ROOT: data },

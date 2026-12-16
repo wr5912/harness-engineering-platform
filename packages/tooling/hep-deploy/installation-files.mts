@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { isSubpath, run } from './fsutil.mts'
 import { readManifest, sha256File } from './manifest.mts'
 import { workspaceTargets } from './workspace.mts'
+import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
@@ -56,7 +57,7 @@ export function repositoryState(location: InstallationLocation) {
 
 function archiveExclusions(id: string): string[] {
   if (id !== 'workspace') return []
-  return [managerTasksRelativePath, legacyManagerTasksRelativePath].map(path => `./${dirname(bundlePaths.data)}/${path}`)
+  return [managerTasksRelativePath].map(path => `./${dirname(bundlePaths.data)}/${path}`)
 }
 
 export function pathBytes(root: string, excluded = new Set<string>()): number {

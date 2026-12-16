@@ -2,7 +2,7 @@
 
 `apps/cli/hep` 是产品命令入口。入口选择运行环境，随后由 `hep.mts` 负责参数分派、工作目录、子命令输出和退出码。各子命令在所属模块实现。
 
-`platform/hep` 为已安装脚本、控制仓和运维文档提供单一兼容入口。两条命令共享同一套参数和 JSON 回执。`data` 和 `mcp` 的相对文件参数以调用目录解析，其余领域使用程序根。
+`packages/tooling/hep-deploy/platform-support/hep` 为已安装脚本、控制仓和运维文档提供单一兼容入口。两条命令共享同一套参数和 JSON 回执。`data` 和 `mcp` 的相对文件参数以调用目录解析，其余领域使用程序根。
 
 平台生命周期通过 `manager-start.mts` 解析启动参数、输出预览和退出状态。实际启动准备使用部署工具公开的 `./manager-launch`。正式启动由 `manager-process.mts` 校验原生 Skill 发现根，并交接给锁定的 DSH。冷入口只读取已声明依赖的公开源码，程序根、数据根及管理 HOME 按既有运行合同解析。
 

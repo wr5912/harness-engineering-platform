@@ -17,7 +17,7 @@ const imageConfig = JSON.stringify({ architecture: arch, os: 'linux',
   config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
 const imageDigest = createHash('sha256').update(imageConfig).digest('hex')
 const imageId = `sha256:${imageDigest}`
-const { cli_version: version } = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+const { cli_version: version } = JSON.parse(readFileSync(join(programRoot, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
 
 function writeRuntimeArchive(archive, staging, config) {
   const configFile = createHash('sha256').update(config).digest('hex') + '.json'

@@ -8,7 +8,7 @@ const patterns = config.test_suites?.[suite]
 if (!Array.isArray(patterns)) throw Error(`未登记的平台测试套件：${suite}`)
 // 挂载证明读取容器内的 /proc，由控制仓的 Harness 套件在目标容器中执行。
 const excludedBySuite: Record<string, string[]> = {
-  'test-runtime': ['runtime/adapters/dsh-container/test_home_submounts.mjs'],
+  'test-runtime': ['packages/runtime/hep-business-runtime/adapter/test_home_submounts.mjs'],
   'test-plugin': ['packages/host/hep-mcp/tests/mcp-lfx-worker{,-lifecycle}.test.mts', ...(config.test_suites['test-lfx-native'] ?? [])],
 }
 const exclude = excludedBySuite[suite] ?? []

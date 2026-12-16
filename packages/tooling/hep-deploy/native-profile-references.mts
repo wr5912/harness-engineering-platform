@@ -1,13 +1,13 @@
 import { statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Node, Pair, YAMLMap } from '../../../platform/plugin/node_modules/yaml/dist/index.js'
+import type { Node, Pair, YAMLMap } from './platform-support/plugin/node_modules/yaml/dist/index.js'
 import { loadProfileYaml } from './profile/rendered-profile.mts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { profileFileStat as stat, readProfileFile as snapshot, sameProfileFile as sameSnapshot, withProfileLock } from '../../host/hep-context/contracts/profile-files.ts'
 
 const bundle = '@harness-engineering-platform/harness-platform'
-const pluginLib = fileURLToPath(new URL('../../../platform/plugin/lib/', import.meta.url))
+const pluginLib = fileURLToPath(new URL('./platform-support/plugin/lib/', import.meta.url))
 const settings = [
   { old: 'platform-branding', id: 'hep-branding', before: 'branding-config.js', after: 'branding.js', nativePackage: '@harness-engineering-platform/hep-branding' },
   { old: 'platform-database-browser', id: 'hep-database-browser', before: 'platform-database-browser.js', after: 'database-browser.js', nativePackage: '@harness-engineering-platform/hep-database-browser' },

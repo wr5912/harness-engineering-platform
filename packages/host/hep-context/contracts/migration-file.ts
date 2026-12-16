@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 
 type Owner = { uid: number; gid: number }
 
@@ -10,8 +11,8 @@ function preserveOwner(fd: number, owner?: Owner) {
 }
 
 export function writeMigrationFile(path: string, payload: string | Buffer, mode = 0o600, create = false,
-  beforePublish?: () => void, owner?: Owner) {
-  const temporary = path + '.' + randomUUID() + '.tmp'
+  beforePublish?: () => void, owner?: Owner, stagingDirectory = dirname(path)) {
+  const temporary = join(stagingDirectory, basename(path)) + '.' + randomUUID() + '.tmp'
   const fd = openSync(temporary, 'wx', owner ? 0o600 : mode)
   try {
     try {

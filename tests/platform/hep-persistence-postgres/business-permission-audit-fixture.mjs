@@ -10,7 +10,7 @@ import { managerSources } from '../../../packages/tooling/hep-deploy/build/runti
 import { platformPluginTypeSources } from '../../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { installPostgresContracts } from '../../support/postgres-program-contracts.mjs'
 
-const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
+const require = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { sql } = require('kysely')
 const { build } = require('esbuild')
 
@@ -50,7 +50,7 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
         ${JSON.stringify({ business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest } })}::jsonb)`.execute(admin)
     const bundle = join(root, 'bundle')
     mkdirSync(bundle)
-    symlinkSync(fileURLToPath(new URL('../../../platform/plugin', import.meta.url)), join(root, 'plugin'), 'dir')
+    symlinkSync(fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin', import.meta.url)), join(root, 'plugin'), 'dir')
     const output = join(bundle, 'core.mjs')
     const controlSource = platformPluginTypeSources(fileURLToPath(new URL('../../../', import.meta.url)))['@harness-engineering-platform/hep-business-control/runtime-control'][0]
     await build({ entryPoints: [controlSource],

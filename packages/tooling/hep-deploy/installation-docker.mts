@@ -207,7 +207,7 @@ export function recreateRegisteredDocker(location: InstallationLocation, state: 
   for (const instance of state.instances) {
     if (instance.profile === 'sdk') continue
     const compose = instance.running ? ['up', '-d', '--no-build', '--wait', '--wait-timeout', '90'] : ['create', '--no-build']
-    run(join(location.prefix, 'platform/hep'), ['instance', '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
+    run(join(location.prefix, 'packages/tooling/hep-deploy/platform-support/hep'), ['instance', '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
       { cwd: location.prefix, env: installationEnvironment(location), timeout: 180_000 })
   }
 }

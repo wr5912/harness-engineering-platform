@@ -13,7 +13,7 @@ import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purge
 import { createStore, databaseUrlFile, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { gatewayProjectionPath } from '../../../packages/host/hep-instances/contracts/route-projection.ts'
 
-const { sql } = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))('kysely')
+const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 const cli = fileURLToPath(new URL('../../../apps/cli/hep.mts', import.meta.url))
 
 export async function verifyInstanceCutover({ admin, adminFile, appFile, postgresImage }) {

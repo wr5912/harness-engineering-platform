@@ -4,6 +4,6 @@
     "packages/client/hep-platform-client/types/font.d.ts",
     "packages/host/hep-mcp/types/openapi-libraries.d.ts",
     "packages/host/hep-web/types/svg.d.ts",
-    "runtime/adapters/dsh-web/src/webserver.d.ts"
+    "apps/web/dsh-adapter/src/webserver.d.ts"
   ]
 }

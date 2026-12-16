@@ -16,4 +16,4 @@
 
 `./runtime-reports` 负责登记和读取业务报告，按原 Session、实例和受管服务配置核对归属及下载许可。`./runtime-diagnostics` 提供 H10 和 R01 共享的请求标识及失败分类。
 
-从程序仓运行 `platform/test.sh test-plugin` 构建并执行插件回归。
+从程序仓运行 `packages/tooling/hep-deploy/platform-support/test.sh test-plugin` 构建并执行插件回归。

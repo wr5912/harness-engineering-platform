@@ -45,7 +45,7 @@ export async function createBootstrapServer(options: BootstrapOptions) {
   const session = randomBytes(32).toString('base64url')
   const prepare = options.prepare ?? (async (assetRoot: string) => {
     try {
-      await execute(join(options.programRoot, 'platform/dsh-platform'), ['prepare', ...(process.env.HEP_OFFLINE === '1' ? ['--offline'] : [])], {
+      await execute(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), ['prepare', ...(process.env.HEP_OFFLINE === '1' ? ['--offline'] : [])], {
         cwd: options.programRoot, env: { ...process.env, HEP_DATA_ROOT: assetRoot, HARNESS_ASSET_ROOT: assetRoot },
         timeout: 300_000, maxBuffer: 2 * 1024 * 1024,
       })
