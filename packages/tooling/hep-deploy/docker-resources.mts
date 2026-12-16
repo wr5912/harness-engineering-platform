@@ -1,6 +1,6 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
+import { createWorkspaceOperation } from '../../host/hep-context/contracts/paths.ts'
 import { agentCommand } from './agent/process.mts'
 import { downloadFile } from './download.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
@@ -97,12 +97,12 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
     const result = await command(path, args, { signal: hooks.signal })
     if (!new RegExp(`(?:^|[^0-9.])v?${expected.replaceAll('.', '\\.')}([^0-9.]|$)`).test(result)) throw new Error(`资源实际版本不符：${path}；预期 ${expected}，实际 ${result.trim()}`)
   }
-  const validateArchive = async (archive: string) => {
+  const validateArchive = async (archive: string, staging: string) => {
     const names = (await command('tar', ['-tzf', archive], { signal: hooks.signal })).trim().split('\n')
     if (names.some(name => name !== 'docker/' && !/^docker\/[a-z0-9-]+$/.test(name)) || engineFiles.some(name => !names.includes(`docker/${name}`))) throw new Error('Docker 归档目录或必需组件不完整')
     const listing = await command('tar', ['-tvzf', archive], { signal: hooks.signal })
     if (listing.trim().split('\n').some(line => !['-', 'd'].includes(line[0]))) throw new Error('Docker 静态归档不能包含链接或特殊文件')
-    const temporary = mkdtempSync(join(tmpdir(), 'hep-docker-check-'))
+    const temporary = mkdtempSync(join(staging, 'engine-check-'))
     try {
       await command('tar', ['-xzf', archive, '--no-same-owner', '--no-same-permissions', '-C', temporary], { signal: hooks.signal })
       for (const name of readdirSync(join(temporary, 'docker'))) validateStaticLinuxExecutable(join(temporary, 'docker', name), arch)
@@ -117,7 +117,7 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
     } catch (error) { hooks.signal?.throwIfAborted(); hooks.onProgress?.({ stage: 'resources', message: `Docker 资源缓存需重新准备：${(error as Error).message}` }) }
   }
   mkdirSync(dirname(output), { recursive: true })
-  const staging = mkdtempSync(join(dirname(output), '.docker-resources-'))
+  const staging = createWorkspaceOperation(resolve(import.meta.dirname, '../../..'), 'docker-resources', existsSync(output) ? output : dirname(output))
   try {
     const archive = join(staging, archiveName), compose = join(staging, 'docker-compose')
     let dockerSource: ResourceSource | undefined, composeSource: ResourceSource | undefined
@@ -134,7 +134,7 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
         composeSource = previous.sources.compose
       }
     } else if (hooks.reuseLocal !== false && hostArch === arch) {
-      const local = mkdtempSync(join(staging, '.local-'))
+      const local = mkdtempSync(join(staging, 'local-engine-'))
       try {
         mkdirSync(join(local, 'docker'))
         for (const name of engineFiles) {
@@ -169,7 +169,7 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
         rmSync(archive, { force: true })
         try {
           await download(url, archive, hooks.signal)
-          await validateArchive(archive)
+          await validateArchive(archive, staging)
           dockerArchiveValidated = true
           dockerSource = { kind: url === dockerMirrorUrl ? 'mirror-download' : 'official-download', location: url, upstream: dockerUrl }
           break
@@ -192,17 +192,19 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
       } finally { rmSync(checksum, { force: true }) }
     }
     chmodSync(compose, 0o755)
-    if (!dockerArchiveValidated) await validateArchive(archive)
+    if (!dockerArchiveValidated) await validateArchive(archive, staging)
     await probe(compose, ['version', '--short'], composeVersion)
     const manifest: DockerResourceManifest = { schemaVersion: 1, arch, version, composeVersion, sources: { docker: dockerSource!, compose: composeSource }, files: collectEntries(staging) }
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
     writeChecksums(staging, manifest.files)
     mkdirSync(output, { recursive: true })
-    for (const name of readdirSync(output)) {
+    const previous = readdirSync(output)
+    for (const name of previous) {
       if (!/^docker-\d+\.\d+\.\d+\.tgz$/.test(name) && !['docker-compose', 'manifest.json', 'SHA256SUMS'].includes(name)) throw new Error(`Docker 资源目录包含其他文件，请使用专用目录：${join(output, name)}`)
     }
-    for (const name of readdirSync(output)) rmSync(join(output, name))
-    for (const name of readdirSync(staging)) renameSync(join(staging, name), join(output, name))
+    const published = [archiveName, 'docker-compose', 'SHA256SUMS', 'manifest.json']
+    for (const name of published) renameSync(join(staging, name), join(output, name))
+    for (const name of previous) if (!published.includes(name)) rmSync(join(output, name))
     return { ...manifest, files: collectEntries(output) }
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }

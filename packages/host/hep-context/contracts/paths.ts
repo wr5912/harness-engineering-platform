@@ -108,10 +108,17 @@ export function workspaceScratchDirectory(root: string, area: string) {
   return ownedDirectory(root, ['.tmp', area])
 }
 
-export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array, mode?: number) {
+export function createWorkspaceOperation(root: string, operation: string, destination?: string) {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(operation)) throw new Error('操作暂存标识无效')
   const temporaryRoot = workspaceScratchDirectory(root, 'work')
-  if (statSync(temporaryRoot).dev !== statSync(dirname(file)).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
-  const staging = mkdtempSync(join(temporaryRoot, 'operation-write-'))
+  if (destination && statSync(temporaryRoot).dev !== statSync(destination).dev) {
+    throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+  }
+  return mkdtempSync(join(temporaryRoot, `operation-${operation}-`))
+}
+
+export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array, mode?: number) {
+  const staging = createWorkspaceOperation(root, 'write', dirname(file))
   const temporary = join(staging, 'content')
   try {
     writeFileSync(temporary, content, { flag: 'wx', mode })

@@ -1,8 +1,9 @@
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { dirname, relative, resolve } from 'node:path'
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { createWorkspaceOperation } from '../../../packages/host/hep-context/contracts/paths.ts'
 
 const arguments_ = process.argv.slice(2)
 if (arguments_.length && (arguments_.length !== 2 || arguments_[0] !== '--out-dir' || !arguments_[1])) throw new Error('用法：node build.mjs [--out-dir DIRECTORY]')
@@ -38,7 +39,7 @@ const outputs = result.outputFiles.map(({ path, contents }) => ({ path, contents
 const files = outputs.map(file => file.name).sort()
 const manifest = 'build.outputs.json'
 mkdirSync(outputDirectory, { recursive: true })
-const stage = mkdtempSync(resolve(outputDirectory, '.build-'))
+const stage = createWorkspaceOperation(resolve(root, '../../..'), 'web-build', outputDirectory)
 try {
   // 原子替换文件，避免改写其他目录硬链接所引用的 inode。旧分块继续供运行中的入口使用。
   for (const file of outputs) {

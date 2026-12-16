@@ -306,7 +306,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (!command || command === '--help' || flag(options, 'help')) { console.log(usage()); return 0 }
     if (command === 'update') await resolveDeclaredExtensionOptions(options)
     validateOptions(command, options)
-    const { prepareBuildDependencies, prepareBuildEnvironment } = await import('./build/build-env.mts')
     if (command === 'docker-resources-prepare') {
       const targetArch = text(options, 'arch'), out = text(options, 'out')
       if (!targetArch || !out) throw new Error('docker-resources-prepare 需要 --arch amd64|arm64 和 --out')
@@ -347,6 +346,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         return 0
       } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
     }
+    const { prepareBuildDependencies, prepareBuildEnvironment } = await import('./build/build-env.mts')
     if (command === 'agent-runtime-update') {
       const prefix = text(options, 'prefix'), program = resolve(text(options, 'program-root', REPO)!)
       if (!prefix) throw new Error('agent-runtime-update 需要 --prefix')

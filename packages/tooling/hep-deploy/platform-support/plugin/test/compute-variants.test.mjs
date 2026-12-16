@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -45,7 +45,7 @@ test('登记原生 HOME 变体时核对 Profile、补丁和 Preset 入口', asyn
   rmSync(join(variant, preset))
   f.git(['add', 'agents/alpha/variants'])
   f.git(['commit', '-m', '固定缺少 Preset 的原生变体'])
-  const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+  const handler = createBusinessAgentsHandler(root)
   const signal = new AbortController().signal
   const call = (action, payload) => handler(action, payload, signal)
   const register = () => call('compute-variants/register', {
@@ -196,6 +196,7 @@ test('生成任务按原请求恢复，固定并自动登记变体，只工作�
   const draft = await service.prepareGeneration(input, session)
   assert.equal(draft.status, 'draft')
   assert.equal(draft.source_path, `agents/alpha/variants/${input.variant_id}`)
+  assert.deepEqual(readdirSync(join(root, '.tmp', 'work')), [])
   assert.deepEqual(await service.prepareGeneration(input, session), draft)
   assert.deepEqual(service.generationStatus(request, session), draft)
   assert.throws(() => service.generationStatus(request, 'other-session'), { code: 'not_found' })

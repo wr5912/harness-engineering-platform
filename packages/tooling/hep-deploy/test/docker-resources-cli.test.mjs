@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { createWorkspaceOperation } from '../../../host/hep-context/contracts/paths.ts'
 import { buildxResource } from '../build-host.mts'
 import { baseArchiveFixture } from './base-image-fixture.mjs'
 
 const repository = fileURLToPath(new URL('../../../..', import.meta.url))
 const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-docker-resource-cli-')), program = join(root, 'program'), forbidden = join(root, 'forbidden')
+  const root = createWorkspaceOperation(repository, 'docker-resources')
+  const program = join(root, 'program'), forbidden = join(root, 'forbidden')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const file of ['packages/tooling/hep-deploy/cli.mts', 'packages/tooling/hep-deploy/bundle-layout.mts',
     'packages/tooling/hep-deploy/build/build-env.mts', 'packages/tooling/hep-deploy/build/build-npm.mts', 'packages/tooling/hep-deploy/build/pnpm-lock.mts',

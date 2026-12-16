@@ -1,21 +1,28 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
+import { createWorkspaceOperation } from '../../../../packages/host/hep-context/contracts/paths.ts'
 import { stageStandalone, runtimeFiles } from '../../../../packages/runtime/hep-business-runtime/adapter/stage-standalone.mts'
 import { standardImage } from '../../../../packages/runtime/hep-business-runtime/adapter/image-identity.mts'
 
 const root = resolve(import.meta.dirname, '..')
+const programRoot = resolve(root, '../../..')
 const pathsContract = 'packages/host/hep-context/contracts/paths.ts'
+
+function buildScratch(t) {
+  const scratch = createWorkspaceOperation(programRoot, 'web-build')
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  return scratch
+}
 
 function copyCheckout(release) {
   const checkout = join(release, 'apps/web/dsh-adapter')
   mkdirSync(checkout, { recursive: true })
   mkdirSync(join(release, 'packages/host/hep-context/contracts'), { recursive: true })
   for (const contract of [pathsContract, 'packages/host/hep-context/contracts/dsh-runtime.ts']) {
-    cpSync(resolve(root, '../../../../runtime', contract), join(release, contract))
+    cpSync(join(programRoot, contract), join(release, contract))
   }
   for (const file of ['src', 'build.mjs', 'package.json']) cpSync(join(root, file), join(checkout, file), { recursive: true })
   symlinkSync(join(root, 'node_modules'), join(checkout, 'node_modules'), 'dir')
@@ -23,13 +30,14 @@ function copyCheckout(release) {
 }
 
 test('构建清单可复现，适配归档仅携带当前 Web 输出', t => {
-  const temporary = temporaryDirectory(t, 'web-build-outputs-')
+  const temporary = buildScratch(t)
   const first = join(temporary, 'first'), second = join(temporary, 'second')
   const linkedCheckout = copyCheckout(join(temporary, 'release-checkout'))
   mkdirSync(first)
   writeFileSync(join(first, 'chunk-OBSOLETE.mjs'), 'old process artifact')
   execFileSync(process.execPath, ['build.mjs', '--out-dir', first], { cwd: root })
   execFileSync(process.execPath, ['build.mjs', '--out-dir', second], { cwd: linkedCheckout })
+  assert.deepEqual(readdirSync(resolve(linkedCheckout, '../../../.tmp/work')), [])
   const manifest = JSON.parse(readFileSync(join(first, 'build.outputs.json'), 'utf8'))
   assert.deepEqual(manifest, JSON.parse(readFileSync(join(second, 'build.outputs.json'), 'utf8')))
   assert.equal(existsSync(join(first, 'chunk-OBSOLETE.mjs')), true)
@@ -54,9 +62,9 @@ test('构建清单可复现，适配归档仅携带当前 Web 输出', t => {
 })
 
 test('SDK 专用源码留给挂载包，标准镜像只对实际所用输入计算指纹', t => {
-  const program = temporaryDirectory(t, 'runtime-image-sdk-boundary-')
+  const program = buildScratch(t)
   const adapter = join(program, 'packages/runtime/hep-business-runtime/adapter')
-  cpSync(resolve(root, '../dsh-container'), adapter, { recursive: true, filter: file => !file.split('/').includes('node_modules') })
+  cpSync(join(programRoot, 'packages/runtime/hep-business-runtime/adapter'), adapter, { recursive: true, filter: file => !file.split('/').includes('node_modules') })
   const web = join(program, 'apps/web/dsh-adapter/lib')
   mkdirSync(web, { recursive: true })
   const outputs = ['container-webserver.mjs', 'container-web-app.mjs']
@@ -68,7 +76,7 @@ test('SDK 专用源码留给挂载包，标准镜像只对实际所用输入计�
   writeFileSync(npm, 'export {}')
   mkdirSync(join(program, 'packages/host/hep-context/contracts'), { recursive: true })
   const paths = join(program, pathsContract)
-  cpSync(resolve(root, '../../../../runtime', pathsContract), paths)
+  cpSync(join(programRoot, pathsContract), paths)
   for (const file of runtimeFiles) writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib', file), 'export {}')
   const fingerprint = () => standardImage({ adapter }).build_fingerprint
   const original = fingerprint()
@@ -87,7 +95,7 @@ test('SDK 专用源码留给挂载包，标准镜像只对实际所用输入计�
 })
 
 test('重建 Web 制品保留硬链接快照和已发布的旧分块', t => {
-  const temporary = temporaryDirectory(t, 'web-build-hardlinks-')
+  const temporary = buildScratch(t)
   const checkout = copyCheckout(join(temporary, 'checkout'))
   const frozen = join(temporary, 'frozen'), output = join(temporary, 'output')
   mkdirSync(frozen)

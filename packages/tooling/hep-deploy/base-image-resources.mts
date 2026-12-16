@@ -1,6 +1,6 @@
-import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { agentCommand } from './agent/process.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
@@ -38,7 +38,8 @@ export async function prepareBaseImageResources(programRoot: string, arch: Arch,
   }
   if (hooks.offline && !hooks.sourceDirectory) throw new Error(`离线准备缺少固定 linux/${arch} 基础镜像；请指定 base-image-source-directory`)
   mkdirSync(directory, { recursive: true })
-  const staging = mkdtempSync(join(directory, '.base-image-')), partial = join(staging, baseImageArchiveName)
+  const staging = createWorkspaceOperation(programRoot, 'node-base-image', directory)
+  const partial = join(staging, baseImageArchiveName)
   const command = hooks.command ?? agentCommand
   try {
     if (hooks.sourceDirectory) copyFileSync(join(hooks.sourceDirectory, baseImageArchiveName), partial)
