@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -183,9 +183,17 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
     mkdirSync(join(program, 'bin'), { recursive: true })
     writeFileSync(join(from, '.hep/state/platform-service/state.json'), JSON.stringify({ pid: process.ppid, birth: processBirth(process.ppid), programRoot: program, dataRoot: from }))
     writeFileSync(join(program, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${from}'}\n`)
+    mkdirSync(to)
+    const temporary = join(to, '.tmp')
+    symlinkSync(from, temporary, 'dir')
+    assert.throws(() => handoffService(from, to, program), /须为实体目录/)
+    assert.equal(managedState(from, program).dataRoot, from)
+    assert.equal(managedState(to, program), undefined)
+    rmSync(temporary)
     handoffService(from, to, program)
     assert.equal(managedState(to, program).dataRoot, to)
     assert.equal(managedState(from, program), undefined)
+    assert.deepEqual(readdirSync(join(to, '.tmp/work')), [])
     const environment = { ...process.env }
     delete environment.HARNESS_ASSET_ROOT
     const result = spawnSync('bash', ['-c', 'source "$1" && printf "%s" "$HARNESS_ASSET_ROOT"', 'hep-env', join(program, 'bin/hep-env.sh')],

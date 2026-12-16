@@ -1,7 +1,8 @@
 import { workspaceLocalPath } from '../paths.mts'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { writePlatformServiceRecord } from '../service-records.mts'
 import { createServer, type IncomingMessage } from 'node:http'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,8 +22,7 @@ export function handoffService(from: string, to: string, programRoot: string) {
   const directory = workspaceLocalPath(to, 'platform-service')
   mkdirSync(directory, { recursive: true })
   const destination = join(directory, 'state.json')
-  writeFileSync(destination + '.tmp', JSON.stringify({ ...state, dataRoot: resolve(to) }) + '\n', { mode: 0o600 })
-  renameSync(destination + '.tmp', destination)
+  writePlatformServiceRecord(to, destination, { ...state, dataRoot: resolve(to) })
   rmSync(workspaceLocalPath(from, 'platform-service/state.json'))
   const env = join(programRoot, 'bin/hep-env.sh')
   if (existsSync(env)) {
