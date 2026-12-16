@@ -9,7 +9,7 @@ export function isHepLabRoot(root: string): boolean {
 }
 
 export function isHepLabLocalFile(path: string): boolean {
-  return /^(?:\.tmp|\.local|\.pytest_cache|\.hep-lab|hep-lab\.yaml|\.agents\/skills|\.hep\/(?:state|cache|toolchain|operations|evidence|releases|workspace\.lock\.previous\.yaml))(?:\/|$)/.test(path)
+  return /^(?:\.tmp|\.local|\.pytest_cache|\.hep-lab|hep-lab\.yaml|\.hep\/(?:state|cache|toolchain|operations|evidence|releases|workspace\.lock\.previous\.yaml))(?:\/|$)/.test(path)
 }
 
 function expand(value: string, home: string) {

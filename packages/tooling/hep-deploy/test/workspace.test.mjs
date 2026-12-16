@@ -22,8 +22,10 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
   try {
     const home = join(root, 'platform-manager-dsh-home'), business = join(root, 'manager-workspace/business-agents')
     const manager = join(root, 'manager-workspace')
+    const developmentSkill = '.agents/skills/fixture/SKILL.md'
     repository(root, {
       '.hep/sources.json': '{}', 'tools/hep-lab': 'control entry', 'manager-workspace/.manager-workspace': 'committed marker',
+      [developmentSkill]: 'committed skill',
       '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\n/manager-workspace/business-agents/\n/manager-workspace/harness-engineering-platform-data/\n/manager-workspace/.hep/state/\nstaging/\n',
     })
     repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.credentials.yaml': 'fixture-secret', '.gitignore': 'sessions/\nnode_modules/\n/plugins/subscriptions/\n' })
@@ -42,6 +44,7 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     write(join(manager, stray), '现场历史产物')
     for (const task of tasks) write(join(manager, task), '现场任务状态')
     write(join(manager, '.manager-workspace'), 'working marker')
+    write(join(root, developmentSkill), 'working skill')
     const staging = join(root, 'staging'), data = join(root, 'manager-workspace/harness-engineering-platform-data')
     const previous = process.env.HARNESS_MANAGER_DSH_HOME
     process.env.HARNESS_MANAGER_DSH_HOME = home
@@ -53,6 +56,8 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
       assert.equal(existsSync(join(workingStage, 'manager-workspace/.tmp')), false)
       assert.equal(readFileSync(join(staging, 'manager-workspace/.manager-workspace'), 'utf8'), 'committed marker')
       assert.equal(readFileSync(join(workingStage, 'manager-workspace/.manager-workspace'), 'utf8'), 'working marker')
+      assert.equal(readFileSync(join(staging, developmentSkill), 'utf8'), 'committed skill')
+      assert.equal(readFileSync(join(workingStage, developmentSkill), 'utf8'), 'working skill')
       for (const stage of [staging, workingStage]) {
         for (const path of [stray, ...tasks]) assert.equal(existsSync(join(stage, 'manager-workspace', path)), false)
       }

@@ -204,9 +204,6 @@ test('管理更新的实际 Node 支持制品可在当前安装的依赖布局�
   copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), join(aggregate, 'package.json'))
   symlinkSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/src'), join(aggregate, 'src'), 'dir')
   cpSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/contracts'), join(aggregate, 'contracts'), { recursive: true })
-  for (const folder of ['env', 'store']) {
-    symlinkSync(join(program, 'platform', folder), join(stage, 'platform', folder), 'dir')
-  }
   for (const [packageName, owner] of owners) {
     const link = join(stage, 'node_modules', packageName)
     unlinkSync(link)

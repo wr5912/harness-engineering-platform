@@ -31,6 +31,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const markdown = /\.md$/i
 const generated = /(?:^|\/)(?:node_modules|__pycache__|lib|dist|artifacts|evidence|screenshots?)(?:\/|$)|\.(?:log|tsbuildinfo)$|(?:^|\/)screenshot[-_.][^/]+$/i
 const machineLocal = /(?:^|\/)(?:node_modules|\.tmp|\.local|\.pnpm-store|\.ruff_cache|\.pytest_cache|\.code-review-graph|__pycache__|\.hep\/(?:cache|state|toolchain|operations|evidence|releases))(?:\/|$)/
+const businessPackageOutput = /^packages\/tooling\/hep-deploy\/platform-support\/plugin\/business\/(?:packages\/|runtime-layout\.json$)/
 const records = /(?:^|\/)(?:mcp-probe-results|evidence|logs?|memory|memories|AI纠错记录)(?:\/|$)|\.log$|(?:^|\/)(?:MEMORY|AI纠错经验总结)\.md$/i
 const tests = /(?:^|\/)(?:test|test[-_][^/]*)\.(?:[cm]?[tj]sx?|py)$|\.test\.[cm]?[tj]sx?$|_test\.py$/
 const sources = /\.(?:[cm]?[tj]sx?|sh|py|ya?ml|json|toml|env)$|(?:^|\/)dsh-(?:dev|eval|deploy|platform)$/
@@ -252,8 +253,8 @@ function testReachability(context: Context): Finding[] {
 }
 
 function localStorageFindings(context: Context) {
-  const findings = context.allFiles.filter(path => machineLocal.test(path))
-    .map(path => ({ path, message: '暂存、依赖目录和本地状态须被 Git 忽略' }))
+  const findings = context.allFiles.filter(path => machineLocal.test(path) || businessPackageOutput.test(path))
+    .map(path => ({ path, message: '生成制品、暂存、依赖目录和本地状态须被 Git 忽略' }))
   const probes = ['node_modules', 'zz-test-check/node_modules', '.tmp', '.hep/state', '.hep/cache', '.hep/toolchain',
     '.hep/operations', '.hep/evidence', '.hep/releases'].map(path => `${path}/.hep-check-probe`)
   let ignored = new Set<string>()
@@ -276,7 +277,8 @@ function outputs(context: Context): Finding[] {
   const rootFiles = control ? context.files.filter(path => context.read(path) !== undefined &&
     (isHepLabLocalFile(path) || path.startsWith('manager-workspace/') && path !== 'manager-workspace/.manager-workspace')) : []
   const misplaced = new Set(rootFiles)
-  const findings = context.files.filter(path => !misplaced.has(path) && (generated.test(path) || machineLocal.test(path)))
+  const findings = context.files.filter(path => !misplaced.has(path)
+    && (generated.test(path) || machineLocal.test(path) || businessPackageOutput.test(path)))
     .map(path => ({ path, message: '从暂存区移除生成产物、日志、截图或证据' }))
   findings.push(...rootFiles.map(path => ({ path, message: '控制仓只跟踪研发文件、配置和管理工作区标记，移除本地状态或越界资产' })))
   findings.push(...legacyWrites)
