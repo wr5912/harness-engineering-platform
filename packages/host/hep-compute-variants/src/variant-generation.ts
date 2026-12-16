@@ -10,7 +10,7 @@ import { businessIdentity, businessIdentityPath, businessSelector } from '@harne
 import { businessDetail } from '@harness-engineering-platform/hep-assets/source'
 import { prepareSelectedBusinessBuilds } from '@harness-engineering-platform/hep-deploy/business-build'
 import { commitBusinessVariantRegistration, commitVariantPath, registerPreparedBusinessVariant, variantGit, withVariantWrite, type BusinessVariant } from './business-variants.ts'
-import { nativeHarnessBundle } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
+import { nativeHarnessBundle, nativeHarnessHome } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 
 type Fields = Record<string, unknown>
 type Generation = {
@@ -140,10 +140,11 @@ function verifyVariantLoadPaths(detail: ReturnType<typeof businessDetail>) {
   const assets = detail.harness.loadable_assets
   if (!assets) fail('invalid_asset', '变体缺少 Harness 装载声明')
   const preset = assets.preset_file ?? assets.preset_id + '/agent.cordis.yml'
+  const home = nativeHarnessHome(detail.harness.schema_version)
   let entrypoints: string[]
-  if (detail.harness.schema_version === '2.0') {
-    const bundle = nativeHarnessBundle(assets.profile)
-    entrypoints = [`dsh/profiles/${assets.profile}/package.json`, `${bundle}/cordis.patch.yml`, `${bundle}/presets/${preset}`]
+  if (home) {
+    const bundle = nativeHarnessBundle(assets.profile, home)
+    entrypoints = [`${home}/profiles/${assets.profile}/package.json`, `${bundle}/cordis.patch.yml`, `${bundle}/presets/${preset}`]
   } else {
     if (!['workspace', 'preset_root', 'managed_root'].every(key => lstatSync(dataPath(detail.path, assets[key]), { throwIfNoEntry: false })?.isDirectory())) {
       fail('invalid_asset', '变体缺少 Workspace、Preset 或 Managed 目录')
