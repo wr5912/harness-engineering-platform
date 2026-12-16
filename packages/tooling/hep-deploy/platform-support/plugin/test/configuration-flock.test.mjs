@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { once } from 'node:events'
 import { openConfigLock, tryConfigLock } from '../../../../../host/hep-context/contracts/config-lock.ts'
@@ -11,13 +12,14 @@ import { managerSources } from '../../../build/runtime-bundles.mts'
 import { isolatedWorkspace, overrideProgramRoot } from '../../../../../../tests/support/testkit.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'hep-configuration-lock-build-'))
+const programRoot = fileURLToPath(new URL('../../../../../..', import.meta.url))
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const bundled = join(buildRoot, 'writers.mjs')
 await build({ stdin: { contents: [
-  "export { readConfiguration, updateConfiguration } from '../../packages/host/hep-instances/src/agent-access/store.ts'",
+  `export { readConfiguration, updateConfiguration } from ${JSON.stringify(join(programRoot, 'packages/host/hep-instances/src/agent-access/store.ts'))}`,
   "export { createBusinessControlHandler } from '@harness-engineering-platform/hep-business-control/management'",
   "export { updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'",
-  "export { mutateExternal, readExternalRegistry } from '../../packages/host/hep-instances/src/external/registry.ts'",
+  `export { mutateExternal, readExternalRegistry } from ${JSON.stringify(join(programRoot, 'packages/host/hep-instances/src/external/registry.ts'))}`,
 ].join('\n'), resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   outfile: bundled, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', plugins: [managerSources] })
 const { readConfiguration, updateConfiguration, createBusinessControlHandler, updateGatewayRegistration,
@@ -87,10 +89,20 @@ test('外接、网关、机器授权与网关登记竞争同一访问配置锁',
       () => assert.fail('等待锁期间不能提交'), AbortSignal.timeout(100)), { name: 'TimeoutError' })
     assert.equal(readFileSync(path, 'utf8'), before)
   } finally { release() }
-  await assert.rejects(updateGatewayRegistration(root, registration, false, undefined, async () => { throw new Error('模拟事务取消') }), /模拟事务取消/)
+  await assert.rejects(updateGatewayRegistration(root, registration, false, undefined, async () => {
+    const scratch = join(root, '.tmp/work')
+    const [staged] = readdirSync(scratch)
+    assert.match(staged, /^operation-business-access-/)
+    assert.equal(JSON.parse(readFileSync(join(scratch, staged, 'business-access.json'), 'utf8')).gateway.instances[0].instanceId, 'runtime')
+    assert.deepEqual(readdirSync(join(root, 'config')), ['business-access.json'])
+    assert.equal(readFileSync(path, 'utf8'), before)
+    throw new Error('模拟事务取消')
+  }), /模拟事务取消/)
   assert.equal(readFileSync(path, 'utf8'), before)
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
   await updateGatewayRegistration(root, registration)
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).gateway.instances[0].instanceId, 'runtime')
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
 })
 
 test('进程退出后保留锁文件且能重新取得锁', async t => {

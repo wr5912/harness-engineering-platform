@@ -1,12 +1,9 @@
-import { closeSync, mkdtempSync } from 'node:fs'
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { closeSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { openWorkspaceConfigLock, tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { programRoot, workspaceConfigPath } from '@harness-engineering-platform/hep-context/workspace'
-import { workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { postgresInstanceRegistry, readInstanceRegistration } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
-import { prepareBusinessRuntimeFile } from '@harness-engineering-platform/hep-business-control/secret-file'
-import { validateBusinessGateway, validateBusinessProviderBindings } from '@harness-engineering-platform/hep-business-control/configuration'
+import { stageBusinessAccessFile, validateBusinessGateway, validateBusinessProviderBindings } from '@harness-engineering-platform/hep-business-control/configuration'
 import { readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import type { GatewayProviderRegistration, InstanceProviderBindings } from '@harness-engineering-platform/hep-business-control/contract'
 import { effectiveBusinessAccess } from './business-access.ts'
@@ -87,7 +84,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
   }
   const path = businessAccessPath(assetRoot)
   const descriptor = await acquireGatewayLock(assetRoot, signal)
-  let staging: string | undefined
+  let staged: ReturnType<typeof stageBusinessAccessFile> | undefined
   try {
     const stored = JSON.parse(await readFile(path, 'utf8'))
     const access = accessView(assetRoot, structuredClone(stored), !remove, { recoverInstances: false })
@@ -101,21 +98,17 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
         ...(input.accessMode ? {} : existing?.accessMode ? { accessMode: existing.accessMode } : {}),
         ...(input.identityMode ? {} : existing?.identityMode ? { identityMode: existing.identityMode } : {}),
         ...(input.providerBindings === undefined && existing?.providerBindings ? { providerBindings: existing.providerBindings } : {}) }]
-    let temporary: string | undefined
     if (JSON.stringify(instances) !== JSON.stringify(next)) {
-      staging = mkdtempSync(join(workspaceScratchDirectory(assetRoot, 'work'), 'operation-gateway-registration-'))
-      temporary = join(staging, 'business-access.json')
       stored.gateway ??= {}
       stored.gateway.instances = next
-      await writeFile(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-      prepareBusinessRuntimeFile(temporary)
+      staged = stageBusinessAccessFile(assetRoot, JSON.stringify(stored, null, 2) + '\n')
     }
     signal?.throwIfAborted()
     await beforeCommit?.()
-    if (temporary) await rename(temporary, path)
+    staged?.publish()
   } finally {
     closeSync(descriptor)
-    if (staging) await rm(staging, { recursive: true, force: true })
+    staged?.dispose()
   }
 }
 
