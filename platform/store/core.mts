@@ -1,12 +1,13 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { composeProcessEnvironment } from '../../runtime/adapters/dsh-container/instance-compose.mts'
 import { setEnvironment } from '../env/config.mts'
 import { workspaceLocalPath } from '../paths.mts'
+import { writeWorkspaceFile } from '../workspace-scratch.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { backupDatabase, postgresImage, restoreDatabase } from './backup.mts'
 import { createStore, databaseUrlFile, inspectStore, migrateStore, readDatabaseUrl } from './store.mts'
@@ -19,7 +20,7 @@ export function corePostgresPaths(dataRoot: string, id = workspaceIdentity(dataR
   const scope = id.toLowerCase() === id ? id : createHash('sha256').update(id).digest('hex').slice(0, 24)
   const directory = workspaceLocalPath(dataRoot, 'postgres')
   return {
-    workspaceId: id, project: 'hep-' + scope + '-core', directory,
+    workspaceId: id, project: 'hep-' + scope + '-core', directory, dataRoot: resolve(dataRoot),
     adminSecret: join(directory, 'admin.secret'), appSecret: join(directory, 'app.secret'),
     adminUrlFile: join(directory, 'admin.url'), appUrlFile: join(directory, 'app.url'),
     imageReference: join(directory, 'image.ref'),
@@ -77,12 +78,8 @@ function readSecret(path: string) {
   return value
 }
 
-function setPrivateFile(path: string, value: string) {
-  const temporary = path + '.' + randomUUID()
-  try {
-    writeFileSync(temporary, value + '\n', { mode: 0o600, flag: 'wx' })
-    renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+function setPrivateFile(local: CorePostgresPaths, path: string, value: string) {
+  writeWorkspaceFile(local.dataRoot, path, value + '\n', 0o600)
 }
 
 export function startCorePostgres(local: CorePostgresPaths, image = corePostgresImage(local)) {
@@ -91,8 +88,8 @@ export function startCorePostgres(local: CorePostgresPaths, image = corePostgres
   compose(local, image, ['up', '-d', '--no-build', '--wait', '--wait-timeout', '55'])
   const address = compose(local, image, ['port', 'postgres', '5432'])
   if (!/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(address)) throw new Error('PostgreSQL 必须只绑定主机环回地址')
-  setPrivateFile(local.adminUrlFile, 'postgresql://postgres:' + adminPassword + '@' + address + '/hep')
-  setPrivateFile(local.appUrlFile, 'postgresql://hep_runtime:' + appPassword + '@' + address + '/hep')
+  setPrivateFile(local, local.adminUrlFile, 'postgresql://postgres:' + adminPassword + '@' + address + '/hep')
+  setPrivateFile(local, local.appUrlFile, 'postgresql://hep_runtime:' + appPassword + '@' + address + '/hep')
   return address
 }
 
@@ -162,7 +159,7 @@ export async function initializeCorePostgres(root: string, dataRoot: string, sel
   const status = await inspectStore(local.appUrlFile)
   if (status.state !== 'ready') throw new Error('应用角色无法使用本工作区 PostgreSQL')
   if (!isAbsolute(local.appUrlFile)) throw new Error('数据库凭据路径无效')
-  setPrivateFile(local.imageReference, image)
+  setPrivateFile(local, local.imageReference, image)
   setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
   return { location: 'local', workspace_id: local.workspaceId, project: local.project, address, status }
 }

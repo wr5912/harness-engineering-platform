@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -24,7 +24,7 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   const original = Object.fromEntries(variables.map(key => [key, process.env[key]]))
   delete process.env.HEP_DATABASE_URL_FILE
   process.env.XDG_CONFIG_HOME = join(root, 'xdg')
-  mkdirSync(join(prefix, '.local'), { recursive: true })
+  mkdirSync(join(prefix, '.hep/state'), { recursive: true })
   mkdirSync(data)
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
@@ -76,6 +76,10 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   assert.equal((await uninstallInstallation(options)).status, 'uninstalled')
   assert.deepEqual(corePostgresResources(local), { containers: [], volumes: [] })
   assert.equal((await restoreInstallation(backup.backup)).status, 'restored')
+  for (const file of [local.adminUrlFile, local.appUrlFile, local.imageReference]) {
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+  }
+  assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
   assert.deepEqual((await usage()).instances.map(instance => instance.name), ['registered-fixture'])
 })
