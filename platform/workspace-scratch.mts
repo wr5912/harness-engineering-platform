@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync,
 import { dirname, join } from 'node:path'
 
 type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed'
-  | 'check-records' | 'check-quality' | 'check-baseline' | 'platform-state' | 'business-source' | 'managed-artifacts'
+  | 'check-records' | 'check-quality' | 'check-baseline' | 'check-distribution' | 'platform-state' | 'business-source' | 'managed-artifacts'
   | 'docker-resources' | 'docker-buildx' | 'node-base-image' | 'web-build' | 'variant-draft' | 'write' | 'dsh-dev'
   | 'runtime-archive' | 'runtime-python' | 'standard-node' | 'lfx-runtime' | 'platform-resources' | 'directory-replace'
   | 'business-build' | 'business-build-pack' | 'business-build-install'

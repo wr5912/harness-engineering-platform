@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire, isBuiltin } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { pnpmInstalledLockMatches } from '../build-env.mts'
 import { workspaceLocalPath } from '../paths.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
 const checks = 'platform/check'
@@ -125,7 +126,7 @@ async function distribute(target: string) {
   }
   const source = execFileSync('git', ['-C', program, 'archive', sourceCommit, '--', ...files], { maxBuffer: 32 * 1024 * 1024 })
   mkdirSync(dirname(target), { recursive: true })
-  const temporary = mkdtempSync(join(dirname(target), '.hep-check-'))
+  const temporary = createWorkspaceOperation(program, 'check-distribution', dirname(target))
   try {
     execFileSync('tar', ['-xf', '-', '-C', temporary], { input: source })
     copy(realpathSync(moduleRoot), join(temporary, checks, 'node_modules'))
@@ -137,6 +138,7 @@ async function distribute(target: string) {
     execFileSync(join(temporary, 'bin/hep-check'), ['--version'], {
       cwd: temporary, env: { ...process.env, HEP_NODE: process.execPath, NODE_PATH: '', NODE_OPTIONS: '' },
     })
+    if (lstatSync(target, { throwIfNoEntry: false })) throw Error(`输出目录已存在：${target}`)
     renameSync(temporary, target)
     return metadata
   } finally { rmSync(temporary, { recursive: true, force: true }) }
@@ -146,5 +148,13 @@ const args = parseArgs({ options: { 'out-dir': { type: 'string' }, archive: { ty
 if (!args['out-dir']) throw Error('用法：node platform/check/distribute.mts --out-dir DIR [--archive FILE]')
 const target = resolve(args['out-dir'])
 const info = await distribute(target)
-if (args.archive) execFileSync('tar', ['-czf', resolve(args.archive), '-C', target, '.'])
+if (args.archive) {
+  const archive = resolve(args.archive)
+  const staging = createWorkspaceOperation(program, 'check-distribution', dirname(archive))
+  const temporary = join(staging, 'checker.tar.gz')
+  try {
+    execFileSync('tar', ['-czf', temporary, '-C', target, '.'])
+    renameSync(temporary, archive)
+  } finally { rmSync(staging, { recursive: true, force: true }) }
+}
 console.log(JSON.stringify(info))
