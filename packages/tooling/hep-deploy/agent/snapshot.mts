@@ -230,7 +230,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   for (const { path, mode, sha256 } of entries) {
     if (path.split('/').some(part => omittedPart.has(part)) || path.endsWith('.llm-api-key')) { omitted.push(path); continue }
     let target: string | undefined
-    if (path === 'harness.yaml' || native && ['dsh/AGENTS.md', 'deployment.env.example'].includes(path)) target = `assets/${path}`
+    if (path === 'harness.yaml' || native && [`${native.home}/AGENTS.md`, 'deployment.env.example'].includes(path)) target = `assets/${path}`
     if (source.profile === 'sdk' && path.startsWith('sdk/')) target = path
     const root = roots.find(([prefix]) => path.startsWith(prefix + '/'))
     if (root) target = `assets/${root[1]}/${path.slice(root[0].length + 1)}`
@@ -242,8 +242,10 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (!lstatSync(join(candidate, prefix), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`来源缺少装载目录：${prefix}`)
   }
   const required = [native?.bundlePatch ?? `dsh/managed/${source.patch}`, `${native?.presets ?? 'dsh/presets'}/${source.preset}`]
+  if (native) required.push(`${native.home}/AGENTS.md`, native.profileManifest, native.profilePatch, native.bundleManifest)
   if (native && source.guard) required.push(`${native.plugins}/${source.guard}`)
-  if (required.some(path => !files.some(file => file.sourcePath === path))) throw new Error('来源缺少实际 Profile Patch、Preset 或 Guard')
+  const missingAsset = required.find(path => !files.some(file => file.sourcePath === path))
+  if (missingAsset) throw new Error('来源缺少独立包运行资产：' + missingAsset)
   if (source.profile === 'sdk') for (const path of ['sdk/README.md', 'sdk/example.ts']) {
     if (!files.some(file => file.sourcePath === path)) throw new Error(`SDK 版本缺少接入资产：${path}`)
   }

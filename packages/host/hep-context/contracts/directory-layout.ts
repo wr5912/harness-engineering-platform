@@ -720,7 +720,9 @@ function main() {
   if (!result.ok) process.exitCode = 1
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const entryPath = fileURLToPath(import.meta.url)
+// 打包后的运行器与被打包模块共享 import.meta.url。仅源文件可作为此命令的入口。
+if (process.argv[1] && basename(entryPath) === 'directory-layout.ts' && resolve(process.argv[1]) === entryPath) {
   try { main() }
   catch (error) {
     console.error(JSON.stringify({ ok: false, issues: error instanceof DirectoryLayoutError ? error.issues : [{ message: (error as Error).message }] }, null, 2))

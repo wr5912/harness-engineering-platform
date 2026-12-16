@@ -23,7 +23,8 @@ import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSd
 import { inspectImageArchive, verifyImageInfo } from '../../../tooling/hep-deploy/image.mts'
 import { sha256File, type Arch } from '../../../tooling/hep-deploy/manifest.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
-import { allocateTaskTemporaryDirectory, autoClean } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { autoClean } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { allocateStandaloneTaskTemporary, trackWebTemporary } from './standalone/temporary.mts'
 
 const deploymentFile = 'config/deployment.env'
 const recordFile = 'state/instance.json'
@@ -323,7 +324,13 @@ function confirmedWebLaunch(launch: SavedLaunch) {
   return launch.web_startup === undefined || launch.web_startup === 'ready'
 }
 
-function prepareLaunch(launch: Launch) {
+function cleanStandaloneTemporary(launch: Launch) {
+  if (launch.nativeHome?.home !== 'dsh-home') return
+  try { autoClean(launch.root, { layout: 'standalone' }) }
+  catch (error) { console.warn('独立实例暂存清理：' + (error as Error).message) }
+}
+
+function prepareLaunch(launch: Launch, previous?: SavedLaunch) {
   launch.image = ensureDocker(launch)
   const containers = ownedContainers(launch)
   const native = launch.nativeHome?.home === 'dsh-home'
@@ -338,17 +345,31 @@ function prepareLaunch(launch: Launch) {
   makeStateDirectory(join(launch.root, 'state'), launch)
   initializeState(launch)
   if (native) requireLayout(launch.root, 'standalone')
-  const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
-  const underTest = standaloneScratch(launch)
+  let temporary: ReturnType<typeof allocateStandaloneTaskTemporary> | undefined
   try {
-    const file = scratchFile(launch, underTest, 'compose.yaml')
-    writeFileSync(file, rendered, { mode: 0o600 })
-    compose(target(launch, file), ['config', '--quiet'])
-  } finally { rmSync(underTest, { recursive: true, force: true }) }
-  if (launch.profile === 'web') saveLaunch(launch, 'pending')
-  writeOwned(launch, join(launch.root, composeFile), rendered)
-  if (launch.profile === 'sdk') saveLaunch(launch)
-  return launch
+    if (native && launch.profile === 'web') {
+      launch.taskTemporaryDirectory = previous?.taskTemporaryDirectory
+      if (!trackWebTemporary(launch, 'active')) {
+        if (launch.taskTemporaryDirectory && containers.length) throw new Error('容器仍登记着缺失的暂存目录，请先清理该实例的容器')
+        temporary = allocateStandaloneTaskTemporary(launch)
+        launch.taskTemporaryDirectory = temporary.path
+      }
+    }
+    const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
+    const underTest = standaloneScratch(launch)
+    try {
+      const file = scratchFile(launch, underTest, 'compose.yaml')
+      writeFileSync(file, rendered, { mode: 0o600 })
+      compose(target(launch, file), ['config', '--quiet'])
+    } finally { rmSync(underTest, { recursive: true, force: true }) }
+    if (launch.profile === 'web') {
+      saveLaunch(launch, 'pending')
+      temporary = undefined
+    }
+    writeOwned(launch, join(launch.root, composeFile), rendered)
+    if (launch.profile === 'sdk') saveLaunch(launch)
+    return launch
+  } finally { temporary?.close() }
 }
 
 function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) {
@@ -374,6 +395,10 @@ function up(root: string, args: Args) {
     assertLaunchIdentity(desired, previous)
     const deployment = renderDeploymentOverrides(desired, args)
     if (previous && confirmedWebLaunch(previous) && !args.replace && ownedContainers(previous, true).length) {
+      if (desired.nativeHome?.home === 'dsh-home') {
+        desired.taskTemporaryDirectory = previous.taskTemporaryDirectory
+        if (!trackWebTemporary(desired, 'active')) throw new Error('运行中的实例尚未登记暂存，请使用 ./dsh-dev up --replace')
+      }
       desired.image = ensureDocker(desired)
       const old = readFileSync(join(root, composeFile), 'utf8')
       if (old !== JSON.stringify(standaloneCompose(desired), null, 2) + '\n') throw new Error('运行配置已变化，请使用 ./dsh-dev up --replace')
@@ -382,10 +407,11 @@ function up(root: string, args: Args) {
       if (ids.length && docker(previous, ['inspect', '--format', '{{.Image}}', ...ids]).stdout.trim().split('\n')
         .some(image => image !== desired.image)) throw new Error('现有容器镜像与已验证的镜像不同，请使用 ./dsh-dev up --replace')
       startWeb(target(previous), { wait: true })
+      cleanStandaloneTemporary(previous)
       console.log(standaloneUrl(previous.host, previous.port))
       return 0
     }
-    const launch = prepareLaunch(desired)
+    const launch = prepareLaunch(desired, previous)
     try {
       startWeb(target(launch), { replace: true, wait: true })
       if (deployment !== undefined) writeOwned(launch, join(root, deploymentFile), deployment)
@@ -395,6 +421,7 @@ function up(root: string, args: Args) {
       catch { console.warn('独立 Web 启动失败，候选登记仍待确认') }
       throw error
     }
+    cleanStandaloneTemporary(launch)
     console.log(standaloneUrl(launch.host, launch.port))
     return 0
   })
@@ -488,11 +515,10 @@ async function runOrdinarySdk(launch: Launch, action: Action, request: ReturnTyp
   const native = launch.nativeHome?.home === 'dsh-home'
   if (action === 'sdk-example' && !native) return bootstrap(launch, ['sdk-example-json'], { input: JSON.stringify(request) })
   const scratch = standaloneScratch(launch)
-  let temporary: ReturnType<typeof allocateTaskTemporaryDirectory> | undefined
+  let temporary: ReturnType<typeof allocateStandaloneTaskTemporary> | undefined
   try {
     if (native) {
-      temporary = allocateTaskTemporaryDirectory(launch.root, 'project-workspace/.tmp', 'standalone')
-      if (process.getuid?.() === 0) chownSync(temporary.path, launch.uid, launch.gid)
+      temporary = allocateStandaloneTaskTemporary(launch)
     }
     const taskInput = action !== 'sdk-example' ? scratchFile(launch, scratch, 'input.json') : undefined
     if (taskInput) {
@@ -543,10 +569,7 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
       prepareLaunch(launch)
       if (ownedContainers(launch, true).length) throw new Error('该 SDK 实例已有容器在执行')
       runInit(launch)
-      if (launch.nativeHome?.home === 'dsh-home') {
-        try { autoClean(root, { layout: 'standalone' }) }
-        catch (error) { console.warn('独立实例暂存清理：' + (error as Error).message) }
-      }
+      cleanStandaloneTemporary(launch)
     })
     if (enrollment && action !== 'sdk-prepare') {
       if (!request) throw new Error('独立受控 SDK 缺少任务输入')
@@ -668,6 +691,8 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
       if (ownedContainers(launch).length || docker(launch, ['network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=' + launch.project]).stdout.trim()) {
         throw new Error('清理后仍有目标容器或网络；安装介质已保留')
       }
+      trackWebTemporary(launch, 'terminal')
+      cleanStandaloneTemporary(launch)
       for (const path of ['images', 'offline', 'host-resources']) rmSync(join(root, path), { recursive: true, force: true })
     }
     return 0

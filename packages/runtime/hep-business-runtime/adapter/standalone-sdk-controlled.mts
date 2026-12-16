@@ -10,7 +10,7 @@ import { allocateTemporaryDirectory } from '../../../host/hep-context/contracts/
 import type { ComposeTarget } from './instance-execution.mts'
 import sourceLock from './source.lock.json' with { type: 'json' }
 import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.mts'
-import { allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { allocateStandaloneTaskTemporary } from './standalone/temporary.mts'
 import type { SdkControlConnection } from './sdk-control-client.mts'
 import { projectSdkControl } from './sdk-control-profile.mts'
 import { standaloneCompose, standaloneHome, standaloneHostHome, type StandaloneLaunch } from './standalone-compose.mts'
@@ -152,7 +152,7 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
   process.on('SIGTERM', terminate)
   let owner: Awaited<ReturnType<typeof openStandaloneSdkAuthority>> | undefined
   let channel: Awaited<ReturnType<typeof openSdkControlChannel>> | undefined
-  let temporary: ReturnType<typeof allocateTaskTemporaryDirectory> | undefined
+  let temporary: ReturnType<typeof allocateStandaloneTaskTemporary> | undefined
   try {
     const hasGroups = enrollment.nativeMcpGroupIds.length !== 0
     const publication = hasGroups
@@ -175,8 +175,7 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
     if (!isDeepStrictEqual(currentEnrollment(), enrollment)) throw new Error('独立 SDK 安装身份在准备期间发生变化')
 
     if (launch.nativeHome?.home === 'dsh-home') {
-      temporary = allocateTaskTemporaryDirectory(launch.root, 'project-workspace/.tmp', 'standalone')
-      if (process.geteuid?.() === 0) chownSync(temporary.path, launch.uid, launch.gid)
+      temporary = allocateStandaloneTaskTemporary(launch)
     }
     const descriptor = readStrictJson(channel.controlFile, 8192)
     const connection = { operationId, socketPath: descriptor.socketPath, capabilityFile: descriptor.capabilityFile }

@@ -277,7 +277,9 @@ function readRecord(directory: string, path: string) {
 }
 
 /** 由宿主生命周期在分配和引用变更时登记。结束态只能转换自已登记的同一目录。 */
-export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now() }: { layout?: string; state: State; references: string[]; now?: number }) {
+export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now(), requireTracked = false }: {
+  layout?: string; state: State; references: string[]; now?: number; requireTracked?: boolean
+}) {
   if (!validState(state) || !validReferences(references) || !validTime(now)) throw new Error('须提供有效的暂存状态、引用和时间')
   const base = requireLayoutIdentity(root, layout)
   location(base, layout, 'receiptDirectories')
@@ -288,7 +290,7 @@ export function trackGcDirectory(root: string, path: string, { layout = 'workspa
     if (!entry?.isDirectory() || !entry.birthtimeMs) throw new Error('无法核验暂存目录的身份')
     const current = identity(entry)
     const prior = readRecord(context.anchor, path)
-    if (!prior && state !== 'active') throw new Error('暂存目录须先登记为活动')
+    if (!prior && (requireTracked || state !== 'active')) throw new Error('暂存目录须先登记为活动')
     if (prior && (!sameIdentity(prior.identity, current) || now < prior.changedAt)) {
       throw new Error('暂存身份或时间与既有记录冲突')
     }
