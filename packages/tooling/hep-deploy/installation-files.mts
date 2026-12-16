@@ -189,21 +189,24 @@ function publishRestoreRoot(item: RestoreRoot) {
   item.published = publication
 }
 
+function rollBackRestoreRoot(item: RestoreRoot) {
+  if (item.published) {
+    if (!sameDirectory(lstatSync(item.target, { throwIfNoEntry: false }), item.published)) {
+      throw new Error('已发放目录已变化')
+    }
+    renameSync(item.target, item.staged)
+  }
+  if (item.previousMoved) {
+    if (lstatSync(item.target, { throwIfNoEntry: false })) throw new Error('原目录位置已被占用')
+    renameSync(join(item.operation, 'previous'), item.target)
+  }
+}
+
 function rollBackRestore(pending: RestoreRoot[]) {
   const errors: Error[] = []
   for (const item of [...pending].reverse()) {
-    try {
-      if (item.published) {
-        if (!sameDirectory(lstatSync(item.target, { throwIfNoEntry: false }), item.published)) {
-          throw new Error('已发放目录已变化')
-        }
-        renameSync(item.target, item.staged)
-      }
-      if (item.previousMoved) {
-        if (lstatSync(item.target, { throwIfNoEntry: false })) throw new Error('原目录位置已被占用')
-        renameSync(join(item.operation, 'previous'), item.target)
-      }
-    } catch (error) {
+    try { rollBackRestoreRoot(item) }
+    catch (error) {
       item.keepStage = true
       errors.push(new Error(`恢复回退失败，请核对 ${item.target} 与暂存 ${item.operation}`, { cause: error }))
     }
