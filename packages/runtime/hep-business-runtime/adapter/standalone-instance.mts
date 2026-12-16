@@ -258,7 +258,11 @@ function stageNativeProfile(launch: Launch, native: NativeStandalonePaths) {
   }
   // DSH 启动在运行目录规范化 Profile，随包资产按原路径只读装载。
   writeOwned(launch, join(profile, 'package.json'), readFileSync(join(launch.harness, native.profileManifest), 'utf8'))
-  writeOwned(launch, join(profile, 'cordis.patch.yml'), readFileSync(join(launch.harness, native.profilePatch), 'utf8'))
+  // 随包 Patch 由启动器装配，原生配置编辑器使用独立的现场 Patch。
+  const patch = join(profile, 'cordis.patch.yml')
+  const existing = lstatSync(patch, { throwIfNoEntry: false })
+  if (!existing) writeOwned(launch, patch, '[]\n')
+  else if (!existing.isFile() || realpathSync(patch) !== patch) throw new Error('独立 Profile 的现场 Patch 必须是实体文件')
 }
 
 function initializeState(launch: Launch) {

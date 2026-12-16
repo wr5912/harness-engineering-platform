@@ -269,12 +269,13 @@ test('独立 Web 把可写 Profile 装载到单一 HOME，随包 Profile 保持�
   const manifest = JSON.stringify({ name: 'dsh-profile-web', dependencies: { [name]: 'link:./harness-bundle' },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app',
       '@deepseek-ai/dsh-experimental-schedule-bundle', name] } } }) + '\n'
+  const frozenPatch = '- id: bundled-setting\n  disabled: true\n'
   rmSync(join(harness, 'dsh'), { recursive: true })
   mkdirSync(bundle, { recursive: true })
   writeFileSync(join(harness, 'harness.yaml'), 'schema_version: "3.0"\nloadable_assets: {home: dsh-home, profile: web}\n')
   writeFileSync(join(harness, 'dsh-home/AGENTS.md'), '随包指令\n')
   writeFileSync(join(profile, 'package.json'), manifest)
-  writeFileSync(join(profile, 'cordis.patch.yml'), '[]\n')
+  writeFileSync(join(profile, 'cordis.patch.yml'), frozenPatch)
   writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
   writeFileSync(join(bundle, 'cordis.patch.yml'), '[]\n')
   const recordPath = join(f.root, 'manifest.json')
@@ -291,8 +292,15 @@ test('独立 Web 把可写 Profile 装载到单一 HOME，随包 Profile 保持�
     assert.equal(service.environment.DSH_HOME, '/var/lib/dsh')
   }
   assert.equal(readFileSync(join(applied, 'package.json'), 'utf8'), manifest)
+  const localPatch = join(applied, 'cordis.patch.yml')
+  assert.equal(readFileSync(localPatch, 'utf8'), '[]\n')
+  const saved = '# 现场原生设置\n[]\n'
+  writeFileSync(localPatch, saved)
   writeFileSync(join(applied, 'package.json'), '{}\n')
+  ok(f.invoke('up', '--replace'))
+  assert.equal(readFileSync(localPatch, 'utf8'), saved)
   assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), manifest)
+  assert.equal(readFileSync(join(profile, 'cordis.patch.yml'), 'utf8'), frozenPatch)
   assert.equal(existsSync(join(profile, 'node_modules')), false)
 })
 
