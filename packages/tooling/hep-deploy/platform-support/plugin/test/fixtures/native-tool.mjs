@@ -1,4 +1,4 @@
-import { runtimeModule } from '../../../../../../../apps/web/dsh-adapter/src/resolve-runtime.ts'
+import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 
 const { ToolStep } = await runtimeModule('@deepseek-ai/dsh-tools/pipeline')
 

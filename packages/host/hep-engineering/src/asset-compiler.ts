@@ -73,8 +73,9 @@ export async function compileManagedAsset(input: { program: string; candidate: s
   const trusted = (file: string) => currentBuildSources.has(programPath(file))
   const legacySource = (file: string) => {
     const path = programPath(file)
-    return historicalBuildSources.has(path) || path.startsWith('platform/plugin/src/workflows/')
-      || path.startsWith('packages/tooling/hep-deploy/platform-support/plugin/src/workflows/')
+    const recorded = path.replace(/^packages\/tooling\/hep-deploy\/platform-support\/plugin\/src\//u, 'platform/plugin/src/')
+    return historicalBuildSources.has(recorded) || recorded.startsWith('platform/plugin/src/workflows/')
+      || path === 'apps/web/dsh-adapter/src/resolve-runtime.ts'
   }
   const sdkImport = (specifier: string, importer: string) => {
     if (importer === runtime && specifier === './workflow-model-roles.ts') return modelRolesFile
@@ -131,6 +132,7 @@ export async function compileManagedAsset(input: { program: string; candidate: s
   }
   host.resolveModuleNames = (names, containing) => names.map(specifier => {
     const name = sdkImport(specifier, containing)
+    if ((isAbsolute(name) || name.startsWith('.')) && legacySource(resolve(dirname(containing), name))) rejectWorkflowContract()
     if (workflowContracts.has(name) && !permitsWorkflowContract(name, containing)) rejectWorkflowContract()
     if (!input.legacyWorkflow && inside(input.candidate, containing) && !name.startsWith('.') && !isAbsolute(name)
       && !isBuiltin(name) && name !== SDK && !name.startsWith('@deepseek-ai/')) return standardImport(name, containing)

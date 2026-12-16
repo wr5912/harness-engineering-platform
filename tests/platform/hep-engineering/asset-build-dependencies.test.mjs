@@ -479,7 +479,7 @@ test('业务Harness生成制品复用原生Cordis、消息工厂与工具输出�
     write(f.root, `${base}/${entry}`, `import ${JSON.stringify(specifier)}\nexport const name = 'blocked'\n`)
     const rejected = await handler('preview', { experiment_id: id, entry_path: entry })
     assert.equal(rejected.ok, false, JSON.stringify(rejected))
-    assert.equal(rejected.error.code, 'invalid_request')
+    assert.equal(rejected.error.code, 'invalid_request', JSON.stringify({ specifier, message: rejected.error.message }))
     assert.match(rejected.error.message, /不能直接导入平台工作流内部实现/)
   }
 })
