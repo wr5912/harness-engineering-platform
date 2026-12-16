@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 import type { BusinessGatewayConfig } from './gateway.ts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import type { BusinessProviderKind, GatewayProviderRegistration, InstanceProviderBindings } from './contracts.ts'
@@ -65,6 +66,35 @@ export function defaultBusinessAccess() {
   return { schemaVersion: 1, enabled: true, agents: [], gateway: { publicOriginMode: 'auto' } }
 }
 
+export function stageBusinessAccessFile(assetRoot: string, text: string) {
+  const root = realpathSync(assetRoot)
+  const directory = join(root, 'config')
+  mkdirSync(directory, { recursive: true })
+  if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) {
+    throw new Error('业务访问配置目录须为数据仓中的实体目录')
+  }
+  const path = join(directory, 'business-access.json')
+  const current = lstatSync(path, { throwIfNoEntry: false })
+  if (current && !current.isFile()) throw new Error('业务访问配置须为普通文件')
+  const stage = createWorkspaceOperation(root, 'business-access', directory)
+  const temporary = join(stage, 'business-access.json')
+  const dispose = () => rmSync(stage, { recursive: true, force: true })
+  try {
+    writeFileSync(temporary, text, { mode: 0o600, flag: 'wx' })
+    prepareBusinessRuntimeFile(temporary)
+    return { publish: () => renameSync(temporary, path), dispose }
+  } catch (error) {
+    dispose()
+    throw error
+  }
+}
+
+export function writeBusinessAccessFile(assetRoot: string, text: string): void {
+  const staged = stageBusinessAccessFile(assetRoot, text)
+  try { staged.publish() }
+  finally { staged.dispose() }
+}
+
 /** 安装时准备版本化业务配置，只有显式网关端口会覆盖已有设置。 */
 export function initializeBusinessAccess(assetRoot: string, gatewayPort?: number): boolean {
   const path = join(assetRoot, 'config/business-access.json')
@@ -81,10 +111,6 @@ export function initializeBusinessAccess(assetRoot: string, gatewayPort?: number
   }
   const saved = JSON.stringify(access, null, 2) + '\n'
   if (saved === before) return false
-  mkdirSync(join(assetRoot, 'config'), { recursive: true })
-  const temporary = `${path}.${process.pid}.tmp`
-  writeFileSync(temporary, saved, { mode: 0o600, flag: 'wx' })
-  prepareBusinessRuntimeFile(temporary)
-  renameSync(temporary, path)
+  writeBusinessAccessFile(assetRoot, saved)
   return true
 }

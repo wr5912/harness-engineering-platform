@@ -1,14 +1,12 @@
-import { randomBytes } from 'node:crypto'
 import { execFile as execFileCallback } from 'node:child_process'
 import { closeSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { openWorkspaceConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 import { instanceStateRoot, programRoot, workspaceConfigPath } from '../workspace.ts'
 import { postgresInstanceRegistry, readInstanceRegistration, savePostgresInstanceRegistration } from '../../../store/registration.mts'
-import { prepareBusinessRuntimeFile } from './secret-file.ts'
-import { validateBusinessGateway, validateBusinessProviderBindings } from './configuration.ts'
+import { stageBusinessAccessFile, validateBusinessGateway, validateBusinessProviderBindings } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 import { registeredGatewayRoute } from './instance.ts'
 import { readBusinessIdentity } from '../business-identity.ts'
@@ -88,8 +86,9 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
     await beforeCommit?.()
     return
   }
-  const path = businessAccessPath(assetRoot), temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  const path = businessAccessPath(assetRoot)
   const descriptor = await acquireGatewayLock(assetRoot, signal)
+  let staged: ReturnType<typeof stageBusinessAccessFile> | undefined
   try {
     // 写入事务比较落盘登记，不能把只读视图恢复的本机实例误认为已经保存。
     const stored = JSON.parse(await readFile(path, 'utf8'))
@@ -109,13 +108,12 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
       // 登记只保存实例清单。平台入口和网关缺省值在运行视图中补齐。
       stored.gateway ??= {}
       stored.gateway.instances = next
-      await writeFile(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-      prepareBusinessRuntimeFile(temporary)
+      staged = stageBusinessAccessFile(assetRoot, JSON.stringify(stored, null, 2) + '\n')
     }
     signal?.throwIfAborted()
     await beforeCommit?.()
-    if (changed) await rename(temporary, path)
-  } finally { closeSync(descriptor); await rm(temporary, { force: true }) }
+    staged?.publish()
+  } finally { closeSync(descriptor); staged?.dispose() }
 }
 
 export async function deleteBusinessInstance(assetRoot: string, name: string, signal?: AbortSignal, expectedInstanceId?: string): Promise<{ stdout: string; stderr: string }> {

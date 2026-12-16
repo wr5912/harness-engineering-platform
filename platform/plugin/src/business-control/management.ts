@@ -1,13 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import { openWorkspaceConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
-import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { effectiveBusinessAccess, isPlatformGroupTarget } from './runtime-address.ts'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { BusinessControlError, getBusinessControl } from './core.ts'
 import { readProviderProtocol } from './protocol-documents.ts'
-import { businessProviderBindingDigest, validateProviderRegistrations } from './configuration.ts'
+import { businessProviderBindingDigest, validateProviderRegistrations, writeBusinessAccessFile } from './configuration.ts'
 import { agentAccessActions, businessOperationMethods, validAgentToolPolicies, type AgentAccessRule, type BusinessAccessConfig, type BusinessContext, type ControlScope, type OperationRule, type ProviderConfig, type Restriction, type RiskFact, type SessionTrustFact, type GatewayProviderRegistration, type BusinessProviderKind, type InstanceProviderBindings } from './contracts.ts'
 import { background } from '../background.ts'
 import type { BusinessGatewayInstance } from './instance.ts'
@@ -232,8 +231,6 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
     if (Object.keys(request).some(key => !keys.includes(key))) return fail('invalid_request', '统一网关配置包含未知字段')
     const revision = text(request.revision, '配置版本')
     if (!registrationOnly && typeof request.enabled !== 'boolean') return fail('invalid_request', '请明确是否开放即时业务访问')
-    mkdirSync(dirname(path), { recursive: true })
-    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
     const descriptor = openWorkspaceConfigLock(assetRoot, 'business-access.json')
     try {
       if (!tryConfigLock(descriptor)) return fail('conflict', '业务访问配置正在更新，当前草稿已保留，请读取最新状态后重试')
@@ -261,24 +258,15 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
         config.detection = { ...current.config.detection }
         for (const key of ['inputMarkers', 'operationMarkers', 'reportMarkers'] as const) if (detection[key] !== undefined) config.detection[key] = stringList(detection[key], '检测标记')
       }
-      writeFileSync(temporary, JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-      prepareBusinessRuntimeFile(temporary)
-      renameSync(temporary, path)
+      writeBusinessAccessFile(assetRoot, JSON.stringify(config, null, 2) + '\n')
       try {
         control.configurationChanged()
       } catch (error) {
         if (previousText === undefined) { rmSync(path, { force: true }); throw error }
-        const rollback = `${path}.${process.pid}.${randomUUID()}.rollback`
-        try {
-          writeFileSync(rollback, previousText, { mode: 0o600, flag: 'wx' })
-          prepareBusinessRuntimeFile(rollback)
-          renameSync(rollback, path)
-        } finally {
-          rmSync(rollback, { force: true })
-        }
+        writeBusinessAccessFile(assetRoot, previousText)
         throw error
       }
-    } finally { closeSync(descriptor); rmSync(temporary, { force: true }) }
+    } finally { closeSync(descriptor) }
   }
   function scopeFor(value: unknown): ControlScope {
     const input = object(value)

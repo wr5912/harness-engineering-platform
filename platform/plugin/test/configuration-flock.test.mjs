@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -85,10 +85,20 @@ test('外接、网关、机器授权与网关登记竞争同一访问配置锁',
       () => assert.fail('等待锁期间不能提交'), AbortSignal.timeout(100)), { name: 'TimeoutError' })
     assert.equal(readFileSync(path, 'utf8'), before)
   } finally { release() }
-  await assert.rejects(updateGatewayRegistration(root, registration, false, undefined, async () => { throw new Error('模拟事务取消') }), /模拟事务取消/)
+  await assert.rejects(updateGatewayRegistration(root, registration, false, undefined, async () => {
+    const scratch = join(root, '.tmp/work')
+    const [staged] = readdirSync(scratch)
+    assert.match(staged, /^operation-business-access-/)
+    assert.equal(JSON.parse(readFileSync(join(scratch, staged, 'business-access.json'), 'utf8')).gateway.instances[0].instanceId, 'runtime')
+    assert.deepEqual(readdirSync(join(root, 'config')), ['business-access.json'])
+    assert.equal(readFileSync(path, 'utf8'), before)
+    throw new Error('模拟事务取消')
+  }), /模拟事务取消/)
   assert.equal(readFileSync(path, 'utf8'), before)
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
   await updateGatewayRegistration(root, registration)
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).gateway.instances[0].instanceId, 'runtime')
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
 })
 
 test('进程退出后保留锁文件且能重新取得锁', async t => {
