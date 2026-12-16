@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readCompositions, writeCompositions, compositionConfig, publishCompositionVersion, compositionReferences, assertPublishedDependencies } from '../src/mcp/compositions.ts'
@@ -37,6 +37,28 @@ test('其他编排复用包内工作流源码时计为直接引用', () => {
     assert.deepEqual(compositionReferences(catalog,'child'),[{id:'alias',title:'复用子检查'}])
     assert.deepEqual(compositionReferences(catalog,'child',true),[])
   }
+})
+
+test('编排发布在数据仓暂存，后续资产写入失败时恢复已经替换的登记', t => {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-catalog-staging-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, 'mcp/compositions.json')
+  mkdirSync(join(root, 'mcp'))
+  writeFileSync(path, JSON.stringify({ schema_version: '2.0', compositions: [] }))
+  const state = readCompositions(path)
+  const leaf = { id: 'leaf', draft: compositionConfig({ kind: 'workflow', workflow: 'leaf', toolName: 'leaf', title: '原登记', description: '' }) }
+  state.catalog.compositions.push(leaf)
+  const { revision } = writeCompositions(path, state.catalog, state.revision)
+  const entry = join(root, 'mcp/compositions/leaf/composition.json')
+  const contents = readFileSync(entry, 'utf8')
+  mkdirSync(join(root, 'mcp/compositions/blocked/composition.json'), { recursive: true })
+  leaf.draft.title = '待更新'
+  state.catalog.compositions.push({ id: 'blocked', draft: compositionConfig({ kind: 'workflow', workflow: 'blocked', toolName: 'blocked', title: '不可写登记', description: '' }) })
+  assert.throws(() => writeCompositions(path, state.catalog, revision))
+  assert.equal(readFileSync(entry, 'utf8'), contents)
+  assert.equal(readCompositions(path).revision, revision)
+  assert.deepEqual(readdirSync(join(root, '.tmp', 'work')), [])
+  assert.equal(existsSync(join(root, 'mcp', '.tmp')), false)
 })
 
 test('未引用的历史父版本不阻止下架，当前入口固定的旧版本仍检查传递依赖', () => {

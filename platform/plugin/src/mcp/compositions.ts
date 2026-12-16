@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { writeWorkspaceFile } from '../../../workspace-scratch.mts'
 import type { ThreatBindings, ThreatStage } from './extension.ts'
 import { compositionQueries } from './definition.ts'
 import { compositionContractDigest, validateCompositionContract, type CompositionContract } from './composition-contract.ts'
@@ -257,7 +258,9 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
   if (previous.revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试；当前草稿未覆盖')
   validateCatalog(catalog)
   assertVersionHistory(previous.catalog, catalog, deletedId)
-  mkdirSync(dirname(file), { recursive: true })
+  const directory = dirname(resolve(file))
+  const root = basename(directory) === 'mcp' ? dirname(directory) : directory
+  mkdirSync(directory, { recursive: true })
   const lock = `${file}.lock`, descriptor = openSync(lock, 'wx')
   try {
     if (readCompositions(file, true).revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试')
@@ -273,24 +276,25 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
           contents.push(path, value)
           const old = existsSync(target) ? readFileSync(target, 'utf8') : undefined
           if (value === old) continue
-          backups.set(target, old)
           mkdirSync(dirname(target), { recursive: true })
-          writeFileSync(`${target}.tmp`, value); renameSync(`${target}.tmp`, target)
+          writeWorkspaceFile(root, target, value)
+          backups.set(target, old)
         }
         const index = { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) }
         const text = JSON.stringify(index, null, 2) + '\n'
         revision = catalogRevision(text, contents)
-        writeFileSync(`${file}.tmp`, text); renameSync(`${file}.tmp`, file)
+        writeWorkspaceFile(root, file, text)
       } catch (error) {
-        for (const [target, value] of backups) { if (value === undefined) unlinkSync(target); else writeFileSync(target, value) }
+        for (const [target, value] of backups) {
+          if (value === undefined) unlinkSync(target)
+          else writeWorkspaceFile(root, target, value)
+        }
         throw error
       }
     } else {
-      const temp = `${file}.${process.pid}.tmp`
       const text = JSON.stringify(catalog, null, 2) + '\n'
       revision = catalogRevision(text, [])
-      writeFileSync(temp, text)
-      renameSync(temp, file)
+      writeWorkspaceFile(root, file, text)
     }
     if (deletedId) {
       try { rmSync(join(dirname(file), 'compositions', deletedId), { recursive: true, force: true }) }

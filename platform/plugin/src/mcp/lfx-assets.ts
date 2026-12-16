@@ -1,11 +1,12 @@
 import { programRoot } from '../workspace.ts'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
 import { assertReportModuleImports, reportModuleBindings } from '../../../extensions/business-module.mts'
 import { readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
-import { atomicWrite, dataPath } from '../tasks/files.ts'
+import { dataPath } from '../tasks/files.ts'
+import { writeWorkspaceFile } from '../../../workspace-scratch.mts'
 import { compositionCatalogPath, frozenBundlePath, frozenObjectStore, frozenStoredObject, installedFrozenSourceRefs, readFrozenObject, readFrozenSourceLock } from './lfx-source-lock.ts'
 import { withinWorkflowSource, workflowImports, workflowSourceDirectory } from './workflow-imports.ts'
 import { validateCompositionContract, type CompositionContract } from './composition-contract.ts'
@@ -162,7 +163,10 @@ export function persistLfxBundle(root: string, id: string, bundle: LfxBundle, ca
   if (lockedLfxBundle(root, ref, catalog)) return digest
   const file = dataPath(root, frozenBundlePath(ref))
   if (existsSync(file)) decodeFrozenLfxBundle(readFileSync(file), digest)
-  else atomicWrite(file, JSON.stringify(bundle) + '\n')
+  else {
+    mkdirSync(dirname(file), { recursive: true })
+    writeWorkspaceFile(root, file, JSON.stringify(bundle) + '\n')
+  }
   return digest
 }
 
