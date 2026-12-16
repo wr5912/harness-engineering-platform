@@ -4,9 +4,11 @@ import { join } from 'node:path'
 type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed'
   | 'check-records' | 'check-quality' | 'check-baseline' | 'platform-state' | 'business-source' | 'managed-artifacts'
   | 'standalone-state' | 'model-policy' | 'asset-syntax'
+  | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 
 export function createWorkspaceOperation(root: string, operation: Operation, destination?: string): string {
+  if (!/^[a-z0-9-]+$/.test(operation)) throw new Error('操作暂存标识无效')
   let directory = realpathSync(root)
   for (const part of ['.tmp', 'work']) {
     directory = join(directory, part)

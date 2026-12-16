@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { join, resolve } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import { workspaceIdentity, workspaceLocalPath, workspaceOwnsCwd } from '../workspace.ts'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 import { measureRunModelUsage, type UsageTrace } from './model-usage.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './run-identity.ts'
 import type { ArchivedEvaluationArtifacts } from './run-owner.ts'
@@ -106,8 +107,12 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     if (job.schema_version !== '2.0') return
     mkdirSync(directory, { recursive: true })
     const path = pathFor(keyFor(job))
-    writeFileSync(`${path}.tmp`, JSON.stringify(job, null, 2) + '\n', { mode: 0o600 })
-    renameSync(`${path}.tmp`, path)
+    const staging = createWorkspaceOperation(root, 'evaluation-state', directory)
+    const temporary = join(staging, 'state.json')
+    try {
+      writeFileSync(temporary, JSON.stringify(job, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+      renameSync(temporary, path)
+    } finally { rmSync(staging, { recursive: true, force: true }) }
     if (notify) options.onChange?.()
   }
   function read(id: string): RunControl {

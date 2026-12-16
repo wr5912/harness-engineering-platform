@@ -992,7 +992,7 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
   const { createAgentsHandler } = await loadServer()
   const fx = fixture()
   const secret = 'fixture-model-secret-938104'
-  const policyRoot = join(fx.root, '.hep/state/evaluation-jobs/model-policies')
+  const policyRoot = join(fx.root, '.tmp/work')
   try {
     write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
       'import json,os,sys,time',
@@ -1033,6 +1033,7 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
     assert.match(running.stderr, /\[REDACTED\]/)
     const directories = readdirSync(policyRoot)
     assert.equal(directories.length, 1)
+    assert.ok(directories[0].startsWith(`operation-evaluation-policy-${started.run_id}-`))
     assert.equal(statSync(join(policyRoot, directories[0], 'policy.json')).mode & 0o777, 0o600)
     const finished = await waitForJob(handler, started.run_id)
     assert.equal(finished.status, 'completed')
@@ -1097,7 +1098,7 @@ test('评测预览和执行只沿用显式原生或本次投影的模型环境',
 
 test('公开评测固定历史来源并给预览和Job传递同字节Mock映射，模型读取固定角色资产', async () => {
   const { createAgentsHandler } = await loadServer()
-  const fx = fixture(), policyRoot = join(fx.root, '.hep/state/evaluation-jobs/model-policies')
+  const fx = fixture(), policyRoot = join(fx.root, '.tmp/work')
   try {
     write(join(fx.root, 'business-agents/agents/test-agent/roles/analyst/AGENTS.md'), '当前工作树的新角色\n')
     write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([

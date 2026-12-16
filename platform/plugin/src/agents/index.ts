@@ -10,8 +10,6 @@ import { createHash } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -39,6 +37,7 @@ import { createTrainingServersHandler } from './training-servers.ts'
 import { createAssetBuildHandler } from './asset-build.ts'
 import { createAssetDependenciesHandler } from './asset-dependencies.ts'
 import { businessAgentPath, programRoot, workspaceLocalPath } from '../workspace.ts'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 import { discoverTaskCapabilities, type CapabilityOptions } from '../tasks/capabilities.ts'
 import { candidateFiles, dataPath } from '../tasks/files.ts'
 import { previewTaskAssembly, applyTaskAssembly, type TaskAssemblyInput } from '../tasks/assembly.ts'
@@ -492,9 +491,11 @@ function evalArgs(payload: JsonMap, dryRun: boolean, modelPolicyPath?: string, m
 }
 
 function cleanupEvalPolicies(root: string, runId: string) {
-  const directory = workspaceLocalPath(root, 'evaluation-jobs', 'model-policies')
-  if (!existsSync(directory)) return
-  for (const name of readdirSync(directory)) if (name.startsWith(`${runId}-`)) rmSync(join(directory, name), { recursive: true, force: true })
+  for (const [directory, prefix] of [[join(root, '.tmp/work'), `operation-evaluation-policy-${runId}-`],
+    [workspaceLocalPath(root, 'evaluation-jobs', 'model-policies'), `${runId}-`]]) {
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() || realpathSync(directory) !== directory) continue
+    for (const name of readdirSync(directory)) if (name.startsWith(prefix)) rmSync(join(directory, name), { recursive: true, force: true })
+  }
 }
 
 async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, modelPolicy?: EvalModelPolicyProvider,
@@ -531,9 +532,7 @@ async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, mode
   }
   catch (error) { throw new RpcError('model_policy_unavailable', redact((error as Error).message)) }
   if (!projected && !fixture) return { executable: process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', args: args(), environment }
-  const directory = workspaceLocalPath(root, 'evaluation-jobs', 'model-policies')
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const temporary = mkdtempSync(join(directory, `${runId}-`))
+  const temporary = createWorkspaceOperation(root, `evaluation-policy-${runId}`)
   try {
     const file = join(temporary, 'policy.json')
     if (projected) writeFileSync(file, JSON.stringify(projected.policy), { mode: 0o600, flag: 'wx' })
