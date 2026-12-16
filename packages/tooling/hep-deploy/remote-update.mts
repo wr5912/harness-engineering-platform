@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { gzipSync, gunzipSync } from 'node:zlib'
 import { pathToFileURL } from 'node:url'
 import { createWorkspaceOperation, workspaceLocalPath, workspaceLocalRelativePath, workspaceOperationSource } from '../../host/hep-context/contracts/paths.ts'
 import { dataStatePaths, isDataState } from './state.mts'
@@ -11,12 +10,12 @@ import { platformHealthEndpointsMissing, waitForPlatformModules } from './platfo
 import { bundlePaths, deployToolDirectory, deployToolDirectoryForManifest, deployToolLayout, installedToolBin, legacyDeployToolDirectory, platformLifecycleEntry, programDeployLayout } from './bundle-layout.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { platformBuildEntry } from './build/platform-build-entry.mts'
+import { decodeUpdate, encodeUpdate, type File, type Repository, type Update } from './remote-update-wire.mts'
 import type { FileEntry, Manifest } from './manifest.mts'
 
+export { decodeUpdate, encodeUpdate }
+
 type Target = { prefix: string; dataRoot: string; dryRun?: boolean; installDeps?: boolean; minimalData?: boolean; start?: boolean; cancelPrepare?: number }
-type File = { path: string; before: string | null; accepted?: (string | null)[]; content: string | null; mode: number }
-type Repository = { root: string; before: string; commit: string; bundle?: string; files: File[] }
-type Update = { repositories: Repository[]; artifacts: File[]; deployLayout?: typeof deployToolLayout | null; blobs?: Record<string, string>; sourceDataCommit?: string; sourceManagerHomeCommit?: string; dependencies?: { directory: string; archive: string; remove: string[]; bins: Record<string,string> }[] }
 const dependencyRoots = ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']
 const changedDependencyRoots = (paths: string[]) => dependencyRoots.filter(directory => paths.some(path => path === `${directory}/package.json` || path === `${directory}/pnpm-lock.yaml`))
 const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
@@ -147,31 +146,6 @@ function readBlobs(root: string, ids: string[]) {
   }
   flush()
   return objects
-}
-
-/** 分条编码，避免完整数据仓库超过 V8 单字符串长度上限。 */
-export function encodeUpdate(update: Update) {
-  const header = { ...update, blobs: {}, repositories: update.repositories.map(repo => ({ ...repo, bundle: undefined })) }
-  const parts = [gzipSync(JSON.stringify({ header }) + '\n')]
-  for (const [index, repo] of update.repositories.entries()) if (repo.bundle) parts.push(gzipSync(JSON.stringify({ bundle: [index, repo.bundle] }) + '\n'))
-  for (const entry of Object.entries(update.blobs ?? {})) parts.push(gzipSync(JSON.stringify({ blob: entry }) + '\n'))
-  return Buffer.concat(parts)
-}
-
-export function decodeUpdate(compressed: Buffer): Update {
-  const bytes = gunzipSync(compressed)
-  let update: Update | undefined, offset = 0
-  while (offset < bytes.length) {
-    const end = bytes.indexOf(10, offset)
-    if (end < 0) throw new Error('增量包记录不完整')
-    const record = JSON.parse(bytes.subarray(offset, end).toString()); offset = end + 1
-    if (record.header) update = record.header
-    else if (record.bundle && update) update.repositories[record.bundle[0]].bundle = record.bundle[1]
-    else if (record.blob && update) update.blobs![record.blob[0]] = record.blob[1]
-    else throw new Error('增量包记录无效')
-  }
-  if (!update) throw new Error('增量包为空')
-  return update
 }
 
 /** 仅终止本工具启动且卡住的离线 prepare 子树，不触及平台和业务进程。 */
@@ -642,6 +616,8 @@ export function applyUpdate(target: Target, update: Update) {
 
 export function remoteUpdateSource() {
   return readFileSync(new URL('./remote-update.mts', import.meta.url), 'utf8')
+    .replace("import { decodeUpdate, encodeUpdate, type File, type Repository, type Update } from './remote-update-wire.mts'",
+      () => ["import { gzipSync, gunzipSync } from 'node:zlib'", encodeUpdate.toString(), decodeUpdate.toString()].join('\n'))
     .replace("import { createWorkspaceOperation, workspaceLocalPath, workspaceLocalRelativePath, workspaceOperationSource } from '../../host/hep-context/contracts/paths.ts'",
       () => ["import { mkdtempSync } from 'node:fs'", workspaceLocalRelativePath.toString(),
         workspaceLocalPath.toString(), workspaceOperationSource()].join('\n'))
@@ -777,7 +753,8 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
     run('tar', ['-xf', archive, '-C', buildRoot])
     const entry = platformBuildEntry(buildRoot)
     for (const path of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) symlinkSync(join(resolve(programRoot), path, 'node_modules'), join(buildRoot, path, 'node_modules'))
-    run(process.execPath, [entry.file], entry.cwd)
+    run(process.execPath, [entry.file], entry.cwd, undefined,
+      { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
     const artifacts = changedBuildArtifacts(buildRoot, state.artifacts)
     const directories = [...new Set([...changedDependencyRoots(repositories[0].files.map(file => file.path)), ...state.repairDependencies])]
     const dependencies = directories.map(directory => prepareDependencyDelta(programRoot, directory, state.dependencies[directory] ?? [], state.architecture))

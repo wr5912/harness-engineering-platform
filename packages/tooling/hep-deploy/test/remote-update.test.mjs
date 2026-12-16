@@ -295,7 +295,12 @@ function localUpdateSources(target) {
     writeFileSync(join(program, directory, '.gitignore'), 'node_modules/\nlib/\nbusiness/\n')
   }
   writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/build.mjs'), 'throw new Error("不得回退到历史平台构建入口")\n')
-  writeFileSync(join(tools, 'build/platform-bundles.mts'), `import {mkdirSync,writeFileSync} from 'node:fs';
+  writeFileSync(join(tools, 'build/platform-bundles.mts'), `import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+assert.ok(process.env.TMPDIR?.startsWith(${JSON.stringify(join(program, '.tmp/work/operation-prepare-update-'))}));
+assert.equal(process.env.TMP, process.env.TMPDIR);
+assert.equal(process.env.TEMP, process.env.TMPDIR);
 for (const directory of ['lib','business']) {mkdirSync(directory,{recursive:true});writeFileSync(directory+'/index.js','built')}
 const web = new URL('../../../../apps/web/dsh-adapter/lib/', import.meta.url)
 mkdirSync(web, {recursive:true}); writeFileSync(new URL('index.js', web), 'built')\n`)
@@ -330,6 +335,8 @@ test('本机安装目录复用增量工具，冻结提交、预演、应用和�
   assert.equal(JSON.parse(readFileSync(join(target.prefix, '.hep/state/installation.json'))).package.deployLayout, 'tooling-deploy-v1')
   assert.equal(readFileSync(join(target.dataRoot, 'config/local.json'), 'utf8'), 'private-local')
   assert.equal(updateRemote(undefined, target, ...sources), 0)
+  assert.deepEqual(readdirSync(join(program, '.tmp/work')), [])
+  assert.deepEqual(readdirSync(join(target.prefix, '.tmp/work')), [])
 })
 
 function installedActivation(target, programSource) {
