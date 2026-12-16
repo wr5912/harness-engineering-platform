@@ -141,6 +141,42 @@ export function zipExtract(archive: string, directory: string): void {
 
 const zipBootstraps = new Map<string, string>()
 
+function zipExtractionScratch(kind: 'platform' | 'agent') {
+  const scratchOwner = kind === 'agent' ? '/standalone' : ''
+  return `umask 077
+temporary_parent=
+requested=\${TMPDIR:-}
+case "$requested/" in
+  */.tmp/work/*)
+    if [ ! -d "$requested" ] || [ ! -O "$requested" ] || [ "$(realpath -e -- "$requested")" != "$requested" ]; then
+      echo '安装暂存须使用当前账户拥有的实体目录。' >&2; exit 2
+    fi
+    temporary_parent="$requested"
+    ;;
+esac
+if [ -z "$temporary_parent" ]; then
+  account=$(getent passwd "$(id -u)" | cut -d : -f 6)
+  if [[ "$account" != /* || "$account" = / ]] || [ ! -O "$account" ] || [ "$(realpath -e -- "$account")" != "$account" ]; then
+    echo '无法确认安装账户的实体主目录。' >&2; exit 2
+  fi
+  owner="$account${scratchOwner}"
+  temporary_parent="$owner/.tmp/work"
+  for directory in "$owner" "$owner/.tmp" "$temporary_parent"; do
+    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+      mkdir -m 700 -- "$directory" 2>/dev/null || [ -d "$directory" ] || exit 2
+    fi
+    if [ ! -d "$directory" ] || [ ! -O "$directory" ] || [ "$(realpath -e -- "$directory")" != "$directory" ]; then
+      echo '安装暂存路径须属于当前账户，且各级均为实体目录。' >&2; exit 2
+    fi
+  done
+fi
+scratch=$(mktemp -d -- "$temporary_parent/bootstrap-zip-XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+scratch=$(realpath -- "$scratch")
+export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
+`
+}
+
 /** 宿主 ZIP 工具只提取随包 Node；同一 Node 归档实现负责完整解包。 */
 export function writeZipInstaller(directory: string, kind: 'platform' | 'agent', programRoot?: string): void {
   const entry = zipEntry(programRoot)
@@ -166,10 +202,7 @@ if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
 fi
 archive=$(realpath -- "$2"); shift 2
 case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-scratch=$(realpath -- "$scratch")
-media="$scratch/media"
+${zipExtractionScratch(kind)}media="$scratch/media"
 bundled="$scratch/node"
 zip_member() {
   if command -v unzip >/dev/null && unzip -p "$archive" "$1" > "$2" 2>/dev/null && [ -s "$2" ]; then

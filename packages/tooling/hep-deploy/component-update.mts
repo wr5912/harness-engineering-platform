@@ -1,15 +1,13 @@
-import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { businessArtifactObject, inspectBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyWorkspaceBusinessOutputs, preparePlatformBusinessBuilds, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { componentEnvironment, immediatelyAvailableData, makeComponentExtensions, verifyBusinessCatalog, verifyBusinessImports, verifyComponentExtensions, type ExtensionOutput } from './component-artifacts.mts'
 import { inspectFrozenCompositions, materializeFrozenCompositionSources, publishFrozenCompositions, retainFrozenCompositionSources, restoreFrozenCompositions } from './frozen-compositions.mts'
-import { copyTree, readJson, run, zipCreate, zipExtract } from './fsutil.mts'
+import { assertArchiveDestination, copyTree, readJson, run, zipCreate, zipExtract } from './fsutil.mts'
 import { acquireInstallationGuard, installationLockRoot } from './installation-lock.mts'
 import { collectEntries, readManifest, sha256File, sha256Text, verifyEntries, type Manifest } from './manifest.mts'
 import { repositoryOrigin, restoreRepository } from './repository.mts'
@@ -44,20 +42,28 @@ const commitOf = (value: unknown): value is string => typeof value === 'string' 
 const digestOf = (value: unknown): value is string => typeof value === 'string' && digestPattern.test(value)
 const isComponent = (value: unknown): value is Component => components.includes(value as Component)
 
+type ComponentScratch = 'pack' | 'apply' | 'state' | 'generation' | 'extension'
+function componentScratch(root: string, operation: ComponentScratch, destination?: string) {
+  const scratch = workspaceScratchDirectory(root, 'work')
+  if (destination) assertArchiveDestination(scratch, destination)
+  return mkdtempSync(join(scratch, `operation-component-${operation}-`))
+}
+
 function syncDirectory(directory: string) {
   const fd = openSync(directory, 'r')
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 
-function durableJson(path: string, value: unknown) {
+function durableJson(root: string, path: string, value: unknown) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = `${path}.${randomUUID()}`
-  const fd = openSync(temporary, 'wx', 0o600)
+  const scratch = componentScratch(root, 'state', dirname(path))
+  const temporary = join(scratch, 'record.json')
   try {
+    const fd = openSync(temporary, 'wx', 0o600)
     try { writeFileSync(fd, JSON.stringify(value, null, 2) + '\n'); fsyncSync(fd) } finally { closeSync(fd) }
     renameSync(temporary, path)
     syncDirectory(dirname(path))
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
 }
 
 function validInstalledExtensions(extensions: unknown, generation: string) {
@@ -120,6 +126,19 @@ function restore(root: string, file: string, commit: string, origin: string) {
   restoreRepository(root, file, commit, origin, true)
 }
 
+function publishComponentArchive(staging: string, scratch: string, out: string) {
+  const temporary = join(scratch, 'component.zip')
+  const checksum = join(scratch, 'component.zip.sha256')
+  writeFileSync(temporary, '', { mode: 0o600, flag: 'wx' })
+  zipCreate(staging, temporary)
+  const sha256 = sha256File(temporary)
+  writeFileSync(checksum, `${sha256}  ${basename(out)}\n`, { mode: 0o600, flag: 'wx' })
+  linkSync(temporary, out)
+  try { linkSync(checksum, out + '.sha256') }
+  catch (error) { rmSync(out, { force: true }); throw error }
+  return sha256
+}
+
 function manifestFor(bundle: Bundle): Manifest {
   const common = { files: bundle.files }
   if (bundle.component === businessComponent) {
@@ -141,7 +160,8 @@ export async function packComponent(options: PackOptions) {
   const origin = repositoryOrigin(source)
   verifyOrigin(origin)
   const programCommit = head(program)
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-component-pack-'))
+  mkdirSync(dirname(out), { recursive: true, mode: 0o700 })
+  const temporary = componentScratch(program, 'pack', dirname(out))
   try {
     const staging = join(temporary, 'media')
     const file = join(staging, repositoryBundle)
@@ -188,15 +208,8 @@ export async function packComponent(options: PackOptions) {
     writeFileSync(join(staging, manifestName), receipt, { mode: 0o600 })
     verifyPayload(staging, manifest)
     if (head(program) !== programCommit || head(peerSource) !== peerCommit) throw new Error('打包期间平台或对仓提交变化，请重新打包')
-    mkdirSync(dirname(out), { recursive: true })
-    const partial = join(dirname(out), `.${basename(out)}.${randomUUID()}.tmp`)
-    try {
-      zipCreate(staging, partial)
-      const sha256 = sha256File(partial)
-      renameSync(partial, out)
-      writeFileSync(out + '.sha256', `${sha256}  ${basename(out)}\n`, { mode: 0o600, flag: 'wx' })
-      return { component, commit, environment, arch, archive: out, sha256, generation: sha256Text(receipt) }
-    } finally { rmSync(partial, { force: true }) }
+    const sha256 = publishComponentArchive(staging, temporary, out)
+    return { component, commit, environment, arch, archive: out, sha256, generation: sha256Text(receipt) }
   } finally { rmSync(temporary, { recursive: true, force: true }) }
 }
 
@@ -285,10 +298,10 @@ function retainGeneration(prefix: string, component: Component, record: AppliedC
     return
   }
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
-  const temporary = mkdtempSync(join(dirname(target), 'pending-'))
+  const temporary = componentScratch(prefix, 'generation', dirname(target))
   try {
     if (options.root) copyTree(options.root, join(temporary, 'media'))
-    durableJson(join(temporary, 'generation.json'), { ...record, baseline: options.baseline })
+    durableJson(prefix, join(temporary, 'generation.json'), { ...record, baseline: options.baseline })
     run('sync', ['-f', '--', temporary], { timeout: 0 })
     renameSync(temporary, target)
     syncDirectory(dirname(target))
@@ -298,7 +311,7 @@ function retainGeneration(prefix: string, component: Component, record: AppliedC
 function journalPath(prefix: string) { return join(stateRoot(prefix), 'transaction.json') }
 
 function publishComponent(prefix: string, state: Applied, component: Component, next: AppliedComponent) {
-  durableJson(pointer(prefix), { schema_version: 1, components: { ...state.components, [component]: next } })
+  durableJson(prefix, pointer(prefix), { schema_version: 1, components: { ...state.components, [component]: next } })
 }
 
 function assertCoreCompatible(repository: string, paths: string[], from: string, to: string) {
@@ -410,7 +423,7 @@ function restoreComponentArtifacts(media: Media, data: string, checkout: string)
       continue
     }
     mkdirSync(dirname(target), { recursive: true, mode: 0o755 })
-    const temporary = mkdtempSync(join(dirname(target), 'pending-'))
+    const temporary = componentScratch(data, 'extension', dirname(target))
     try {
       copyTree(source, join(temporary, 'output'))
       renameSync(join(temporary, 'output'), target)
@@ -495,7 +508,7 @@ export async function updateComponent(options: UpdateOptions) {
   assertRepository(business)
   const release = acquireInstallationGuard(installationLockRoot(prefix, data), `component-${rollback ? 'rollback' : 'update'}`, !dryRun)
   try {
-    const temporary = mkdtempSync(join(tmpdir(), 'hep-component-apply-'))
+    const temporary = componentScratch(prefix, 'apply')
     try {
       const pending = journalPath(prefix)
       if (existsSync(pending)) {
@@ -582,7 +595,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   git(repository, 'read-tree', '-n', '-m', '-u', from, to)
   if (head(repository) !== from || gitRef(repository) !== ref) throw new Error('组件分支在应用前变化')
   const transaction: Journal = { schema_version: 1, component, ref, from, to, changed, next }
-  durableJson(journalPath(prefix), transaction)
+  durableJson(prefix, journalPath(prefix), transaction)
   try { completeTransaction(prefix, data, business, transaction, media) }
   catch (error) {
     const reason = error instanceof Error ? error.message : String(error)

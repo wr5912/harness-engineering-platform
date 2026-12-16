@@ -14,14 +14,14 @@ export function registerShell(ctx: Context, assetRoot: string, startup: Platform
   ctx.provide('platformWeb', modules)
   registrationContext.connection.rpc.handle(CHANNEL, modules.dispatch)
   for (const path of ['/healthz', '/readyz']) {
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, ...(path === '/healthz' ? { auth: 'anonymous' as const } : {}), handler(req, res) {
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', handler(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return
       }
       const states = path === '/readyz' ? modules.snapshot() : undefined
       const ready = !states?.some(item => item.state === 'failed' || item.state === 'degraded')
       res.writeHead(ready ? 200 : 503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify(states ? { ready, modules: states } : { alive: true }))
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify(states ? { ready } : { alive: true }))
     } }))
   }
 }
