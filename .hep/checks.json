@@ -90,6 +90,7 @@
       "platform/test/compose-rules.test.mts",
       "platform/test/storage-gc.test.mts",
       "platform/test/storage-boundary.test.mts",
+      "platform/test/workspace-roots.test.mts",
       "platform/bootstrap/*.test.mjs",
       "runtime/adapters/dsh-web/test/*.test.mjs"
     ],
