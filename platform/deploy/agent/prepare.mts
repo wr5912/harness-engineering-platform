@@ -1,5 +1,5 @@
 import { workspaceLocalPath } from '../../paths.mts'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImageArchive, verifyImageInfo } from '../image.mts'
 import { nativeRuntimeArch, selectedRuntimeImage, type RuntimeImageRecord } from '../runtime-image.mts'
@@ -9,6 +9,7 @@ import type { Arch } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
 import { prepareSelectedBusinessBuilds } from '../business-build.mts'
+import { createWorkspaceOperation } from '../../workspace-scratch.mts'
 
 export function defaultAgentResourcesDir(input: Pick<AgentPackageInput, 'programRoot' | 'arch'>): string {
   return workspaceLocalPath(resolve(input.programRoot), 'deploy-assets', input.arch)
@@ -71,6 +72,20 @@ export function selectAgentRuntime(input: AgentPackageInput) {
     warnings: verifyImageInfo(image, { fingerprint: expected?.fingerprint }) }
 }
 
+function publishAgentResources(target: string, staged: string, previous: string): void {
+  const existing = lstatSync(target, { throwIfNoEntry: false })
+  if (!existing) { renameSync(staged, target); return }
+  if (!existing.isDirectory()) throw new Error('运行资源目标必须是普通目录')
+  renameSync(target, previous)
+  try { renameSync(staged, target) }
+  catch (error) {
+    try { renameSync(previous, target) }
+    catch (restore) { throw new AggregateError([error, restore], `运行资源回退未完成，保留备份 ${previous}`) }
+    throw error
+  }
+  rmSync(previous, { recursive: true, force: true })
+}
+
 /** 复制平台原始镜像归档，核对所选业务版本的依赖。 */
 export async function prepareAgentResources(input: AgentPackageInput, hooks: AgentPackageHooks = {}): Promise<{ resourcesDir: string; manifest: AgentResourceManifest }> {
   hooks.signal?.throwIfAborted()
@@ -78,10 +93,12 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
   if (existsSync(target) && (lstatSync(target).isSymbolicLink() || !lstatSync(target).isDirectory())) throw new Error('运行资源目标必须是普通目录')
   const { archive: existingArchive, archiveSha256, image: info, tag, role } = selectAgentRuntime(input)
   const offline = hooks.offline ?? (input.mode === 'offline')
-  await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   mkdirSync(dirname(target), { recursive: true })
-  const staging = mkdtempSync(join(dirname(target), '.prepare-'))
+  const temporary = createWorkspaceOperation(input.programRoot, 'agent-prepare', dirname(target))
+  const staging = join(temporary, 'resources')
+  const previous = join(temporary, 'previous')
   try {
+    await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
     hooks.onProgress?.({ stage: 'resources', message: '正在复用平台标准 DSH 镜像的原始归档' })
     const imageArchive = 'images/dsh-runtime.tar'
     await copyPlatformRuntimeArchive({ path: existingArchive, sha256: archiveSha256 }, join(staging, imageArchive), hooks.signal)
@@ -96,13 +113,7 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
     writeFileSync(join(staging, 'resources.json'), JSON.stringify(manifest, null, 2) + '\n')
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, info.id, archiveSha256)
-    if (existsSync(target)) {
-      const previous = `${target}.previous-${process.pid}`
-      if (existsSync(previous)) throw new Error('运行资源备份目录已存在，请先核对上次准备结果')
-      renameSync(target, previous)
-      try { renameSync(staging, target) } catch (error) { renameSync(previous, target); throw error }
-      rmSync(previous, { recursive: true, force: true })
-    } else renameSync(staging, target)
+    publishAgentResources(target, staging, previous)
     return { resourcesDir: target, manifest }
-  } finally { rmSync(staging, { recursive: true, force: true }) }
+  } finally { if (!existsSync(previous)) rmSync(temporary, { recursive: true, force: true }) }
 }

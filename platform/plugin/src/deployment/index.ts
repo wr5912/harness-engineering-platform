@@ -1,7 +1,7 @@
 import { fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,7 @@ import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { programRoot, workspaceIdentity, workspaceLocalPath } from '../workspace.ts'
 import { BUSINESS_AGENT_ID, readBusinessIdentity } from '../business-identity.ts'
 import { platformAgentArch } from '../../../deploy/agent/prepare.mts'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 
 type State = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 type Job = { id: string, agent_id: string, experiment_id: string, arch: string, mode: string, state: State, created_at: string, updated_at: string, progress?: unknown, error?: string, size?: number, sha256?: string, archive?: string, request_sha256?: string }
@@ -47,7 +48,17 @@ export function createDeployments(assetRoot: string, services: DeploymentService
     for (const secret of secrets.sort((a,b) => b.length-a.length)) text = text.split(secret).join('[已隐藏]')
     return text.replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, '[已隐藏]').slice(0, 2000)
   }
-  const save = async (job: Job) => { await mkdir(join(root, job.id), { recursive: true }); const tmp = `${statePath(job.id)}.${randomUUID()}.tmp`; await writeFile(tmp, JSON.stringify(job), { mode: 0o600 }); await rename(tmp, statePath(job.id)); services.notify?.() }
+  const save = async (job: Job) => {
+    const directory = join(root, job.id)
+    await mkdir(directory, { recursive: true })
+    const temporary = createWorkspaceOperation(assetRoot, 'agent-export-state', directory)
+    try {
+      const staged = join(temporary, 'state.json')
+      await writeFile(staged, JSON.stringify(job), { mode: 0o600 })
+      await rename(staged, statePath(job.id))
+    } finally { await rm(temporary, { recursive: true, force: true }) }
+    services.notify?.()
+  }
   async function load(id: string): Promise<Job> {
     const running = active.get(id)
     if (running) {

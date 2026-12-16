@@ -1,6 +1,6 @@
 import { workspaceLocalPath } from '../../paths.mts'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
@@ -19,6 +19,7 @@ import { copyNativeHarness, harnessDigest, standaloneManifestPaths, writeExportR
 import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
 import { deploymentRuntimeEnvironment } from '../release-config.mts'
 import { verifyDockerResourceFiles } from '../docker-resources.mts'
+import { createWorkspaceOperation } from '../../workspace-scratch.mts'
 
 export { defaultAgentResourcesDir } from './prepare.mts'
 export { agentSeed } from './seed.mts'
@@ -125,13 +126,16 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const out = resolve(input.out ?? workspaceLocalPath(input.assetRoot, 'artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
   const name = `${input.agentId}-${snapshot.candidateSha256.slice(0, 12)}-${input.arch}-${input.mode}-${randomUUID().slice(0, 8)}`
-  const stagingParent = join(out, '.staging')
-  mkdirSync(stagingParent, { recursive: true, mode: 0o700 })
-  const staging = mkdtempSync(join(stagingParent, 'agent-'))
+  const temporary = createWorkspaceOperation(input.assetRoot, 'agent-export', out)
+  const staging = join(temporary, 'bundle')
   const imagePath = runtime.archive
-  const archive = join(out, `${name}.zip`), partial = archive + '.partial'
+  const archive = join(out, `${name}.zip`), partial = join(temporary, 'agent.zip')
+  const checksum = join(temporary, 'agent.zip.sha256')
+  let archivePublished = false
+  let checksumPublished = false
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
+    mkdirSync(staging, { mode: 0o700 })
     const imageIdentity = imageArchiveIdentity(imagePath)
     if (sha256File(imagePath) !== runtime.archiveSha256) throw new Error('平台原始镜像归档在出包前已变化')
     const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, {
@@ -196,18 +200,20 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, actualImage.id, actualImage.archiveSha256)
-    renameSync(partial, archive)
+    writeFileSync(checksum, `${sha256}  ${name}.zip\n`, { mode: 0o600 })
+    linkSync(partial, archive)
+    archivePublished = true
+    linkSync(checksum, archive + '.sha256')
+    checksumPublished = true
     writeZipInstaller(out, 'agent', input.programRoot)
-    writeFileSync(archive + '.sha256', `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     writeExportRecord(input.assetRoot, name, { manifest, sourceFiles: snapshot.files, omitted: snapshot.omitted, knowledge, dependencies: audit.agentReports }, input.evidenceDir)
     result = { archive, size: statSync(archive).size, sha256, manifest }
   } catch (error) {
-    rmSync(archive, { force: true })
-    rmSync(archive + '.sha256', { force: true })
+    if (archivePublished) rmSync(archive, { force: true })
+    if (checksumPublished) rmSync(archive + '.sha256', { force: true })
     throw error
   } finally {
-    rmSync(staging, { recursive: true, force: true })
-    if (existsSync(partial)) rmSync(partial)
+    rmSync(temporary, { recursive: true, force: true })
     hooks.onProgress?.({ stage: 'cleanup', message: '本次导出的临时资产和半包已清理' })
   }
   hooks.onProgress?.({ stage: 'completed', message: '独立运行包已生成，临时资产已清理' })

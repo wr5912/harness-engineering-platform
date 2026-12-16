@@ -100,7 +100,12 @@ test('从平台归档按原字节准备离线资源并校验依赖', async t => 
   const f = fixture(t)
   const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
   rmSync(join(f.resources, manifest.image.archive))
-  const result = await prepareAgentResources(f.input)
+  const result = await prepareAgentResources(f.input, { onProgress(value) {
+    if (value.stage !== 'resources') return
+    assert.match(readdirSync(join(f.program, '.tmp/work'))[0], /^operation-agent-prepare-/)
+    assert.equal(readdirSync(f.root).some(name => name.startsWith('.prepare-')), false)
+  } })
+  assert.deepEqual(readdirSync(join(f.program, '.tmp/work')), [])
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
   assert.equal(result.manifest.image.tag, manifest.image.tag)
   assert.equal(result.manifest.image.id, manifest.image.id)
