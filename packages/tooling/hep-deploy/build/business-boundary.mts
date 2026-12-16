@@ -74,6 +74,7 @@ const roleInputs = {
     'packages/host/hep-mcp/contracts/mcp-configuration-scope.ts',
     'packages/host/hep-context/contracts/environment.ts',
     'packages/host/hep-context/contracts/config-lock.ts',
+    'packages/host/hep-context/contracts/migration-file.ts',
     'packages/host/hep-context/contracts/program-io.ts',
     'packages/host/hep-context/contracts/workspace.ts',
     'packages/host/hep-context/contracts/strict-json.ts',

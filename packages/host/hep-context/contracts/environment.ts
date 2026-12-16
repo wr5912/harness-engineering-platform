@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { defaultAssetRoot, instanceStateRoot, workspaceLocalPath } from './paths.ts'
 import { environmentSchema, validateEnvSetting, type EnvScalar } from './environment-schema.ts'
 import { openConfigLock, tryConfigLock } from './config-lock.ts'
+import { writeMigrationFile } from './migration-file.ts'
 
 export const platformEnvName = 'hep-platform.env'
 export const instanceEnvName = 'hep-instance.env'
@@ -117,8 +117,7 @@ export function explainEnvironment(configuration: ReturnType<typeof loadEnvironm
   }))
 }
 
-function writeEnv(path: string, values: EnvRecord, create = false) {
-  const temporary = `${path}.${randomUUID()}.tmp`
+function writeEnv(root: string, path: string, values: EnvRecord, create = false) {
   const previous = existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split(/\r?\n/) : ['# 由 hep config 管理的单行环境配置']
   const remaining = { ...values }
   const kept = previous.flatMap(line => {
@@ -130,11 +129,7 @@ function writeEnv(path: string, values: EnvRecord, create = false) {
     return [result]
   })
   const additional = Object.keys(remaining).sort().map(key => `${key}=${remaining[key]}`)
-  try {
-    writeFileSync(temporary, [...kept, ...additional, ''].join('\n'), { flag: 'wx', mode: 0o600 })
-    if (create) linkSync(temporary, path)
-    else renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+  writeMigrationFile(root, path, [...kept, ...additional, ''].join('\n'), 0o600, create)
 }
 
 function withEnvLock<T>(path: string, run: () => T): T {
@@ -152,7 +147,7 @@ export function ensurePlatformEnvironment(root: string, values: EnvRecord = {}) 
   const parsed = parseEnv(Object.entries(values).map(([key, value]) => `${key}=${value}`).join('\n'), 'platform', file)
   if (parsed.issues.length) throw new EnvironmentError(parsed.issues)
   mkdirSync(dirname(file), { recursive: true })
-  try { writeEnv(file, parsed.values, true); return true }
+  try { writeEnv(root, file, parsed.values, true); return true }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
     readEnv(file, 'platform', true)
@@ -166,7 +161,8 @@ export function setEnvironment(input: {
   const layer = input.instance ? 'instance' : 'platform'
   const platform = platformEnvPath(input.root)
   const install = input.instance ? readEnv(platform, 'platform') : {}
-  const path = input.instance ? instanceEnvPath(input.dataRoot ?? (install.HEP_DATA_ROOT as string | undefined) ?? defaultAssetRoot(), input.instance) : platform
+  const owner = input.instance ? input.dataRoot ?? (install.HEP_DATA_ROOT as string | undefined) ?? defaultAssetRoot() : input.root
+  const path = input.instance ? instanceEnvPath(owner, input.instance) : platform
   const pending = commandOverrides(input.entries, layer)
   return withEnvLock(path, () => {
     const current = readEnv(path, layer)
@@ -182,7 +178,7 @@ export function setEnvironment(input: {
     }
     const issues = credentialBindingIssues(updated, path)
     if (issues.length) throw new EnvironmentError(issues)
-    writeEnv(path, updated)
+    writeEnv(owner, path, updated)
     return { path, keys: Object.keys(pending) }
   })
 }

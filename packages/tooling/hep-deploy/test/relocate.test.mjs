@@ -11,7 +11,10 @@ function fixture(t, managedConfiguration = false) {
   const base = mkdtempSync(join(tmpdir(), managedConfiguration ? 'hep-relocate-' : 'hep relocate '))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const prefix = join(base, 'program'), fromDataRoot = join(base, managedConfiguration ? 'old-data' : 'old data'), dataRoot = join(base, managedConfiguration ? 'new-data' : 'new data')
-  for (const dir of [join(prefix, '.hep/state'), join(prefix, 'bin'), join(prefix, 'packages/tooling/hep-deploy/platform-support'), fromDataRoot]) mkdirSync(dir, { recursive: true })
+  for (const dir of [join(prefix, '.hep/state/config'), join(prefix, 'bin'), join(prefix, 'platform'),
+    join(prefix, 'packages/tooling/hep-deploy/platform-support'), join(base, 'platform-manager-dsh-home'), fromDataRoot]) {
+    mkdirSync(dir, { recursive: true })
+  }
   writeFileSync(join(prefix, '.hep/state/installation.json'), '{}')
   writeFileSync(join(prefix, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${fromDataRoot}'}\n`)
   writeFileSync(join(prefix, 'platform/lifecycle.mts'), 'export const managedState = () => undefined; export const ownsPort = () => false')
@@ -21,7 +24,8 @@ function fixture(t, managedConfiguration = false) {
 
 function stageEnvironment(prefix) {
   const context = 'packages/host/hep-context'
-  for (const file of ['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts', 'contracts/config-lock.ts']) {
+  for (const file of ['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts',
+    'contracts/config-lock.ts', 'contracts/migration-file.ts']) {
     const target = join(prefix, context, file)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(new URL(`../../../../${context}/${file}`, import.meta.url), target)
@@ -355,7 +359,7 @@ test('中断迁移按匹配回执恢复平台，核对原生工作区和会话�
     fs.mkdirSync(options.prefix+'/.hep/state/deploy-relocations/unfinished-backup');
     const credentials=options.dataRoot+'/.hep/state/credentials';fs.mkdirSync(credentials,{recursive:true});
     fs.writeFileSync(credentials+'/admin.json',JSON.stringify({username:'test-user',password:'test-password'}));
-    const storage=options.dataRoot+'/.hep/state/platform-home/storages';fs.mkdirSync(storage,{recursive:true});
+    const storage=${JSON.stringify(join(options.prefix, '..', 'platform-manager-dsh-home', 'storages'))};fs.mkdirSync(storage,{recursive:true});
     fs.writeFileSync(storage+'/workspace.json',JSON.stringify({global:{workspaceIds:['one']},tables:{workspaces:{one:{path:options.dataRoot}}}}));
     const server=createServer((req,res)=>{if(req.url==='/login'){res.writeHead(303,{'set-cookie':'test-session=fixture'});res.end()}else{res.setHeader('content-type','application/json');res.end(JSON.stringify({result:{ok:true,value:{items:[{sessionId:'kept',running:false}]}}}))}});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));

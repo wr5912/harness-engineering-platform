@@ -251,6 +251,7 @@ async function lifecycleFixture(t) {
     'packages/tooling/hep-deploy/build/pnpm-lock.mts', 'packages/host/hep-context/contracts/paths.ts',
     'apps/cli/package.json', 'apps/cli/paths.mts', 'apps/cli/platform.mts',
     'packages/host/hep-context/contracts/environment.ts', 'packages/host/hep-context/contracts/environment-schema.ts', 'packages/host/hep-context/contracts/config-lock.ts', 'packages/host/hep-context/contracts/model-credential.ts',
+    'packages/host/hep-context/contracts/migration-file.ts',
     'packages/host/hep-persistence-postgres/contracts/instance-registration.ts', 'packages/host/hep-context/contracts/manager-home.ts',
     'packages/host/hep-context/contracts/redaction.ts', 'packages/host/hep-context/contracts/strict-json.ts', 'packages/host/hep-context/contracts/program-io.ts',
     'packages/host/hep-assets/contracts/version-id.ts',

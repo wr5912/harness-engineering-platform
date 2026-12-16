@@ -9,6 +9,7 @@ import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath }
 import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../../../../host/hep-context/contracts/model-credential.ts'
 import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment, processBirth } from '../../platform-lifecycle.mts'
 import { isolatedWorkspace } from '../../../../../tests/support/testkit.mts'
+import { resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const project = fileURLToPath(new URL('../../../../../', import.meta.url))
 const cli = join(project, 'apps/cli/config.mts')
@@ -25,7 +26,8 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
   assert.equal(probe.stdout.trim(), 'true')
 
   const files = ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'apps/cli/config.mts',
-    ...['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts', 'contracts/config-lock.ts']
+    ...['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts', 'contracts/config-lock.ts',
+      'contracts/migration-file.ts']
       .map(file => relative + '/' + file)]
   for (const file of files) {
     const target = join(program, file)
@@ -65,16 +67,25 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
 })
 
 test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库、统计存储和预演 MCP 迁移', t => {
-  const { root, data, program, env } = isolatedWorkspace(t, 'hep-native-maintenance-')
+  const { root, env } = isolatedWorkspace(t, 'hep-native-maintenance-')
+  const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
+  for (const directory of [root, program, data, home, business]) {
+    mkdirSync(directory, { recursive: true })
+    const initialized = spawnSync('git', ['-C', directory, 'init', '-q'], { encoding: 'utf8' })
+    assert.equal(initialized.status, 0, initialized.stderr)
+  }
+  writeFileSync(join(managerWorkspace, '.manager-workspace'), '测试管理工作区\n')
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-zz-test-native-maintenance' }))
   mkdirSync(join(data, 'mcp'))
   writeFileSync(join(data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' } }))
   const options = { encoding: 'utf8', env: { ...process.env, ...env, HARNESS_PROGRAM_ROOT: project,
+    HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, HARNESS_MANAGER_DSH_HOME: home,
     HARNESS_MANAGER_WORKSPACE_ROOT: '', HARNESS_BUSINESS_AGENTS_ROOT: '',
     HEP_PYTHON: '/missing-test-python', HARNESS_PYTHON: '/missing-test-python' } }
   const run = (entry, args) => {
-    const child = spawnSync(join(project, 'platform', entry), args, options)
-    assert.equal(child.status, 0, child.stderr || child.stdout)
+    const path = entry === 'hep' ? 'apps/cli/hep' : 'packages/tooling/hep-deploy/platform-support/dsh-deploy'
+    const child = spawnSync(join(project, path), args, options)
+    assert.equal(child.status, 0, child.stderr || child.stdout || child.error?.message)
     return child.stdout
   }
   for (const args of [[], ['-h'], ['--version'], ['gc', '--help']]) assert.ok(run('hep', args).trim())
@@ -84,12 +95,8 @@ test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库�
   const dataArgs = ['--root', program, '--data-root', data]
   const evaluation = JSON.parse(run('hep', ['data', 'migrate-domain', 'evaluation', '--dry-run', ...dataArgs]))
   assert.equal(evaluation.status, 'planned')
-  const taskWorkspace = join(root, 'manager-workspace')
-  const taskData = join(taskWorkspace, 'harness-engineering-platform-data')
-  mkdirSync(taskData, { recursive: true })
-  writeFileSync(join(taskWorkspace, '.manager-workspace'), '测试管理工作区\n')
-  const tasks = JSON.parse(run('hep', ['data', 'task-files', 'open', '--data-root', taskData, '--json']))
-  assert.equal(tasks.task_root, join(taskWorkspace, '.hep/state/tasks', tasks.task_id))
+  const tasks = JSON.parse(run('hep', ['data', 'task-files', 'open', '--data-root', data, '--json']))
+  assert.equal(tasks.task_root, join(managerWorkspace, '.tmp', tasks.task_id))
   assert.match(run('hep', ['eval', 'export-decision', 'fixture', '--help']), /hep eval export-decision/)
   assert.match(run('dsh-deploy', ['--help']), /dsh-deploy/)
   const migration = JSON.parse(run('dsh-deploy', ['mcp-migrate', '--dry-run', '--json', '--program-root', program, '--data-root', data]))
@@ -110,7 +117,7 @@ test('公开平台启动预检在无 Python 时报告未初始化工作区且保
   const bin = join(root, 'fixture-tools'), cwd = join(root, 'unrelated cwd'), missing = join(root, 'missing data')
   const lockDirectory = join(program, 'packages/runtime/hep-business-runtime/adapter')
   const managerStart = join(program, 'apps/cli/manager-start.mts')
-  for (const directory of [bin, cwd, lockDirectory, dirname(managerStart)]) mkdirSync(directory, { recursive: true })
+  for (const directory of [bin, cwd, lockDirectory, dirname(managerStart), join(program, 'packages/tooling/hep-deploy')]) mkdirSync(directory, { recursive: true })
   symlinkSync(join(project, 'packages/tooling/hep-deploy/platform-support'), join(program, 'packages/tooling/hep-deploy/platform-support'), 'dir')
   symlinkSync(join(project, 'apps/cli/manager-start.mts'), managerStart)
   for (const file of ['apps/cli/package.json', 'apps/cli/paths.mts']) {
@@ -122,7 +129,9 @@ test('公开平台启动预检在无 Python 时报告未初始化工作区且保
   const lockBytes = readFileSync(join(project, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'))
   const lock = JSON.parse(lockBytes)
   writeFileSync(join(lockDirectory, 'source.lock.json'), lockBytes)
-  for (const tool of ['bash', 'dirname', 'uname', 'readlink', 'realpath']) symlinkSync('/usr/bin/' + tool, join(bin, tool))
+  for (const tool of ['bash', 'dirname', 'uname', 'readlink', 'realpath', 'mkdir', 'mktemp', 'flock']) {
+    symlinkSync('/usr/bin/' + tool, join(bin, tool))
+  }
   const trace = join(root, 'unexpected-tool-call')
   for (const [tool, version] of [
     ['git', 'git version 2.40.0'], ['dsh', lock.cli_version], ['pnpm', lock.package_manager.split('@').at(-1)],
@@ -130,8 +139,9 @@ test('公开平台启动预检在无 Python 时报告未初始化工作区且保
     const versionArgs = tool === 'git'
       ? '[ "$#" -eq 3 ] && [ "$1" = -c ] && [ "$2" = core.hooksPath=/dev/null ] && [ "$3" = --version ]'
       : '[ "$#" -eq 1 ] && [ "$1" = --version ]'
+    const gitIdentity = tool === 'git' ? 'if [ "${1:-}" = -C ]; then exec /usr/bin/git "$@"; fi\n' : ''
     writeFileSync(join(bin, tool), `#!/bin/sh
-if ${versionArgs}; then
+${gitIdentity}if ${versionArgs}; then
   printf '%s\\n' '${version}'
   exit 0
 fi
@@ -153,14 +163,17 @@ exit 91
   assert.equal(expected.asset_root, missing)
   assert.equal(expected.base_url, 'http://127.0.0.1:18731/hep/')
   assert.equal(expected.public_url, url)
-  const run = (entry, command) => spawnSync(join(project, 'platform', entry), [...command, 'start', ...args], options)
+  const run = (entry, command) => {
+    const path = entry === 'hep' ? 'apps/cli/hep' : 'packages/tooling/hep-deploy/platform-support/dsh-platform'
+    return spawnSync(join(project, path), [...command, 'start', ...args], options)
+  }
   for (const [entry, command] of [['hep', ['platform']], ['dsh-platform', []]]) {
     const preview = run(entry, command)
     assert.equal(preview.status, 0, preview.stderr || preview.stdout)
     assert.deepEqual(JSON.parse(preview.stdout), { ...expected, node_heap_mb: 8192 })
   }
 
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\nif [ "${1:-}" = -C ]; then exec /usr/bin/git "$@"; fi\nexit 1\n', { mode: 0o755 })
   const rejected = run('hep', ['platform'])
   assert.equal(rejected.status, 78, rejected.stderr || rejected.stdout)
   assert.match(rejected.stderr, /启动依赖不可用：git/u)
@@ -190,6 +203,7 @@ test('单行 env 拒绝非法、越权和重复项，诊断只含字段及来源
 test('安装默认环境保留已有配置与注释，CLI 修改验证后原子持久化', t => {
   const { root, run } = workspace(t)
   assert.equal(ensurePlatformEnvironment(root, { HEP_PLATFORM_PORT: 19992 }), true)
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
   const path = platformEnvPath(root)
   writeFileSync(path, '# 现场记录\nHEP_PLATFORM_PORT=19992\n')
   assert.equal(ensurePlatformEnvironment(root, { HEP_PLATFORM_PORT: 19995 }), false)
@@ -335,7 +349,7 @@ test('管理进程再启动会重新解析受管凭据并保留显式原生环�
 })
 
 test('explain 按 schema、安装、实例和单次命令给出来源，实例只持久化不同项', t => {
-  const { root, stateRoot, run } = workspace(t)
+  const { root, dataRoot, stateRoot, run } = workspace(t)
   assert.equal(ensurePlatformEnvironment(root, {
     HEP_LLM_MODEL: 'installed-model', HEP_LLM_API_KEY_FILE: '/run/secrets/model', HEP_LLM_API_KEY_PROVIDER: 'sample-provider', HEP_DATABASE_URL_FILE: '/run/secrets/db',
   }), true)
@@ -349,6 +363,7 @@ test('explain 按 schema、安装、实例和单次命令给出来源，实例�
   assert.doesNotMatch(defaults.stdout, /\/run\/secrets\//)
 
   assert.equal(run('set', 'HEP_LLM_MODEL=instance-model', 'HEP_INSTANCE_BIND=127.0.0.1', '--instance', 'sample').status, 0)
+  assert.deepEqual(readdirSync(join(dataRoot, '.tmp/work')), [])
   const path = join(stateRoot, 'sample', 'hep-instance.env'), previous = readFileSync(path, 'utf8')
   assert.doesNotMatch(previous, /HEP_INSTANCE_BIND/)
   const temporary = run('explain', '--instance', 'sample', '--set', 'HEP_LLM_MODEL=one-time')

@@ -51,6 +51,7 @@ test('冻结程序从公开源读取文件登记，同一函数可由冷宿主�
     'packages/host/hep-context/contracts/strict-json.ts',
     'packages/host/hep-context/contracts/program-io.ts',
     'packages/host/hep-context/contracts/environment.ts', 'packages/host/hep-context/contracts/environment-schema.ts', 'packages/host/hep-context/contracts/config-lock.ts',
+    'packages/host/hep-context/contracts/migration-file.ts',
   ]
   for (const path of programFiles) {
     const destination = join(f.program, path)
@@ -88,8 +89,8 @@ test('PG 登记按指定程序选择后端，保留数据根与注入 reader 的
   const f = fixture(t)
   t.mock.property(process, 'env', f.env)
   const pgProgram = join(f.root, 'configured-program')
-  mkdirSync(join(pgProgram, 'config'), { recursive: true })
   const config = join(pgProgram, '.hep/state/config/hep-platform.env')
+  mkdirSync(dirname(config), { recursive: true })
   writeFileSync(config, 'HEP_INSTANCE_PG_ENABLED=true\n')
   assert.equal(postgresInstanceRegistry(f.program), false)
   assert.equal(postgresInstanceRegistry(pgProgram), true)
