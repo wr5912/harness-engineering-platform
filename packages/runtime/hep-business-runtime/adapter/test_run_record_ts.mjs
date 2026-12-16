@@ -6,11 +6,16 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { currentHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
+import { declaredBusinessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
 import { candidateDigest, digest, externalTreeDigest, sortedJson, validateEvidenceRef } from './run-record-files.mts'
 import { assertDirectModelAvailable, modelPolicy } from './run-record-policy.mts'
 
 const program = resolve(import.meta.dirname, '../../../..')
 const cli = join(import.meta.dirname, 'run-record.mts')
+const adjacentData = join(program, '../manager-workspace/harness-engineering-platform-data')
+const business = declaredBusinessAgentsRoot(process.env.HARNESS_ASSET_ROOT ?? adjacentData) ?? join(adjacentData, '../business-agents')
+const nativeHarnessSchema = join(business, currentHarnessContractPath)
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const runId = () => 'run-' + randomUUID()
 const source = 'business:zz-test-run'
@@ -208,16 +213,12 @@ test('Run CLI freezes original bytes, validates evidence, serializes repeated tr
   assert.match(fx.call(['record', '--run', id, '-'], JSON.stringify(trial(id, { trial_id: 'later' }))).stderr, /finalized Run/)
 })
 
-test('原生 Harness 可省略项目种子，Run 仍冻结插件和外部输入', t => {
+test('原生 Harness 可省略项目种子，Run 仍冻结插件和外部输入',
+  { skip: !existsSync(nativeHarnessSchema) && '该跨仓回归需要检出业务仓资产合同' }, t => {
   const fx = fixture(t), id = runId(), run = fx.directory(id)
   const profile = 'dsh-home/profiles/web', bundle = profile + '/harness-bundle'
   rmSync(join(fx.agent, 'dsh'), { recursive: true })
-  write(dirname(dirname(fx.agent)), 'contract/asset-contract.v3.schema.json', JSON.stringify({
-    $schema: 'https://json-schema.org/draft/2020-12/schema',
-    $id: 'https://schemas.hep-lab.invalid/business/asset-contract/3.0.0/schema.json',
-    $defs: { harness: { type: 'object', required: ['schema_version', 'agent', 'loadable_assets'],
-      properties: { schema_version: { const: '3.0' }, agent: { type: 'object' }, loadable_assets: { type: 'object' } } } },
-  }))
+  write(dirname(dirname(fx.agent)), currentHarnessContractPath, readFileSync(nativeHarnessSchema))
   write(fx.agent, 'harness.yaml', "schema_version: '3.0'\nagent: {id: zz-test-run}\nloadable_assets: {home: dsh-home, profile: web, preset_id: zz-test-run}\n")
   write(fx.agent, 'dsh-home/AGENTS.md', '原生评测。\n')
   const name = 'zz-test-run-bundle'

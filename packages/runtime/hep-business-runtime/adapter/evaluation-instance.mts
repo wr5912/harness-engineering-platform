@@ -455,8 +455,8 @@ function runtimeMountRegistration(contract: Json, body: ReturnType<typeof frozen
     project_workspace_persistent: Boolean(body.project),
     ...(body.project ? { project_workspace_host: body.project, project_workspace_host_sha256: 'sha256:' + createHash('sha256').update(body.project).digest('hex') } : {}),
     ...(!analysis && contract.harness_runtime ? { harness_runtime: contract.harness_runtime, candidate_source_root: contract.candidate_source_root } : {}),
-    ...(!analysis && contract.native_home ? { native_home: contract.native_home } : {}),
-    ...(contract.harness_schema_version ? { harness_schema_version: contract.harness_schema_version } : {}),
+    native_home: analysis ? undefined : contract.native_home,
+    harness_schema_version: contract.harness_schema_version,
     ...(contract.runtime_temporary_directory ? { runtime_temporary_directory: contract.runtime_temporary_directory } : {}),
     context_mounts: [], ...(!analysis && contract.asset_dependencies ? { asset_dependencies: contract.asset_dependencies } : {}),
     ...(contract.native_mcp ? { native_mcp: true } : {}),
@@ -665,8 +665,7 @@ async function accessUrl(repo: string, name: string, directory: string, manifest
   if (manifest.business_control) {
     const state = JSON.parse(node('business.ts', ['--check-entry', repo, manifest.agent_id, name]))
     if (state.ready !== true || typeof state.url !== 'string') {
-      const detail = typeof state.detail === 'string' ? '：' + redactText(state.detail) : ''
-      throw new Error('无法确认评测实例业务网关入口' + detail)
+      throw new Error('无法确认评测实例业务网关入口：' + redactText(String(state.detail ?? '未收到检查详情')))
     }
     return state.url
   }

@@ -123,6 +123,7 @@
         ".git": "Git",
         ".hep/hooks": "Git 检查钩子",
         ".hep/state/artifacts": "文件制品管理",
+        ".hep/state/backups/postgres": "PostgreSQL 备份与恢复回执",
         ".hep/state/business-control": "业务控制的本机运行资料",
         ".hep/state/config-locks": "配置保存互斥锁",
         ".hep/state/evaluation-staging/<run-id>": "评测 Run 封存前的可恢复记录",
