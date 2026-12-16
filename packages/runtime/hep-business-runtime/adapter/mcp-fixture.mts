@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { nativeHarnessBundle } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { nativeHarnessBundle, nativeHarnessHome } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { dataPath } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { validateMcpFixture } from '../../../host/hep-evaluation/contracts/mcp-fixture.ts'
 import { nativePatchSchema, projectNativeMcpServer } from './native-mcp-seed.mts'
@@ -15,8 +15,9 @@ export function readMcpFixtureServers(candidate: string) {
   const yaml = yamlLibrary(), schema = nativePatchSchema(yaml)
   const harness = yaml.load(readFileSync(join(candidate, 'harness.yaml'), 'utf8'))
   const assets = harness.loadable_assets
-  const paths = harness.schema_version === '2.0'
-    ? [`${nativeHarnessBundle(assets.profile)}/cordis.patch.yml`, `dsh/profiles/${assets.profile}/cordis.patch.yml`]
+  const home = nativeHarnessHome(harness.schema_version)
+  const paths = home
+    ? [`${nativeHarnessBundle(assets.profile, home)}/cordis.patch.yml`, `${home}/profiles/${assets.profile}/cordis.patch.yml`]
     : ['dsh/managed/web-profile.seed.patch.yml', assets.profile_patch]
   let servers: any[] | undefined
   for (const path of [...new Set(paths)]) {

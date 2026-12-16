@@ -1,9 +1,10 @@
 import { bindPlatformEntry } from '../../../host/hep-context/contracts/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { projectMcpFixture, renderMcpFixtureCompose } from './mcp-fixture.mts'
@@ -11,9 +12,19 @@ import { validateMcpFixture } from '../../../host/hep-evaluation/contracts/mcp-f
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
+test.beforeEach(() => {
+  const plugin = join(process.env.HARNESS_PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support/plugin')
+  mkdirSync(plugin, { recursive: true })
+  const dependencies = fileURLToPath(new URL('../../../tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url))
+  symlinkSync(dependencies, join(plugin, 'node_modules'), 'dir')
+})
 
 const yaml = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('js-yaml')
-const write = (root, path, text) => { mkdirSync(join(root, path, '../../../../runtime/adapters'), { recursive: true }); writeFileSync(join(root, path), text) }
+const write = (root, path, text) => {
+  const file = join(root, path)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, text)
+}
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'mcp-fixture-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -22,6 +33,16 @@ function fixture(t) {
   return { candidate, data: join(root, 'data') }
 }
 const mapping = { schema_version: 1, mode: 'mock', connections: [{ server_id: 'readonly', original_url: 'http://old.test/mcp', url: 'http://127.0.0.1:53001/mcp/', enabled: true }] }
+
+test('原生 v3 只从 dsh-home 的固定 Profile 读取 Mock 连接来源', t => {
+  const { candidate } = fixture(t)
+  const original = readFileSync(join(candidate, 'dsh/managed/web-profile.seed.patch.yml'), 'utf8')
+  write(candidate, 'harness.yaml', "schema_version: '3.0'\nloadable_assets: {profile: web, home: dsh-home}\n")
+  write(candidate, 'dsh/managed/web-profile.seed.patch.yml', '- id: legacy\n')
+  write(candidate, 'dsh-home/profiles/web/cordis.patch.yml', original)
+  const projected = projectMcpFixture(candidate, Buffer.from(JSON.stringify(mapping)))
+  assert.equal(yaml.load(projected.patch)[0].config.servers[0].url, mapping.connections[0].url)
+})
 
 test('Mock 连接映射只改变目标和显式启用状态，保留公开工具名与原来源字节', t => {
   const f = fixture(t), before = readFileSync(join(f.candidate, 'dsh/managed/web-profile.seed.patch.yml'))
