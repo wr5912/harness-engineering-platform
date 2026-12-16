@@ -11,10 +11,39 @@ import test from 'node:test'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { createStore, databaseUrlFile, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
-import { gatewayProjectionPath } from '../../../packages/host/hep-instances/contracts/route-projection.ts'
+import { gatewayProjectionPath, readGatewayProjection } from '../../../packages/host/hep-instances/contracts/route-projection.ts'
 
 const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 const cli = fileURLToPath(new URL('../../../apps/cli/hep.mts', import.meta.url))
+const instanceIo = fileURLToPath(new URL('../../../apps/cli/instance-io.mts', import.meta.url))
+
+function verifyEvaluationAssetLoad(configuration, data, workspace) {
+  const name = 'zz-test-evaluation-receipt', instanceId = 'a'.repeat(32), generation = 'web-generation'
+  const registration = { name, asset_root: data, workspace_id: workspace, agent_id: 'fixture-agent', profile: 'web',
+    source_id: 'business:fixture-agent', instance_id: instanceId, purpose: 'eval', status: 'running', port: 18221,
+    route_ready: true, web_base_path: '/evaluation/', business_control: {
+      origin: 'http://127.0.0.1:18221', runtime_generation: generation, source_digest: 'sha256:' + '2'.repeat(64),
+      access_mode: 'anonymous', identity_mode: 'development',
+    } }
+  const receipt = { source_id: registration.source_id, loaded_at: '2026-12-16T00:00:00.000Z' }
+  const invoke = (command, input, ...extra) => spawnSync(process.execPath, [instanceIo, command, configuration, data, name, ...extra],
+    { input: input && JSON.stringify(input), encoding: 'utf8', timeout: 10_000 })
+  const created = invoke('create', registration)
+  assert.equal(created.status, 0, created.error?.message || created.stderr)
+  const projection = readGatewayProjection(data)
+  for (const [id, version] of [[instanceId, 'previous-generation'], ['b'.repeat(32), generation]]) {
+    const stale = invoke('record-evaluation-asset-load', { instanceId: id, receipt }, version)
+    assert.equal(stale.status, 1, stale.stdout || stale.error?.message)
+    assert.match(stale.stderr, /登记或运行代次已变化/)
+  }
+  const stored = invoke('record-evaluation-asset-load', { instanceId, receipt }, generation)
+  assert.equal(stored.status, 0, stored.error?.message || stored.stderr)
+  assert.deepEqual(JSON.parse(stored.stdout), { recorded: true })
+  const current = invoke('read')
+  assert.equal(current.status, 0, current.error?.message || current.stderr)
+  assert.deepEqual(JSON.parse(current.stdout), { ...registration, asset_load: receipt })
+  assert.deepEqual(readGatewayProjection(data), projection)
+}
 
 export async function verifyInstanceCutover({ admin, adminFile, appFile, postgresImage }) {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-cutover-'))
@@ -166,6 +195,8 @@ export async function verifyInstanceCutover({ admin, adminFile, appFile, postgre
       await sql.raw('drop trigger if exists fixture_fail_instance_approval on hep.audit_events').execute(admin)
       await sql.raw('drop function hep.fixture_fail_instance_approval()').execute(admin)
     }
+    setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_INSTANCE_PG_ENABLED=true'] })
+    verifyEvaluationAssetLoad(root, current.data, current.id)
     return { workspace: current.id, sourceDigest: digest, backupSha256: own.sha256, backupAuditId: events[0].backup,
       auditOutcomes: events.map(event => event.outcome), recoveredProjection: restored.cache }
   } finally {

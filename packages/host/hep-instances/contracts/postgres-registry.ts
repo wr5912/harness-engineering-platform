@@ -4,7 +4,7 @@ import type { InstancePayload } from '@harness-engineering-platform/hep-persiste
 import { activateInstanceDatabase, importInstances, reconcileInstanceRegistrations, type InstanceCutover }
   from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
-import { confirmInstanceLifecycle, deleteInstanceRegistration, refreshInstanceGatewayProjection, replaceSdkInstance, saveInstance,
+import { confirmInstanceLifecycle, deleteInstanceRegistration, recordEvaluationAssetLoad, refreshInstanceGatewayProjection, replaceSdkInstance, saveInstance,
   type InstanceLifecycleStatus, type InstanceProjections } from '@harness-engineering-platform/hep-persistence-postgres/instance-mutations'
 import { gatewayProjectionPath, readGatewayProjection } from './route-projection.ts'
 import { invalidateGatewayProjection, projectedRegistration, writeGatewayProjection } from './route-projection-write.ts'
@@ -38,6 +38,7 @@ export function createPostgresRegistry(programRoot: string) {
     saveInstance: (dataRoot: string, urlFile: string, payload: InstancePayload, expectedGeneration?: string) =>
       saveInstance(dataRoot, urlFile, payload, projections, expectedGeneration),
     replaceSdkInstance,
+    recordEvaluationAssetLoad,
     confirmInstanceLifecycle: (dataRoot: string, urlFile: string, name: string, status: InstanceLifecycleStatus, generation?: string) =>
       confirmInstanceLifecycle(dataRoot, urlFile, name, status, projections, generation),
     deleteInstanceRegistration: (dataRoot: string, urlFile: string, name: string, options?: { alreadyCommitted?: boolean }) =>

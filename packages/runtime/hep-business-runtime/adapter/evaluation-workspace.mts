@@ -181,6 +181,19 @@ export class InstanceRegistry {
     if (this.postgres) this.call('confirm', basename(directory), { status }, generation)
   }
 
+  recordEvaluationAssetLoad(directory: string, instanceId: string, receipt: Record<string, unknown>, generation?: string) {
+    if (this.postgres) {
+      this.call('record-evaluation-asset-load', basename(directory), { instanceId, receipt }, generation)
+      return
+    }
+    const current = this.read(directory)
+    if (current.purpose !== 'eval' || current.status !== 'running' || current.instance_id !== instanceId
+      || current.source_id !== receipt.source_id || current.business_control?.runtime_generation !== generation) {
+      throw new Error('评测实例登记或运行代次已变化，未写入资产回执')
+    }
+    this.write(directory, { ...current, asset_load: receipt })
+  }
+
   list(): Record<string, Record<string, any>> {
     if (!this.postgres) throw new Error('当前实例登记使用文件状态')
     const records: Array<Record<string, any>> = JSON.parse(this.call('list').toString())

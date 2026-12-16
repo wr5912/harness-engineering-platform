@@ -34,6 +34,13 @@ async function registrationOperation(command: string, dataRoot: string, url: str
     }
     case 'write':
     case 'create': return persistRegistration(command, dataRoot, url, name, generation)
+    case 'record-evaluation-asset-load': {
+      if (!name) throw new Error('缺少实例名称')
+      const { recordEvaluationAssetLoad } = await loadProgramInstanceBackend(installedProgram, 'registry', { requireDeclaredEntry: true })
+      const { instanceId, receipt } = JSON.parse(readFileSync(0, 'utf8'))
+      await recordEvaluationAssetLoad(dataRoot, url, name, instanceId, receipt, generation)
+      return { recorded: true }
+    }
     case 'replace-sdk': return replaceSdkRegistration(dataRoot, url, name, generation)
     case 'delete':
     case 'finish-delete': {

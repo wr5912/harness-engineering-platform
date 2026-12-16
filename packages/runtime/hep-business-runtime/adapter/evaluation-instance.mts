@@ -509,9 +509,7 @@ async function startConfiguredInstance(repo: string, registry: InstanceRegistry,
   if (expected) {
     startupStage(progress, 'asset-verification')
     const loaded = await verifyAssets(repo, name, project, directory, contract, manifest, container, expected)
-    const current = registry.read(directory)
-    if (current.instance_id !== manifest.instance_id) throw new Error('评测实例登记在启动期间已改变')
-    registry.write(directory, { ...current, asset_load: loaded }, business?.runtime_generation)
+    registry.recordEvaluationAssetLoad(directory, manifest.instance_id, loaded, business?.runtime_generation)
     assetStatus = { status: 'current', current_digest: expected.digest, loaded }
   }
   return { gateway, assetStatus }

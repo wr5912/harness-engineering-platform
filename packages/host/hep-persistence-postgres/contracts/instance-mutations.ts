@@ -171,6 +171,25 @@ export async function confirmInstanceLifecycle(dataRoot: string, urlFile: string
   if (routeChanged) await refreshAfterMutation(dataRoot, urlFile, projections)
 }
 
+export async function recordEvaluationAssetLoad(dataRoot: string, urlFile: string, name: string, instanceId: string,
+  receipt: InstancePayload, generation?: string) {
+  if (!isInstanceName(name) || typeof instanceId !== 'string' || !/^[a-f0-9]{32}$/.test(instanceId)
+    || typeof receipt?.source_id !== 'string') throw new Error('评测实例资产回执无效')
+  return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    const { rows } = await sql<{ id: string }>`update hep.instances set updated_at = now(),
+      payload = payload || jsonb_build_object('asset_load', ${JSON.stringify(receipt)}::jsonb)
+      where workspace_id = ${workspace.id} and name = ${name} and deleted_at is null and status = 'running'
+        and payload->>'purpose' = 'eval' and payload->>'instance_id' = ${instanceId}
+        and payload->>'source_id' = ${receipt.source_id}
+        and (payload->'business_control'->>'runtime_generation') is not distinct from ${generation ?? null}::text
+      returning id`.execute(transaction)
+    const id = rows[0]?.id
+    if (!id) throw new Error('评测实例登记或运行代次已变化，未写入资产回执')
+    await sql`insert into hep.instance_events (id, instance_id, kind, payload)
+      values (${randomUUID()}, ${id}, 'asset_load_recorded', jsonb_build_object('source_id', ${receipt.source_id}::text))`.execute(transaction)
+  }))
+}
+
 async function refreshAfterMutation(dataRoot: string, urlFile: string, projections: InstanceProjections,
   routeChanged = true, businessProjection = false) {
   const tasks: Array<{ name: string; work: Promise<unknown> }> = []
