@@ -11,8 +11,7 @@ type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'work
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 
-export function createWorkspaceOperation(root: string, operation: Operation, destination?: string): string {
-  if (!/^[a-z0-9-]+$/.test(operation)) throw new Error('操作暂存标识无效')
+export function workspaceScratchDirectory(root: string): string {
   let directory = realpathSync(root)
   for (const part of ['.tmp', 'work']) {
     directory = join(directory, part)
@@ -22,6 +21,12 @@ export function createWorkspaceOperation(root: string, operation: Operation, des
       throw new Error(`工作区暂存路径须为实体目录：${directory}`)
     }
   }
+  return directory
+}
+
+export function createWorkspaceOperation(root: string, operation: Operation, destination?: string): string {
+  if (!/^[a-z0-9-]+$/.test(operation)) throw new Error('操作暂存标识无效')
+  const directory = workspaceScratchDirectory(root)
   if (destination && statSync(destination).dev !== statSync(directory).dev) {
     throw new Error(`发布目录与工作区 .tmp 须在同一文件系统：${destination}`)
   }

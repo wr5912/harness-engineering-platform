@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner } from '../lifecycle.mts'
 import { workspaceIdentity, instanceContainerName, workspaceLocalPath, workspaceOwnsCwd, workspaceOwnsInstance, mcpLocalPath } from '../plugin/src/workspace.ts'
 import { managerHome } from '../manager-home.mts'
+import { createWorkspaceOperation, workspaceScratchDirectory } from '../workspace-scratch.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { redactText } from '../plugin/src/redact.ts'
 import { readInstanceRegistration } from '../store/registration.mts'
@@ -51,14 +52,17 @@ function scopedTarget(options: UpdateOptions) {
   const scope = options.clientOnly ? 'client' : options.preparedArtifact?.scope
   return scope && scope !== 'extension' ? join(options.programRoot, 'platform/plugin/lib', scopedFiles[scope]) : undefined
 }
-function atomic(path: string, value: string | Uint8Array, mode = 0o644, beforeRename?: () => void) {
-  mkdirSync(dirname(path), { recursive: true })
-  const temporary = `${path}.update-${process.pid}-${randomUUID()}`
+function atomic(workspaceRoot: string, path: string, value: string | Uint8Array, mode: number, beforeRename?: () => void) {
+  const parent = dirname(path)
+  mkdirSync(parent, { recursive: true })
+  const staging = createWorkspaceOperation(workspaceRoot, 'write', parent)
+  const temporary = join(staging, 'content')
   try {
-    writeFileSync(temporary, value, { mode })
-    if (beforeRename) { chmodSync(temporary, mode); beforeRename() }
+    writeFileSync(temporary, value, { flag: 'wx', mode })
+    chmodSync(temporary, mode)
+    beforeRename?.()
     renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 function files(path: string): string[] {
   if (!existsSync(path)) return []
@@ -488,6 +492,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
   let stopped = false, applied = false
   let reloadMcpManager: (() => Promise<void>) | undefined
   const backups: Array<{ target: string; path: string; mode: number; existed: boolean }> = []
+  const workspaceRoot = extensionPlan ? options.dataRoot : options.programRoot
   const writtenBusinessTargets = new Set<string>()
   const verifyApplication = async () => {
     const verified = await services.verify(options)
@@ -537,6 +542,11 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     report.activation = businessRuntime ? 'next-instance-reload' : clientOnly || reloadMcpManager ? 'native-hmr' : workerOnly ? 'next-sdk-operation' : 'managed-restart'
     for (const [index, entry] of changed.entries()) {
       const existed = existsSync(entry.target), path = join(stage, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
+      let parent = dirname(entry.target)
+      while (!existsSync(parent)) parent = dirname(parent)
+      if (statSync(parent).dev !== statSync(workspaceScratchDirectory(workspaceRoot)).dev) {
+        throw new Error(`更新目标与所属工作区 .tmp 必须位于同一文件系统：${entry.target}`)
+      }
       if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }
       backups.push({ target: entry.target, path, mode, existed })
     }
@@ -553,7 +563,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       for (const [index, entry] of changed.entries()) {
         const bytes = readFileSync(entry.source), candidate = businessPlan.after[entry.target]!
         if (hash(bytes) !== candidate) throw new Error('写入前业务 Runtime 暂存制品摘要变化，未应用')
-        atomic(entry.target, bytes, backups[index].mode, () => {
+        atomic(workspaceRoot, entry.target, bytes, backups[index].mode, () => {
           if (!matchesBusinessSource() || !matchesBusinessRuntime(expected) || (statSync(entry.target).mode & 0o777) !== backups[index].mode) {
             throw new Error('写入前业务 Runtime 来源、现用制品或依赖投影发生变化')
           }
@@ -564,7 +574,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       }
     } else {
       applied = true
-      for (const entry of changed) atomic(entry.target, readFileSync(entry.source), backups.find(item => item.target === entry.target)!.mode)
+      for (const entry of changed) atomic(workspaceRoot, entry.target, readFileSync(entry.source), backups.find(item => item.target === entry.target)!.mode)
     }
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'candidate')
     await reloadMcpManager?.()
@@ -606,7 +616,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
               if (businessRuntimeSha(backup.target) === businessPlan.before[backup.target]) continue
               const bytes = readFileSync(backup.path)
               if (hash(bytes) !== businessPlan.before[backup.target]) throw new Error('业务 Runtime 备份摘要不符')
-              atomic(backup.target, bytes, backup.mode, () => {
+              atomic(workspaceRoot, backup.target, bytes, backup.mode, () => {
                 if (businessRuntimeSha(backup.target) !== businessPlan.after[backup.target]
                   || (statSync(backup.target).mode & 0o777) !== backup.mode) throw new Error('业务 Runtime 制品或依赖投影已被并行替换')
               })
@@ -623,7 +633,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
             verifyExtensionRollback(extensionPlan)
             if (extensionPlan.updates.some(item => sha(backups.find(backup => backup.target === item.path)!.path) !== hash(item.before))) throw new Error('扩展装载记录备份摘要不符，未恢复')
           }
-          for (const backup of backups) if (backup.existed) atomic(backup.target, readFileSync(backup.path), backup.mode); else rmSync(backup.target, { force: true })
+          for (const backup of backups) if (backup.existed) atomic(workspaceRoot, backup.target, readFileSync(backup.path), backup.mode); else rmSync(backup.target, { force: true })
           if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
           await reloadMcpManager?.()
           if (stopped) { await services.lifecycle('restore', options, observed); stopped = false }

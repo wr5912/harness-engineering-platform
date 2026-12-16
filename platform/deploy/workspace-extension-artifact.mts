@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { managerHome } from '../manager-home.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 
 export const extensionReadyTimeout = 600_000
 const cachePath = '.hep/state/mcp/build-cache'
@@ -77,7 +78,7 @@ export function planWorkspaceExtension(programRoot: string, dataRoot: string, en
     { path: sources, before: sourceText, next: candidateDigest === previousDigest ? sourceText : JSON.stringify(source, null, 2) + '\n' },
   ]
   const identity = { id: artifact.extensionId, previousDigest, candidateDigest, previousDir, targetDir, baseSha256: previous.sha256, candidateSha256: candidate.sha256 }
-  return { identity, updates, previousDir, candidateDir, cache, programRoot, candidate }
+  return { identity, updates, previousDir, candidateDir, cache, dataRoot, programRoot, candidate }
 }
 export type ExtensionPlan = ReturnType<typeof planWorkspaceExtension>
 
@@ -113,16 +114,22 @@ export function installWorkspaceExtension(plan: ExtensionPlan) {
   directory(plan.cache)
   const candidate = readArtifact(plan.candidateDir)
   if (candidate.sha256 !== candidateSha256 || !candidate.manifest.equals(plan.candidate.manifest)) throw new Error('候选扩展制品在准备期间变化')
-  try { mkdirSync(targetDir, { mode: 0o700 }) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  const verifyExisting = () => {
     const existing = readArtifact(targetDir)
     if (existing.sha256 !== candidateSha256 || !existing.manifest.equals(candidate.manifest)) throw new Error('候选扩展缓存已有不同制品，未覆盖')
     checkDependencies(targetDir, plan.programRoot)
-    return
   }
-  directory(targetDir)
-  writeFileSync(join(targetDir, 'plugin.js'), candidate.code, { mode: 0o600, flag: 'wx' })
-  writeFileSync(join(targetDir, 'package.json'), candidate.manifest, { mode: 0o600, flag: 'wx' })
-  symlinkSync(join(plan.programRoot, 'platform/plugin/node_modules'), join(targetDir, 'node_modules'), 'dir')
+  if (lstatSync(targetDir, { throwIfNoEntry: false })) return verifyExisting()
+  const staging = createWorkspaceOperation(plan.dataRoot, 'write', plan.cache)
+  try {
+    writeFileSync(join(staging, 'plugin.js'), candidate.code, { mode: 0o600, flag: 'wx' })
+    writeFileSync(join(staging, 'package.json'), candidate.manifest, { mode: 0o600, flag: 'wx' })
+    symlinkSync(join(plan.programRoot, 'platform/plugin/node_modules'), join(staging, 'node_modules'), 'dir')
+    checkDependencies(staging, plan.programRoot)
+    try { renameSync(staging, targetDir) }
+    catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      verifyExisting()
+    }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }

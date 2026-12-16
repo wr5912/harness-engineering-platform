@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -12,10 +12,13 @@ import { sha256File } from '../manifest.mts'
 import { readUpdateActivity, updatePlatform } from '../update.mts'
 import { managedState, processBirth, restoreManagedProcess } from '../../lifecycle.mts'
 import { createCompositionExecutionStore } from '../../plugin/src/mcp/execution-receipts.ts'
+import { workspaceScratchDirectory } from '../../workspace-scratch.mts'
+
+const sourceProgram = fileURLToPath(new URL('../../../', import.meta.url))
 
 function fixture(t, { target = 'index.js', initialBusy = [], afterBuildBusy = [], failBuild = false, conflict = false, failVerify = false } = {}) {
-  const base = resolve('.hep/state/deploy-update-tests'); mkdirSync(base, { recursive: true })
-  const programRoot = mkdtempSync(join(base, 'case-')), dataRoot = join(programRoot, 'data')
+  const base = workspaceScratchDirectory(sourceProgram)
+  const programRoot = mkdtempSync(join(base, 'test-deploy-update-')), dataRoot = join(programRoot, 'data')
   t.after(() => rmSync(programRoot, { recursive: true, force: true }))
   const write = (path, value) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, value) }
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-update-test', legacyRoots: [] }))
@@ -290,7 +293,7 @@ test('业务 Runtime 拒绝不符摘要、非单一范围、离线安装和重�
   for (const option of ['clientOnly', 'interruptSessions']) await assert.rejects(updatePlatform({ ...f.options, [option]: true }, f.services), /不可与/)
   const link = join(f.programRoot, 'runtime-link.js'); symlinkSync(f.artifact.path, link)
   await assert.rejects(updatePlatform({ ...f.options, preparedArtifact: { ...f.artifact, path: link } }, f.services), /需要本机常规文件/)
-  const install = join(f.programRoot, '.hep/state/installation.json'); mkdirSync(join(install, '..')); writeFileSync(install, '{}')
+  const install = join(f.programRoot, '.hep/state/installation.json'); mkdirSync(join(install, '..'), { recursive: true }); writeFileSync(install, '{}')
   await assert.rejects(updatePlatform(f.options, f.services), /仅适用于当前本机源码平台/)
   assert.deepEqual(f.events, [])
   const other = businessRuntimeFixture(t), build = other.services.build
@@ -830,17 +833,33 @@ test('受管恢复直接复用原命令、HOME与地址，不依赖当前源码�
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve))
   const script = join(f.programRoot, 'previous-runtime.mjs'), service = join(f.options.dataRoot, '.hep/state/platform-service')
   mkdirSync(service, { recursive: true })
-  writeFileSync(script, `import {createServer} from 'node:http'; createServer((_q,r)=>{r.end(JSON.stringify({cwd:process.cwd(),home:process.env.HOME,dshHome:process.env.DSH_HOME,args:process.argv.slice(2)}))}).listen(Number(process.env.UPDATE_TEST_PORT),'127.0.0.1')`)
+  writeFileSync(script, `
+    import { createServer } from 'node:http'
+    createServer((request, response) => {
+      response.setHeader('content-type', 'application/json')
+      const body = request.url === '/hep/healthz'
+        ? { alive: true }
+        : { cwd: process.cwd(), home: process.env.HOME, dshHome: process.env.DSH_HOME, args: process.argv.slice(2) }
+      response.end(JSON.stringify(body))
+    }).listen(Number(process.env.UPDATE_TEST_PORT), '127.0.0.1')
+  `)
   const patch = join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform/harness-platform.patch.yml')
   const environment = { ...process.env, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot, HARNESS_MANAGER_DSH_HOME: join(f.options.dataRoot, '.hep/state/platform-home'), HOME: join(f.programRoot, 'original-home'), DSH_HOME: join(f.options.dataRoot, '.hep/state/platform-home'), UPDATE_TEST_PORT: String(port) }
   mkdirSync(environment.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   const state = { pid: 123, birth: 'previous-process', programRoot: f.programRoot, dataRoot: f.options.dataRoot, host: '127.0.0.1', port, url: `http://127.0.0.1:${port}/hep/`, log: join(service, 'platform.log'), phase: 'running', detached: true }
   const command = [process.execPath, script, '--profile', 'harness-platform', '--patch', patch]
-  const restored = await restoreManagedProcess(state, command, environment)
-  t.after(async () => { try { process.kill(-restored.pid, 'SIGTERM') } catch {} for (let i = 0; i < 100 && processBirth(restored.pid) === restored.birth; i++) await delay(20) })
-  const response = await fetch(restored.url), runtime = await response.json()
-  assert.equal(runtime.cwd, f.options.dataRoot); assert.equal(runtime.home, environment.HOME); assert.equal(runtime.dshHome, environment.DSH_HOME)
-  assert.deepEqual(runtime.args, command.slice(2)); assert.equal(managedState(f.options.dataRoot, f.programRoot).pid, restored.pid)
-  assert.equal(existsSync(join(service, 'operation.lock')), false)
-  await assert.rejects(restoreManagedProcess(state, command, environment), /已有受管进程/)
+  try {
+    const restored = await restoreManagedProcess(state, command, environment, 5000)
+    const response = await fetch(restored.url), runtime = await response.json()
+    assert.equal(runtime.cwd, f.options.dataRoot); assert.equal(runtime.home, environment.HOME); assert.equal(runtime.dshHome, environment.DSH_HOME)
+    assert.deepEqual(runtime.args, command.slice(2)); assert.equal(managedState(f.options.dataRoot, f.programRoot).pid, restored.pid)
+    assert.equal(existsSync(join(service, 'operation.lock')), false)
+    await assert.rejects(restoreManagedProcess(state, command, environment, 5000), /已有受管进程/)
+  } finally {
+    const child = managedState(f.options.dataRoot, f.programRoot)
+    if (child && processBirth(child.pid) === child.birth) {
+      try { process.kill(-child.pid, 'SIGTERM') } catch {}
+      for (let i = 0; i < 100 && processBirth(child.pid) === child.birth; i++) await delay(20)
+    }
+  }
 })
