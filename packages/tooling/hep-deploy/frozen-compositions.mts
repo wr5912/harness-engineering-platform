@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import { chmodSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { createWorkspaceOperation } from '@harness-engineering-platform/hep-context/paths'
 import { assertCurrentPublicationSet, currentCompositionVersion, readCompositions, validatedLegacyContract, type Catalog } from '../../host/hep-mcp/contracts/composition-catalog.ts'
 import { decodeFrozenLfxBundle, flowChildren } from '@harness-engineering-platform/hep-mcp/lfx-bundle'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
@@ -29,8 +29,9 @@ function verifyObject(file: string, asset: FrozenCompositionAsset) {
   return decodeFrozenLfxBundle(readFrozenObject(file, asset), asset.flowDigest)
 }
 
-function publishOnce(target: string, prepare: (temporary: string) => void, verifyExisting: () => void): void {
-  const temporary = `${target}.${randomUUID()}`
+function publishOnce(dataRoot: string, target: string, prepare: (temporary: string) => void, verifyExisting: () => void): void {
+  const staging = createWorkspaceOperation(dataRoot, 'write', dirname(target))
+  const temporary = join(staging, 'content')
   try {
     prepare(temporary)
     try { linkSync(temporary, target) }
@@ -38,18 +39,18 @@ function publishOnce(target: string, prepare: (temporary: string) => void, verif
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       verifyExisting()
     }
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
 /** 安装介质之外使用既有 artifacts 根。内容地址只追加，旧字节不因重试或并发被覆盖。 */
-function saveSourceObject(store: string, source: string, asset: FrozenCompositionAsset): string {
+function saveSourceObject(dataRoot: string, store: string, source: string, asset: FrozenCompositionAsset): string {
   const target = storedObject(store, asset)
   if (lstatSync(target, { throwIfNoEntry: false })) {
     verifyObject(target, asset)
     return target
   }
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
-  publishOnce(target, temporary => {
+  publishOnce(dataRoot, target, temporary => {
     copyFileSync(source, temporary, constants.COPYFILE_EXCL)
     chmodSync(temporary, 0o400)
     verifyObject(temporary, asset)
@@ -78,10 +79,10 @@ export function exportFrozenCompositionSource(dataRoot: string, id: string, arti
   const mode = info.mode & 0o777
   if (existing && existing.mode !== mode) throw new Error(`冻结组合源文件权限与锁不符：${id}`)
   verifyObject(from, asset)
-  const object = saveSourceObject(store, from, asset)
+  const object = saveSourceObject(dataRoot, store, from, asset)
   const lock: SourceLock = { schemaVersion: 1, asset, mode }
   if (!existing) {
-    publishOnce(path, temporary => writeFileSync(temporary, JSON.stringify(lock, null, 2) + '\n', { mode: 0o644, flag: 'wx' }),
+    publishOnce(dataRoot, path, temporary => writeFileSync(temporary, JSON.stringify(lock, null, 2) + '\n', { mode: 0o644, flag: 'wx' }),
       () => {
         const competing = readFrozenSourceLock(dataRoot, ref, catalog)
         if (!competing || !sameAsset(competing.asset, asset) || competing.mode !== mode) throw new Error(`冻结组合源制品锁并发变化：${id}`)
@@ -192,7 +193,7 @@ export function materializeFrozenCompositionSources(data: string, originalDataRo
       copyFileSync(source, target, constants.COPYFILE_EXCL)
       chmodSync(target, mode)
     }
-    saveSourceObject(stagedStore, target, asset)
+    saveSourceObject(data, stagedStore, target, asset)
   }
 }
 
@@ -341,5 +342,5 @@ export function retainFrozenCompositionSources(dataRoot: string, assets: Verifie
   const sources = assets.filter(entry => entry.sourceLocked)
   if (!sources.length) return
   const store = objectStore(dataRoot)
-  for (const { asset } of sources) saveSourceObject(store, dataPath(dataRoot, assetPath(asset)), asset)
+  for (const { asset } of sources) saveSourceObject(dataRoot, store, dataPath(dataRoot, assetPath(asset)), asset)
 }
