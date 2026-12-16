@@ -134,6 +134,23 @@ test('预览、到期边界、续作、活动检查和清空后的重建', async
   assert.equal(call(['open']).code, 0)
 })
 
+test('管理任务与定期清理共用目录检查，保留目录中未登记的数据', async t => {
+  const { data, call } = workspace(t)
+  const task = call(['open']).receipt
+  const completed = call(['close', '--task-id', task.task_id]).receipt
+  const unexpected = join(task.task_root, 'unregistered')
+  mkdirSync(unexpected)
+  writeFileSync(join(unexpected, 'keep.txt'), '保留现场')
+  assert.equal(call(['open', '--task-id', task.task_id]).code, 1)
+  assert.equal(call(['inspect', '--task-id', task.task_id]).code, 1)
+  const report = await tasks.pruneManagerTasks({
+    dataRoot: data, now: Date.parse(completed.expires_at), apply: true, checkIdle: async () => process.pid,
+  })
+  assert.deepEqual(report.candidates, [])
+  assert.deepEqual(report.skipped, [{ task_id: task.task_id, reason: 'invalid_or_unreadable' }])
+  assert.equal(readFileSync(join(unexpected, 'keep.txt'), 'utf8'), '保留现场')
+})
+
 test('公开清理命令验证受管进程、在线工作区与活动会话后才删除', async t => {
   const { manager, data, call } = workspace(t)
   const opened = call(['open']).receipt

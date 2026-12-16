@@ -1,18 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { digestManagerTaskFile, isManagerTaskId, managerTaskSections, managerTasksRelativePath } from './manager-task-paths.mts'
+import { assertManagerTaskEntries, digestManagerTaskFile, isManagerTaskId, managerTaskActivityFile, managerTaskSections, managerTasksRelativePath } from './manager-task-paths.mts'
 import { defaultAssetRoot } from './paths.mts'
 import { assistantWorkspaceScope } from './plugin/src/workspace.ts'
-import { atomicWrite } from './plugin/src/tasks/files.ts'
 import { tryConfigLock } from './env/file-lock.mts'
 import { managerTasksIdle, pathsUnder, taskMounts, taskPathsInUse } from './task-files-usage.mts'
 
 const states = ['completed', 'paused', 'failed', 'unknown'] as const
 type TaskState = 'open' | typeof states[number]
 type Activity = { schema_version: 1; state: TaskState; last_used_at: number; retain_reason?: string }
-const activityFile = '.task.json'
+const activityFile = managerTaskActivityFile
 const activityMaxBytes = 4096
 const purgePrefix = '.prune-'
 const day = 86_400_000
@@ -40,6 +39,7 @@ function managerTasksRoot(dataRoot: string): string {
 
 function locate(root: string, taskId: string, create: boolean) {
   const taskRoot = directory(join(root, taskId), create)
+  assertManagerTaskEntries(taskRoot, create)
   const [tmp, out] = managerTaskSections.map(section => directory(join(taskRoot, section), create))
   return { schema_version: 1, status: 'succeeded', task_id: taskId, task_root: taskRoot, tmp, out }
 }
@@ -64,7 +64,7 @@ function readActivity(root: string): Activity | undefined {
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = fstatSync(descriptor)
-    if (!stat.isFile() || stat.size > activityMaxBytes) throw new Error('任务活动记录类型或大小无效')
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > activityMaxBytes) throw new Error('任务活动记录类型或大小无效')
     const value = JSON.parse(readFileSync(descriptor, 'utf8'))
     if (value?.schema_version !== 1 || !['open', ...states].includes(value.state)
       || !Number.isSafeInteger(value.last_used_at) || value.last_used_at < 0 || value.last_used_at > 8.64e15 - 30 * day
@@ -75,11 +75,18 @@ function readActivity(root: string): Activity | undefined {
 
 function saveActivity(root: string, state: TaskState, retain_reason?: string): Activity {
   const previous = readActivity(root)
+  if (state === 'completed' && previous?.state === state && previous.retain_reason === retain_reason) return previous
   const last_used_at = state === 'completed' && previous?.state === 'completed' ? previous.last_used_at : Date.now()
   const record: Activity = { schema_version: 1, state, last_used_at, retain_reason }
   const payload = JSON.stringify(record) + '\n'
   if (Buffer.byteLength(payload) > activityMaxBytes) throw new Error('任务活动记录过大，请缩短保留原因')
-  atomicWrite(join(root, activityFile), payload, 0o600)
+  const staged = join(directory(join(root, 'tmp')), `.activity-${randomUUID()}.json`)
+  const descriptor = openSync(staged, 'wx', 0o600)
+  try {
+    try { writeFileSync(descriptor, payload); fsyncSync(descriptor) }
+    finally { closeSync(descriptor) }
+    renameSync(staged, join(root, activityFile))
+  } finally { rmSync(staged, { force: true }) }
   return record
 }
 
@@ -161,6 +168,7 @@ function pruneCandidates(root: string, now: number, rejected: PruneItem[]): Cand
     const path = join(root, name)
     try {
       const stat = lstatSync(directory(path))
+      assertManagerTaskEntries(path, purging)
       if (mounts.some(mount => pathsUnder(mount, path))) {
         rejected.push({ task_id, reason: 'mount' })
         continue
@@ -183,12 +191,14 @@ function removeCandidate(root: string, candidate: Candidate, verifyRoot: () => v
   verifyRoot()
   const stat = lstatSync(directory(path))
   if (stat.dev !== device || stat.ino !== inode) return 'changed'
+  assertManagerTaskEntries(path, path === pending)
   if (taskMounts(root).some(mount => mount === root || pathsUnder(mount, path))) return 'mount'
   if (path !== pending) {
     if (lstatSync(pending, { throwIfNoEntry: false })) return 'retry_pending'
     renameSync(path, pending)
     if (taskMounts(root).some(mount => mount === root || pathsUnder(mount, pending))) return 'mount'
   }
+  assertManagerTaskEntries(pending, true)
   rmSync(pending, { recursive: true })
 }
 

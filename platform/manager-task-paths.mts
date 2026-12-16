@@ -1,12 +1,25 @@
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, type Stats } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from 'node:fs'
 
 export const managerTasksRelativePath = '.tmp'
 export const legacyManagerTasksRelativePath = '.local/tasks'
 export const managerTaskSections = ['tmp', 'out'] as const
+export const managerTaskActivityFile = '.task.json'
 
 export function isManagerTaskId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+}
+
+export function assertManagerTaskEntries(root: string, allowIncomplete = false) {
+  const entries = readdirSync(root, { withFileTypes: true })
+  for (const entry of entries) {
+    if (entry.name === managerTaskActivityFile && entry.isFile()) continue
+    if (managerTaskSections.some(section => section === entry.name) && entry.isDirectory()) continue
+    throw new Error(`管理任务包含未登记的文件或目录：${entry.name}`)
+  }
+  if (!allowIncomplete && !managerTaskSections.every(section => entries.some(entry => entry.name === section))) {
+    throw new Error('管理任务需要 tmp/ 和 out/ 目录')
+  }
 }
 
 export function digestManagerTaskFile(path: string, expected: Stats) {
