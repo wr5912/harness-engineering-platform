@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { nativePlugins, platformPluginTypeSources, platformSupportSources } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { nativeMcpClientSource, nativeMcpHostSource } from '../../packages/host/hep-mcp/contracts/native-manager-artifact.ts'
@@ -31,8 +32,9 @@ function buildEntries(project: string, path: string): string[] {
 
 export default () => {
   const project = process.cwd()
-  const root = resolve(project, '../..')
-  const builds = ['../../packages/tooling/hep-deploy/build/platform-bundles.mts', '../../packages/tooling/hep-deploy/build/runtime-bundles.mts']
+  const root = fileURLToPath(new URL('../..', import.meta.url))
+  const source = (path: string) => relative(project, path)
+  const builds = ['platform-bundles.mts', 'runtime-bundles.mts'].map(path => source(join(root, 'packages/tooling/hep-deploy/build', path)))
   const nodes = nativePlugins(root)
   const publicEntries = [...platformSupportSources(root).filter(entry => entry.source !== undefined),
     ...nodes.flatMap(node => [...node.entries, ...node.sourceContracts,
@@ -42,7 +44,6 @@ export default () => {
       if (!source) throw Error(`无法解析 Knip 公开源码入口：${node.package} ${entry.key}`)
       return { source, specifier: node.package + entry.key.slice(1) }
     }))]
-  const source = (path: string) => relative(project, path)
   const sourcePaths = Object.fromEntries(Object.entries(platformPluginTypeSources(root))
     .map(([specifier, paths]) => [specifier, paths.map(source)]))
   const nodeDirectories = nodes.map(node => source(join(root, node.directory)))
@@ -50,7 +51,7 @@ export default () => {
   const nativeMcpEntries = [nativeMcpHostSource, nativeMcpClientSource].map(path => source(join(root, path)))
   return {
     entry: [...new Set([...builds, ...builds.flatMap(path => buildEntries(project, path)), ...nativeMcpEntries,
-      '../../packages/host/hep-engineering/src/workflow-runtime.ts',
+      source(join(root, 'packages/host/hep-engineering/src/workflow-runtime.ts')),
       ...publicEntries.map(entry => source(entry.source)), ...privateEntries, 'test/**/*.test.mjs',
       ...nodeDirectories.map(path => path + '/tests/**/*.test.{mjs,ts,tsx,mts}')])],
     paths: { ...sourcePaths, ...Object.fromEntries(publicEntries.map(entry => [entry.specifier, [source(entry.source)]])) },
