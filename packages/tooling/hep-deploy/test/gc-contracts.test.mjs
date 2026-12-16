@@ -58,7 +58,7 @@ test('回执追加失败标记，并在数据根的本地目录被链接时阻�
   assert.deepEqual(finish, { status: 'failed' })
 
   const linked = join(roots.controlRoot, 'linked-data')
-  mkdirSync(linked)
+  mkdirSync(join(linked, '.hep'), { recursive: true })
   symlinkSync(join(roots.dataRoot, '.hep/state'), join(linked, '.hep/state'), 'dir')
   await assert.rejects(withGcAudit({ ...context, dataRoot: linked }, async () => assert.fail('回执登记失败时不能执行清理')), /回执路径须为当前数据根下的实体目录/)
   assert.equal(readdirSync(directory).length, 1)

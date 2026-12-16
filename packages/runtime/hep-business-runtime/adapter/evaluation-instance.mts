@@ -31,7 +31,7 @@ import { prepareManagedLaunchPresets } from './managed-launch-presets.mts'
 import { retireManagedLaunchTemporary, validateAnalysisWorkspace } from './managed-launch-workspace.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
 import { projectMcpFixture, renderMcpFixtureCompose } from './mcp-fixture.mts'
-import { projectManagedPatch, projectProfile } from './profile-compat.mts'
+import { projectManagedPatch, projectProfile, projectProfileBundles } from './profile-compat.mts'
 import { analysisModelPolicy, assertDirectModelAvailable, assertModelPolicyCurrent, modelPolicyPatch, modelPolicySummary, readModelPolicy, requiredEnvNames, sourceOptionalEnvNames } from './run-record-policy.mts'
 import { runsRoot } from './run-record.mts'
 import { effectiveNode, IMAGE_LABEL_KEY, resolveSource, selectedWorkspaceImage, strictJson } from './source-contract.mts'
@@ -216,6 +216,19 @@ function makeSecret(path: string, value: string, user: ReturnType<typeof owner>)
   if (process.getuid?.() === 0) chownSync(path, user.uid, user.gid)
 }
 
+function evaluationProfileSeed(repo: string, profile: string, generated: string, nativeSeed: string | undefined, useLegacy: boolean) {
+  const original = dirname(nativeSeed ?? profile)
+  if (!useLegacy) return original
+  const source = join(original, 'web-profile.seed.patch.yml')
+  const compatible = existsSync(source) ? node('native-mcp-seed.mts', [source, repo]) : ''
+  if (!compatible) return original
+  const seed = join(generated, 'profile-seed')
+  mkdirSync(seed, { mode: 0o755 })
+  atomicWrite(join(seed, 'web-profile.seed.patch.yml'), compatible, 0o644)
+  atomicWrite(join(seed, 'web-profile.package.json'), readFileSync(profile), 0o644)
+  return seed
+}
+
 function nativeProfile(repo: string, contract: Json, directory: string, analysis: string | undefined, business: boolean) {
   const generated = managedRuntimeFileRoot(directory, analysis ? undefined : contract.harness_schema_version)
   const profile = analysis ? fallbackProfile : contract.profile_manifest
@@ -227,18 +240,9 @@ function nativeProfile(repo: string, contract: Json, directory: string, analysis
   const unavailable = (contract.optional_managed_plugins ?? []).filter((item: Json) => item.reason).map((item: Json) => item.path)
   const managedPatch = unavailable.length && sourcePatch ? disableUnavailablePlugins(projectedPatch ?? sourcePatch, contract.patch,
     join(generated, 'profile-compat/managed-availability.patch.yml'), unavailable) : projectedPatch === sourcePatch ? undefined : projectedPatch
-  const modules = analysis ? undefined : JSON.parse(node('profile-compat.mts', ['--profile-bundles', webProfile, join(generated, 'profile-compat/modules')])).directory
-  let seed = dirname(analysis ? profile : contract.native_home?.profile_seed ?? profile)
-  if (!analysis && !business && !contract.native_home) {
-    const seedFile = join(dirname(profile), 'web-profile.seed.patch.yml')
-    const compatible = existsSync(seedFile) ? node('native-mcp-seed.mts', [seedFile, repo]) : ''
-    if (compatible) {
-      seed = join(generated, 'profile-seed')
-      mkdirSync(seed, { mode: 0o755 })
-      atomicWrite(join(seed, 'web-profile.seed.patch.yml'), compatible, 0o644)
-      atomicWrite(join(seed, 'web-profile.package.json'), readFileSync(profile), 0o644)
-    }
-  }
+  const modules = analysis ? undefined : projectProfileBundles(webProfile, join(generated, 'profile-compat/modules'), contract.native_home?.bundle).directory
+  const seed = evaluationProfileSeed(repo, profile, generated, analysis ? undefined : contract.native_home?.profile_seed,
+    !analysis && !business && !contract.native_home)
   return { original: profile, profile: projected, webProfile, managedPatch, modules, seed }
 }
 
@@ -261,6 +265,7 @@ function expectedAssets(contract: Json, manifest: Json, directory: string) {
   const files = inspectedAsset('applied', contract, manifest, directory)
   const expected = { nonce: randomBytes(16).toString('hex'), source_id: manifest.source_id, digest: source.digest,
     preset_id: manifest.session_preset, files, source_files: source.files, configuration_digest: source.configuration_digest,
+    ...(manifest.native_home ? { native_bundle: manifest.native_home.bundle } : {}),
     ...(manifest.optional_managed_plugins?.length ? { optional_plugins: manifest.optional_managed_plugins } : {}) }
   const target = join(managedRuntimeFileRoot(directory, manifest.harness_schema_version), 'asset-load')
   mkdirSync(target, { mode: 0o755 })

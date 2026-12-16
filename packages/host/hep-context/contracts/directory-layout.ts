@@ -215,10 +215,14 @@ function readIdentity(path: string) {
   catch (error) { fail('invalid_manifest', path, `无法核对安装清单 ${(error as Error).message}`) }
 }
 
-function verifyGitRoots(base: string) {
+export const managerControlGitKey = 'HEP_MANAGER_CONTROL_GIT_DIRECTORY'
+
+function verifyGitRoots(base: string, maskedControl?: string) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
-  const identities = new Set()
-  for (const path of Object.values(contract.repositories)) {
+  const identities = new Set(maskedControl ? [maskedControl] : [])
+  let control = maskedControl
+  for (const [name, path] of Object.entries(contract.repositories)) {
+    if (name === 'control' && maskedControl) continue
     const directory = join(base, path)
     const git = stat(join(directory, '.git'))
     if (!git?.isDirectory() && !git?.isFile()) fail('repository_identity', path, '缺少 Git 工作树身份')
@@ -226,11 +230,26 @@ function verifyGitRoots(base: string) {
       '-C', directory, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir',
     ], { env, encoding: 'utf8', timeout: 10_000 })
     const [root, common] = (result.stdout ?? '').trimEnd().split('\n')
-    if (result.status !== 0 || root !== directory || !common || identities.has(realpathSync(common))) {
+    const identity = result.status === 0 && common && realpathSync(common)
+    if (root !== directory || !identity || identities.has(identity)) {
       fail('repository_identity', path, '须使用独立的 Git 工作树')
     }
-    identities.add(realpathSync(common))
+    identities.add(identity)
+    if (name === 'control') control = identity
   }
+  return control!
+}
+
+export function verifyManagerControlGit(root: string) {
+  return verifyGitRoots(realRoot(root))
+}
+
+function maskedManagerControlGit(base: string) {
+  const control = process.env[managerControlGitKey]
+  if (!control || !isAbsolute(control) || process.env.HARNESS_MANAGER_WORKSPACE_ROOT !== join(base, 'manager-workspace')
+    || process.env.HARNESS_PROGRAM_ROOT !== join(base, contract.repositories.program)) return
+  const masked = readMountEntries().some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
+  if (masked) return control
 }
 
 const sha256 = /^[a-f0-9]{64}$/u
@@ -269,9 +288,14 @@ export function requireLayoutIdentity(root: string, name = 'workspace') {
     if (!checkDirectory(join(base, path))) fail('required_directory_missing', path, '缺少仓库根')
   }
   checkFile(join(base, 'manager-workspace/.manager-workspace'))
-  // 有控制仓 Git 身份时，安装清单不能掩盖缺失或错误的子仓身份。
+  // 管理进程挂载前核对控制仓，挂载后继续核对子仓。
   if (stat(join(base, '.git'))) verifyGitRoots(base)
-  else verifyWorkspaceInstallation(join(base, contract.repositories.program, '.hep/state/installation.json'))
+  else {
+    const installation = join(base, contract.repositories.program, '.hep/state/installation.json')
+    const masked = stat(installation) ? undefined : maskedManagerControlGit(base)
+    if (masked) verifyGitRoots(base, masked)
+    else verifyWorkspaceInstallation(installation)
+  }
   return base
 }
 
@@ -408,7 +432,7 @@ export function inspectLayout(root: string, name = 'workspace') {
         if (!directoryRule) fail('undeclared_directory', relativePath, '目录未在合同登记')
         if (!checkDirectory(path)) fail('directory_changed', relativePath, '目录在检查时发生变化')
         if (entry.name === '.tmp') {
-          mountPoints ??= readMountPoints()
+          mountPoints ??= readMountEntries().map(({ path }) => path)
           const mounted = mountPoints.find(mount => within(mount, path))
           if (mounted) fail('temporary_mount', mounted, '暂存目录及内部路径禁止额外挂载')
         }
@@ -496,15 +520,19 @@ function within(path: string, parent: string) {
   return path === parent || path.startsWith(parent + sep)
 }
 
-function readMountPoints() {
+function readMountEntries() {
   return readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
     .filter(Boolean)
-    .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
+    .map(line => {
+      const fields = line.split(' ')
+      const path = fields[4].replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
+      return { path, type: fields[fields.indexOf('-') + 1], readOnly: fields[5].split(',').includes('ro') }
+    })
 }
 
 function assertNoTempMount(tempRoot: string, target: string) {
-  const mount = readMountPoints().find(path => within(path, tempRoot) && within(target, path))
-  if (mount) fail('temporary_mount', mount, '暂存目录及内部路径禁止额外挂载')
+  const mount = readMountEntries().find(({ path }) => within(path, tempRoot) && within(target, path))
+  if (mount) fail('temporary_mount', mount.path, '暂存目录及内部路径禁止额外挂载')
 }
 
 /** 由创建者接入，在注册任务或操作保护记录后交给写入工具。 */

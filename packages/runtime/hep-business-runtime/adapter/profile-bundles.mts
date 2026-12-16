@@ -24,17 +24,27 @@ export function managedProfileBundles(manifest: BundleProfile): string[] {
     && selected.includes(name)).map(([name]) => name)
 }
 
-export function linkManagedProfileBundles(directory: string, names: readonly string[]) {
+export function nativeProfileBundle(manifest: BundleProfile) {
+  const selected = manifest.dsh?.profile?.bundles
+  const names = Array.isArray(selected) ? selected.filter(name => typeof name === 'string' && packageName.test(name)
+    && manifest.dependencies?.[name] === 'link:./harness-bundle') : []
+  if (names.length !== 1) throw new Error('原生 Profile 须装载唯一的本地 Harness Bundle')
+  return names[0] as string
+}
+
+export function linkProfileBundle(directory: string, name: string, target: string, replaceLink = false) {
+  const link = join(directory, name)
+  mkdirSync(dirname(link), { recursive: true })
+  const existing = lstatSync(link, { throwIfNoEntry: false })
+  if (existing?.isSymbolicLink() && readlinkSync(link) === target) return
+  if (replaceLink && existing?.isSymbolicLink()) unlinkSync(link)
+  symlinkSync(target, link, 'dir')
+}
+
+export function linkManagedProfileBundles(directory: string, names: readonly string[], managedDirectory = managedRoot) {
   for (const name of names) {
-    const link = join(directory, name)
-    const target = join(managedRoot, name)
-    try {
-      mkdirSync(dirname(link), { recursive: true })
-      const existing = lstatSync(link, { throwIfNoEntry: false })
-      if (existing?.isSymbolicLink() && readlinkSync(link) === target) continue
-      if (existing?.isSymbolicLink()) unlinkSync(link)
-      symlinkSync(target, link, 'dir')
-    } catch (error) {
+    try { linkProfileBundle(directory, name, join(managedDirectory, name), true) }
+    catch (error) {
       const failure = error as NodeJS.ErrnoException
       console.warn(`DSH optional profile bundle ${name} could not be projected: ${failure.code ?? failure.name}`)
     }

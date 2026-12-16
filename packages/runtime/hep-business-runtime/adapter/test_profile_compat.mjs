@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { projectProfile } from './profile-compat.mts'
+import { projectProfile, projectProfileBundles } from './profile-compat.mts'
 import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mts'
 import { verifyManagedProfileBundles } from './profile-bundle-load.mts'
 import { ensureTarget, migrateVerificationMcpClient } from './prepare-verification-home.mjs'
@@ -108,6 +108,17 @@ test('selected vendored Bundle projects offline and migrates only its controlled
     const projected = join(dir, 'projected/package.json')
     const home = join(dir, 'home-package.json')
     writeFileSync(source, JSON.stringify(profile))
+    const bundle = '/var/lib/dsh/profiles/web/harness-bundle', localName = '@fixture/harness'
+    const legacyBuild = projectProfileBundles(source, modules)
+    const nativeProfile = join(dir, 'native.json')
+    writeFileSync(nativeProfile, JSON.stringify({ dependencies: { ...profile.dependencies, [localName]: 'link:./harness-bundle' },
+      dsh: { profile: { bundles: [...profile.dsh.profile.bundles, localName] } } }))
+    const nativeBuild = projectProfileBundles(nativeProfile, modules, bundle)
+    assert.notEqual(nativeBuild.directory, legacyBuild.directory)
+    assert.equal(readlinkSync(join(legacyBuild.directory, 'example-bundle')), '/opt/dsh-managed/example-bundle')
+    assert.equal(readlinkSync(join(nativeBuild.directory, 'example-bundle')), bundle + '/plugins/example-bundle')
+    assert.equal(readlinkSync(join(nativeBuild.directory, localName)), bundle)
+    assert.throws(() => projectProfileBundles(source, modules, bundle), /唯一的本地 Harness Bundle/)
     projectProfile(source, projected)
     writeFileSync(home, JSON.stringify(earlier))
     ensureTarget(home, projected, false, false, source)

@@ -72,7 +72,8 @@ const file = args[args.indexOf('-f') + 1], stage = dirname(file)
 const secret = JSON.parse(readFileSync(join(stage, 'runtime-environment.secret.json'), 'utf8'))
 const model = process.env.DSH_MODEL_PATCH_HOST
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, stage, secret, compose: readFileSync(file, 'utf8'), model,
-  modelBody: readFileSync(model, 'utf8'), hasEnvironmentValue: Object.hasOwn(process.env, 'FIXTURE_RUNTIME') }) + '\\n')
+  modelBody: readFileSync(model, 'utf8'), hasEnvironmentValue: Object.hasOwn(process.env, 'FIXTURE_RUNTIME'),
+  projectWorkspace: process.env.DSH_PROJECT_WORKSPACE_HOST }) + '\\n')
 const statusFile = ${JSON.stringify(statusFile)}
 const status = readFileSync(statusFile, 'utf8')
 if (status === 'wait') {
@@ -127,6 +128,24 @@ test('真实 Node 预检只展开隔离 Compose，成功和失败都回收并保
     assert.equal(call.hasEnvironmentValue, false)
     assert.doesNotMatch(call.compose + call.modelBody, new RegExp(token))
   }
+})
+
+test('原生可写工作区按正式路径预检，实例目录留待实际发布创建', t => {
+  const f = fixture(t), source = join(f.input.repository, 'source')
+  const workspace = join(source, 'workspace'), presets = join(source, 'presets'), managed = join(source, 'managed')
+  put(join(workspace, 'AGENTS.md'), '独立的固定验收来源。\n')
+  put(join(presets, 'neutral-fixture/agent.cordis.yml'), '[]\n')
+  put(join(managed, 'neutral.patch.yml'), '[]\n')
+  const contract = { ...f.input.contract, harness_schema_version: '3.0', workspace, presets, managed,
+    patch: '/opt/dsh-managed/neutral.patch.yml',
+    model_policy: modelPolicy({ agent_id: 'neutral-fixture', allowed: [], default: null }, 'neutral-fixture', 'business-config', null) }
+  const result = f.call('preflight', { analysis: undefined, contract, workspacePath: '/work/project' })
+  assert.equal(result.status, 0, result.stderr || String(result.error))
+  const [call, extra] = f.dockerCalls()
+  assert.equal(extra, undefined)
+  assert.equal(call.projectWorkspace, join(f.directory, 'project-workspace'))
+  assert.equal(existsSync(call.stage), false)
+  assert.equal(existsSync(f.directory), false)
 })
 
 test('取消实际 Compose 预检会中断本批子进程并回收暂存文件', async t => {

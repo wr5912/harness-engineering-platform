@@ -303,7 +303,14 @@ export function trackGcDirectory(root: string, path: string, { layout = 'workspa
 export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace') {
   const relative = parent + '/' + randomUUID()
   const path = allocateTemporaryDirectory(root, relative, layout)
-  trackGcDirectory(root, relative, { layout, state: 'active', references: [] })
+  const initial = lstatSync(path)
+  try { trackGcDirectory(root, relative, { layout, state: 'active', references: [] }) }
+  catch (error) {
+    if (sameDirectory(initial, stat(path))) {
+      try { rmdirSync(path) } catch { /* 只移除仍为空的本次分配。 */ }
+    }
+    throw error
+  }
   return {
     path,
     close() { trackGcDirectory(root, relative, { layout, state: 'terminal', references: [] }) },

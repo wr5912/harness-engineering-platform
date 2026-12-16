@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
@@ -8,7 +8,7 @@ import {
   initStandaloneWorkspace, inspectLayout, requireLayoutIdentity,
 } from '@harness-engineering-platform/hep-context/directory-layout'
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
-import { cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
+import { allocateTaskTemporaryDirectory, cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
@@ -40,6 +40,25 @@ test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => 
   assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
   symlinkSync(join(root, contract.repositories.business), manager)
   assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
+})
+
+test('开发平台的真实管理挂载隐藏控制仓 Git，仍可按五仓合同创建暂存', t => {
+  const root = workspace(t), manager = join(root, 'manager-workspace')
+  const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
+  const launch = join(program, 'apps/cli/manager-process.mts')
+  const temporary = `${contract.repositories.data}/.tmp/work`
+  const script = `
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { ensureDirectory } from ${JSON.stringify(layout)}
+assert.equal(existsSync(${JSON.stringify(join(root, '.git'))}), false)
+assert.equal(ensureDirectory(${JSON.stringify(root)}, ${JSON.stringify(temporary)}), ${JSON.stringify(join(root, temporary))})`
+  execFileSync(process.execPath, [launch, process.execPath, '--input-type=module', '-e', script], {
+    cwd: manager, env: { ...process.env, DSH_HOME: undefined, HARNESS_MANAGER_WORKSPACE_ROOT: manager,
+      HARNESS_PROGRAM_ROOT: join(root, contract.repositories.program) }, timeout: 20_000, stdio: 'pipe',
+  })
+  assert.equal(existsSync(join(root, '.git')), true)
+  assert.equal(existsSync(join(root, temporary)), true)
 })
 
 test('托管 MCP 投影固定到实例修订，预览不写文件，核对时拒绝被替换的内容', t => {
@@ -116,6 +135,25 @@ test('程序仓插件包身份由插件目录登记校验', t => {
   const report = inspectLayout(root)
   assert.equal(report.ok, false)
   assert.ok(report.issues.some(issue => issue.code === 'plugin_package_identity'))
+})
+
+test('托管任务在数据仓登记暂存，回执失败后回收本次空目录', t => {
+  const root = workspace(t)
+  const parent = `${contract.repositories.data}/.hep/state/instances/example-instance/project-workspace/.tmp`
+  initInstanceWorkspace(root, 'example-instance')
+  const staging = join(root, contract.repositories.data, '.tmp/gc')
+  symlinkSync(join(root, 'manager-workspace'), staging)
+  assert.throws(() => allocateTaskTemporaryDirectory(root, parent), errorCode('invalid_directory'))
+  assert.deepEqual(readdirSync(join(root, parent)), [])
+  unlinkSync(staging)
+
+  const temporary = allocateTaskTemporaryDirectory(root, parent)
+  temporary.close()
+  const receipts = join(root, contract.repositories.data, '.hep/state/gc-runs')
+  const [record, extra] = readdirSync(receipts)
+  assert.equal(extra, undefined)
+  assert.equal(JSON.parse(readFileSync(join(receipts, record), 'utf8')).state, 'terminal')
+  assert.equal(existsSync(join(root, '.tmp')), false)
 })
 
 test('定期与手动清理共用目录合同及登记，保留未知目录、活跃目录、引用和挂载', t => {

@@ -44,11 +44,7 @@
         ".hep/releases/<release-id>/evidence": "发布批次的验收证据",
         ".hep/releases/<release-id>/logs": "发布批次的日志",
         ".hep/plans": "版本化实施计划"
-      },
-      "directories": [
-        ".hep/state/gc-runs",
-        ".tmp/gc"
-      ]
+      }
     },
     "program": {
       "include": {
@@ -140,6 +136,8 @@
         ".hep/state/credentials": "平台账号及本机凭据"
       },
       "directories": [
+        ".hep/state/gc-runs",
+        ".tmp/gc",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
@@ -335,11 +333,11 @@
   },
   "gc": {
     "receiptDirectories": {
-      "workspace": ".hep/state/gc-runs",
+      "workspace": "manager-workspace/harness-engineering-platform-data/.hep/state/gc-runs",
       "standalone": "state/gc-runs"
     },
     "stagingDirectories": {
-      "workspace": ".tmp/gc",
+      "workspace": "manager-workspace/harness-engineering-platform-data/.tmp/gc",
       "standalone": "state/.tmp/gc"
     },
     "temporary": [

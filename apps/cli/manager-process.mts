@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { contract, managerControlGitKey, verifyManagerControlGit } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 import { checkManagerSkillProfile } from '../../packages/tooling/hep-deploy/manager-skill-profile.mts'
 
 /** 原生 Skill 使用会话 header 的绝对 cwd 向上查找 .git。保留该路径及子仓 inode。 */
@@ -35,7 +36,11 @@ export function launchManager(command: string[]): never {
     const wrapper = [...(process.env.PATH ?? '').split(':').filter(Boolean).map(path => join(path, 'bwrap')), '/usr/bin/bwrap']
       .find(path => statSync(path, { throwIfNoEntry: false })?.isFile())
     if (!wrapper) throw new Error('当前管理工作区位于外层 Git 检出内，需要 bubblewrap 建立保留原路径的私有挂载。')
-    command = [wrapper, '--dev-bind', '/', '/', ...enclosing.flatMap(mountArguments), '--chdir', cwd, '--', ...command]
+    const control = enclosing.find(root => join(root, 'manager-workspace') === cwd
+      && join(root, contract.repositories.program) === process.env.HARNESS_PROGRAM_ROOT)
+    const checkout = control && !existsSync(join(control, contract.repositories.program, '.hep/state/installation.json'))
+      ? ['--setenv', managerControlGitKey, verifyManagerControlGit(control)] : []
+    command = [wrapper, '--dev-bind', '/', '/', ...enclosing.flatMap(mountArguments), ...checkout, '--chdir', cwd, '--', ...command]
     executable = wrapper
   }
   if (!process.execve) throw new Error('管理启动需要支持 process.execve 的项目 Node.js。')

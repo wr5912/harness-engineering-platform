@@ -9,6 +9,7 @@ import { redactInstanceText } from '../../../host/hep-context/contracts/redactio
 import { nativeMcpArtifactDirectory, nativeMcpArtifactFiles } from '../../../host/hep-mcp/contracts/native-manager-artifact.ts'
 import { InstancePortConflict, InstanceRegistry, workspaceId } from './evaluation-workspace.mts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
+import { businessSourcePaths } from './business.ts'
 import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { legacyComposeFallbackOrigin } from './instance-compose.mts'
 import { execute } from './instance-execution.mts'
@@ -119,7 +120,7 @@ export function prepareManagedWebProfile({ repository, directory, contract, home
   if (!preflight) paths.runtime_profile_seed_directory = seedDirectory
   const bundleTarget = join(compat, 'modules')
   assertGeneratedDirectory(bundleTarget)
-  const modules = analysis || !regular(web) ? undefined : projectProfileBundles(web, bundleTarget).directory
+  const modules = analysis || !regular(web) ? undefined : projectProfileBundles(web, bundleTarget, contract.native_home?.bundle).directory
   return { profiles: { original, runtime, web, seedDirectory }, paths, modules, scheduleCompatible: runtime !== original }
 }
 
@@ -249,7 +250,7 @@ export function renderManagedBusinessLaunch(input: Pick<ManagedLaunchAssemblyInp
     runtimeGeneration: business.runtime_generation, managedPatch: managedPatchSource(contract), port, compose,
     profileManifest: contract.profile_manifest ?? fallbackProfile, profileSeed: contract.native_home?.profile_seed, presetId: contract.preset_id, workspacePath,
     runtimeSettings: join(directory, 'dsh-home/profiles/web/cordis.patch.yml'), basePath,
-    sourcePaths: { workspace: contract.workspace, presets: contract.presets, managed: contract.managed },
+    sourcePaths: businessSourcePaths(contract),
   })
 }
 
@@ -281,8 +282,8 @@ function buildLaunchArtifacts(program: string, input: ManagedLaunchAssemblyInput
   if (preflight && contract.harness_schema_version === '3.0') {
     mkdirSync(managedRuntimeFileRoot(directory, contract.harness_schema_version), { recursive: true, mode: 0o700 })
   }
-  if (!input.analysis) Object.assign(contract, prepareManagedProjectProjection(program, input.repository, directory, contract,
-    contract.model_policy ?? {}, !preflight, initialOrigin))
+  if (!input.analysis) Object.assign(contract, prepareManagedProjectProjection(program, input.repository, input.directory, contract,
+    contract.model_policy ?? {}, !preflight, initialOrigin, directory))
   if (contract.native_home) {
     const { bundle, mounts } = contract.native_home
     const overlays = [

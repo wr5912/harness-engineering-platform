@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
@@ -67,18 +67,20 @@ export function managedProjectOrigin(registry: InstanceRegistry, directory: stri
 }
 
 export function prepareManagedProjectProjection(program: string, dataRoot: string, directory: string,
-  contract: JsonMap, policy: JsonMap, copyWorkspace: boolean, initialOrigin?: JsonMap | null) {
+  contract: JsonMap, policy: JsonMap, copyWorkspace: boolean, initialOrigin?: JsonMap | null, presetDirectory = directory) {
   const origin = initialOrigin ?? managedProjectOrigin(new InstanceRegistry(program, dataRoot), directory, contract)
-  const presets = prepareManagedLaunchPresets(program, contract, policy, directory, { persistRuntime: copyWorkspace })
+  const presets = prepareManagedLaunchPresets(program, contract, policy, presetDirectory, { persistRuntime: copyWorkspace })
   const paths: JsonMap = presets ? { runtime_presets_host: presets } : {}
   if (!origin) return paths
-  const workspace = join(directory, 'project-workspace'), receipt = join(directory, 'project-workspace-source.json')
+  const workspace = join(directory, 'project-workspace')
+  const projection = { ...paths, project_workspace_host: workspace, project_workspace_origin: origin }
+  if (!copyWorkspace) return projection
+  const receipt = join(directory, 'project-workspace-source.json')
   if (!isDeepStrictEqual(readProjectOrigin(receipt), origin)) atomicWrite(receipt, JSON.stringify(origin), 0o600)
   if (!stat(workspace)) {
-    if (copyWorkspace) initializeManagedWorkspace(workspace, origin.candidate_source_root ?? null, origin.project_path ?? null, dataRoot)
-    else mkdirSync(workspace, { mode: 0o700 })
+    initializeManagedWorkspace(workspace, origin.candidate_source_root ?? null, origin.project_path ?? null, dataRoot)
   }
-  return { ...paths, project_workspace_host: workspace, project_workspace_origin: origin }
+  return projection
 }
 
 if (import.meta.main) {

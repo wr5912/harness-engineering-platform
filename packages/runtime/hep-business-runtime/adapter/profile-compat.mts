@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { compatibleProfileBundles, legacyScheduleBundle, linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mts'
+import { compatibleProfileBundles, legacyScheduleBundle, linkManagedProfileBundles, linkProfileBundle, managedProfileBundles, nativeProfileBundle } from './profile-bundles.mts'
 
 const businessDefaults = '@hep/business-web-defaults'
 
@@ -55,25 +55,19 @@ export function projectManagedPatch(source: string, target: string): string {
   return target
 }
 
-export function projectProfileBundles(profile: string, target: string): { directory?: string; names?: string[] } {
+export function projectProfileBundles(profile: string, target: string, nativeBundle?: string): { directory?: string; names?: string[] } {
   const manifest = JSON.parse(readFileSync(profile, 'utf8'))
-  const names = managedProfileBundles(manifest)
+  const managed = managedProfileBundles(manifest)
   const defaults = manifest.dsh?.profile?.bundles?.includes(businessDefaults)
-  if (defaults && !names.includes(businessDefaults)) names.push(businessDefaults)
+  const local = nativeBundle ? { name: nativeProfileBundle(manifest), directory: nativeBundle } : undefined
+  const names = [...new Set([...managed, ...(defaults ? [businessDefaults] : []), ...(local ? [local.name] : [])])]
   if (!names.length) return {}
-  const key = createHash('sha256').update(JSON.stringify(names)).digest('hex').slice(0, 16)
+  const identity = local ? { names, local } : names
+  const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 16)
   const directory = join(target, key)
-  linkManagedProfileBundles(directory, names.filter(name => name !== businessDefaults))
-  if (defaults) {
-    const link = join(directory, businessDefaults)
-    const source = '/opt/dsh-adapter/business-web-defaults'
-    mkdirSync(dirname(link), { recursive: true })
-    try {
-      symlinkSync(source, link, 'dir')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || readlinkSync(link) !== source) throw error
-    }
-  }
+  linkManagedProfileBundles(directory, managed.filter(name => name !== businessDefaults), local && join(local.directory, 'plugins'))
+  if (local) linkProfileBundle(directory, local.name, local.directory)
+  if (defaults) linkProfileBundle(directory, businessDefaults, '/opt/dsh-adapter/business-web-defaults')
   return { directory: existsSync(directory) ? directory : undefined, names }
 }
 

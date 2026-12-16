@@ -137,7 +137,8 @@ async function assertPortReady(dataRoot: string, launch: Up, signal: AbortSignal
 
 function assetContract(contract: JsonMap) {
   const fields = ['workspace', 'presets', 'managed', 'asset_dependencies', 'harness_runtime', 'candidate_source_root',
-    'profile_manifest', 'source_kind', 'source_id', 'image', 'patch', 'asset_root', 'source_ref', 'source_path']
+    'profile_manifest', 'source_kind', 'source_id', 'image', 'patch', 'asset_root', 'source_ref', 'source_path',
+    'harness_schema_version', 'native_home']
   return Object.fromEntries(fields.filter(field => Object.hasOwn(contract, field)).map(field => [field, contract[field]]))
 }
 

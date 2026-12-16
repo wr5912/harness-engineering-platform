@@ -147,7 +147,9 @@ export function prepareManagedAssetExpectation(target: SwitchTarget, contract: J
   const source = inspected('source', target, contract)
   const expected = { nonce: randomBytes(16).toString('hex'), source_id: manifest.source_id, digest: source.digest,
     preset_id: manifest.session_preset, files: inspected('applied', target, contract), source_files: source.files,
-    configuration_digest: source.configuration_digest, ...(manifest.optional_managed_plugins?.length ? { optional_plugins: manifest.optional_managed_plugins } : {}) }
+    configuration_digest: source.configuration_digest,
+    ...(manifest.native_home ? { native_bundle: manifest.native_home.bundle } : {}),
+    ...(manifest.optional_managed_plugins?.length ? { optional_plugins: manifest.optional_managed_plugins } : {}) }
   const path = join(managedRuntimeFileRoot(target.directory, contract.harness_schema_version ?? manifest.harness_schema_version), 'asset-load')
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('资产装载目录必须为已登记的实体目录')
   mkdirSync(path, { recursive: true })
