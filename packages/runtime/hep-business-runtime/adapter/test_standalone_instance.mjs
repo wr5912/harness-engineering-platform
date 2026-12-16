@@ -260,6 +260,42 @@ test('独立 Web 已登记身份变化时不得调用 Docker', async t => {
   }
 })
 
+test('独立 Web 把可写 Profile 装载到单一 HOME，随包 Profile 保持原字节', t => {
+  const f = fixture(t)
+  const harness = join(f.root, 'harness')
+  const profile = join(harness, 'dsh-home/profiles/web')
+  const bundle = join(profile, 'harness-bundle')
+  const name = 'zz-test-harness-bundle'
+  const manifest = JSON.stringify({ name: 'dsh-profile-web', dependencies: { [name]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app',
+      '@deepseek-ai/dsh-experimental-schedule-bundle', name] } } }) + '\n'
+  rmSync(join(harness, 'dsh'), { recursive: true })
+  mkdirSync(bundle, { recursive: true })
+  writeFileSync(join(harness, 'harness.yaml'), 'schema_version: "3.0"\nloadable_assets: {home: dsh-home, profile: web}\n')
+  writeFileSync(join(harness, 'dsh-home/AGENTS.md'), '随包指令\n')
+  writeFileSync(join(profile, 'package.json'), manifest)
+  writeFileSync(join(profile, 'cordis.patch.yml'), '[]\n')
+  writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  writeFileSync(join(bundle, 'cordis.patch.yml'), '[]\n')
+  const recordPath = join(f.root, 'manifest.json')
+  const installed = JSON.parse(readFileSync(recordPath, 'utf8'))
+  installed.source.harnessSha256 = harnessDigest(harness)
+  writeFileSync(recordPath, JSON.stringify(installed))
+  ok(f.invoke('up', '--replace'))
+  const compose = JSON.parse(readFileSync(f.compose, 'utf8'))
+  const applied = join(harness, 'dsh-home/standalone/profile')
+  for (const service of [compose.services['home-init'], compose.services.dsh]) {
+    const mount = service.volumes.find(volume => volume.target === '/var/lib/dsh/profiles/web')
+    assert.equal(mount?.source, applied)
+    assert.equal(mount?.read_only, false)
+    assert.equal(service.environment.DSH_HOME, '/var/lib/dsh')
+  }
+  assert.equal(readFileSync(join(applied, 'package.json'), 'utf8'), manifest)
+  writeFileSync(join(applied, 'package.json'), '{}\n')
+  assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), manifest)
+  assert.equal(existsSync(join(profile, 'node_modules')), false)
+})
+
 test('独立 Web 替换前拒绝无法落盘的 Harness 路径', t => {
   const f = fixture(t), unsafePath = join(f.parent, "operator's harness")
   writeHarness(unsafePath)

@@ -64,6 +64,7 @@ test('原生 dsh-home 更新只替换随包资产，保留现场会话和已有�
   const assets = new Map([
     ['harness.yaml', "schema_version: '3.0'\n"],
     ['dsh-home/AGENTS.md', '原有资产\n'],
+    ['dsh-home/profiles/web/voice-model.data', Buffer.alloc(2 * 1024 * 1024 + 1, 7)],
   ])
   for (const [path, value] of assets) {
     write(join(harness, path), value)

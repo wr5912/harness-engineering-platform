@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { collectEntries, type FileEntry } from '../../hep-context/contracts/file-entries.ts'
 import { sha256File } from '../../hep-context/contracts/sha256-file.ts'
-import { assertCandidatePath } from './candidate-path.ts'
+import { assertCandidateFile } from './candidate-path.ts'
 
 export function installedHarnessSnapshot(root: string, authored: { sourcePath: string }[] = []) {
   const paths = authored.map(entry => entry.sourcePath)
   if (new Set(paths).size !== paths.length) throw new Error('安装 Harness 清单含重复路径')
   const entries = paths.length ? paths.sort((a, b) => a.localeCompare(b)).map((path): FileEntry => {
-    const file = assertCandidatePath(root, path)
+    const file = assertCandidateFile(root, path)
     return { path, type: 'file', sha256: sha256File(file), mode: lstatSync(file).mode & 0o777 }
   }) : collectEntries(root)
   return { entries, sha256: createHash('sha256').update(JSON.stringify(entries)).digest('hex') }

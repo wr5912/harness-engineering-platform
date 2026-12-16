@@ -42,6 +42,10 @@ export function standaloneHostHome({ root, nativeHome }: StandaloneLaunch) {
   return join(root, nativeHome?.home === 'dsh-home' ? 'harness/dsh-home' : 'state/home')
 }
 
+export function standaloneHostProfile(options: StandaloneLaunch) {
+  return join(standaloneHostHome(options), 'standalone/profile')
+}
+
 export function standaloneHostWorkspace({ root, nativeHome }: StandaloneLaunch) {
   return join(root, nativeHome?.home === 'dsh-home' ? 'project-workspace' : 'state/project-workspace')
 }
@@ -97,6 +101,8 @@ export function standaloneCompose(options: StandaloneLaunch, controlled?: Contro
     bind(harness, '/opt/standalone/harness'), bind(harness, '/opt/harness-candidate'),
     ...(!nativeHome ? [bind(join(harness, 'dsh/workspace'), harnessWorkspacePath)] : []),
     bind(home, standaloneHome, false),
+    ...(nativeHome?.home === 'dsh-home'
+      ? [bind(standaloneHostProfile(options), join(standaloneHome, 'profiles', profile), Boolean(controlled))] : []),
     ...(writable || nativeHome ? [bind(standaloneHostWorkspace(options), projectWorkspacePath, !writable)] : []),
     ...(runtimeAdapterPath ? [bind(runtimeAdapterPath, adapterMountPath)] : []),
     ...sdkProfileMounts(options),

@@ -3,7 +3,8 @@ import { chmodSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlin
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { harnessDigest } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
+import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
+import { authoredHarnessFiles, harnessDigest } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { describeStandaloneSdkAdapter, standaloneSdkAdapterFiles, standaloneSdkAdapterPath } from './standalone-sdk-adapter.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
 
@@ -67,6 +68,37 @@ test('独立安装可读取完整本地登记，未登记与已建立控制目�
   assert.equal(getVerifiedStandaloneSdkRegistration(f.root, f.launch), undefined)
   rmSync(join(f.root, 'state'), { recursive: true })
   assert.equal(getVerifiedStandaloneSdkRegistration(f.root, f.launch), undefined)
+})
+
+test('独立 Harness 按实际字节校验大制品并拒绝符号链接', t => {
+  const f = fixture(t)
+  const profileDirectory = 'dsh-home/profiles/sdk'
+  const bundle = `${profileDirectory}/harness-bundle`
+  const relative = `${bundle}/voice-model.data`
+  const binary = join(f.harness, relative)
+  rmSync(join(f.harness, 'dsh'), { recursive: true })
+  mkdirSync(join(f.harness, bundle), { recursive: true })
+  writeFileSync(join(f.harness, 'harness.yaml'), 'schema_version: "3.0"\nloadable_assets: {home: dsh-home, profile: sdk}\n')
+  writeFileSync(join(f.harness, profileDirectory, 'package.json'), '{}\n')
+  writeFileSync(join(f.harness, profileDirectory, 'cordis.patch.yml'), '[]\n')
+  writeFileSync(join(f.harness, bundle, 'cordis.patch.yml'), JSON.stringify(profile([publishedGroup('read_only')])))
+  writeFileSync(binary, Buffer.alloc(2 * 1024 * 1024 + 1, 7))
+  const authored = authoredHarnessFiles(f.harness)
+  const harnessSha256 = harnessDigest(f.harness)
+  const record = { ...f.record, harnessSha256 }
+  const paths = { home: 'harness/dsh-home', profileManifest: `harness/${profileDirectory}/package.json`, profilePatch: `harness/${bundle}/cordis.patch.yml` }
+  const source = { ...f.manifest.source, paths, files: authored, harnessSha256 }
+  f.writeRecord(record)
+  f.writeManifest({ ...f.manifest, source })
+  assert.throws(() => assertCandidatePath(f.harness, relative), /不可读取/)
+  assert.deepEqual(getVerifiedStandaloneSdkRegistration(f.root, f.launch), record)
+  f.writeManifest({ ...f.manifest, source: { ...source, paths: { ...paths, profilePatch: 'harness/' + profilePatch } } })
+  assert.throws(() => getVerifiedStandaloneSdkRegistration(f.root, f.launch), /原生 Profile 路径/)
+  f.writeManifest({ ...f.manifest, source })
+  const saved = join(f.parent, 'voice-model.data')
+  renameSync(binary, saved)
+  symlinkSync(saved, binary)
+  assert.throws(() => getVerifiedStandaloneSdkRegistration(f.root, f.launch), /符号链接/)
 })
 
 test('独立控制登记核对所选冻结 Profile 的完整组集合，排列顺序无关', t => {

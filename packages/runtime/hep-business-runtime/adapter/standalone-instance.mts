@@ -1,4 +1,4 @@
-import { allocateTemporaryDirectory, assertTemporaryFile, initStandaloneWorkspace, requireLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { allocateTemporaryDirectory, assertTemporaryFile, ensureDirectory, initStandaloneWorkspace, requireLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { inspectStandaloneWorkspace, migrateStandaloneWorkspace } from '../../../host/hep-context/contracts/standalone-workspace.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { chownSync, cpSync, existsSync, fchownSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, closeSync } from 'node:fs'
@@ -18,7 +18,7 @@ import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, verifyRuntimeDshVersion, type ComposeTarget } from './instance-execution.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
 import { verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
-import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostWorkspace, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
+import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneHostWorkspace, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
 import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSdkAdapterRecord } from './standalone-sdk-adapter.mts'
 import { inspectImageArchive, verifyImageInfo } from '../../../tooling/hep-deploy/image.mts'
 import { sha256File, type Arch } from '../../../tooling/hep-deploy/manifest.mts'
@@ -258,14 +258,25 @@ function initializeState(launch: Launch) {
     for (const directory of ['standalone/managed', 'standalone/presets']) makeStateDirectory(join(home, directory), launch)
   }
   if (launch.nativeHome) {
-    for (const directory of ['standalone/native-bundle', `profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]) {
-      makeStateDirectory(join(home, directory), launch)
+    makeStateDirectory(join(home, 'standalone/native-bundle'), launch)
+    if (launch.nativeHome.home === 'dsh') {
+      for (const directory of [`profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]) {
+        makeStateDirectory(join(home, directory), launch)
+      }
     }
   }
   const seed = launch.seed ? join(launch.harness, launch.seed) : undefined
   if (launch.nativeHome?.home === 'dsh-home') {
     const { created, projectWorkspace } = initStandaloneWorkspace(launch.root, { seed })
     if (created && process.getuid?.() === 0) setInstallationOwner(projectWorkspace, launch)
+    const profile = standaloneHostProfile(launch)
+    for (const directory of [profile, join(profile, 'node_modules')]) {
+      ensureDirectory(launch.root, relative(launch.root, directory), 'standalone')
+      if (process.getuid?.() === 0) chownSync(directory, launch.uid, launch.gid)
+    }
+    // DSH 启动可以规范化 Profile 清单。写入发生在运行目录，随包资产从原路径只读装载。
+    writeOwned(launch, join(profile, 'package.json'), readFileSync(join(launch.harness, launch.nativeHome.profileManifest), 'utf8'))
+    writeOwned(launch, join(profile, 'cordis.patch.yml'), readFileSync(join(launch.harness, launch.nativeHome.profilePatch), 'utf8'))
     return
   }
   if (!launch.writable && !launch.nativeHome) return
