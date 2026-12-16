@@ -89,7 +89,7 @@ function unusedJavaScript(context: Context): Finding[] {
 
 export function extraQuality(context: Context, sources: string[]): Finding[] {
   if (!sources.length) return []
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(context.root, 'work'), 'hep-quality-')), snapshot = join(temporary, 'source')
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(program, 'work'), 'operation-check-quality-')), snapshot = join(temporary, 'source')
   const original = new Map<string, string>(), python: string[] = [], lengths: Finding[] = []
   try {
     for (const path of sources) {

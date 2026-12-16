@@ -18,7 +18,7 @@ export function coldAggregateConsumers(context: Pick<Context, 'root' | 'read' | 
   for (const path of context.allFiles) {
     if (!/^(?:apps|packages|platform|runtime)\/.*\.[cm]?[jt]sx?$/.test(path)) continue
     const text = context.read(path)?.toString('utf8')
-    if (!text?.includes('/packages/tooling/hep-deploy/platform-support/plugin/node_modules/')) continue
+    if (!text?.includes('/node_modules/')) continue
     const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
     for (const { at } of moduleReferences(file)) {
       const dependency = coldDependencyName(provider, join(context.root, path), at.text)

@@ -1,11 +1,13 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { repositoryContext } from './git-files.mts'
 import { isQualitySource } from './quality-tools.mts'
 import { registryIds, rules } from './rules.mts'
 import type { Check, Context, Finding, Point } from './types.mts'
+import { isHepLabRoot, workspaceScratchDirectory } from '../../packages/host/hep-context/contracts/paths.ts'
+import { bundlePaths } from '../../packages/tooling/hep-deploy/bundle-layout.mts'
 
 const day = 86_400_000
 const graceEnds = '2026-11-29'
@@ -179,11 +181,18 @@ function verifyStagedBaseline(context: Context): Finding[] {
 
 function updateBaseline(path: string, previous: string, next: Baseline) {
   if (readFileSync(path, 'utf8') !== previous) throw Error('棘轮基线已发生并发变更，请重跑检查')
-  const temporary = `${path}.${randomUUID()}.tmp`
+  const repository = dirname(dirname(path))
+  const workspace = [dirname(repository), dirname(dirname(repository))].find(root => isHepLabRoot(root)
+    && [bundlePaths.managerHome, bundlePaths.business].some(member => join(root, member) === repository))
+  const scratch = workspaceScratchDirectory(workspace ? join(workspace, bundlePaths.program) : repository, 'work')
+  if (statSync(scratch).dev !== statSync(dirname(path)).dev) throw Error('棘轮基线须与工作区暂存位于同一文件系统')
+  const temporary = mkdtempSync(join(scratch, 'operation-check-baseline-'))
   try {
-    writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' })
-    renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+    const staged = join(temporary, 'ratchet.json')
+    writeFileSync(staged, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' })
+    if (readFileSync(path, 'utf8') !== previous) throw Error('棘轮基线已发生并发变更，请重跑检查')
+    renameSync(staged, path)
+  } finally { rmSync(temporary, { recursive: true, force: true }) }
 }
 
 function scoresFor(findings: Finding[], metrics: readonly string[]): Counts {

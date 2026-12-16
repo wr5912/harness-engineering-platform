@@ -15,7 +15,7 @@ test('冷入口只记入实际解析到聚合目录的模块引用', () => {
       "const marker = '../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules/marker/index.js'",
       "import different from '../../../runtime/node_modules/different/index.js'",
     ].join('\n')],
-    ['packages/host/hep-compute-variants/tools/check.mts', "import { parse } from '../../packages/tooling/hep-deploy/platform-support/plugin/node_modules/@fixture/toml/index.js'"],
+    ['packages/host/hep-compute-variants/tools/check.mts', "import { parse } from '../../../tooling/hep-deploy/platform-support/plugin/node_modules/@fixture/toml/index.js'"],
   ])
   const read = (path: string) => files.has(path) ? Buffer.from(files.get(path)!) : undefined
   assert.deepEqual(coldAggregateConsumers({ root, read, allFiles: [...files.keys()] }, join(root, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')), new Set(['yauzl', '@fixture/toml']))

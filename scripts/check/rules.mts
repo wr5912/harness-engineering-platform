@@ -40,10 +40,10 @@ export function gitleaksCommand() {
   return process.env.HEP_GITLEAKS || (existsSync(cache) ? cache : 'gitleaks')
 }
 
-function scanRecords({ root, point, files, read }: Context): Finding[] {
+function scanRecords({ point, files, read }: Context): Finding[] {
   const paths = files.filter(path => records.test(path))
   if (!paths.length) return []
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(root, 'work'), 'hep-check-records-'))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(resolve(here, '..', '..'), 'work'), 'operation-check-records-'))
   try {
     const source = join(temporary, 'source')
     mkdirSync(source, { mode: 0o700 })
