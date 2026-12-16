@@ -1,9 +1,8 @@
-import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, replaceWorkspaceDirectory, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { lfxRuntimeDirectory } from '../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { assertPackagedNativePnpm, pnpmPackageRoot, prepareNativePnpm } from './build/build-env.mts'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
 import { agentCommand } from './agent/process.mts'
 import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
 import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifySharedRuntimeImage, verifyImageInfo, type ImageInfo } from './image.mts'
@@ -97,12 +96,13 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id }, agentSource)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
-  const partial = `${archive}.${randomUUID()}.partial`
+  const staging = createWorkspaceOperation(programRoot, 'runtime-archive', dirname(archive))
+  const partial = join(staging, 'runtime.tar')
   try {
     const reference = image.repoTags?.find(tag => tag === expected.tag) ?? image.repoTags?.[0] ?? image.id
     await agentCommand('docker', ['save', '-o', partial, reference], { signal: hooks.signal })
     renameSync(partial, archive)
-  } finally { rmSync(partial, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
   return image
 }
 
@@ -144,7 +144,7 @@ export async function selectRuntimePython(programRoot: string, arch: Arch, selec
   const cache = workspaceLocalPath(programRoot, 'python-runtimes', arch, runtime.version), executable = join(cache, 'bin/python3')
   if (existsSync(executable) && probe(executable)) return executable
   mkdirSync(dirname(cache), { recursive: true })
-  const staging = mkdtempSync(join(dirname(cache), '.python-'))
+  const staging = createWorkspaceOperation(programRoot, 'runtime-python', dirname(cache))
   try {
     hooks.onProgress?.({ stage: 'resources', message: `正在打包机获取 Python ${runtime.version} 便携运行时` })
     const machine = arch === 'amd64' ? 'x86_64' : 'aarch64'
@@ -155,7 +155,7 @@ export async function selectRuntimePython(programRoot: string, arch: Arch, selec
     await agentCommand('tar', ['-xzf', archive, '-C', staging, '--strip-components=1'], { signal: hooks.signal })
     rmSync(archive)
     if (!probe(join(staging, 'bin/python3'))) throw new Error('下载的 Python 运行时无法在当前打包机执行')
-    rmSync(cache, { recursive: true, force: true }); renameSync(staging, cache)
+    replaceWorkspaceDirectory(programRoot, staging, cache)
     return join(cache, 'bin/python3')
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
@@ -193,17 +193,14 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
   try { local = inspectImage(image.id) } catch { /* 归档尚未导入当前打包机。 */ }
   if (!local) image = loadImageArchive(archive, { id: image.id, arch: input.arch })
   mkdirSync(dirname(target), { recursive: true })
-  const staging = mkdtempSync(join(dirname(target), '.standard-node-'))
+  const staging = createWorkspaceOperation(input.programRoot, 'standard-node', dirname(target))
   try {
     hooks.onProgress?.({ stage: 'resources', message: '正在收集标准 Runtime 的精确 Node 依赖与类型' })
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh-standalone/dependencies/node_modules`, join(staging, 'node_modules')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
     writeFileSync(join(staging, 'image.json'), JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] }))
-    const previous = `${target}.previous-${randomUUID()}`
-    if (existsSync(target)) renameSync(target, previous)
-    try { renameSync(staging, target) } catch (error) { if (existsSync(previous)) renameSync(previous, target); throw error }
-    rmSync(previous, { recursive: true, force: true })
+    replaceWorkspaceDirectory(input.programRoot, staging, target)
     return { root: target, nodeModules: join(target, 'node_modules') }
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
@@ -340,13 +337,13 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   if (existsSync(executable)) return reuse(executable)
   if (input.offline) throw new Error(`离线资源缺少与当前 requirements SHA ${digest} 对应的 LFX 环境：${executable}；请在准备机执行 ./packages/tooling/hep-deploy/platform-support/hep platform prepare 或重新生成完整安装包`)
   mkdirSync(dirname(target), { recursive: true })
-  const staging = mkdtempSync(join(dirname(target), '.lfx-runtime-'))
+  const staging = createWorkspaceOperation(input.programRoot, 'lfx-runtime', dirname(target))
   try {
     const cacheSource = input.target && !input.python && input.cachedAssetsDir ? join(input.cachedAssetsDir, 'python') : undefined
     const cached = cacheSource && copyPreparedPlatformLfx({ source: cacheSource, staging, arch: input.arch, requirements: digest, runtimeContract, validate: python => validate(python, true) })
     if (cached) {
       hooks.onProgress?.({ stage: 'resources', message: '正在复用已校验的 LFX 离线运行资源' })
-      renameSync(cached, target)
+      replaceWorkspaceDirectory(input.programRoot, cached, target)
       return { python: executable, warnings }
     }
     const python = await selectRuntimePython(input.programRoot, input.arch, input.python, hooks)
@@ -377,24 +374,18 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
     const problem = validate(join(staging, 'bin/python3'))
     if (problem) warn(`LFX ${expected} 装配环境与依赖声明不同：${problem}；继续使用实际环境`)
     else if (digest) writeFileSync(join(staging, '.hep-requirements-sha256'), digest)
-    const previous = `${target}.previous-${randomUUID()}`
-    if (existsSync(target)) renameSync(target, previous)
-    try { renameSync(staging, target) } catch (error) { if (existsSync(previous)) renameSync(previous, target); throw error }
-    rmSync(previous, { recursive: true, force: true })
+    replaceWorkspaceDirectory(input.programRoot, staging, target)
     return { python: executable, warnings }
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
 /** 运行时刷新保留单独准备的知识和 PostgreSQL 镜像，失败时恢复旧资源目录。 */
-export function replacePlatformResources(assetsDir: string, staging: string): void {
+export function replacePlatformResources(programRoot: string, assetsDir: string, staging: string): void {
   for (const resource of ['knowledge', 'postgres-image.tar']) {
     const source = join(assetsDir, resource)
     if (existsSync(source)) copyTree(source, join(staging, resource))
   }
-  const previous = `${assetsDir}.previous-${randomUUID()}`
-  if (existsSync(assetsDir)) renameSync(assetsDir, previous)
-  try { renameSync(staging, assetsDir) } catch (error) { if (existsSync(previous)) renameSync(previous, assetsDir); throw error }
-  rmSync(previous, { recursive: true, force: true })
+  replaceWorkspaceDirectory(programRoot, staging, assetsDir)
 }
 
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
@@ -442,7 +433,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     }
   }
   mkdirSync(dirname(assetsDir), { recursive: true })
-  const staging = mkdtempSync(join(dirname(assetsDir), '.platform-resources-'))
+  const staging = createWorkspaceOperation(programRoot, 'platform-resources', dirname(assetsDir))
   try {
     hooks.onProgress?.({ stage: 'resources', message: '正在收集 Node、pnpm 和 Python 离线运行时' })
     mkdirSync(join(staging, 'node/bin'), { recursive: true })
@@ -486,6 +477,6 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     assertOfflineManagerProfileDependencies(home, staging)
     offlineManagerSkillModules(home, staging)
     writeFileSync(join(staging, 'prepared.json'), digest())
-    replacePlatformResources(assetsDir, staging)
+    replacePlatformResources(programRoot, assetsDir, staging)
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }

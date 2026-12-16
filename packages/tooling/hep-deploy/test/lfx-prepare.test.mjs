@@ -56,7 +56,7 @@ if(code.includes('from importlib.metadata import')) {
 }
 if(code==='import lfx,fastapi') {
  append({action:'lfx-import',executable,userSite});
- const relocated=executable.includes('/.lfx-runtime-')&&executable.endsWith('/python/bin/python3');
+ const relocated=executable.includes('/.tmp/work/operation-lfx-runtime-')&&executable.endsWith('/python/bin/python3');
  if(settings.importFailure||settings.cacheRuntime?.relocationFailure&&relocated) { console.error('fixture-import-error'); process.exit(22); }
  return
 }

@@ -113,7 +113,7 @@ test('平台资源镜像更新保留知识原始index与正文，新资源提交
   write(join(assets, 'node/bin/node'), '旧运行时')
   write(join(staging, 'prepared.json'), '{"image":"new-image"}')
   write(join(staging, 'node/bin/node'), '新运行时')
-  replacePlatformResources(assets, staging)
+  replacePlatformResources(root, assets, staging)
   assert.equal(readFileSync(join(assets, 'prepared.json'), 'utf8'), '{"image":"new-image"}')
   assert.equal(readFileSync(join(assets, 'node/bin/node'), 'utf8'), '新运行时')
   assert.equal(readFileSync(join(cache, 'index.json'), 'utf8'), index)
@@ -135,7 +135,7 @@ test('平台资源交换实际失败时恢复旧运行时与完整知识缓存',
   write(join(assets, 'knowledge/sources/body.txt'), '原始资料，不丢失\n')
   write(join(staging, 'prepared.json'), '{"image":"new-image"}')
   // 将原目录移走后，嵌入式 staging 原路径真实消失，触发第二次 rename 的系统错误。
-  assert.throws(() => replacePlatformResources(assets, staging), error => error.code === 'ENOENT')
+  assert.throws(() => replacePlatformResources(root, assets, staging), error => error.code === 'ENOENT')
   assert.equal(readFileSync(join(assets, 'prepared.json'), 'utf8'), '{"image":"original-image"}')
   assert.equal(readFileSync(join(assets, 'knowledge/index.json'), 'utf8'), '{"kind":"harness-offline-knowledge"}\n')
   assert.equal(readFileSync(join(assets, 'knowledge/sources/body.txt'), 'utf8'), '原始资料，不丢失\n')
@@ -160,6 +160,7 @@ test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据�
 
 test('本架构平台资源离线缺原生锁定 pnpm 时在 Docker 前停止', async t => {
   const f = fixture(t)
+  write(join(f.root, 'platform-manager-dsh-home/AGENTS.md'), '测试管理 HOME\n')
   const envPatch = { HEP_OFFLINE: '1', HEP_PNPM: '', COREPACK_HOME: join(f.root, 'empty-corepack'), PATH: join(f.root, 'audit-bin') }
   const previous = Object.fromEntries(Object.keys(envPatch).map(name => [name, process.env[name]]))
   Object.assign(process.env, envPatch)
@@ -256,6 +257,8 @@ function writePreparedPnpm(assets, version, executable) {
 test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行目标机入口', async t => {
   const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
   const f = fixture(t, arch)
+  const home = join(f.root, 'platform-manager-dsh-home')
+  write(join(home, 'AGENTS.md'), '测试管理 HOME\n')
   const assetsDir = join(f.root, 'cross-platform'), imageArchive = join(f.resources, 'images/dsh-runtime.tar')
   write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
   for (const path of ['node', 'python', 'dsh', 'standard-node/node_modules']) write(join(assetsDir, path, 'fixture'), '')
@@ -281,7 +284,7 @@ test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行�
   assert.ok(readFileSync(f.trace, 'utf8').split('\n').filter(Boolean).some(line => JSON.parse(line)[0] === 'run'))
   assert.equal(existsSync(executed), false, '两种版本检查均仅检查发行清单和实际文件')
 
-  const profile = join(f.data, '.hep/state/platform-home', managerProfileProject), preparedProfile = join(assetsDir, managerProfileAssets)
+  const profile = join(home, managerProfileProject), preparedProfile = join(assetsDir, managerProfileAssets)
   const metadata = '{"dependencies":{"weather-fixture":"1.0.0"},"optionalDependencies":{"optional-fixture":"1.0.0"}}'
   for (const [name, contents] of [['package.json', metadata], ['pnpm-lock.yaml', 'lockfileVersion: 9.0\n']]) {
     write(join(profile, name), contents)
@@ -302,7 +305,7 @@ test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行�
   rmSync(installedLock)
   await preparePlatformResources(input)
 
-  const skill = join(f.data, '.hep/state/platform-home', managerSkillProject), preparedSkill = join(assetsDir, managerSkillAssets)
+  const skill = join(home, managerSkillProject), preparedSkill = join(assetsDir, managerSkillAssets)
   for (const [name, text] of [['package.json', '{"dependencies":{"yaml":"2.9.1"}}'], ['pnpm-lock.yaml', 'lockfileVersion: 9.0\n']]) {
     write(join(skill, name), text)
     write(join(preparedSkill, name), text)

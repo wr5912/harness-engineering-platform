@@ -126,6 +126,29 @@ export function writeWorkspaceFile(root: string, file: string, content: string |
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
+export function replaceWorkspaceDirectory(root: string, source: string, destination: string) {
+  const current = lstatSync(destination, { throwIfNoEntry: false })
+  if (current && !current.isDirectory()) throw new Error(`资源目标须为实体目录：${destination}`)
+  if (!current) { renameSync(source, destination); return }
+  const recovery = createWorkspaceOperation(root, 'directory-replace', dirname(destination))
+  const previous = join(recovery, 'previous')
+  let keepBackup = false
+  try {
+    renameSync(destination, previous)
+    try { renameSync(source, destination) }
+    catch (error) {
+      try { renameSync(previous, destination) }
+      catch (rollback) {
+        keepBackup = true
+        throw new AggregateError([error, rollback], `资源恢复失败，原目录保留于 ${previous}`)
+      }
+      throw error
+    }
+  } finally {
+    if (!keepBackup) rmSync(recovery, { recursive: true, force: true })
+  }
+}
+
 export function workspaceStateDirectory(root: string, area: string) {
   if (!/^[a-z][a-z0-9-]*$/.test(area)) throw new Error('状态目录名无效')
   return ownedDirectory(root, ['.hep', 'state', area])

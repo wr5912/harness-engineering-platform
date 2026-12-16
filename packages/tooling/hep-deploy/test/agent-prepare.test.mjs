@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { command, fixture, write } from './agent-fixture.mjs'
 import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources, selectAgentRuntime } from '../agent/prepare.mts'
@@ -162,8 +162,14 @@ test('独立交付只复用已选 Image ID，正式准备按共享指纹拒绝�
   const selected = state.selected
   const alternate = { ...selected, id: 'sha256:' + 'b'.repeat(64), role: 'managed' }
   write(registry, JSON.stringify({ ...state, selected: alternate }))
+  assert.throws(() => selectAgentRuntime(f.input), /尚未登记原始归档/)
+  const alternateArchive = join(dirname(dirname(f.platformArchive.path)), alternate.id.slice(7))
+  write(join(alternateArchive, 'archive.json'), JSON.stringify({
+    id: alternate.id, arch: alternate.arch, fingerprint: alternate.fingerprint, sha256: f.platformArchive.sha256,
+  }))
+  copyFileSync(f.platformArchive.path, join(alternateArchive, f.platformArchive.sha256 + '.tar'))
   assert.throws(() => selectAgentRuntime(f.input), /镜像 ID 不符/)
-  assert.throws(() => assertAgentRuntimeStillSelected(f.input, selected.id), /镜像已更换/)
+  assert.throws(() => assertAgentRuntimeStillSelected(f.input, selected.id), /镜像或原始归档已更换/)
   assert.equal(selectAgentRuntime({ ...f.input, currentRuntime: true, expectedImageId: selected.id }).image.id, selected.id)
   assert.throws(() => selectAgentRuntime({ ...f.input, currentRuntime: true, expectedImageId: alternate.id }), /镜像 ID 不符/)
   const script = join(f.program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts')

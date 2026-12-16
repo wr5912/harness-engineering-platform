@@ -1,9 +1,9 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { randomUUID } from 'node:crypto'
 import { allocateTemporaryDirectory, contract as directoryContract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
-import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
-import { isHepLabRoot, userHome, workspaceLocalPath, workspaceLocalRelativePath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, isHepLabRoot, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { preparedBuildNpm } from './build/build-npm.mts'
 import { businessSource, runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
@@ -135,7 +135,9 @@ function copyEntry(source: string, target: string, entry: FileEntry): void {
 }
 
 function buildEnvironments(home: string, source: NodeJS.ProcessEnv, offline: boolean) {
-  const base = { HOME: home, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}` }
+  const temporary = dirname(home)
+  const base = { HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary,
+    PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}` }
   const hostHome = userHome()
   const install: NodeJS.ProcessEnv = { ...base, npm_config_cache: join(hostHome, '.npm'), npm_config_userconfig: join(hostHome, '.npmrc') }
   for (const name of npmNetworkEnv) if (process.env[name] !== undefined) install[name] = process.env[name]
@@ -159,9 +161,10 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   const temporary = isHepLabRoot(workspace)
     ? allocateTemporaryDirectory(requirePlatformLayout(join(workspace, directoryContract.repositories.program), dataRoot),
         `${directoryContract.repositories.data}/.tmp/work/operation-build-${randomUUID()}`)
-    : mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-build-'))
+    : createWorkspaceOperation(dataRoot, 'business-build', dirname(target))
   const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
   try {
+    if (statSync(temporary).dev !== statSync(dirname(target)).dev) throw new Error('业务构建产物与数据仓 .tmp 须在同一文件系统')
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
     mkdirSync(home, { mode: 0o700 })
     const identity = build.inputSha256 ? { HEP_BUSINESS_BUILD_INPUT_SHA256: build.inputSha256 } : { HEP_BUSINESS_BUILD_COMMIT: commit }
@@ -338,7 +341,7 @@ export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string,
     if (!files) throw new Error(`固定变体的业务插件构建产物尚未准备：${build.directory}`)
     const target = dataPath(mediaRoot, `${variantBuildMediaDirectory}/${buildKey(build, frozen, installedReceipt)}`)
     mkdirSync(dirname(target), { recursive: true })
-    const staging = mkdtempSync(join(dirname(target), 'pack-'))
+    const staging = createWorkspaceOperation(dataRoot, 'business-build-pack', dirname(target))
     try {
       for (const entry of files) copyEntry(dataPath(cached ? installed : local, 'files'), join(staging, 'files'), entry)
       publishBuild(target, staging, build, frozen, installedReceipt)
@@ -388,7 +391,7 @@ export function restoreWorkspaceBusinessOutputs(dataRoot: string, commit: string
       return
     }
     mkdirSync(dirname(target), { recursive: true })
-    const staging = mkdtempSync(join(dirname(target), 'install-'))
+    const staging = createWorkspaceOperation(dataRoot, 'business-build-install', dirname(target))
     try {
       for (const entry of files) copyEntry(from, join(staging, 'files'), entry)
       chmodSync(staging, 0o755)
