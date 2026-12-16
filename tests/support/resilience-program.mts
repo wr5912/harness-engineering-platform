@@ -91,6 +91,8 @@ export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
   for (const directory of [root, paths.program, paths.data, paths.home, paths.business]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     execFileSync('git', ['-C', directory, 'init', '--quiet', '-b', 'main'])
+    execFileSync('git', ['-C', directory, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
+      '-c', 'user.name=Resilience Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', '建立隔离验收根'])
   }
   const control = dirname(sourceRoot.replace(/\/$/, ''))
   for (const file of ['manager-workspace/.manager-workspace', 'tools/hep-lab', '.hep/sources.json']) {

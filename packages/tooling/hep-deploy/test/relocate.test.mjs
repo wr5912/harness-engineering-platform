@@ -190,7 +190,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       assert.equal(databaseUrlFile(prefix), local.appUrlFile)
       assert.equal(existsSync(dataRoot), false)
       assert.equal((await listInstances(fromDataRoot, local.appUrlFile)).length, 1)
-      const routeCache = join(fromDataRoot, '.hep/state/cache/gateway-routes.json')
+      const routeCache = join(fromDataRoot, '.hep/state/platform-service/gateway-routes.json')
       const previousProjection = readFileSync(routeCache, 'utf8')
       assert.equal(JSON.parse(previousProjection).root, fromDataRoot)
 
@@ -232,7 +232,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       assert.equal(databaseUrlFile(prefix), current.appUrlFile)
       assert.equal((await inspectStore(current.appUrlFile)).state, 'ready')
       assert.equal((await listInstances(dataRoot, current.appUrlFile))[0].payload.name, 'check')
-      assert.equal(JSON.parse(readFileSync(join(dataRoot, '.hep/state/cache/gateway-routes.json'))).root, dataRoot)
+      assert.equal(JSON.parse(readFileSync(join(dataRoot, '.hep/state/platform-service/gateway-routes.json'))).root, dataRoot)
       assert.equal((await listWorkspaceAudit(dataRoot, current.appUrlFile)).filter(event => event.action === 'relocate').length, 3)
       assert.equal(JSON.parse(run().stdout).status, 'unchanged')
     } finally { purgeCorePostgres(local, image) }

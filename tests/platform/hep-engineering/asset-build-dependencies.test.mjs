@@ -314,13 +314,13 @@ test('类型错误、外部源码导入和陈旧CAS不能落盘', async t => {
 test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码', async t => {
   const f = fixture(t), originalProgram = process.env.HARNESS_PROGRAM_ROOT, program = join(dirname(f.data), 'program')
   const historicalPaths = [
-    'packages/tooling/hep-deploy/platform-support/plugin/src/evaluation/model-attempts.ts',
-    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/code-only-route.ts',
-    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/fixed-composition.ts',
-    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/graph.ts',
-    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/model-roles.ts',
-    'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/runtime.ts',
-    'apps/web/dsh-adapter/src/resolve-runtime.ts',
+    'platform/plugin/src/evaluation/model-attempts.ts',
+    'platform/plugin/src/workflows/code-only-route.ts',
+    'platform/plugin/src/workflows/fixed-composition.ts',
+    'platform/plugin/src/workflows/graph.ts',
+    'platform/plugin/src/workflows/model-roles.ts',
+    'platform/plugin/src/workflows/runtime.ts',
+    'runtime/adapters/dsh-web/src/resolve-runtime.ts',
   ]
   const resolver = 'packages/host/hep-context/contracts/dsh-runtime.ts'
   for (const path of ['packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml',

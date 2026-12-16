@@ -12,14 +12,6 @@
     currentPath: packages/host/hep-mcp/contracts/workflow-sequence.ts
 
 - id: C-REV-01
-  path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/fixed-composition.ts
-  reason: 现役旧 H05 SDK 读取旧固定组合客户端，保留原件至制品切换。
-  expires: '2026-12-24'
-  frozenCompatibility:
-    sha256: c93193808362d47b6ff3520850e42f2319f96a2d50675242bec9d56aa0e6d0f3
-    currentPath: packages/host/hep-mcp/contracts/fixed-composition.ts
-
-- id: C-REV-01
   path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/code-only-route.ts
   reason: 现役旧 H05 SDK 读取旧本地路由，保留原件至制品切换。
   expires: '2026-12-24'
@@ -27,13 +19,6 @@
     sha256: 1c78bfb7f32365e4f4f534b333962cb6b4de200c03af9bcd93a52c1e8556074e
     currentPath: packages/host/hep-evaluation/contracts/workflow-model-route.ts
 
-- id: C-REV-01
-  path: packages/tooling/hep-deploy/platform-support/plugin/src/evaluation/model-attempts.ts
-  reason: 现役旧 H05 SDK 读取旧模型观测，保留原件至制品切换。
-  expires: '2026-12-24'
-  frozenCompatibility:
-    sha256: 67af8dbc001e12127357a2c6980df5e2c9340046029a56f066a2c10fd2438953
-    currentPath: packages/host/hep-evaluation/contracts/model-attempts.ts
 
 - id: C-REV-01
   path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/model-roles.ts

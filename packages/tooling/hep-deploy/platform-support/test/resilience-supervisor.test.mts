@@ -102,7 +102,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.doesNotThrow(() => watch(root, () => {}).close(), '用户 systemd 场景需要可用的 inotify 监视配额')
   prepareResilienceWorkspace(root, sourceProgram)
 
-  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(business, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   const httpPort = await randomPort()

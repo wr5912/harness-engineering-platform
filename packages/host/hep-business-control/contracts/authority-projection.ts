@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname } from 'node:path'
-import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { dirname, join } from 'node:path'
+import { workspaceLocalPath, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import type { Restriction, SessionBinding } from './contract.ts'
 
@@ -13,7 +12,7 @@ export interface BusinessAuthoritySnapshot {
 }
 
 function authorityPath(assetRoot: string) {
-  return workspaceLocalPath(assetRoot, 'cache', 'business-control.cache.json')
+  return workspaceLocalPath(assetRoot, 'platform-service', 'business-control.cache.json')
 }
 
 function binding(assetRoot: string) {
@@ -40,11 +39,13 @@ export function invalidateBusinessAuthorityProjection(assetRoot: string) {
 }
 
 export function writeBusinessAuthorityProjection(assetRoot: string, value: BusinessAuthoritySnapshot) {
-  const path = authorityPath(assetRoot), temporary = `${path}.${randomUUID()}.tmp`
+  const path = authorityPath(assetRoot)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(assetRoot, 'work'), 'operation-business-projection-'))
+  const staged = join(temporary, 'business-control.cache.json')
   try {
     const report = { schema: 1, cache: true, generatedAt: new Date().toISOString(), workspace: binding(assetRoot), value }
-    writeFileSync(temporary, JSON.stringify(report) + '\n', { mode: 0o400, flag: 'wx' })
-    renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+    writeFileSync(staged, JSON.stringify(report) + '\n', { mode: 0o400, flag: 'wx' })
+    renameSync(staged, path)
+  } finally { rmSync(temporary, { recursive: true, force: true }) }
 }

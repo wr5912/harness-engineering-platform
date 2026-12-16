@@ -120,7 +120,7 @@ test('业务管理的就绪状态随智能体和实例路由的装卸变化', as
   await root.loader.await()
 
   const assertReadiness = async (status, state) => {
-    const response = await fetch(url + '/readyz')
+    const response = await fetch(url + '/readyz', { headers: { authorization: 'Bearer fixture' } })
     assert.equal(response.status, status)
     const { ready, modules } = await response.json()
     assert.equal(ready, status === 200)
@@ -162,18 +162,17 @@ for (const [id, entryId] of Object.entries(platformModuleEntries)) {
     await auditStartupEntries(root, 'hep module fixture', line => warnings.push(line))
     assert.match(warnings.join(''), new RegExp(entryId))
     assert.equal((await fetch(url + '/healthz')).status, 200)
-    const readiness = await fetch(url + '/readyz')
+    const readiness = await fetch(url + '/readyz', { headers: { authorization: 'Bearer fixture' } })
     assert.equal(readiness.status, 503)
     const { ready, modules } = await readiness.json()
     assert.equal(ready, false)
     assert.deepEqual(modules.filter(row => row.state !== 'ok').map(row => [row.id, row.state]), [[id, 'failed']])
     assert.ok(modules.find(row => row.id === id).since)
     assert.equal(root.loader.resolve('web-runtime').fiber.state, 2)
-    const carrier = root.connection.createSharedFetchHandler(root.webServer.publicPath('/api'))
-    const inventory = await carrier.fetch(new Request(url + '/api/harness-platform/inventory', {
+    const inventory = await fetch(url + '/harness-platform/inventory', {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
       body: JSON.stringify({ type: 'client-request', rpcId: 'module-fixture-inventory', method: 'inventory', payload: {} }),
-    }))
+    })
     assert.equal(inventory.status, 200)
     assert.equal((await inventory.json()).result.value.root, assetRoot)
     const home = await root.platformWeb.dispatch('home', {}, new AbortController().signal, root.connection.browserPeer)
@@ -214,14 +213,14 @@ test('工作区扩展状态使用声明名称和原生装载结果，独立于�
   assert.equal(failed.recover, 'hep platform status')
   assert.equal((await rpc()).value.find(row => row.id === failed.id).since, failed.since)
   assert.equal((await fetch(url + '/healthz')).status, 200)
-  const readiness = await fetch(url + '/readyz')
+  const readiness = await fetch(url + '/readyz', { headers: { authorization: 'Bearer fixture' } })
   assert.equal(readiness.status, 503)
   assert.deepEqual((await readiness.json()).modules, rows)
 
   root.loader.remove(active)
   await root.loader.create({ id: active, name: 'cordis:ok' })
   await root.loader.await()
-  const recovered = await fetch(url + '/readyz')
+  const recovered = await fetch(url + '/readyz', { headers: { authorization: 'Bearer fixture' } })
   assert.equal(recovered.status, 200)
   const row = (await recovered.json()).modules.find(row => row.id === failed.id)
   assert.equal(row.state, 'ok')
@@ -238,12 +237,12 @@ test('异步事件 reject 后进程仍响应，只有任务所属模块的状态
   }
   await root.loader.create({ id: platformModuleEntries.assistant, name: 'cordis:assistant' })
   await root.loader.await()
-  assert.equal((await fetch(url + '/readyz')).status, 200)
+  assert.equal((await fetch(url + '/readyz', { headers: { authorization: 'Bearer fixture' } })).status, 200)
   root.emit('fixture/async')
   assert.ok(work)
   await work
   assert.equal((await fetch(url + '/healthz')).status, 200)
-  const readiness = await fetch(url + '/readyz')
+  const readiness = await fetch(url + '/readyz', { headers: { authorization: 'Bearer fixture' } })
   assert.equal(readiness.status, 503)
   const { modules } = await readiness.json()
   assert.deepEqual(modules.filter(row => row.state === 'degraded').map(row => row.id), ['assistant'])

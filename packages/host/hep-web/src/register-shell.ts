@@ -14,7 +14,7 @@ export function registerShell(ctx: Context, assetRoot: string, startup: Platform
   ctx.provide('platformWeb', modules)
   registrationContext.connection.rpc.handle(CHANNEL, modules.dispatch)
   for (const path of ['/healthz', '/readyz']) {
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler(req, res) {
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, ...(path === '/healthz' ? { auth: 'anonymous' as const } : {}), handler(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return
       }

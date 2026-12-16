@@ -49,7 +49,11 @@ if [[ ! -f "$check_program/$check_entry" ]]; then
   exit 2
 fi
 HARNESS_PROGRAM_ROOT="$check_program"
-. "$check_program/platform/interpreters.sh"
+check_interpreters="$check_program/packages/tooling/hep-deploy/platform-support/interpreters.sh"
+if [[ ! -f "$check_interpreters" && -f "$check_program/platform/interpreters.sh" ]]; then
+  check_interpreters="$check_program/platform/interpreters.sh"
+fi
+. "$check_interpreters"
 check_node="${HEP_NODE:-$(hep_find_interpreter node || true)}"
 if ! hep_interpreter_compatible node "$check_node"; then
   echo 'hep check: 需要 Node.js 24.9+' >&2

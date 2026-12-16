@@ -6,7 +6,7 @@ import { workspaceLocalPath } from '../../hep-context/contracts/paths.ts'
 type RouteSource = Record<string, unknown>
 
 export function gatewayProjectionPath(root: string) {
-  return workspaceLocalPath(root, 'cache', 'gateway-routes.json')
+  return workspaceLocalPath(root, 'platform-service', 'gateway-routes.json')
 }
 
 export function readGatewayProjection(root: string): RouteSource[] {
