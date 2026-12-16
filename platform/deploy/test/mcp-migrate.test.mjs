@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync, readlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync, symlinkSync, readlinkSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { planMcpMigration, applyMcpMigration, migrateMcpForUpgrade, planIncrementalMcpUpgrade } from '../mcp-migrate.mts'
@@ -79,6 +79,27 @@ test('整包与增量升级保留冲突的现场管理文件，随包默认配�
   assert.throws(() => planIncrementalMcpUpgrade({ programRoot, dataRoot: root }, {}), /新旧配置并存/)
   assert.deepEqual([manager, previous].map(path => readFileSync(join(root, path))), original)
   assert.deepEqual(readFileSync(join(target, manager)), bundled)
+})
+
+test('整包升级在数据仓暂存随包管理文件，失败后原样恢复，成功后清理暂存', t => {
+  const { root, put } = fixture(t)
+  const programRoot = join(root, 'program'), dataRoot = join(root, 'installation')
+  const home = join(root, 'platform-manager-dsh-home')
+  mkdirSync(home)
+  const environment = { HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home }
+  const manager = join(dataRoot, 'mcp/manager.json')
+  put('installation/mcp/manager.json', { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' } })
+  put('installation/config/mcp-manager.json', '{')
+  const bundled = readFileSync(manager)
+  assert.throws(() => migrateMcpForUpgrade({ programRoot, dataRoot }, root, environment), /MCP 配置缺失或 JSON 无效/)
+  assert.deepEqual(readFileSync(manager), bundled)
+  assert.deepEqual(readdirSync(join(dataRoot, '.tmp/work')), [])
+  assert.deepEqual(readdirSync(dirname(manager)), ['manager.json'])
+
+  put('installation/config/mcp-manager.json', { schemaVersion: 1, servers: [], groups: [] })
+  migrateMcpForUpgrade({ programRoot, dataRoot }, root, environment)
+  assert.equal(JSON.parse(readFileSync(manager)).publicationAuth.bearerToken, 'local-fixture')
+  assert.deepEqual(readdirSync(join(dataRoot, '.tmp/work')), [])
 })
 
 test('随包管理文件不掩盖孤立旧凭据，整包与增量升级均拒绝写入', t => {

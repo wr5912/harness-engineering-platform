@@ -1,4 +1,5 @@
 import { workspaceLocalPath } from '../paths.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -164,14 +165,15 @@ function same(left: Artifact | undefined, right: Artifact) {
     : 'target' in left && 'target' in right && left.target === right.target
 }
 
-function replace(path: string, payload: string | Buffer, mode = 0o600, create = false) {
-  const temporary = path + '.' + randomUUID() + '.tmp'
-  const fd = openSync(temporary, 'wx', mode)
+function replace(root: string, path: string, payload: string | Buffer, mode = 0o600, create = false) {
+  const staging = createWorkspaceOperation(root, 'mcp-migration', dirname(path))
+  const temporary = join(staging, 'content')
   try {
+    const fd = openSync(temporary, 'wx', mode)
     try { writeFileSync(fd, payload); fsyncSync(fd) } finally { closeSync(fd) }
     if (create) linkSync(temporary, path)
     else renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
 function managerPayload(plan: Plan): Buffer {
@@ -183,10 +185,10 @@ function publishManager(plan: Plan, manager: string, recovery: string) {
     const backup = join(recovery, configPath)
     mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
     writeFileSync(backup, plan.original, { flag: 'wx', mode: 0o600 })
-    replace(manager, managerPayload(plan))
+    replace(plan.root, manager, managerPayload(plan))
   } else {
     mkdirSync(dirname(manager), { recursive: true, mode: 0o700 })
-    replace(manager, managerPayload(plan), 0o600, true)
+    replace(plan.root, manager, managerPayload(plan), 0o600, true)
   }
 }
 
@@ -206,7 +208,7 @@ function restoreManager(plan: Plan, manager: string, managerMode: number) {
   if (!current || !('bytes' in current) || !current.bytes.equals(managerPayload(plan))) {
     throw new Error('新配置已被并行更新，未覆盖')
   }
-  if (plan.source === configPath) replace(manager, plan.original, managerMode)
+  if (plan.source === configPath) replace(plan.root, manager, plan.original, managerMode)
   else rmSync(manager)
 }
 
@@ -259,7 +261,7 @@ function archivePlan(plan: Plan, programRoot?: string) {
   } catch (error) {
     const config = published ? () => restoreManager(plan, manager, managerMode) : undefined
     const catalog = runtimeWritten ? () => {
-      if (runtimeBytes) replace(runtime, runtimeBytes)
+      if (runtimeBytes) replace(plan.root, runtime, runtimeBytes)
       else rmSync(runtime, { force: true })
     } : undefined
     const failures = restoreArchived(plan.root, recovery, moved, config, catalog)

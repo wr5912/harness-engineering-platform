@@ -6,7 +6,7 @@ type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'work
   | 'docker-resources' | 'docker-buildx' | 'node-base-image' | 'web-build' | 'variant-draft' | 'write' | 'dsh-dev'
   | 'runtime-archive' | 'runtime-python' | 'standard-node' | 'lfx-runtime' | 'platform-resources' | 'directory-replace'
   | 'business-build' | 'business-build-pack' | 'business-build-install'
-  | 'standalone-state' | 'model-policy' | 'asset-syntax'
+  | 'standalone-state' | 'model-policy' | 'asset-syntax' | 'mcp-migration'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 

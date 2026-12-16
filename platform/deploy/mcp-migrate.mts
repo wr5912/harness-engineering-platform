@@ -1,7 +1,8 @@
 import { workspaceLocalPath } from '../paths.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, lchownSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lchownSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from '../lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
@@ -212,10 +213,15 @@ export function migrateMcpForUpgrade(options: Options, previousRoot: string, env
   const candidate = join(options.dataRoot, canonicalManager)
   const bundled = !previousCanonical && pathState(candidate)
   if (bundled && !bundled.isFile()) throw new Error('随包 MCP 管理文件必须是实体文件')
-  const template = bundled ? candidate + '.install-default-' + randomUUID() : undefined
-  if (template) renameSync(candidate, template)
+  const staging = bundled ? createWorkspaceOperation(options.dataRoot, 'mcp-migration', dirname(candidate)) : undefined
+  const template = staging && join(staging, 'manager.json')
+  let storedDefault = false
   let applied = false
   try {
+    if (template) {
+      renameSync(candidate, template)
+      storedDefault = true
+    }
     if (previousCanonical || previousLegacy) {
       if (!hasCanonicalMcpSchema(options.dataRoot)) {
         if (hasMcpHomePatch(options.dataRoot, environment)) migrateNativeMcpHome({ ...options, dryRun: true }, environment)
@@ -226,9 +232,12 @@ export function migrateMcpForUpgrade(options: Options, previousRoot: string, env
       applied = migrateNativeMcpHome(options, environment).status === 'applied'
     }
   } finally {
-    if (template) {
-      if (applied) rmSync(template)
-      else if (!pathState(candidate)) renameSync(template, candidate)
+    if (staging && template) {
+      if (storedDefault && !applied && !pathState(candidate)) {
+        linkSync(template, candidate)
+        storedDefault = false
+      }
+      if (applied || !storedDefault) rmSync(staging, { recursive: true, force: true })
     }
   }
 }
