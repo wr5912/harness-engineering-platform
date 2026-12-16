@@ -8,6 +8,9 @@ import { sha256File } from '../manifest.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { zipExtract } from '../fsutil.mts'
 import { createOfflineKnowledgeProvider } from '../../plugin/src/standalone-knowledge/index.ts'
+import { standaloneAdapterFiles } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
+
+const sdkRuntimeEntries = ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts', 'standalone-adapter']
 
 function sdkFixture(t) {
   const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
@@ -36,7 +39,8 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/node_modules' && volume.read_only === true))
   assert.deepEqual(compose.services.dsh.command, ['/var/lib/dsh/standalone/sdk-options.json', '/var/lib/dsh/standalone/input.json'])
   assert.equal(existsSync(join(root, 'runtime/web')), false)
-  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts'])
+  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), sdkRuntimeEntries)
+  assert.deepEqual(readdirSync(join(root, 'runtime/standalone-adapter')).sort(), [...standaloneAdapterFiles].sort())
   const example = 'sdk/example.ts'
   assert.equal(sha256File(join(root, 'harness', example)), sha256File(join(f.candidate, example)))
   assert.match(readFileSync(join(root, 'config/README.md'), 'utf8'), /SDK/)
@@ -84,7 +88,7 @@ test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项�
   assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/harness-candidate' && volume.source === join(root, 'harness')))
   assert.ok(compose.services.dsh.volumes.filter(volume => volume.target.startsWith('/opt/harness-candidate')).every(volume => volume.read_only))
   assert.equal(agentCandidateDigest(f.candidate), snapshot.candidateSha256)
-  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts'])
+  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), sdkRuntimeEntries)
 })
 
 test('SDK运行资产缺失和未知Profile保留错误，来源变化导出实际复制字节', async t => {
@@ -168,5 +172,5 @@ test('SDK 外层依赖缺口提示后可导出，宿主依赖不进入包', asyn
   const result = await packAgent(f.input), root = join(f.root, 'sdk-project-dependencies')
   zipExtract(result.archive, root)
   assert.equal(existsSync(join(root, 'harness/project/node_modules')), false)
-  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts'])
+  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), sdkRuntimeEntries)
 })
