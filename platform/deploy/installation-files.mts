@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync, type Stats } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { isSubpath, run } from './fsutil.mts'
 import { readManifest, sha256File } from './manifest.mts'
 import { workspaceTargets } from './workspace.mts'
@@ -10,6 +10,8 @@ import { bundlePaths } from './bundle-layout.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { verifyFrozenLfxSources } from '../plugin/src/mcp/lfx-assets.ts'
 import { workspaceLocalPath } from '../paths.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
+import { verifyPlatformWorkspace } from '../workspace-roots.mts'
 import { legacyManagerTasksRelativePath, managerTasksRelativePath } from '../manager-task-paths.mts'
 
 export interface InstallationLocation {
@@ -110,53 +112,121 @@ export function verifiedArchive(directory: string, entry: ArchiveFile): string {
   return archive
 }
 
-function restorePlan(location: InstallationLocation, directory: string, archives: ArchiveFile[]) {
+type RestoreRoot = ReturnType<typeof restoreRoot>
+
+function emptyRestoreTarget(target: string) {
+  const entry = lstatSync(target, { throwIfNoEntry: false })
+  if (entry && (!entry.isDirectory() || realpathSync(target) !== target || readdirSync(target).length)) {
+    throw new Error(`恢复目标须为空目录：${target}`)
+  }
+  return entry
+}
+
+function restoreRoot(root: InstallationLocation['roots'][number], archive: string) {
+  const target = resolve(root.path)
+  return {
+    id: root.id, archive, target, previous: emptyRestoreTarget(target),
+    operation: '', staged: '', previousMoved: false, published: undefined as Stats | undefined, keepStage: false,
+  }
+}
+
+function restorePlan(location: InstallationLocation, directory: string, archives: ArchiveFile[]): RestoreRoot[] {
   if (archives.length !== location.roots.length || new Set(archives.map(entry => entry.id)).size !== archives.length) {
     throw new Error('备份文件根清单不完整')
   }
   return location.roots.map(root => {
     const item = archives.find(entry => entry.id === root.id)
     if (!item) throw new Error(`缺少 ${root.id} 备份归档`)
-    const target = resolve(root.path)
-    const existed = existsSync(target)
-    if (existed && (!lstatSync(target).isDirectory() || realpathSync(target) !== target || readdirSync(target).length)) {
-      throw new Error(`恢复目标须为空目录：${target}`)
-    }
-    return { id: root.id, archive: verifiedArchive(directory, item), target, mode: existed ? lstatSync(target).mode & 0o777 : undefined,
-      staged: '', moved: false }
+    return restoreRoot(root, verifiedArchive(directory, item))
   })
 }
 
-function verifyStagedRoots(location: InstallationLocation, pending: ReturnType<typeof restorePlan>) {
+function verifyStagedRoots(location: InstallationLocation, pending: RestoreRoot[]) {
   const workspace = pending.find(item => item.id === 'workspace')?.staged
   const data = workspace ? join(workspace, bundlePaths.data) : pending.find(item => item.id === 'data')!.staged
   const prefix = workspace ? join(workspace, bundlePaths.program) : pending.find(item => item.id === 'program')!.staged
-  if (installedLocation(prefix, data).workspaceId !== location.workspaceId) throw new Error('备份数据根工作区身份与清单不符')
+  const record = workspaceLocalPath(prefix, 'installation.json')
+  for (const file of [record, join(data, 'workspace.json')]) {
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || realpathSync(file) !== file) {
+      throw new Error(`备份缺少实体安装或工作区记录：${file}`)
+    }
+  }
+  const declared = workspaceTargets(readManifest(record), prefix, data)
+  if (declared?.root !== workspace) throw new Error('备份归档的安装根与安装清单不符')
+  if (workspace) {
+    verifyPlatformWorkspace(prefix, data, () => join(workspace, bundlePaths.managerHome))
+  }
+  if (workspaceIdentity(data).id !== location.workspaceId) throw new Error('备份数据根工作区身份与清单不符')
   verifyFrozenLfxSources(data)
 }
 
-/** 先在同一文件系统恢复所有根，校验完成后再发放，保留原有空目标。 */
+function sameDirectory(left: Stats | undefined, right: Stats | undefined) {
+  return left?.ino === right?.ino && left?.dev === right?.dev && left?.isDirectory() === right?.isDirectory()
+}
+
+function physicalRestoreParent(target: string) {
+  const parent = dirname(target)
+  if (realpathSync(parent) !== parent) throw new Error(`恢复父目录不能包含符号链接：${target}`)
+  return parent
+}
+
+function publishRestoreRoot(item: RestoreRoot) {
+  physicalRestoreParent(item.target)
+  const current = emptyRestoreTarget(item.target)
+  if (!sameDirectory(current, item.previous) || current?.mode !== item.previous?.mode) {
+    throw new Error(`恢复期间目标目录已变化：${item.target}`)
+  }
+  const publication = lstatSync(item.staged)
+  if (current) {
+    renameSync(item.target, join(item.operation, 'previous'))
+    item.previousMoved = true
+  }
+  if (lstatSync(item.target, { throwIfNoEntry: false })) throw new Error(`恢复期间目标目录已出现：${item.target}`)
+  renameSync(item.staged, item.target)
+  item.published = publication
+}
+
+function rollBackRestore(pending: RestoreRoot[]) {
+  const errors: Error[] = []
+  for (const item of [...pending].reverse()) {
+    try {
+      if (item.published) {
+        if (!sameDirectory(lstatSync(item.target, { throwIfNoEntry: false }), item.published)) {
+          throw new Error('已发放目录已变化')
+        }
+        renameSync(item.target, item.staged)
+      }
+      if (item.previousMoved) {
+        if (lstatSync(item.target, { throwIfNoEntry: false })) throw new Error('原目录位置已被占用')
+        renameSync(join(item.operation, 'previous'), item.target)
+      }
+    } catch (error) {
+      item.keepStage = true
+      errors.push(new Error(`恢复回退失败，请核对 ${item.target} 与暂存 ${item.operation}`, { cause: error }))
+    }
+  }
+  return errors
+}
+
+/** 在目标同盘的私有暂存解包，检查完成后发布，回退时保留原有空目录的身份。 */
 export function restoreDirectories(location: InstallationLocation, directory: string, archives: ArchiveFile[]) {
   const pending = restorePlan(location, directory, archives)
   try {
     for (const item of pending) {
       mkdirSync(dirname(item.target), { recursive: true })
-      if (realpathSync(dirname(item.target)) !== dirname(item.target)) throw new Error(`恢复父目录不能包含符号链接：${item.target}`)
-      item.staged = mkdtempSync(join(dirname(item.target), `.hep-restore-${basename(item.target)}-`))
+      const parent = physicalRestoreParent(item.target)
+      item.operation = createWorkspaceOperation(parent, 'installation-restore', parent)
+      item.staged = join(item.operation, 'root')
+      mkdirSync(item.staged, { mode: 0o700 })
       run('tar', ['--extract', '--acls', '--xattrs', '--file', item.archive, '--directory', item.staged], { timeout: 0 })
     }
     verifyStagedRoots(location, pending)
-    for (const item of pending) {
-      renameSync(item.staged, item.target)
-      item.moved = true
-    }
+    for (const item of pending) publishRestoreRoot(item)
   } catch (error) {
-    for (const item of pending.filter(item => item.moved).reverse()) {
-      renameSync(item.target, item.staged)
-      if (item.mode !== undefined) { mkdirSync(item.target); chmodSync(item.target, item.mode) }
-    }
+    const failures = rollBackRestore(pending)
+    if (failures.length) throw new AggregateError(failures, failures.map(failure => failure.message).join('\n'), { cause: error })
     throw error
   } finally {
-    for (const item of pending) if (item.staged && existsSync(item.staged)) rmSync(item.staged, { recursive: true, force: true })
+    for (const item of pending) if (item.operation && !item.keepStage) rmSync(item.operation, { recursive: true, force: true })
   }
 }

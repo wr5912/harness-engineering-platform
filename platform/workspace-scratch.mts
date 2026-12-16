@@ -7,6 +7,7 @@ type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'work
   | 'runtime-archive' | 'runtime-python' | 'standard-node' | 'lfx-runtime' | 'platform-resources' | 'directory-replace'
   | 'business-build' | 'business-build-pack' | 'business-build-install'
   | 'standalone-state' | 'model-policy' | 'asset-syntax' | 'mcp-migration'
+  | 'installation-backup' | 'installation-restore'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 
@@ -27,9 +28,9 @@ export function createWorkspaceOperation(root: string, operation: Operation, des
   return mkdtempSync(join(directory, `operation-${operation}-`))
 }
 
-export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array) {
+export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array, desiredMode?: number) {
   const previous = lstatSync(file, { throwIfNoEntry: false })
-  const mode = previous?.isFile() ? previous.mode & 0o777 : undefined
+  const mode = desiredMode ?? (previous?.isFile() ? previous.mode & 0o777 : undefined)
   const stage = createWorkspaceOperation(root, 'write', dirname(file))
   const temporary = join(stage, 'content')
   try {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -14,12 +14,12 @@ import { archiveDirectory, backupCapacity, containedBy, installedLocation, repos
 import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, verifyDockerEmpty, type DockerState } from './installation-docker.mts'
 import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostState } from './installation-host.mts'
 import { managedState } from '../lifecycle.mts'
-import { atomicWrite } from '../plugin/src/tasks/files.ts'
 import { assertFullOfflineManifest, resolveFullInstallationTargets, workspaceTargets } from './workspace.mts'
 import { acquireInstallationGuard } from './installation-lock.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { workspaceLocalPath } from '../paths.mts'
+import { createWorkspaceOperation, writeWorkspaceFile } from '../workspace-scratch.mts'
 import { installationDiskBudget, verifyRequestedPorts } from './installation-preflight.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -71,7 +71,7 @@ const operationPath = (root: string) => root + '.installation-operation.json'
 const installationRecord = (prefix: string) => workspaceLocalPath(prefix, 'installation.json')
 const manifestFile = 'backup-manifest.json'
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
-const writeJson = (path: string, value: unknown) => atomicWrite(path, JSON.stringify(value, null, 2) + '\n', 0o600)
+const writeJson = (path: string, value: unknown) => writeWorkspaceFile(dirname(path), path, JSON.stringify(value, null, 2) + '\n', 0o600)
 
 async function providers() {
   const source = new URL('../store/installation-provider.mts', import.meta.url)
@@ -180,7 +180,7 @@ async function backup(value: Snapshot, directory: string) {
   mkdirSync(capacity.backupDir, { recursive: true, mode: 0o700 })
   const timestamp = new Date().toISOString()
   const base = `${timestamp.replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`, final = join(capacity.backupDir, base)
-  const temporary = mkdtempSync(join(capacity.backupDir, '.pending-'))
+  const temporary = createWorkspaceOperation(capacity.backupDir, 'installation-backup', capacity.backupDir)
   try {
     const files = value.installation.roots.map(root => {
       console.error(`backup: ${root.id} ${root.path}`)
@@ -191,7 +191,7 @@ async function backup(value: Snapshot, directory: string) {
     backupVolumes(value.docker, temporary)
     for (const { provider, entry } of await providerStates(value)) entry.receipt = await provider.backup(value.installation, entry.state, temporary)
     const report: BackupManifest = { schemaVersion: 1, createdAt: timestamp, ...value, files }
-    writeJson(join(temporary, manifestFile), report)
+    writeFileSync(join(temporary, manifestFile), JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
     renameSync(temporary, final)
     return final
   } finally { rmSync(temporary, { recursive: true, force: true }) }

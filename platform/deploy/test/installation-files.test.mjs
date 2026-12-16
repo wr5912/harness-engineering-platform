@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { archiveDirectory, backupCapacity, installedLocation, restoreDirectories, verifiedArchive } from '../installation-files.mts'
 import { sha256File } from '../manifest.mts'
@@ -15,13 +16,26 @@ function fixture(t, five = false) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const installed = join(root, 'installed')
   const prefix = join(installed, bundlePaths.program), dataRoot = join(installed, bundlePaths.data)
+  mkdirSync(join(installed, bundlePaths.managerHome), { recursive: true })
   mkdirSync(join(prefix, '.hep/state'), { recursive: true })
   mkdirSync(join(dataRoot, '.hep/state/sessions'), { recursive: true })
   const backup = join(root, 'backups')
   mkdirSync(backup, { mode: 0o700 })
   const session = join(dataRoot, '.hep/state/sessions/fixture.json')
-  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: 'amd64' }, files: [],
-    ...(five ? { workspace: { repositories: [] } } : {}) }))
+  const commit = 'a'.repeat(40)
+  const origin = name => `https://example.invalid/${name}.git`
+  if (five) {
+    mkdirSync(join(installed, bundlePaths.business))
+    writeFileSync(join(dirname(dataRoot), '.manager-workspace'), 'fixture')
+  }
+  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({
+    schemaVersion: 1, package: { arch: 'amd64', commit }, files: [],
+    ...(five ? {
+      data: { commit }, source: { programOrigin: origin('program'), dataOrigin: origin('data') },
+      workspace: { repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
+        .map(([name, path]) => ({ name, path, origin: origin(name), commit })) },
+    } : {}),
+  }))
   writeFileSync(join(dataRoot, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-fixture"}')
   writeFileSync(session, 'local fixture session', { mode: 0o600 })
   chmodSync(session, 0o600)
@@ -40,6 +54,54 @@ for (const five of [false, true]) test(`备份可恢复实际目录、会话字�
   assert.equal(readFileSync(f.session, 'utf8'), 'local fixture session')
   assert.equal(lstatSync(f.session).mode & 0o777, 0o600)
   assert.equal(readlinkSync(join(f.dataRoot, 'current')), '.hep/state/sessions/fixture.json')
+})
+
+test('发放第二个恢复根失败时，原空目录的 inode 和权限均被保留', t => {
+  const f = fixture(t)
+  const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))
+  for (const root of f.location.roots) rmSync(root.path, { recursive: true })
+  mkdirSync(f.prefix, { mode: 0o711 })
+  mkdirSync(f.dataRoot, { mode: 0o701 })
+  const before = f.location.roots.map(root => lstatSync(root.path))
+  const rename = fs.renameSync
+  let failedAtPublication = false
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === f.dataRoot && basename(from) === 'root') {
+      assert.match(from, /\/\.tmp\/work\/operation-installation-restore-[^/]+\/root$/u)
+      assert.equal(existsSync(join(f.prefix, '.hep/state/installation.json')), true)
+      failedAtPublication = true
+      throw new Error('第二个恢复根发放失败')
+    }
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => restoreDirectories(f.location, f.backup, archives), /第二个恢复根发放失败/)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.ok(failedAtPublication)
+  for (const [index, root] of f.location.roots.entries()) {
+    const after = lstatSync(root.path)
+    assert.equal(after.ino, before[index].ino)
+    assert.equal(after.mode, before[index].mode)
+    assert.deepEqual(readdirSync(root.path), [])
+    assert.deepEqual(readdirSync(join(dirname(root.path), '.tmp/work')), [])
+  }
+})
+
+test('五仓归档缺少业务仓时，在发布前停止并保留空目标', t => {
+  const f = fixture(t, true)
+  rmSync(join(f.installed, bundlePaths.business), { recursive: true })
+  const incomplete = archiveDirectory('workspace', f.installed, f.backup)
+  rmSync(f.installed, { recursive: true })
+  mkdirSync(f.installed, { mode: 0o711 })
+  const before = lstatSync(f.installed)
+  assert.throws(() => restoreDirectories(f.location, f.backup, [incomplete]), /缺少仓库根|五仓目录缺失/u)
+  assert.equal(lstatSync(f.installed).ino, before.ino)
+  assert.equal(lstatSync(f.installed).mode, before.mode)
+  assert.deepEqual(readdirSync(f.installed), [])
 })
 
 test('归档摘要不符时预检中止，恢复目标保持原状', t => {
