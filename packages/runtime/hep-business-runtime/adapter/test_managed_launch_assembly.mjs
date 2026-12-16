@@ -29,6 +29,17 @@ function put(path, contents, options) {
   writeFileSync(path, contents, options)
 }
 
+function managedSource(repository) {
+  const source = join(repository, 'source')
+  const workspace = join(source, 'workspace'), presets = join(source, 'presets'), managed = join(source, 'managed')
+  const profile = join(source, 'web-profile.package.json')
+  put(join(workspace, 'AGENTS.md'), '独立的固定验收来源。\n')
+  put(join(presets, 'neutral-fixture/agent.cordis.yml'), '[]\n')
+  put(join(managed, 'neutral.patch.yml'), '[]\n')
+  put(profile, '{"name":"neutral-web-profile","dsh":{"profile":{"bundles":["@deepseek-ai/dsh-web-app"]}},"dependencies":{}}\n')
+  return { workspace, presets, managed, profile }
+}
+
 for (const [mutation, diagnostic] of [
   ['manifest', '无法读取'], ['entry', '缺少容器入口'], ['duplicate', '构建清单无效'],
   ['invalid-name', '构建清单无效'], ['chunk', '缺少构建产物 chunk-PREPARED.mjs'],
@@ -131,11 +142,7 @@ test('真实 Node 预检只展开隔离 Compose，成功和失败都回收并保
 })
 
 test('原生可写工作区按正式路径预检，实例目录留待实际发布创建', t => {
-  const f = fixture(t), source = join(f.input.repository, 'source')
-  const workspace = join(source, 'workspace'), presets = join(source, 'presets'), managed = join(source, 'managed')
-  put(join(workspace, 'AGENTS.md'), '独立的固定验收来源。\n')
-  put(join(presets, 'neutral-fixture/agent.cordis.yml'), '[]\n')
-  put(join(managed, 'neutral.patch.yml'), '[]\n')
+  const f = fixture(t), { workspace, presets, managed } = managedSource(f.input.repository)
   const contract = { ...f.input.contract, harness_schema_version: '3.0', workspace, presets, managed,
     patch: '/opt/dsh-managed/neutral.patch.yml',
     model_policy: modelPolicy({ agent_id: 'neutral-fixture', allowed: [], default: null }, 'neutral-fixture', 'business-config', null) }
@@ -193,13 +200,7 @@ test('原生装配直接发布 2.8，失败时保留同名 HOME 的原数据', t
 })
 
 test('普通受管来源直接装配，发布同一 Profile 与只读来源入口', t => {
-  const f = fixture(t), source = join(f.input.repository, 'source')
-  const workspace = join(source, 'workspace'), presets = join(source, 'presets'), managed = join(source, 'managed')
-  put(join(workspace, 'AGENTS.md'), '独立的固定验收来源。\n')
-  put(join(presets, 'neutral-fixture/agent.cordis.yml'), '[]\n')
-  put(join(managed, 'neutral.patch.yml'), '[]\n')
-  const profile = join(source, 'web-profile.package.json')
-  put(profile, '{"name":"neutral-web-profile","dsh":{"profile":{"bundles":["@deepseek-ai/dsh-web-app"]}},"dependencies":{}}\n')
+  const f = fixture(t), { workspace, presets, managed, profile } = managedSource(f.input.repository)
   const contract = { ...f.input.contract, model_policy: undefined, patch: '/opt/dsh-managed/neutral.patch.yml',
     workspace, presets, managed, profile_manifest: profile, optional_env_names: ['POLICY_CONFIGURATION_MCP_URL', 'EMERGENCY_ACTION_MCP_URL'],
     runtime_environment_values: { FIXTURE_RUNTIME: token, POLICY_CONFIGURATION_MCP_URL: 'http://fixed-policy.example.invalid' } }

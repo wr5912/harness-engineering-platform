@@ -55,11 +55,74 @@ function inside(path: string, parent: string) {
   return child !== '..' && !child.startsWith('../') && !isAbsolute(child)
 }
 
-function protectedPaths(): Occupancy {
+function belongsToPlatform(pid: number, platformPid: number | undefined) {
+  if (!platformPid) return false
+  for (let current = pid; current > 0;) {
+    if (current === platformPid) return true
+    try {
+      const status = readFileSync(`/proc/${current}/status`, 'utf8')
+      current = Number(status.match(/^PPid:\s+(\d+)/mu)?.[1])
+    } catch (error) {
+      if (['ENOENT', 'ESRCH'].includes(errorCode(error))) return false
+      throw error
+    }
+  }
+  return false
+}
+
+function isExternalProtectedProcess(proc: string, root: string, uid: number | undefined, platformPid: number | undefined) {
+  const handles = stat(join(proc, 'fd'))
+  if (!handles || uid === 0 || handles.uid !== 0 || belongsToPlatform(Number(basename(proc)), platformPid)) return false
+  const args = readFileSync(join(proc, 'cmdline'), 'utf8').split('\0').filter(Boolean)
+  // 登录等宿主服务可能同 UID，但其受保护的句柄由 root 持有，且启动参数不引用工作区。
+  return args.length > 0 && args.every(arg => !arg.includes(root))
+}
+
+type DockerMount = { Type?: string; Name?: string; Source?: string }
+type DockerCommand = (...args: string[]) => string
+
+function canonicalMountSources(source: string, managedVolume = false) {
+  try { return [source, realpathSync(source)] }
+  catch (error) {
+    const code = errorCode(error)
+    if (code === 'ENOENT' || managedVolume && ['EACCES', 'EPERM'].includes(code)) return [source]
+    throw error
+  }
+}
+
+function dockerMountSources(docker: DockerCommand) {
+  const ids = docker('ps', '-aq').split('\n').filter(Boolean)
+  if (!ids.length) return []
+  const rows = docker('inspect', '--format', '{{json .Mounts}}', ...ids).split('\n')
+  if (rows.length !== ids.length) throw new Error('Docker 挂载清单缺少容器')
+  const mounts = rows.flatMap(line => {
+    const entries: DockerMount[] = JSON.parse(line) ?? []
+    if (!Array.isArray(entries)) throw new Error('Docker 挂载清单格式无效')
+    return entries
+  })
+  const paths = mounts.flatMap(({ Type, Source }) => Source && isAbsolute(Source) ? canonicalMountSources(Source, Type === 'volume') : [])
+  const names = [...new Set(mounts.filter(mount => mount.Type === 'volume').map(mount => mount.Name ?? ''))]
+  if (!names.length) return paths
+  if (names.some(name => !/^[a-z0-9][a-z0-9_.-]*$/iu.test(name))) throw new Error('Docker 卷名称无效')
+  const volumes = docker('volume', 'inspect', '--format', '{{json .Options}}', ...names).split('\n')
+  if (volumes.length !== names.length) throw new Error('Docker 挂载卷定义不完整')
+  return paths.concat(volumes.flatMap(line => {
+    const options = JSON.parse(line)
+    if (typeof options?.device === 'string' && isAbsolute(options.device)) return canonicalMountSources(options.device)
+    if (typeof options?.o === 'string' && /(?:^|,)(?:bind|rbind)(?:,|$)/u.test(options.o)) {
+      throw new Error('Docker 本地绑定卷缺少可核对的设备路径')
+    }
+    return []
+  }))
+}
+
+function protectedPaths(root: string, layout: string): Occupancy {
   const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
     .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
   const occupied: string[] = []
   const uid = process.getuid?.()
+  const platform = layout === 'workspace'
+    ? readJson<{ pid?: number }>(join(root, contract.repositories.data, '.hep/state/platform-service/state.json')) : undefined
   for (const pid of readdirSync('/proc').filter(name => /^\d+$/u.test(name))) {
     const processRoot = join('/proc', pid)
     const info = stat(processRoot)
@@ -77,6 +140,7 @@ function protectedPaths(): Occupancy {
         }
       }
     } catch (error) {
+      if (['EACCES', 'EPERM'].includes(errorCode(error)) && isExternalProtectedProcess(processRoot, root, uid, platform?.pid)) continue
       if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
     }
   }
@@ -85,20 +149,8 @@ function protectedPaths(): Occupancy {
     encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
   let dockerMounts: string[]
-  try {
-    const ids = docker('ps', '-aq').split('\n').filter(Boolean)
-    const rows = ids.length ? docker('inspect', '--format', '{{json .Mounts}}', ...ids).split('\n') : []
-    if (rows.length !== ids.length) throw new Error('Docker 挂载清单缺少容器')
-    dockerMounts = rows.flatMap(line => {
-      const entries: { Source?: string }[] = JSON.parse(line) ?? []
-      if (!Array.isArray(entries)) throw new Error('Docker 挂载清单格式无效')
-      return entries.map(entry => entry?.Source).filter((source): source is string => typeof source === 'string' && isAbsolute(source))
-        .flatMap(source => {
-          try { return [source, realpathSync(source)] }
-          catch (error) { if (errorCode(error) === 'ENOENT') return [source]; throw error }
-        })
-    })
-  } catch (error) {
+  try { dockerMounts = dockerMountSources(docker) }
+  catch (error) {
     throw new Error('无法核实 Docker 挂载，保留暂存文件', { cause: error })
   }
   return path => mounted.some(source => inside(source, path))
@@ -418,17 +470,18 @@ function applyPlan(context: GcContext, now: number, result: Plan, update: () => 
 }
 
 export function cleanTmp(root: string, {
-  layout = 'workspace', apply = false, automatic = false, now = Date.now(), inspectOccupancy = protectedPaths, repository,
+  layout = 'workspace', apply = false, automatic = false, now = Date.now(), inspectOccupancy, repository,
 }: GcOptions = {}) {
   if (automatic && !apply) throw new Error('定期清理须显式启用 apply')
   if (automatic && repository) throw new Error('定期清理使用完整布局，不能限定单个仓库')
   if (repository && !Object.hasOwn(contract.repositories, repository)) throw new Error('未知仓库清理范围')
   if (!validTime(now)) throw new Error('清理时间无效')
   const base = requireLayout(root, layout)
+  const readOccupancy = inspectOccupancy ?? (() => protectedPaths(base, layout))
   const registry = location(base, layout, 'receiptDirectories')
   if (!apply) {
     if (stat(registry)) privateDirectory(registry)
-    return { mode: 'dry-run', ...plan(base, layout, registry, now, inspectOccupancy, repository) }
+    return { mode: 'dry-run', ...plan(base, layout, registry, now, readOccupancy, repository) }
   }
   const mode = automatic ? 'automatic' : 'apply'
   const at = new Date(now).toISOString()
@@ -444,11 +497,11 @@ export function cleanTmp(root: string, {
         && previous.mode === 'automatic' && previous.failed?.length === 0) return { mode, skipped: 'today' }
     }
     const journal = 'run-' + randomUUID() + '.json'
-    const result = plan(base, layout, context.anchor, now, inspectOccupancy, repository)
+    const result = plan(base, layout, context.anchor, now, readOccupancy, repository)
     const report: Journal = { version: 1, mode, layout, at, recovered, status: 'running', ...result }
     const update = () => writeAtomic(context, journal, report)
     update()
-    applyPlan(context, now, result, update, inspectOccupancy)
+    applyPlan(context, now, result, update, readOccupancy)
     report.status = result.failed.length ? 'failed' : 'completed'
     update()
     if (automatic && report.status === 'completed') {

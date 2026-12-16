@@ -114,6 +114,19 @@ test('托管实例只初始化一份 HOME 和任务工作区，重复准备保�
   assert.equal(existsSync(join(first.projectWorkspace, '.tmp')), false)
 })
 
+test('托管 HOME 仅允许已声明的挂载点和运行存储', t => {
+  const root = workspace(t)
+  const { dshHome } = initInstanceWorkspace(root, 'example-instance')
+  for (const path of ['business-control-state', 'node_modules', 'profiles/node_modules', 'skills', 'references']) {
+    mkdirSync(join(dshHome, path), { recursive: true })
+  }
+  writeFileSync(join(dshHome, 'business-control-state/state.json'), '{}')
+  assert.equal(inspectLayout(root).ok, true)
+  const unexpected = join(dshHome, 'skills/new-skill')
+  mkdirSync(unexpected)
+  assert.ok(inspectLayout(root).issues.some(issue => issue.code === 'undeclared_directory' && unexpected.endsWith(issue.path)))
+})
+
 test('独立安装默认建立安装根下的持久任务工作区', t => {
   const root = area(t)
   for (const path of ['harness/dsh-home', 'state']) mkdirSync(join(root, path), { recursive: true })
