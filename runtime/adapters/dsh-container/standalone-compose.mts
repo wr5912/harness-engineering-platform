@@ -53,7 +53,7 @@ function standaloneMounts({ root, harness, writable, nativeHome, bundledAdapter 
   return { base, assets, cwd: project?.target ?? harnessWorkspacePath }
 }
 
-export function standaloneCompose(options: StandaloneLaunch) {
+export function standaloneCompose(options: StandaloneLaunch, sdkInputFile?: string) {
   const { root, project, image, uid, gid, owner, profile, port, host, writable } = options
   const sdk = profile === 'sdk'
   const webUrl = sdk ? undefined : new URL(standaloneUrl(host, port))
@@ -75,10 +75,11 @@ export function standaloneCompose(options: StandaloneLaunch) {
   })
   const environmentLoader = standaloneRuntime + '/runtime-environment.mts'
   const bundledLoader = join(root, 'runtime/runtime-environment.mts')
+  const sdkInput = sdkInputFile ? '/opt/hep-sdk-input.json' : homeState + '/input.json'
   const startup = webUrl ? webLaunch({
       environmentLoader, port, patches: [homeState + '/runtime.patch.yml'],
       publicUrl: webUrl.href, trustedHosts: [...new Set([host + ':' + port, '127.0.0.1:' + port, 'localhost:' + port])],
-    }) : sdkLaunch(standaloneRuntime, homeState + '/sdk-options.json', homeState + '/input.json')
+    }) : sdkLaunch(standaloneRuntime, homeState + '/sdk-options.json', sdkInput)
   return {
     name: project,
     services: {
@@ -94,6 +95,7 @@ export function standaloneCompose(options: StandaloneLaunch) {
         ...common, ...startup, user: uid + ':' + gid,
         volumes: [...baseMounts, ...assets,
           bind(join(home, 'profiles/node_modules'), '/opt/node_modules'),
+          ...(sdk && sdkInputFile ? [bind(sdkInputFile, sdkInput)] : []),
           ...(existsSync(bundledLoader) ? [bind(bundledLoader, environmentLoader)] : [])],
         environment: { ...common.environment, NODE_USE_ENV_PROXY: '1', HEP_RUNTIME_ENVIRONMENT_FILE: homeState + '/environment.llm-api-key',
           ...(sdk ? { HARNESS_SDK_OPTIONS: homeState + '/sdk-options.json',

@@ -209,7 +209,7 @@ export async function configureStandalone(file: string | Record<string, unknown>
   const previous = readStandaloneConfig(home)
   const nativeModelPatch = load(readFileSync(join(home, 'profiles', readStandaloneConfig(home).profile ?? 'web', 'cordis.patch.yml'), 'utf8'), { schema: patchSchema })
   if (Array.isArray(nativeModelPatch)) previous.modelPatch = nativeModelPatch
-  const supplied = typeof file === 'string' ? JSON.parse(readFileSync(file, 'utf8')) : file
+  const supplied = typeof file === 'string' ? JSON.parse(readFileSync(file === '/dev/stdin' ? 0 : file, 'utf8')) : file
   // 身份和资产入口来自冻结包；重配只接受模型、MCP与其凭据。
   if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied) || Object.keys(supplied).some(key => !['modelPatch', 'defaultModel', 'mcp', 'environment'].includes(key))) throw new Error('重新配置只接受 modelPatch、defaultModel、mcp 与 environment')
   const next = validateStandaloneConfig({ ...previous, ...supplied, environment: undefined })

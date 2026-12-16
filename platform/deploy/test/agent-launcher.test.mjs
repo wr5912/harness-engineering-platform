@@ -75,6 +75,12 @@ if (args[0] === 'ps') {
 } else if (args[0] === 'inspect') {
   console.log(createHash('sha256').update(fs.readFileSync(state.root, 'utf8')).digest('hex'))
 } else if (action === 'up') {
+  if (args.includes('--abort-on-container-exit')) {
+    const configuration = JSON.parse(fs.readFileSync(args[args.indexOf('-f') + 1], 'utf8'))
+    const input = configuration.services.dsh.volumes.find(mount => mount.target === '/opt/hep-sdk-input.json')
+    if (!input?.read_only || !input.source.startsWith(join(root, 'state/.tmp/work/')) ||
+        JSON.parse(fs.readFileSync(input.source, 'utf8')).session_id !== 'fixture-session') process.exit(38)
+  }
   fs.writeFileSync(active, args.includes('--abort-on-container-exit') ? 'stopped' : 'running')
 } else if (action === 'stop') {
   fs.writeFileSync(active, 'stopped')
@@ -89,6 +95,8 @@ if (args[0] === 'ps') {
   fs.writeFileSync(join(root, 'state/home/standalone/initialized.json'), '{}')
 } else if (action === 'run' && args.includes('configure-mcp')) {
   fs.writeFileSync(join(root, 'state/configure-receipt'), String(fs.readFileSync(0).toString().split('\0').length))
+} else if (action === 'run' && args.includes('configure')) {
+  if (args.at(-1) !== '/dev/stdin' || JSON.parse(fs.readFileSync(0, 'utf8')).environment.FIXTURE !== 'isolated-fixture-secret') process.exit(39)
 }
 `
   writeFileSync(join(bin, 'docker'), docker, { mode: 0o755 })
@@ -138,6 +146,9 @@ test('启动、停机、配置和清理使用同一实例身份，重启保留�
   const f = await fixture(t)
   assert.match(success(f.command(['install', '--host', 'localhost', '--port', '18533'])), /localhost:18533/)
   assert.equal(JSON.parse(readFileSync(join(f.installed, 'state/instance.json'), 'utf8')).root, f.installed)
+  assert.ok(f.calls().some(args => args.includes('--quiet') &&
+    args[args.indexOf('-f') + 1].startsWith(join(f.installed, 'state/.tmp/work/operation-standalone-state-'))))
+  assert.deepEqual(readdirSync(join(f.installed, 'state/.tmp/work')), [])
   assert.equal(existsSync(join(f.root, 'state')), false)
   const project = join(f.installed, 'state/project-workspace')
   assert.equal(readFileSync(join(project, 'original.md'), 'utf8'), '业务工作区种子')
@@ -149,6 +160,10 @@ test('启动、停机、配置和清理使用同一实例身份，重启保留�
   const secret = 'isolated-fixture-secret'
   success(f.runInstalled(['configure', '--mcp-server', 'fixture', '--mcp-url', 'http://example.test/mcp', '--mcp-token', secret]))
   assert.ok(f.calls().some(args => args.includes('configure-mcp')))
+  const config = join(f.parent, '.tmp/work/config.json')
+  writeFileSync(config, JSON.stringify({ environment: { FIXTURE: secret } }))
+  success(f.runInstalled(['configure', '--config-file', config]))
+  assert.equal(readdirSync(join(f.installed, 'state/home/standalone')).some(name => name.startsWith('.configure-')), false)
   assert.ok(f.calls().every(args => !args.join(' ').includes(secret)))
   assert.match(success(f.runInstalled(['logs'])), /普通日志/)
   assert.equal(success(f.runInstalled(['url'])).trim(), 'http://localhost:18534/assistant/')
@@ -179,6 +194,8 @@ test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式�
   writeFileSync(input, JSON.stringify({ input: '列出本次待办', session_id: 'fixture-session' }))
   success(sdk.runInstalled(['sdk-run', '--input-file', input]))
   assert.ok(sdk.calls().some(args => args.includes('--abort-on-container-exit')))
+  assert.equal(existsSync(join(sdk.installed, 'state/home/standalone/input.json')), false)
+  assert.deepEqual(readdirSync(join(sdk.installed, 'state/.tmp/work')), [])
   const service = JSON.parse(readFileSync(join(sdk.installed, 'state/compose.yaml'), 'utf8')).services.dsh
   assert.ok(service.entrypoint.at(-1).endsWith('/sdk-runner.mts'))
   assert.equal(service.ports, undefined)

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { chownSync, cpSync, existsSync, fchownSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, closeSync } from 'node:fs'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { networkInterfaces } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { parseArgs, parseEnv } from 'node:util'
 import { DEFAULT_INSTANCE_START } from '../../../platform/env/schema.mts'
 import { openConfigLock, tryConfigLock } from '../../../platform/env/file-lock.mts'
+import { createWorkspaceOperation } from '../../../platform/workspace-scratch.mts'
 import { assertCandidatePath, parseHarnessRuntime } from '../../../platform/plugin/src/models/harness-runtime.ts'
 import { redactText } from '../../../platform/plugin/src/redact.ts'
 import { nativeStandaloneProfile, readNativeStandalonePaths } from '../../../platform/plugin/src/standalone/source.ts'
@@ -14,7 +15,7 @@ import { installationHome, standaloneInstallRoot } from './install-location.mts'
 import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
 import { readSdkInput } from './sdk-input.mts'
-import { standaloneBootstrap, standaloneCompose, standaloneHome, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
+import { standaloneBootstrap, standaloneCompose, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
 import { standaloneAdapterFiles, standaloneNativeHomeVersion, standaloneRuntimeManifest } from './runtime-role.mts'
 import { inspectImageArchive, verifyImageInfo } from '../../../platform/deploy/image.mts'
 import { sha256File, type Arch } from '../../../platform/deploy/manifest.mts'
@@ -219,12 +220,13 @@ function ownedContainers(launch: Launch, running = false) {
 }
 
 function writeOwned(launch: Launch, file: string, data: string) {
-  const temporary = file + '.partial-' + process.pid
+  const scratch = standaloneScratch(launch, dirname(file))
+  const temporary = join(scratch, 'write')
   try {
     writeFileSync(temporary, data, { flag: 'wx', mode: 0o600 })
     if (process.getuid?.() === 0) chownSync(temporary, launch.uid, launch.gid)
     renameSync(temporary, file)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
 }
 
 function makeStateDirectory(path: string, user?: Pick<Launch, 'uid' | 'gid'>) {
@@ -237,6 +239,12 @@ function makeStateDirectory(path: string, user?: Pick<Launch, 'uid' | 'gid'>) {
     }
   }
   if (user && process.getuid?.() === 0) chownSync(path, user.uid, user.gid)
+}
+
+function standaloneScratch(launch: Launch, destination?: string) {
+  const state = join(launch.root, 'state')
+  makeStateDirectory(state, launch)
+  return createWorkspaceOperation(state, 'standalone-state', destination)
 }
 
 function initializeState(launch: Launch) {
@@ -320,13 +328,12 @@ function prepare({ launch, previous }: ReturnType<typeof checkedLaunch>, require
   launch.image = ensureDocker(launch)
   ownedContainers(launch)
   const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
-  const underTest = mkdtempSync(join(tmpdir(), 'hep-compose-'))
+  const underTest = standaloneScratch(launch)
   try {
     const file = join(underTest, 'compose.yaml')
     writeFileSync(file, rendered, { mode: 0o600 })
     compose(target(launch, file), ['config', '--quiet'])
   } finally { rmSync(underTest, { recursive: true, force: true }) }
-  makeStateDirectory(join(root, 'state'), launch)
   initializeState(launch)
   writeOwned(launch, join(root, composeFile), rendered)
   writeOwned(launch, join(root, recordFile), JSON.stringify(launch, null, 2) + '\n')
@@ -440,6 +447,24 @@ function install(root: string, args: Args) {
   } finally { closeSync(lock) }
 }
 
+async function runSdkRequest(launch: Launch, request: ReturnType<typeof readSdkInput>) {
+  const scratch = standaloneScratch(launch)
+  try {
+    const input = join(scratch, 'input.json')
+    writeFileSync(input, JSON.stringify(request), { flag: 'wx', mode: 0o600 })
+    if (process.getuid?.() === 0) chownSync(input, launch.uid, launch.gid)
+    const file = join(scratch, 'compose.yaml')
+    writeFileSync(file, JSON.stringify(standaloneCompose(launch, input)), { flag: 'wx', mode: 0o600 })
+    await bootstrap(launch, ['sdk-prepare'], { quiet: true })
+    const secretFile = join(launch.root, 'state/home/standalone/environment.llm-api-key')
+    const environment = existsSync(secretFile) ? JSON.parse(readFileSync(secretFile, 'utf8')) as Record<string, string> : {}
+    const secrets = Object.entries(environment)
+      .filter(([key, value]) => /key|token|password|secret|cookie/i.test(key) && typeof value === 'string' && value)
+      .map(([, value]) => value)
+    return await startSdk(target(launch, file), secrets)
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
+}
+
 async function sdk(root: string, action: Action, args: Args, input?: string) {
   const source = option(args, 'input-file')
   if (action === 'sdk-run' && !source) throw new Error('sdk-run 需要 --input-file <JSON>')
@@ -455,14 +480,7 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
     })
     if (action === 'sdk-prepare') return 0
     if (action === 'sdk-example') return await bootstrap(launch, ['sdk-example', input ?? '请介绍你的职责。'])
-    writeOwned(launch, join(root, 'state/home/standalone/input.json'), JSON.stringify(request))
-    await bootstrap(launch, ['sdk-prepare'], { quiet: true })
-    const secretFile = join(root, 'state/home/standalone/environment.llm-api-key')
-    const environment = existsSync(secretFile) ? JSON.parse(readFileSync(secretFile, 'utf8')) as Record<string, string> : {}
-    const secrets = Object.entries(environment)
-      .filter(([key, value]) => /key|token|password|secret|cookie/i.test(key) && typeof value === 'string' && value)
-      .map(([, value]) => value)
-    return await startSdk(target(launch), secrets)
+    return await runSdkRequest(launch, request!)
   } finally { closeSync(lock) }
 }
 
@@ -488,11 +506,7 @@ async function configure(root: string, args: Args) {
   }
   if (!configFile) return await bootstrap(launch, ['configure'], { interactive: true })
   const values = JSON.parse(readFileSync(resolve(configFile), 'utf8'))
-  const staged = join(root, 'state/home/standalone/.configure-' + process.pid + '.json')
-  try {
-    writeOwned(launch, staged, JSON.stringify(values))
-    return await bootstrap(launch, ['configure', standaloneHome + '/standalone/' + staged.split('/').at(-1)])
-  } finally { rmSync(staged, { force: true }) }
+  return bootstrap(launch, ['configure', '/dev/stdin'], { input: JSON.stringify(values) })
 }
 
 function observe(root: string, args: Args) {
