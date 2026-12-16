@@ -7,16 +7,18 @@ import { once } from 'node:events'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { importPKCS8, SignJWT } from 'jose'
+import { createWorkspaceOperation } from '../../workspace-scratch.mts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
-const local = join(pluginRoot, '.hep/state/agent-access-tests'); mkdirSync(local, { recursive: true })
+const programRoot = fileURLToPath(new URL('../../..', import.meta.url))
+const local = createWorkspaceOperation(programRoot, 'agent-access-tests')
+test.after(() => rmSync(local, { recursive: true, force: true }))
 const compiled = mkdtempSync(join(local, 'build-'))
 symlinkSync(join(pluginRoot, 'node_modules'), join(compiled, 'node_modules'), 'dir')
 await build({ entryPoints: { index: join(pluginRoot, 'src/agent-access/index.ts'), connector: join(pluginRoot, 'src/agent-access/connector.ts'), registry: join(pluginRoot, 'src/instances/external/registry.ts') }, outdir: compiled, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
 const { AccessError, AgentAccessService, createAgentAccessHandler, createAgentAccessManagement } = await import(`file://${join(compiled, 'index.mjs')}`)
 const { createResourceConnector } = await import(`file://${join(compiled, 'connector.mjs')}`)
 const { externalBindingDigest } = await import(`file://${join(compiled, 'registry.mjs')}`)
-test.after(() => rmSync(compiled, { recursive: true, force: true }))
 
 async function fixture(t) {
   const root = mkdtempSync(join(local, 'state-')); t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -58,6 +60,7 @@ test('独立机器凭据、自身状态、一次秘密交付与 owner 管理', a
   assert.ok(!JSON.stringify(await f.service.status('agent-a')).includes(f.a.secret))
   const persisted = readFileSync(join(f.root, '.hep/state/agent-access/state.json'), 'utf8')
   assert.ok(!persisted.includes(f.a.secret)); assert.ok(persisted.includes('hash'))
+  assert.deepEqual(readdirSync(join(f.root, '.tmp/work')), [])
   const management = createAgentAccessManagement(f.root, f.options), signal = new AbortController().signal
   assert.equal((await management('status', { instanceId: 'agent-a' }, signal, { principal: { kind: 'service' } })).error.code, 'forbidden')
   assert.equal((await management('status', { instanceId: 'agent-a' }, signal, { principal: { kind: 'owner' } })).ok, true)

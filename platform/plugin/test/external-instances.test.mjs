@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { workspaceLocalPath } from '../../paths.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'external-build-'))
 await build({ entryPoints: ['src/instances/external/index.ts'], outfile: join(buildRoot, 'external.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
@@ -107,7 +108,7 @@ test('文件模式在读取审计归档前拒绝不存在或已移除的接入�
   const f = await fixture(t)
   await f.save()
   await f.mutate('remove')
-  const records = join(f.root, '.local', 'external-instances', 'records')
+  const records = workspaceLocalPath(f.root, 'external-instances', 'records')
   rmSync(records, { recursive: true })
   writeFileSync(records, '')
 

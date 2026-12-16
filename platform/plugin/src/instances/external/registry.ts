@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceConfigPath, workspaceIdentity, workspaceLocalPath } from '../../workspace.ts'
 import { withWorkspaceConfigLockSync } from '../../../../env/file-lock.mts'
+import { writeWorkspaceFile } from '../../../../workspace-scratch.mts'
+import { writeBusinessAccessFile } from '../../business-control/configuration.ts'
 import type { ExternalManagementOperation } from '../../../../store/external-management.mts'
 import type { ExternalAgent, ExternalDetail, ExternalInstance, ExternalList, ExternalPolicy, ExternalRecord, ExternalVerification } from './types.ts'
 
@@ -109,11 +111,6 @@ export function projectExternalDetail(root: string, registry: Registry, revision
   if (!agent) throw new ExternalAccessError('invalid_registration', '实例缺少智能体登记', 503)
   return { revision, agent, instance: { ...instance, entryState: readExternalBusinessConfig(root).enabled !== true ? 'disabled' : instance.entryState === 'enabled' && !isExternalEnabled(root, instance) ? 'pending' : instance.entryState }, policy: externalPolicy(root, id), records: records ?? readExternalRecords(root, id) }
 }
-function atomic(path: string, value: unknown): void {
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
-  try { writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); renameSync(temporary, path) }
-  finally { rmSync(temporary, { force: true }) }
-}
 function configurationBusy(): never {
   throw new ExternalAccessError('conflict', '配置正在更新，请读取最新状态后重试', 409)
 }
@@ -181,9 +178,12 @@ export function mutateExternal(root: string, operation: 'save' | ExternalManagem
       const { agent, existing, policy } = planned
       instance = planned.instance
       const { id: instanceId, bindingDigest } = instance
-      const businessPath = workspaceConfigPath(root, 'business-access.json')
       if (!registry.agents.some(value => value.id === agent.id)) registry.agents.push(agent)
-      withWorkspaceConfigLockSync(root, 'business-access.json', configurationBusy, () => { const config = readExternalBusinessConfig(root); config.externalInstances = [...(config.externalInstances ?? []).filter((value: ExternalPolicy) => value.instanceId !== instanceId), policy]; atomic(businessPath, config) })
+      withWorkspaceConfigLockSync(root, 'business-access.json', configurationBusy, () => {
+        const config = readExternalBusinessConfig(root)
+        config.externalInstances = [...(config.externalInstances ?? []).filter((value: ExternalPolicy) => value.instanceId !== instanceId), policy]
+        writeBusinessAccessFile(root, JSON.stringify(config, null, 2) + '\n')
+      })
       if (existing?.bindingDigest === bindingDigest && existing.activation?.policyDigest === digest(policy)) instance.activation = existing.activation
       else instance.entryState = 'pending'
       if (existing) registry.instances[registry.instances.indexOf(existing)] = instance
@@ -197,7 +197,7 @@ export function mutateExternal(root: string, operation: 'save' | ExternalManagem
     // 必需记录失败时不提交新的登记或启用；已收缩策略仍保持 fail-closed。
     appendExternalRecord(root, { instanceId: instance.id, requestId, operation, stage: 'management', result: 'allow', bindingDigest: instance.bindingDigest })
     registry.requests.push({ id: requestId, digest: requestDigest, instanceId: instance.id }); registry.requests = registry.requests.slice(-200)
-    atomic(path, registry)
+    writeWorkspaceFile(root, path, JSON.stringify(registry, null, 2) + '\n', 0o600)
   })
   const found = getExternalInstance(root, selected)!
   if (found.state === 'removed') { const list = externalInstances(root); return { revision: list.revision, agent: list.agents.find(value => value.id === found.agentId)!, instance: found, policy: externalPolicy(root, selected), records: readExternalRecords(root, selected) } }
@@ -347,13 +347,13 @@ export function writeExternalSave(root: string, plan: ExternalSavePlan) {
     if (current.policyChange && plan.policy) {
       const next = { ...plan.policy.after, ...validPolicy(plan.policy.after, plan.instance.after.id) }
       current.access.externalInstances = replaceRow(current.policies, next, current.matchPolicy)
-      atomic(workspaceConfigPath(root, 'business-access.json'), current.access)
+      writeBusinessAccessFile(root, JSON.stringify(current.access, null, 2) + '\n')
     }
     if (current.agentChange || current.instanceChange) {
       const path = workspaceConfigPath(root, 'external-instances.json')
       const agents = replaceRow(current.registry.agents, plan.agent.after, current.matchAgent)
       const instances: ExternalDeclaration[] = replaceRow(current.registry.instances as ExternalDeclaration[], plan.instance.after, row => row.id === plan.instance.after.id)
-      atomic(path, { ...current.registry, agents, instances })
+      writeWorkspaceFile(root, path, JSON.stringify({ ...current.registry, agents, instances }, null, 2) + '\n', 0o600)
     }
     const after = check()
     if (after.agentChange || after.instanceChange || after.policyChange) throw new ExternalAccessError('external_save_conflict', '外接声明回读不一致，已保留现场', 409)

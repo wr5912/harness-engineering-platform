@@ -9,7 +9,7 @@ type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'work
   | 'standalone-state' | 'model-policy' | 'asset-syntax' | 'mcp-migration'
   | 'installation-backup' | 'installation-restore' | 'platform-update'
   | 'verify-build' | 'export-history' | 'apply-update' | 'prepare-update' | 'update-wire'
-  | 'business-access'
+  | 'business-access' | 'agent-access-tests'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 
