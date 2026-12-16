@@ -1,6 +1,7 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { workspaceLocalRelativePath } from '../../../platform/paths.mts'
+import { createWorkspaceOperation } from '../../../platform/workspace-scratch.mts'
 import { businessArtifacts, copyBusinessArtifact, inspectBusinessArtifact } from '../../../platform/deploy/agent/artifact-groups.mts'
 import { managedBusinessOutputs } from '../../../platform/deploy/business-build.mts'
 import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '../../../platform/deploy/manifest.mts'
@@ -61,7 +62,7 @@ export function prepareManagedMount(candidate: string, dataRoot: string, dryRun 
     return { managed: target }
   }
   mkdirSync(dirname(target), { recursive: true })
-  const temporary = mkdtempSync(join(dirname(target), 'staging-'))
+  const temporary = createWorkspaceOperation(dataRoot, 'managed-artifacts', dirname(target))
   try {
     cpSync(managed, temporary, { recursive: true, filter: source => source === managed
       || !managedProjectionExcluded.includes(basename(source)) && !payloads.has(source.slice(managed.length + 1)) })

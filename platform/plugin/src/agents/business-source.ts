@@ -1,7 +1,8 @@
 import { execFile, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
+import { existsSync, readFileSync, mkdirSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { workspaceLocalRelativePath } from '../../../paths.mts'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 import { load } from 'js-yaml'
 import { businessAgentsRoot } from '../workspace.ts'
 import { candidateDigest, candidateFiles, candidateSnapshotAsync, dataPath, atomicWrite, sha256, assertAssetPath } from '../tasks/files.ts'
@@ -63,7 +64,7 @@ function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessI
   if (existsSync(dataPath(repository, manifest))) return repository
   const container = dirname(repository)
   mkdirSync(container, { recursive: true })
-  const temporary = mkdtempSync(join(container, `${variantId ?? id}-`))
+  const temporary = createWorkspaceOperation(root, 'business-source', container)
   try {
     const archive = spawnSync('git', ['--no-replace-objects', 'archive', commit, '--', ...businessGitPathspec(identity)], {
       cwd: origin, maxBuffer: 256 * 1024 * 1024,
