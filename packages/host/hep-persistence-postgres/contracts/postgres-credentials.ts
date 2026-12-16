@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
+import { writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 
 export function readDatabaseUrl(file: string): string {
   if (!isAbsolute(file)) throw new Error('数据库凭据文件必须指定绝对路径')
@@ -25,10 +25,6 @@ export function readLocalPostgresPassword(path: string): string {
   return value
 }
 
-export function writePrivatePostgresFile(path: string, value: string): void {
-  const temporary = path + '.' + randomUUID()
-  try {
-    writeFileSync(temporary, value + '\n', { mode: 0o600, flag: 'wx' })
-    renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+export function writePrivatePostgresFile(dataRoot: string, path: string, value: string): void {
+  writeMigrationFile(dataRoot, path, value + '\n', 0o600)
 }

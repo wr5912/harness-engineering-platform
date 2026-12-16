@@ -19,7 +19,7 @@ export function corePostgresPaths(dataRoot: string, id = workspaceIdentity(dataR
   const scope = id.toLowerCase() === id ? id : createHash('sha256').update(id).digest('hex').slice(0, 24)
   const directory = workspaceLocalPath(dataRoot, 'postgres')
   return {
-    workspaceId: id, project: 'hep-' + scope + '-core', directory,
+    workspaceId: id, project: 'hep-' + scope + '-core', directory, dataRoot: resolve(dataRoot),
     adminSecret: join(directory, 'admin.secret'), appSecret: join(directory, 'app.secret'),
     adminUrlFile: join(directory, 'admin.url'), appUrlFile: join(directory, 'app.url'),
     imageReference: join(directory, 'image.ref'),
@@ -75,8 +75,8 @@ export function startCorePostgres(local: CorePostgresPaths, image = corePostgres
   compose(local, image, ['up', '-d', '--no-build', '--wait', '--wait-timeout', '55'])
   const address = compose(local, image, ['port', 'postgres', '5432'])
   if (!/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(address)) throw new Error('PostgreSQL 必须只绑定主机环回地址')
-  writePrivatePostgresFile(local.adminUrlFile, 'postgresql://postgres:' + adminPassword + '@' + address + '/hep')
-  writePrivatePostgresFile(local.appUrlFile, 'postgresql://hep_runtime:' + appPassword + '@' + address + '/hep')
+  writePrivatePostgresFile(local.dataRoot, local.adminUrlFile, 'postgresql://postgres:' + adminPassword + '@' + address + '/hep')
+  writePrivatePostgresFile(local.dataRoot, local.appUrlFile, 'postgresql://hep_runtime:' + appPassword + '@' + address + '/hep')
   return address
 }
 
@@ -135,7 +135,7 @@ export async function initializeCorePostgres(root: string, dataRoot: string, sel
   const status = await inspectStore(local.appUrlFile)
   if (status.state !== 'ready') throw new Error('应用角色无法使用本工作区 PostgreSQL')
   if (!isAbsolute(local.appUrlFile)) throw new Error('数据库凭据路径无效')
-  writePrivatePostgresFile(local.imageReference, image)
+  writePrivatePostgresFile(local.dataRoot, local.imageReference, image)
   setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
   return { location: 'local', workspace_id: local.workspaceId, project: local.project, address, status }
 }

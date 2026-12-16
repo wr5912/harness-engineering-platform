@@ -45,14 +45,14 @@ test('PostgreSQL 连接文件仍支持私有文件链接并验证完整的 URL �
   }
 })
 
-test('私密文件以 0600 原子替换，失败后清理临时文件', t => {
+test('私密文件从数据仓 .tmp/work 以 0600 原子替换，失败后清理暂存', t => {
   const root = fixture(t), path = join(root, 'fixture.url'), previous = join(root, 'previous.url')
   const oldUrl = 'postgresql://fixture@fixture.invalid/old'
   const url = 'postgresql://fixture@fixture.invalid/new'
   writeFileSync(path, oldUrl + '\n', { mode: 0o640 })
   linkSync(path, previous)
 
-  writePrivatePostgresFile(path, url)
+  writePrivatePostgresFile(root, path, url)
   assert.equal(readFileSync(path, 'utf8'), url + '\n')
   assert.equal(statSync(path).mode & 0o777, 0o600)
   assert.equal(readDatabaseUrl(path), url)
@@ -61,7 +61,8 @@ test('私密文件以 0600 原子替换，失败后清理临时文件', t => {
   const blocked = join(root, 'blocked')
   mkdirSync(blocked)
   writeFileSync(join(blocked, 'existing'), '保留')
-  assert.throws(() => writePrivatePostgresFile(blocked, url), { code: 'EISDIR' })
+  assert.throws(() => writePrivatePostgresFile(root, blocked, url), { code: 'EISDIR' })
   assert.equal(readFileSync(join(blocked, 'existing'), 'utf8'), '保留')
-  assert.deepEqual(readdirSync(root).sort(), ['blocked', 'fixture.url', 'previous.url'])
+  assert.deepEqual(readdirSync(root).sort(), ['.tmp', 'blocked', 'fixture.url', 'previous.url'])
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
 })

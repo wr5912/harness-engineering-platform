@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +15,7 @@ import { planInstanceImport } from '@harness-engineering-platform/hep-persistenc
 import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { runtimeImageUsage } from '../runtime-image.mts'
 import { prepareInstallationRelocation } from '../installation-relocation.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(fileURLToPath(new URL('../../../../', import.meta.url)))
@@ -27,16 +28,33 @@ function stagePostgresProjections(prefix) {
   writeFileSync(join(tool, 'postgres-projections.mts'), `export * from ${JSON.stringify(new URL('../postgres-projections.mts', import.meta.url).href)}\n`)
 }
 
+function stagePostgresInstanceDatabase(prefix) {
+  const pkg = join(prefix, 'packages/host/hep-persistence-postgres')
+  mkdirSync(join(pkg, 'contracts'), { recursive: true })
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ type: 'module', exports: { './instance-database': './contracts/instance-database.ts' } }))
+  const source = new URL('../../../host/hep-persistence-postgres/contracts/instance-database.ts', import.meta.url)
+  writeFileSync(join(pkg, 'contracts/instance-database.ts'), `export * from ${JSON.stringify(source.href)}\n`)
+}
+
 test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image, timeout: 180_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-install-pg-'))
-  const prefix = join(root, 'program'), data = join(root, 'data'), workspaceId = `workspace-install-pg-${randomUUID()}`
+  const installed = join(root, 'installed')
+  const prefix = join(installed, bundlePaths.program), data = join(installed, bundlePaths.data)
+  const workspaceId = `workspace-install-pg-${randomUUID()}`
   const variables = ['HEP_DATABASE_URL_FILE', 'XDG_CONFIG_HOME']
   const original = Object.fromEntries(variables.map(key => [key, process.env[key]]))
   delete process.env.HEP_DATABASE_URL_FILE
   process.env.XDG_CONFIG_HOME = join(root, 'xdg')
-  mkdirSync(join(prefix, '.hep/state'), { recursive: true })
-  mkdirSync(data)
-  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
+  for (const directory of [join(prefix, '.hep/state'), data, join(installed, bundlePaths.managerHome),
+    join(installed, bundlePaths.business)]) mkdirSync(directory, { recursive: true })
+  writeFileSync(join(dirname(data), '.manager-workspace'), 'fixture')
+  const commit = 'a'.repeat(40), origin = name => `https://example.invalid/${name}.git`
+  writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({
+    schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64', commit }, files: [],
+    data: { commit }, source: { programOrigin: origin('program'), dataOrigin: origin('data') },
+    workspace: { repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
+      .map(([name, path]) => ({ name, path, origin: origin(name), commit })) },
+  }))
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   const local = corePostgresPaths(data, workspaceId)
   t.after(() => {
@@ -54,8 +72,7 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   const initialized = await initializeCorePostgres(prefix, data, image)
   assert.equal(initialized.status.state, 'ready')
   stagePostgresProjections(prefix)
-  mkdirSync(join(prefix, 'packages/tooling/hep-deploy/platform-support'))
-  symlinkSync(fileURLToPath(new URL('../platform-support/store', import.meta.url)), join(prefix, 'packages/tooling/hep-deploy/platform-support/store'), 'dir')
+  stagePostgresInstanceDatabase(prefix)
   const { source_digest: digest } = planInstanceImport(data)
   await importInstances(data, local.appUrlFile, digest)
   await activateInstanceDatabase(data, local.appUrlFile, digest)
@@ -87,6 +104,10 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   assert.equal((await uninstallInstallation(options)).status, 'uninstalled')
   assert.deepEqual(corePostgresResources(local), { containers: [], volumes: [] })
   assert.equal((await restoreInstallation(backup.backup)).status, 'restored')
+  for (const file of [local.adminUrlFile, local.appUrlFile, local.imageReference]) {
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+  }
+  assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
   assert.deepEqual((await usage()).instances.map(instance => instance.name), ['registered-fixture'])
 })
