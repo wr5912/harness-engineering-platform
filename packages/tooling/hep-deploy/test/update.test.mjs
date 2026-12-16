@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createServer } from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -1224,6 +1224,17 @@ test('更新成功或回滚已经核验后只回收本批派生目录，保留�
     assert.deepEqual(JSON.parse(readFileSync(keep, 'utf8')), { keep: true })
     assert.equal(existsSync(join(record, '../update.lock')), false)
   }
+})
+
+
+test('更新目标父目录是失效的链接时在启停前拒绝应用', async t => {
+  const f = fixture(t)
+  const parent = dirname(f.live), saved = join(dirname(parent), 'fixture-live')
+  renameSync(parent, saved)
+  symlinkSync(join(dirname(parent), 'missing-output'), parent, 'dir')
+  await assert.rejects(updatePlatform(f.options, f.services), /更新目标的父路径须为实体目录/)
+  assert.deepEqual(f.events, ['build'])
+  assert.ok(existsSync(join(saved, basename(f.live))))
 })
 
 test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核验失败时恢复原字节', async t => {
