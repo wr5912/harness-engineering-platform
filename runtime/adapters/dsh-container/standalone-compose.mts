@@ -9,6 +9,7 @@ export const standaloneRuntime = '/opt/dsh-standalone'
 export const standaloneBootstrap = standaloneRuntime + '/standalone-bootstrap.js'
 export const standaloneHome = '/var/lib/dsh'
 const homeState = standaloneHome + '/standalone'
+const sdkInputPath = '/opt/hep-sdk-input.json'
 
 export interface StandaloneLaunch {
   root: string
@@ -36,7 +37,7 @@ const bind = (source: string, target: string, readOnly = true) => ({
   type: 'bind', source: escape(source), target, read_only: readOnly, bind: { create_host_path: false },
 })
 
-function standaloneMounts({ root, harness, writable, nativeHome, bundledAdapter }: StandaloneLaunch, home: string) {
+function standaloneMounts({ root, harness, writable, nativeHome, bundledAdapter }: StandaloneLaunch, home: string, sdkInputFile?: string) {
   const base = [bind(harness, '/opt/standalone/harness'), bind(harness, '/opt/harness-candidate')]
   if (bundledAdapter) base.push(...standaloneAdapterFiles.map(file =>
     bind(join(root, 'runtime/standalone-adapter', file), join(standaloneRuntime, file))))
@@ -50,6 +51,7 @@ function standaloneMounts({ root, harness, writable, nativeHome, bundledAdapter 
       .map(name => bind(join(harness, 'dsh', name), standaloneHome + '/' + name)),
     bind(join(home, 'standalone/native-bundle'), standaloneHome + '/' + nativeHome.bundle.slice('dsh/'.length)),
   ] : [bind(join(home, 'standalone/managed'), '/opt/dsh-managed'), bind(join(home, 'standalone/presets'), '/opt/dsh-presets')]
+  if (sdkInputFile) assets.push(bind(sdkInputFile, sdkInputPath))
   return { base, assets, cwd: project?.target ?? harnessWorkspacePath }
 }
 
@@ -64,7 +66,7 @@ export function standaloneCompose(options: StandaloneLaunch, sdkInputFile?: stri
   const portMapping = (loopbackHost ? loopbackHost + ':' : '') + port + ':' + port
   const home = join(root, 'state/home')
   const labels = { 'io.hep.standalone': owner }
-  const { base: baseMounts, assets, cwd } = standaloneMounts(options, home)
+  const { base: baseMounts, assets, cwd } = standaloneMounts(options, home, sdkInputFile)
   const common = runtimeComposeService({
     labels, image, working_dir: cwd, environment: {
       HOME: standaloneHome, DSH_HOME: standaloneHome, STANDALONE_ROOT: '/opt/standalone',
@@ -75,7 +77,7 @@ export function standaloneCompose(options: StandaloneLaunch, sdkInputFile?: stri
   })
   const environmentLoader = standaloneRuntime + '/runtime-environment.mts'
   const bundledLoader = join(root, 'runtime/runtime-environment.mts')
-  const sdkInput = sdkInputFile ? '/opt/hep-sdk-input.json' : homeState + '/input.json'
+  const sdkInput = sdkInputFile ? sdkInputPath : homeState + '/input.json'
   const startup = webUrl ? webLaunch({
       environmentLoader, port, patches: [homeState + '/runtime.patch.yml'],
       publicUrl: webUrl.href, trustedHosts: [...new Set([host + ':' + port, '127.0.0.1:' + port, 'localhost:' + port])],
@@ -95,7 +97,6 @@ export function standaloneCompose(options: StandaloneLaunch, sdkInputFile?: stri
         ...common, ...startup, user: uid + ':' + gid,
         volumes: [...baseMounts, ...assets,
           bind(join(home, 'profiles/node_modules'), '/opt/node_modules'),
-          ...(sdk && sdkInputFile ? [bind(sdkInputFile, sdkInput)] : []),
           ...(existsSync(bundledLoader) ? [bind(bundledLoader, environmentLoader)] : [])],
         environment: { ...common.environment, NODE_USE_ENV_PROXY: '1', HEP_RUNTIME_ENVIRONMENT_FILE: homeState + '/environment.llm-api-key',
           ...(sdk ? { HARNESS_SDK_OPTIONS: homeState + '/sdk-options.json',
