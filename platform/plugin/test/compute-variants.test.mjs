@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -191,6 +191,7 @@ test('生成任务按原请求恢复，固定并自动登记变体，只工作�
   const draft = prepareVariantGeneration(root, input, session)
   assert.equal(draft.status, 'draft')
   assert.equal(draft.source_path, `agents/alpha/variants/${input.variant_id}`)
+  assert.deepEqual(readdirSync(join(root, '.tmp', 'work')), [])
   assert.deepEqual(prepareVariantGeneration(root, input, session), draft)
   assert.throws(() => variantGenerationStatus(root, request, 'other-session'), { code: 'not_found' })
   assert.throws(() => prepareVariantGeneration(root, { ...input, variant_name: '切换指令' }, session), { code: 'conflict' })

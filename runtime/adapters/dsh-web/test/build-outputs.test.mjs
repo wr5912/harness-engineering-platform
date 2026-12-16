@@ -1,31 +1,39 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { temporaryDirectory } from '../../../../platform/testkit/index.mts'
+import { createWorkspaceOperation } from '../../../../platform/workspace-scratch.mts'
 import { stageStandalone, runtimeFiles, sdkFiles } from '../../dsh-container/stage-standalone.mts'
 
 const root = resolve(import.meta.dirname, '..')
+
+function buildScratch(t) {
+  const scratch = createWorkspaceOperation(resolve(root, '../../..'), 'web-build')
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  return scratch
+}
 
 function copyCheckout(release) {
   const checkout = join(release, 'runtime/adapters/dsh-web')
   mkdirSync(checkout, { recursive: true })
   mkdirSync(join(release, 'platform'))
   cpSync(resolve(root, '../../../platform/paths.mts'), join(release, 'platform/paths.mts'))
+  cpSync(resolve(root, '../../../platform/workspace-scratch.mts'), join(release, 'platform/workspace-scratch.mts'))
   for (const file of ['src', 'build.mjs', 'package.json']) cpSync(join(root, file), join(checkout, file), { recursive: true })
   symlinkSync(join(root, 'node_modules'), join(checkout, 'node_modules'), 'dir')
   return checkout
 }
 
 test('构建清单可复现，镜像只装入当前输出并保留旧进程文件', t => {
-  const temporary = temporaryDirectory(t, 'web-build-outputs-')
+  const temporary = buildScratch(t)
   const first = join(temporary, 'first'), second = join(temporary, 'second')
   const linkedCheckout = copyCheckout(join(temporary, 'release-checkout'))
   mkdirSync(first)
   writeFileSync(join(first, 'chunk-OBSOLETE.mjs'), 'old process artifact')
   execFileSync(process.execPath, ['build.mjs', '--out-dir', first], { cwd: root })
   execFileSync(process.execPath, ['build.mjs', '--out-dir', second], { cwd: linkedCheckout })
+  assert.deepEqual(readdirSync(resolve(linkedCheckout, '../../../.tmp/work')), [])
   const manifest = JSON.parse(readFileSync(join(first, 'build.outputs.json'), 'utf8'))
   assert.deepEqual(manifest, JSON.parse(readFileSync(join(second, 'build.outputs.json'), 'utf8')))
   assert.equal(existsSync(join(first, 'chunk-OBSOLETE.mjs')), true)
@@ -48,7 +56,7 @@ test('构建清单可复现，镜像只装入当前输出并保留旧进程文�
 })
 
 test('重建 Web 制品保留硬链接快照和已发布的旧分块', t => {
-  const temporary = temporaryDirectory(t, 'web-build-hardlinks-')
+  const temporary = buildScratch(t)
   const checkout = copyCheckout(join(temporary, 'checkout'))
   const frozen = join(temporary, 'frozen'), output = join(temporary, 'output')
   mkdirSync(frozen)

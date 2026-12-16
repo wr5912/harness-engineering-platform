@@ -1,23 +1,24 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { createWorkspaceOperation } from '../../workspace-scratch.mts'
 import { buildxResource } from '../build-host.mts'
 import { baseArchiveFixture } from './base-image-fixture.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-docker-resource-cli-')), program = join(root, 'program'), forbidden = join(root, 'forbidden')
+  const root = createWorkspaceOperation(repository, 'docker-resources')
+  const program = join(root, 'program'), forbidden = join(root, 'forbidden')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const file of ['platform/deploy/cli.mts', 'platform/deploy/bundle-layout.mts', 'platform/build-env.mts', 'platform/deploy/docker-resources.mts', 'platform/deploy/build-host.mts',
     'platform/deploy/manifest.mts', 'platform/deploy/download.mts', 'platform/deploy/agent/process.mts', 'platform/plugin/src/redact.ts',
     'platform/deploy/base-image-resources.mts', 'platform/deploy/image.mts', 'platform/deploy/fsutil.mts',
-    'platform/paths.mts', 'platform/env/schema.mts', 'runtime/adapters/dsh-container/source-lock.mts']) {
+    'platform/paths.mts', 'platform/workspace-scratch.mts', 'platform/env/schema.mts', 'runtime/adapters/dsh-container/source-lock.mts']) {
     mkdirSync(dirname(join(program, file)), { recursive: true })
     copyFileSync(join(repository, file), join(program, file))
   }

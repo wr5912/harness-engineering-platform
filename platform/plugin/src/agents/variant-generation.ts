@@ -1,6 +1,7 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { workspaceLocalRelativePath } from '../../../paths.mts'
+import { createWorkspaceOperation } from '../../../workspace-scratch.mts'
 import { prepareSelectedBusinessBuilds } from '../../../deploy/business-build.mts'
 import { businessIdentity, businessIdentityPath, businessSelector } from '../business-identity.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
@@ -69,13 +70,13 @@ function own(root: string, request: unknown, session: string) {
   return value
 }
 
-function seedDraft(repository: string, target: string, parent: ReturnType<typeof businessDetail>) {
+function seedDraft(root: string, target: string, parent: ReturnType<typeof businessDetail>) {
   if (existsSync(target)) {
     if (!lstatSync(target).isDirectory() || !existsSync(dataPath(target, 'harness.yaml'))) fail('conflict', '目标目录已有其他内容')
     return
   }
   mkdirSync(dirname(target), { recursive: true })
-  const staging = mkdtempSync(dataPath(repository, 'agents') + '/.variant-draft-')
+  const staging = createWorkspaceOperation(root, 'variant-draft', dirname(target))
   try {
     for (const part of parent.files) {
       const from = dataPath(parent.path, part), to = dataPath(staging, part)
@@ -121,7 +122,7 @@ export function prepareVariantGeneration(root: string, input: ReturnType<typeof 
     const target = dataPath(repository, businessIdentityPath(targetOf(value)))
     if (!previous && existsSync(target)) fail('conflict', '目标变体目录已存在')
     save(root, value)
-    seedDraft(repository, target, parent)
+    seedDraft(root, target, parent)
     return output(value)
   })
 }

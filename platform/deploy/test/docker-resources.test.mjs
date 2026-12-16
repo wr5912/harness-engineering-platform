@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { createWorkspaceOperation } from '../../workspace-scratch.mts'
 import { prepareDockerResources, validateStaticLinuxExecutable } from '../docker-resources.mts'
 import { agentCommand } from '../agent/process.mts'
 import { sha256File } from '../manifest.mts'
 
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const engineFiles = ['containerd', 'containerd-shim-runc-v2', 'ctr', 'docker', 'dockerd', 'docker-init', 'docker-proxy', 'runc']
+function scratch(t) {
+  const path = createWorkspaceOperation(resolve(import.meta.dirname, '../../..'), 'docker-resources')
+  t.after(() => rmSync(path, { recursive: true, force: true }))
+  return path
+}
+
 function elf(machine = arch, interpreter = false) {
   const bytes = Buffer.alloc(120)
   bytes.writeUInt32BE(0x7f454c46); bytes[4] = 2; bytes[5] = 1
@@ -18,8 +24,7 @@ function elf(machine = arch, interpreter = false) {
   return bytes
 }
 async function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-docker-resources-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const root = scratch(t)
   const source = join(root, 'source'), output = join(root, 'output'), unpacked = join(root, 'unpacked')
   mkdirSync(source); mkdirSync(join(unpacked, 'docker'), { recursive: true })
   for (const name of engineFiles) writeFileSync(join(unpacked, 'docker', name), elf(), { mode: 0o755 })
@@ -36,12 +41,17 @@ async function fixture(t) {
 
 test('Docker优先国内同版本镜像，Compose沿用官方摘要，并形成可直接离线复用的完整目录', async t => {
   const f = await fixture(t), urls = []
+  const stages = new Set()
   const download = async (url, target) => {
+    assert.match(target, /\/\.tmp\/work\/operation-docker-resources-[^/]+\//)
+    stages.add(dirname(target))
     urls.push(url)
     if (url.endsWith('.sha256')) writeFileSync(target, `${sha256File(join(f.source, 'docker-compose'))}  docker-compose-linux\n`)
     else copyFileSync(join(f.source, url.endsWith('.tgz') ? 'docker-29.1.5.tgz' : 'docker-compose'), target)
   }
   const result = await prepareDockerResources(arch, f.output, { reuseLocal: false, command: f.command, download })
+  assert.equal(stages.size, 1)
+  assert.equal(existsSync([...stages][0]), false)
   const machine = arch === 'amd64' ? 'x86_64' : 'aarch64'
   assert.ok(urls.includes(`https://mirrors.aliyun.com/docker-ce/linux/static/stable/${machine}/docker-29.1.5.tgz`))
   assert.equal(urls.some(url => url.includes('download.docker.com')), false, '国内来源有效时不额外访问官方')
@@ -76,8 +86,7 @@ test('默认 Docker/Compose 下载复用系统旧 curl 参数并核对摘要，�
 })
 
 test('静态 ELF 校验拒绝架构混用、宿主动态加载器和共享库依赖', t => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-docker-elf-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const root = scratch(t)
   const binary = join(root, 'binary')
   writeFileSync(binary, elf()); validateStaticLinuxExecutable(binary, arch)
   writeFileSync(binary, elf(arch === 'amd64' ? 'arm64' : 'amd64'))
