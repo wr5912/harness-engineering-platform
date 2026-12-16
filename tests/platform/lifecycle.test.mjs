@@ -14,6 +14,7 @@ import { handoffService } from '../../packages/tooling/hep-deploy/bootstrap/serv
 import { managementHostBundleInputs } from '../../packages/tooling/hep-deploy/profile/management-host-bundle.mts'
 import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { lfxRuntimeDirectory } from '../../packages/host/hep-mcp/contracts/lfx-runtime-layout.ts'
+import { installedToolBin } from '../../packages/tooling/hep-deploy/bundle-layout.mts'
 import { prepareResilienceProgram } from '../support/resilience-program.mts'
 
 const sourceProgram = fileURLToPath(new URL('../../', import.meta.url))
@@ -187,15 +188,17 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
   const from = join(root, 'old'), to = join(root, 'new'), program = join(root, 'program')
   try {
     mkdirSync(join(from, '.hep/state/platform-service'), { recursive: true })
-    mkdirSync(join(program, 'bin'), { recursive: true })
+    const environmentFile = join(program, installedToolBin, 'hep-env.sh')
+    mkdirSync(dirname(environmentFile), { recursive: true })
     writeFileSync(join(from, '.hep/state/platform-service/state.json'), JSON.stringify({ pid: process.ppid, birth: processBirth(process.ppid), programRoot: program, dataRoot: from }))
-    writeFileSync(join(program, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${from}'}\n`)
+    writeFileSync(environmentFile, `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${from}'}\n`)
     handoffService(from, to, program)
     assert.equal(managedState(to, program).dataRoot, to)
     assert.equal(managedState(from, program), undefined)
+    assert.deepEqual(readdirSync(join(to, '.tmp/work')), [])
     const environment = { ...process.env }
     delete environment.HARNESS_ASSET_ROOT
-    const result = spawnSync('bash', ['-c', 'source "$1" && printf "%s" "$HARNESS_ASSET_ROOT"', 'hep-env', join(program, 'bin/hep-env.sh')],
+    const result = spawnSync('bash', ['-c', 'source "$1" && printf "%s" "$HARNESS_ASSET_ROOT"', 'hep-env', environmentFile],
       { encoding: 'utf8', env: environment })
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout, to)

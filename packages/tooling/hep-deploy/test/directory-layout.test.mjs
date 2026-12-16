@@ -62,6 +62,18 @@ assert.equal(ensureDirectory(${JSON.stringify(root)}, ${JSON.stringify(temporary
   assert.equal(existsSync(join(root, temporary)), true)
 })
 
+test('MCP 迁移仅登记固定的锁和回执路径，回执不属于受管暂存', t => {
+  const root = workspace(t)
+  const state = contract.repositories.data + '/.hep/state'
+  const receipt = state + '/mcp-migrations/12345678-1234-4234-8234-123456789abc'
+  ensureDirectory(root, state + '/mcp/migration-originals')
+  ensureDirectory(root, state + '/mcp-migration.lock')
+  writeFileSync(join(ensureDirectory(root, receipt), 'receipt.json'), '{}')
+  assert.equal(inspectLayout(root).ok, true)
+  assert.throws(() => ensureDirectory(root, state + '/mcp-migrations/unknown'))
+  assert.throws(() => assertTemporaryFile(root, receipt + '/receipt.json'))
+})
+
 test('托管 MCP 投影固定到实例修订，预览不写文件，核对时拒绝被替换的内容', t => {
   const root = workspace(t)
   const dataRoot = join(root, contract.repositories.data)
