@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed'
   | 'check-records' | 'check-quality' | 'check-baseline' | 'platform-state' | 'business-source' | 'managed-artifacts'
   | 'docker-resources' | 'docker-buildx' | 'node-base-image' | 'web-build' | 'variant-draft' | 'write' | 'dsh-dev'
+  | 'runtime-archive' | 'runtime-python' | 'standard-node' | 'lfx-runtime' | 'platform-resources' | 'directory-replace'
+  | 'business-build' | 'business-build-pack' | 'business-build-install'
   | 'standalone-state' | 'model-policy' | 'asset-syntax'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
@@ -35,4 +37,27 @@ export function writeWorkspaceFile(root: string, file: string, content: string |
     if (mode !== undefined) chmodSync(temporary, mode)
     renameSync(temporary, file)
   } finally { rmSync(stage, { recursive: true, force: true }) }
+}
+
+export function replaceWorkspaceDirectory(root: string, source: string, destination: string) {
+  const current = lstatSync(destination, { throwIfNoEntry: false })
+  if (current && !current.isDirectory()) throw new Error(`资源目标须为实体目录：${destination}`)
+  if (!current) { renameSync(source, destination); return }
+  const recovery = createWorkspaceOperation(root, 'directory-replace', dirname(destination))
+  const previous = join(recovery, 'previous')
+  let keepBackup = false
+  try {
+    renameSync(destination, previous)
+    try { renameSync(source, destination) }
+    catch (error) {
+      try { renameSync(previous, destination) }
+      catch (rollback) {
+        keepBackup = true
+        throw new AggregateError([error, rollback], `资源恢复失败，原目录保留于 ${previous}`)
+      }
+      throw error
+    }
+  } finally {
+    if (!keepBackup) rmSync(recovery, { recursive: true, force: true })
+  }
 }

@@ -112,7 +112,7 @@ test('平台资源镜像更新保留知识原始index与正文，新资源提交
   write(join(assets, 'node/bin/node'), '旧运行时')
   write(join(staging, 'prepared.json'), '{"image":"new-image"}')
   write(join(staging, 'node/bin/node'), '新运行时')
-  replacePlatformResources(assets, staging)
+  replacePlatformResources(root, assets, staging)
   assert.equal(readFileSync(join(assets, 'prepared.json'), 'utf8'), '{"image":"new-image"}')
   assert.equal(readFileSync(join(assets, 'node/bin/node'), 'utf8'), '新运行时')
   assert.equal(readFileSync(join(cache, 'index.json'), 'utf8'), index)
@@ -134,7 +134,7 @@ test('平台资源交换实际失败时恢复旧运行时与完整知识缓存',
   write(join(assets, 'knowledge/sources/body.txt'), '原始资料，不丢失\n')
   write(join(staging, 'prepared.json'), '{"image":"new-image"}')
   // 将原目录移走后，嵌入式 staging 原路径真实消失，触发第二次 rename 的系统错误。
-  assert.throws(() => replacePlatformResources(assets, staging), error => error.code === 'ENOENT')
+  assert.throws(() => replacePlatformResources(root, assets, staging), error => error.code === 'ENOENT')
   assert.equal(readFileSync(join(assets, 'prepared.json'), 'utf8'), '{"image":"original-image"}')
   assert.equal(readFileSync(join(assets, 'knowledge/index.json'), 'utf8'), '{"kind":"harness-offline-knowledge"}\n')
   assert.equal(readFileSync(join(assets, 'knowledge/sources/body.txt'), 'utf8'), '原始资料，不丢失\n')

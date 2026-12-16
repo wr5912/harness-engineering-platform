@@ -47,7 +47,7 @@ if(args[0]==='-m'&&args[1]==='pip') {
 const code=args[1]||''; append({action:'probe',executable:process.argv[1],code,userSite:process.env.PYTHONNOUSERSITE});
 if(code.includes('cached LFX Python does not match')) {
  const cacheSettings=settings.cacheRuntime||{}, machine=cacheSettings.machine||'x86_64', version=cacheSettings.version||'3.12.11';
- if(!code.includes(JSON.stringify(machine))||!code.includes(JSON.stringify(version))||cacheSettings.relocationFailure&&process.argv[1].includes('/.lfx-runtime-')) process.exit(1);
+ if(!code.includes(JSON.stringify(machine))||!code.includes(JSON.stringify(version))||cacheSettings.relocationFailure&&process.argv[1].includes('/.tmp/work/operation-lfx-runtime-')) process.exit(1);
 }
 if(code.includes('if sys.version_info[:2] <')) {
  const minimum=JSON.parse('['+code.match(/if sys.version_info\\[:2\\] < \\((\\d+, \\d+)\\)/)[1]+']'),actual=settings.pythonVersion||[3,12];

@@ -1,7 +1,8 @@
-import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
 import { userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 import { preparedBuildNpm } from '../build-env.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 import { businessSource, runtimeSource } from '../plugin/src/agents/business-source.ts'
 import { businessPluginDirectory } from '../plugin/src/agents/version-source.ts'
 import { businessVariantDeclarations } from '../plugin/src/agents/business-variants.ts'
@@ -132,7 +133,9 @@ function copyEntry(source: string, target: string, entry: FileEntry): void {
 }
 
 function buildEnvironments(home: string, source: NodeJS.ProcessEnv, offline: boolean) {
-  const base = { HOME: home, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}` }
+  const temporary = dirname(home)
+  const base = { HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary,
+    PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}` }
   const hostHome = userHome()
   const install: NodeJS.ProcessEnv = { ...base, npm_config_cache: join(hostHome, '.npm'), npm_config_userconfig: join(hostHome, '.npmrc') }
   for (const name of npmNetworkEnv) if (process.env[name] !== undefined) install[name] = process.env[name]
@@ -152,7 +155,7 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   const target = cachePath(dataRoot, build, commit)
   if (cachedFiles(target, build, commit, localReceipt)) return
   mkdirSync(dirname(target), { recursive: true })
-  const temporary = mkdtempSync(join(dirname(target), 'prepare-'))
+  const temporary = createWorkspaceOperation(dataRoot, 'business-build', dirname(target))
   const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
   try {
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
@@ -331,7 +334,7 @@ export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string,
     if (!files) throw new Error(`固定变体的业务插件构建产物尚未准备：${build.directory}`)
     const target = dataPath(mediaRoot, `${variantBuildMediaDirectory}/${buildKey(build, frozen, installedReceipt)}`)
     mkdirSync(dirname(target), { recursive: true })
-    const staging = mkdtempSync(join(dirname(target), 'pack-'))
+    const staging = createWorkspaceOperation(dataRoot, 'business-build-pack', dirname(target))
     try {
       for (const entry of files) copyEntry(dataPath(cached ? installed : local, 'files'), join(staging, 'files'), entry)
       publishBuild(target, staging, build, frozen, installedReceipt)
@@ -381,7 +384,7 @@ export function restoreWorkspaceBusinessOutputs(dataRoot: string, commit: string
       return
     }
     mkdirSync(dirname(target), { recursive: true })
-    const staging = mkdtempSync(join(dirname(target), 'install-'))
+    const staging = createWorkspaceOperation(dataRoot, 'business-build-install', dirname(target))
     try {
       for (const entry of files) copyEntry(from, join(staging, 'files'), entry)
       chmodSync(staging, 0o755)
