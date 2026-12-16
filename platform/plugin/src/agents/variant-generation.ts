@@ -10,6 +10,7 @@ import { resolvePreparedAssetDependencies } from './asset-dependencies.ts'
 import { inspectAssetBuild } from './asset-build.ts'
 import { businessDetail } from './business-source.ts'
 import { commitBusinessVariantRegistration, commitVariantPath, registerPreparedBusinessVariant, variantGit, withVariantWrite, type BusinessVariant } from './business-variants.ts'
+import { nativeHarnessBundle } from './version-source.ts'
 
 type Fields = Record<string, unknown>
 type Generation = {
@@ -129,6 +130,25 @@ export function variantGenerationStatus(root: string, request: unknown, session:
   return output(own(root, request, session))
 }
 
+function verifyVariantLoadPaths(detail: ReturnType<typeof businessDetail>) {
+  const assets = detail.harness.loadable_assets
+  if (!assets) fail('invalid_asset', '变体缺少 Harness 装载声明')
+  const preset = assets.preset_file ?? assets.preset_id + '/agent.cordis.yml'
+  let entrypoints: string[]
+  if (detail.harness.schema_version === '2.0') {
+    const bundle = nativeHarnessBundle(assets.profile)
+    entrypoints = [`dsh/profiles/${assets.profile}/package.json`, `${bundle}/cordis.patch.yml`, `${bundle}/presets/${preset}`]
+  } else {
+    if (!['workspace', 'preset_root', 'managed_root'].every(key => lstatSync(dataPath(detail.path, assets[key]), { throwIfNoEntry: false })?.isDirectory())) {
+      fail('invalid_asset', '变体缺少 Workspace、Preset 或 Managed 目录')
+    }
+    entrypoints = [assets.profile_patch, assets.preset_root + '/' + preset]
+  }
+  for (const path of entrypoints) {
+    if (!detail.files.includes(path)) fail('invalid_asset', `变体缺少装载文件：${path}`)
+  }
+}
+
 export async function verifyVariantAssets(root: string, sourceId: string, signal?: AbortSignal) {
   let detail
   try { detail = businessDetail(root, sourceId) }
@@ -136,12 +156,7 @@ export async function verifyVariantAssets(root: string, sourceId: string, signal
     if (reason instanceof AssetOperationError) throw reason
     fail('invalid_source', '无法读取该变体的 Harness，请核对目录、提交和资产合同')
   }
-  const required = detail.harness.loadable_assets
-  if (!required || !['workspace', 'preset_root', 'managed_root'].every(key => lstatSync(dataPath(detail.path, required[key]), { throwIfNoEntry: false })?.isDirectory()))
-    fail('invalid_asset', '变体缺少 Workspace、Preset 或 Managed 目录')
-  for (const path of [required.profile_patch, required.preset_root + '/' + (required.preset_file ?? required.preset_id + '/agent.cordis.yml')]) {
-    if (!detail.files.includes(path)) fail('invalid_asset', `变体缺少装载文件：${path}`)
-  }
+  verifyVariantLoadPaths(detail)
   const deps = resolvePreparedAssetDependencies(root, sourceId)
   if (deps.status !== 'ready') fail('dependencies_pending', deps.reasons.join('；'))
   if (Object.keys(detail.harness.asset_builds ?? {}).length) {

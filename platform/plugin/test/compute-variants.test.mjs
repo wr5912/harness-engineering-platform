@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
+
+const schemaProvider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  ?? new URL('../../../../manager-workspace/business-agents/', import.meta.url).pathname
 
 isolateBusinessEnvironment(test)
 // 保留构建位置相对插件的关系，供存储模块通过 createRequire 解析插件依赖。
@@ -24,6 +27,60 @@ await build({
   external: ['@deepseek-ai/dsh-client-connection'],
 })
 const { createAgentsHandler, prepareVariantGeneration, finalizeVariantGeneration, variantGenerationInput, variantGenerationStatus } = await import(`file://${output}`)
+
+test('登记原生 HOME 变体时核对 Profile、补丁和 Preset 入口', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'compute-variant-native-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const f = createBusinessRepository(root)
+  const contract = 'contract/asset-contract.v2.schema.json'
+  mkdirSync(dirname(join(f.business, contract)), { recursive: true })
+  copyFileSync(join(schemaProvider, contract), join(f.business, contract))
+  rmSync(join(f.agent, 'dsh'), { recursive: true })
+  const profile = 'dsh/profiles/web'
+  const bundle = profile + '/harness-bundle'
+  function write(base, path, content) {
+    const file = join(base, path)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, content)
+  }
+  write(f.agent, 'harness.yaml', "schema_version: '2.0'\nagent: {id: alpha, name: 原生测试角色}\nloadable_assets: {home: dsh, profile: web, preset_id: alpha}\n")
+  write(f.agent, profile + '/package.json', '{"name":"native-variant-fixture","private":true}\n')
+  write(f.agent, bundle + '/cordis.patch.yml', '[]\n')
+  const preset = bundle + '/presets/alpha/agent.cordis.yml'
+  write(f.agent, preset, '[]\n')
+  write(f.agent, 'dsh/AGENTS.md', '# 原生测试角色\n')
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '固定原生 HOME 父版'])
+  const parent = f.git(['rev-parse', 'HEAD'])
+  const variantId = 'VAR-native-fixture'
+  const draft = join(root, 'draft')
+  const variant = join(f.agent, 'variants', variantId)
+  cpSync(f.agent, draft, { recursive: true })
+  cpSync(draft, variant, { recursive: true })
+  write(variant, 'dsh/AGENTS.md', '# 原生只读变体\n')
+  rmSync(join(variant, preset))
+  f.git(['add', 'agents/alpha/variants'])
+  f.git(['commit', '-m', '固定缺少 Preset 的原生变体'])
+  const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+  const signal = new AbortController().signal
+  const call = (action, payload) => handler(action, payload, signal)
+  const register = () => call('compute-variants/register', {
+    agent_id: 'alpha', variant_id: variantId, variant_name: '原生只读样例', compute_tier: 'low',
+    parent_source_id: f.source + '@' + parent,
+    source_id: f.source + '/variants/' + variantId + '@' + f.git(['rev-parse', 'HEAD']),
+    confirmed: true,
+  })
+  const missing = await register()
+  assert.equal(missing.error?.code, 'invalid_asset')
+  assert.ok(missing.error?.message.endsWith(preset))
+  write(variant, preset, '[]\n')
+  f.git(['add', 'agents/alpha/variants'])
+  f.git(['commit', '-m', '补齐原生变体的 Preset'])
+  const registered = await register()
+  assert.equal(registered.ok, true, JSON.stringify(registered))
+  const listed = await call('compute-variants/list', {})
+  assert.deepEqual(listed.value.variants, [registered.value])
+})
 
 test('退休算力变体路线逐项拒绝且保留当前business资产与历史证据', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-retired-'))
