@@ -67,29 +67,32 @@ function atomic(workspaceRoot: string, path: string, value: string | Uint8Array,
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
+function removeStageEntry(path: string): string | undefined {
+  try {
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    if (!entry) return
+    if (entry.isDirectory() || entry.isFile()) rmSync(path, { recursive: entry.isDirectory(), force: true })
+    else return '路径已不是普通目录或文件，原样保留'
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? '清理暂存内容失败'
+  }
+}
+
 function cleanupUpdateStage(stage: string): NonNullable<UpdateReport['cleanupWarnings']> {
-  const warnings: NonNullable<UpdateReport['cleanupWarnings']> = []
   try {
     if (!lstatSync(stage).isDirectory() || realpathSync(stage) !== stage) {
       return [{ directory: stage, reason: '暂存路径已变更，原样保留' }]
     }
-    for (const directory of readdirSync(stage)) {
-      const path = join(stage, directory)
-      try {
-        const entry = lstatSync(path, { throwIfNoEntry: false })
-        if (entry?.isDirectory() || entry?.isFile()) rmSync(path, { recursive: entry.isDirectory(), force: true })
-        else if (entry) warnings.push({ directory, reason: '路径已不是普通目录或文件，原样保留' })
-      } catch (error) {
-        warnings.push({ directory, reason: (error as NodeJS.ErrnoException).code ?? '清理暂存内容失败' })
-      }
-    }
+    const warnings = readdirSync(stage).flatMap(directory => {
+      const reason = removeStageEntry(join(stage, directory))
+      return reason ? [{ directory, reason }] : []
+    })
     if (!warnings.length) rmdirSync(stage)
+    return warnings
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      warnings.push({ directory: stage, reason: (error as NodeJS.ErrnoException).code ?? '清理暂存目录失败' })
-    }
+    const reason = (error as NodeJS.ErrnoException).code
+    return reason === 'ENOENT' ? [] : [{ directory: stage, reason: reason ?? '清理暂存目录失败' }]
   }
-  return warnings
 }
 
 function finishUpdate(stage: string | undefined, lock: string, report: UpdateReport) {
@@ -591,8 +594,13 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       const existed = existsSync(entry.target), path = join(record, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
       const workspaceRoot = extensionPlan || [observed.overlay?.path, observed.userPatch?.path].includes(entry.target) ? options.dataRoot : options.programRoot
       let parent = dirname(entry.target)
-      while (!existsSync(parent)) parent = dirname(parent)
-      if (statSync(parent).dev !== statSync(workspaceScratchDirectory(workspaceRoot)).dev) {
+      let directory = lstatSync(parent, { throwIfNoEntry: false })
+      while (!directory) {
+        parent = dirname(parent)
+        directory = lstatSync(parent, { throwIfNoEntry: false })
+      }
+      if (!directory.isDirectory() || realpathSync(parent) !== parent) throw new Error(`更新目标的父路径须为实体目录：${parent}`)
+      if (directory.dev !== statSync(workspaceScratchDirectory(workspaceRoot)).dev) {
         throw new Error(`更新目标与所属工作区 .tmp 必须位于同一文件系统：${entry.target}`)
       }
       if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }

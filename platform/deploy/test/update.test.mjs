@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { createServer } from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -130,6 +130,17 @@ test('更新从程序仓暂存应用制品，在持久目录保存回执与构�
     assert.equal(existsSync(stage), busy)
     assert.equal(JSON.parse(readFileSync(report.receipt)).scratch, busy ? stage : undefined)
   }
+})
+
+
+test('更新目标父目录是失效的链接时在启停前拒绝应用', async t => {
+  const f = fixture(t)
+  const parent = dirname(f.live), saved = join(dirname(parent), 'fixture-live')
+  renameSync(parent, saved)
+  symlinkSync(join(dirname(parent), 'missing-output'), parent, 'dir')
+  await assert.rejects(updatePlatform(f.options, f.services), /更新目标的父路径须为实体目录/)
+  assert.deepEqual(f.events, ['build'])
+  assert.ok(existsSync(join(saved, basename(f.live))))
 })
 
 test('明确允许中断会话时重载并保留在途清单，业务任务仍阻止重载', async t => {
