@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { runtimeModule } from '../../../packages/host/hep-context/contracts/dsh-runtime.ts'
-import { boundDrafts, inspectDraftBinding, saveDraftBinding, withDraftInstance } from '@harness-engineering-platform/hep-mcp/draft-bindings'
+import { inspectDraftBinding, saveDraftBinding, withDraftInstance } from '../../../packages/host/hep-mcp/src/draft-bindings.ts'
 import { sdkPublishedToolRevision } from '@harness-engineering-platform/hep-business-control/authorization-binding'
 import { listCatalog, mcpRequestIdHeader, traceMcpCatalog, withHttpClient } from '@harness-engineering-platform/hep-mcp/client-http'
-import { publishedCompositionService } from '../../../packages/host/hep-mcp/contracts/composition-catalog.ts'
+import { compositionVersionId, publishedCompositionService } from '../../../packages/host/hep-mcp/contracts/composition-catalog.ts'
 import { serverFetch } from '@harness-engineering-platform/hep-mcp/http'
 import { managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
 import { inspectOpenApiTemplate, migrateServiceOrigins } from '../../../packages/host/hep-mcp/contracts/resource-address.ts'
@@ -23,6 +23,7 @@ const { McpServer, createMcpHandler } = await platformTestDependency('@modelcont
 const { toNodeHandler } = await platformTestDependency('@modelcontextprotocol/node')
 
 const pluginRoot = fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url))
+const programRoot = fileURLToPath(new URL('../../../', import.meta.url))
 
 async function waitFor(check) {
   for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10))
@@ -46,11 +47,11 @@ async function managerModule(t, sharedClientHttp, includeBusinessControl = false
   const exports = ["export * from '@harness-engineering-platform/hep-mcp/platform-gateway'",
     "export { createSdkPublishedRead } from '@harness-engineering-platform/hep-mcp/sdk-published-read'"]
   if (includeBusinessControl) exports.push(
-    "export { applyManager } from '../../packages/host/hep-mcp/src/manager-assembly.ts'",
+    "export { applyManager } from './packages/host/hep-mcp/src/manager-assembly.ts'",
     "export { createMcpAccess } from '@harness-engineering-platform/hep-business-control/mcp-access'",
     "export { configureBusinessControlStateRoot } from '@harness-engineering-platform/hep-business-control/runtime-control'",
   )
-  await build({ stdin: { contents: exports.join('\n'), resolveDir: pluginRoot, loader: 'ts' },
+  await build({ stdin: { contents: exports.join('\n'), resolveDir: programRoot, loader: 'ts' },
     outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins })
   return import(pathToFileURL(outfile).href)
 }
@@ -1218,15 +1219,22 @@ test('分组 HTTP 路由在实例上下文内生成快照，草稿发现和调�
   const manager = await managerModule(t)
   const root = await mkdtemp(join(tmpdir(), 'group-drafts-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const binding = { instanceId: 'acceptance', sourceDigest: 'source-a' }
-  saveDraftBinding(root, { ...binding, compositions: [{ id: 'policy-change', config: { toolName: 'policy_change' } }] })
-  const tools = () => inspectDraftBinding(root).compositions.map(item => ({ name: item.config.toolName, inputSchema: { type: 'object' } }))
+  const binding = { instanceId: 'acceptance', sourceDigest: 'a'.repeat(64) }
+  const draft = { kind: 'workflow', engine: 'lfx', workflow: 'policy-change', toolName: 'policy_change', title: '测试编排', description: '离线夹具' }
+  const catalog = { compositions: [{ id: draft.workflow, draft }] }
+  const reference = { id: draft.workflow, definitionId: compositionVersionId(draft),
+    versionId: 'b'.repeat(64), implementationDigest: 'c'.repeat(64) }
+  saveDraftBinding(root, { ...binding, compositions: [reference] })
+  assert.deepEqual(await readdir(join(root, '.tmp/work')), [])
+  assert.deepEqual(await readdir(join(root, 'mcp/tests/bindings')), ['acceptance.json'])
+  const inspect = () => inspectDraftBinding(root, catalog)
+  const tools = () => inspect().compositions.map(item => ({ name: item.config.toolName, inputSchema: { type: 'object' } }))
   const raw = { id: 'raw', serverName: 'raw', enabled: true, url: await fixtureMcp(t, 'raw', []), tools: { mode: 'all', names: [] } }
   let legacyInvocations = 0
   const groups = [{ id: 'drafts', members: [{ serverId: 'platform-compositions', names: ['policy_change'] }, { serverId: 'raw', names: ['echo'] }] }]
   const { origin, token } = await groupServer(t, manager, [], groups, [], [], {
     servers: { get: () => [{ id: 'platform-compositions', serverName: 'compositions', enabled: true,
-      draftBindingError: inspectDraftBinding(root).error,
+      draftBindingError: inspect().error,
       platformComposition: true, publishedTools: tools().map(item => ({ toolName: item.name })), tools: { mode: 'selected', names: tools().map(item => item.name) } }, raw] },
     platformClient: { listTools: async () => ({ tools: tools() }),
       callTool: async request => { assert.ok(tools().some(item => item.name === request.name)); return { content: [{ type: 'text', text: 'draft-ok' }] } } },
@@ -1257,12 +1265,12 @@ test('分组 HTTP 路由在实例上下文内生成快照，草稿发现和调�
   assert.deepEqual((await other.listTools()).tools.map(item => item.name), ['echo'])
   assert.equal((await selected.callTool({ name: 'policy_change', arguments: {} })).content[0].text, 'draft-ok')
   await assert.rejects(other.callTool({ name: 'policy_change', arguments: {} }), /不属于当前 MCP 范围/)
-  saveDraftBinding(root, { ...binding, sourceDigest: 'old', compositions: [{ id: 'policy-change', config: { toolName: 'policy_change' } }] })
+  saveDraftBinding(root, { ...binding, sourceDigest: 'd'.repeat(64), compositions: [reference] })
   const stale = await selected.listTools()
   assert.deepEqual(stale.tools.map(item => item.name), ['echo'])
   assert.match(JSON.stringify(stale._meta), /来源不一致/)
   assert.equal((await selected.callTool({ name: 'echo', arguments: { value: 'still-available' } })).content[0].text, 'raw:still-available')
-  assert.throws(() => withDraftInstance(binding, () => boundDrafts(root)), /来源不一致/)
+  assert.match(withDraftInstance(binding, inspect).error, /来源不一致/)
 })
 
 test('v2 分组名称与显示名解耦，资源代理隔离同 URI 来源并拒绝失效选择', async t => {

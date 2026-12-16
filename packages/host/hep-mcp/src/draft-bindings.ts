@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { compositionVersionId, readCompositions, type Catalog, type CompositionConfig } from '../contracts/composition-catalog.ts'
+import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 
 type DraftInstance = { instanceId: string; sourceDigest: string }
 type DraftReference = {
@@ -24,11 +24,7 @@ export function saveDraftBinding(root: string, binding: DraftBinding) {
   const file = location(root, binding.instanceId)
   if (!binding.compositions.length) return rmSync(file, { force: true })
   mkdirSync(dirname(file), { recursive: true })
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temporary, JSON.stringify(binding, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
-    renameSync(temporary, file)
-  } finally { rmSync(temporary, { force: true }) }
+  writeWorkspaceFile(root, file, JSON.stringify(binding, null, 2) + '\n', 0o600)
 }
 
 function validReference(item: DraftReference) {
