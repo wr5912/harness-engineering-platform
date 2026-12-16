@@ -196,7 +196,7 @@ hep_command_storage() {
     fi
   done
   lab_root="$(dirname -- "$program")"
-  command_pid=$BASHPID
+  command_pid=${BASHPID:-$$}
   if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$program/.hep/state/installation.json" ] \
     || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
     TMPDIR="$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/temporary-gc.mts" allocate-command \
@@ -205,7 +205,7 @@ hep_command_storage() {
     (umask 077; mkdir -p -- "$owner/.tmp/work") || return 2
     TMPDIR="$(mktemp -d "$owner/.tmp/work/operation-command-XXXXXXXX")" || return 2
   fi
-  (umask 077; mkdir -p -- "$cache"/{xdg,npm,pnpm,uv,pip}) || return 2
+  (umask 077; mkdir -p -- "$cache/xdg" "$cache/npm" "$cache/pnpm" "$cache/uv" "$cache/pip") || return 2
   export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
   export XDG_CACHE_HOME="$cache/xdg" npm_config_cache="$cache/npm"
   export pnpm_config_store_dir="$cache/pnpm"
