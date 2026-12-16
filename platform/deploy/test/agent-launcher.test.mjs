@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -100,7 +100,9 @@ os.userInfo = () => ({ ...userInfo(), homedir: ${JSON.stringify(accountHome)} })
 require('node:module').syncBuiltinESMExports()
 `)
   const installed = join(accountHome, 'standalone', 'zz-test-node')
-  const env = { PATH: bin, HOME: parent, NODE_OPTIONS: '--require=' + JSON.stringify(preload),
+  const scratch = join(parent, '.tmp/work')
+  mkdirSync(scratch, { recursive: true })
+  const env = { PATH: bin, HOME: parent, TMPDIR: scratch, NODE_OPTIONS: '--require=' + JSON.stringify(preload),
     HEP_PYTHON: '/missing-python', HARNESS_PYTHON: '/missing-python' }
   const command = (args, opts = {}) => {
     if (opts.fail) writeFileSync(state.failure, opts.fail)
@@ -300,6 +302,8 @@ test('ZIP 安装器以随包 Node 解包并交给新入口，不要求系统 Pyt
   assert.ok(existsSync(join(f.installed, 'dsh-dev')))
   assert.equal(existsSync(join(f.installed, 'standalone_agent_launcher')), false)
   assert.equal(existsSync(join(f.parent, 'renamed-by-operator')), false)
+  assert.deepEqual(readdirSync(join(f.parent, '.tmp/work')), [])
+  assert.deepEqual(readdirSync(join(f.accountHome, 'standalone/.tmp/work')), [])
 })
 
 test('独立安装拒绝不同前缀、部署身份冲突及占用目录，且不调用 Docker', async t => {
@@ -325,6 +329,10 @@ test('独立安装拒绝不同前缀、部署身份冲突及占用目录，且�
   failure(['install'], /实体目录/)
   rmSync(parent)
   mkdirSync(parent)
+  symlinkSync(f.parent, join(parent, '.tmp'))
+  failure(['install'], /运行状态必须位于实体目录/)
+  assert.equal(existsSync(join(f.parent, 'work')), false)
+  rmSync(join(parent, '.tmp'))
   symlinkSync('missing-directory', f.installed)
   failure(['install'], /安装目标已存在/)
   rmSync(f.installed)
@@ -334,6 +342,8 @@ test('独立安装拒绝不同前缀、部署身份冲突及占用目录，且�
   assert.equal(readFileSync(join(f.installed, 'owned-by-other.txt'), 'utf8'), '原有内容')
   rmSync(f.installed, { recursive: true })
   success(f.command(['install', '--prefix', f.installed]))
+  assert.deepEqual(readdirSync(join(parent, '.tmp/work')), [])
+  assert.equal(readdirSync(parent, { withFileTypes: true }).some(entry => entry.isDirectory() && entry.name.startsWith('.hep-agent-install-')), false)
 })
 
 test('既有绝对路径上的登记实例可以在原目录继续启动和停止', async t => {

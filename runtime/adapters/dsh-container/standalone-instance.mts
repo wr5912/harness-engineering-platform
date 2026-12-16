@@ -420,8 +420,9 @@ function install(root: string, args: Args) {
   try {
     if (!tryConfigLock(lock)) throw new Error('该智能体正在安装：' + destination)
     checkDestination()
-    const temporary = mkdtempSync(join(parent, '.hep-agent-install-'))
-    const staged = join(temporary, 'installation')
+    for (const directory of ['.tmp', '.tmp/work']) makeStateDirectory(join(parent, directory))
+    const temporary = mkdtempSync(join(parent, '.tmp/work/bootstrap-'))
+    const staged = join(temporary, 'package')
     try {
       cpSync(root, staged, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true, preserveTimestamps: true })
       verifiedRuntimeArchive({ ...launch, root: staged })
