@@ -180,11 +180,12 @@ hep_env_apply_proxy || { return 2 2>/dev/null || exit 2; }
 
 # 为项目命令绑定所属仓的暂存和可再下载缓存。只从命令入口调用。
 hep_command_storage() {
-  local owner cache path lab_root command_pid
+  local owner cache path lab_root command_pid program
+  program=${HEP_ROOT:-$HARNESS_PROGRAM_ROOT}
   owner="$(CDPATH= cd -- "$1" && pwd -P)" || return 2
   case "$owner" in
     */manager-workspace/business-agents|*/platform-manager-dsh-home)
-      if [ -n "${HEP_ROOT:-}" ] && [ -d "$HEP_ROOT/packages/host/hep-context" ]; then owner="$HEP_ROOT"; fi
+      if [ -d "$program/packages/host/hep-context" ]; then owner="$program"; fi
       ;;
   esac
   cache="$owner/.tmp/cache/dependencies"
@@ -194,11 +195,11 @@ hep_command_storage() {
       return 2
     fi
   done
-  lab_root="$(dirname -- "$HEP_ROOT")"
+  lab_root="$(dirname -- "$program")"
   command_pid=$BASHPID
-  if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$HEP_ROOT/.hep/state/installation.json" ] \
+  if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$program/.hep/state/installation.json" ] \
     || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
-    TMPDIR="$("$HEP_NODE" "$HEP_ROOT/packages/tooling/hep-deploy/layout/temporary-gc.mts" allocate-command \
+    TMPDIR="$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/temporary-gc.mts" allocate-command \
       "$lab_root" "$owner" "$command_pid")" || return 2
   else
     (umask 077; mkdir -p -- "$owner/.tmp/work") || return 2
