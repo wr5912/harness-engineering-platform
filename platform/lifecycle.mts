@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +16,7 @@ import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformE
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
 import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from './env/model-credential.mts'
 import { defaultProgramRoot, userHome, workspaceLocalPath } from './paths.mts'
+import { verifyPlatformWorkspace } from './workspace-roots.mts'
 
 const programRoot = defaultProgramRoot()
 const execute = promisify(execFile)
@@ -111,6 +112,19 @@ function atomic(path: string, value: unknown) {
   const temporary = `${path}.${process.pid}.tmp`
   writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
   renameSync(temporary, path)
+}
+
+function startupScratch(dataRoot: string) {
+  let directory = realpathSync(dataRoot)
+  for (const part of ['.tmp', 'work', 'operation-platform-start']) {
+    directory = join(directory, part)
+    try { mkdirSync(directory, { mode: 0o700 }) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+    if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) {
+      throw new ConfigurationError('启动暂存路径须为数据仓 .tmp 下的实体目录')
+    }
+  }
+  return directory
 }
 
 export { processBirth } from './plugin/src/platform-entry.ts'
@@ -586,12 +600,17 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (!['stop', 'status'].includes(command) || !(error instanceof EnvironmentError)) throw new ConfigurationError((error as Error).message)
   }
   const dataRoot = String(configuration.HEP_DATA_ROOT?.value ?? defaultAssetRoot())
+  let workspaceLayout: ReturnType<typeof verifyPlatformWorkspace>
+  if (['start', 'restart'].includes(command) || command === 'prepare' && !flags.has('--build-only')) {
+    try { workspaceLayout = verifyPlatformWorkspace(programRoot, dataRoot, () => managerHome(dataRoot)) }
+    catch (error) { throw new ConfigurationError((error as Error).message) }
+  }
   process.env.HARNESS_PROGRAM_ROOT = programRoot
   process.env.HARNESS_ASSET_ROOT = dataRoot
   process.env.HEP_DATA_ROOT = dataRoot
   const autostartService = selectedAutostartService(dataRoot)
   const service = workspaceLocalPath(dataRoot, 'platform-service')
-  const requestPath = join(service, 'next-start-env.json')
+  const requestPath = join(dataRoot, '.tmp/work/operation-platform-start/next-start-env.json')
   const recover = flags.has('--recover')
   if (recover) {
     if (!insideService(autostartService) || !flags.has('--foreground')) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
@@ -683,7 +702,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const startArgs = address ? ['start', ...(recover ? ['--applied'] : []), ...platformAddressArgs(address)] : []
   if (flags.has('--dry-run')) {
     const { checked } = await checkStart(startArgs)
-    console.log(JSON.stringify({ ...JSON.parse(checked), node_heap_mb: nodeHeapMb }, null, 2))
+    console.log(JSON.stringify({ ...JSON.parse(checked), node_heap_mb: nodeHeapMb, workspace_layout: workspaceLayout }, null, 2))
     return 0
   }
   if (flags.has('--save')) setEnvironment({ root: programRoot, entries: overrides })
@@ -707,7 +726,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     if (command === 'restart') { systemctl(['stop', autostartService]); await stop(dataRoot) }
     mkdirSync(service, { recursive: true })
-    if (overrides.length && !flags.has('--save')) atomic(requestPath, overrides)
+    if (overrides.length && !flags.has('--save')) atomic(join(startupScratch(dataRoot), 'next-start-env.json'), overrides)
     else rmSync(requestPath, { force: true })
     rmSync(join(service, 'explicit-stop'), { force: true })
     try { systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService]) }
