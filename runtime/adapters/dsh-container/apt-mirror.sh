@@ -1,6 +1,6 @@
 #!/bin/sh
 # 把基础镜像的 Debian APT 主源切换到指定镜像，并在切换后强制签名核验。
-# 调用方传入统一环境选中的源，脚本只负责修改和完整核验。
+# 只传镜像源时执行预检，附带软件包时通过构建缓存安装。
 set -eu
 
 tuna_main=http://mirrors.tuna.tsinghua.edu.cn/debian
@@ -10,6 +10,7 @@ aliyun_security=http://mirrors.aliyun.com/debian-security
 official_security=http://deb.debian.org/debian-security
 
 task_main_mirror="${1:?APT mirror is required}"
+shift
 task_security_mirror="$official_security"
 
 case "$task_main_mirror" in
@@ -57,3 +58,35 @@ test "$(grep -c '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg$' "$
 # APT 核验 Release/InRelease 签名、Suite 与 Valid-Until；任一索引失败即中止。
 apt-get -o APT::Update::Error-Mode=any \
   -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true update
+
+[ "$#" -gt 0 ] || exit 0
+# 与 Debian 基础镜像的 docker-clean 作用目录分开，避免清空 BuildKit 缓存。
+task_cache=/var/cache/hep-apt-archives
+task_plan="$(mktemp -d)"
+trap 'rm -f -- "$task_plan/packages"; rmdir -- "$task_plan"' EXIT
+
+# 让 APT 在空目录中规划下载，以便回读签名索引中每个实际选中版本的摘要。
+LC_ALL=C apt-get -qq --print-uris --download-only -o "Dir::Cache::archives=$task_plan" \
+  -o Acquire::ForceHash=sha256 install -y --no-install-recommends "$@" > "$task_plan/packages"
+while IFS=' ' read -r task_uri task_package task_size task_hash task_extra; do
+  case "$task_uri" in \'*) ;; *) continue ;; esac
+  case "$task_package" in
+    .*|*[!a-zA-Z0-9._+~%:-]*|'') printf 'Invalid APT archive name: %s\n' "$task_package" >&2; exit 1 ;;
+    *.deb) ;;
+    *) printf 'Invalid APT archive name: %s\n' "$task_package" >&2; exit 1 ;;
+  esac
+  if [ -n "$task_extra" ] || ! printf '%s\n' "$task_hash" | grep -Eq '^SHA256:[0-9a-f]{64}$'; then
+    printf 'APT archive lacks a verified SHA-256: %s\n' "$task_package" >&2
+    exit 1
+  fi
+  task_archive="$task_cache/$task_package"
+  if [ -L "$task_archive" ] || { [ -e "$task_archive" ] &&
+    ! printf '%s  %s\n' "${task_hash#SHA256:}" "$task_archive" | sha256sum -c --status; }; then
+    printf 'APT cache digest mismatch, will download again: %s\n' "$task_package" >&2
+    rm -f -- "$task_archive"
+  fi
+done < "$task_plan/packages"
+
+apt-get -o "Dir::Cache::archives=$task_cache" -o Acquire::ForceHash=sha256 \
+  -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
+  install -y --no-install-recommends "$@"

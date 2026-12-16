@@ -10,9 +10,9 @@ def test_runtime_installs_chinese_fonts_and_fontconfig_in_final_image():
     runtime, targets = dockerfile.split("FROM runtime-common AS managed", maxsplit=1)
     runtime = runtime.split("FROM ${DSH_NODE_BASE} AS runtime-common", maxsplit=1)[1]
     managed, standalone = targets.split("FROM runtime-common AS standalone", maxsplit=1)
-    assert "install -y --no-install-recommends fontconfig fonts-noto-cjk" in runtime
+    assert 'apt-mirror.sh "$DSH_APT_MIRROR" fontconfig fonts-noto-cjk' in runtime
     assert "chromium" not in runtime + managed
-    assert "install -y --no-install-recommends chromium" in standalone
+    assert 'apt-mirror.sh "$DSH_APT_MIRROR" chromium' in standalone
     assert "chromium --version" in standalone
     assert "USER node" in standalone
     assert "fc-cache -f" in runtime

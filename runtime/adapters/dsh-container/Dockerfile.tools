@@ -4,19 +4,20 @@ FROM ${DSH_NODE_BASE}
 
 ARG DSH_APT_MIRROR
 ARG DSH_NPM_REGISTRY
+ARG TARGETARCH
 COPY apt-mirror.sh /tmp/apt-mirror.sh
-RUN sh /tmp/apt-mirror.sh "$DSH_APT_MIRROR" \
-    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
-      install -y --no-install-recommends chromium fontconfig fonts-noto-cjk \
+RUN --mount=type=cache,id=hep-apt-deb-bookworm-${TARGETARCH},target=/var/cache/hep-apt-archives,sharing=locked \
+    sh /tmp/apt-mirror.sh "$DSH_APT_MIRROR" chromium fontconfig fonts-noto-cjk \
     && fc-match -f '%{family}\n' 'sans-serif:lang=zh-cn' | grep -Eq 'Noto.*CJK' \
     && chromium --version \
     && rm -rf /var/lib/apt/lists/* /tmp/apt-mirror.sh
 
 WORKDIR /opt/dsh/apps/web
 COPY browser-deps/package.json browser-deps/package-lock.json ./
-RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --omit=dev --omit=optional --registry="$DSH_NPM_REGISTRY" \
-    && node --input-type=module -e "await import('playwright')" \
-    && rm -rf /root/.npm
+RUN --mount=type=cache,id=hep-npm-${TARGETARCH},target=/var/cache/hep-npm \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --omit=dev --omit=optional \
+      --registry="$DSH_NPM_REGISTRY" --cache /var/cache/hep-npm --prefer-offline \
+    && node --input-type=module -e "await import('playwright')"
 COPY dsh-eval-browser.mjs dsh-browser-inspect.mjs ./
 USER node
 ENTRYPOINT ["node"]

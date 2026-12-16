@@ -1,4 +1,5 @@
 """统一环境与镜像构建实际子进程使用同一下载源，默认 APT 有限后备。"""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -136,7 +137,65 @@ def test_apt_source_rewrite_retains_signed_metadata_validation(tmp_path, mirror,
 
 def test_final_image_installs_from_selected_npm_and_pip_sources():
     runtime = (ADAPTER / "Dockerfile").read_text().split("FROM ${DSH_NODE_BASE}")[-1]
-    assert 'npm ci --omit=dev --registry="$DSH_NPM_REGISTRY"' in runtime
-    assert 'pip install --index-url "$DSH_PIP_INDEX_URL" --no-cache-dir --require-hashes' in runtime
+    assert 'npm ci --omit=dev --registry="$DSH_NPM_REGISTRY" --cache /var/cache/hep-npm --prefer-offline' in runtime
+    assert 'pip install --index-url "$DSH_PIP_INDEX_URL" --cache-dir /var/cache/hep-pip --require-hashes' in runtime
     assert "ARG PIP_NO_INDEX" in runtime
     assert "registry.npmmirror.com" not in runtime
+
+
+@pytest.mark.parametrize("cached,hash_key,expected", [
+    (None, "SHA256", "download"),
+    (b"verified content", "SHA256", "reuse"),
+    (b"corruptd content", "SHA256", "download"),
+    (b"verified content", "MD5Sum", "reject"),
+])
+def test_apt_reuses_only_archives_matching_the_signed_index(tmp_path, cached, hash_key, expected):
+    sources = tmp_path / "debian.sources"
+    sources.write_text("URIs: http://deb.debian.org/debian\n"
+                       "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\n"
+                       "URIs: http://deb.debian.org/debian-security\n"
+                       "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n")
+    cache = tmp_path / "archives"
+    cache.mkdir()
+    package = cache / "hello_1.0_amd64.deb"
+    if cached is not None:
+        package.write_bytes(cached)
+    script = (ADAPTER / "apt-mirror.sh").read_text().replace(
+        "task_sources=/etc/apt/sources.list.d/debian.sources", 'task_sources="$TEST_SOURCES"'
+    ).replace("task_cache=/var/cache/hep-apt-archives", 'task_cache="$TEST_CACHE"')
+    apt = tmp_path / "apt-get"
+    apt.write_text("""#!/bin/sh
+set -eu
+case " $* " in
+  *' update ') printf '%s\n' update >> "$TEST_LOG" ;;
+  *' --print-uris '*)
+    test "${1:-}" = -qq
+    printf '%s\n' plan >> "$TEST_LOG"
+    printf "'http://deb.debian.org/hello.deb' hello_1.0_amd64.deb 16 %s\n" "$TEST_HASH"
+    ;;
+  *' install '*)
+    test "$2" = "Dir::Cache::archives=$TEST_CACHE"
+    if [ -f "$TEST_CACHE/hello_1.0_amd64.deb" ]; then
+      printf '%s\n' reuse >> "$TEST_LOG"
+    else
+      printf '%s\n' download >> "$TEST_LOG"
+    fi
+    ;;
+  *) exit 99 ;;
+esac
+""")
+    apt.chmod(0o755)
+    log = tmp_path / "apt.log"
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path),
+           "TEST_SOURCES": str(sources), "TEST_CACHE": str(cache), "TEST_LOG": str(log),
+           "TEST_HASH": f"{hash_key}:{hashlib.sha256(b'verified content').hexdigest()}"}
+    result = subprocess.run(["sh", "-eu", "-s", "--", OFFICIAL, "hello"], input=script, env=env,
+                            text=True, capture_output=True)
+    calls = log.read_text().splitlines()
+    if expected == "reject":
+        assert result.returncode == 1
+        assert calls == ["update", "plan"]
+    else:
+        assert result.returncode == 0, result.stderr
+        assert calls == ["update", "plan", expected]
+        assert package.exists() is (expected == "reuse")

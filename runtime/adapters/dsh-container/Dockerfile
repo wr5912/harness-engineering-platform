@@ -11,14 +11,14 @@ ARG DSH_PACKAGE_MANAGER
 # 下载源由统一环境入口选择并通过 build-image.sh 传入两个阶段。
 ARG DSH_APT_MIRROR
 ARG DSH_NPM_REGISTRY
+ARG TARGETARCH
 ENV COREPACK_HOME=/opt/corepack
 
 # 基础镜像使用 Debian HTTP 源与 debian-archive-keyring 签名验证；
 # HTTPS 的 CA 引导问题不通过忽略 apt 索引错误规避。
 COPY apt-mirror.sh /opt/dsh-adapter/apt-mirror.sh
-RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
-    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
-      install -y --no-install-recommends ca-certificates build-essential musl-tools \
+RUN --mount=type=cache,id=hep-apt-deb-bookworm-${TARGETARCH},target=/var/cache/hep-apt-archives,sharing=locked \
+    sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" ca-certificates build-essential musl-tools \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/dsh
@@ -39,7 +39,7 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
     && COREPACK_NPM_REGISTRY="$DSH_NPM_REGISTRY" corepack prepare "$DSH_PACKAGE_MANAGER" --activate \
     && printf 'registry=%s\n' "$DSH_NPM_REGISTRY" > .npmrc \
     && test "$(pnpm config get registry | sed 's:/$::')" = "${DSH_NPM_REGISTRY%/}" \
-    && pnpm install --frozen-lockfile \
+    && pnpm install --frozen-lockfile --prefer-offline \
     # 原生 artifacts 范围保留全部产物编译与打包；测试及脚本的聚合检查由独立验证执行。
     && DSH_GATE_CONCURRENCY=1 DSH_CLIENT_COMMIT_HASH="$DSH_CLIENT_COMMIT_HASH" pnpm run build --scope artifacts \
     && test -s apps/cli/lib/bin.js \
@@ -61,10 +61,10 @@ ARG DSH_APT_MIRROR
 ARG DSH_NPM_REGISTRY
 ARG DSH_PIP_INDEX_URL
 ARG PIP_NO_INDEX
+ARG TARGETARCH
 COPY apt-mirror.sh /opt/dsh-adapter/apt-mirror.sh
-RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
-    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
-      install -y --no-install-recommends fontconfig fonts-noto-cjk python3 python3-venv tzdata \
+RUN --mount=type=cache,id=hep-apt-deb-bookworm-${TARGETARCH},target=/var/cache/hep-apt-archives,sharing=locked \
+    sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" fontconfig fonts-noto-cjk python3 python3-venv tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && fc-cache -f \
     && fc-match -f '%{family}\n' 'sans-serif:lang=zh-cn' | grep -Eq 'Noto.*CJK'
@@ -72,21 +72,22 @@ RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
 # 平台开发适配器仍可 bind 挂载；独立运行的通用适配器和依赖属于共享标准镜像。
 COPY --from=standalone_runtime / /opt/dsh-standalone/
 # BuildKit 保留宿主暂存权限。只读运行文件须对镜像内的非 root 用户可读。
-RUN chmod -R a+rX /opt/dsh-standalone \
+RUN --mount=type=cache,id=hep-apt-deb-bookworm-${TARGETARCH},target=/var/cache/hep-apt-archives,sharing=locked \
+    --mount=type=cache,id=hep-npm-${TARGETARCH},target=/var/cache/hep-npm \
+    --mount=type=cache,id=hep-pip-${TARGETARCH},target=/var/cache/hep-pip \
+    chmod -R a+rX /opt/dsh-standalone \
     && cd /opt/dsh-standalone/dependencies \
     && test -n "$DSH_NPM_REGISTRY" && test -n "$DSH_PIP_INDEX_URL" \
     # ARM64 原生依赖不保证提供预编译产物，必须能从锁定源码编译。
-    && sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
-    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
-      install -y --no-install-recommends build-essential \
-    && npm ci --omit=dev --registry="$DSH_NPM_REGISTRY" \
+    && sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" build-essential \
+    && npm ci --omit=dev --registry="$DSH_NPM_REGISTRY" --cache /var/cache/hep-npm --prefer-offline \
     && python3 -m venv /opt/dsh-standalone/python-env \
-    && /opt/dsh-standalone/python-env/bin/pip install --index-url "$DSH_PIP_INDEX_URL" --no-cache-dir --require-hashes -r requirements.txt \
+    && /opt/dsh-standalone/python-env/bin/pip install --index-url "$DSH_PIP_INDEX_URL" --cache-dir /var/cache/hep-pip --require-hashes -r requirements.txt \
     && ln -s dependencies/node_modules /opt/dsh-standalone/node_modules \
     && mkdir -p /opt/harness-model-runtime \
     && ln -s /opt/dsh-standalone/model-binding-runtime.js /opt/harness-model-runtime/model-binding-runtime.mjs \
     && apt-get purge -y --auto-remove build-essential \
-    && rm -rf /var/lib/apt/lists/* /opt/dsh-adapter /root/.npm /root/.cache/node-gyp
+    && rm -rf /var/lib/apt/lists/* /opt/dsh-adapter /root/.cache/node-gyp
 ENV PATH=/opt/dsh-standalone/python-env/bin:${PATH}
 # 平台实例通过只读卷装载 /opt/dsh-adapter；独立实例使用镜像内的通用适配器。
 RUN mkdir -p /opt/dsh-adapter \
@@ -119,9 +120,8 @@ LABEL io.hep.runtime-role=standalone
 COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 USER root
 COPY apt-mirror.sh /tmp/hep-apt-mirror.sh
-RUN sh /tmp/hep-apt-mirror.sh "$DSH_APT_MIRROR" \
-    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
-      install -y --no-install-recommends chromium \
+RUN --mount=type=cache,id=hep-apt-deb-bookworm-${TARGETARCH},target=/var/cache/hep-apt-archives,sharing=locked \
+    sh /tmp/hep-apt-mirror.sh "$DSH_APT_MIRROR" chromium \
     && rm -rf /var/lib/apt/lists/* /tmp/hep-apt-mirror.sh \
     && cd /opt/dsh/apps/web \
     && node --input-type=module -e "await import('fflate'); await import('playwright')" \

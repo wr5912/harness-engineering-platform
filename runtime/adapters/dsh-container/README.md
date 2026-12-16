@@ -51,7 +51,9 @@ platform/hep image build --arch amd64 --runtime-role managed
 
 独立智能体离线包复用平台选定的标准镜像及原始归档。平台安装或镜像导入时登记原件，独立包校验不可变 Image ID、架构、构建指纹和归档 SHA-256。独立运行适配器随包交付并只读挂载。
 
-APT 索引使用 `Error-Mode=any`、单次重试、30 秒 HTTP 连接超时和 IPv4；失败必须中止，而非沿用不完整索引。默认主源使用 `http://mirrors.tuna.tsinghua.edu.cn/debian`，security 保持 `http://deb.debian.org/debian-security`；TUNA 不可达时可显式加 `--apt-mirror http://deb.debian.org/debian` 回退到官方主源。构建前先用同一锁定 Node 底座执行 Debian archive keyring 签名的 APT 更新预检，main、updates、security 任一签名或索引失败即停；Dockerfile 中再次校验，构建证据记录两条实际镜像 URI。回退源改变了构建期软件包的分发路径、可用性和更新时间边界，虽未降低 Debian 签名校验，也不能把它说成与默认源的网络来源完全相同。
+APT 索引使用 `Error-Mode=any`、单次重试、30 秒 HTTP 连接超时和 IPv4。Runtime 构建先用锁定的 Node 底座预检 main、updates 和 security 索引，Dockerfile 内再校验签名和有效期。统一环境默认使用阿里云，部署配置可覆盖软件源。Runtime 构建的默认阿里云源预检失败时可回退到 Debian 官方源。显式传入 `--apt-mirror` 时使用指定源，构建证据记录实际源。
+
+标准 Runtime 与浏览器工具在同一台打包机上共享 BuildKit 的 Debian Bookworm 软件包缓存。AMD64 和 ARM64 分开存放，并发构建互斥写入。安装层重新执行时仍刷新并核验 APT 索引，按索引中的 SHA-256 优先使用本地 `.deb`，仅下载缺失、升级或校验失败的软件包。npm 和 pnpm 优先读取构建缓存并使用锁文件，pip 使用本地缓存且保留 `--require-hashes`。这些缓存由当前 BuildKit builder 持有，可用 `docker buildx du --filter type=exec.cachemount` 查看。清理 builder 缓存后，下一次安装会重新下载。镜像和离线包只携带实际安装内容。
 
 本机 Docker 构建网络异常时还可显式加 `--build-network host`，但这会让构建步骤直接使用宿主网络命名空间；默认仍为 Docker 隔离网络。镜像源与网络选项都不改变锁定 DSH 源码和 Node 基础镜像身份，实际值写入构建证据。
 
@@ -140,7 +142,7 @@ bash runtime/adapters/dsh-container/build-image.sh --build-network host
 
 构建前的 C-DEP-06 按 `--source business:<agent-id>[@<ref>]` 检查所选 Harness。省略业务来源时检查业务清单中的 active 条目。发布前可单独运行 `hep image audit-dependencies --runtime-role managed --arch amd64 --json` 检查清单中的全部条目，包含 inactive。该预检复用已构建的平台依赖投影，不启动 Docker。
 
-构建期 APT 默认走 `http://mirrors.tuna.tsinghua.edu.cn/debian`，security 保持 `http://deb.debian.org/debian-security`；npm/pnpm 与 corepack 走 `https://registry.npmmirror.com`。两者都不需要调用方额外加参数；只有 TUNA 不可达时，才用 `--apt-mirror http://deb.debian.org/debian` 显式回退到官方主源。
+下载源由统一环境与部署配置指定。需要在 Runtime 构建中显式验证 Debian 官方源时，可传入 `--apt-mirror http://deb.debian.org/debian`。
 
 换源不放松校验：APT 仍由 `debian-archive-keyring` 校验 Release/InRelease 签名与 `Valid-Until`，依赖仍按 `pnpm-lock.yaml` 的完整性摘要校验。实际使用的源写入该次构建证据。
 
