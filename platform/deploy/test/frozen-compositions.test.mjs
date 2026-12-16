@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { bundlePaths } from '../bundle-layout.mts'
-import { inspectFrozenCompositions, publishFrozenCompositions, restoreFrozenCompositions } from '../frozen-compositions.mts'
+import { exportFrozenCompositionSource, inspectFrozenCompositions, publishFrozenCompositions, restoreFrozenCompositions } from '../frozen-compositions.mts'
 import { collectEntries } from '../manifest.mts'
 import { compositionContractDigest } from '../../plugin/src/mcp/composition-contract.ts'
 import { publishCompositionVersion, readCompositions, validatedLegacyContract, writeCompositions } from '../../plugin/src/mcp/compositions.ts'
@@ -62,6 +62,28 @@ test('离线包核验并恢复同一编排的当前版与超过大小阈值的�
     assert.equal(lfxDigest(restored), version.flowDigest)
     assert.deepEqual(restored.contract, contract)
   }
+})
+
+test('冻结组合源制品和内容锁通过受管暂存发布，拒绝暂存链接', t => {
+  const { root, data, catalogFile } = workspace(t)
+  const entry = { id: 'publish-scratch' }
+  const current = saveBundle(data, entry, config(entry.id), bundle('large', 1024 * 1024))
+  writeFileSync(catalogFile, JSON.stringify({ schema_version: '1.0', compositions: [entry] }))
+  const temporary = join(data, '.tmp')
+  const elsewhere = join(root, 'other-directory')
+  mkdirSync(elsewhere)
+  symlinkSync(elsewhere, temporary, 'dir')
+  assert.throws(() => exportFrozenCompositionSource(data, entry.id), /暂存路径须为实体目录|存储位置须为实体目录/)
+  assert.deepEqual(readdirSync(elsewhere), [])
+  assert.deepEqual(readdirSync(dirname(current.file)), ['bundle.json'])
+  unlinkSync(temporary)
+
+  const published = exportFrozenCompositionSource(data, entry.id)
+  const inode = statSync(published.object).ino
+  assert.deepEqual(exportFrozenCompositionSource(data, entry.id), published)
+  assert.equal(statSync(published.object).ino, inode)
+  assert.deepEqual(readFileSync(published.object), readFileSync(current.file))
+  assert.deepEqual(readdirSync(join(temporary, 'work')), [])
 })
 
 test('候选包内容摘要正确时仍拒绝被调换的子版本', t => {
