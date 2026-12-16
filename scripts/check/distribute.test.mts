@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -74,7 +74,8 @@ function fixture(t: TestContext) {
   git(source, ['add', '-A'])
   git(source, ['commit', '-m', '冻结公开检查器源码'])
   const sourceCommit = git(source, ['rev-parse', 'HEAD'])
-  const publish = (destination: string) => call(process.execPath, [join(source, 'scripts/check/distribute.mts'), '--out-dir', destination], cwd)
+  const publish = (destination: string, archive?: string) => call(process.execPath,
+    [join(source, 'scripts/check/distribute.mts'), '--out-dir', destination, ...(archive ? ['--archive', archive] : [])], cwd)
   return { temporary, source, cwd, sourceCommit, publish }
 }
 
@@ -121,9 +122,14 @@ test('检查器依赖图拒绝清单声明的兼容转发入口', async t => {
 
 test('独立发布从冻结源码构建公开包与锁定依赖，制品搬迁后仍可执行', t => {
   const test = fixture(t), output = join(test.temporary, 'release')
-  const published = test.publish(output)
+  const archive = join(test.temporary, 'release.tar.gz')
+  const published = test.publish(output, archive)
   assert.equal(published.status, 0, published.stderr)
   assert.equal(JSON.parse(published.stdout).sourceCommit, test.sourceCommit)
+  assert.deepEqual(readdirSync(join(test.source, '.tmp/work')), [])
+  const archiveIndex = call('tar', ['-tzf', archive], test.cwd)
+  assert.equal(archiveIndex.status, 0, archiveIndex.stderr)
+  assert.ok(archiveIndex.stdout.split('\n').includes('./bin/hep-check'))
   assert.ok(existsSync(join(output, fixtureDirectory, 'lib/source.js')))
   assert.ok(!existsSync(join(output, fixtureDirectory, 'lib/index.js')))
   for (const name of ['fixture-contract.ts', 'fixture-values.ts']) {

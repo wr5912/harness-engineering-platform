@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire, isBuiltin } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { pnpmInstalledLockMatches } from '../../packages/tooling/hep-deploy/build/pnpm-lock.mts'
-import { workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
 import { lfxPythonModuleValidator, lfxRuntimeResourcePath } from '../../packages/host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { nativePlugins, platformSupportSources, pluginCatalogSourcePath, programPluginCatalogFile,
   readProgramPluginCatalog } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
@@ -205,7 +205,7 @@ async function distribute(target: string) {
   const assets = readdirSync(join(program, checks)).filter(name => name.endsWith('.toml') || name.endsWith('.json') || name.endsWith('.yaml'))
   const files = [...new Set([...graph.files, ...assets.map(name => join(checks, name)), pluginLock, 'packages/tooling/hep-deploy/platform-support/interpreters.sh'])]
   const inputs = [...files, `${checks}/distribute.mts`, `${plugin}/package.json`,
-    ...['plugin-catalog', 'program-io', 'strict-json'].map(name => `packages/host/hep-context/contracts/${name}.ts`)]
+    ...['paths', 'plugin-catalog', 'program-io', 'strict-json'].map(name => `packages/host/hep-context/contracts/${name}.ts`)]
   // 依赖图从当前检出解析，发布字节固定取同一 Git 提交。
   const changed = execFileSync('git', ['-C', program, 'diff', '--name-only', sourceCommit, '--', ...inputs], { encoding: 'utf8' })
   const untracked = execFileSync('git', ['-C', program, 'ls-files', '--others', '--exclude-standard', '--', ...inputs], { encoding: 'utf8' })
@@ -215,7 +215,7 @@ async function distribute(target: string) {
   }
   const source = execFileSync('git', ['-C', program, 'archive', sourceCommit, '--', ...files], { maxBuffer: 32 * 1024 * 1024 })
   mkdirSync(dirname(target), { recursive: true })
-  const temporary = mkdtempSync(join(dirname(target), '.hep-check-'))
+  const temporary = createWorkspaceOperation(program, 'check-distribution', dirname(target))
   try {
     execFileSync('tar', ['-xf', '-', '-C', temporary], { input: source })
     const checkerModules = realpathSync(moduleRoot)
@@ -233,6 +233,7 @@ async function distribute(target: string) {
     execFileSync(join(temporary, 'bin/hep-check'), ['--version'], {
       cwd: temporary, env: { ...process.env, HEP_NODE: process.execPath, NODE_PATH: '', NODE_OPTIONS: '' },
     })
+    if (lstatSync(target, { throwIfNoEntry: false })) throw Error(`输出目录已存在：${target}`)
     renameSync(temporary, target)
     return metadata
   } finally { rmSync(temporary, { recursive: true, force: true }) }
@@ -243,6 +244,14 @@ if (import.meta.main) {
   if (!args['out-dir']) throw Error('用法：node scripts/check/distribute.mts --out-dir DIR [--archive FILE]')
   const target = resolve(args['out-dir'])
   const info = await distribute(target)
-  if (args.archive) execFileSync('tar', ['-czf', resolve(args.archive), '-C', target, '.'])
+  if (args.archive) {
+    const archive = resolve(args.archive)
+    const staging = createWorkspaceOperation(program, 'check-distribution', dirname(archive))
+    const temporary = join(staging, 'checker.tar.gz')
+    try {
+      execFileSync('tar', ['-czf', temporary, '-C', target, '.'])
+      renameSync(temporary, archive)
+    } finally { rmSync(staging, { recursive: true, force: true }) }
+  }
   console.log(JSON.stringify(info))
 }
