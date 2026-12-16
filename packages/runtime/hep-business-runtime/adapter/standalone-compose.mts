@@ -164,8 +164,15 @@ export function standaloneCompose(options: StandaloneLaunch, controlled?: Contro
   }
 }
 
+type StandaloneComposeService = ReturnType<typeof runtimeComposeService<{
+  image: string
+  working_dir: string
+  labels: Record<string, string>
+  environment: Record<string, string | undefined>
+}>>
+
 function controlledSdkCompose(options: StandaloneLaunch, controlled: ControlledSdkLaunch,
-  common: ReturnType<typeof runtimeComposeService>, taskMounts: ReturnType<typeof bind>[]) {
+  common: StandaloneComposeService, taskMounts: ReturnType<typeof bind>[]) {
   const { project, uid, gid } = options
   const optionsFile = '/opt/harness-sdk/options.json', inputFile = '/opt/harness-sdk/input.json'
   return {
