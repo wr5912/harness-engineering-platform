@@ -7,6 +7,7 @@ import { assertTemporaryFile, contract, directoryAt, ensureDirectory, requireLay
 
 export const managerTasksRelativePath = '.tmp'
 const taskLayout = 'manager-workspace/.tmp'
+const managerTaskSections = ['tmp', 'out'] as const
 export const managerTaskActivityFile = '.task.json'
 const activityMaxBytes = 4096
 const day = 86_400_000
@@ -54,6 +55,18 @@ export function managerTaskDirectory(path: string, create = false) {
   return path
 }
 
+export function assertManagerTaskEntries(root: string, allowIncomplete = false) {
+  const entries = readdirSync(root, { withFileTypes: true })
+  for (const entry of entries) {
+    if (entry.name === managerTaskActivityFile && entry.isFile()) continue
+    if (managerTaskSections.some(section => section === entry.name) && entry.isDirectory()) continue
+    throw new Error(`管理任务包含未登记的文件或目录：${entry.name}`)
+  }
+  if (!allowIncomplete && !managerTaskSections.every(section => entries.some(entry => entry.name === section))) {
+    throw new Error('管理任务需要 tmp/ 和 out/ 目录')
+  }
+}
+
 export function managerTasksRoot(dataRoot: string, create = false) {
   const scope = assistantWorkspaceScope(dataRoot)
   const root = scope.manager_workspace_root
@@ -71,13 +84,14 @@ function locate(root: string, taskId: string, create: boolean) {
   const relativeRoot = `${taskLayout}/${taskId}`
   const taskRoot = create ? ensureDirectory(workspace, relativeRoot) : directoryAt(workspace, relativeRoot)
   if (!taskRoot) throw new Error('管理任务目录不存在')
-  const location = (name: 'tmp' | 'out') => {
+  assertManagerTaskEntries(taskRoot, create)
+  const [tmp, out] = managerTaskSections.map(name => {
     const path = `${relativeRoot}/${name}`
     const directory = create ? ensureDirectory(workspace, path) : directoryAt(workspace, path)
     if (!directory) throw new Error(`管理任务缺少 ${name} 目录`)
     return directory
-  }
-  return { schema_version: 1, status: 'succeeded', task_id: taskId, task_root: taskRoot, tmp: location('tmp'), out: location('out') }
+  })
+  return { schema_version: 1, status: 'succeeded', task_id: taskId, task_root: taskRoot, tmp, out }
 }
 
 export function withManagerTaskLock<T>(root: string, shared: boolean, busy: () => T, action: (verify: () => void) => T) {
@@ -144,7 +158,7 @@ type TaskFile = { path: string; type: 'file' | 'directory' | 'unsupported'; byte
 
 function fileEntries(root: string, current: string, result: TaskFile[], prefix = '') {
   for (const name of readdirSync(managerTaskDirectory(current)).sort()) {
-    if (current === root && (name === managerTaskActivityFile || name.startsWith(managerTaskActivityFile + '.'))) continue
+    if (current === root && name === managerTaskActivityFile) continue
     const absolute = join(current, name), path = prefix + relative(root, absolute), stat = lstatSync(absolute)
     if (stat.isDirectory()) {
       result.push({ path, type: 'directory' })

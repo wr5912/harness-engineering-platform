@@ -1,8 +1,8 @@
 import { lstatSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { directoryAt } from './directory-layout.ts'
 import {
-  isManagerTaskId, managerTaskDirectory, managerTasksRoot, managerTaskExpiry, managerTaskLastFileChange,
+  assertManagerTaskEntries, isManagerTaskId, managerTasksRoot, managerTaskExpiry, managerTaskLastFileChange,
   withManagerTaskLock,
 } from './manager-task-files.ts'
 
@@ -57,6 +57,17 @@ function managerTaskPathsInUse(root: string, platformPid: number) {
   return readdirSync('/proc').filter(pid => /^\d+$/.test(pid)).flatMap(pid => openedPaths(root, pid, platformPid, uid))
 }
 
+function taskDirectoryAt(root: string, path: string) {
+  const workspace = dirname(dirname(root))
+  return directoryAt(workspace, relative(workspace, path))
+}
+
+function checkedTask(root: string, path: string, pending: boolean) {
+  if (!taskDirectoryAt(root, path)) throw new Error('管理任务目录不存在')
+  assertManagerTaskEntries(path, pending)
+  return lstatSync(path)
+}
+
 function retainEntry(name: string, root: string, now: number, mounted: string[], skipped: Item[]): Candidate | undefined {
   const pending = name.startsWith(pendingPrefix)
   const taskId = pending ? name.slice(pendingPrefix.length) : name
@@ -70,13 +81,7 @@ function retainEntry(name: string, root: string, now: number, mounted: string[],
     return
   }
   try {
-    const { dev: device, ino: inode } = lstatSync(managerTaskDirectory(path))
-    if (!pending) {
-      const workspace = dirname(dirname(root))
-      for (const name of ['tmp', 'out']) {
-        if (!directoryAt(workspace, `manager-workspace/.tmp/${taskId}/${name}`)) throw new Error('任务目录未完成分配')
-      }
-    }
+    const { dev: device, ino: inode } = checkedTask(root, path, pending)
     const activity = managerTaskLastFileChange(path)
     const expiry = pending ? undefined : managerTaskExpiry(path, undefined, activity)
     if (expiry !== undefined && expiry > now) return
@@ -100,14 +105,15 @@ function candidatesAt(root: string, now: number, skipped: Item[]) {
 function removeCandidate(root: string, candidate: Candidate, verify: () => void) {
   verify()
   const path = join(root, candidate.name), target = join(root, pendingPrefix + candidate.taskId)
-  const stat = lstatSync(managerTaskDirectory(path))
+  const stat = checkedTask(root, path, path === target)
   if (stat.dev !== candidate.device || stat.ino !== candidate.inode || managerTaskLastFileChange(path) !== candidate.activity) return 'changed'
   if (mounts(root).some(mount => mount === root || within(mount, path))) return 'mount'
   if (path !== target) {
-    if (lstatSync(target, { throwIfNoEntry: false })) return 'retry_pending'
+    if (taskDirectoryAt(root, target)) return 'retry_pending'
     renameSync(path, target)
   }
-  const renamed = lstatSync(managerTaskDirectory(target))
+  verify()
+  const renamed = checkedTask(root, target, true)
   if (renamed.dev !== stat.dev || renamed.ino !== stat.ino) return 'changed'
   if (mounts(root).some(mount => mount === root || within(mount, target))) return 'mount'
   rmSync(target, { recursive: true })

@@ -163,6 +163,30 @@ test('任务目录符号链接、目录锁与仍打开文件的进程阻止清�
   assert.equal(ended.deleted[0].task_id, item.task_id)
 })
 
+test('任务目录与回收中断目录的未登记内容都会保留', async t => {
+  const { data, call } = workspace(t)
+  const item = call(['open']).receipt, now = Date.now()
+  const tasks = dirname(item.task_root)
+  const invalidFile = join(item.task_root, '未登记.md')
+  writeFileSync(invalidFile, '保留原文')
+  const old = new Date(now - 31 * 86_400_000)
+  for (const path of [invalidFile, item.tmp, item.out, item.task_root]) utimesSync(path, old, old)
+  assert.equal(call(['inspect', '--task-id', item.task_id]).code, 1)
+  const pendingId = '88f695e0-3623-49a7-aeff-c6c4d7afd487'
+  const invalidPending = join(tasks, '.prune-' + pendingId, 'extra')
+  mkdirSync(invalidPending, { recursive: true })
+  const retryId = '0cb60425-8b6a-4a2f-befb-f1b6c4eda228'
+  const retry = join(tasks, '.prune-' + retryId)
+  mkdirSync(retry)
+  const result = await pruneManagerTasks({ dataRoot: data, apply: true, now, checkIdle: async () => process.pid })
+  const invalid = result.skipped.filter(row => row.reason === 'invalid_or_unreadable')
+  assert.deepEqual(new Set(invalid.map(row => row.task_id)), new Set([item.task_id, pendingId]))
+  assert.deepEqual(result.deleted.map(row => row.task_id), [retryId])
+  assert.equal(readFileSync(invalidFile, 'utf8'), '保留原文')
+  assert.equal(existsSync(invalidPending), true)
+  assert.equal(existsSync(retry), false)
+})
+
 test('隔离命名空间中的任务子目录和根目录挂载阻止清理', t => {
   const scope = ['--user', '--map-root-user', '--mount', '--propagation', 'private']
   if (spawnSync('unshare', [...scope, 'true']).status !== 0) {
