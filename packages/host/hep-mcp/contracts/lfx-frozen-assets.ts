@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { atomicWrite, dataPath } from '../../hep-assets/contracts/asset-files.ts'
+import { dataPath } from '../../hep-assets/contracts/asset-files.ts'
+import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { readCompositions, type Catalog, type CompositionConfig } from './composition-catalog.ts'
 import type { LfxBundle } from './composition-runtime.ts'
 import { decodeFrozenLfxBundle, flowChildren } from './lfx-bundle.ts'
@@ -50,8 +51,8 @@ export function bindCurrentFrozenSource(root: string, ref: { id: string; flowDig
   if (!lock || candidates.some(item => item.publishedVersionId === lock.asset.publishedVersionId)) return
   const path = dataPath(root, frozenSourceLockPath(ref)), original = readFileSync(path)
   const next = { ...lock, asset: { ...lock.asset, publishedVersionId: candidates[0].publishedVersionId } }
-  atomicWrite(path, JSON.stringify(next, null, 2) + '\n')
-  return () => atomicWrite(path, original)
+  writeWorkspaceFile(root, path, JSON.stringify(next, null, 2) + '\n')
+  return () => writeWorkspaceFile(root, path, original)
 }
 
 /** 回收已经被替换的发布文件。Run 自身持有的快照和产物由运行存储管理。 */

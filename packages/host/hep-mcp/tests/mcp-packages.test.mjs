@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { activateCompositionCatalog, readCompositions, writeCompositions, publishCompositionVersion, compositionReferences, assertPublishedDependencies, versionConfig } from '../contracts/composition-catalog.ts'
 import { compositionConfig } from '../contracts/composition-config.ts'
 import { retireFrozenLfxBundle } from '../contracts/lfx-frozen-assets.ts'
 
-test('包定义独立保存，下架清除发布记录并保留可编辑草稿，删除清理整个资产包', t => {
+test('下架保留历史和可编辑草稿，只清理没有发布历史的资产包', t => {
   const root = mkdtempSync(join(tmpdir(), 'mcp-packages-'))
   t.after(() => rmSync(root, {recursive:true,force:true}))
   const file = join(root, 'compositions.json')
@@ -22,15 +22,19 @@ test('包定义独立保存，下架清除发布记录并保留可编辑草稿�
   catalog.compositions.push(parent);writeCompositions(file,catalog,revision)
   assert.equal(compositionReferences(catalog,'child').length,1)
   ;({catalog,revision}=readCompositions(file))
-  catalog.compositions[0] = { id: 'child', draft: config }
+  catalog.compositions[0].draft = config
+  delete catalog.compositions[0].published
+  delete catalog.compositions[0].publishedVersionId
   writeCompositions(file,catalog,revision)
   assert.throws(()=>assertPublishedDependencies(catalog,parent.draft),/下架|未发布/)
-  assert.equal(readCompositions(file).catalog.compositions[0].versions, undefined)
+  assert.equal(readCompositions(file).catalog.compositions[0].versions[0].versionId, child.publishedVersionId)
   const before=readCompositions(file);writeFileSync(join(root,'compositions/child/composition.json'),JSON.stringify({...catalog.compositions[0],draft:config}))
   assert.throws(()=>writeCompositions(file,before.catalog,before.revision),/已变化/)
   ;({catalog,revision}=readCompositions(file));catalog.compositions=catalog.compositions.filter(item=>item.id!=='parent');writeCompositions(file,catalog,revision,'parent')
-  ;({catalog,revision}=readCompositions(file));catalog.compositions=[];writeCompositions(file,catalog,revision,'child')
-  assert.equal(existsSync(join(root,'compositions/child')),false)
+  assert.equal(existsSync(join(root, 'compositions/parent')), false)
+  ;({catalog,revision}=readCompositions(file));catalog.compositions=[]
+  assert.throws(() => writeCompositions(file, catalog, revision, 'child'), /已发布组合版本不可移除/)
+  assert.equal(readFileSync(join(root, 'compositions/child/docs/README.md'), 'utf8'), '入口')
 })
 
 test('其他编排复用包内工作流源码时计为直接引用', () => {
@@ -67,15 +71,16 @@ test('父子目录按一次修订切换，失效子发布会阻断切换且原�
   assert.equal(saved.revision, after.revision)
   assert.deepEqual(compositionReferences(after.catalog,'leaf'),[])
   assert.doesNotThrow(() => assertPublishedDependencies(after.catalog, root.published))
-  assert.throws(() => versionConfig(after.catalog, 'parent', oldVersionId), /重新读取当前发布/)
-  assert.deepEqual(parent.versions.map(version => version.versionId), [parent.publishedVersionId])
+  assert.equal(versionConfig(after.catalog, 'parent', oldVersionId).steps[0].versionId, leaf.publishedVersionId)
+  assert.deepEqual(parent.versions.map(version => version.versionId), [oldVersionId, parent.publishedVersionId])
+  assert.deepEqual(readdirSync(join(directory, '.tmp', 'work')), [])
 })
 
-test('回收旧冻结包时，当前发布依赖和原 Run 回执可以继续读取', t => {
+test('回收未登记候选时，当前和历史冻结制品及原 Run 回执继续可读', t => {
   const root = mkdtempSync(join(tmpdir(), 'mcp-published-bundle-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const entry = { id: 'fixture' }
-  const priorDigest = 'a'.repeat(64), currentDigest = 'b'.repeat(64)
+  const priorDigest = 'a'.repeat(64), currentDigest = 'b'.repeat(64), discardedDigest = 'c'.repeat(64)
   const config = {kind:'workflow', workflow:'fixture', toolName:'fixture', title:'样例', description:'', engine:'lfx'}
   publishCompositionVersion(entry, compositionConfig({ ...config, flowDigest: priorDigest }))
   const current = { schema_version: '1.0', compositions: [entry] }
@@ -89,7 +94,8 @@ test('回收旧冻结包时，当前发布依赖和原 Run 回执可以继续读
   }
   const prior = join(root, 'mcp/compositions/fixture/versions', priorDigest, 'bundle.json')
   const next = join(root, 'mcp/compositions/fixture/versions', currentDigest, 'bundle.json')
-  for (const [digest, bundle] of [[priorDigest, prior], [currentDigest, next]]) {
+  const discarded = join(root, 'mcp/compositions/fixture/versions', discardedDigest, 'bundle.json')
+  for (const [digest, bundle] of [[priorDigest, prior], [currentDigest, next], [discardedDigest, discarded]]) {
     mkdirSync(join(root, 'mcp/compositions/fixture/versions', digest), { recursive: true })
     writeFileSync(bundle, digest)
   }
@@ -98,7 +104,9 @@ test('回收旧冻结包时，当前发布依赖和原 Run 回执可以继续读
   assert.ok(existsSync(prior))
   publishCompositionVersion(entry, compositionConfig({ ...config, flowDigest: currentDigest }))
   retireFrozenLfxBundle(root, { id: 'fixture', flowDigest: priorDigest }, previous, current)
-  assert.equal(existsSync(prior), false)
+  retireFrozenLfxBundle(root, { id: 'fixture', flowDigest: discardedDigest }, previous, current)
+  assert.equal(existsSync(discarded), false)
+  assert.equal(readFileSync(prior, 'utf8'), priorDigest)
   assert.equal(readFileSync(next, 'utf8'), currentDigest)
   assert.equal(readFileSync(receipt, 'utf8'), '原执行回执')
 })

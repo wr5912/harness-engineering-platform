@@ -1,7 +1,8 @@
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
-import { atomicWrite, dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
+import { writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
 import { readCompositions, versionConfig, type Catalog, type CompositionConfig } from '../contracts/composition-catalog.ts'
 import { lfxBundleDependencies, loadFrozenLfxBundle, loadLockedLfxBundle } from '../contracts/lfx-frozen-assets.ts'
 import { frozenBundlePath } from '../contracts/lfx-source-lock.ts'
@@ -59,7 +60,10 @@ export function persistLfxBundle(root: string, id: string, bundle: LfxBundle, ca
   const ref = { id, flowDigest: digest }
   if (loadLockedLfxBundle(root, ref, catalog)) return digest
   const file = dataPath(root, frozenBundlePath(ref))
-  if (!existsSync(file)) atomicWrite(file, JSON.stringify(bundle) + '\n')
+  if (!existsSync(file)) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeWorkspaceFile(root, file, JSON.stringify(bundle) + '\n')
+  }
   decodeFrozenLfxBundle(readFileSync(file), digest)
   return digest
 }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { compositionConfig, type CompositionConfig } from './composition-config.ts'
 import { compositionQueries } from './composition-queries.ts'
 import { compositionContractDigest, compositionReadProofDigest, validateCompositionContract, type CompositionContract, type CompositionReadProof } from './composition-contract.ts'
@@ -273,7 +274,7 @@ function assertVersionHistory(previous: Catalog, catalog: Catalog): void {
   }
 }
 
-function writeIndexedCatalog(file: string, catalog: Catalog) {
+function writeIndexedCatalog(root: string, file: string, catalog: Catalog) {
   const backups = new Map<string, string | undefined>()
   const contents: string[] = []
   try {
@@ -284,40 +285,38 @@ function writeIndexedCatalog(file: string, catalog: Catalog) {
       contents.push(path, value)
       const old = existsSync(target) ? readFileSync(target, 'utf8') : undefined
       if (value === old) continue
-      backups.set(target, old)
       mkdirSync(dirname(target), { recursive: true })
-      writeFileSync(`${target}.tmp`, value)
-      renameSync(`${target}.tmp`, target)
+      writeWorkspaceFile(root, target, value)
+      backups.set(target, old)
     }
     const index = { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) }
     const text = JSON.stringify(index, null, 2) + '\n'
     const revision = catalogRevision(text, contents)
-    writeFileSync(`${file}.tmp`, text)
-    renameSync(`${file}.tmp`, file)
+    writeWorkspaceFile(root, file, text)
     return revision
   } catch (error) {
     for (const [target, value] of backups) {
       if (value === undefined) rmSync(target, { force: true })
-      else writeFileSync(target, value)
+      else writeWorkspaceFile(root, target, value)
     }
     throw error
   }
 }
 
-function writeInlineCatalog(file: string, catalog: Catalog) {
-  const temp = `${file}.${process.pid}.tmp`
+function writeInlineCatalog(root: string, file: string, catalog: Catalog) {
   const text = JSON.stringify(catalog, null, 2) + '\n'
   const revision = catalogRevision(text, [])
-  writeFileSync(temp, text)
-  renameSync(temp, file)
+  writeWorkspaceFile(root, file, text)
   return revision
 }
 
 function writeCatalogFiles(file: string, catalog: Catalog, files?: PublicationFiles) {
+  const directory = dirname(resolve(file))
+  const root = basename(directory) === 'mcp' ? dirname(directory) : directory
   const restore = files?.prepare?.()
   try {
     const indexed = existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).schema_version === '2.0'
-    return indexed ? writeIndexedCatalog(file, catalog) : writeInlineCatalog(file, catalog)
+    return indexed ? writeIndexedCatalog(root, file, catalog) : writeInlineCatalog(root, file, catalog)
   } catch (error) {
     restore?.()
     throw error
@@ -376,7 +375,19 @@ export function assertCurrentPublicationSet(catalog: Catalog, dependencies: Depe
 }
 
 export function activateCompositionCatalog(file: string, catalog: Catalog, expectedRevision: string, dependencies: Dependencies) {
-  assertCurrentPublicationSet(catalog, dependencies)
+  const previous = readCompositions(file)
+  if (previous.revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试')
+  const versions = new Map(previous.catalog.compositions.map(entry => [entry.id, entry.publishedVersionId]))
+  const changed = new Map(catalog.compositions.filter(entry => entry.publishedVersionId && entry.publishedVersionId !== versions.get(entry.id))
+    .map(entry => [entry.id, entry.publishedVersionId]))
+  assertCurrentPublicationSet(catalog, config => {
+    const references = dependencies(config)
+    for (const { compositionId, versionId } of references) {
+      const current = changed.get(compositionId)
+      if (current && current !== versionId) throw new Error(`子编排 ${compositionId} 未发布所选版本，请同步更新父编排`)
+    }
+    return references
+  })
   return writeCompositions(file, catalog, expectedRevision)
 }
 
