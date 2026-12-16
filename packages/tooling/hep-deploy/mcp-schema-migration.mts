@@ -177,10 +177,10 @@ function publishManager(plan: Plan, manager: string, recovery: string) {
     const backup = join(recovery, configPath)
     mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
     writeFileSync(backup, plan.original, { flag: 'wx', mode: 0o600 })
-    writeMigrationFile(manager, managerPayload(plan))
+    writeMigrationFile(plan.root, manager, managerPayload(plan))
   } else {
     mkdirSync(dirname(manager), { recursive: true, mode: 0o700 })
-    writeMigrationFile(manager, managerPayload(plan), 0o600, true)
+    writeMigrationFile(plan.root, manager, managerPayload(plan), 0o600, true)
   }
 }
 
@@ -200,7 +200,7 @@ function restoreManager(plan: Plan, manager: string, managerMode: number) {
   if (!current || !('bytes' in current) || !current.bytes.equals(managerPayload(plan))) {
     throw new Error('新配置已被并行更新，未覆盖')
   }
-  if (plan.source === configPath) writeMigrationFile(manager, plan.original, managerMode)
+  if (plan.source === configPath) writeMigrationFile(plan.root, manager, plan.original, managerMode)
   else rmSync(manager)
 }
 
@@ -253,7 +253,7 @@ function archivePlan(plan: Plan, programRoot?: string) {
   } catch (error) {
     const config = published ? () => restoreManager(plan, manager, managerMode) : undefined
     const catalog = runtimeWritten ? () => {
-      if (runtimeBytes) writeMigrationFile(runtime, runtimeBytes)
+      if (runtimeBytes) writeMigrationFile(plan.root, runtime, runtimeBytes)
       else rmSync(runtime, { force: true })
     } : undefined
     const failures = restoreArchived(plan.root, recovery, moved, config, catalog)

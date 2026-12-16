@@ -13,7 +13,7 @@ import { mcpAuthorityProjectionPath, writeMcpAuthorityProjection } from '@harnes
 
 const manager = 'mcp/manager.json'
 const legacyManager = 'config/mcp-manager.json'
-const current = '.hep/state/mcp/credentials/credentials.json'
+const current = 'mcp/.local/credentials/credentials.json'
 const old = '.local/credentials/mcp-manager/credentials.json'
 const alias = '.local/credentials/mcp-manager.json'
 const credentials = marker => ({ schemaVersion: 1, servers: {}, sharedToken: marker })

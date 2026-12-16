@@ -7,7 +7,7 @@ import test from 'node:test'
 import { dockerCommands, installInstanceIoFixture } from './fixtures/managed-instance.mts'
 
 const program = resolve(import.meta.dirname, '../../../..')
-const cli = join(program, 'packages/tooling/hep-deploy/platform-support/hep'), name = 'adopt-probe', workspace = 'workspace-adopt-fixture'
+const cli = join(program, 'apps/cli/hep'), name = 'adopt-probe', workspace = 'workspace-adopt-fixture'
 const old = `dsh-dev-${name}`, project = `hep-${workspace}-${name}`
 const homeKey = `${old}-home`, oldHome = `${old}_${homeKey}`, newHome = `${project}_${project}-home`
 const image = 'sha256:' + 'a'.repeat(64), container = 'b'.repeat(64)

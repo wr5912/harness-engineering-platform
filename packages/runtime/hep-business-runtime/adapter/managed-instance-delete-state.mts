@@ -92,7 +92,7 @@ export function validateDeleteDirectory({ target, manifest }: DeleteState) {
 export function persistDeleteState(state: DeleteState, evaluation: boolean) {
   const record = { instance_id: state.identity, manifest: state.manifest, evaluation_cleanup: evaluation }
   mkdirSync(dirname(state.pending), { recursive: true, mode: 0o700 })
-  writeMigrationFile(state.pending, JSON.stringify(record), 0o600, true)
+  writeMigrationFile(state.target.dataRoot, state.pending, JSON.stringify(record), 0o600, true)
 }
 
 export function removeDeletedRegistration(state: DeleteState) {
@@ -115,7 +115,7 @@ export function recoverDeletedRegistration(state: DeleteState) {
   if (registry.postgres) registry.write(directory, manifest)
   else {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
-    writeMigrationFile(join(directory, 'instance.json'), state.raw ?? instanceFileText(manifest), 0o600, true)
+    writeMigrationFile(state.target.dataRoot, join(directory, 'instance.json'), state.raw ?? instanceFileText(manifest), 0o600, true)
   }
 }
 

@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { existsSync, linkSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { defaultAssetRoot, defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation } from '../../../host/hep-context/contracts/paths.ts'
@@ -142,14 +141,7 @@ export class InstanceRegistry {
       this.call('create', name, value)
       return
     }
-    const path = join(directory, 'instance.json')
-    const temporary = join(directory, `.registration-${randomUUID()}.tmp`)
-    try {
-      writeFileSync(temporary, instanceFileText(value), { flag: 'wx', mode: 0o600 })
-      linkSync(temporary, path)
-    } finally {
-      if (existsSync(temporary)) unlinkSync(temporary)
-    }
+    writeMigrationFile(this.data, join(directory, 'instance.json'), instanceFileText(value), 0o600, true)
   }
 
   replaceSdk(directory: string, expected: Record<string, unknown>, replacement: Record<string, unknown>) {
@@ -162,7 +154,7 @@ export class InstanceRegistry {
     const path = join(directory, 'instance.json')
     const file = readProfileFile(path)
     if (!file || !isDeepStrictEqual(JSON.parse(file.bytes.toString('utf8')), expected)) throw new Error('SDK 实例登记已变化，请重新预览')
-    writeMigrationFile(path, instanceFileText(replacement), Number(file.info.mode & 0o777n), false, () => {
+    writeMigrationFile(this.data, path, instanceFileText(replacement), Number(file.info.mode & 0o777n), false, () => {
       if (!sameProfileFile(profileFileStat(path), file.info)) throw new Error('SDK 实例登记已变化，请重新预览')
     }, { uid: Number(file.info.uid), gid: Number(file.info.gid) })
   }

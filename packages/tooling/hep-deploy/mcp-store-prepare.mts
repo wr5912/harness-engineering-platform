@@ -23,7 +23,7 @@ function initialize(root: string, manager: string) {
   if (state(dirname(previous))?.isSymbolicLink() || state(previous)?.isSymbolicLink()) throw Error('MCP 配置路径必须是实体路径。')
   if (state(previous)) throw Error('MCP 管理文件仍在旧路径；请先运行 hep mcp migrate。')
   if (Object.values(layout.sidecars).some(name => state(join(root, name)))) throw Error('仅有旧 MCP 凭据而无管理文件；请恢复旧配置后运行 hep mcp migrate。')
-  try { writeMigrationFile(manager, initial, 0o600, true) }
+  try { writeMigrationFile(root, manager, initial, 0o600, true) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw Error('MCP 配置在准备期间已由其他操作写入；请重新核对。')
     throw error

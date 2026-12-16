@@ -206,7 +206,7 @@ test('实例换代保留原生可写 HOME，只核对挂载身份、属主及权
 })
 
 test('公开 provider-rebind 入口无需通用 Python，拒绝重复键及不明确模式', () => {
-  const entry = fileURLToPath(new URL('../../../tooling/hep-deploy/platform-support/hep', import.meta.url))
+  const entry = fileURLToPath(new URL('../../../../apps/cli/hep', import.meta.url))
   const env = { ...process.env, HEP_PYTHON: '/must-not-execute/python', HARNESS_PYTHON: '/must-not-execute/python' }
   for (const args of [['--help'], ['--repo=/unused-data', '--help']]) {
     const commandArgs = args[0].startsWith('--repo') ? [args[0], 'provider-rebind', ...args.slice(1)] : ['provider-rebind', ...args]
@@ -235,7 +235,7 @@ test('公开 provider-rebind 使用当前 PostgreSQL 登记与实际启动合同
       runtimeGeneration: manifest.business_control.runtime_generation, sourceDigest: manifest.business_control.source_digest } },
   }] }]))
   mkdirSync(join(program, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
-  mkdirSync(join(program, 'config'))
+  mkdirSync(join(program, '.hep/state/config'), { recursive: true })
   writeFileSync(join(program, '.hep/state/config/hep-platform.env'), '')
   writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts'), `import { appendFileSync } from 'node:fs'
 const [action, program, root, instance] = process.argv.slice(2)
@@ -256,7 +256,7 @@ else if (args[0] === 'inspect' && args[1] === ${JSON.stringify(observed.id)}) co
 else process.exit(82)
 `, { mode: 0o700 })
 
-  const entry = fileURLToPath(new URL('../../../tooling/hep-deploy/platform-support/hep', import.meta.url))
+  const entry = fileURLToPath(new URL('../../../../apps/cli/hep', import.meta.url))
   const env = { ...process.env, PATH: dataRoot + ':' + process.env.PATH, HEP_NODE: process.execPath,
     HOME: dataRoot, HARNESS_PLATFORM_SERVICE_ROOT: program, HARNESS_INSTANCE_STATE_ROOT: dataRoot,
     HEP_TEST_INSTANCE_REGISTRY: '', HEP_PYTHON: '/must-not-execute/python', HARNESS_PYTHON: '/must-not-execute/python' }

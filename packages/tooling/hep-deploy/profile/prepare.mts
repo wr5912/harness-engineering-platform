@@ -198,7 +198,7 @@ function applyProfile(context: PrepareContext, files: Partial<ReturnType<typeof 
   const mcp = spawnSync(node, [join(programRoot, 'packages/tooling/hep-deploy/mcp-store-prepare.mts'), dataRoot, profile], { env, encoding: 'utf8' })
   if (mcp.error || mcp.status !== 0) throw new Error(mcp.stderr?.trim() || 'MCP 单文件配置准备失败。')
   linkProfile(programRoot, profile, { manifestSource: files['package.json'] })
-  migrateNativeProfileReferences(profile)
+  migrateNativeProfileReferences(profile, dataRoot)
   for (const [name, content] of Object.entries(files)) writeFileSync(join(profile, name), content)
 }
 
@@ -222,11 +222,11 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   const { executable, version } = nativeVersion(context)
   const migrated = migrateStore(context, executable, options)
   let compiled: BuiltExtension[] | undefined
-  try { applyCodexRetirement(planCodexRetirement(home)) }
+  try { applyCodexRetirement(planCodexRetirement(home), dataRoot) }
   catch (error) {
     if (!(error instanceof CodexYamlUnavailable) || options.offline || options.usePrebuilt) throw error
     compiled = sourceBuild(context, false)
-    applyCodexRetirement(planCodexRetirement(home))
+    applyCodexRetirement(planCodexRetirement(home), dataRoot)
   }
   prepareLfx(context, options.offline)
   const versioned = existsSync(join(home, '.git'))

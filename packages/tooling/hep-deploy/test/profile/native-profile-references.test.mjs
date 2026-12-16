@@ -56,19 +56,19 @@ test('数据库浏览器迁移识别所用程序的旧绝对路径并保留配�
 })
 
 test('品牌配置缺少独立制品时保留原标量并拒绝回落旧包', t => {
-  const { directory, patch } = profile(t)
+  const { root, directory, patch } = profile(t, 'profile')
   const previous = "- id: hep-branding\n  name: '@harness-engineering-platform/harness-platform/branding'\n"
   writeFileSync(patch, previous)
   const module = join(directory, 'node_modules/@harness-engineering-platform/hep-branding/lib')
-  assert.throws(() => migrateNativeProfileReferences(directory), /缺少.*hep-branding/)
+  assert.throws(() => migrateNativeProfileReferences(directory, root), /缺少.*hep-branding/)
   assert.equal(readFileSync(patch, 'utf8'), previous)
   mkdirSync(module, { recursive: true })
   const compiled = join(module, 'index.js')
   writeFileSync(compiled, 'export {}\n')
-  migrateNativeProfileReferences(directory)
+  migrateNativeProfileReferences(directory, root)
   assert.equal(readFileSync(patch, 'utf8'), previous.replace('harness-platform/branding', 'hep-branding'))
   rmSync(compiled)
-  assert.throws(() => migrateNativeProfileReferences(directory), /缺少.*hep-branding/)
+  assert.throws(() => migrateNativeProfileReferences(directory, root), /缺少.*hep-branding/)
   assert.equal(readFileSync(patch, 'utf8'), previous.replace('harness-platform/branding', 'hep-branding'))
 })
 
@@ -81,24 +81,24 @@ test('旧模型行只接收唯一标量键，保留显式标签和含复合键�
 })
 
 test('原生设置迁移保留文件权限、UID 和所属组，重试保持字节与原 inode', t => {
-  const { directory, patch } = profile(t)
+  const { root, directory, patch } = profile(t, 'profile')
   const old = statSync(patch), group = process.getgroups().find(gid => gid !== old.gid) ?? old.gid
   chownSync(patch, old.uid, group)
   chmodSync(patch, 0o640)
-  migrateNativeProfileReferences(directory)
+  migrateNativeProfileReferences(directory, root)
   const changed = statSync(patch, { bigint: true })
   assert.equal(changed.mode & 0o7777n, 0o640n)
   assert.equal(changed.uid, BigInt(old.uid))
   assert.equal(changed.gid, BigInt(group))
   assert.deepEqual(readFileSync(patch), Buffer.from(source.replace('platform-branding', 'hep-branding')))
-  migrateNativeProfileReferences(directory)
+  migrateNativeProfileReferences(directory, root)
   const repeated = statSync(patch, { bigint: true })
   assert.equal(repeated.ino, changed.ino)
   assert.equal(repeated.mtimeNs, changed.mtimeNs)
 })
 
 test('准备发布时原生锁已被另一写入者更换，保留原配置及接替者的锁', t => {
-  const { directory, patch } = profile(t)
+  const { root, directory, patch } = profile(t, 'profile')
   const preload = join(directory, 'other-writer.mjs'), lock = join(directory, 'package.json.lock')
   writeFileSync(preload, `
     import fs from 'node:fs'
@@ -111,7 +111,8 @@ test('准备发布时原生锁已被另一写入者更换，保留原配置及�
     }
     syncBuiltinESMExports()
   `)
-  const result = spawnSync(process.execPath, ['--import', preload, entry, directory], { encoding: 'utf8' })
+  const result = spawnSync(process.execPath, ['--import', preload, entry, directory], { encoding: 'utf8',
+    env: { ...process.env, HEP_DATA_ROOT: root } })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /原生 Profile 正在写入/)
   assert.equal(readFileSync(lock, 'utf8'), 'other-native-writer\n')

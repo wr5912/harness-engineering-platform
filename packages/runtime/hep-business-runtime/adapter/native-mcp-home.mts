@@ -104,7 +104,7 @@ function checkParent(path: string) {
   }
 }
 
-function saveOwned(path: string, content: Buffer, owner: Snapshot, observed?: Snapshot, ownsProfileLock?: () => boolean) {
+function saveOwned(repository: string, path: string, content: Buffer, owner: Snapshot, observed?: Snapshot, ownsProfileLock?: () => boolean) {
   const verify = () => {
     checkParent(path)
     const current = snapshotIfPresent(path)
@@ -112,7 +112,7 @@ function saveOwned(path: string, content: Buffer, owner: Snapshot, observed?: Sn
       || ownsProfileLock && !ownsProfileLock()) throw new Error('原生 MCP 切换文件已发生并行写入，已保留当前配置')
   }
   const user = { uid: Number(owner.info.uid), gid: Number(owner.info.gid) }
-  writeMigrationFile(path, content, Number(owner.info.mode & 0o777n), observed === undefined, verify, user)
+  writeMigrationFile(repository, path, content, Number(owner.info.mode & 0o777n), observed === undefined, verify, user)
 }
 
 function verifyChange(plan: Change) {
@@ -126,11 +126,11 @@ function verifyChange(plan: Change) {
   return before
 }
 
-function restoreArtifacts(artifacts: Map<string, Snapshot | undefined>) {
+function restoreArtifacts(repository: string, artifacts: Map<string, Snapshot | undefined>) {
   for (const [path, saved] of artifacts) {
     checkParent(path)
     const current = snapshotIfPresent(path)
-    if (saved) saveOwned(path, saved.bytes, saved, current)
+    if (saved) saveOwned(repository, path, saved.bytes, saved, current)
     else if (current) unlinkSync(path)
   }
 }
@@ -162,7 +162,7 @@ export function prepareNativeMcpHomeTransaction(program: string, input: NativeMc
     verifyChange(plan)
     withProfileLock(dirname(plan.path), ownsLock => {
       const before = verifyChange(plan)
-      saveOwned(plan.path, plan.after, before, before, ownsLock)
+      saveOwned(input.repository, plan.path, plan.after, before, before, ownsLock)
       applied = boundedRead(plan.path, profileLimit, false)
     })
   }
@@ -176,9 +176,9 @@ export function prepareNativeMcpHomeTransaction(program: string, input: NativeMc
     const current = readManagedInstanceTarget(program, input.repository, input.name, signal)
     if (!safeRollbackTarget(target, current, input)) throw new Error('实例登记已变化，原生 MCP 切换未执行自动恢复')
     if (current.manifest.native_mcp) await unloadRegisteredManagedInstance(program, current, managedUnloadTiming, signal)
-    withProfileLock(dirname(plan.path), ownsLock => saveOwned(plan.path, plan.before.bytes, plan.before, verified, ownsLock))
-    restoreArtifacts(artifacts)
-    if (previousFile) saveOwned(fileRegistration, previousFile.bytes, previousFile, snapshotIfPresent(fileRegistration))
+    withProfileLock(dirname(plan.path), ownsLock => saveOwned(input.repository, plan.path, plan.before.bytes, plan.before, verified, ownsLock))
+    restoreArtifacts(input.repository, artifacts)
+    if (previousFile) saveOwned(input.repository, fileRegistration, previousFile.bytes, previousFile, snapshotIfPresent(fileRegistration))
     else registry.write(target.directory, target.manifest)
     applied = undefined
     return true
@@ -199,8 +199,8 @@ export function publishNativeProfileSeed(input: { profile: string; target: strin
   assertDirectory(directory, '原生 Web Profile 投影目录必须为实体目录')
   const owner = process.geteuid?.() === 0 ? { uid: input.uid, gid: input.gid } : undefined
   const manifest = snapshotIfPresent(join(sourceDirectory, 'web-profile.package.json'), profileLimit)
-  writeMigrationFile(join(directory, 'web-profile.seed.patch.yml'), projected, 0o600, false, undefined, owner)
-  if (manifest) writeMigrationFile(join(directory, 'web-profile.package.json'), manifest.bytes, 0o600, false, undefined, owner)
+  writeMigrationFile(input.repository, join(directory, 'web-profile.seed.patch.yml'), projected, 0o600, false, undefined, owner)
+  if (manifest) writeMigrationFile(input.repository, join(directory, 'web-profile.package.json'), manifest.bytes, 0o600, false, undefined, owner)
   return directory
 }
 

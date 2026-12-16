@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import type { Node, Pair, YAMLMap } from './platform-support/plugin/node_modules/yaml/dist/index.js'
 import { loadProfileYaml } from './profile/rendered-profile.mts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
+import { defaultAssetRoot } from '../../host/hep-context/contracts/paths.ts'
 import { profileFileStat as stat, readProfileFile as snapshot, sameProfileFile as sameSnapshot, withProfileLock } from '../../host/hep-context/contracts/profile-files.ts'
 
 const bundle = '@harness-engineering-platform/harness-platform'
@@ -130,7 +131,7 @@ export function migrateProfileSource(source: string, availablePackages: Readonly
   return source
 }
 
-export function migrateNativeProfileReferences(profile: string) {
+export function migrateNativeProfileReferences(profile: string, dataRoot = defaultAssetRoot()) {
   if (stat(profile)?.isSymbolicLink()) return
   const patch = join(profile, 'cordis.patch.yml'), before = snapshot(patch)
   if (!before || !markers.some(marker => before.bytes.includes(marker))) return
@@ -140,7 +141,7 @@ export function migrateNativeProfileReferences(profile: string) {
   const replacement = migrateProfileSource(source, available)
   if (source === replacement) return
   const { info, bytes } = before
-  withProfileLock(profile, ownsLock => writeMigrationFile(patch, replacement, Number(info.mode & 0o7777n), false, () => {
+  withProfileLock(profile, ownsLock => writeMigrationFile(dataRoot, patch, replacement, Number(info.mode & 0o7777n), false, () => {
     const current = snapshot(patch)
     if (!sameSnapshot(current?.info, info) || !current?.bytes.equals(bytes) || !sameSnapshot(stat(patch), info)) {
       throw Error('配置在迁移期间发生修改；保留并行写入。')

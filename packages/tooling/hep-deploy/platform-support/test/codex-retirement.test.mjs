@@ -57,7 +57,7 @@ test('计划与更新读取无写入，应用及重试只清理专属文件和�
   assert.equal(readFileSync(f.patch, 'utf8'), codexPatch + retainedPatch)
   assert.equal(readFileSync(f.credentials, 'utf8'), 'fixture credential')
   assert.equal(lstatSync(f.profile + '/package.json.lock', { throwIfNoEntry: false }), undefined)
-  applyCodexRetirement(plan)
+  applyCodexRetirement(plan, f.root)
   assert.equal(readFileSync(f.patch, 'utf8'), retainedPatch)
   assert.match(readFileSync(f.manifest, 'utf8'), /900719925474099312345/)
   const manifest = JSON.parse(readFileSync(f.manifest, 'utf8'))
@@ -96,7 +96,8 @@ for (const [label, gitHome, published] of [['本地', false, false], ['版本化
     }
 
     const cli = fileURLToPath(new URL('../../profile/codex-retirement.mts', import.meta.url))
-    const result = spawnSync(process.execPath, [cli, 'apply', f.home], { cwd: f.root, encoding: 'utf8', timeout: 5000 })
+    const result = spawnSync(process.execPath, [cli, 'apply', f.home], { cwd: f.root, encoding: 'utf8', timeout: 5000,
+      env: { ...process.env, HEP_DATA_ROOT: f.root } })
     assert.equal(result.status, 0, result.stderr || result.stdout)
     const manifest = JSON.parse(readFileSync(f.manifest, 'utf8'))
     assert.deepEqual(manifest.dependencies, { '@openai/codex': '0.1.0' })
@@ -120,7 +121,7 @@ test('配置在并行替换或通过目录链接越界时保留原件', t => {
   const replacement = join(f.profile, 'parallel-patch')
   writeFileSync(replacement, retainedPatch)
   renameSync(replacement, f.patch)
-  assert.throws(() => applyCodexRetirement(plan), /保留并行写入/)
+  assert.throws(() => applyCodexRetirement(plan, f.root), /保留并行写入/)
   assert.equal(readFileSync(f.credentials, 'utf8'), 'fixture credential')
   assert.equal(readFileSync(f.patch, 'utf8'), retainedPatch)
   const external = join(f.root, 'external-node-modules')
@@ -147,16 +148,20 @@ test('后续配置发布失败时恢复已经改过的配置和暂存插件文�
   const plan = planCodexRetirement(f.home)
   const original = readFileSync(f.manifest)
   const fs = createRequire(import.meta.url)('node:fs'), rename = fs.renameSync
+  const work = join(f.root, '.tmp/work')
   fs.renameSync = (from, to) => {
-    if (to === f.patch) throw new Error('fixture patch publication failed')
+    if (to === f.patch) {
+      assert.equal(dirname(dirname(from)), work)
+      throw new Error('fixture patch publication failed')
+    }
     return rename(from, to)
   }
   syncBuiltinESMExports()
-  try { assert.throws(() => applyCodexRetirement(plan), /fixture patch publication failed/) }
+  try { assert.throws(() => applyCodexRetirement(plan, f.root), /fixture patch publication failed/) }
   finally { fs.renameSync = rename; syncBuiltinESMExports() }
   assert.deepEqual(readFileSync(f.manifest), original)
   assert.equal(readFileSync(f.patch, 'utf8'), codexPatch + retainedPatch)
   assert.equal(readFileSync(f.credentials, 'utf8'), 'fixture credential')
   assert.equal(readFileSync(join(f.store, 'keep-in-retired-tree'), 'utf8'), 'retired payload')
-  assert.equal(readdirSync(f.home).some(name => name.startsWith('.hep-codex-retirement-')), false)
+  assert.deepEqual(readdirSync(work), [])
 })

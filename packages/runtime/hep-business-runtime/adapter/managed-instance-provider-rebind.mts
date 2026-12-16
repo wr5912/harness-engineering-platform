@@ -93,15 +93,15 @@ function readArtifact(path: string) {
   return { ...file, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file.bytes) }
 }
 
-function writeArtifact(path: string, text: string) {
+function writeArtifact(dataRoot: string, path: string, text: string) {
   const { info } = readArtifact(path)
-  writeMigrationFile(path, text, Number(info.mode & 0o7777n), false, () => {
+  writeMigrationFile(dataRoot, path, text, Number(info.mode & 0o7777n), false, () => {
     if (!sameProfileFile(profileFileStat(path), info)) throw new Error('实例启动文件已变化，请重新预览')
   }, { uid: Number(info.uid), gid: Number(info.gid) })
 }
 
-function writeState(path: string, state: Json) {
-  writeMigrationFile(path, JSON.stringify(state) + '\n')
+function writeState(target: SwitchTarget, name: string, state: Json) {
+  writeMigrationFile(target.dataRoot, join(target.directory, name), JSON.stringify(state) + '\n')
 }
 
 function previewDigest(manifest: Json, observed: Observation, bindings: Bindings, config: string, artifacts: Artifacts) {
@@ -124,12 +124,12 @@ async function restore(target: SwitchTarget, receipt: Json, previous: Previous, 
     signal.throwIfAborted()
     const verified = await services.boot(previous.manifest, previous.artifacts, previous.revision, previous.home)
     Object.assign(receipt, { status: 'rolled_back', rollbackVerified: true, revision: receipt.previousRevision, ...verified })
-    writeState(join(target.directory, stateFile), receipt)
+    writeState(target, stateFile, receipt)
     rmSync(join(target.directory, rollbackFile), { force: true })
   } catch (failure) {
     signal.throwIfAborted()
     Object.assign(receipt, { status: 'recovery_required', rollbackVerified: false, recoveryError: redactInstanceText(String(failure instanceof Error ? failure.message : failure)) })
-    writeState(join(target.directory, stateFile), receipt)
+    writeState(target, stateFile, receipt)
   }
   if (explicit && receipt.status === 'rolled_back') return receipt
   return errorReceipt(receipt, receipt.status === 'rolled_back')
@@ -164,12 +164,12 @@ async function apply(target: SwitchTarget, receipt: Json, rendered: Rendered, or
   if (rendered.providerConfigSha256) business.provider_config_sha256 = rendered.providerConfigSha256
   const previous = { manifest, artifacts: original, revision: rendered.previousRevision ?? null, home }
   Object.assign(receipt, { status: 'switching', revision: generation, startedAt: new Date().toISOString() })
-  writeState(join(directory, rollbackFile), previous)
-  writeState(join(directory, stateFile), receipt)
+  writeState(target, rollbackFile, previous)
+  writeState(target, stateFile, receipt)
   try {
     const verified = await services.boot({ ...manifest, business_control: business }, rendered, generation, home)
     Object.assign(receipt, { status: 'updated', runtimeVerified: true, completedAt: new Date().toISOString(), ...verified })
-    writeState(join(directory, stateFile), receipt)
+    writeState(target, stateFile, receipt)
   } catch (error) {
     return restore(target, receipt, previous, services, error, false, signal)
   }
@@ -276,8 +276,8 @@ function operations(programRoot: string, target: SwitchTarget, registry: Instanc
         () => switchedSource(dataRoot, pending), home, {}, signal, {
         prepare() {
           const paths = artifactPaths(directory)
-          writeArtifact(paths.compose, artifacts.compose)
-          writeArtifact(paths.patch, artifacts.patch)
+          writeArtifact(dataRoot, paths.compose, artifacts.compose)
+          writeArtifact(dataRoot, paths.patch, artifacts.patch)
         },
         async ready() {
           const actual = await waitForManagedInstanceListener({ ...target, manifest: pending }, pending.port, previous?.id ?? '', signal)

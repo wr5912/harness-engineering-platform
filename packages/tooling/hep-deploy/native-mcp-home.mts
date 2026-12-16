@@ -33,10 +33,10 @@ function assertBytes(path: string, bytes: Buffer) {
   if (!snapshot(path)?.bytes.equals(bytes)) throw Error('配置在迁移期间发生修改，保留并行写入')
 }
 
-function restoreProjection(path: string, before?: Snapshot) {
+function restoreProjection(root: string, path: string, before?: Snapshot) {
   const after = snapshot(path)
   if (before && after?.bytes.equals(before.bytes)) return
-  if (before) writeMigrationFile(path, before.bytes, before.mode, !after)
+  if (before) writeMigrationFile(root, path, before.bytes, before.mode, !after)
   else if (after) rmSync(path)
 }
 
@@ -57,19 +57,19 @@ function publish(root: string, patch: string, original: Snapshot, replacement: B
   const backup = join(recovery, 'cordis.patch.yml')
   let published = false, patched = false
   try {
-    writeMigrationFile(backup, original.bytes, 0o600, true)
+    writeMigrationFile(root, backup, original.bytes, 0o600, true)
     mkdirSync(dirname(manager), {recursive:true})
-    writeMigrationFile(manager, data, 0o600, true)
+    writeMigrationFile(root, manager, data, 0o600, true)
     published = true
-    writeMigrationFile(patch, replacement, original.mode, false, () => assertBytes(patch, original.bytes))
+    writeMigrationFile(root, patch, replacement, original.mode, false, () => assertBytes(patch, original.bytes))
     patched = true
     prepare()
     return recovery
   } catch (cause) {
     try {
       if (patched) {
-        writeMigrationFile(patch, original.bytes, original.mode, false, () => assertBytes(patch, replacement))
-        restoreProjection(runtime, before)
+        writeMigrationFile(root, patch, original.bytes, original.mode, false, () => assertBytes(patch, replacement))
+        restoreProjection(root, runtime, before)
       }
       if (published) { assertBytes(manager, data); rmSync(manager) }
       rmSync(backup, {force:true})

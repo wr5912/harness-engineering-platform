@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { createWorkspaceOperation } from './paths.ts'
 
 type Owner = { uid: number; gid: number }
 
@@ -10,11 +10,12 @@ function preserveOwner(fd: number, owner?: Owner) {
   if (staged.uid !== owner.uid || staged.gid !== owner.gid) fchownSync(fd, owner.uid, owner.gid)
 }
 
-export function writeMigrationFile(path: string, payload: string | Buffer, mode = 0o600, create = false,
-  beforePublish?: () => void, owner?: Owner, stagingDirectory = dirname(path)) {
-  const temporary = join(stagingDirectory, basename(path)) + '.' + randomUUID() + '.tmp'
-  const fd = openSync(temporary, 'wx', owner ? 0o600 : mode)
+export function writeMigrationFile(scratchRoot: string, path: string, payload: string | Buffer, mode = 0o600, create = false,
+  beforePublish?: () => void, owner?: Owner) {
+  const staging = createWorkspaceOperation(scratchRoot, 'migration-file', dirname(path))
+  const temporary = join(staging, 'content')
   try {
+    const fd = openSync(temporary, 'wx', owner ? 0o600 : mode)
     try {
       preserveOwner(fd, owner)
       fchmodSync(fd, mode)
@@ -24,5 +25,5 @@ export function writeMigrationFile(path: string, payload: string | Buffer, mode 
     beforePublish?.()
     if (create) linkSync(temporary, path)
     else renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }

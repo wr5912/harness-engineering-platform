@@ -8,7 +8,7 @@ import { tryConfigLock } from '../../../host/hep-context/contracts/config-lock.t
 import { dockerCommands, installInstanceIoFixture } from './fixtures/managed-instance.mts'
 
 const program = resolve(import.meta.dirname, '../../../..')
-const cli = join(program, 'packages/tooling/hep-deploy/platform-support/hep')
+const cli = join(program, 'apps/cli/hep')
 const name = 'delete-test'
 const workspace = 'workspace-delete-test'
 const image = 'sha256:' + 'a'.repeat(64)
@@ -109,7 +109,7 @@ function fixture(t, { home = 'bind', business = false, pg = false, projectionFai
   } }))
   const pgPath = join(root, 'pg-row.json'), pgOperations = join(root, 'pg-operations.log')
   if (pg) {
-    const credentials = join(authority, 'config/database-url')
+    const credentials = join(authority, '.hep/state/config/database-url')
     writeFileSync(credentials, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
     writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credentials}\n`)
     writeFileSync(pgPath, JSON.stringify(manifest))

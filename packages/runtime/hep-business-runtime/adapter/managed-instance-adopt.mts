@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
-import { platformServiceRoot, resolveWorkspaceLocation } from '../../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, platformServiceRoot, resolveWorkspaceLocation } from '../../../host/hep-context/contracts/paths.ts'
 import { pendingInstanceDelete } from '../../../host/hep-instances/contracts/business-instance.ts'
 import { InstanceRegistry, workspaceDescriptor } from './evaluation-workspace.mts'
 import { composeArguments } from './instance-execution.mts'
@@ -64,13 +64,13 @@ function fileJson(value: unknown) {
 }
 
 function publishAdoption(data: Adoption, manifest: Record<string, unknown>, rendered: string) {
-  const { compose, record } = data
+  const { compose, record, target: { dataRoot } } = data
   assertUnchanged(record)
-  writeMigrationFile(compose.path, rendered, compose.mode, false, () => assertUnchanged(compose), compose)
+  writeMigrationFile(dataRoot, compose.path, rendered, compose.mode, false, () => assertUnchanged(compose), compose)
   try {
-    writeMigrationFile(record.path, fileJson(manifest), record.mode, false, () => assertUnchanged(record), record)
+    writeMigrationFile(dataRoot, record.path, fileJson(manifest), record.mode, false, () => assertUnchanged(record), record)
   } catch (error) {
-    writeMigrationFile(compose.path, compose.bytes, compose.mode, false, () => {
+    writeMigrationFile(dataRoot, compose.path, compose.bytes, compose.mode, false, () => {
       if (!readAdoptionFile(compose.path).bytes.equals(Buffer.from(rendered))) throw new Error('迁移后的 Compose 已被外部修改，请按备份核对')
     }, compose)
     throw error
@@ -114,7 +114,8 @@ async function resolveAdoption(programRoot: string, dataRoot: string, name: stri
 function saveAdoptionBackup(data: Adoption) {
   const backup = mkdtempSync(join(data.target.directory, 'resource-adoption-'))
   for (const snapshot of [data.compose, data.record]) {
-    writeMigrationFile(join(backup, basename(snapshot.path)), snapshot.bytes, 0o600, true, () => assertUnchanged(snapshot))
+    writeMigrationFile(data.target.dataRoot, join(backup, basename(snapshot.path)), snapshot.bytes, 0o600, true,
+      () => assertUnchanged(snapshot))
   }
   return backup
 }
@@ -153,10 +154,11 @@ async function applyAdoption(programRoot: string, data: Adoption, signal: AbortS
   } : undefined
   const backup = saveAdoptionBackup(data)
   const manifest = { ...target.manifest, project, workspace_id: workspace, container_name: project + '-dsh' }
-  const payload = fileJson(rendered.compose), file = join(backup, 'compose.new.json')
+  const payload = fileJson(rendered.compose)
+  const staging = createWorkspaceOperation(target.dataRoot, 'adopt-compose'), file = join(staging, 'compose.new.json')
   let copying = false, unloading = false
   try {
-    writeMigrationFile(file, payload, 0o600, true)
+    writeFileSync(file, payload, { mode: 0o600, flag: 'wx' })
     const draft = { ...target, project, manifest, file }
     await adoptionDockerAction(composeArguments(draft, ['config', '--quiet']), signal, '校验迁移后的 Compose 失败', managedInstanceEnvironment(programRoot, draft))
     if (copy) { copying = true; await copyAdoptionHome(copy, signal) }
@@ -172,7 +174,7 @@ async function applyAdoption(programRoot: string, data: Adoption, signal: AbortS
       catch (cleanup) { throw new Error(`迁移未完成，请按备份 ${backup} 确认 HOME。${(error as Error).message}；${(cleanup as Error).message}`) }
     }
     throw new Error(`迁移未完成，旧配置保留于 ${backup}。${(error as Error).message}`)
-  } finally { rmSync(file, { force: true }) }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
   return { status: 'adopted', backup, ...(copy ? { copiedHomeVolume: copy.target } : {}) }
 }
 

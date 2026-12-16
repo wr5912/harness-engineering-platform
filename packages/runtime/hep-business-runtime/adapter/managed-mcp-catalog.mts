@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { directoryAt, ensureDirectory, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
-import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import type { McpConfiguration } from '../../../host/hep-mcp/contracts/configuration-shape.ts'
 
 const digest = (value: Buffer | string) => createHash('sha256').update(value).digest('hex')
@@ -42,11 +41,9 @@ export function scopedManagedMcpCatalog({ program, dataRoot, name, catalog, sele
   const root = requirePlatformLayout(program, dataRoot)
   ensureDirectory(root, relative(root, dirname(path)))
   if (!lstatSync(path, { throwIfNoEntry: false })) {
-    const stage = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-mcp-runtime-'))
     const owner = unrestricted && process.geteuid?.() === 0 ? { uid: 1000, gid: 1000 } : undefined
-    try { writeMigrationFile(path, document, unrestricted ? 0o600 : 0o644, true, undefined, owner, stage) }
+    try { writeMigrationFile(dataRoot, path, document, unrestricted ? 0o600 : 0o644, true, undefined, owner) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-    finally { rmSync(stage, { recursive: true, force: true }) }
   }
   verifyManagedMcpCatalog(program, dataRoot, name, revision)
   return { path, revision }

@@ -35,10 +35,10 @@ function bindingConflict() {
   return new Error('配置在迁移期间发生修改；保留并行写入。')
 }
 
-export function publishAppliedBinding(path: string, binding: AppliedPlatformBinding, original: Buffer | null) {
+export function publishAppliedBinding(programRoot: string, path: string, binding: AppliedPlatformBinding, original: Buffer | null) {
   const replacement = JSON.stringify(binding, null, 2) + '\n'
   try {
-    writeMigrationFile(path, replacement, 0o600, original === null, original === null ? undefined : () => {
+    writeMigrationFile(programRoot, path, replacement, 0o600, original === null, original === null ? undefined : () => {
       if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() || !readFileSync(path).equals(original)) {
         throw bindingConflict()
       }
@@ -72,7 +72,7 @@ export function writeAppliedPlatform(programRoot: string, dataRoot: string, { ma
   const previous = lstatSync(path, { throwIfNoEntry: false })
   if (previous?.isSymbolicLink()) throw bindingConflict()
   const original = previous?.isFile() ? readFileSync(path) : null
-  publishAppliedBinding(path, binding, original)
+  publishAppliedBinding(programRoot, path, binding, original)
   return binding
 }
 

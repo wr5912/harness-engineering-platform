@@ -1,7 +1,8 @@
-import { mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs'
+import { readdirSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Document, Node, YAMLSeq } from '../platform-support/plugin/node_modules/yaml/dist/index.js'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { createWorkspaceOperation, defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { loadProfileYaml } from './rendered-profile.mts'
 import { profileFileStat, readProfileFile, sameProfileFile, withProfileLock } from '../../../host/hep-context/contracts/profile-files.ts'
 import { formatProfileJson, parseProfileJson } from './rendered-profile.mts'
@@ -195,8 +196,8 @@ function assertOriginal(path: string, original: Original) {
   if (!current || !sameProfileFile(current.info, original.info) || !current.bytes.equals(original.bytes)) throw conflict()
 }
 
-function publishFile(plan: Plan, change: Change, bytes: Buffer, expected: Original, ownsLock: () => boolean) {
-  writeMigrationFile(change.path, bytes, mode(change.original.info), false, () => {
+function publishFile(dataRoot: string, plan: Plan, change: Change, bytes: Buffer, expected: Original, ownsLock: () => boolean) {
+  writeMigrationFile(dataRoot, change.path, bytes, mode(change.original.info), false, () => {
     if (!ownsLock()) throw conflict()
     assertParents(plan)
     assertOriginal(change.path, expected)
@@ -224,13 +225,13 @@ function recordRetirement(plan: Plan, stage: string) {
   writeFileSync(join(stage, 'receipt.json'), JSON.stringify({ files, removals }, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
 }
 
-function publishRetirement(plan: Plan, ownsLock: () => boolean) {
+function publishRetirement(dataRoot: string, plan: Plan, ownsLock: () => boolean) {
   assertParents(plan)
   for (const change of plan.changes) assertOriginal(change.path, change.original)
   for (const removal of plan.removals) {
     if (!sameProfileFile(profileFileStat(removal.path), removal.info)) throw conflict()
   }
-  const stage = mkdtempSync(join(plan.home, '.hep-codex-retirement-'))
+  const stage = createWorkspaceOperation(dataRoot, 'codex-retirement', plan.home)
   const undo: (() => void)[] = []
   try {
     recordRetirement(plan, stage)
@@ -246,11 +247,11 @@ function publishRetirement(plan: Plan, ownsLock: () => boolean) {
       })
     }
     for (const change of plan.changes) {
-      publishFile(plan, change, change.replacement, change.original, ownsLock)
+      publishFile(dataRoot, plan, change, change.replacement, change.original, ownsLock)
       let published: Original | undefined
       undo.push(() => {
         if (!published?.bytes.equals(change.replacement)) throw conflict()
-        publishFile(plan, change, change.original.bytes, published, ownsLock)
+        publishFile(dataRoot, plan, change, change.original.bytes, published, ownsLock)
       })
       published = readProfileFile(change.path)
       if (!published?.bytes.equals(change.replacement)) throw conflict()
@@ -262,11 +263,11 @@ function publishRetirement(plan: Plan, ownsLock: () => boolean) {
   catch (error) { throw new Error(`Codex Connect 已退役，但恢复目录回收失败：${stage}。`, { cause: error }) }
 }
 
-export function applyCodexRetirement(plan: Plan) {
+export function applyCodexRetirement(plan: Plan, dataRoot = defaultAssetRoot()) {
   if (!plan.changes.length && !plan.removals.length) return
   assertParents(plan)
-  if (plan.parents.has(plan.profile)) withProfileLock(plan.profile, ownsLock => publishRetirement(plan, ownsLock))
-  else publishRetirement(plan, () => true)
+  if (plan.parents.has(plan.profile)) withProfileLock(plan.profile, ownsLock => publishRetirement(dataRoot, plan, ownsLock))
+  else publishRetirement(dataRoot, plan, () => true)
 }
 
 if (import.meta.main) {

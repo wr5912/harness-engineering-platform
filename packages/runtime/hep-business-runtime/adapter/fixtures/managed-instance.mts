@@ -12,19 +12,19 @@ export async function startupDescriptor(t: TestContext) {
 }
 
 export function installInstanceIoFixture(authority: string, postgresEnabled = false) {
-  const config = join(authority, 'config'), store = join(authority, 'packages/tooling/hep-deploy/platform-support/store'), cli = join(authority, 'apps/cli')
+  const config = join(authority, '.hep/state/config'), store = join(authority, 'packages/tooling/hep-deploy/platform-support/store'), cli = join(authority, 'apps/cli')
   mkdirSync(config, { recursive: true })
   mkdirSync(store, { recursive: true })
   mkdirSync(cli, { recursive: true })
   symlinkSync(join(platform, 'plugin'), join(authority, 'packages/tooling/hep-deploy/platform-support/plugin'))
   symlinkSync(resolve(platform, '../node_modules'), join(authority, 'node_modules'))
-  for (const file of ['package.json', 'instance-io.mts']) copyFileSync(resolve(platform, '../apps/cli', file), join(cli, file))
+  for (const file of ['package.json', 'instance-io.mts']) copyFileSync(resolve(platform, '../../../../apps/cli', file), join(cli, file))
   writeFileSync(join(config, 'hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=${postgresEnabled}\n`)
   return store
 }
 
 export function installHistoricalInstanceIoFixture(authority: string, script: string) {
-  const config = join(authority, 'config'), store = join(authority, 'packages/tooling/hep-deploy/platform-support/store')
+  const config = join(authority, '.hep/state/config'), store = join(authority, 'packages/tooling/hep-deploy/platform-support/store')
   mkdirSync(config, { recursive: true })
   mkdirSync(store, { recursive: true })
   writeFileSync(join(config, 'hep-platform.env'), '')
