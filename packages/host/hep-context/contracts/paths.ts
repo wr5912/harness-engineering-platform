@@ -117,6 +117,10 @@ export function createWorkspaceOperation(root: string, operation: string, destin
   return mkdtempSync(join(temporaryRoot, `operation-${operation}-`))
 }
 
+export function workspaceOperationSource() {
+  return [ownedDirectory, workspaceScratchDirectory, createWorkspaceOperation].map(helper => helper.toString()).join('\n')
+}
+
 export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array, mode?: number) {
   const staging = createWorkspaceOperation(root, 'write', dirname(file))
   const temporary = join(staging, 'content')

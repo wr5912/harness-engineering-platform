@@ -5,12 +5,13 @@ import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdi
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { applyUpdate, cancelPreparation, decodeUpdate, encodeUpdate, inspectUpdate, prepareDependencyDelta, refreshMinimalData, remoteUpdateSource, updateRemote } from '../remote-update.mts'
 import { bundlePaths, deployToolDirectory, deployToolLayout } from '../bundle-layout.mts'
 import { platformBuildEntry } from '../build/platform-build-entry.mts'
+import migrationLayout from '../mcp-migration-layout.json' with { type: 'json' }
 
 const gitEnvironmentKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_OPTIONAL_LOCKS']
 let gitEnvironment
@@ -46,6 +47,7 @@ function advanceRepositories(update) {
 function fixture(t) {
   const base = mkdtempSync(join(tmpdir(), 'hep-update-test-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
+  mkdirSync(join(base, 'platform-manager-dsh-home'))
   const target = { prefix: join(base, 'program'), dataRoot: join(base, 'data') }
   const repositories = Object.values(target).map(root => {
     mkdirSync(root); execFileSync('git', ['init', '-q', root]); writeFileSync(join(root, 'asset'), 'old')
@@ -54,7 +56,7 @@ function fixture(t) {
     const before = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD']).toString().trim()
     return { root, before, commit: before, files: [{ path: 'asset', before: hash('old'), content: Buffer.from('new').toString('base64'), mode: 0o644 }] }
   })
-  mkdirSync(join(target.prefix, '.hep/state'))
+  mkdirSync(join(target.prefix, '.hep/state'), { recursive: true })
   writeFileSync(join(target.prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, files: [], package: {}, data: {} }))
   return { target, update: { repositories, artifacts: [] } }
 }
@@ -68,7 +70,7 @@ test('平台构建入口按所选快照声明选择，声明缺件不回退', t 
   const historical = join(cwd, 'build.mjs')
   mkdirSync(cwd, { recursive: true })
   mkdirSync(join(owner, 'build'), { recursive: true })
-  assert.throws(() => platformBuildEntry(prefix), /历史平台构建入口缺失.*platform\/plugin\/build\.mjs/)
+  assert.throws(() => platformBuildEntry(prefix), /历史平台构建入口缺失.*platform-support\/plugin\/build\.mjs/)
   writeFileSync(historical, 'export {}\n')
   writeFileSync(manifest, JSON.stringify({ exports: { './cli': './cli.mts' } }))
   assert.deepEqual(platformBuildEntry(prefix), { file: historical, cwd, declared: false })
@@ -97,13 +99,21 @@ test('平台构建入口拒绝所选快照中的外部链接', t => {
   assert.throws(() => platformBuildEntry(prefix), /平台构建入口必须是所选程序根内的实体文件/)
 })
 
-test('远端发送的 TypeScript 源码包含完整的目标工具布局解析', () => {
+test('远端脚本从目标安装解析工具布局并使用所属的暂存目录', t => {
   const program = fileURLToPath(new URL('../../../../', import.meta.url))
   const target = JSON.stringify(program)
-  const source = remoteUpdateSource() + `\nconsole.log(JSON.stringify([programDeployLayout(${target}, true), platformLifecycleEntry(${target})]))`
+  const { prefix } = fixture(t).target
+  const source = remoteUpdateSource() + `\nconsole.log(JSON.stringify([
+    programDeployLayout(${target}, true), platformLifecycleEntry(${target}),
+    createWorkspaceOperation(${JSON.stringify(prefix)}, 'update-wire'),
+  ]))`
   assert.equal(source.split('\n').some(line => line.startsWith('import ') && line.includes('platform-build-entry.mts')), false)
   const result = execFileSync(process.execPath, ['--input-type=module-typescript', '-'], { input: source, encoding: 'utf8' })
-  assert.deepEqual(JSON.parse(result), [deployToolLayout, fileURLToPath(new URL('../platform-lifecycle.mts', import.meta.url))])
+  const [layout, entry, scratch] = JSON.parse(result)
+  assert.equal(layout, deployToolLayout)
+  assert.equal(entry, fileURLToPath(new URL('../platform-lifecycle.mts', import.meta.url)))
+  assert.ok(scratch.startsWith(join(prefix, '.tmp/work/operation-update-wire-')))
+  assert.ok(statSync(scratch).isDirectory())
 })
 
 test('远端按目标程序选择历史生命周期，当前声明缺件或异根时拒绝', t => {
@@ -113,6 +123,7 @@ test('远端按目标程序选择历史生命周期，当前声明缺件或异�
   mkdirSync(join(prefix, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
   mkdirSync(tool, { recursive: true })
   const historical = join(prefix, 'platform/lifecycle.mts')
+  mkdirSync(dirname(historical), { recursive: true })
   writeFileSync(historical, 'export {}')
   const source = remoteUpdateSource() + `\ntry { console.log(platformLifecycleEntry(${JSON.stringify(prefix)})) }
 catch (error) { console.log(error.message) }`
@@ -227,8 +238,23 @@ test('增量更新保留 inode、现场配置及无关改动；dry-run 和重试
   assert.equal(readFileSync(join(target.dataRoot, 'config/local.json'), 'utf8'), 'live')
   assert.equal(readFileSync(join(target.dataRoot, 'unrelated'), 'utf8'), 'parallel')
   assert.equal(statSync(report.backup).mode & 0o777, 0o700)
+  assert.deepEqual(readdirSync(join(target.prefix, '.tmp/work')), [])
+  assert.ok(readdirSync(report.backup).every(name => !name.endsWith('.next') && !name.endsWith('.bundle') && name !== 'dependencies'))
   assert.equal(applyUpdate(target, update).status, 'unchanged')
   assert.equal(inspectUpdate(target).program, update.repositories[0].before)
+})
+
+test('远端更新在修改安装清单前拒绝符号链接暂存', t => {
+  const { target, update } = fixture(t)
+  const manifest = join(target.prefix, '.hep/state/installation.json')
+  const before = readFileSync(manifest), mode = statSync(manifest)
+  symlinkSync(target.dataRoot, join(target.prefix, '.tmp'), 'dir')
+  assert.throws(() => applyUpdate(target, update), /存储位置须为实体目录/)
+  assert.deepEqual(readFileSync(manifest), before)
+  assert.equal(statSync(manifest).mtimeMs, mode.mtimeMs)
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'old')
+  assert.equal(existsSync(join(target.prefix, '.hep/state/deploy-update.lock')), false)
+  assert.equal(existsSync(join(target.dataRoot, 'work')), false)
 })
 
 test('增量核对只读 Git index，即使 Git 默认会刷新同内容文件的 stat 缓存', t => {
@@ -270,7 +296,9 @@ function localUpdateSources(target) {
   }
   writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/build.mjs'), 'throw new Error("不得回退到历史平台构建入口")\n')
   writeFileSync(join(tools, 'build/platform-bundles.mts'), `import {mkdirSync,writeFileSync} from 'node:fs';
-for (const directory of ['lib','business','../../apps/web/dsh-adapter/lib']) {mkdirSync(directory,{recursive:true});writeFileSync(directory+'/index.js','built')}\n`)
+for (const directory of ['lib','business']) {mkdirSync(directory,{recursive:true});writeFileSync(directory+'/index.js','built')}
+const web = new URL('../../../../apps/web/dsh-adapter/lib/', import.meta.url)
+mkdirSync(web, {recursive:true}); writeFileSync(new URL('index.js', web), 'built')\n`)
   // business 是生成的发布描述，不是有独立 node_modules 的依赖项目。
   mkdirSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/business'), { recursive: true })
   writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/business/package.json'), '{"type":"module"}')
@@ -319,7 +347,7 @@ function installedActivation(target, programSource) {
 import { createServer } from 'node:http'
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { processBirth } from '../packages/tooling/hep-deploy/platform-lifecycle.mts'
+import { processBirth } from ${JSON.stringify(pathToFileURL(join(prefix, deployToolDirectory, 'platform-lifecycle.mts')).href)}
 const prefix = ${JSON.stringify(prefix)}, dataRoot = ${JSON.stringify(dataRoot)}, state = ${JSON.stringify(state)}
 const action = process.argv[2]
 if (action !== 'serve') appendFileSync(prefix + '/actions', action + '\\n')
@@ -328,6 +356,7 @@ if (action === 'serve') {
     if (req.url === '/hep/login') return res.writeHead(303, { 'Set-Cookie': 'session=test' }).end()
     res.setHeader('Content-Type', 'application/json')
     if (req.url === '/hep/readyz') return res.end(JSON.stringify({ ready: true }))
+    if (req.url === '/hep/healthz') return res.end(JSON.stringify({ alive: true }))
     res.end(JSON.stringify({ result: { ok: true, value: { items: [{ sessionId: 'existing-session' }] } } }))
   })
   server.listen(0, '127.0.0.1', () => {
@@ -353,11 +382,11 @@ if (action === 'serve') {
 test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件，同批次重试只迁移一次', t => {
   const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target, sources[0])
   const manager = join(target.dataRoot, 'mcp/manager.json')
-  const sidecar = join(target.dataRoot, '.hep/state/mcp/credentials/credentials.json')
+  const sidecar = join(target.dataRoot, migrationLayout.sidecars.previous)
   const catalog = join(target.dataRoot, '.hep/state/mcp/cache/host/manager.json')
   const older = join(target.dataRoot, 'config/mcp-manager.json')
   const pending = join(target.prefix, '.hep/state/deploy-activation.json')
-  for (const path of ['.hep/state/mcp/runtime', '.hep/state/mcp/credentials', 'config']) mkdirSync(join(target.dataRoot, path), { recursive: true })
+  for (const path of [dirname(manager), dirname(sidecar), dirname(catalog), dirname(older)]) mkdirSync(path, { recursive: true })
   const original = '{"schemaVersion":1,"servers":[],"groups":[]}\n'
   const credentials = '{"schemaVersion":1,"sharedToken":"fixed-example","servers":{}}\n'
   writeFileSync(manager, original, { mode: 0o640 })
@@ -405,14 +434,14 @@ test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件
 
 test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原生 Patch 与运行投影', t => {
   const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target, sources[0])
-  const profile = join(target.dataRoot, '.hep/state/platform-home/profiles/harness-platform')
+  const profile = join(dirname(target.dataRoot), 'platform-manager-dsh-home/profiles/harness-platform')
   const patch = join(profile, 'cordis.patch.yml'), manager = join(target.dataRoot, 'mcp/manager.json')
   const catalog = join(target.dataRoot, '.hep/state/mcp/cache/host/manager.json')
   const priorCatalog = '{"prior":"projection"}\n', remaining = '- id: existing-plugin\n  config: {enabled: true}\n'
   const plugin = 'file://' + join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp.js')
   const original = `- id: mcp-session-manager\n  name: "${plugin}"\n  config:\n    servers: []\n    groups: []\n    sharedToken: '${'a'.repeat(64)}'\n${remaining}`
   mkdirSync(profile, { recursive: true })
-  mkdirSync(join(target.dataRoot, '.hep/state/mcp/runtime'), { recursive: true })
+  mkdirSync(dirname(catalog), { recursive: true })
   writeFileSync(patch, original, { mode: 0o640 })
   writeFileSync(catalog, priorCatalog)
   const interrupt = join(target.prefix, 'interrupt-prepare')
@@ -437,14 +466,14 @@ test('增量激活联动迁移旧 MCP 分组与编排目录，失败保留原工
   const root = target.dataRoot
   const put = (path, value) => writeFileSync(join(root, path), JSON.stringify(value))
   mkdirSync(join(root, 'config'), { recursive: true })
-  mkdirSync(join(root, '.hep/state/credentials/mcp-manager'), { recursive: true })
+  mkdirSync(dirname(join(root, migrationLayout.sidecars.older)), { recursive: true })
   const workspace = { extensions: [{ id: 'security-operations-compositions', path: 'extensions/security-operations' }] }
   const draft = { kind: 'workflow', workflow: 'lookup', toolName: 'lookup', title: '查询示例', description: '查阅固定资产资料' }
   const compositions = { schema_version: '1.0', compositions: [{ id: 'fixture', draft }] }
   put('workspace.json', workspace)
   put(migrationLayout.previousManager, { schemaVersion: 1, servers: [], groups: [] })
   put('config/mcp-compositions.json', compositions)
-  put('.hep/state/credentials/mcp-manager/credentials.json', { schemaVersion: 1, sharedToken: 'fixed-example', servers: {} })
+  put(migrationLayout.sidecars.older, { schemaVersion: 1, sharedToken: 'fixed-example', servers: {} })
   const interrupt = join(target.prefix, 'interrupt-prepare')
   writeFileSync(interrupt, '')
   service.start()
@@ -688,7 +717,7 @@ test('Web 制品可由现场源码复现即修订清单，暂存、未暂存和�
   writeFileSync(join(adapter, '.gitignore'), 'lib/\n')
   writeFileSync(join(adapter, 'source.txt'), 'rebuilt-with-local-dependency-path')
   writeFileSync(join(adapter, 'build.mjs'), `import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'; import {join} from 'node:path'; const output=process.argv[3]; mkdirSync(output,{recursive:true}); writeFileSync(join(output,'index.mjs'),readFileSync('source.txt'))`)
-  execFileSync('git', ['-C', target.prefix, 'add', 'runtime'])
+  execFileSync('git', ['-C', target.prefix, 'add', 'apps/web/dsh-adapter'])
   execFileSync('git', ['-C', target.prefix, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'builder'])
   for (const repo of update.repositories) { repo.before = repo.commit = execFileSync('git', ['-C', repo.root, 'rev-parse', 'HEAD']).toString().trim(); repo.files = [] }
   const manifest = join(target.prefix, '.hep/state/installation.json')
