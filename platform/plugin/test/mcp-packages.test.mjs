@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readCompositions, writeCompositions, compositionConfig, publishCompositionVersion, compositionReferences, assertPublishedDependencies } from '../src/mcp/compositions.ts'
@@ -28,6 +28,31 @@ test('包定义独立保存，撤下保留固定历史，引用阻止删除，�
   ;({catalog,revision}=readCompositions(file));catalog.compositions=catalog.compositions.filter(item=>item.id!=='parent');writeCompositions(file,catalog,revision,'parent')
   ;({catalog,revision}=readCompositions(file));catalog.compositions=[];writeCompositions(file,catalog,revision,'child')
   assert.equal(existsSync(join(root,'compositions/child')),false)
+})
+
+test('保存编排时只写入改动的资产包，保留其他包的原始字节与文件身份', t => {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-package-bytes-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'mcp/compositions.json')
+  const entries = ['edited', 'untouched'].map(id => ({ id, path: `compositions/${id}/composition.json` }))
+  for (const { id, path } of entries) {
+    mkdirSync(join(root, 'mcp/compositions', id), { recursive: true })
+    const published = compositionConfig({ kind: 'workflow', workflow: id, toolName: id, title: id, description: '' })
+    writeFileSync(join(root, 'mcp', path), JSON.stringify({ id, published }))
+  }
+  writeFileSync(file, JSON.stringify({ schema_version: '2.0', compositions: entries }))
+  const untouched = join(root, 'mcp', entries[1].path)
+  const original = readFileSync(untouched, 'utf8')
+  const inode = statSync(untouched).ino
+  const { catalog, revision } = readCompositions(file)
+  const edited = catalog.compositions[0]
+  edited.draft = { ...edited.published, title: '已修改草稿' }
+  const saved = writeCompositions(file, catalog, revision)
+  assert.equal(readFileSync(untouched, 'utf8'), original)
+  assert.equal(statSync(untouched).ino, inode)
+  const current = readCompositions(file)
+  assert.equal(current.catalog.compositions[0].draft.title, '已修改草稿')
+  assert.equal(current.revision, saved.revision)
 })
 
 test('其他编排复用包内工作流源码时计为直接引用', () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { writeWorkspaceFile } from '../../../workspace-scratch.mts'
 import type { ThreatBindings, ThreatStage } from './extension.ts'
 import { compositionQueries } from './definition.ts'
@@ -185,7 +186,7 @@ function decodeCatalog(text: string, readPackage: (path: string) => string) {
     return entry
   }) } : document
   validateCatalog(catalog)
-  // 旧目录只有 published；派生一个初始版本，保存时再物化，不改变旧 published 内容。
+  // 旧目录只有 published；派生初始版本，修改该编排包时再保存版本记录。
   for (const entry of catalog.compositions) if (entry.published && !entry.publishedVersionId) {
     entry.publishedVersionId = compositionVersionId(entry.published)
     entry.versions ??= []
@@ -268,13 +269,15 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
     if (existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).schema_version === '2.0') {
       const backups = new Map<string, string | undefined>()
       const contents: string[] = []
+      const previousEntries = new Map(previous.catalog.compositions.map(entry => [entry.id, entry]))
       try {
         for (const entry of catalog.compositions) {
           const path = `compositions/${entry.id}/composition.json`
           const target = join(dirname(file), path)
-          const value = JSON.stringify(entry, null, 2) + '\n'
-          contents.push(path, value)
           const old = existsSync(target) ? readFileSync(target, 'utf8') : undefined
+          const value = old !== undefined && isDeepStrictEqual(previousEntries.get(entry.id), entry)
+            ? old : JSON.stringify(entry, null, 2) + '\n'
+          contents.push(path, value)
           if (value === old) continue
           mkdirSync(dirname(target), { recursive: true })
           writeWorkspaceFile(root, target, value)
