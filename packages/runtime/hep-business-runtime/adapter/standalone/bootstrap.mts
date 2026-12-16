@@ -16,7 +16,7 @@ import { projectHarnessPresets } from '../../../../host/hep-assets/contracts/har
 import { runtimeInstallationClosure, projectRuntimePackages } from '../runtime-packages.mjs'
 import { redactText } from '../../../../host/hep-context/contracts/redaction.ts'
 import { nativeStandaloneProfile, readNativeStandalonePaths, standaloneSourcePatches, type NativeStandalonePaths } from './source.mts'
-import { linkManagedProfileBundles, managedProfileBundles } from '../profile-bundles.mts'
+import { compatibleProfileBundles, linkManagedProfileBundles, linkProfileBundle, managedProfileBundles } from '../profile-bundles.mts'
 
 const patchSchema = DEFAULT_SCHEMA.extend(new (Type as any)('tag:yaml.org,2002:js', { kind: 'scalar', construct: (value: string) => ({ __dshExpression: value }), represent: (value: any) => value.__dshExpression, predicate: (value: any) => Boolean(value && typeof value === 'object' && typeof value.__dshExpression === 'string') }))
 const forbidden = /(?:harness-platform|harness-business-runtime|harness-model-runtime|business-runtime\.js|platform-mcp-manager|business\/mcp-manager|\/business-control\/)/
@@ -95,8 +95,12 @@ function prepareNativeAssets(root: string, home: string, native?: NativeStandalo
     }
   }
   if (native) {
-    nativeStandaloneProfile(nativeRoot(root), native)
+    const { manifest, name } = nativeStandaloneProfile(nativeRoot(root), native)
     project(join(nativeRoot(root), native.bundle), bundle)
+    const profileHome = join(home, 'profiles', basename(native.profileDirectory))
+    const bundled = join(profileHome, 'harness-bundle'), modules = join(profileHome, 'node_modules')
+    linkProfileBundle(modules, name, bundled, true)
+    linkManagedProfileBundles(modules, managedProfileBundles(manifest), join(bundled, 'plugins'))
     const source = readFileSync(join(nativeRoot(root), native.bundlePatch), 'utf8')
     const patch = join(bundle, 'cordis.patch.yml')
     rmSync(patch, { force: true })
@@ -108,7 +112,7 @@ function prepareNativeAssets(root: string, home: string, native?: NativeStandalo
   const contract = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
   if (contract) {
     rmSync(presets, { recursive: true, force: true })
-    projectHarnessPresets(nativeRoot(root), presets, contract)
+    projectHarnessPresets(nativeRoot(root), presets, contract, join(runtimeDirectory(root), 'model-binding-runtime.js'))
   } else if (!native) project(nativeDsh(root, 'presets'), presets)
 }
 function prepareSdkExample(root: string, home: string) {
@@ -193,7 +197,13 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
     { id: 'web', config: { fetchProvider: 'harness-offline-knowledge' } } as any,
   )
   write(join(home, 'standalone/runtime.patch.yml'), dump([...sdkBase, ...business, ...runtimePatch], { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
-  if (native?.home !== 'dsh-home') writeProfileManifest(profileDir, native ? join(nativeRoot(root), native.profileManifest) : join(nativeDsh(root, 'managed'), 'web-profile.package.json'), sdk)
+  if (native?.home === 'dsh') {
+    const { manifest } = nativeStandaloneProfile(nativeRoot(root), native)
+    manifest.dsh.profile.bundles = compatibleProfileBundles(manifest.dsh.profile.bundles)
+    write(join(profileDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
+  } else if (!native) {
+    writeProfileManifest(profileDir, join(nativeDsh(root, 'managed'), 'web-profile.package.json'), sdk)
+  }
   if (updateModel) write(modelPatchPath(root, home, readStandaloneConfig(home).profile), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
 }
 export function initializeStandalone({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh', installAnchor = '/opt/dsh/apps/cli/package.json' } = {}) {

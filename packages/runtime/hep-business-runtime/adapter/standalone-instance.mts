@@ -8,7 +8,7 @@ import { isDeepStrictEqual, parseArgs, parseEnv } from 'node:util'
 import { DEFAULT_INSTANCE_START } from '../../../host/hep-context/contracts/environment-schema.ts'
 import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
 import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
-import { nativeStandaloneProfile, readNativeStandalonePaths } from './standalone/source.mts'
+import { nativeStandaloneProfile, readNativeStandalonePaths, type NativeStandalonePaths } from './standalone/source.mts'
 import { parseHarnessRuntime } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
@@ -250,35 +250,34 @@ function scratchFile(launch: Launch, directory: string, name: string) {
     ? assertTemporaryFile(launch.root, relative(launch.root, file), 'standalone') : file
 }
 
+function stageNativeProfile(launch: Launch, native: NativeStandalonePaths) {
+  const profile = standaloneHostProfile(launch)
+  for (const directory of [profile, join(profile, 'node_modules')]) {
+    ensureDirectory(launch.root, relative(launch.root, directory), 'standalone')
+    if (process.getuid?.() === 0) chownSync(directory, launch.uid, launch.gid)
+  }
+  // DSH 启动在运行目录规范化 Profile，随包资产按原路径只读装载。
+  writeOwned(launch, join(profile, 'package.json'), readFileSync(join(launch.harness, native.profileManifest), 'utf8'))
+  writeOwned(launch, join(profile, 'cordis.patch.yml'), readFileSync(join(launch.harness, native.profilePatch), 'utf8'))
+}
+
 function initializeState(launch: Launch) {
   const home = standaloneHostHome(launch)
   makeStateDirectory(home, launch)
   for (const directory of ['standalone', 'profiles', 'profiles/node_modules']) makeStateDirectory(join(home, directory), launch)
-  if (!launch.nativeHome) {
-    for (const directory of ['standalone/managed', 'standalone/presets']) makeStateDirectory(join(home, directory), launch)
-  }
-  if (launch.nativeHome) {
-    makeStateDirectory(join(home, 'standalone/native-bundle'), launch)
-    if (launch.nativeHome.home === 'dsh') {
-      for (const directory of [`profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]) {
-        makeStateDirectory(join(home, directory), launch)
-      }
-    }
-  }
   const seed = launch.seed ? join(launch.harness, launch.seed) : undefined
-  if (launch.nativeHome?.home === 'dsh-home') {
+  const native = launch.nativeHome
+  if (native?.home === 'dsh-home') {
+    makeStateDirectory(join(home, 'standalone/native-bundle'), launch)
     const { created, projectWorkspace } = initStandaloneWorkspace(launch.root, { seed })
     if (created && process.getuid?.() === 0) setInstallationOwner(projectWorkspace, launch)
-    const profile = standaloneHostProfile(launch)
-    for (const directory of [profile, join(profile, 'node_modules')]) {
-      ensureDirectory(launch.root, relative(launch.root, directory), 'standalone')
-      if (process.getuid?.() === 0) chownSync(directory, launch.uid, launch.gid)
-    }
-    // DSH 启动可以规范化 Profile 清单。写入发生在运行目录，随包资产从原路径只读装载。
-    writeOwned(launch, join(profile, 'package.json'), readFileSync(join(launch.harness, launch.nativeHome.profileManifest), 'utf8'))
-    writeOwned(launch, join(profile, 'cordis.patch.yml'), readFileSync(join(launch.harness, launch.nativeHome.profilePatch), 'utf8'))
+    stageNativeProfile(launch, native)
     return
   }
+  const directories = native
+    ? ['standalone/native-bundle', `profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]
+    : ['standalone/managed', 'standalone/presets']
+  for (const directory of directories) makeStateDirectory(join(home, directory), launch)
   if (!launch.writable && !launch.nativeHome) return
   initializeWorkspace(standaloneHostWorkspace(launch), seed, launch, join(launch.root, 'state'))
 }
