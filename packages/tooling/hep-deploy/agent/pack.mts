@@ -50,7 +50,8 @@ export function previewAgentPackage(input: AgentPackageInput) {
     try { localAvailable = inspectImage(selection.image.id).id === selection.image.id } catch { /* 仅有归档时由准备或打包执行实测。 */ }
     image = { id: selection.image.id,
       tag: selection.tag, fingerprint: selection.image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
-      arch: input.arch, warnings: selection.warnings, localAvailable, archiveAvailable: Boolean(selection.archive) }
+      arch: input.arch, warnings: selection.warnings, localAvailable, archiveAvailable: Boolean(selection.archive),
+      archiveSha256: selection.archiveSha256 }
     if (localAvailable) {
       try {
         assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { id: image.id, reuseDefault: !input.currentRuntime }, input.experimentId)

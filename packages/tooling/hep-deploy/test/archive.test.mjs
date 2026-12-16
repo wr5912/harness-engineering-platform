@@ -8,7 +8,7 @@ import { gzipSync } from 'node:zlib'
 import yauzl from '../platform-support/plugin/node_modules/yauzl/index.js'
 import { run, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries } from '../manifest.mts'
-import { bundlePaths } from '../bundle-layout.mts'
+import { bundlePaths, deployToolDirectory, deployToolLayout } from '../bundle-layout.mts'
 
 test('ZIP交付保留原生链接、空目录与Unix执行权限，并拒绝越界路径', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-zip-'))
@@ -91,6 +91,19 @@ test('ZIP外层安装直接解压并执行，摘要侧文件过期不阻止平�
   assert.equal(readFileSync(receipt, 'utf8'), 'install\n--port\n18552\n')
 })
 
+test('从不同工作目录生成的离线安装器字节一致', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-zip-installer-cwd-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const second = join(root, 'second')
+  mkdirSync(second)
+  const source = new URL('../fsutil.mts', import.meta.url).href
+  const script = `import { writeZipInstaller } from ${JSON.stringify(source)}
+writeZipInstaller(process.argv[1], 'agent')`
+  run(process.execPath, ['--input-type=module', '--eval', script, root], { cwd: process.cwd() })
+  run(process.execPath, ['--input-type=module', '--eval', script, second], { cwd: root })
+  assert.deepEqual(readFileSync(join(root, 'install.sh')), readFileSync(join(second, 'install.sh')))
+})
+
 test('ZIP 中的未压缩镜像内容变化时按原条目 CRC32 拒绝解包', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-zip-crc-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -119,9 +132,11 @@ test('无宿主 Node、Python 和 unzip 时用现有 bsdtar 装载独立包和�
     symlinkSync(path, join(outside, tool))
   }
   symlinkSync(bsdtar, join(outside, 'bsdtar'))
-  const temp = join(root, 'scratch-link')
-  mkdirSync(join(root, 'scratch'))
-  symlinkSync('scratch', temp, 'dir')
+  const parent = join(root, '.tmp', 'work')
+  const temp = join(parent, 'operation-archive-bsdtar')
+  const linked = join(parent, 'operation-archive-linked')
+  mkdirSync(temp, { recursive: true })
+  symlinkSync(temp, linked, 'dir')
   const env = { PATH: outside, TMPDIR: temp }
   const bundledNode = "#!/bin/sh\nexec '" + process.execPath + "' \"$@\"\n"
   for (const kind of ['agent', 'platform']) {
@@ -140,6 +155,11 @@ test('无宿主 Node、Python 和 unzip 时用现有 bsdtar 装载独立包和�
     zipCreate(source, archive)
     writeZipInstaller(root, kind)
     const args = kind === 'agent' ? ['--prefix=' + root + '/other install'] : ['--port', '18123']
+    const rejected = spawnSync(join(root, 'install.sh'), ['--archive', archive, ...args], {
+      encoding: 'utf8', env: { ...env, TMPDIR: linked },
+    })
+    assert.equal(rejected.status, 2)
+    assert.match(rejected.stderr, /安装暂存须使用当前账户拥有的实体目录/)
     const result = run(join(root, 'install.sh'), ['--archive', archive, ...args], { env })
     assert.deepEqual(result.trim().split('\n'), kind === 'agent' ? ['install', ...args] : args)
   }
@@ -156,7 +176,12 @@ test('完整包安装采用账户规范五仓路径，拒绝覆盖普通目录�
   mkdirSync(join(bundle, bundlePaths.data), { recursive: true })
   mkdirSync(join(bundle, bundlePaths.business), { recursive: true })
   writeFileSync(join(bundle, bundlePaths.program, 'asset'), 'current source')
-  const manifest = { schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64', commit: 'fixture' },
+  const deploy = join(bundle, bundlePaths.program, deployToolDirectory)
+  mkdirSync(deploy, { recursive: true })
+  writeFileSync(join(deploy, 'cli.mts'), 'export {}\n')
+  writeFileSync(join(deploy, 'install.sh'), '#!/bin/sh\n')
+  writeFileSync(join(deploy, 'package.json'), JSON.stringify({ name: '@harness-engineering-platform/hep-deploy' }))
+  const manifest = { schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64', commit: 'fixture', deployLayout: deployToolLayout },
     source: { home: root, programRoot: prefix, programOrigin: '/fixture/program.git', dataOrigin: '/fixture/data.git' }, data: { sensitive: false },
     workspace: { sourceRoot: root, repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
       .map(([name, path]) => ({ name, path, origin: `/fixture/${name}.git` })) }, runtime: {}, files: collectEntries(bundle) }

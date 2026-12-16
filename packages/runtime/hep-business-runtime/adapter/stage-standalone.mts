@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { retiredAggregateSpecifiers } from '../../../host/hep-context/contracts/plugin-retirement.ts'
 
@@ -24,8 +24,10 @@ export function stageStandalone(target: string, program = resolve(import.meta.di
   const adapter = join(program, 'packages/runtime/hep-business-runtime/adapter')
   const copy = (source: string, destination: string) => {
     if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error('缺少独立运行适配制品：' + source)
-    mkdirSync(dirname(join(target, destination)), { recursive: true })
-    copyFileSync(source, join(target, destination))
+    const file = join(target, destination)
+    mkdirSync(dirname(file), { recursive: true })
+    copyFileSync(source, file)
+    chmodSync(file, 0o644)
   }
   for (const name of runtimeFiles) {
     copy(name === standaloneKnowledgeFile ? knowledgeArtifact(program) : join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib', name), name)
@@ -42,5 +44,7 @@ export function stageStandalone(target: string, program = resolve(import.meta.di
     throw new Error('独立包的 Web 构建输出清单无效或缺少容器入口')
   }
   for (const name of ['build.outputs.json', ...files]) copy(join(web, name), join('web', name))
-  writeFileSync(join(target, 'package.json'), JSON.stringify({ private: true, type: 'module' }) + '\n')
+  const manifestPath = join(target, 'package.json')
+  writeFileSync(manifestPath, JSON.stringify({ private: true, type: 'module' }) + '\n', { mode: 0o644 })
+  chmodSync(manifestPath, 0o644)
 }

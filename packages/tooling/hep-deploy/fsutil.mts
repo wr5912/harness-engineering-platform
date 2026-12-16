@@ -184,7 +184,8 @@ export function writeZipInstaller(directory: string, kind: 'platform' | 'agent',
   if (!zipBootstrap) {
     const require = createRequire(programRoot ? join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json') : new URL('./platform-support/plugin/package.json', import.meta.url))
     const { buildSync } = require('esbuild')
-    zipBootstrap = buildSync({ entryPoints: [entry], bundle: true, platform: 'node', target: 'node24', format: 'esm', write: false,
+    // 固定模块路径的计算基准，确保迁移到其他工作目录后生成相同的安装器。
+    zipBootstrap = buildSync({ absWorkingDir: dirname(entry), entryPoints: [entry], bundle: true, platform: 'node', target: 'node24', format: 'esm', write: false,
       banner: { js: "import { createRequire as createZipRequire } from 'node:module'; const require = createZipRequire(import.meta.url);" },
     }).outputFiles[0].text
     zipBootstraps.set(entry, zipBootstrap!)

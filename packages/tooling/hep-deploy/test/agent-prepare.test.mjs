@@ -16,6 +16,7 @@ test('同一平台镜像的原始归档可再次登记，但重新归档的字�
   assert.notDeepEqual(readFileSync(replacement), readFileSync(original.path))
   assert.equal(retainPlatformRuntimeArchive(f.data, original, original.path).sha256, original.sha256)
   assert.throws(() => retainPlatformRuntimeArchive(f.data, original, replacement), /已登记的原始归档 SHA-256/)
+  assert.equal(previewAgentPackage(f.input).image.archiveSha256, original.sha256)
 
   const prepared = await prepareAgentResources(f.input)
   assert.equal(prepared.manifest.image.archiveSha256, original.sha256)
