@@ -9,8 +9,9 @@ import { promisify } from 'node:util'
 import { appliedPlatform, businessAgentsRoot, defaultAssetRoot, workspaceIdentity } from './plugin/src/workspace.ts'
 import {
   ownsLocalAddress, platformAddressArgs, platformBasePath, platformEntryProjectionPath, platformHttpPhase,
-  processBirth, publishPlatformEntry, validatePlatformEntryUrl,
+  processBirth, validatePlatformEntryUrl,
 } from './plugin/src/platform-entry.ts'
+import { publishPlatformEntry, writePlatformServiceRecord } from './service-records.mts'
 import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
@@ -108,12 +109,6 @@ function previousState(dataRoot: string): State | undefined {
     if (stored.programRoot === programRoot && stored.dataRoot === resolve(dataRoot)) return stored
   } catch { /* 首次启动没有历史记录。 */ }
 }
-function atomic(path: string, value: unknown) {
-  const temporary = `${path}.${process.pid}.tmp`
-  writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
-  renameSync(temporary, path)
-}
-
 function startupScratch(dataRoot: string) {
   let directory = realpathSync(dataRoot)
   for (const part of ['.tmp', 'work', 'operation-platform-start']) {
@@ -132,7 +127,7 @@ export { processBirth } from './plugin/src/platform-entry.ts'
 function recordPlatformReadiness(state: State, phase: 'running' | 'initializing') {
   if (phase === 'running') publishPlatformEntry(state.dataRoot, state.publicUrl ?? state.url)
   state.phase = phase
-  atomic(workspaceLocalPath(state.dataRoot, 'platform-service', 'state.json'), state)
+  writePlatformServiceRecord(state.dataRoot, workspaceLocalPath(state.dataRoot, 'platform-service', 'state.json'), state)
 }
 
 export function managedState(dataRoot: string, expectedProgram = programRoot): State | undefined {
@@ -402,12 +397,13 @@ function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) 
   }
   console.log(`平台自启动已启用：${unitPath}\n数据根：${resolve(dataRoot)}\n当前进程不会被重启`); return 0
 }
-async function lock(directory: string): Promise<() => void> {
+async function lock(assetRoot: string, directory: string): Promise<() => void> {
   mkdirSync(dirname(directory), { recursive: true })
   for (let attempt = 0; attempt < 600; attempt++) {
     try {
       mkdirSync(directory)
-      atomic(join(directory, 'owner.json'), { pid: process.pid, birth: processBirth(process.pid) })
+      try { writePlatformServiceRecord(assetRoot, join(directory, 'owner.json'), { pid: process.pid, birth: processBirth(process.pid) }) }
+      catch (error) { rmSync(directory, { recursive: true, force: true }); throw error }
       let released = false
       return () => { if (!released) { released = true; rmSync(directory, { recursive: true, force: true }) } }
     } catch (error) {
@@ -501,11 +497,11 @@ export async function restoreManagedProcess(original: State, command: string[], 
     || environment.DSH_HOME !== managerHome(original.dataRoot, environment) || !isAbsolute(environment.HOME ?? '')) throw new Error('原平台启动身份不完整，未执行恢复')
   const autostartService = selectedAutostartService(original.dataRoot)
   if (serviceOwner(original.dataRoot) && !insideService(autostartService)) {
-    atomic(workspaceLocalPath(original.dataRoot, 'platform-service', 'state.json'), original)
+    writePlatformServiceRecord(original.dataRoot, workspaceLocalPath(original.dataRoot, 'platform-service', 'state.json'), original)
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
     return waitForService(original.dataRoot, timeout, timeoutMs !== undefined)
   }
-  const service = workspaceLocalPath(original.dataRoot, 'platform-service'), unlock = await lock(join(service, 'operation.lock'))
+  const service = workspaceLocalPath(original.dataRoot, 'platform-service'), unlock = await lock(original.dataRoot, join(service, 'operation.lock'))
   try {
     if (managedState(original.dataRoot, original.programRoot)) throw new Error('平台已有受管进程，未覆盖恢复')
     const fd = openSync(original.log, 'a', 0o600)
@@ -516,7 +512,7 @@ export async function restoreManagedProcess(original: State, command: string[], 
     const birth = child.pid && processBirth(child.pid)
     if (!child.pid || !birth) throw new Error(`原平台命令无法启动，恢复未确认；日志：${original.log}`)
     const state = { ...original, pid: child.pid, birth, phase: 'starting' }
-    atomic(join(service, 'state.json'), state)
+    writePlatformServiceRecord(original.dataRoot, join(service, 'state.json'), state)
     const checkProcess = () => {
       if (failure || processBirth(state.pid) !== state.birth) throw new Error(`原平台启动失败；日志：${state.log}`)
     }
@@ -726,7 +722,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     if (command === 'restart') { systemctl(['stop', autostartService]); await stop(dataRoot) }
     mkdirSync(service, { recursive: true })
-    if (overrides.length && !flags.has('--save')) atomic(join(startupScratch(dataRoot), 'next-start-env.json'), overrides)
+    if (overrides.length && !flags.has('--save')) writePlatformServiceRecord(dataRoot, join(startupScratch(dataRoot), 'next-start-env.json'), overrides)
     else rmSync(requestPath, { force: true })
     rmSync(join(service, 'explicit-stop'), { force: true })
     try { systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService]) }
@@ -735,7 +731,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     console.log(`平台已启动（systemd）：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：journalctl --user -u ${autostartService}`)
     return 0
   }
-  const unlock = await lock(join(service, 'operation.lock'))
+  const unlock = await lock(dataRoot, join(service, 'operation.lock'))
   try {
     let startup: Awaited<ReturnType<typeof checkStart>> | undefined
     if (command === 'restart') {
@@ -786,7 +782,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     child.on('error', error => { failure = error })
     const exited = new Promise<number>(resolveExit => child.on('exit', (code, signal) => {
       const exit = { at: new Date().toISOString(), pid: child.pid, code, signal, owner: insideService(autostartService) ? 'systemd' : 'direct' }
-      atomic(join(service, 'last-exit.json'), exit)
+      writePlatformServiceRecord(dataRoot, join(service, 'last-exit.json'), exit)
       console.error(`平台子进程退出：${JSON.stringify(exit)}`)
       resolveExit(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1))
     }))
@@ -802,7 +798,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const birth = child.pid && processBirth(child.pid)
     if (!birth) return await failStart()
     const state: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log, phase: 'starting', detached: true, nodeHeapMb }
-    atomic(join(service, 'state.json'), state)
+    writePlatformServiceRecord(dataRoot, join(service, 'state.json'), state)
     const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
     const sigint = () => forward('SIGINT'), sigterm = () => forward('SIGTERM')
     process.on('SIGINT', sigint); process.on('SIGTERM', sigterm)

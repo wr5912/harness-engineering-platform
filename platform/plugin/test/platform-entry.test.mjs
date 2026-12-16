@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync, chmodSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -11,7 +11,8 @@ import { platformEntryUrl, platformGroupUrl, platformSourceUrl } from '../src/bu
 import { validateBusinessGateway } from '../src/business-control/configuration.ts'
 import { prepareBusinessRuntimeFile } from '../src/business-control/secret-file.ts'
 import { effectiveBusinessAccess, platformAddressArgs } from '../src/business-control/runtime-address.ts'
-import { bindPlatformEntry, bindPlatformEntryProjection, platformEntryProjectionPath, processBirth, publishPlatformEntry, runningPlatformEntry } from '../src/platform-entry.ts'
+import { bindPlatformEntry, bindPlatformEntryProjection, platformEntryProjectionPath, processBirth, runningPlatformEntry } from '../src/platform-entry.ts'
+import { publishPlatformEntry } from '../../service-records.mts'
 import { defaultProgramRoot } from '../../paths.mts'
 
 test('原生启动和明确恢复使用已解析的监听和公开地址', () => {
@@ -115,6 +116,13 @@ test('容器读取当前工作区的只读投影，原子换地址后下一次�
   bindPlatformEntryProjection(root, workspaceId)
   assert.throws(() => platformEntryUrl(root), /入口不可用/)
   publishPlatformEntry(root, 'http://platform.example/hep/')
+  const scratch = join(root, '.tmp/work')
+  assert.deepEqual(readdirSync(scratch), [])
+  rmSync(scratch, { recursive: true })
+  symlinkSync(dirname(path), scratch)
+  assert.throws(() => publishPlatformEntry(root, 'http://other.example/hep/'), /暂存路径须为实体目录/)
+  assert.equal(platformGroupUrl(root, 'ops'), 'http://platform.example/hep/mcp/groups/ops/v2')
+  rmSync(scratch)
   assert.equal(statSync(dirname(path)).mode & 0o777, 0o711)
   assert.equal(statSync(path).mode & 0o777, 0o644)
   assert.equal(statSync(dirname(dirname(path))).mode & 0o777, 0o700)

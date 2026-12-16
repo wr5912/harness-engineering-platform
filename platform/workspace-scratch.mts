@@ -1,7 +1,8 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed' | 'check-records' | 'check-quality' | 'check-baseline'
+type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed'
+  | 'check-records' | 'check-quality' | 'check-baseline' | 'platform-state'
 
 export function createWorkspaceOperation(root: string, operation: Operation, destination?: string): string {
   let directory = realpathSync(root)

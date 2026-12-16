@@ -2,11 +2,10 @@ import { execFile, spawnSync } from 'node:child_process'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { promisify } from 'node:util'
-import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { defaultProgramRoot, isSitePath, workspaceLocalPath } from '../../paths.mts'
-import { workspaceConfigPath, workspaceIdentity } from './workspace.ts'
+import { workspaceConfigPath } from './workspace.ts'
 
 export type PlatformStartup = { fallback: string; publicUrl?: string; host?: string }
 type RuntimeAddress = { entry: string; host?: string }
@@ -106,44 +105,6 @@ export function processBirth(pid: number): string | undefined {
 
 export function platformEntryProjectionPath(assetRoot: string): string {
   return workspaceLocalPath(assetRoot, 'platform-service', 'public', 'entry.json')
-}
-
-export function preparePlatformEntryProjection(assetRoot: string): string {
-  const path = platformEntryProjectionPath(assetRoot)
-  const directory = dirname(path)
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  // 容器只挂载这一级目录，任何运行 UID 都可以读取已知的公开入口文件。
-  chmodSync(directory, 0o711)
-  return path
-}
-
-function writeRuntimeRecord(path: string, value: unknown, mode = 0o600): void {
-  const temporary = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-    chmodSync(temporary, mode)
-    renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
-}
-
-export function publishPlatformEntry(assetRoot: string, publicUrl: string): void {
-  const path = preparePlatformEntryProjection(assetRoot)
-  writeRuntimeRecord(path, {
-    schemaVersion: 1,
-    workspaceId: workspaceIdentity(assetRoot).id,
-    publicUrl: validatePlatformEntryUrl(assetRoot, publicUrl),
-  }, 0o644)
-}
-
-/** 浏览器初始化时启动器已交还终端；由完成原生 Web 装载的同一进程确认入口。 */
-export function finishPlatformBootstrap(assetRoot: string, publicUrl: string): void {
-  const path = workspaceLocalPath(assetRoot, 'platform-service', 'state.json')
-  if (!existsSync(path)) return
-  const state = JSON.parse(readFileSync(path, 'utf8'))
-  if (state.phase !== 'initializing' || state.dataRoot !== resolve(assetRoot) || state.programRoot !== defaultProgramRoot()
-    || state.pid !== process.pid || !state.birth || state.birth !== processBirth(process.pid)) return
-  publishPlatformEntry(assetRoot, publicUrl)
-  writeRuntimeRecord(path, { ...state, phase: 'running', publicUrl })
 }
 
 export function bindPlatformEntry(assetRoot: string, entry: string, host?: string): void {
