@@ -196,8 +196,11 @@ function removeCandidate(root: string, candidate: Candidate, verifyRoot: () => v
   if (path !== pending) {
     if (lstatSync(pending, { throwIfNoEntry: false })) return 'retry_pending'
     renameSync(path, pending)
-    if (taskMounts(root).some(mount => mount === root || pathsUnder(mount, pending))) return 'mount'
   }
+  verifyRoot()
+  const queued = lstatSync(directory(pending))
+  if (queued.dev !== device || queued.ino !== inode) return 'changed'
+  if (taskMounts(root).some(mount => mount === root || pathsUnder(mount, pending))) return 'mount'
   assertManagerTaskEntries(pending, true)
   rmSync(pending, { recursive: true })
 }
