@@ -393,7 +393,7 @@ test('纯代码工作流拒绝infer，保留失败图且不准备任何模型请
 })
 
 function codeOnlyFixture(t, run, renderResult, hybrid) {
-  const f = nativeFixture(t), hooks = new Map(), adapters = new Map(), titles = []
+  const f = nativeFixture(t), hooks = new Map(), adapters = new Map()
   const selectedPresets = new Map(), modelSelections = new Map(), created = new Set()
   const ordinary = { provider: 'remote', model: 'remote' }
   const events = [], agent = { ...f.agent, session: { id: 'workflow-session', header: { agentPreset: 'code-preset' }, snapshotEvents: () => events } }
@@ -405,7 +405,7 @@ function codeOnlyFixture(t, run, renderResult, hybrid) {
     } } : undefined },
     llm: { registerAdapter(providers, adapter) { for (const provider of providers) adapters.set(provider, adapter) },
       prepareCall: hybrid?.prepareCall ?? (() => assert.fail('纯代码回合不能使用远程模型服务')) },
-    sessionTitle: { register(provider) { titles.push(provider) } },
+    sessionTitle: { register() { assert.fail('会话标题使用 Profile 已登记的原生提供方') } },
   }
   const registerAgent = hybrid ? registerHybridWorkflowAgent : registerCodeOnlyWorkflowAgent
   registerAgent(registration, { presetId: 'code-preset', renderResult, ...(hybrid ? { modelRoles } : {}), workflow: defineWorkflow({ id: 'code-test', toolName: 'code_test', description: '业务图',
@@ -456,7 +456,7 @@ function codeOnlyFixture(t, run, renderResult, hybrid) {
     events.push({ type: 'assistant/message', data: { turn, message: { role: 'assistant', source: { kind: 'model',
       provider: response.route.provider, model: response.route.model }, content: [{ type: 'text', text: response.text }] } } })
   }
-  return { ...f, agent, hooks, hook, events, titles, adapters, selectedPresets, modelSelections, init, enter, enterMessages, commitReply, stream, execute }
+  return { ...f, agent, hooks, hook, events, adapters, selectedPresets, modelSelections, init, enter, enterMessages, commitReply, stream, execute }
 }
 
 test('原生工作流只读回同会话、同制品且上一轮成功的轨迹', async t => {
@@ -837,9 +837,6 @@ test('纯代码原生回合将当前输入交给LangGraph和真实工具，再�
   assert.equal(final.text, '台账：asset-0001')
   assert.equal(final.chunks.at(-1).reason.kind, 'stop')
   assert.equal((await f.stream(1)).chunks.some(chunk => chunk.blockType === 'tool-call'), false)
-  const title = await f.titles[0].generate({ messages: [{ seq: 7, text: '请读取台账' }], signal: new AbortController().signal })
-  assert.deepEqual(title, { title: '请读取台账', messageSeqs: [7] })
-  assert.equal(Object.hasOwn(title, 'model'), false)
 })
 
 for (const mode of ['code-only', 'hybrid']) test(`${mode}：原生大结果落盘后按同一回执回复并支持恢复，失败图不伪装成功`, async t => {

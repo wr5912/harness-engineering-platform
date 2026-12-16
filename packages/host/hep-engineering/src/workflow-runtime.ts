@@ -536,15 +536,6 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
       }
     },
   })
-  ctx.sessionTitle.register({
-    id: codeOnly ? 'harness-code-only-title' : 'harness-hybrid-title', automatic: 'first-prompt',
-    async generate(request: any) {
-      request.signal.throwIfAborted()
-      const first = request.messages[0]
-      if (!first) throw new Error(`${label}标题缺少用户输入`)
-      return { title: [...first.text.replace(/\s+/g, ' ').trim()].slice(0, 32).join(''), messageSeqs: [first.seq] }
-    },
-  })
   ctx.on('session/event', (session: any, event: any) => {
     if (event.type === 'turn/end' && turns.get(session.id)?.turn === event.data.turn) turns.delete(session.id)
   })
