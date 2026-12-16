@@ -263,6 +263,8 @@
         "harness/dsh-home/profiles/web/node_modules": "Web Profile 依赖",
         "harness/dsh-home/profiles/sdk/node_modules": "SDK Profile 依赖",
         "harness/dsh-home/standalone": "独立启动器运行设置与装载派生文件",
+        "harness/dsh-home/standalone/profile": "独立实例装载的可写 Profile 副本",
+        "harness/dsh-home/standalone/profile/node_modules": "独立运行 Profile 依赖",
         "config/seed": "独立实例初始化",
         "runtime": "独立运行组件",
         "images": "离线镜像介质",

@@ -107,13 +107,8 @@ function prepareNativeAssets(root: string, home: string, native?: NativeStandalo
   }
   const contract = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
   if (contract) {
-    const prepared = join(home, 'standalone/.preset-build')
-    rmSync(prepared, { recursive: true, force: true })
-    projectHarnessPresets(nativeRoot(root), prepared, contract)
-    mkdirSync(presets, { recursive: true })
-    for (const name of readdirSync(presets)) rmSync(join(presets, name), { recursive: true, force: true })
-    cpSync(prepared, presets, { recursive: true })
-    rmSync(prepared, { recursive: true, force: true })
+    rmSync(presets, { recursive: true, force: true })
+    projectHarnessPresets(nativeRoot(root), presets, contract)
   } else if (!native) project(nativeDsh(root, 'presets'), presets)
 }
 function prepareSdkExample(root: string, home: string) {

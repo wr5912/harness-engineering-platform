@@ -2,7 +2,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { collectEntries, writeChecksums } from '../../manifest.mts'
-import { assertCandidatePath } from '../../../../host/hep-assets/contracts/candidate-path.ts'
+import { assertCandidateFile } from '../../../../host/hep-assets/contracts/candidate-path.ts'
 import { authoredHarnessFiles } from '../../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/contracts/config-lock.ts'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
@@ -72,7 +72,7 @@ function refreshNativeHarness(root: string, programRoot: string, snapshot: Agent
     copyNativeHarness(snapshot, prepared)
     const files = nativeHome ? authoredHarnessFiles(stagedHarness) : []
     const previous = nativeHome ? new Set((authored.length ? authored : authoredHarnessFiles(harnessRoot)).map(file => {
-      assertCandidatePath(harnessRoot, file.sourcePath)
+      assertCandidateFile(harnessRoot, file.sourcePath)
       return 'harness/' + file.sourcePath
     })) : new Set(['harness'])
     const next = nativeHome ? files.map(file => file.path) : ['harness']

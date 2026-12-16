@@ -2,7 +2,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { sha256 as fileDigest } from '../../../host/hep-assets/contracts/asset-files.ts'
-import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
+import { assertCandidateFile, assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
+import { nativeHarnessHome } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { installedHarnessSnapshot } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import type { InstanceProviderBindings } from '../../../host/hep-business-control/contracts/contract.ts'
 import { nativeMcpGroupIds } from '../../../host/hep-business-control/contracts/runtime-transport.ts'
@@ -11,6 +12,7 @@ import { parseStrictJson, readStrictJson } from '../../../host/hep-context/contr
 import { parseHarnessProfile } from '../../../host/hep-mcp/contracts/harness-connections.ts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations, sdkNativeMcpGroupDeclarations } from './managed-mcp-seed.mts'
 import { verifyStandaloneSdkAdapter, type StandaloneSdkAdapterRecord } from './standalone-sdk-adapter.mts'
+import { nativeStandalonePaths } from './standalone/source.mts'
 
 export interface StandaloneSdkRegistration {
   schemaVersion: 1
@@ -129,7 +131,7 @@ function verifyBundledHarness(root: string, effectiveHarness: string, expectedDi
   let paths: { sourcePath: string }[] | undefined
   if (authored !== undefined) {
     if (!Array.isArray(authored) || !authored.length || authored.some(entry => !object(entry) || typeof entry.sourcePath !== 'string'
-      || lstatSync(assertCandidatePath(bundled, entry.sourcePath)).nlink !== 1)) {
+      || lstatSync(assertCandidateFile(bundled, entry.sourcePath)).nlink !== 1)) {
       throw new Error('受控独立 SDK 的冻结 Harness 清单无效')
     }
     paths = authored
@@ -162,26 +164,38 @@ function profileRows(value: unknown, seen = new Set<unknown>()): Record<string, 
   })
 }
 
-function selectedProfilePath(harness: unknown, paths: unknown) {
+function frozenProfilePatches(harness: unknown, paths: unknown) {
   if (!object(harness)) throw new Error('独立 SDK 冻结 Harness 的装载声明无效')
-  const declared = object(harness.loadable_assets) ? harness.loadable_assets.profile_patch : undefined
+  const assets = object(harness.loadable_assets) ? harness.loadable_assets : undefined
+  const home = nativeHarnessHome(harness.schema_version)
+  if (home) {
+    const native = nativeStandalonePaths('sdk', home)
+    if (assets?.home !== home || assets?.profile !== 'sdk' || !object(paths) || paths.home !== `harness/${home}`
+      || paths.profileManifest !== `harness/${native.profileManifest}` || paths.profilePatch !== `harness/${native.bundlePatch}`) {
+      throw new Error('独立 SDK 冻结 Harness 的原生 Profile 路径与安装清单不符')
+    }
+    return [native.bundlePatch, native.profilePatch].map(path => ({ path, required: true }))
+  }
+  const declared = assets?.profile_patch
   const manifestPatch = object(paths) ? paths.profilePatch : undefined
   const manifestPrefix = 'harness/dsh/managed/'
   if ((declared !== undefined && (typeof declared !== 'string' || manifestPatch !== `harness/${declared}`))
     || (manifestPatch !== undefined && (typeof manifestPatch !== 'string' || !manifestPatch.startsWith(manifestPrefix)))) {
     throw new Error('独立 SDK 冻结 Harness 的 Profile 路径与安装清单不符')
   }
-  if (typeof manifestPatch === 'string') return manifestPatch.slice('harness/'.length)
+  const selected = typeof manifestPatch === 'string' ? manifestPatch.slice('harness/'.length) : undefined
+  const seed = 'dsh/managed/web-profile.seed.patch.yml'
+  const profiles = [{ path: seed, required: selected === seed }]
+  if (selected && selected !== seed) profiles.push({ path: selected, required: true })
+  return profiles
 }
 
 function verifyNativeMcpGroups(readProfile: ReturnType<typeof verifyBundledHarness>, paths: unknown, expected: string[]) {
-  const selected = selectedProfilePath(readProfile('harness.yaml'), paths)
-  const seed = 'dsh/managed/web-profile.seed.patch.yml'
-  const profiles = selected === undefined || selected === seed ? [seed] : [seed, selected]
-  const rows = profiles.flatMap(path => {
+  const profiles = frozenProfilePatches(readProfile('harness.yaml'), paths)
+  const rows = profiles.flatMap(({ path, required }) => {
     const profile = readProfile(path)
     if (profile !== undefined) return profileRows(profile ?? [])
-    if (path === selected) throw new Error('独立 SDK 冻结 Harness 缺少所选 Profile')
+    if (required) throw new Error('独立 SDK 冻结 Harness 缺少所选 Profile')
     return []
   })
   const managers = managedMcpDeclarations(rows)
