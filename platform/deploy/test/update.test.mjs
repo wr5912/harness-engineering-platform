@@ -109,11 +109,27 @@ test('已有在途对象时构建核对差异，需要重启则拒绝应用，�
   assert.deepEqual(preview.events, [])
 })
 
-test('构建后再次发现任务时保留stage和live，不执行停止', async t => {
-  const f = fixture(t, { afterBuildBusy: [{ kind: 'sdk', id: 'sdk-1', state: 'starting' }] })
-  const report = await updatePlatform(f.options, f.services)
-  assert.equal(report.status, 'busy'); assert.ok(existsSync(report.stage)); assert.deepEqual(f.events, ['build'])
-  assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.equal(JSON.parse(readFileSync(report.receipt)).status, 'busy')
+test('更新从程序仓暂存应用制品，在持久目录保存回执与构建日志', async t => {
+  for (const busy of [false, true]) {
+    const f = fixture(t, { afterBuildBusy: busy ? [{ kind: 'sdk', id: 'sdk-1', state: 'starting' }] : [] })
+    const build = f.services.build
+    let stage
+    f.services.build = async (...args) => {
+      stage = args[1]
+      writeFileSync(join(args[3], 'build.log'), 'fixture diagnostics')
+      return build(...args)
+    }
+    const report = await updatePlatform(f.options, f.services)
+    assert.equal(report.status, busy ? 'busy' : 'applied')
+    assert.deepEqual(f.events, busy ? ['build'] : ['build', 'stop', 'start', 'verify'])
+    assert.equal(readFileSync(f.live, 'utf8'), busy ? 'old-code' : 'new-code')
+    assert.ok(stage.startsWith(join(f.programRoot, '.tmp/work/operation-platform-update-')))
+    assert.ok(report.stage.startsWith(join(f.programRoot, '.hep/state/platform-updates/')))
+    assert.equal(readFileSync(join(report.stage, 'build.log'), 'utf8'), 'fixture diagnostics')
+    assert.equal(existsSync(join(report.stage, 'new.js')), false)
+    assert.equal(existsSync(stage), busy)
+    assert.equal(JSON.parse(readFileSync(report.receipt)).scratch, busy ? stage : undefined)
+  }
 })
 
 test('明确允许中断会话时重载并保留在途清单，业务任务仍阻止重载', async t => {

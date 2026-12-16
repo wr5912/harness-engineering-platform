@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner } from '../lifecycle.mts'
 import { workspaceIdentity, instanceContainerName, workspaceLocalPath, workspaceOwnsCwd, workspaceOwnsInstance, mcpLocalPath } from '../plugin/src/workspace.ts'
 import { managerHome } from '../manager-home.mts'
-import { createWorkspaceOperation, workspaceScratchDirectory } from '../workspace-scratch.mts'
+import { createWorkspaceOperation, platformUpdateRecordDirectory, workspaceScratchDirectory } from '../workspace-scratch.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { redactText } from '../plugin/src/redact.ts'
 import { readInstanceRegistration } from '../store/registration.mts'
@@ -31,7 +31,7 @@ export type UpdateInspection = {
 export type UpdateEntry = { source: string; target: string }
 export interface UpdateServices {
   inspect(options: UpdateOptions): Promise<UpdateInspection>
-  build(options: UpdateOptions, stage: string, inspection: UpdateInspection): Promise<UpdateEntry[]>
+  build(options: UpdateOptions, stage: string, inspection: UpdateInspection, record: string): Promise<UpdateEntry[]>
   prepareMcpManagerReload?(options: UpdateOptions, inspection: UpdateInspection): Promise<() => Promise<void>>
   lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection): Promise<void>
   verify(options: UpdateOptions): Promise<UpdateInspection>
@@ -42,8 +42,10 @@ export type UpdateReport = {
   artifact?: { target: string; baseSha256: string; candidateSha256: string; appliedSha256?: string }
   activityChecked?: false
   extensionArtifact?: ExtensionPlan['identity'] & { loadedDigest?: string; readyTimeoutMs: number }
-  changed: string[]; stage?: string; receipt?: string; error?: string; recovery?: 'verified' | 'unknown'
+  changed: string[]; stage?: string; scratch?: string; receipt?: string; error?: string; recovery?: 'verified' | 'unknown'
+  cleanupWarnings?: { directory: string; reason: string }[]
 }
+type UpdateBackup = { target: string; path: string; mode: number; existed: boolean; workspaceRoot: string }
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const sha = (path: string) => existsSync(path) ? hash(readFileSync(path)) : null
@@ -64,6 +66,46 @@ function atomic(workspaceRoot: string, path: string, value: string | Uint8Array,
     renameSync(temporary, path)
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
+
+function cleanupUpdateStage(stage: string): NonNullable<UpdateReport['cleanupWarnings']> {
+  const warnings: NonNullable<UpdateReport['cleanupWarnings']> = []
+  try {
+    if (!lstatSync(stage).isDirectory() || realpathSync(stage) !== stage) {
+      return [{ directory: stage, reason: '暂存路径已变更，原样保留' }]
+    }
+    for (const directory of readdirSync(stage)) {
+      const path = join(stage, directory)
+      try {
+        const entry = lstatSync(path, { throwIfNoEntry: false })
+        if (entry?.isDirectory() || entry?.isFile()) rmSync(path, { recursive: entry.isDirectory(), force: true })
+        else if (entry) warnings.push({ directory, reason: '路径已不是普通目录或文件，原样保留' })
+      } catch (error) {
+        warnings.push({ directory, reason: (error as NodeJS.ErrnoException).code ?? '清理暂存内容失败' })
+      }
+    }
+    if (!warnings.length) rmdirSync(stage)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      warnings.push({ directory: stage, reason: (error as NodeJS.ErrnoException).code ?? '清理暂存目录失败' })
+    }
+  }
+  return warnings
+}
+
+function finishUpdate(stage: string | undefined, lock: string, report: UpdateReport) {
+  try {
+    if (!report.stage) return
+    if (stage) report.scratch = stage
+    if (stage && (report.status === 'applied' || report.status === 'unchanged' || report.recovery === 'verified')) {
+      const warnings = cleanupUpdateStage(stage)
+      if (warnings.length) report.cleanupWarnings = warnings
+      else delete report.scratch
+    }
+    report.receipt = join(report.stage, 'receipt.json')
+    writeFileSync(report.receipt, JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+  } finally { rmSync(lock, { recursive: true, force: true }) }
+}
+
 function files(path: string): string[] {
   if (!existsSync(path)) return []
   const stat = lstatSync(path)
@@ -321,14 +363,16 @@ async function inspect(options: UpdateOptions): Promise<UpdateInspection> {
   }
   return { state, workspaceId, environment, command, pendingActivation, ...prepared, busy: await readUpdateActivity(options, state, workspaceId) }
 }
-async function build(options: UpdateOptions, stage: string, inspection: UpdateInspection): Promise<UpdateEntry[]> {
-  const output = join(stage, 'artifacts'), environment = { ...inspection.environment, HEP_OFFLINE: '1' }
+async function build(options: UpdateOptions, stage: string, inspection: UpdateInspection, record: string): Promise<UpdateEntry[]> {
+  const output = join(stage, 'artifacts')
+  const stageEnvironment = { ...inspection.environment, TMPDIR: stage, TMP: stage, TEMP: stage }
+  const environment = { ...stageEnvironment, HEP_OFFLINE: '1' }
   const selected = scopedTarget(options)
   if (options.preparedArtifact && selected) {
     const source = join(output, basename(selected))
     mkdirSync(output, { recursive: true })
     writeFileSync(source, readFileSync(options.preparedArtifact.path))
-    command(process.execPath, ['--check', source], { cwd: options.programRoot, env: environment, log: join(stage, 'build.log') })
+    command(process.execPath, ['--check', source], { cwd: options.programRoot, env: environment, log: join(record, 'build.log') })
     return [{ source, target: selected }]
   }
   const requirements = join(options.programRoot, 'platform/mcp/lfx/requirements.txt')
@@ -336,22 +380,22 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
     const directory = workspaceLocalPath(options.programRoot, 'lfx', sha(requirements)!)
     const python = join(directory, 'bin/python'), ready = join(directory, '.ready')
     if (!existsSync(ready)) {
-      command('uv', ['venv', '--python', '3.12', directory], { cwd: options.programRoot, env: inspection.environment, log: join(stage, 'lfx-venv.log'), timeout: 300_000 })
-      command('uv', ['pip', 'sync', '--python', python, requirements], { cwd: options.programRoot, env: inspection.environment, log: join(stage, 'lfx-dependencies.log'), timeout: 300_000 })
-      command(python, ['-c', 'from importlib.metadata import version; assert version("lfx") == "1.13.1"; import hep_lfx'], { cwd: join(options.programRoot, 'platform/mcp/lfx'), env: inspection.environment, log: join(stage, 'lfx-check.log') })
+      command('uv', ['venv', '--python', '3.12', directory], { cwd: options.programRoot, env: stageEnvironment, log: join(record, 'lfx-venv.log'), timeout: 300_000 })
+      command('uv', ['pip', 'sync', '--python', python, requirements], { cwd: options.programRoot, env: stageEnvironment, log: join(record, 'lfx-dependencies.log'), timeout: 300_000 })
+      command(python, ['-c', 'from importlib.metadata import version; assert version("lfx") == "1.13.1"; import hep_lfx'], { cwd: join(options.programRoot, 'platform/mcp/lfx'), env: stageEnvironment, log: join(record, 'lfx-check.log') })
       writeFileSync(ready, sha(requirements)!)
     }
   }
   const buildOptions = ['build.mjs', '--out-dir', output]
   if (options.clientOnly) buildOptions.push('--client-only')
   if (options.managementOnly) buildOptions.push('--management-only')
-  command(process.execPath, buildOptions, { cwd: join(options.programRoot, 'platform/plugin'), env: environment, log: join(stage, 'build.log'), timeout: 300_000 })
+  command(process.execPath, buildOptions, { cwd: join(options.programRoot, 'platform/plugin'), env: environment, log: join(record, 'build.log'), timeout: 300_000 })
   if (options.clientOnly) {
     const source = join(output, 'client.js')
     if (!existsSync(source)) throw new Error('平台客户端构建产物缺失，未应用')
     return [{ source, target: join(options.programRoot, 'platform/plugin/lib/client.js') }]
   }
-  for (const extension of inspection.extensions ?? []) if (!existsSync(join(extension.output, 'plugin.js'))) command(process.execPath, [extension.entry], { cwd: options.programRoot, env: environment, log: join(stage, `extension-${hash(extension.entry).slice(0, 10)}.log`) })
+  for (const extension of inspection.extensions ?? []) if (!existsSync(join(extension.output, 'plugin.js'))) command(process.execPath, [extension.entry], { cwd: options.programRoot, env: environment, log: join(record, `extension-${hash(extension.entry).slice(0, 10)}.log`) })
   const entries: UpdateEntry[] = []
   for (const file of files(output)) {
     const path = relative(output, file)
@@ -380,7 +424,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
   const node = inspection.environment.HEP_NODE || inspection.command?.[0] || process.execPath
   const prepare = "import { pathToFileURL } from 'node:url'; const { preparePlatformBusinessBuilds } = await import(pathToFileURL(process.argv[1]).href); await preparePlatformBusinessBuilds(process.argv[2], {}, { offline: true });"
   command(node, ['--input-type=module', '--eval', prepare, join(options.programRoot, 'platform/deploy/business-build.mts'), options.dataRoot],
-    { cwd: options.programRoot, env: environment, log: join(stage, 'business-build.log'), timeout: 300_000 })
+    { cwd: options.programRoot, env: environment, log: join(record, 'business-build.log'), timeout: 300_000 })
   return entries
 }
 async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection) {
@@ -478,8 +522,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if ((extensionPlan ? observed.busy.some(isBlocking) : observed.busy.length) && (!target || mcpManagerUpdate)) report.status = 'busy'
     return report
   }
-  const base = workspaceLocalPath(options.programRoot, 'platform-updates'), lock = join(base, 'update.lock')
-  mkdirSync(base, { recursive: true, mode: 0o700 })
+  const base = platformUpdateRecordDirectory(options.programRoot), lock = join(base, 'update.lock')
   try { mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) })) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
@@ -488,11 +531,11 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if (!stale) throw new Error('另一个平台更新仍在执行，请稍后重试')
     rmSync(lock, { recursive: true }); return updatePlatform(input, services)
   }
-  const stage = join(base, randomUUID()); mkdirSync(stage, { mode: 0o700 }); report.stage = stage
+  const record = join(base, randomUUID())
+  let scratch: string | undefined
   let stopped = false, applied = false
   let reloadMcpManager: (() => Promise<void>) | undefined
-  const backups: Array<{ target: string; path: string; mode: number; existed: boolean }> = []
-  const workspaceRoot = extensionPlan ? options.dataRoot : options.programRoot
+  const backups: UpdateBackup[] = []
   const writtenBusinessTargets = new Set<string>()
   const verifyApplication = async () => {
     const verified = await services.verify(options)
@@ -503,12 +546,16 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     return verified
   }
   try {
+    mkdirSync(record, { mode: 0o700 })
+    report.stage = record
+    const stage = createWorkspaceOperation(extensionPlan ? options.dataRoot : options.programRoot, 'platform-update')
+    scratch = stage
     const source = sourceSnapshot(options), live = liveSnapshot(options, businessPaths)
     const sourcesMatch = () => businessPlan ? matchesBusinessSource() : sourceSnapshot(options) === source
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
     if (target && expectedBase && live[target] !== expectedBase) throw new Error(baseError)
     if (businessPlan && (!sameSnapshot(live, businessPlan.before) || !matchesBusinessSource())) throw new Error('指定业务 Runtime 制品或依赖投影在准备期间变化，未应用')
-    const entries = extensionPlan ? stageWorkspaceExtension(extensionPlan, stage) : await services.build(options, stage, observed)
+    const entries = extensionPlan ? stageWorkspaceExtension(extensionPlan, stage) : await services.build(options, stage, observed, record)
     if (options.managementOnly) validateManagementArtifacts(options.programRoot, entries)
     if (target && entries.some(entry => entry.target !== target)) throw new Error(`仅${artifactLabel.trim()}更新包含其他目标，未应用`)
     if (artifact && !extensionPlan && (entries.length !== 1 || !existsSync(entries[0].source))) throw new Error('定向更新需要一个有效构建制品，未应用')
@@ -541,14 +588,15 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     }
     report.activation = businessRuntime ? 'next-instance-reload' : clientOnly || reloadMcpManager ? 'native-hmr' : workerOnly ? 'next-sdk-operation' : 'managed-restart'
     for (const [index, entry] of changed.entries()) {
-      const existed = existsSync(entry.target), path = join(stage, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
+      const existed = existsSync(entry.target), path = join(record, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
+      const workspaceRoot = extensionPlan || [observed.overlay?.path, observed.userPatch?.path].includes(entry.target) ? options.dataRoot : options.programRoot
       let parent = dirname(entry.target)
       while (!existsSync(parent)) parent = dirname(parent)
       if (statSync(parent).dev !== statSync(workspaceScratchDirectory(workspaceRoot)).dev) {
         throw new Error(`更新目标与所属工作区 .tmp 必须位于同一文件系统：${entry.target}`)
       }
       if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }
-      backups.push({ target: entry.target, path, mode, existed })
+      backups.push({ target: entry.target, path, mode, existed, workspaceRoot })
     }
     if (extensionPlan) {
       installWorkspaceExtension(extensionPlan)
@@ -563,7 +611,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       for (const [index, entry] of changed.entries()) {
         const bytes = readFileSync(entry.source), candidate = businessPlan.after[entry.target]!
         if (hash(bytes) !== candidate) throw new Error('写入前业务 Runtime 暂存制品摘要变化，未应用')
-        atomic(workspaceRoot, entry.target, bytes, backups[index].mode, () => {
+        atomic(backups[index].workspaceRoot, entry.target, bytes, backups[index].mode, () => {
           if (!matchesBusinessSource() || !matchesBusinessRuntime(expected) || (statSync(entry.target).mode & 0o777) !== backups[index].mode) {
             throw new Error('写入前业务 Runtime 来源、现用制品或依赖投影发生变化')
           }
@@ -574,7 +622,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       }
     } else {
       applied = true
-      for (const entry of changed) atomic(workspaceRoot, entry.target, readFileSync(entry.source), backups.find(item => item.target === entry.target)!.mode)
+      for (const [index, entry] of changed.entries()) atomic(backups[index].workspaceRoot, entry.target, readFileSync(entry.source), backups[index].mode)
     }
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'candidate')
     await reloadMcpManager?.()
@@ -616,7 +664,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
               if (businessRuntimeSha(backup.target) === businessPlan.before[backup.target]) continue
               const bytes = readFileSync(backup.path)
               if (hash(bytes) !== businessPlan.before[backup.target]) throw new Error('业务 Runtime 备份摘要不符')
-              atomic(workspaceRoot, backup.target, bytes, backup.mode, () => {
+              atomic(backup.workspaceRoot, backup.target, bytes, backup.mode, () => {
                 if (businessRuntimeSha(backup.target) !== businessPlan.after[backup.target]
                   || (statSync(backup.target).mode & 0o777) !== backup.mode) throw new Error('业务 Runtime 制品或依赖投影已被并行替换')
               })
@@ -633,7 +681,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
             verifyExtensionRollback(extensionPlan)
             if (extensionPlan.updates.some(item => sha(backups.find(backup => backup.target === item.path)!.path) !== hash(item.before))) throw new Error('扩展装载记录备份摘要不符，未恢复')
           }
-          for (const backup of backups) if (backup.existed) atomic(workspaceRoot, backup.target, readFileSync(backup.path), backup.mode); else rmSync(backup.target, { force: true })
+          for (const backup of backups) if (backup.existed) atomic(backup.workspaceRoot, backup.target, readFileSync(backup.path), backup.mode); else rmSync(backup.target, { force: true })
           if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
           await reloadMcpManager?.()
           if (stopped) { await services.lifecycle('restore', options, observed); stopped = false }
@@ -643,12 +691,10 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
         }
       } catch { /* 回执明确保留恢复未确认，不覆盖原始失败。 */ }
       report.recovery = restored ? 'verified' : 'unknown'
-      throw new Error(`${report.error}；旧制品${restored ? '已恢复并核验' : '恢复未确认，请查看保留目录'}：${stage}`)
+      throw new Error(`${report.error}；旧制品${restored ? '已恢复并核验' : '恢复未确认，请查看保留目录'}：${record}`)
     }
     throw error
   } finally {
-    report.receipt = join(stage, 'receipt.json')
-    writeFileSync(report.receipt, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
-    rmSync(lock, { recursive: true, force: true })
+    finishUpdate(scratch, lock, report)
   }
 }

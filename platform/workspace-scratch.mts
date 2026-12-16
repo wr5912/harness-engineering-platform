@@ -7,21 +7,29 @@ type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'work
   | 'runtime-archive' | 'runtime-python' | 'standard-node' | 'lfx-runtime' | 'platform-resources' | 'directory-replace'
   | 'business-build' | 'business-build-pack' | 'business-build-install'
   | 'standalone-state' | 'model-policy' | 'asset-syntax' | 'mcp-migration'
-  | 'installation-backup' | 'installation-restore'
+  | 'installation-backup' | 'installation-restore' | 'platform-update'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 
-export function workspaceScratchDirectory(root: string): string {
+function ownedDirectory(root: string, parts: string[], purpose: string): string {
   let directory = realpathSync(root)
-  for (const part of ['.tmp', 'work']) {
+  for (const part of parts) {
     directory = join(directory, part)
     try { mkdirSync(directory, { mode: 0o700 }) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
     if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) {
-      throw new Error(`工作区暂存路径须为实体目录：${directory}`)
+      throw new Error(`工作区${purpose}路径须为实体目录：${directory}`)
     }
   }
   return directory
+}
+
+export function workspaceScratchDirectory(root: string): string {
+  return ownedDirectory(root, ['.tmp', 'work'], '暂存')
+}
+
+export function platformUpdateRecordDirectory(root: string): string {
+  return ownedDirectory(root, ['.hep', 'state', 'platform-updates'], '状态')
 }
 
 export function createWorkspaceOperation(root: string, operation: Operation, destination?: string): string {
