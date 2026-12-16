@@ -129,33 +129,9 @@ export function zipExtract(archive: string, directory: string): void {
 
 const zipBootstraps = new Map<string, string>()
 
-/** 宿主 ZIP 工具只提取随包 Node；同一 Node 归档实现负责完整解包。 */
-export function writeZipInstaller(directory: string, kind: 'platform' | 'agent', programRoot?: string): void {
-  const entry = zipEntry(programRoot)
-  let zipBootstrap = zipBootstraps.get(entry)
-  if (!zipBootstrap) {
-    const require = createRequire(programRoot ? join(programRoot, 'platform/plugin/package.json') : new URL('../plugin/package.json', import.meta.url))
-    const { buildSync } = require('esbuild')
-    zipBootstrap = buildSync({ entryPoints: [entry], bundle: true, platform: 'node', target: 'node24', format: 'esm', write: false,
-      banner: { js: "import { createRequire as createZipRequire } from 'node:module'; const require = createZipRequire(import.meta.url);" },
-    }).outputFiles[0].text
-    zipBootstraps.set(entry, zipBootstrap!)
-  }
-  const nodeEntry = kind === 'platform' ? 'install/offline/node/bin/node' : 'runtime/node/bin/node'
+function zipExtractionScratch(kind: 'platform' | 'agent') {
   const scratchOwner = kind === 'agent' ? '/standalone' : ''
-  const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : '"$media/dsh-dev" install "$@"'
-  const platformNodeArchive = kind === 'platform' ? `elif zip_member 'install/offline/node/*.tar.xz' "$scratch/node.tar.xz" \\
-  && tar -xJOf "$scratch/node.tar.xz" --wildcards '*/bin/node' > "$bundled" && [ -s "$bundled" ]; then
-  chmod 700 "$bundled"; node="$bundled"
-` : ''
-  writeFileSync(join(directory, 'install.sh'), `#!/usr/bin/env bash
-set -euo pipefail
-if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
-  echo '用法：./install.sh --archive <安装包.zip> [安装参数]' >&2; exit 2
-fi
-archive=$(realpath -- "$2"); shift 2
-case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
-umask 077
+  return `umask 077
 temporary_parent=
 requested=\${TMPDIR:-}
 case "$requested/" in
@@ -186,7 +162,35 @@ scratch=$(mktemp -d -- "$temporary_parent/bootstrap-zip-XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 scratch=$(realpath -- "$scratch")
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
-media="$scratch/media"
+`
+}
+
+/** 宿主 ZIP 工具只提取随包 Node；同一 Node 归档实现负责完整解包。 */
+export function writeZipInstaller(directory: string, kind: 'platform' | 'agent', programRoot?: string): void {
+  const entry = zipEntry(programRoot)
+  let zipBootstrap = zipBootstraps.get(entry)
+  if (!zipBootstrap) {
+    const require = createRequire(programRoot ? join(programRoot, 'platform/plugin/package.json') : new URL('../plugin/package.json', import.meta.url))
+    const { buildSync } = require('esbuild')
+    zipBootstrap = buildSync({ entryPoints: [entry], bundle: true, platform: 'node', target: 'node24', format: 'esm', write: false,
+      banner: { js: "import { createRequire as createZipRequire } from 'node:module'; const require = createZipRequire(import.meta.url);" },
+    }).outputFiles[0].text
+    zipBootstraps.set(entry, zipBootstrap!)
+  }
+  const nodeEntry = kind === 'platform' ? 'install/offline/node/bin/node' : 'runtime/node/bin/node'
+  const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : '"$media/dsh-dev" install "$@"'
+  const platformNodeArchive = kind === 'platform' ? `elif zip_member 'install/offline/node/*.tar.xz' "$scratch/node.tar.xz" \\
+  && tar -xJOf "$scratch/node.tar.xz" --wildcards '*/bin/node' > "$bundled" && [ -s "$bundled" ]; then
+  chmod 700 "$bundled"; node="$bundled"
+` : ''
+  writeFileSync(join(directory, 'install.sh'), `#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
+  echo '用法：./install.sh --archive <安装包.zip> [安装参数]' >&2; exit 2
+fi
+archive=$(realpath -- "$2"); shift 2
+case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
+${zipExtractionScratch(kind)}media="$scratch/media"
 bundled="$scratch/node"
 zip_member() {
   if command -v unzip >/dev/null && unzip -p "$archive" "$1" > "$2" 2>/dev/null && [ -s "$2" ]; then
