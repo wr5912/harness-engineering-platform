@@ -19,8 +19,8 @@ test.after(() => programSources.deregister())
 
 const { Context } = await loadNative('@deepseek-ai/cordis')
 const { Loader } = await loadNative('@deepseek-ai/cordis-plugin-loader')
-const { HostConnectionService } = await loadNative('@deepseek-ai/dsh-client-connection')
-const { default: WebServer } = await loadNative('@deepseek-ai/dsh-host-webserver')
+const Connection = await loadNative('@deepseek-ai/dsh-client-connection')
+const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
 const { auditStartupEntries } = await import(pathToFileURL(webAppRequire.resolve('@deepseek-ai/dsh-app-boot')).href)
 const { registerShell } = await import('../../../packages/host/hep-web/src/register-shell.ts')
 const { background: webBackground } = await import('@harness-engineering-platform/hep-web/host-services')
@@ -63,7 +63,7 @@ async function createShell(t, extensions) {
   await root.plugin(Loader)
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
-  await root.plugin({ inject: ['connection', 'connection.authentication'], apply(ctx) {
+  await root.plugin({ name: 'module-test-authentication', inject: ['connection', 'connection.authentication'], apply(ctx) {
     ctx['connection.authentication'].register({
       authenticate: request => request.headers.authorization === 'Bearer fixture' ? ctx.connection.browserPeer : undefined,
     })
@@ -75,7 +75,8 @@ async function createShell(t, extensions) {
   await root.loader.create({ id: 'web-runtime', name: 'cordis:shell' })
   root.provide('platformContext', { describe: () => ({ programRoot: fileURLToPath(programRoot) }) })
   await root.plugin(databaseBrowser, { databaseBrowserEnabled: false })
-  return { root, url: root.webServer.getOrigin(), assetRoot }
+  const url = new URL(root.webServer.publicPath('/'), root.webServer.getOrigin()).href.replace(/\/$/, '')
+  return { root, url, assetRoot }
 }
 
 test('公开 platformWeb 路由按作用域唯一，卸载后由下一提供方接管', async t => {
@@ -168,10 +169,11 @@ for (const [id, entryId] of Object.entries(platformModuleEntries)) {
     assert.deepEqual(modules.filter(row => row.state !== 'ok').map(row => [row.id, row.state]), [[id, 'failed']])
     assert.ok(modules.find(row => row.id === id).since)
     assert.equal(root.loader.resolve('web-runtime').fiber.state, 2)
-    const inventory = await fetch(url + '/harness-platform/inventory', {
+    const carrier = root.connection.createSharedFetchHandler(root.webServer.publicPath('/api'))
+    const inventory = await carrier.fetch(new Request(url + '/api/harness-platform/inventory', {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
       body: JSON.stringify({ type: 'client-request', rpcId: 'module-fixture-inventory', method: 'inventory', payload: {} }),
-    })
+    }))
     assert.equal(inventory.status, 200)
     assert.equal((await inventory.json()).result.value.root, assetRoot)
     const home = await root.platformWeb.dispatch('home', {}, new AbortController().signal, root.connection.browserPeer)

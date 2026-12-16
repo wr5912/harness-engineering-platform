@@ -7,6 +7,7 @@ import test from 'node:test'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { collectEntries, sha256File, sha256Text, verifyEntries } from '../manifest.mts'
+import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
@@ -24,6 +25,7 @@ import { candidateDigest, candidateFiles } from '../../../host/hep-assets/contra
 import { nativeHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { standaloneAdapterFiles } from '../../../runtime/hep-business-runtime/adapter/runtime-role.mts'
+import { standaloneRuntimeAdapterPath } from '../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
 
 import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
 
@@ -81,6 +83,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   restoreWorkspaceBusinessOutputs(installed, head, verifyWorkspaceBusinessOutputs(media, manifest), f.business)
   restoreWorkspaceBusinessArtifacts(f.business, installed, inspectWorkspaceBusinessArtifacts(media, manifest))
   write(join(installed, '.hep/state/artifacts/runtime-images/registry.json'), readFileSync(join(f.data, '.hep/state/artifacts/runtime-images/registry.json')))
+  retainPlatformRuntimeArchive(installed, f.platformArchive, f.platformArchive.path, f.platformArchive.sha256)
   const input = { ...f.input, assetRoot: installed, experimentId: selector }
   const one = inspectAgentSnapshot(input)
   const two = inspectAgentSnapshot({ ...input, experimentId: `business:alpha/variants/VAR-two@${fixed}` })
@@ -536,10 +539,8 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
     assert.ok(service.volumes.some(volume => volume.target === '/opt/dsh-standalone/adapter' && volume.read_only))
     assert.equal(service.pull_policy, 'never')
     assert.equal(service.build, undefined)
-    for (const file of standaloneAdapterFiles) {
-      assert.ok(service.volumes.some(volume => volume.target === '/opt/dsh-standalone/' + file && volume.read_only))
-    }
   }
+  for (const file of standaloneAdapterFiles) assert.ok(existsSync(join(extracted, standaloneRuntimeAdapterPath, file)))
   const healthcheck = compose.services.dsh.healthcheck
   assert.equal(compose.services.dsh.restart, 'unless-stopped')
   assert.equal(compose.services['home-init'].restart, undefined)

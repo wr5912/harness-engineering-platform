@@ -322,7 +322,7 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   let knowledge: ReturnType<typeof collectPlatformKnowledge> | undefined
   if (dataRoot && frozen) {
     dataRepository = copyData(dataRoot, staging, assetsDir, options.includeWorkingTree, Boolean(workspace))
-    frozen.materializeFrozenCompositionSources(join(staging, bundlePaths.data), dataRoot, options.artifactsDir)
+    frozen.materializeFrozenCompositionSources(join(staging, bundlePaths.data), dataRoot, options.artifactsDir, dataRepository.commit)
     knowledge = collectPlatformKnowledge(staging, options.knowledgeDir ?? join(assetsDir, 'knowledge'))
   }
   console.error('pack: 正在打包机编译已冻结的程序快照')

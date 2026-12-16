@@ -185,8 +185,11 @@ function dependenciesReady(root: string, project: BuildDependencyProject): boole
     const importer = load(wanted).importers['.']
     const resolved: Record<string, { specifier: string }> = { ...importer.dependencies, ...importer.devDependencies, ...importer.optionalDependencies }
     const specifiers = Object.fromEntries(Object.entries(resolved).map(([name, dependency]) => [name, dependency.specifier]))
-    const required = { ...pkg.peerDependencies, ...pkg.devDependencies, ...pkg.dependencies }
-    if (!isDeepStrictEqual(specifiers, { ...required, ...pkg.optionalDependencies })) return false
+    const peers = Object.entries(pkg.peerDependencies ?? {})
+    const requiredPeers = Object.fromEntries(peers.filter(([name]) => !pkg.peerDependenciesMeta?.[name]?.optional))
+    const lockedOptionalPeers = Object.fromEntries(peers.filter(([name]) => pkg.peerDependenciesMeta?.[name]?.optional && name in specifiers))
+    const required = { ...requiredPeers, ...pkg.devDependencies, ...pkg.dependencies }
+    if (!isDeepStrictEqual(specifiers, { ...lockedOptionalPeers, ...required, ...pkg.optionalDependencies })) return false
     for (const name of Object.keys(required)) {
       if (!existsSync(join(directory, 'node_modules', name))) return false
       try { if (!existsSync(require.resolve(name))) return false } catch { if (!existsSync(require.resolve(`${name}/package.json`))) return false }

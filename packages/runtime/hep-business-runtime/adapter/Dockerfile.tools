@@ -13,11 +13,11 @@ RUN --mount=type=cache,id=hep-apt-deb-bookworm-${TARGETARCH},target=/var/cache/h
     && rm -rf /var/lib/apt/lists/* /tmp/apt-mirror.sh
 
 WORKDIR /opt/dsh/apps/web
-COPY browser-deps/package.json browser-deps/package-lock.json ./
+COPY --chmod=0644 browser-deps/package.json browser-deps/package-lock.json ./
 RUN --mount=type=cache,id=hep-npm-${TARGETARCH},target=/var/cache/hep-npm \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --omit=dev --omit=optional \
       --registry="$DSH_NPM_REGISTRY" --cache /var/cache/hep-npm --prefer-offline \
     && node --input-type=module -e "await import('playwright')"
-COPY dsh-eval-browser.mjs dsh-browser-inspect.mjs ./
+COPY --chmod=0644 dsh-eval-browser.mjs dsh-browser-inspect.mjs ./
 USER node
 ENTRYPOINT ["node"]

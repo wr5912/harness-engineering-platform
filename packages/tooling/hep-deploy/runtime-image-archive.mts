@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { openConfigLock, tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
-import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { agentCommand } from './agent/process.mts'
+import { publishArchive } from './fsutil.mts'
 import { inspectImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File, type Arch, type FileEntry, type ImageEntry } from './manifest.mts'
 
@@ -50,31 +51,31 @@ export function retainPlatformRuntimeArchive(dataRoot: string, expected: Archive
   const directory = archiveDirectory(dataRoot, expected.id)
   const target = join(directory, `${sha256}.tar`)
   const proof: ArchiveProof = { id: expected.id, arch: expected.arch, fingerprint: expected.fingerprint, sha256 }
-  const suffix = `.${randomUUID()}.partial`
-  const temporaryArchive = target + suffix
   const receipt = join(directory, 'archive.json')
-  const temporaryReceipt = receipt + suffix
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const lock = openConfigLock(join(directory, 'archive.lock'))
+  let temporary: string | undefined
   try {
     if (!tryConfigLock(lock)) throw new Error('同一标准 Runtime 的原始归档正在登记，请重试')
     const registered = readArchiveProof(receipt, expected)
     if (registered && registered.sha256 !== sha256) {
       throw new Error(`镜像归档与已登记的原始归档 SHA-256 不一致：${registered.sha256}`)
     }
+    temporary = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-runtime-archive-'))
     if (!lstatSync(target, { throwIfNoEntry: false })) {
+      const temporaryArchive = join(temporary, 'runtime-image.tar')
       copyFileSync(source, temporaryArchive, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
       assertArchiveFile(temporaryArchive, sha256)
-      renameSync(temporaryArchive, target)
+      publishArchive(temporaryArchive, target)
     } else assertArchiveFile(target, sha256)
     if (!registered) {
+      const temporaryReceipt = join(temporary, 'archive.json')
       writeFileSync(temporaryReceipt, JSON.stringify(proof) + '\n', { mode: 0o600, flag: 'wx' })
-      renameSync(temporaryReceipt, receipt)
+      publishArchive(temporaryReceipt, receipt)
     }
   } finally {
     try {
-      rmSync(temporaryArchive, { force: true })
-      rmSync(temporaryReceipt, { force: true })
+      if (temporary) rmSync(temporary, { recursive: true, force: true })
     } finally { closeSync(lock) }
   }
   return { ...proof, path: target }

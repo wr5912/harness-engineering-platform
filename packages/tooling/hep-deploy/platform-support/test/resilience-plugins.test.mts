@@ -15,7 +15,7 @@ import { createPostgresRegistry } from '@harness-engineering-platform/hep-instan
 import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
 import { readInstanceRegistration } from '../../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
-import { prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
+import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../../', import.meta.url))
 const sourceProgram = process.env.HARNESS_PROGRAM_ROOT || programRoot
@@ -26,8 +26,8 @@ const instanceStartupTimeoutMs = 300_000
 
 test('私有业务实例停用缺依赖的可选插件，保留其余插件及原生会话', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-plugins-'))
-  const data = join(root, 'data'), business = join(root, 'business-agents'), agentId = 'zz-test-resilience'
-  const program = join(root, 'program'), entry = join(program, 'packages/tooling/hep-deploy/platform-support/hep')
+  const { data, business, program, home, managerWorkspace } = resilienceWorkspacePaths(root)
+  const agentId = 'zz-test-resilience', entry = join(program, 'apps/cli/hep')
   const agent = join(business, 'agents', agentId), managed = join(agent, 'dsh/managed')
   const workspace = `workspace-resilience-plugins-${randomUUID()}`
   const name = 'resilience-plugins-' + randomUUID().slice(0, 8)
@@ -36,7 +36,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   t.diagnostic(`隔离项目 ${postgres.project}，业务实例 ${name}`)
   let postgresAllocated = false, registryReady = false
   const env: NodeJS.ProcessEnv = { ...process.env, HEP_ROOT: program, HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_BUSINESS_AGENTS_ROOT: business,
-    HEP_DATA_ROOT: data, HARNESS_MANAGER_WORKSPACE_ROOT: root, DSH_TELEMETRY_DISABLED: '1' }
+    HEP_DATA_ROOT: data, HARNESS_MANAGER_DSH_HOME: home, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace, DSH_TELEMETRY_DISABLED: '1' }
   delete env.HEP_DATABASE_URL_FILE
   delete env.HEP_TEST_INSTANCE_REGISTRY
   function run(executable: string, args: string[], timeout = 20_000) {
@@ -85,7 +85,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
     return git('rev-parse', 'HEAD')
   }
 
-  prepareResilienceProgram(program, sourceProgram)
+  prepareResilienceWorkspace(root, sourceProgram)
   linkNativeManagementPackagePeers(program)
   const arch = process.arch === 'x64' ? 'amd64' : process.arch
   const tag = env.HARNESS_TEST_DSH_IMAGE || standardImage({ adapter, platform: `linux/${arch}` }).local_image_tag

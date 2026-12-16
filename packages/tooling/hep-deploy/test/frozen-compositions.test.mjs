@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { bundlePaths, deployToolDirectory } from '../bundle-layout.mts'
-import { exportFrozenCompositionSource, inspectFrozenCompositions, publishFrozenCompositions, restoreFrozenCompositions } from '../frozen-compositions.mts'
-import { collectEntries } from '../manifest.mts'
+import { exportFrozenCompositionSource, inspectFrozenCompositions, materializeFrozenCompositionSources, publishFrozenCompositions,
+  restoreFrozenCompositions, verifyFrozenCompositionSources } from '../frozen-compositions.mts'
+import { collectEntries, sha256File } from '../manifest.mts'
 import { loadPackFrozenCompositions } from '../pack.mts'
 import { compositionContractDigest } from '../../../host/hep-mcp/contracts/composition-contract.ts'
 import { publishCompositionVersion, readCompositions, validatedLegacyContract, writeCompositions } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
@@ -42,11 +43,45 @@ function saveBundle(data, entry, definition, value) {
   return { file, flowDigest, config: entry.published, versionId: entry.publishedVersionId }
 }
 
+test('打包只筛除与固定 Git 来源完全一致的历史编排副本', t => {
+  const { data, catalogFile } = workspace(t)
+  const source = mkdtempSync(join(tmpdir(), 'hep-frozen-composition-history-'))
+  t.after(() => rmSync(source, { recursive: true, force: true }))
+  const entry = { id: 'fixture-tool' }, definition = config(entry.id, 'fixture-flow')
+  const old = saveBundle(data, entry, definition, bundle('old'))
+  const current = saveBundle(data, entry, definition, bundle('current'))
+  entry.versions = entry.versions.filter(version => version.versionId !== old.versionId)
+  writeFileSync(catalogFile, JSON.stringify({ schema_version: '1.0', compositions: [entry] }))
+  cpSync(data, source, { recursive: true })
+  const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'main')
+  git('add', '.')
+  git('-c', 'user.name=Frozen Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '固定旧制品')
+  const receipt = { schemaVersion: 1, sourceCommit: git('rev-parse', 'HEAD'), files: [
+    { path: relative(data, old.file), sha256: sha256File(old.file) },
+  ] }
+  const receiptPath = 'mcp/frozen-retention.json'
+  writeFileSync(join(source, receiptPath), JSON.stringify(receipt))
+  writeFileSync(join(data, receiptPath), JSON.stringify(receipt))
+  verifyFrozenCompositionSources(source)
+  const original = readFileSync(old.file)
+  writeFileSync(old.file, '已变化')
+  assert.throws(() => materializeFrozenCompositionSources(data, source), /历史留存制品与固定来源不一致/)
+  assert.ok(existsSync(old.file) && existsSync(join(data, receiptPath)))
+  writeFileSync(old.file, original)
+  materializeFrozenCompositionSources(data, source)
+  assert.equal(existsSync(old.file), false)
+  assert.equal(existsSync(join(data, receiptPath)), false)
+  assert.ok(existsSync(current.file) && existsSync(join(source, receiptPath)))
+  assert.deepEqual(readFileSync(join(source, receipt.files[0].path)), original)
+})
+
 test('离线包拒绝遗留旧制品，并核验及恢复当前大制品', t => {
   const { root, data, catalogFile } = workspace(t)
   const entry = { id: 'fixture-tool' }, definition = config(entry.id, 'fixture-flow')
   const old = saveBundle(data, entry, definition, bundle('old', 1024 * 1024))
   const current = saveBundle(data, entry, definition, bundle('current', 1024 * 1024))
+  entry.versions = entry.versions.filter(version => version.versionId !== old.versionId)
   writeFileSync(catalogFile, JSON.stringify({ schema_version: '1.0', compositions: [entry] }))
   assert.throws(() => publishFrozenCompositions(root), /发现已退役编排制品/)
   assert.ok(existsSync(old.file) && existsSync(current.file))

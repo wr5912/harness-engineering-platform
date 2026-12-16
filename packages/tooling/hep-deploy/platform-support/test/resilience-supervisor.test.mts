@@ -10,11 +10,11 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { nativeImagePlatform } from '../../../../runtime/hep-business-runtime/adapter/image-identity.mts'
-import { expectedImage, inspectImage, verifyStandaloneImageInfo } from '../../image.mts'
+import { expectedImage, inspectImage, verifySharedRuntimeImage } from '../../image.mts'
 import { platformEnvPath, setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { managedState, systemdUserEnvironment, workspaceAutostartService } from '../../platform-lifecycle.mts'
 import { platformEntryProjectionPath } from '../../../../host/hep-context/contracts/platform-entry.ts'
-import { offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
+import { offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const program = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '')
 const instancePort = 17881
@@ -59,20 +59,18 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   const expected = expectedImage(sourceProgram, arch, env)
   const imageRef = env.HARNESS_TEST_DSH_IMAGE || expected.tag
   const image = inspectImage(imageRef)
-  assert.deepEqual(verifyStandaloneImageInfo(image, { arch, fingerprint: expected.fingerprint }), [],
+  assert.deepEqual(verifySharedRuntimeImage(image, { arch, fingerprint: expected.fingerprint }), [],
     `当前程序的 standalone 标准镜像校验失败：${imageRef}`)
 
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-user-'))
-  const privateProgram = join(root, 'program')
+  const { program: privateProgram, data: dataRoot, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
   const launcher = join(privateProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
-  const dataRoot = join(root, 'data')
-  const home = join(dataRoot, '.hep/state/platform-home')
   const profile = join(home, 'profiles/harness-platform')
   const id = `workspace-resilience-${randomUUID()}`
   const scopedContainers = () => docker('container', 'ls', '-aq', '--filter', `label=io.hep.workspace=${id}`)
   const launcherEnv = { ...env, HEP_ROOT: privateProgram, HARNESS_PROGRAM_ROOT: privateProgram, HEP_DATA_ROOT: dataRoot,
-    HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home, HARNESS_BUSINESS_AGENTS_ROOT: dataRoot,
-    HARNESS_MANAGER_WORKSPACE_ROOT: dataRoot }
+    HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home, HARNESS_BUSINESS_AGENTS_ROOT: business,
+    HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace }
   const cli = (args: string[], timeout?: number) => checked(command(launcher, args, timeout, launcherEnv), args[0])
   let containerRequested = false
   let unit: string | undefined
@@ -102,7 +100,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
     rmSync(root, { recursive: true, force: true })
   })
   assert.doesNotThrow(() => watch(root, () => {}).close(), '用户 systemd 场景需要可用的 inotify 监视配额')
-  prepareResilienceProgram(privateProgram, sourceProgram)
+  prepareResilienceWorkspace(root, sourceProgram)
 
   for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })

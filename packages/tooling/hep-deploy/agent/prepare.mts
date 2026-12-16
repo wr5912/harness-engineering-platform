@@ -1,4 +1,4 @@
-import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImage, inspectImageArchive, verifySharedRuntimeImage, verifyImageInfo, type ImageInfo } from '../image.mts'
@@ -126,7 +126,9 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
   const offline = hooks.offline ?? (input.mode === 'offline')
   await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   mkdirSync(dirname(target), { recursive: true })
-  const staging = mkdtempSync(join(dirname(target), '.prepare-'))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.programRoot, 'work'), 'operation-agent-prepare-'))
+  const staging = join(temporary, 'resources')
+  let preserveBackup = false
   try {
     hooks.onProgress?.({ stage: 'resources', message: '正在准备共享标准 DSH 镜像' })
     const imageArchive = 'images/dsh-runtime.tar'
@@ -148,12 +150,16 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, info.id, archiveSha256)
     if (existsSync(target)) {
-      const previous = `${target}.previous-${process.pid}`
-      if (existsSync(previous)) throw new Error('运行资源备份目录已存在，请先核对上次准备结果')
+      const previous = join(temporary, 'previous')
       renameSync(target, previous)
-      try { renameSync(staging, target) } catch (error) { renameSync(previous, target); throw error }
-      rmSync(previous, { recursive: true, force: true })
+      try { renameSync(staging, target) } catch (error) {
+        try { renameSync(previous, target) } catch (restore) {
+          preserveBackup = true
+          throw new AggregateError([error, restore], `运行资源回退未完成，保留备份 ${previous}`)
+        }
+        throw error
+      }
     } else renameSync(staging, target)
     return { resourcesDir: target, manifest }
-  } finally { rmSync(staging, { recursive: true, force: true }) }
+  } finally { if (!preserveBackup) rmSync(temporary, { recursive: true, force: true }) }
 }

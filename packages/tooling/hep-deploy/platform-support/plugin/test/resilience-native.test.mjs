@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../../../../../tests/support/resilience-program.mts'
+import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../../../../', import.meta.url))
@@ -71,11 +71,11 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   await once(upstream, 'listening')
 
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-native-'))
-  const dataRoot = join(root, 'data'), home = join(root, 'home'), privateProgram = join(root, 'program')
+  const { data: dataRoot, home, program: privateProgram, business, managerWorkspace } = resilienceWorkspacePaths(root)
   const launcher = join(privateProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const profile = join(home, 'profiles/harness-platform')
   const env = { ...process.env, HEP_ROOT: privateProgram, HARNESS_PROGRAM_ROOT: privateProgram, HEP_DATA_ROOT: dataRoot,
-    HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: dataRoot, HARNESS_MANAGER_WORKSPACE_ROOT: dataRoot,
+    HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: business, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace,
     HARNESS_MANAGER_DSH_HOME: home, HEP_RESILIENCE_MODEL_KEY: 'fixture-local-only' }
   let started = false
   t.after(async () => {
@@ -85,9 +85,9 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     await new Promise(resolve => upstream.close(resolve))
     rmSync(root, { force: true, recursive: true })
   })
-  prepareResilienceProgram(privateProgram)
+  prepareResilienceWorkspace(root)
 
-  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(dataRoot, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(business, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), join(profile, 'package.json'))

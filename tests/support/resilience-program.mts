@@ -1,7 +1,9 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
+import { contract as directoryContract } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
@@ -24,7 +26,6 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   project('apps/cli', ['package.json', 'hep', 'hep.mts', 'agent.mts', 'agent-management.mts',
     'manager-start.mts', 'manager-process.mts', 'manager-initialize.mts', 'mcp.mts', 'paths.mts', 'platform.mts', 'task-files.mts',
     'instance-io.mts', 'evaluation-io.mts'])
-  project('platform', [], ['deploy'])
   const managedPackages = nativeManagementPackages(sourceRoot)
   const declaredSources = [
     ...managedPackages.flatMap(({ sourceContracts }) => sourceContracts.map(({ source }) => source)),
@@ -65,8 +66,6 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   }
   if (existsSync(join(sourceRoot, 'scripts/check/types'))) project('scripts/check/types', [])
   if (existsSync(join(sourceRoot, 'plugins'))) project('plugins', [])
-  project('runtime', [], ['adapters'])
-  project('runtime/adapters', [], ['dsh-container'])
   const adapter = 'packages/runtime/hep-business-runtime/adapter'
   // 容器以此目录作为挂载闭包，Node CLI 也按入口自身的位置执行。
   cpSync(join(sourceRoot, adapter), join(program, adapter), { recursive: true, force: false, errorOnExist: true })
@@ -75,4 +74,37 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
     mkdirSync(join(program, '.hep/state'), { recursive: true })
     symlinkSync(prepared, join(program, '.hep/state/deploy-platform-assets'))
   }
+}
+
+export function resilienceWorkspacePaths(root: string) {
+  const { program, data, managerHome, business } = directoryContract.repositories
+  return {
+    program: join(root, program), data: join(root, data),
+    home: join(root, managerHome), business: join(root, business),
+    managerWorkspace: join(root, 'manager-workspace'),
+  }
+}
+
+/** 实际启动需要五个实体 Git 根。程序投影仅供单项装配测试使用。 */
+export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
+  const paths = resilienceWorkspacePaths(root)
+  for (const directory of [root, paths.program, paths.data, paths.home, paths.business]) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    execFileSync('git', ['-C', directory, 'init', '--quiet', '-b', 'main'])
+  }
+  const control = dirname(sourceRoot.replace(/\/$/, ''))
+  for (const file of ['manager-workspace/.manager-workspace', 'tools/hep-lab', '.hep/sources.json']) {
+    mkdirSync(dirname(join(root, file)), { recursive: true })
+    copyFileSync(join(control, file), join(root, file))
+  }
+  const copy = (relative: string) => {
+    const input = join(sourceRoot, relative), output = join(paths.program, relative)
+    if (!existsSync(input)) return
+    mkdirSync(dirname(output), { recursive: true })
+    execFileSync('/bin/cp', ['-a', '--reflink=auto', '--', input, output])
+  }
+  for (const entry of readdirSync(sourceRoot)) {
+    if (!['.git', '.hep', '.tmp', '.env', '.local'].includes(entry)) copy(entry)
+  }
+  for (const entry of ['.hep/state/deploy-platform-assets', '.hep/state/lfx-runtime']) copy(entry)
 }

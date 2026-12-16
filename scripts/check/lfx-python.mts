@@ -1,5 +1,4 @@
 import { lstatSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validateLfxFlow } from '../../packages/host/hep-mcp/contracts/lfx-bundle.ts'
@@ -8,7 +7,7 @@ import { validateCompositionContract } from '../../packages/host/hep-mcp/contrac
 import { lfxBundleDependencies, loadFrozenLfxBundle } from '../../packages/host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { lfxDigest } from '../../packages/host/hep-mcp/contracts/lfx-bundle-digest.ts'
 import type { LfxBundle } from '../../packages/host/hep-mcp/contracts/composition-runtime.ts'
-import { compositionCatalogPath, frozenBundlePath, frozenSourceLockPath, frozenVersionRefs } from '../../packages/host/hep-mcp/contracts/lfx-source-lock.ts'
+import { compositionCatalogPath, frozenBundlePath, frozenSourceLockPath, frozenVersionRefs, retainedFrozenFiles } from '../../packages/host/hep-mcp/contracts/lfx-source-lock.ts'
 import { lfxDraftFlowPath } from '../../packages/host/hep-mcp/contracts/lfx-python-path.ts'
 import { readLfxPythonSources, validateLfxPythonBundle } from '../../packages/host/hep-mcp/contracts/lfx-python-assets.ts'
 import type { Check, Context, Finding } from './types.mts'
@@ -39,36 +38,6 @@ function checkPublishedEntry(root: string, entry: CompositionEntry, catalog: Cat
     findings.push({ path, message: error instanceof Error ? error.message : String(error) })
   }
   return findings
-}
-
-const retentionPath = 'mcp/frozen-retention.json'
-const frozenFile = /^mcp\/compositions\/[a-z0-9-]+\/versions\/[0-9a-f]{64}\/(?:bundle\.json|source\.lock\.json)$/
-
-function retainedFrozenFiles(files: Set<string>, read: Context['read'], git: Context['git']) {
-  if (!files.has(retentionPath)) return []
-  const receipt = JSON.parse(read(retentionPath)?.toString('utf8') ?? '')
-  if (receipt?.schemaVersion !== 1 || !/^[0-9a-f]{40}$/.test(receipt.sourceCommit ?? '') || !Array.isArray(receipt.files)) {
-    throw new Error('历史留存制品清单无效')
-  }
-  git(['merge-base', '--is-ancestor', receipt.sourceCommit, 'HEAD'])
-  const original = new Map(git(['ls-tree', '-r', '-z', receipt.sourceCommit, '--', 'mcp/compositions'])
-    .split('\0').filter(Boolean).map(row => {
-      const [metadata, path] = row.split('\t')
-      return [path, metadata?.split(' ')[2]]
-    }))
-  const retained = new Set<string>()
-  for (const item of receipt.files) {
-    const path = item?.path
-    if (typeof path !== 'string' || !frozenFile.test(path) || !files.has(path) || retained.has(path)
-      || !/^[0-9a-f]{64}$/.test(item.sha256 ?? '')) throw new Error('历史留存制品的路径或摘要无效')
-    const bytes = read(path)
-    if (!bytes || createHash('sha256').update(bytes).digest('hex') !== item.sha256
-      || createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') !== original.get(path)) {
-      throw new Error('历史留存制品与固定来源不一致：' + path)
-    }
-    retained.add(path)
-  }
-  return retained
 }
 
 function checkPublished(root: string, files: Set<string>, read: Context['read'], git: Context['git'], python: string | undefined): Finding[] {

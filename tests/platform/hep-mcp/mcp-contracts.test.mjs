@@ -415,7 +415,7 @@ test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍�
   const outfile = join(root, 'mcp.mjs')
   await linkPlatformFixtureModules(root)
   const { managerSources } = await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')
-  await build({ stdin: { contents: "export { createMcpHandler } from '../../packages/host/hep-mcp/src/composition-handler.ts'; export { managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'",
+  await build({ stdin: { contents: "export { createMcpHandler } from '../../../../../packages/host/hep-mcp/src/composition-handler.ts'; export { managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'",
     resolveDir: plugin }, outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const { createMcpHandler, managementDispatch } = await import(outfile)
   const compositionsFile = join(data, 'compositions.json')
@@ -561,9 +561,9 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   // 组合沿用固定操作 ID；测试上游只返回本机天气占位数据。
   replies.operation = independentReplies.operation = 'get_asset'
   const outfile = await buildMcpHostFixture(root, [
-    "export { createMcpHandler } from '../../packages/host/hep-mcp/src/composition-handler.ts'",
-    "export { registerMcpRoutes } from '../../packages/host/hep-mcp/src/mcp-routes.ts'",
-    "export { contractTools } from '../../packages/host/hep-mcp/src/contract-tools.ts'",
+    "export { createMcpHandler } from '../../../../../packages/host/hep-mcp/src/composition-handler.ts'",
+    "export { registerMcpRoutes } from '../../../../../packages/host/hep-mcp/src/mcp-routes.ts'",
+    "export { contractTools } from '../../../../../packages/host/hep-mcp/src/contract-tools.ts'",
   ].join('\n'))
   const { createMcpHandler, registerMcpRoutes, contractTools } = await import(outfile)
   const store = await openMcpContractStore(contractStoreProgram, data, mcpCatalogPolicy, postgresFile)
@@ -733,7 +733,7 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
   const { openapi, replies } = await fixture(t)
   replies.operation = 'weather_credential_check'
   replies.token = 'fixture-weather-key'
-  const outfile = await buildMcpHostFixture(root, "export * from '../../packages/host/hep-mcp/src/index.ts'")
+  const outfile = await buildMcpHostFixture(root, "export * from '../../../../../packages/host/hep-mcp/src/index.ts'")
   const registryPackage = join(program, 'packages/host/hep-mcp')
   await mkdir(registryPackage, { recursive: true })
   await Promise.all([

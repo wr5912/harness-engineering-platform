@@ -18,7 +18,7 @@ import { importInstances } from '@harness-engineering-platform/hep-persistence-p
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
 import { readUpdateActivity } from '../../update-activity.mts'
 import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, planBusinessControlImport } from '../store/business-control.mts'
-import { offlinePrepareTimeoutMs, prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
+import { offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(source)
@@ -51,7 +51,7 @@ function writeJson(file: string, value: unknown) {
 
 function prepareWorkspace(data: string, home: string, id: string, gateway: string, modelOrigin: string) {
   const profile = join(home, 'profiles/harness-platform')
-  for (const directory of [profile, join(home, 'skills'), join(data, 'config'), workspaceLocalPath(data, 'credentials'), join(data, 'agents')]) {
+  for (const directory of [profile, join(home, 'skills'), join(data, 'config'), workspaceLocalPath(data, 'credentials')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
   }
   copyFileSync(join(source, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), join(profile, 'package.json'))
@@ -148,7 +148,7 @@ async function conversation(rpc: ReturnType<typeof platformRequests>, home: stri
 
 test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: 380_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-postgres-'))
-  const program = join(root, 'program'), data = join(root, 'data'), home = join(root, 'home')
+  const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
   const id = `workspace-resilience-pg-${randomUUID()}`
   const postgres = corePostgresPaths(data, id)
   const image = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
@@ -160,7 +160,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const gateway = `http://127.0.0.1:${gatewayPort}`
   const launcher = join(program, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const env: NodeJS.ProcessEnv = { ...process.env, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program, HEP_DATA_ROOT: data,
-    HARNESS_ASSET_ROOT: data, HARNESS_BUSINESS_AGENTS_ROOT: data, HARNESS_MANAGER_WORKSPACE_ROOT: data,
+    HARNESS_ASSET_ROOT: data, HARNESS_BUSINESS_AGENTS_ROOT: business, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace,
     HARNESS_MANAGER_DSH_HOME: home, DSH_HOME: home, XDG_CONFIG_HOME: join(root, 'xdg'), HEP_RESILIENCE_MODEL_KEY: 'local-fixture-only' }
   delete env.HEP_DATABASE_URL_FILE
   let started = false
@@ -200,7 +200,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     }
   })
   await once(upstream, 'listening')
-  prepareResilienceProgram(program, process.env.HARNESS_PROGRAM_ROOT || undefined)
+  prepareResilienceWorkspace(root, process.env.HARNESS_PROGRAM_ROOT || undefined)
   prepareWorkspace(data, home, id, gateway, tcpAddress(upstream))
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
   assert.equal(prepare.status, 0, [prepare.error?.message, prepare.stderr].filter(Boolean).join('\n'))

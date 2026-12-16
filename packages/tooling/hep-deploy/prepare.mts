@@ -36,15 +36,18 @@ export async function prepareBrowserTools(programRoot: string, arch: Arch, hooks
   hooks.signal?.throwIfAborted()
   const expected = browserToolsForProgram(programRoot, arch)
   if (!expected) return
+  const entry = join(programRoot, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts')
   if (expected.id) {
     hooks.onProgress?.({ stage: 'resources', message: `正在复用浏览器工具镜像 ${expected.tag}` })
+    await agentCommand(process.execPath, [entry, 'verify-tools', '--arch', arch, '--json'],
+      { signal: hooks.signal, cwd: programRoot, capture: false })
     return
   }
   if (hooks.offline) throw new Error(`离线准备缺少浏览器工具镜像 ${expected.tag}。请先导入指纹为 ${expected.fingerprint} 的镜像`)
   await ensureBuildHost(programRoot, hooks)
   hooks.onProgress?.({ stage: 'resources', message: `正在打包机准备浏览器工具镜像 ${expected.tag}` })
-  await agentCommand(process.execPath, [join(programRoot, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts'),
-    'build-tools', '--arch', arch, '--json'], { signal: hooks.signal, cwd: programRoot, capture: false })
+  await agentCommand(process.execPath, [entry, 'build-tools', '--arch', arch, '--json'],
+    { signal: hooks.signal, cwd: programRoot, capture: false })
   const built = browserToolsForProgram(programRoot, arch)
   if (!built?.id || built.fingerprint !== expected.fingerprint) throw new Error('浏览器工具镜像构建结果与准备时的源码身份不一致')
 }
