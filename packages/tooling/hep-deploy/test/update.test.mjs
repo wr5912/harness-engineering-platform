@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -14,6 +14,7 @@ import { activeMcpUpdateEntry, readUpdateActivity, updatePlatform } from '../upd
 import { managedState, processBirth, restoreManagedProcess, waitForPlatformModuleReadiness } from '../platform-lifecycle.mts'
 import { createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { workspaceIdentity } from '../../../host/hep-context/contracts/workspace.ts'
+import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { mcpLocalPath } from '../../../host/hep-mcp/contracts/local-state-path.ts'
 import { codexPatchForUpdate } from '../profile/codex-retirement.mts'
 import { linkProfile } from '../profile/program-links.mts'
@@ -22,7 +23,7 @@ import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../../host
 const sourceProgram = fileURLToPath(new URL('../../../../', import.meta.url))
 
 test('MCP 热更新从实际 Profile 解析 H03 的公开包入口并拒绝错误的目标或重复装载', t => {
-  const profile = mkdtempSync(join(process.cwd(), '.mcp-update-'))
+  const profile = mkdtempSync(join(workspaceScratchDirectory(sourceProgram, 'work'), 'test-mcp-update-'))
   t.after(() => rmSync(profile, {recursive: true, force: true}))
   const pkg = join(profile, 'node_modules/@harness-engineering-platform/hep-mcp')
   mkdirSync(pkg, {recursive: true})
@@ -51,9 +52,11 @@ const deployManifest = 'packages/tooling/hep-deploy/package.json'
 const platformBuilder = 'packages/tooling/hep-deploy/build/platform-bundles.mts'
 
 function fixture(t, { target = 'support-host-context.js', initialBusy = [], afterBuildBusy = [], failBuild = false, conflict = false, failVerify = false } = {}) {
-  const base = resolve('.hep/state/deploy-update-tests'); mkdirSync(base, { recursive: true })
-  const programRoot = mkdtempSync(join(base, 'case-')), dataRoot = join(programRoot, 'data')
+  const base = workspaceScratchDirectory(sourceProgram, 'work')
+  const programRoot = mkdtempSync(join(base, 'test-deploy-update-')), dataRoot = join(programRoot, 'data')
   t.after(() => rmSync(programRoot, { recursive: true, force: true }))
+  const home = join(programRoot, 'platform-manager-dsh-home')
+  mkdirSync(home)
   const write = (path, value) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, value) }
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-update-test', legacyRoots: [] }))
   write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts'), 'source')
@@ -77,7 +80,7 @@ function fixture(t, { target = 'support-host-context.js', initialBusy = [], afte
   const events = []; let inspections = 0, verifications = 0
   let generation = 0
   const observation = busy => ({ state: { ...state, pid: state.pid + generation, birth: generation ? `birth-${generation}` : state.birth },
-    workspaceId: 'workspace-update-test', environment: {}, busy })
+    workspaceId: 'workspace-update-test', environment: { HARNESS_MANAGER_DSH_HOME: home, DSH_HOME: home }, busy })
   const services = {
     async inspect() { inspections++; return observation(inspections > 1 ? afterBuildBusy : initialBusy) },
     async build(_options, stage) {
@@ -90,7 +93,7 @@ function fixture(t, { target = 'support-host-context.js', initialBusy = [], afte
     async lifecycle(action) { events.push(action); if (action === 'start' || action === 'restore') generation++ },
     async verify() { verifications++; events.push('verify'); if (failVerify && verifications === 1) throw Error('fixture verification failed'); return observation([]) },
   }
-  return { options: { programRoot, dataRoot }, services, events, live, programRoot, get inspections() { return inspections } }
+  return { options: { programRoot, dataRoot }, services, events, live, home, programRoot, get inspections() { return inspections } }
 }
 
 test('当前业务 Runtime 缺少独立包时，定向更新不能选用同目录旧制品', async t => {
@@ -211,7 +214,7 @@ test('仅管理平台更新在共享制品变化时受管重启，保留业务�
   const native = stageManagementFixture(f)
   const runtime = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-runtime.js')
   writeFileSync(runtime, 'old-model-runtime')
-  const profile = join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform')
+  const profile = join(f.home, 'profiles/harness-platform')
   mkdirSync(profile, { recursive: true })
   const userPatch = join(profile, 'cordis.patch.yml')
   writeFileSync(userPatch, 'old-profile')
@@ -851,7 +854,7 @@ test('MCP 管理插件定向热更新校验原制品摘要，失败时重新装�
     writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: dependency, version: expectedVersion, exports: './index.js' }))
     writeFileSync(join(directory, 'index.js'), '')
   }
-  linkProfile(f.programRoot, join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform'), { includeAggregate: false })
+  linkProfile(f.programRoot, join(f.home, 'profiles/harness-platform'), { includeAggregate: false })
   const rejectMissing = name => assert.rejects(updatePlatform(options, f.services), error =>
     error.message.includes('--management-only') && error.cause?.message.includes(name))
   const clientCore = join(h03, 'lib/client-core.js')
@@ -954,7 +957,7 @@ test('业务 Runtime 拒绝不符摘要、非单一范围、离线安装和重�
   for (const option of ['clientOnly', 'interruptSessions']) await assert.rejects(updatePlatform({ ...f.options, [option]: true }, f.services), /不可与/)
   const link = join(f.programRoot, 'runtime-link.js'); symlinkSync(f.artifact.path, link)
   await assert.rejects(updatePlatform({ ...f.options, preparedArtifact: { ...f.artifact, path: link } }, f.services), /需要本机常规文件/)
-  const install = join(f.programRoot, '.hep/state/installation.json'); mkdirSync(join(install, '..')); writeFileSync(install, '{}')
+  const install = join(f.programRoot, '.hep/state/installation.json'); mkdirSync(join(install, '..'), { recursive: true }); writeFileSync(install, '{}')
   await assert.rejects(updatePlatform(f.options, f.services), /仅适用于当前本机源码平台/)
   assert.deepEqual(f.events, [])
   const other = businessRuntimeFixture(t), build = other.services.build
@@ -1220,7 +1223,7 @@ test('更新成功或回滚已经核验后只回收本批派生目录，保留�
 test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核验失败时恢复原字节', async t => {
   for (const failure of ['none', 'verification', 'stale-extension', 'occupied-cache']) {
     const f = fixture(t, { failVerify: failure === 'verification' }), { programRoot, dataRoot } = f.options
-    const home = join(dataRoot, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
+    const home = f.home, profile = join(home, 'profiles/harness-platform')
     const overlay = join(profile, 'harness-platform.patch.yml'), sources = join(profile, 'harness-platform.sources.json')
     const patch = join(profile, 'cordis.patch.yml')
     const id = 'security-operations-compositions', entry = 'mcp/extensions/fixture/build.mjs'
@@ -1298,7 +1301,7 @@ test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核
 test('渲染后的 Profile 模板随程序更新，核验失败一并恢复', async t => {
   for (const failVerify of [false, true]) {
     const f = fixture(t, { failVerify }), build = f.services.build
-    const home = join(f.options.dataRoot, '.hep/state/platform-home')
+    const home = f.home
     const target = join(home, 'profiles/harness-platform/harness-platform.patch.yml')
     const patch = join(target, '../cordis.patch.yml'), retained = '- id: retained\n'
     const original = '- id: llm-openai-codex\n' + retained
@@ -1669,17 +1672,32 @@ test('受管恢复直接复用原命令、HOME与地址，不依赖当前源码�
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve))
   const script = join(f.programRoot, 'previous-runtime.mjs'), service = join(f.options.dataRoot, '.hep/state/platform-service')
   mkdirSync(service, { recursive: true })
-  writeFileSync(script, `import {createServer} from 'node:http'; createServer((_q,r)=>{r.end(JSON.stringify({cwd:process.cwd(),home:process.env.HOME,dshHome:process.env.DSH_HOME,args:process.argv.slice(2)}))}).listen(Number(process.env.UPDATE_TEST_PORT),'127.0.0.1')`)
-  const patch = join(f.options.dataRoot, '.hep/state/platform-home/profiles/harness-platform/harness-platform.patch.yml')
-  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot, HARNESS_MANAGER_DSH_HOME: join(f.options.dataRoot, '.hep/state/platform-home'), HOME: join(f.programRoot, 'original-home'), DSH_HOME: join(f.options.dataRoot, '.hep/state/platform-home'), UPDATE_TEST_PORT: String(port) }
-  mkdirSync(environment.HARNESS_MANAGER_DSH_HOME, { recursive: true })
+  writeFileSync(script, `
+    import { createServer } from 'node:http'
+    createServer((request, response) => {
+      response.setHeader('content-type', 'application/json')
+      const body = request.url === '/hep/healthz'
+        ? { alive: true }
+        : { cwd: process.cwd(), home: process.env.HOME, dshHome: process.env.DSH_HOME, args: process.argv.slice(2) }
+      response.end(JSON.stringify(body))
+    }).listen(Number(process.env.UPDATE_TEST_PORT), '127.0.0.1')
+  `)
+  const patch = join(f.home, 'profiles/harness-platform/harness-platform.patch.yml')
+  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot, HARNESS_MANAGER_DSH_HOME: f.home, HOME: join(f.programRoot, 'original-home'), DSH_HOME: f.home, UPDATE_TEST_PORT: String(port) }
   const state = { pid: 123, birth: 'previous-process', programRoot: f.programRoot, dataRoot: f.options.dataRoot, host: '127.0.0.1', port, url: `http://127.0.0.1:${port}/hep/`, log: join(service, 'platform.log'), phase: 'running', detached: true }
   const command = [process.execPath, script, '--profile', 'harness-platform', '--patch', patch]
-  const restored = await restoreManagedProcess(state, command, environment)
-  t.after(async () => { try { process.kill(-restored.pid, 'SIGTERM') } catch {} for (let i = 0; i < 100 && processBirth(restored.pid) === restored.birth; i++) await delay(20) })
-  const response = await fetch(restored.url), runtime = await response.json()
-  assert.equal(runtime.cwd, f.options.dataRoot); assert.equal(runtime.home, environment.HOME); assert.equal(runtime.dshHome, environment.DSH_HOME)
-  assert.deepEqual(runtime.args, command.slice(2)); assert.equal(managedState(f.options.dataRoot, f.programRoot).pid, restored.pid)
-  assert.equal(existsSync(join(service, 'operation.lock')), false)
-  await assert.rejects(restoreManagedProcess(state, command, environment), /已有受管进程/)
+  try {
+    const restored = await restoreManagedProcess(state, command, environment, 5000)
+    const response = await fetch(restored.url), runtime = await response.json()
+    assert.equal(runtime.cwd, f.options.dataRoot); assert.equal(runtime.home, environment.HOME); assert.equal(runtime.dshHome, environment.DSH_HOME)
+    assert.deepEqual(runtime.args, command.slice(2)); assert.equal(managedState(f.options.dataRoot, f.programRoot).pid, restored.pid)
+    assert.equal(existsSync(join(service, 'operation.lock')), false)
+    await assert.rejects(restoreManagedProcess(state, command, environment, 5000), /已有受管进程/)
+  } finally {
+    const child = managedState(f.options.dataRoot, f.programRoot)
+    if (child && processBirth(child.pid) === child.birth) {
+      try { process.kill(-child.pid, 'SIGTERM') } catch {}
+      for (let i = 0; i < 100 && processBirth(child.pid) === child.birth; i++) await delay(20)
+    }
+  }
 })

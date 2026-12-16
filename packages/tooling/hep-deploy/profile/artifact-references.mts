@@ -89,7 +89,7 @@ function legacyStoreReferences(parser: JavaScriptParser, tree: JavaScriptSource)
 function retiredStoreSources(programRoot: string): Set<string> {
   const nodes = readOptionalProgramPluginCatalog(programRoot)?.nodes ?? []
   return new Set(nodes.flatMap(node => node.ownership?.retiredSources ?? [])
-    .filter(path => /^platform\/store\/[a-z0-9-]+\.mts$/.test(path)))
+    .filter(path => dirname(path) === legacyStoreDirectory && path.endsWith('.mts')))
 }
 
 function unresolvedStoreReferences(programRoot: string, references: string[], retired: Set<string>, staged: boolean) {

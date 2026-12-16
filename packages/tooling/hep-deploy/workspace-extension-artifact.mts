@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { managerHome } from '../manager-home.mts'
+import { pathToFileURL } from 'node:url'
+import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
+import { createWorkspaceOperation } from '../../host/hep-context/contracts/paths.ts'
+import { overlayName, profileSourcesName, validateManagementProjection } from './profile/management-projection.mts'
 
 export const extensionReadyTimeout = 600_000
 const cachePath = '.hep/state/mcp/build-cache'
@@ -12,6 +15,24 @@ const digest = (bytes: Uint8Array | string) => createHash('sha256').update(bytes
 export type ExtensionArtifact = { scope: 'extension'; extensionId: string; path: string; baseSha256: string; candidateSha256: string }
 type RecordInput = { path: string; before: string; next: string }
 type DeclaredExtension = { id: string; path: string; updateOptionAlias?: string }
+type NativeEntry = { patchId?: string; entryId?: string; enabled?: boolean; fiberPhase?: string; moduleName?: string }
+
+export function activeWorkspaceExtension(value: unknown, rows: unknown, workspaceId: string, dataRoot: string, id: string, output?: string) {
+  if ((value as { workspace_id?: string } | null)?.workspace_id !== workspaceId) throw new Error('在线工作区扩展身份不符')
+  const entries = Array.isArray(rows) ? (rows as Array<NativeEntry | null>).filter(row => row?.patchId === id) : []
+  const [entry] = entries
+  if (entries.length !== 1 || !entry?.entryId || entry.enabled !== true || entry.fiberPhase !== 'active') {
+    throw new Error(`在线工作区扩展未唯一装载：${id}`)
+  }
+  const sourceDigest = typeof entry.moduleName === 'string' ? /\/([a-f0-9]{64})\/plugin\.js$/.exec(entry.moduleName)?.[1] : undefined
+  const file = sourceDigest && [cachePath, '.hep/state/build-cache'].map(root => join(dataRoot, root, sourceDigest, 'plugin.js'))
+    .find(path => entry.moduleName === pathToFileURL(path).href)
+  if (!sourceDigest || !file || output !== undefined && file !== join(output, 'plugin.js')
+    || !lstatSync(file, { throwIfNoEntry: false })?.isFile() || realpathSync(file) !== file) {
+    throw new Error(`在线工作区扩展入口与装载记录不符：${id}`)
+  }
+  return { id, sourceDigest }
+}
 
 function directory(path: string) {
   if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) throw new Error(`扩展目录必须是现有的真实目录：${path}`)
@@ -48,9 +69,9 @@ export function planWorkspaceExtension(programRoot: string, dataRoot: string, en
   if (registered.length !== 1 || registered[0].path !== 'mcp') throw new Error('当前工作区未登记目标 MCP 扩展')
   const cache = join(dataRoot, cachePath), profile = join(managerHome(dataRoot, environment), 'profiles/harness-platform')
   directory(cache); directory(profile)
-  const overlay = join(profile, 'harness-platform.patch.yml'), sources = join(profile, 'harness-platform.sources.json')
-  const overlayText = regular(overlay)!.toString(), sourceText = regular(sources)!.toString(), source = JSON.parse(sourceText)
-  if (source.schemaVersion !== 1 || source.overlaySha256 !== digest(overlayText) || !Array.isArray(source.extensions)) throw new Error('现用 Profile overlay 与扩展装载记录不一致')
+  const overlay = join(profile, overlayName), sources = join(profile, profileSourcesName)
+  const overlayBytes = regular(overlay), sourceText = regular(sources).toString()
+  const overlayText = overlayBytes.toString(), source = validateManagementProjection(overlayBytes, sourceText)
   const records = source.extensions.filter(item => item?.id === artifact.extensionId)
   const previousOutput = records[0]?.output
   const previousDigest = typeof previousOutput === 'string' && previousOutput.startsWith(cachePath + '/') && previousOutput.slice(cachePath.length + 1)
@@ -77,7 +98,7 @@ export function planWorkspaceExtension(programRoot: string, dataRoot: string, en
     { path: sources, before: sourceText, next: candidateDigest === previousDigest ? sourceText : JSON.stringify(source, null, 2) + '\n' },
   ]
   const identity = { id: artifact.extensionId, previousDigest, candidateDigest, previousDir, targetDir, baseSha256: previous.sha256, candidateSha256: candidate.sha256 }
-  return { identity, updates, previousDir, candidateDir, cache, programRoot, candidate }
+  return { identity, updates, previousDir, candidateDir, cache, dataRoot, programRoot, candidate }
 }
 export type ExtensionPlan = ReturnType<typeof planWorkspaceExtension>
 
@@ -113,16 +134,22 @@ export function installWorkspaceExtension(plan: ExtensionPlan) {
   directory(plan.cache)
   const candidate = readArtifact(plan.candidateDir)
   if (candidate.sha256 !== candidateSha256 || !candidate.manifest.equals(plan.candidate.manifest)) throw new Error('候选扩展制品在准备期间变化')
-  try { mkdirSync(targetDir, { mode: 0o700 }) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  const verifyExisting = () => {
     const existing = readArtifact(targetDir)
     if (existing.sha256 !== candidateSha256 || !existing.manifest.equals(candidate.manifest)) throw new Error('候选扩展缓存已有不同制品，未覆盖')
     checkDependencies(targetDir, plan.programRoot)
-    return
   }
-  directory(targetDir)
-  writeFileSync(join(targetDir, 'plugin.js'), candidate.code, { mode: 0o600, flag: 'wx' })
-  writeFileSync(join(targetDir, 'package.json'), candidate.manifest, { mode: 0o600, flag: 'wx' })
-  symlinkSync(join(plan.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(targetDir, 'node_modules'), 'dir')
+  if (lstatSync(targetDir, { throwIfNoEntry: false })) return verifyExisting()
+  const staging = createWorkspaceOperation(plan.dataRoot, 'write', plan.cache)
+  try {
+    writeFileSync(join(staging, 'plugin.js'), candidate.code, { mode: 0o600, flag: 'wx' })
+    writeFileSync(join(staging, 'package.json'), candidate.manifest, { mode: 0o600, flag: 'wx' })
+    symlinkSync(join(plan.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(staging, 'node_modules'), 'dir')
+    checkDependencies(staging, plan.programRoot)
+    try { renameSync(staging, targetDir) }
+    catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      verifyExisting()
+    }
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }

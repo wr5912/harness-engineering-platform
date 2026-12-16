@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { updatePlatform } from '../update.mts'
+import { activeWorkspaceExtension, installWorkspaceExtension, planWorkspaceExtension } from '../workspace-extension-artifact.mts'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 const extension = 'fixture-compositions'
@@ -17,7 +18,7 @@ function fixture(t, { activity = [], staleLoad = false } = {}) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'hep-extension-update-')))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
   const dataRoot = join(folder, 'data'), programRoot = join(folder, 'program')
-  const home = join(dataRoot, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const home = join(folder, 'platform-manager-dsh-home'), profile = join(home, 'profiles/harness-platform')
   const oldDir = join(dataRoot, cache, priorDigest), targetDir = join(dataRoot, cache, candidateDigest), candidateDir = join(folder, candidateDigest)
   const overlay = join(profile, 'harness-platform.patch.yml'), sources = join(profile, 'harness-platform.sources.json')
   const dependencies = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
@@ -33,7 +34,7 @@ function fixture(t, { activity = [], staleLoad = false } = {}) {
   mkdirSync(dependencies, { recursive: true }); symlinkSync(dependencies, join(oldDir, 'node_modules'), 'dir')
   const options = { programRoot, dataRoot, preparedArtifact: { scope: 'extension', extensionId: extension, path: candidateDir, baseSha256: hash(oldCode), candidateSha256: hash(newCode) } }
   const events = []; let phase = 'original'
-  const observe = busy => ({ state: { pid: phase === 'original' ? 100 : phase === 'started' ? 200 : 300, birth: phase, url: 'http://127.0.0.1:18121/hep/', host: '127.0.0.1', port: 18121 }, environment: { HOME: folder, DSH_HOME: home }, workspaceId: 'workspace-fixture', busy,
+  const observe = busy => ({ state: { pid: phase === 'original' ? 100 : phase === 'started' ? 200 : 300, birth: phase, url: 'http://127.0.0.1:18121/hep/', host: '127.0.0.1', port: 18121 }, environment: { HOME: folder, DSH_HOME: home, HARNESS_MANAGER_DSH_HOME: home }, workspaceId: 'workspace-fixture', busy,
     loadedExtension: { id: extension, sourceDigest: phase === 'started' && !staleLoad ? candidateDigest : priorDigest } })
   const services = { async inspect() { return observe(activity) }, async build() { assert.fail('不得调用全量 build') },
     async lifecycle(action) {
@@ -46,6 +47,39 @@ function fixture(t, { activity = [], staleLoad = false } = {}) {
   }
   return { options, services, events, oldOverlay, oldSources, oldDir, targetDir, candidateDir, sources, overlay, dependencies, main, userPatch, access, other, oldCode, newCode }
 }
+
+test('按工作区、扩展 ID、实际入口核对原生装载', t => {
+  const f = fixture(t), workspaceId = 'workspace-fixture'
+  const native = { entryId: 'fixture-entry', patchId: extension, enabled: true, fiberPhase: 'active',
+    moduleName: pathToFileURL(join(f.oldDir, 'plugin.js')).href }
+  const state = { workspace_id: workspaceId }
+  const inspect = (rows, output = f.oldDir, view = state) => activeWorkspaceExtension(view, rows, workspaceId, f.options.dataRoot, extension, output)
+  assert.deepEqual(inspect([native]), { id: extension, sourceDigest: priorDigest })
+  assert.throws(() => inspect([native, native]), /未唯一装载/)
+  assert.throws(() => inspect([{ ...native, patchId: 'another-extension' }]), /未唯一装载/)
+  assert.throws(() => inspect([native], f.targetDir), /入口与装载记录不符/)
+  assert.throws(() => inspect([native], f.oldDir, { workspace_id: 'another-workspace' }), /身份不符/)
+})
+
+test('扩展缓存先在数据仓暂存，重复安装核对已发布制品', async t => {
+  const f = fixture(t), { programRoot, dataRoot, preparedArtifact } = f.options
+  const { environment } = await f.services.inspect()
+  const plan = planWorkspaceExtension(programRoot, dataRoot, environment, preparedArtifact)
+  const redirected = join(dataRoot, 'redirected')
+  mkdirSync(redirected)
+  symlinkSync(redirected, join(dataRoot, '.tmp'), 'dir')
+  assert.throws(() => installWorkspaceExtension(plan), /存储位置须为实体目录/)
+  await assert.rejects(updatePlatform(f.options, f.services), /存储位置须为实体目录/)
+  assert.deepEqual(f.events, [])
+  assert.equal(readFileSync(f.overlay, 'utf8'), f.oldOverlay)
+  assert.equal(existsSync(f.targetDir), false)
+  assert.deepEqual(readdirSync(redirected), [])
+  rmSync(join(dataRoot, '.tmp'))
+  installWorkspaceExtension(plan)
+  installWorkspaceExtension(plan)
+  assert.deepEqual(readdirSync(join(dataRoot, '.tmp/work')), [])
+  assert.equal((await import(pathToFileURL(join(f.targetDir, 'plugin.js')).href)).revision, 2)
+})
 
 test('现用与候选摘要核对后，仅切换工作区扩展记录，确认新进程真的装载', async t => {
   const f = fixture(t), args = f.options, cli = fileURLToPath(new URL('../cli.mts', import.meta.url))

@@ -1,21 +1,32 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionPlan } from './security-operations-extension.mts'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { createWorkspaceOperation, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionPlan } from './workspace-extension-artifact.mts'
 import { businessRuntimeSha, type planBusinessRuntimeProjection } from './business-runtime-projection.mts'
 
-export type UpdateBackup = { target: string; path: string; mode: number; existed: boolean }
+export type UpdateBackup = { target: string; path: string; mode: number; existed: boolean; workspaceRoot: string }
 type ProfileEntry = { source: string; target: string }
 type RetiredBackup = { target: string; backup: string }
 
-export function writeUpdateArtifact(path: string, value: string | Uint8Array, mode = 0o644) {
-  mkdirSync(dirname(path), { recursive: true })
-  const temporary = `${path}.update-${process.pid}-${randomUUID()}`
+export function verifyUpdateScratch(workspaceRoot: string, target: string) {
+  let parent = dirname(target)
+  while (!existsSync(parent)) parent = dirname(parent)
+  const scratch = workspaceScratchDirectory(workspaceRoot, 'work')
+  if (statSync(parent).dev !== statSync(scratch).dev) throw new Error(`更新目标与所属工作区 .tmp 必须位于同一文件系统：${target}`)
+}
+
+export function writeUpdateArtifact({ workspaceRoot, target, mode }: UpdateBackup, value: string | Uint8Array) {
+  const parent = dirname(target)
+  mkdirSync(parent, { recursive: true })
+  const stage = createWorkspaceOperation(workspaceRoot, 'write', parent)
+  const temporary = join(stage, 'content')
   try {
-    writeFileSync(temporary, value, { mode })
-    renameSync(temporary, path)
+    writeFileSync(temporary, value, { flag: 'wx', mode })
+    chmodSync(temporary, mode)
+    renameSync(temporary, target)
   } finally {
-    rmSync(temporary, { force: true })
+    rmSync(stage, { recursive: true, force: true })
   }
 }
 
@@ -29,11 +40,11 @@ export function restoreBusinessRuntimeBackups(projection: ReturnType<typeof plan
   }
   for (const [path, expected] of Object.entries(before)) assertDigest(path, [expected, after[path]])
   const changes = backups.filter(backup => businessRuntimeSha(backup.target) !== before[backup.target])
-  for (const { target, path, mode } of changes) {
-    const bytes = readFileSync(path)
-    if (digest(bytes) !== before[target]) throw new Error('业务 Runtime 备份摘要不符')
-    assertDigest(target, [after[target]])
-    writeUpdateArtifact(target, bytes, mode)
+  for (const backup of changes) {
+    const bytes = readFileSync(backup.path)
+    if (digest(bytes) !== before[backup.target]) throw new Error('业务 Runtime 备份摘要不符')
+    assertDigest(backup.target, [after[backup.target]])
+    writeUpdateArtifact(backup, bytes)
   }
 }
 
@@ -66,7 +77,7 @@ export async function restoreUpdateArtifacts({
     if (!lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`退役制品备份缺失：${backup}`)
   }
   for (const backup of backups) {
-    if (backup.existed) writeUpdateArtifact(backup.target, readFileSync(backup.path), backup.mode)
+    if (backup.existed) writeUpdateArtifact(backup, readFileSync(backup.path))
     else rmSync(backup.target, { force: true })
   }
   for (const { target, backup } of retiredBackups) renameSync(backup, target)
