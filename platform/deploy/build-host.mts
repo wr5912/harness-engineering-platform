@@ -1,7 +1,7 @@
 import { userHome, workspaceLocalPath } from '../paths.mts'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 import { agentCommand } from './agent/process.mts'
 import { downloadFile } from './download.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
@@ -21,6 +21,7 @@ interface BuildxResourceHooks extends AgentPackageHooks {
   command?: typeof agentCommand
   sourceDirectory?: string
   offline?: boolean
+  programRoot?: string
 }
 
 /** 目标架构由固定发行摘要确认；可在另一架构的打包机准备缓存，不安装插件或构建镜像。 */
@@ -31,7 +32,8 @@ export async function prepareBuildxResources(arch: Arch, output: string, hooks: 
   if (!existsSync(binary) || sha256File(binary) !== expected) {
     if (hooks.offline && !hooks.sourceDirectory) throw new Error('离线准备缺少当前架构且摘要匹配的 Buildx 资源；请指定 sourceDirectory 或先在联网打包机准备')
     mkdirSync(output, { recursive: true })
-    const staging = mkdtempSync(join(output, '.download-')), partial = join(staging, 'docker-buildx')
+    const staging = createWorkspaceOperation(hooks.programRoot ?? resolve(import.meta.dirname, '../..'), 'docker-buildx', output)
+    const partial = join(staging, 'docker-buildx')
     try {
       if (hooks.sourceDirectory) copyFileSync(join(hooks.sourceDirectory, 'docker-buildx'), partial)
       else {
@@ -70,10 +72,11 @@ export async function ensureBuildHost(programRoot: string, hooks: BuildHostHooks
   if (existsSync(target)) throw new Error(`已有 Buildx 插件不可用，请检查 ${target}；原文件保留`)
   hooks.onProgress?.({ stage: 'resources', message: `正在准备打包机的 Buildx ${buildxResource.version}` })
   const cache = workspaceLocalPath(programRoot, 'build-tools/buildx', buildxResource.version, arch)
-  const { path: binary } = await prepareBuildxResources(arch, cache, hooks)
+  const { path: binary } = await prepareBuildxResources(arch, cache, { ...hooks, programRoot })
   mkdirSync(dirname(target), { recursive: true })
-  const partial = `${target}.${randomUUID()}.partial`
-  try { copyFileSync(binary, partial); chmodSync(partial, 0o755); renameSync(partial, target) }
-  finally { rmSync(partial, { force: true }) }
+  const staging = createWorkspaceOperation(programRoot, 'docker-buildx', dirname(target))
+  const partial = join(staging, 'docker-buildx')
+  try { copyFileSync(binary, partial); chmodSync(partial, 0o755); linkSync(partial, target) }
+  finally { rmSync(staging, { recursive: true, force: true }) }
   if (!await ready(['buildx', 'version'])) throw new Error('Buildx 准备后仍无法执行，请检查插件装载诊断')
 }
