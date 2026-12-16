@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { InstanceBinding } from '../business-control/contracts.ts'
 import type { CompositionConfig } from './compositions.ts'
+import { writeWorkspaceFile } from '../../../workspace-scratch.mts'
 
 type DraftBinding = {
   instanceId: string; sourceDigest: string
@@ -17,8 +18,7 @@ function location(root: string, instanceId: string) {
 export function saveDraftBinding(root: string, binding: DraftBinding) {
   const file = location(root, binding.instanceId)
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(`${file}.tmp`, JSON.stringify(binding, null, 2) + '\n')
-  renameSync(`${file}.tmp`, file)
+  writeWorkspaceFile(root, file, JSON.stringify(binding, null, 2) + '\n', 0o600)
 }
 /** 失效联调单独报告，不能阻断同实例的公开工具发现。 */
 export function inspectDraftBinding(root: string): { compositions: DraftBinding['compositions']; error?: string } {

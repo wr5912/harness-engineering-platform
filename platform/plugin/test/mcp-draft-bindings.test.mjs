@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { boundDrafts, inspectDraftBinding, saveDraftBinding, withDraftInstance } from '../src/mcp/draft-bindings.ts'
+import { workspaceScratchDirectory } from '../../workspace-scratch.mts'
 
 test('草稿固定在指定实例及来源，普通发现不受影响，并发上下文互不串用', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-draft-'))
+  const program = fileURLToPath(new URL('../../../', import.meta.url))
+  const root = mkdtempSync(join(workspaceScratchDirectory(program), 'test-draft-binding-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const instance = { instanceId: 'acceptance', sourceDigest: 'source-a' }
   const compositions = [{ id: 'policy-change', config: { toolName: 'policy_change', flowDigest: 'fixed' }, implementationDigest: 'implementation' }]
   saveDraftBinding(root, { ...instance, compositions })
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
+  assert.deepEqual(readdirSync(join(root, 'mcp/tests/bindings')), ['acceptance.json'])
   assert.deepEqual(boundDrafts(root), [])
   assert.deepEqual(withDraftInstance(instance, () => boundDrafts(root)), compositions)
   assert.deepEqual(withDraftInstance({ ...instance, instanceId: 'other' }, () => boundDrafts(root)), [])
