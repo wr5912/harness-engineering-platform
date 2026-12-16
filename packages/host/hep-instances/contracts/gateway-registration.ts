@@ -1,8 +1,9 @@
-import { randomBytes } from 'node:crypto'
-import { closeSync } from 'node:fs'
+import { closeSync, mkdtempSync } from 'node:fs'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { openWorkspaceConfigLock, tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { programRoot, workspaceConfigPath } from '@harness-engineering-platform/hep-context/workspace'
+import { workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { postgresInstanceRegistry, readInstanceRegistration } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { prepareBusinessRuntimeFile } from '@harness-engineering-platform/hep-business-control/secret-file'
 import { validateBusinessGateway, validateBusinessProviderBindings } from '@harness-engineering-platform/hep-business-control/configuration'
@@ -84,8 +85,9 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
     await beforeCommit?.()
     return
   }
-  const path = businessAccessPath(assetRoot), temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  const path = businessAccessPath(assetRoot)
   const descriptor = await acquireGatewayLock(assetRoot, signal)
+  let staging: string | undefined
   try {
     const stored = JSON.parse(await readFile(path, 'utf8'))
     const access = accessView(assetRoot, structuredClone(stored), !remove, { recoverInstances: false })
@@ -99,8 +101,10 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
         ...(input.accessMode ? {} : existing?.accessMode ? { accessMode: existing.accessMode } : {}),
         ...(input.identityMode ? {} : existing?.identityMode ? { identityMode: existing.identityMode } : {}),
         ...(input.providerBindings === undefined && existing?.providerBindings ? { providerBindings: existing.providerBindings } : {}) }]
-    const changed = JSON.stringify(instances) !== JSON.stringify(next)
-    if (changed) {
+    let temporary: string | undefined
+    if (JSON.stringify(instances) !== JSON.stringify(next)) {
+      staging = mkdtempSync(join(workspaceScratchDirectory(assetRoot, 'work'), 'operation-gateway-registration-'))
+      temporary = join(staging, 'business-access.json')
       stored.gateway ??= {}
       stored.gateway.instances = next
       await writeFile(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
@@ -108,8 +112,11 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
     }
     signal?.throwIfAborted()
     await beforeCommit?.()
-    if (changed) await rename(temporary, path)
-  } finally { closeSync(descriptor); await rm(temporary, { force: true }) }
+    if (temporary) await rename(temporary, path)
+  } finally {
+    closeSync(descriptor)
+    if (staging) await rm(staging, { recursive: true, force: true })
+  }
 }
 
 export async function deleteBusinessInstance<T>(assetRoot: string, input: GatewayRegistrationInput, options: {

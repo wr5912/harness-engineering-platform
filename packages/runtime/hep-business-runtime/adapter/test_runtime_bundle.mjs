@@ -140,7 +140,7 @@ test('SDK 仅固定 R02 独立包，原摘要复用和内容篡改均按本次�
   assert.throws(() => bindSdkControlBundle(data, current), /缺少.*contracts\/binding\.ts/)
   write(current, controlBinding, 'export const binding = 1\n')
   const fixed = bindSdkControlBundle(data, current)
-  assert.equal(existsSync(join(fixed.root, '../../../../runtime/adapters', 'hep-business-runtime')), false)
+  assert.equal(existsSync(join(dirname(fixed.root), 'hep-business-runtime')), false)
   assert.equal(existsSync(join(runtimeBundleRoot(data, fixed.sha256), 'node_modules')), false)
   assert.deepEqual(bindSdkControlBundle(data, join(root, 'missing'), fixed.sha256), fixed)
   write(fixed.root, 'lib/dsh-adapter.js', 'changed')

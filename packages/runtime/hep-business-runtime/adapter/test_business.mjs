@@ -8,6 +8,7 @@ import { McpConfigStore } from '../../../host/hep-mcp/contracts/configuration-st
 import { mcpRuntimeCatalogPath } from '../../../host/hep-mcp/contracts/runtime-catalog.ts'
 import { platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
 import { bindPlatformEntry, platformEntryProjectionPath, processBirth, publishPlatformEntry } from '../../../host/hep-context/contracts/platform-entry.ts'
+import { platformEnvPath } from '../../../host/hep-context/contracts/environment.ts'
 import { projectedRegistration, writeGatewayProjection } from '../../../host/hep-instances/contracts/route-projection-write.ts'
 import { buildNativeRuntimeFixture, businessFixture as fixture, fixedLegacyRuntime, yaml } from './fixtures/business-startup.mjs'
 
@@ -243,6 +244,7 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   const rendered = renderBusinessInstance(config, f.input), compose = yaml.load(rendered.compose), patch = yaml.load(rendered.patch)
   const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'hep-business-runtime')
   assert.equal(runtime.config.sharedSecretFile, undefined)
+  assert.deepEqual(runtime.config.access, { accessMode: 'anonymous', identityMode })
   assert.ok(!compose.services.dsh.volumes.some(item => item.target === '/opt/harness-business/shared-secret'))
   assert.equal(rendered.registration.identity_mode, identityMode, '保持实际发布状态')
   assert.equal(rendered.registration.access_mode, 'anonymous')
@@ -326,10 +328,10 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
   const f = fixture(t)
   const authority = join(f.root, 'service'), authorityAlias = join(f.root, 'service-alias'), data = f.config.assetRoot
   const urlFile = join(authority, 'postgres.url')
-  mkdirSync(join(authority, 'config'), { recursive: true })
+  mkdirSync(dirname(platformEnvPath(authority)), { recursive: true })
   mkdirSync(join(authority, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
   symlinkSync(authority, authorityAlias, 'dir')
-  writeFileSync(join(authority, '.hep/state/config/hep-platform.env'),
+  writeFileSync(platformEnvPath(authority),
     `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${urlFile}\n`)
   const { name, agentId } = f.input
   const basePath = `/agents/${agentId}/instances/${name}/`

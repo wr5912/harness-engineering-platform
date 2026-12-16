@@ -18,6 +18,8 @@
     "flow-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
     "digest": "(?:sha256-)?[a-f0-9]{64}",
     "UUID": "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+    "run-id": "run-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+    "run-job-file": "(?:run-)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json",
     "scratch-id": "(?:test|bootstrap|clone|operation)-[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
     "pytest-scope": "default|platform|home|data|business|lfx",
     "config-revision": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
@@ -123,6 +125,7 @@
         ".hep/state/artifacts": "文件制品管理",
         ".hep/state/business-control": "业务控制的本机运行资料",
         ".hep/state/config-locks": "配置保存互斥锁",
+        ".hep/state/evaluation-staging/<run-id>": "评测 Run 封存前的可恢复记录",
         ".hep/state/instance-operations": "实例操作的本机执行回执和锁",
         ".hep/state/postgres": "PostgreSQL 部署",
         ".hep/state/mcp/cache": "MCP 缓存",
@@ -142,6 +145,8 @@
         ".hep/state/credentials": "平台账号及本机凭据"
       },
       "directories": [
+        ".hep/state/evaluation-jobs",
+        ".hep/state/evaluation-staging",
         ".hep/state/gc-runs",
         ".tmp/gc",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
@@ -150,6 +155,8 @@
         ".hep/state/platform-service/operation.lock"
       ],
       "strictFiles": [
+        ".hep/state/evaluation-jobs",
+        ".hep/state/evaluation-staging",
         ".hep/state/mcp/runtime",
         ".hep/state/mcp/runtime/<instance-id>",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
@@ -159,6 +166,7 @@
       ],
       "files": [
         "mcp/compositions/README.md",
+        ".hep/state/evaluation-jobs/<run-job-file>",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>/manager.json",
         ".hep/state/platform-service/state.json",
         ".hep/state/platform-service/last-exit.json",

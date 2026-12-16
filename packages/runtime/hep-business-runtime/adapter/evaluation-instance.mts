@@ -230,7 +230,7 @@ function evaluationProfileSeed(repo: string, profile: string, generated: string,
 }
 
 function nativeProfile(repo: string, contract: Json, directory: string, analysis: string | undefined, business: boolean) {
-  const generated = managedRuntimeFileRoot(directory, analysis ? undefined : contract.harness_schema_version)
+  const generated = managedRuntimeFileRoot(directory, contract.harness_schema_version)
   const profile = analysis ? fallbackProfile : contract.profile_manifest
   const projected = projectProfile(profile, join(generated, 'profile-compat/web-profile.package.json'))
   const webProfile = analysis ? projected : projectProfile(projected, join(generated, 'profile-compat/business-web.package.json'), true)
@@ -455,7 +455,8 @@ function runtimeMountRegistration(contract: Json, body: ReturnType<typeof frozen
     project_workspace_persistent: Boolean(body.project),
     ...(body.project ? { project_workspace_host: body.project, project_workspace_host_sha256: 'sha256:' + createHash('sha256').update(body.project).digest('hex') } : {}),
     ...(!analysis && contract.harness_runtime ? { harness_runtime: contract.harness_runtime, candidate_source_root: contract.candidate_source_root } : {}),
-    ...(!analysis && contract.native_home ? { native_home: contract.native_home, harness_schema_version: contract.harness_schema_version } : {}),
+    ...(!analysis && contract.native_home ? { native_home: contract.native_home } : {}),
+    ...(contract.harness_schema_version ? { harness_schema_version: contract.harness_schema_version } : {}),
     ...(contract.runtime_temporary_directory ? { runtime_temporary_directory: contract.runtime_temporary_directory } : {}),
     context_mounts: [], ...(!analysis && contract.asset_dependencies ? { asset_dependencies: contract.asset_dependencies } : {}),
     ...(contract.native_mcp ? { native_mcp: true } : {}),
@@ -527,13 +528,13 @@ function privateRuntimeMounts(repo: string, contract: Json, analysis?: string) {
 
 function prepareEvaluationDirectory(repo: string, name: string, directory: string, contract: Json, analysis?: string) {
   requireDirectory(directory)
-  if (analysis || contract.harness_schema_version !== '3.0') {
+  if (contract.harness_schema_version !== '3.0') {
     mkdirSync(directory, { recursive: true, mode: 0o755 })
     return
   }
   const root = requirePlatformLayout(PROGRAM_ROOT, repo)
   if (directory !== join(repo, '.hep/state/instances', name)) throw new Error('原生评测实例必须使用目录合同中的实例根')
-  const seedPath = contract.harness_runtime?.project_workspace?.path
+  const seedPath = analysis ? undefined : contract.harness_runtime?.project_workspace?.path
   const seed = seedPath ? assertCandidatePath(contract.candidate_source_root, seedPath, true) : undefined
   const { created, projectWorkspace } = initInstanceWorkspace(root, name, { seed })
   ensureDirectory(root, relative(root, managedRuntimeFileRoot(directory, contract.harness_schema_version)))
@@ -556,7 +557,7 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   const { analysis, businessFile, instanceId } = launch
   const user = owner()
   const workspace = workspaceId(repo), home = join(directory, 'dsh-home')
-  const base = businessFile ? `/agents/${contract.agent_id}/instances/${name}/` : strictJson(sitesConfig(repo)).assistant
+  const base = analysis ? '/' : businessFile ? `/agents/${contract.agent_id}/instances/${name}/` : strictJson(sitesConfig(repo)).assistant
   if (typeof base !== 'string' || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) throw new Error('评测 Web 基址无效')
   const containerName = project === `dsh-dev-${name}` ? name : project + '-dsh'
   const preset = analysis ? 'scenario-analysis' : contract.preset_id
@@ -593,7 +594,7 @@ async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry
 
   const dependencyMounts = privateRuntimeMounts(repo, contract, analysis)
   const nativeHome = !analysis ? evaluationNativeHome(contract, body.presets, profiles.managedPatch) : undefined
-  const generated = managedRuntimeFileRoot(directory, analysis ? undefined : contract.harness_schema_version)
+  const generated = managedRuntimeFileRoot(directory, contract.harness_schema_version)
   let rendered = renderManagedCompose({ template: readFileSync(join(adapter, 'verification.compose.yaml'), 'utf8'),
     name, project, workspaceId: workspace ?? undefined, port, analysisWorkspace: Boolean(analysis), bindHome: true,
     imageId: image.image_id, imageFingerprint: image.image_build_fingerprint, scheduleCompat: profiles.profile !== profiles.original,
@@ -663,7 +664,10 @@ async function accessUrl(repo: string, name: string, directory: string, manifest
   if (!running?.State?.Running) throw new Error('评测实例当前未运行')
   if (manifest.business_control) {
     const state = JSON.parse(node('business.ts', ['--check-entry', repo, manifest.agent_id, name]))
-    if (state.ready !== true || typeof state.url !== 'string') throw new Error('无法确认评测实例业务网关入口')
+    if (state.ready !== true || typeof state.url !== 'string') {
+      const detail = typeof state.detail === 'string' ? '：' + redactText(state.detail) : ''
+      throw new Error('无法确认评测实例业务网关入口' + detail)
+    }
     return state.url
   }
   const port = manifest.port, base = manifest.web_base_path ?? '/'

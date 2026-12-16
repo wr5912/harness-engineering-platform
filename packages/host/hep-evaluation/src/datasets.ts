@@ -1,9 +1,10 @@
 import { managerHome } from '@harness-engineering-platform/hep-context/manager-home'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import { RunFileError, readRunEvidenceFile, redactRunText } from '@harness-engineering-platform/hep-evaluation/runs'
+import { writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { DECISION_TRACE_DECODER_VERSION, buildDecisionSlices, loadRunTrace, listRunTraceSources, type DecisionSlice, type TraceSourceBundle } from './trace.ts'
 import { decisionSourceGroup } from './decision-source-group.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './run-identity.ts'
@@ -177,7 +178,7 @@ function write(root: string, dataset: Dataset, create = false) {
   const content = JSON.stringify(clean(dataset), null, 2) + '\n'
   if (Buffer.byteLength(content) > DATASET_MAX_BYTES) fail('样本批次超过 4 MiB，请分批保存')
   if (create) writeFileSync(path, content, { flag: 'wx' })
-  else { const temp = `${path}.${randomUUID()}.tmp`; writeFileSync(temp, content, { flag: 'wx' }); renameSync(temp, path) }
+  else writeWorkspaceFile(root, path, content)
   return { dataset: clean(dataset), sha256: digest(content), file: `evolution/datasets/${dataset.id}.json` }
 }
 function stateOf(slice: DecisionSlice) {

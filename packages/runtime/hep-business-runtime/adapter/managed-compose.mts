@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { fallbackOriginField, fallbackVolumeReference, harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, webLaunch } from './instance-compose.mts'
@@ -122,6 +122,10 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
     const mount = binding(literal(options.taskTemporary), '/tmp', false)
     service.tmpfs = (service.tmpfs ?? []).filter((path: string) => path.split(':', 1)[0] !== '/tmp')
     service.volumes.push({ ...mount, bind: { create_host_path: false } })
+    if (analysisWorkspace) {
+      service.volumes.push(binding(literal(dirname(dirname(options.taskTemporary))), projectWorkspacePath),
+        binding(literal(options.taskTemporary), guest, false))
+    }
     service.environment.push('TMPDIR=' + guest, 'TMP=' + guest, 'TEMP=' + guest)
   }
   service.environment.push('HARNESS_SITES_CONFIG=/opt/harness-config/sites.json')

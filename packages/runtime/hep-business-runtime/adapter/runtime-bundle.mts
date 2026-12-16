@@ -4,6 +4,7 @@ import { collectEntries, sha256File, sha256Text, verifyEntries, type FileEntry }
 import { copyBusinessArtifact } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { runtimeBundleDirectory, runtimePackageSourceContract } from './instance-assets.ts'
 import { dataPath } from '../../../host/hep-assets/contracts/asset-files.ts'
+import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { businessRuntimePackages, nativeBusinessRuntimeEntry } from '../contracts/boot.ts'
 import { businessRuntimeV1PackageFiles } from './runtime-package-layout.mts'
 
@@ -125,9 +126,9 @@ export function restoreManagedRuntimeLinks(dataRoot: string, digests: string[]) 
   for (const link of paths) symlinkSync(imageModules, link)
 }
 
-function publishBundle(root: string, entries: FileEntry[], sources: Map<string, string>, verify: (directory: string) => void) {
+function publishBundle(dataRoot: string, root: string, entries: FileEntry[], sources: Map<string, string>, verify: (directory: string) => void) {
   mkdirSync(dirname(root), { recursive: true })
-  const stage = mkdtempSync(join(dirname(root), '.stage-'))
+  const stage = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-runtime-bundle-'))
   try {
     for (const entry of entries) {
       const target = join(stage, entry.path)
@@ -191,6 +192,6 @@ function bindRuntimeFiles(dataRoot: string, pluginRoot: string, paths: string[],
     if (!lstatSync(directory).isDirectory() || verifyEntries(directory, entries).length) throw new Error('实例 Runtime 包文件或摘要不符')
   }
   if (lstatSync(root, { throwIfNoEntry: false })) verify(root)
-  else if (materialize) publishBundle(root, entries, sources, verify)
+  else if (materialize) publishBundle(dataRoot, root, entries, sources, verify)
   return { sha256, root }
 }

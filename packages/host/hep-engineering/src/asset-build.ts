@@ -1,6 +1,6 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { isBuiltin } from 'node:module'
 import { dump, load } from 'js-yaml'
@@ -10,6 +10,7 @@ import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessAssetRootExclusions } from '@harness-engineering-platform/hep-assets/business-identity'
 import { readBusinessAssetContract, validateBusinessAsset, type AssetContractMajor } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
+import { writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { assetCompiler, AssetCompileError, compileManagedAsset, protectedBuildSource, recordedBuildSource } from '@harness-engineering-platform/hep-engineering/asset-compiler'
 import historicalWorkflowSources from '../resources/historical-workflow-sources.json' with { type: 'json' }
 
@@ -28,7 +29,6 @@ class BuildError extends Error {
   readonly code: string
   constructor(code: string, message: string) { super(message); this.code = code }
 }
-function atomic(file: string, value: string | Uint8Array) { mkdirSync(dirname(file), { recursive: true }); const temp = `${file}.${randomUUID()}.tmp`; try { writeFileSync(temp, value); renameSync(temp, file) } finally { rmSync(temp, { force: true }) } }
 function sourceInfo(root: string, selector: string) {
   if (typeof selector !== 'string' || !selector.startsWith('business:')) throw new BuildError('invalid_request', '请选择 business-agents 中的 Harness 资产')
   const source = businessSource(root, selector), candidate = resolve(source.repository_root, source.candidate_root, '..')
@@ -172,14 +172,18 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
       const contractSha256 = readBusinessAssetContract(prepared.source.repository, undefined, prepared.contractMajor)?.sha256 ?? null
       if (contractSha256 !== prepared.value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
       const previous = existsSync(prepared.output) ? readFileSync(prepared.output) : null
-      atomic(prepared.output, prepared.artifact)
+      mkdirSync(dirname(prepared.output), { recursive: true })
+      writeWorkspaceFile(root, prepared.output, prepared.artifact)
       try {
         if (readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存构建回执前 Harness 已变化')
         const receipt = prepared.receipt
-        atomic(prepared.changeFile, dump(prepared.updated, { lineWidth: -1, noRefs: true }))
+        writeWorkspaceFile(root, prepared.changeFile, dump(prepared.updated, { lineWidth: -1, noRefs: true }))
         return { ok: true, value: { experiment_id: prepared.source.id, ...receipt, candidate_sha256: sourceDigest(prepared.source) } }
       } catch (error) {
-        if (existsSync(prepared.output) && hash(readFileSync(prepared.output)) === prepared.receipt.esm_sha256) { if (previous) atomic(prepared.output, previous); else rmSync(prepared.output) }
+        if (existsSync(prepared.output) && hash(readFileSync(prepared.output)) === prepared.receipt.esm_sha256) {
+          if (previous) writeWorkspaceFile(root, prepared.output, previous)
+          else rmSync(prepared.output)
+        }
         throw error
       }
     } catch (error) { return { ok: false, error: { code: signal?.aborted ? 'aborted' : (error instanceof BuildError || error instanceof AssetCompileError) ? error.code : 'build_failed', message: signal?.aborted ? '构建已取消' : (error instanceof BuildError || error instanceof AssetCompileError) ? error.message : '资产构建失败，请核对 Managed 入口和已准备依赖' } } }

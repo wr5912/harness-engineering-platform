@@ -208,6 +208,47 @@ test('Run CLI freezes original bytes, validates evidence, serializes repeated tr
   assert.match(fx.call(['record', '--run', id, '-'], JSON.stringify(trial(id, { trial_id: 'later' }))).stderr, /finalized Run/)
 })
 
+test('原生 Harness 可省略项目种子，Run 仍冻结插件和外部输入', t => {
+  const fx = fixture(t), id = runId(), run = fx.directory(id)
+  const profile = 'dsh-home/profiles/web', bundle = profile + '/harness-bundle'
+  rmSync(join(fx.agent, 'dsh'), { recursive: true })
+  write(dirname(dirname(fx.agent)), 'contract/asset-contract.v3.schema.json', JSON.stringify({
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'https://schemas.hep-lab.invalid/business/asset-contract/3.0.0/schema.json',
+    $defs: { harness: { type: 'object', required: ['schema_version', 'agent', 'loadable_assets'],
+      properties: { schema_version: { const: '3.0' }, agent: { type: 'object' }, loadable_assets: { type: 'object' } } } },
+  }))
+  write(fx.agent, 'harness.yaml', "schema_version: '3.0'\nagent: {id: zz-test-run}\nloadable_assets: {home: dsh-home, profile: web, preset_id: zz-test-run}\n")
+  write(fx.agent, 'dsh-home/AGENTS.md', '原生评测。\n')
+  const name = 'zz-test-run-bundle'
+  write(fx.agent, profile + '/package.json', JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } }))
+  write(fx.agent, bundle + '/package.json', JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  for (const path of [profile + '/cordis.patch.yml', bundle + '/cordis.patch.yml', bundle + '/presets/zz-test-run/agent.cordis.yml']) {
+    write(fx.agent, path, '[]\n')
+  }
+  write(fx.agent, bundle + '/plugins/role-tool-matrix.yaml', fx.role)
+  const fixtureBytes = '{"mode":"mock-replay"}\n'
+  write(fx.agent, bundle + '/plugins/compute-workflow/fixtures.json', fixtureBytes)
+
+  assert.equal(fx.ok(...init, '--run-id', id), id)
+  const frozen = read(join(run, 'inputs.lock.json'))
+  assert.deepEqual(frozen.harness_trees.workspace.directories, [])
+  assert.equal(frozen.harness_trees.workspace.file_count, 0)
+  assert.equal(readFileSync(join(run, 'evidence/external-inputs.json'), 'utf8'), fixtureBytes)
+  assert.equal(frozen.external_inputs.fixture_sha256, digest(fixtureBytes))
+  write(run, 'evidence/receipt.txt', '固定证据\n')
+  assert.equal(fx.call(['record', '--run', id, '-'], JSON.stringify(trial(id))).status, 0)
+  assert.equal(fx.ok('finalize', '--run', id, '--status', 'completed'), id)
+  assert.equal(read(join(run, 'summary.json')).source_verification.status, 'matched')
+
+  const seeded = runId()
+  write(fx.agent, 'project/sample.txt', '任务种子\n')
+  assert.equal(fx.ok(...init, '--run-id', seeded), seeded)
+  assert.deepEqual(read(join(fx.directory(seeded), 'inputs.lock.json')).harness_trees.workspace,
+    externalTreeDigest(join(fx.agent, 'project')))
+})
+
 test('Run CLI appends the comparison report and preserves the prior sealed evidence', t => {
   const fx = fixture(t), before = runId(), after = runId()
   const complete = (id, args) => {

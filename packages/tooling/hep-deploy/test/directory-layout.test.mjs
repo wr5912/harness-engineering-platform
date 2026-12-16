@@ -99,6 +99,19 @@ test('受管目录拒绝未知路径，临时文件须归入已分配的任务�
   assert.equal(existsSync(join(root, 'random')), false)
 })
 
+test('评测留存仅接受有效 Run 标识及正式作业回执', t => {
+  const root = workspace(t), state = contract.repositories.data + '/.hep/state'
+  const run = 'run-8de8d627-a804-4ca2-933f-af650160eb97'
+  const jobs = ensureDirectory(root, state + '/evaluation-jobs')
+  const evidence = ensureDirectory(root, state + '/evaluation-staging/' + run)
+  writeFileSync(join(jobs, run + '.json'), '{}')
+  writeFileSync(join(evidence, 'run.yaml'), 'status: running\n')
+  assert.equal(inspectLayout(root).ok, true)
+  assert.throws(() => ensureDirectory(root, state + '/evaluation-staging/arbitrary'), errorCode('undeclared_directory'))
+  writeFileSync(join(jobs, 'policy.json.tmp'), '{}')
+  assert.equal(inspectLayout(root).ok, false)
+})
+
 test('托管实例只初始化一份 HOME 和任务工作区，重复准备保留已有文件', t => {
   const root = workspace(t)
   const seed = area(t)

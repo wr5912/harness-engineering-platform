@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -106,6 +106,17 @@ function ownedDirectory(root: string, parts: string[]) {
 export function workspaceScratchDirectory(root: string, area: string) {
   if (!/^[a-z][a-z0-9-]*$/.test(area)) throw new Error('暂存目录名无效')
   return ownedDirectory(root, ['.tmp', area])
+}
+
+export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array, mode?: number) {
+  const temporaryRoot = workspaceScratchDirectory(root, 'work')
+  if (statSync(temporaryRoot).dev !== statSync(dirname(file)).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+  const staging = mkdtempSync(join(temporaryRoot, 'operation-write-'))
+  const temporary = join(staging, 'content')
+  try {
+    writeFileSync(temporary, content, { flag: 'wx', mode })
+    renameSync(temporary, file)
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
 export function workspaceStateDirectory(root: string, area: string) {

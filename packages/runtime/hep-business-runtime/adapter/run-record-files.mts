@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, type BigIntStats } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { digest, isFile, isObject, pathInfo, type JsonMap } from '@harness-engineering-platform/hep-evaluation/run-evidence-files'
+import { writeWorkspaceFile } from '../../../host/hep-context/contracts/paths.ts'
 
 export {
   RUN_ID, RUN_STATUSES, FINAL_STATUSES, EXECUTION_STATUSES, VERDICTS, GAP_CLASSIFICATIONS,
@@ -119,14 +120,8 @@ export function readFlatYaml(path: string) {
   return values
 }
 
-export function atomicWrite(path: string, content: string | Buffer, mode?: number) {
-  const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`)
-  try { writeFileSync(temporary, content, { flag: 'wx', mode }); renameSync(temporary, path) }
-  finally { rmSync(temporary, { force: true }) }
-}
-
-export function writeFlatYaml(path: string, values: Record<string, string>) {
-  atomicWrite(path, Object.entries(values).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join(''))
+export function writeFlatYaml(root: string, path: string, values: Record<string, string>) {
+  writeWorkspaceFile(root, path, Object.entries(values).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join(''))
 }
 
 export function gitVersion(root: string) {

@@ -271,7 +271,7 @@ async function failedInitialization(args: EvaluationArguments, runId: string, ru
   const owned = !args.instanceName, reason = processErrorDetail(errorMessage(error), 'run-initialization-handoff-failed')
   progress(`Run 已创建，执行准备失败：${reason}`)
   try {
-    writeJson(join(runDir, 'execution.json'), { schema_version: '1.0', run_id: runId, status: 'failed', instance_owned: owned,
+    writeJson(args.repo, join(runDir, 'execution.json'), { schema_version: '1.0', run_id: runId, status: 'failed', instance_owned: owned,
       instance_stopped: owned, cleanup_complete: true, failure_reason: reason })
   } catch { progress('执行失败回执暂时无法写入，已保留 Run。') }
   try { await finalizeRun(args.repo, runId, 'failed', runtime) }
@@ -279,7 +279,7 @@ async function failedInitialization(args: EvaluationArguments, runId: string, ru
     try {
       const path = join(runDir, 'run.yaml'), manifest = readRunManifest(path)
       if (manifest.agent_id !== contract.agent_id || manifest.source_id !== contract.source_id) throw new Error('Run identity mismatch')
-      writeFlatYaml(path, { ...manifest, status: 'failed', finished_at: utcNow(), recovery_note: reason })
+      writeFlatYaml(args.repo, path, { ...manifest, status: 'failed', finished_at: utcNow(), recovery_note: reason })
     } catch { progress('Run 封存暂未完成，已保留清单和冻结输入供核对。') }
   }
   print(resultPayload(args.repo, contract.experiment_id, caseCount, { runId, executor: args.executor, instanceOwned: owned,
@@ -307,7 +307,7 @@ async function lockRun(args: EvaluationArguments, planned: EvaluationPlan, runti
     if (args.executor === 'api') contract = { ...contract, judge_model_route: (inputs.review_contract ?? inputs.judge_contract).model_route }
     const instanceName = args.instanceName || `${contract.agent_id}-eval-${randomUUID().slice(0, 8)}`
     const record = executionRecord(args, runId, instanceName)
-    writeJson(join(runDir, 'execution.json'), record)
+    writeJson(args.repo, join(runDir, 'execution.json'), record)
     progress(`Research Run: ${runId}`)
     return { id: runId, directory: runDir, instanceName, cases, contract, record, inputs }
   } catch (error) {
@@ -324,14 +324,14 @@ async function lockRun(args: EvaluationArguments, planned: EvaluationPlan, runti
   }
 }
 
-function writeImageEvidence(run: LockedRun, identity: Contract, owned: boolean) {
+function writeImageEvidence(repo: string, run: LockedRun, identity: Contract, owned: boolean) {
   const image = { schema_version: '1.0', source_id: run.contract.source_id, local_image_tag: identity.image_tag, local_image_id: identity.image_id,
     image_ref: identity.image_ref, image_build_fingerprint: identity.image_build_fingerprint, platform: identity.platform, workspace_path: identity.workspace_path,
     instance_name: run.instanceName, instance_owned: owned, ...(!owned ? { asset_status: identity.asset_status, generation: identity.generation } : {}),
     ...(identity.business_control ? { business_control: Object.fromEntries(['source_digest', 'runtime_generation', 'identity_mode', 'access_mode']
       .map(key => [key, identity.business_control[key]])), entry_kind: 'business-gateway' } : {}),
     scope: 'actual DSH evaluation runtime image identity; no semantic verdict' }
-  writeJson(join(run.directory, 'evidence', 'dsh-image.json'), image)
+  writeJson(repo, join(run.directory, 'evidence', 'dsh-image.json'), image)
 }
 
 function verifyLockedImage(run: LockedRun, planned: EvaluationPlan, identity: Contract, owned: boolean) {
@@ -356,7 +356,7 @@ async function analyzeRun(args: EvaluationArguments, planned: EvaluationPlan, ru
     progress('核对评测证据，准备独立业务复核')
     analysis = await reviewFull(run.directory, rows, inputs, { timeoutSeconds: args.timeout, repo: args.repo, signal })
   } else analysis = analyze(run.directory, rows, inputs, { status: 'completed' })
-  writeJson(join(run.directory, 'analysis.json'), analysis)
+  writeJson(args.repo, join(run.directory, 'analysis.json'), analysis)
   if (planned.review === 'ai' && analysis.review_status !== 'completed') throw new EvaluationError(analysis.review_reason)
 }
 
@@ -388,7 +388,7 @@ async function executeLockedRun(args: EvaluationArguments, planned: EvaluationPl
       identity = await runtime.existingIdentity(run.instanceName, run.contract, args.policyPath)
     }
     verifyLockedImage(run, planned, identity, owned)
-    writeImageEvidence(run, identity, owned)
+    writeImageEvidence(args.repo, run, identity, owned)
     const authentication = await runtime.authenticationUrl(run.instanceName)
     const result = await runtime.runDriver(args.executor, authentication, run.cases, { ...run.contract,
       workspace_path: identity.workspace_path, required_mcp_tools: run.inputs.required_mcp_tools }, join(run.directory, 'evidence'),
@@ -397,9 +397,9 @@ async function executeLockedRun(args: EvaluationArguments, planned: EvaluationPl
     rows = normalized.rows
     if (normalized.stopReason) progress(`${args.executor} 执行器停止：${normalized.stopReason}`)
     for (const item of run.cases) {
-      await persist(item.case_id, rows.get(item.case_id) ?? writeUnfinishedEvidence(run.directory, item, normalized.stopReason!, 'skipped'))
+      await persist(item.case_id, rows.get(item.case_id) ?? writeUnfinishedEvidence(args.repo, run.directory, item, normalized.stopReason!, 'skipped'))
     }
-    if (args.exportMarkdown) exportResponseArtifacts(run.directory, run.cases, rows, args.exportMarkdown)
+    if (args.exportMarkdown) exportResponseArtifacts(args.repo, run.directory, run.cases, rows, args.exportMarkdown)
     await analyzeRun(args, planned, run, signal)
     if (!owned) {
       const current = await runtime.existingIdentity(run.instanceName, run.contract, args.policyPath)
@@ -439,7 +439,7 @@ async function executeLockedRun(args: EvaluationArguments, planned: EvaluationPl
         const receipt = join(run.directory, 'evidence', item.case_id, 'case-result.json')
         const row = existsSync(receipt) && statSync(receipt).isFile()
           ? normalizeRuntimeRows({ rows: [readJson(receipt)] }, [item], args.executor).rows.get(item.case_id)!
-          : writeUnfinishedEvidence(run.directory, item, fatalReason, interrupted ? 'skipped' : 'error')
+          : writeUnfinishedEvidence(args.repo, run.directory, item, fatalReason, interrupted ? 'skipped' : 'error')
         await persist(item.case_id, row, false)
       } catch (error) { persistenceErrors.push(`${item.case_id}: ${errorMessage(error)}`) }
     }
@@ -448,7 +448,7 @@ async function executeLockedRun(args: EvaluationArguments, planned: EvaluationPl
   const executionPath = join(run.directory, 'execution.json')
   const execution = { ...run.record, status: terminal, instance_stopped: stopped, cleanup_complete: cleanupComplete,
     ...(fatalReason ? { failure_reason: fatalReason } : {}) }
-  try { writeJson(executionPath, execution) }
+  try { writeJson(args.repo, executionPath, execution) }
   catch (error) { persistenceErrors.push(`execution.json: ${errorMessage(error)}`) }
   let summary: Contract | undefined
   try {
@@ -459,7 +459,7 @@ async function executeLockedRun(args: EvaluationArguments, planned: EvaluationPl
   } catch (error) { persistenceErrors.push(`Run 封存：${errorMessage(error)}`) }
   if (persistenceErrors.length) {
     for (const error of persistenceErrors) progress(error)
-    try { writeJson(executionPath, { ...execution, status: 'failed', failure_reason: fatalReason ?? 'run-persistence-failed', persistence_errors: persistenceErrors }) }
+    try { writeJson(args.repo, executionPath, { ...execution, status: 'failed', failure_reason: fatalReason ?? 'run-persistence-failed', persistence_errors: persistenceErrors }) }
     catch { progress('Run 执行回执仍无法写入，已保留 Run 身份和资源核对结果。') }
     print(resultPayload(args.repo, run.contract.experiment_id, run.cases.length, { ...result, verdict: 'inconclusive', cancelled: interrupted }))
     return 2

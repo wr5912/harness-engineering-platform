@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
@@ -8,7 +8,7 @@ import { RpcError, agentIdField, failure as generalFailure, ok, optionalString, 
 import { EvaluationContractError, parseEvaluationDocument } from '@harness-engineering-platform/hep-assets/evaluation-document'
 import { VERSION_ID } from '@harness-engineering-platform/hep-assets/version-id'
 import { withoutPlatformInjectedModelCredential } from '@harness-engineering-platform/hep-context/model-credential'
-import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalPath, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { isEvaluationAction } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { failure as rpcFailure } from '@harness-engineering-platform/hep-context/rpc-result'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
@@ -221,9 +221,11 @@ function evalArgs(payload: JsonMap, dryRun: boolean, modelPolicyPath?: string, m
 }
 
 function cleanupEvalPolicies(root: string, runId: string) {
-  const directory = workspaceLocalPath(root, 'evaluation-jobs', 'model-policies')
-  if (!existsSync(directory)) return
-  for (const name of readdirSync(directory)) if (name.startsWith(`${runId}-`)) rmSync(join(directory, name), { recursive: true, force: true })
+  for (const [directory, prefix] of [[join(root, '.tmp/work'), `operation-evaluation-policy-${runId}-`],
+    [workspaceLocalPath(root, 'evaluation-jobs', 'model-policies'), `${runId}-`]]) {
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() || realpathSync(directory) !== directory) continue
+    for (const name of readdirSync(directory)) if (name.startsWith(prefix)) rmSync(join(directory, name), { recursive: true, force: true })
+  }
 }
 
 async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, modelPolicy?: EvalModelPolicyProvider,
@@ -257,9 +259,7 @@ async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, mode
   }
   catch (error) { throw new RpcError('model_policy_unavailable', redact((error as Error).message)) }
   if (!projected && !fixture) return { executable: nodeExecutable(), args: args(), environment }
-  const directory = workspaceLocalPath(root, 'evaluation-jobs', 'model-policies')
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const temporary = mkdtempSync(join(directory, `${runId}-`))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(root, 'work'), `operation-evaluation-policy-${runId}-`))
   try {
     const file = join(temporary, 'policy.json')
     if (projected) writeFileSync(file, JSON.stringify(projected.policy), { mode: 0o600, flag: 'wx' })

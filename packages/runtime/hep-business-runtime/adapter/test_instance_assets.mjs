@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { appliedFiles, assetStatus, digest, evaluationInstance, generationDigest, sourceAssets, verifyFiles } from './instance-assets.ts'
 import { businessSourceDigest } from './business.ts'
@@ -12,7 +12,12 @@ import { managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-assets-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const put = (name, content = name) => { const file = join(root, name); mkdirSync(join(file, '../../../../runtime/adapters'), { recursive: true }); writeFileSync(file, content); return file }
+  const put = (name, content = name) => {
+    const file = join(root, name)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, content)
+    return file
+  }
   put('workspace/AGENTS.md'); put('workspace/.agents/skills/demo/SKILL.md')
   put('presets/demo/preset.yml'); put('managed/demo.patch.yml'); put('managed/plugin/src/index.ts'); put('managed/plugin/lib/index.js')
   put('profile.json', '{"dependencies":{}}'); put('model.patch.yml'); put('roles/main.md')
@@ -74,7 +79,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
   assert.deepEqual(hostAssets('source'), original)
   const temporaryRoot = join(dataRoot, '.tmp')
   symlinkSync(candidate, temporaryRoot, 'dir')
-  assert.throws(() => prepareManagedMount(candidate, dataRoot), /暂存路径须为实体目录/)
+  assert.throws(() => prepareManagedMount(candidate, dataRoot), /须为实体目录/)
   assert.equal(existsSync(join(candidate, 'work')), false)
   rmSync(temporaryRoot)
   const { managed } = prepareManagedMount(candidate, dataRoot)

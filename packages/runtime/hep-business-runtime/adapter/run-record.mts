@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, constants, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -18,7 +18,9 @@ import { evaluationImplementationFiles, evaluationIoEntry } from './evaluation-i
 import { processErrorDetail } from './scenario-analysis-process.mts'
 import { validateAnalysis } from './scenario-analysis-source.mts'
 import { prepareReviewModelPolicy, reviewModelContract } from './run-record-policy.mts'
-import { appendJsonLine, atomicWrite, candidateDigest, containedRelative, digest, EXECUTION_STATUSES, externalTreeDigest, FINAL_STATUSES, GAP_CLASSIFICATIONS, gitVersion, has, isFile, isObject,
+import { businessSourcePaths } from './business.ts'
+import { writeWorkspaceFile } from '../../../host/hep-context/contracts/paths.ts'
+import { appendJsonLine, candidateDigest, containedRelative, digest, EXECUTION_STATUSES, externalTreeDigest, FINAL_STATUSES, GAP_CLASSIFICATIONS, gitVersion, has, isFile, isObject,
   isOn, jsonText, objectKeysAre, pathInfo, readFlatYaml, RUN_ID, RUN_STATUSES, sortedJson, textValue, trialRows, utcNow, validateEvidenceRef, VERDICTS, writeFlatYaml, type JsonMap } from './run-record-files.mts'
 
 export { candidateDigest, prepareReviewModelPolicy, reviewModelContract, utcNow, writeFlatYaml }
@@ -63,7 +65,7 @@ export function runsRoot(repo: string) {
 function storeSealedRun(repo: string, runId: string) {
   if (!evaluationPgEnabled()) return
   const receipt = evaluationStore(repo, 'seal', '--run', runId)
-  atomicWrite(join(runsRoot(repo), runId, '.postgres-sealed.json'), JSON.stringify(receipt) + '\n')
+  writeWorkspaceFile(repo, join(runsRoot(repo), runId, '.postgres-sealed.json'), JSON.stringify(receipt) + '\n')
 }
 
 export function evaluationImplementation() {
@@ -72,6 +74,14 @@ export function evaluationImplementation() {
 }
 
 export const businessRootExclusions = (contract: JsonMap) => contract.variant_id ? ['variant.json'] : ['variants']
+
+function workspaceTree(contract: JsonMap) {
+  const { workspace } = businessSourcePaths(contract)
+  if (workspace) return externalTreeDigest(workspace)
+  // 空目录清单表示原生 Harness 省略了项目种子。
+  const empty = 'sha256:' + digest('[]')
+  return { tree_sha256: empty, directory_sha256: empty, file_count: 0, total_bytes: 0, files: [], directories: [] }
+}
 
 export function validateRequiredMcpTools(value: string[], executor?: string | null) {
   if (!Array.isArray(value) || value.some(name => typeof name !== 'string' || !/^mcp__[A-Za-z0-9_-]{1,59}$/.test(name)) || new Set(value).size !== value.length) throw new Error('必需 MCP 工具须使用唯一的原生公开工具名')
@@ -185,7 +195,7 @@ function freezeReviewContract(repo: string, agentId: string, run: string, modelP
     model_policy_sha256: policy.sha256, model_policy_snapshot: { path, sha256: digest(content) } }
 }
 
-function freezeHarnessReview(repo: string, source: string, candidate: string, sourceDigest: string) {
+function freezeHarnessReview(repo: string, contract: JsonMap, candidate: string, sourceDigest: string) {
   const manifest = join(candidate, 'harness.yaml')
   if (!isFile(manifest)) return
   const document = yaml.load(readFileSync(manifest, 'utf8'))
@@ -193,9 +203,10 @@ function freezeHarnessReview(repo: string, source: string, candidate: string, so
   if (declared === undefined) return
   if (!isObject(declared)) throw new Error('受控构建审读声明格式无效')
   const expected = new Set<string>()
+  const plugins = relative(candidate, contract.managed) + '/'
   for (const [entry, receipt] of Object.entries(declared)) {
     const output = safeRelativePath(entry).replace(/\.ts$/, '.mjs')
-    if (!entry.startsWith('dsh/managed/') || !entry.endsWith('.ts') || entry.endsWith('.d.ts')
+    if (!entry.startsWith(plugins) || !entry.endsWith('.ts') || entry.endsWith('.d.ts')
       || !isObject(receipt) || receipt.entry_path !== entry || receipt.output_path !== output) {
       throw new Error('受控构建审读声明格式无效')
     }
@@ -203,7 +214,7 @@ function freezeHarnessReview(repo: string, source: string, candidate: string, so
   }
   if (!expected.size) return
   let evidence: JsonMap
-  try { evidence = nodeCommand(join(ADAPTER, 'harness-runtime.mts'), ['--build-evidence', repo, source], { timeout: 30_000 }) }
+  try { evidence = nodeCommand(join(ADAPTER, 'harness-runtime.mts'), ['--build-evidence', repo, contract.source_id], { timeout: 30_000 }) }
   catch (error) { throw new Error('无法核验已声明的受控制品，评审尚未开始。' + processErrorDetail((error as Error).message, '核验命令未提供错误说明')) }
   if (!isObject(evidence) || evidence.schema_version !== 1 || !Array.isArray(evidence.generated) || !Array.isArray(evidence.sources)) throw new Error('受控构建审读证据格式无效')
   if (evidence.generated.length !== expected.size || evidence.generated.some((item: JsonMap) => !expected.delete(item?.path))) throw new Error('未能核验全部已声明的受控制品，评审尚未开始，请重新构建后再预览')
@@ -274,7 +285,7 @@ async function requireComparisonSource(repo: string, runId: string, agentId?: st
   return view
 }
 
-function writeInputFixtures(run: string, candidate: string, inputs: JsonMap, fixturePath?: string) {
+function writeInputFixtures(run: string, candidate: string, contract: JsonMap, inputs: JsonMap, fixturePath?: string) {
   if (fixturePath) {
     const frozen = readFileSync(fixturePath)
     const projected = nodeCommand(join(ADAPTER, 'mcp-fixture.mts'), ['fixture', candidate, fixturePath], { timeout: 30_000 })
@@ -283,7 +294,7 @@ function writeInputFixtures(run: string, candidate: string, inputs: JsonMap, fix
     mkdirSync(join(run, 'evidence'), { recursive: true })
     writeFileSync(join(run, 'evidence/mcp-fixture.json'), frozen)
   }
-  const external = join(candidate, 'dsh/managed/compute-workflow/fixtures.json'), stat = pathInfo(external)
+  const external = join(contract.managed, 'compute-workflow/fixtures.json'), stat = pathInfo(external)
   if (!stat) return
   if (!stat.isFile()) throw new Error('外部输入样本必须是 Candidate 内普通文件')
   const frozen = readFileSync(external), mode = JSON.parse(frozen.toString('utf8')).mode
@@ -371,7 +382,7 @@ function freezeRunInputs(repo: string, run: string, args: Init, plan: Awaited<Re
     schema_version: '2.0', run_id: runId, source_id: source, source_kind: contract.source_kind, ...variant,
     baseline_ref: baseline, candidate_sha256: frozenDigest, runtime_image: contract.image ?? {},
     ...(args.instanceName ? { evaluation_instance: contract.evaluation_instance } : {}), created_at: utcNow(),
-    harness_trees: { workspace: externalTreeDigest(contract.workspace), presets: externalTreeDigest(contract.presets), managed: externalTreeDigest(contract.managed) },
+    harness_trees: { workspace: workspaceTree(contract), presets: externalTreeDigest(contract.presets), managed: externalTreeDigest(contract.managed) },
     reference_tree: contract.reference_root ? externalTreeDigest(contract.reference_root, exclusions) : null,
     evaluation_sha256: casesDigest(cases), evaluation_cases: cases, case_catalog: evaluation.catalog, selection_mode: args.selectionMode, review_mode: reviewMode,
     ...(sourceDiagnosis !== 'always' ? { source_diagnosis_mode: sourceDiagnosis } : {}), ...(requiredMcpTools.length ? { required_mcp_tools: requiredMcpTools } : {}),
@@ -384,7 +395,7 @@ function freezeRunInputs(repo: string, run: string, args: Init, plan: Awaited<Re
   const model = reviewModelContract(args.executor, reviewMode)
   if (model) inputs[model] = freezeReviewContract(repo, agent, run, args.modelPolicy, contract)
   if (model === 'review_contract') {
-    const review = freezeHarnessReview(repo, source, candidate, frozenDigest)
+    const review = freezeHarnessReview(repo, contract, candidate, frozenDigest)
     if (review) inputs.harness_review = review
   }
   if (args.evaluationSource) inputs.evaluation_source = args.evaluationSource
@@ -395,7 +406,7 @@ function freezeRunInputs(repo: string, run: string, args: Init, plan: Awaited<Re
   inputs.business_origin = { repository: contract.business_repository, tag: contract.source_tag ?? null,
     commit: contract.source_ref || businessVersion.commit, dirty: contract.source_tag ? false : businessVersion.dirty }
   if (candidateDigest(candidate, exclusions) !== frozenDigest) throw new Error('Candidate changed while locking review inputs')
-  writeInputFixtures(run, candidate, inputs, args.mcpFixture)
+  writeInputFixtures(run, candidate, contract, inputs, args.mcpFixture)
   if (args.model) inputs.model = args.model
   if (args.executor) inputs.executor = args.executor
   if (args.concurrency !== 1 || args.parallelCases.length) inputs.case_schedule = { concurrency: args.concurrency, parallel_cases: args.parallelCases }
@@ -420,7 +431,7 @@ export async function initializeRun(repo: string, args: Init) {
     const manifest: Record<string, string> = { schema_version: '2.0', run_id: runId, experiment_id: source, agent_id: agent,
       kind: args.kind, status: 'planned', created_at: utcNow(), source_id: source, baseline_ref: baseline, evaluation_ref: evaluationRef }
     if (contract.variant_id) Object.assign(manifest, variant, { source_ref: contract.source_ref })
-    writeFlatYaml(join(run, 'run.yaml'), manifest)
+    writeFlatYaml(repo, join(run, 'run.yaml'), manifest)
   } catch (error) {
     if (!pathInfo(join(run, 'run.yaml'))) rmSync(run, { recursive: true, force: true })
     throw error
@@ -467,7 +478,7 @@ export function recordTrial(repo: string, runId: string, trial: unknown) {
     if (pathInfo(results)?.isSymbolicLink()) throw new Error('results.jsonl 不能是符号链接')
     if (trialRows(results).some(row => row.trial_id === trial.trial_id)) throw new Error('trial_id duplicated inside the Run')
     appendJsonLine(results, trial)
-    if (manifest.status === 'planned') writeFlatYaml(join(run, 'run.yaml'), { ...manifest, status: 'running' })
+    if (manifest.status === 'planned') writeFlatYaml(repo, join(run, 'run.yaml'), { ...manifest, status: 'running' })
     return runId
   })
 }
@@ -517,7 +528,7 @@ function verifyRunSource(repo: string, manifest: JsonMap, inputs: JsonMap) {
     const tree = inputs.harness_trees?.[name]
     check(name, isObject(tree) ? digest(sortedJson(tree)) : null, () => {
       if (!selected) throw new Error('Run source can no longer be resolved')
-      return digest(sortedJson(externalTreeDigest(selected[name])))
+      return digest(sortedJson(name === 'workspace' ? workspaceTree(selected) : externalTreeDigest(selected[name])))
     })
   }
   if (isObject(inputs.evaluation_implementation)) check('evaluation_implementation', digest(sortedJson(inputs.evaluation_implementation)), () => digest(sortedJson(evaluationImplementation())))
@@ -561,7 +572,7 @@ export function finalizeRun(repo: string, runId: string, status: string) {
     await validateAnalysis(analysis, run, trials, inputs, { repo })
     const reviewMode = inputs.review_mode ?? (inputs.selection_mode === 'full' ? 'ai' : 'none')
     if (finalStatus === 'completed' && reviewMode === 'ai' && analysis.review_status !== 'completed') throw new Error('已请求 AI 复核的 Run 必须完成全部已选 Case 的证据复核后才能标记 completed')
-    if (!hasAnalysis) atomicWrite(analysisPath, jsonText(analysis))
+    if (!hasAnalysis) writeWorkspaceFile(repo, analysisPath, jsonText(analysis))
     const review = summarizeReview(analysis)
     const effective = finalStatus !== 'completed' ? 'inconclusive'
       : review.status === 'completed' ? review.overall_verdict : review.status === 'not_requested' ? machine.overall : 'inconclusive'
@@ -571,7 +582,7 @@ export function finalizeRun(repo: string, runId: string, status: string) {
       reviewed_overall_verdict: review.overall_verdict, effective_verdict: effective, source_verification: source }
     if ('review_contract' in inputs) summary.source_diagnosis = summarizeSourceDiagnosis(analysis)
     const gaps = loadGaps(run, runId), summaryPath = join(run, 'summary.json')
-    atomicWrite(summaryPath, jsonText(summary))
+    writeWorkspaceFile(repo, summaryPath, jsonText(summary))
     Object.assign(manifest, { status: finalStatus, finished_at: utcNow() })
     let comparison: string | undefined
     if (inputs.compare_to_run_id) {
@@ -581,7 +592,7 @@ export function finalizeRun(repo: string, runId: string, status: string) {
     }
     const report = join(run, 'report.md')
     if (pathInfo(report)?.isSymbolicLink()) throw new Error('report.md 不能是符号链接')
-    writeFileSync(report, renderRunReport(manifest, summary, trials, inputs, analysis, gaps, comparison), 'utf8')
+    writeWorkspaceFile(repo, report, renderRunReport(manifest, summary, trials, inputs, analysis, gaps, comparison))
     Object.assign(manifest, {
       results_sha256: digest(isFile(results) ? readFileSync(results) : Buffer.alloc(0)), summary_sha256: digest(readFileSync(summaryPath)),
       report_sha256: digest(readFileSync(report)), analysis_sha256: digest(readFileSync(analysisPath)),
@@ -589,7 +600,7 @@ export function finalizeRun(repo: string, runId: string, status: string) {
     const artifacts = join(run, 'artifacts/index.json'), manual = join(run, 'gaps.jsonl')
     if (isFile(artifacts)) manifest.artifacts_sha256 = digest(readFileSync(artifacts))
     if (isFile(manual)) manifest.gaps_sha256 = digest(readFileSync(manual))
-    writeFlatYaml(join(run, 'run.yaml'), manifest)
+    writeFlatYaml(repo, join(run, 'run.yaml'), manifest)
     storeSealedRun(repo, runId)
     if (source.status !== 'matched') process.stderr.write(`${source.reason}: Run ${runId} 已按 ${finalStatus} 封存，有效结论 inconclusive\n`)
     return runId

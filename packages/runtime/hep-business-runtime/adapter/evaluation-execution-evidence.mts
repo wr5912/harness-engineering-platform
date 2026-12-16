@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { writeWorkspaceFile } from '../../../host/hep-context/contracts/paths.ts'
 
 export class EvaluationError extends Error {}
 export type EvaluationCase = { case_id: string; inputs: string[]; expected_behavior: string; [key: string]: unknown }
@@ -21,15 +22,9 @@ export function readJson(path: string) {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
-export function writeJson(path: string, value: unknown) {
+export function writeJson(repo: string, path: string, value: unknown) {
   mkdirSync(dirname(path), { recursive: true })
-  const temporary = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
-    renameSync(temporary, path)
-  } finally {
-    rmSync(temporary, { force: true })
-  }
+  writeWorkspaceFile(repo, path, JSON.stringify(value, null, 2) + '\n')
 }
 
 export function readJsonLines(path: string) {
@@ -75,18 +70,18 @@ export function normalizeRuntimeRows(value: { rows: RuntimeRow[]; stop_reason?: 
   return { rows: normalized, stopReason }
 }
 
-export function writeUnfinishedEvidence(runDir: string, item: EvaluationCase, reason: string, status: 'error' | 'skipped'): RuntimeRow {
+export function writeUnfinishedEvidence(repo: string, runDir: string, item: EvaluationCase, reason: string, status: 'error' | 'skipped'): RuntimeRow {
   const id = item.case_id
   const path = join(runDir, 'evidence', id)
   mkdirSync(path, { recursive: true })
   const response = join(path, 'response.json'), trace = join(path, 'trace.jsonl'), tools = join(path, 'tools.jsonl'), checks = join(path, 'checks.json')
-  if (!existsSync(response)) writeJson(response, { schema_version: '1.0', case_id: id, response: null })
+  if (!existsSync(response)) writeJson(repo, response, { schema_version: '1.0', case_id: id, response: null })
   for (const file of [trace, tools]) {
     if (!existsSync(file)) writeFileSync(file, '')
   }
-  if (!existsSync(checks)) writeJson(checks, { schema_version: '1.0', case_id: id, completed: false,
+  if (!existsSync(checks)) writeJson(repo, checks, { schema_version: '1.0', case_id: id, completed: false,
     expected_behavior: item.expected_behavior, failure_reason: reason })
-  writeJson(join(path, 'interruption.json'), { schema_version: '1.0', case_id: id, execution_status: status,
+  writeJson(repo, join(path, 'interruption.json'), { schema_version: '1.0', case_id: id, execution_status: status,
     failure_reason: reason, trace_available: statSync(trace).size > 0 })
   return { execution_status: status, verdict: 'inconclusive',
     observation: status === 'skipped' ? '评测已停止，该用例未执行。' : '运行基础设施未完成该用例，未产生语义结论。',
@@ -134,7 +129,7 @@ function exportedToolMarkdown(runDir: string, id: string) {
   return selected
 }
 
-export function exportResponseArtifacts(runDir: string, cases: readonly EvaluationCase[], rows: Map<string, RuntimeRow>, filename: string) {
+export function exportResponseArtifacts(repo: string, runDir: string, cases: readonly EvaluationCase[], rows: Map<string, RuntimeRow>, filename: string) {
   const artifacts = []
   for (const { case_id: id } of cases) {
     if (rows.get(id)?.execution_status !== 'completed') continue
@@ -149,7 +144,7 @@ export function exportResponseArtifacts(runDir: string, cases: readonly Evaluati
     writeFileSync(output, content)
     artifacts.push({ path, media_type: 'text/markdown', case_id: id, sha256: sha256(content), size: content.byteLength, ...provenance })
   }
-  writeJson(join(runDir, 'artifacts', 'index.json'), { schema_version: '1.0', artifacts })
+  writeJson(repo, join(runDir, 'artifacts', 'index.json'), { schema_version: '1.0', artifacts })
 }
 
 export function resultPayload(repo: string, experimentId: string | null, total: number, options: {

@@ -531,10 +531,11 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     ...(!unrestricted || modes.accessMode === 'authenticated' ? { toolControl: true } : {}),
     ...(input.feedbackMode ? { feedbackMode: true } : {}),
     ...(modes.providerBindings !== undefined ? { providerBindingRevision: runtimeGeneration } : {}),
-    ...(postgresInstanceRegistry(defaultProgramRoot()) || modes.providerBindings !== undefined ? { access: {
+    // Runtime 启动时直接装载本代次的接入方式，避免依赖宿主登记的写入时序。
+    access: {
       accessMode: modes.accessMode, identityMode: modes.identityMode,
       ...(modes.providerBindings !== undefined ? { providerBindings: modes.providerBindings } : {}),
-    } } : {}),
+    },
     binding: { workspaceId: input.workspaceId, agentId: input.agentId, instanceId: input.name,
       runtimeGeneration, sourceDigest: input.sourceDigest },
   }

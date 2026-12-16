@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
-import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity, workspaceOwnsCwd } from '@harness-engineering-platform/hep-context/workspace'
 import { measureRunModelUsage, type UsageTrace } from './model-usage.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './run-identity.ts'
@@ -101,9 +101,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
   function save(job: RunControl, notify = true) {
     if (job.schema_version !== '2.0') return
     mkdirSync(directory, { recursive: true })
-    const path = pathFor(keyFor(job))
-    writeFileSync(`${path}.tmp`, JSON.stringify(job, null, 2) + '\n', { mode: 0o600 })
-    renameSync(`${path}.tmp`, path)
+    writeWorkspaceFile(root, pathFor(keyFor(job)), JSON.stringify(job, null, 2) + '\n', 0o600)
     if (notify) options.onChange?.()
   }
   function read(id: string): RunControl {
