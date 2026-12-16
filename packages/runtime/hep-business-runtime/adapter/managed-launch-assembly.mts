@@ -55,7 +55,7 @@ function optionalManagedPatch(contract: JsonMap, directory: string) {
     join(directory, 'profile-compat/managed-availability.patch.yml'), unavailable)
 }
 
-function normalizeHomeOwner(path: string) {
+export function normalizeHomeOwner(path: string) {
   const file = lstatSync(path)
   if (file.isSymbolicLink()) return
   lchownSync(path, 1000, 1000)
@@ -247,7 +247,7 @@ export function renderManagedBusinessLaunch(input: Pick<ManagedLaunchAssemblyInp
     ...options, ...(materialize ? { materializeRuntimeBundle: true } : {}),
     name, agentId: contract.agent_id, workspaceId: workspaceId(repository), harnessSchemaVersion: contract.harness_schema_version, sourceDigest: business.source_digest,
     runtimeGeneration: business.runtime_generation, managedPatch: managedPatchSource(contract), port, compose,
-    profileManifest: contract.profile_manifest ?? fallbackProfile, presetId: contract.preset_id, workspacePath,
+    profileManifest: contract.profile_manifest ?? fallbackProfile, profileSeed: contract.native_home?.profile_seed, presetId: contract.preset_id, workspacePath,
     runtimeSettings: join(directory, 'dsh-home/profiles/web/cordis.patch.yml'), basePath,
     sourcePaths: { workspace: contract.workspace, presets: contract.presets, managed: contract.managed },
   })

@@ -7,24 +7,28 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { createRequire } from 'node:module'
 import { inspectImage, verifyImageInfo } from '@harness-engineering-platform/hep-deploy/image'
 import { instancePortRange } from '../../../host/hep-context/contracts/environment.ts'
+import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { withoutPlatformInjectedModelCredential } from '../../../host/hep-context/contracts/model-credential.ts'
 import { preflightGatewayRegistration, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
+import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
-import { businessSourceDigest, initializeBusinessWebProfile, prepareRuntimeConfiguration, readBusinessLaunchConfig, readLocalCapabilities, renderBusinessInstance } from './business.ts'
+import { businessSourceDigest, businessSourcePaths, initializeBusinessWebProfile, prepareRuntimeConfiguration, readBusinessLaunchConfig, readLocalCapabilities, renderBusinessInstance } from './business.ts'
 import { assetRoot, InstanceRegistry, InstancePortConflict, instancesRoot, platformServiceRoot, PROGRAM_ROOT, sitesConfig, workspaceId } from './evaluation-workspace.mts'
 import { evaluationProject, ownedEvaluationProject } from './evaluation-execution-runtime.mts'
 import { managedPluginDependencies, profileManager, verifyLegacyMcpClosure } from './evaluation-execution-plugins.mts'
 import { compose, execute, startWeb, verifyRuntimeDshVersion } from './instance-execution.mts'
 import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.mts'
+import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { initializeManagedWorkspace } from './instance-workspace.mts'
 import startupPolicy from './instance-startup.json' with { type: 'json' }
 import { prepareManagedMount } from './managed-artifacts.mts'
 import { renderManagedCompose } from './managed-compose.mts'
 import { acquireManagedInstanceLock, withManagedLaunchLocks } from './managed-instance-host-lock.mts'
 import { launchAssetDependencies } from './managed-launch-dependencies.mts'
+import { managedPatchSource, normalizeHomeOwner } from './managed-launch-assembly.mts'
 import { prepareManagedLaunchPresets } from './managed-launch-presets.mts'
-import { validateAnalysisWorkspace } from './managed-launch-workspace.mts'
+import { retireManagedLaunchTemporary, validateAnalysisWorkspace } from './managed-launch-workspace.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
 import { projectMcpFixture, renderMcpFixtureCompose } from './mcp-fixture.mts'
 import { projectManagedPatch, projectProfile } from './profile-compat.mts'
@@ -32,6 +36,7 @@ import { analysisModelPolicy, assertDirectModelAvailable, assertModelPolicyCurre
 import { runsRoot } from './run-record.mts'
 import { effectiveNode, IMAGE_LABEL_KEY, resolveSource, selectedWorkspaceImage, strictJson } from './source-contract.mts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
+import { allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { runtimeRoleLabel } from './runtime-role.mts'
 import { tcpPortAvailable } from './tcp-port-probe.mts'
 
@@ -40,8 +45,8 @@ const webAdapter = join(adapter, '../../../../apps/web/dsh-adapter')
 const plugin = join(PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support/plugin/lib')
 const secretFile = 'runtime-environment.secret.json'
 const ownerFile = 'evaluation-owner.json'
-const generatedFiles = ['compose.yaml', secretFile, 'business.patch.yml', 'model.patch.yml', 'mcp.fixture.patch.yml',
-  'asset-load', 'runtime-presets', 'profile-compat', 'profile-seed', 'asset-file-cache.json']
+const generatedDirectories = ['asset-load', 'runtime-presets', 'profile-compat', 'profile-seed']
+const generatedFiles = ['compose.yaml', secretFile, 'business.patch.yml', 'model.patch.yml', 'mcp.fixture.patch.yml', 'asset-file-cache.json']
 const fallbackProfile = join(adapter, 'verification-home-controls/web-profile.package.json')
 const hexImage = /^sha256:[a-f0-9]{64}$/
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -129,8 +134,12 @@ function assertNameUnused(repo: string, name: string, directory: string, project
   }
 }
 
-function clearGeneratedFiles(directory: string) {
+function clearGeneratedFiles(directory: string, schemaVersion?: unknown) {
   for (const file of generatedFiles) rmSync(join(directory, file), { recursive: true, force: true })
+  const generated = managedRuntimeFileRoot(directory, schemaVersion)
+  if (!exists(generated)) return
+  requireDirectory(generated)
+  for (const child of generatedDirectories) rmSync(join(generated, child), { recursive: true, force: true })
 }
 
 function lookupContainer(repo: string, name: string, project: string, directory: string) {
@@ -208,22 +217,23 @@ function makeSecret(path: string, value: string, user: ReturnType<typeof owner>)
 }
 
 function nativeProfile(repo: string, contract: Json, directory: string, analysis: string | undefined, business: boolean) {
+  const generated = managedRuntimeFileRoot(directory, analysis ? undefined : contract.harness_schema_version)
   const profile = analysis ? fallbackProfile : contract.profile_manifest
-  const projected = projectProfile(profile, join(directory, 'profile-compat/web-profile.package.json'))
-  const webProfile = analysis ? projected : projectProfile(projected, join(directory, 'profile-compat/business-web.package.json'), true)
-  const sourcePatch = join(contract.managed, relative('/opt/dsh-managed', contract.patch))
-  const projectedPatch = !analysis && projected !== profile
-    ? projectManagedPatch(sourcePatch, join(directory, 'profile-compat/managed.patch.yml')) : undefined
+  const projected = projectProfile(profile, join(generated, 'profile-compat/web-profile.package.json'))
+  const webProfile = analysis ? projected : projectProfile(projected, join(generated, 'profile-compat/business-web.package.json'), true)
+  const sourcePatch = analysis ? undefined : managedPatchSource(contract)
+  const projectedPatch = sourcePatch && !contract.native_home && projected !== profile
+    ? projectManagedPatch(sourcePatch, join(generated, 'profile-compat/managed.patch.yml')) : undefined
   const unavailable = (contract.optional_managed_plugins ?? []).filter((item: Json) => item.reason).map((item: Json) => item.path)
-  const managedPatch = unavailable.length ? disableUnavailablePlugins(projectedPatch ?? sourcePatch, contract.patch,
-    join(directory, 'profile-compat/managed-availability.patch.yml'), unavailable) : projectedPatch === sourcePatch ? undefined : projectedPatch
-  const modules = analysis ? undefined : JSON.parse(node('profile-compat.mts', ['--profile-bundles', webProfile, join(directory, 'profile-compat/modules')])).directory
-  let seed = dirname(profile)
-  if (!analysis && !business) {
+  const managedPatch = unavailable.length && sourcePatch ? disableUnavailablePlugins(projectedPatch ?? sourcePatch, contract.patch,
+    join(generated, 'profile-compat/managed-availability.patch.yml'), unavailable) : projectedPatch === sourcePatch ? undefined : projectedPatch
+  const modules = analysis ? undefined : JSON.parse(node('profile-compat.mts', ['--profile-bundles', webProfile, join(generated, 'profile-compat/modules')])).directory
+  let seed = dirname(analysis ? profile : contract.native_home?.profile_seed ?? profile)
+  if (!analysis && !business && !contract.native_home) {
     const seedFile = join(dirname(profile), 'web-profile.seed.patch.yml')
     const compatible = existsSync(seedFile) ? node('native-mcp-seed.mts', [seedFile, repo]) : ''
     if (compatible) {
-      seed = join(directory, 'profile-seed')
+      seed = join(generated, 'profile-seed')
       mkdirSync(seed, { mode: 0o755 })
       atomicWrite(join(seed, 'web-profile.seed.patch.yml'), compatible, 0o644)
       atomicWrite(join(seed, 'web-profile.package.json'), readFileSync(profile), 0o644)
@@ -232,11 +242,11 @@ function nativeProfile(repo: string, contract: Json, directory: string, analysis
   return { original: profile, profile: projected, webProfile, managedPatch, modules, seed }
 }
 
-function frozenWorkspace(contract: Json, policy: Json, directory: string) {
+function frozenWorkspace(contract: Json, policy: Json, directory: string, nativeProject?: string) {
   const runtime = contract.harness_runtime
-  if (!runtime) return {}
-  const presets = prepareManagedLaunchPresets(PROGRAM_ROOT, contract, policy, directory, { persistRuntime: false })
-  if (!runtime.project_workspace) return { presets }
+  const presets = runtime ? prepareManagedLaunchPresets(PROGRAM_ROOT, contract, policy, directory, { persistRuntime: false }) : undefined
+  if (nativeProject) return { presets, project: nativeProject }
+  if (!runtime?.project_workspace) return { presets }
   const project = join(directory, 'project-workspace')
   initializeManagedWorkspace(project, contract.candidate_source_root, runtime.project_workspace.path)
   return { presets, project }
@@ -252,7 +262,7 @@ function expectedAssets(contract: Json, manifest: Json, directory: string) {
   const expected = { nonce: randomBytes(16).toString('hex'), source_id: manifest.source_id, digest: source.digest,
     preset_id: manifest.session_preset, files, source_files: source.files, configuration_digest: source.configuration_digest,
     ...(manifest.optional_managed_plugins?.length ? { optional_plugins: manifest.optional_managed_plugins } : {}) }
-  const target = join(directory, 'asset-load')
+  const target = join(managedRuntimeFileRoot(directory, manifest.harness_schema_version), 'asset-load')
   mkdirSync(target, { mode: 0o755 })
   writeJson(join(target, 'expected.json'), expected, 0o644)
   return expected
@@ -383,7 +393,7 @@ async function provisionWithAvailablePort(repo: string, registry: InstanceRegist
       if (!(error instanceof InstancePortConflict)) throw error
       const staged = readOwnerProof(directory)
       if (staged?.instance_id !== instanceId || readManifest(registry, directory)) throw error
-      clearGeneratedFiles(directory)
+      clearGeneratedFiles(directory, staged.harness_schema_version)
       rmSync(join(directory, ownerFile))
       attempted.add(port)
     }
@@ -417,15 +427,17 @@ async function writeBusinessConfiguration({ repo, name, directory, businessFile,
   if (!workspace) throw new Error('受管评测实例要求工作区身份')
   const config = readBusinessLaunchConfig(businessFile, { name, agentId: contract.agent_id, accessMode: 'anonymous', identityMode: 'development' })
   if (config.assetRoot !== repo) throw new Error('业务启动配置的工作区与本次评测不一致')
-  const sourcePaths = { workspace: contract.workspace, presets: contract.presets, managed: contract.managed }
+  const sourcePaths = businessSourcePaths(contract)
   const sourceDigest = businessSourceDigest(sourcePaths)
   await preflightGatewayRegistration(repo, { agentId: contract.agent_id, instanceId: name, sourceId: contract.source_id,
     sourceDigest, accessMode: 'anonymous', identityMode: 'development' })
-  initializeBusinessWebProfile(runtimeSettings, originalProfile, user.uid, user.gid)
+  const profileSeed = contract.native_home?.profile_seed
+  initializeBusinessWebProfile(runtimeSettings, originalProfile, user.uid, user.gid, profileSeed)
   const business = renderBusinessInstance(config, { name, agentId: contract.agent_id, workspaceId: workspace, sourceDigest,
     runtimeGeneration: randomBytes(16).toString('hex'), accessMode: 'anonymous', identityMode: 'development',
-    port, compose: rendered, profileManifest: originalProfile, basePath: base, presetId: preset, sourcePaths, runtimeSettings, workspacePath,
-    managedPatch: join(contract.managed, relative('/opt/dsh-managed', contract.patch)), materializeRuntimeBundle: true })
+    port, compose: rendered, profileManifest: originalProfile, profileSeed, harnessSchemaVersion: contract.harness_schema_version,
+    basePath: base, presetId: preset, sourcePaths, runtimeSettings, workspacePath,
+    managedPatch: managedPatchSource(contract), materializeRuntimeBundle: true })
   makeSecret(join(directory, 'business.patch.yml'), business.patch, user)
   return business
 }
@@ -438,6 +450,8 @@ function runtimeMountRegistration(contract: Json, body: ReturnType<typeof frozen
     project_workspace_persistent: Boolean(body.project),
     ...(body.project ? { project_workspace_host: body.project, project_workspace_host_sha256: 'sha256:' + createHash('sha256').update(body.project).digest('hex') } : {}),
     ...(!analysis && contract.harness_runtime ? { harness_runtime: contract.harness_runtime, candidate_source_root: contract.candidate_source_root } : {}),
+    ...(!analysis && contract.native_home ? { native_home: contract.native_home, harness_schema_version: contract.harness_schema_version } : {}),
+    ...(contract.runtime_temporary_directory ? { runtime_temporary_directory: contract.runtime_temporary_directory } : {}),
     context_mounts: [], ...(!analysis && contract.asset_dependencies ? { asset_dependencies: contract.asset_dependencies } : {}),
     ...(contract.native_mcp ? { native_mcp: true } : {}),
     ...(contract.optional_managed_plugins?.length ? { optional_managed_plugins: contract.optional_managed_plugins } : {}) }
@@ -460,7 +474,7 @@ function evaluationInstanceManifest({ repo, workspace, home, name, project, port
     image_build_fingerprint: image.image_build_fingerprint, image_platform: image.platform, adapter_root: adapter, web_adapter_root: webAdapter,
     web_base_path: base, sites_config_file: sitesConfig(repo), runtime_environment_secret: secretFile, runtime_environment_sources: environment.sources,
     web_profile_manifest: profiles.profile, web_profile_runtime_manifest: profiles.webProfile, web_profile_seed_directory: profiles.seed,
-    evaluation_patch: contract.evaluation_patch, managed_patch: analysis ? null : profiles.managedPatch ? '/opt/dsh-profile-compat/managed.patch.yml' : contract.patch,
+    evaluation_patch: contract.evaluation_patch, managed_patch: analysis ? null : profiles.managedPatch && !contract.native_home ? '/opt/dsh-profile-compat/managed.patch.yml' : contract.patch,
     ...(profiles.managedPatch ? { runtime_managed_patch_host: profiles.managedPatch, original_managed_patch: contract.patch } : {}),
     workspace_path: workspacePath, ...runtimeMountRegistration(contract, body, analysis),
     required_env_names: environment.names, optional_env_names: Object.keys(environment.values).filter(key => !environment.names.includes(key)), model_policy: modelPolicySummary(policy),
@@ -506,8 +520,35 @@ function privateRuntimeMounts(repo: string, contract: Json, analysis?: string) {
   return [...mounts, { source, target: '/opt/harness-native-mcp' }]
 }
 
+function prepareEvaluationDirectory(repo: string, name: string, directory: string, contract: Json, analysis?: string) {
+  requireDirectory(directory)
+  if (analysis || contract.harness_schema_version !== '3.0') {
+    mkdirSync(directory, { recursive: true, mode: 0o755 })
+    return
+  }
+  const root = requirePlatformLayout(PROGRAM_ROOT, repo)
+  if (directory !== join(repo, '.hep/state/instances', name)) throw new Error('原生评测实例必须使用目录合同中的实例根')
+  const seedPath = contract.harness_runtime?.project_workspace?.path
+  const seed = seedPath ? assertCandidatePath(contract.candidate_source_root, seedPath, true) : undefined
+  const { created, projectWorkspace } = initInstanceWorkspace(root, name, { seed })
+  ensureDirectory(root, relative(root, managedRuntimeFileRoot(directory, contract.harness_schema_version)))
+  if (created && process.geteuid?.() === 0) normalizeHomeOwner(projectWorkspace)
+  return { root, projectWorkspace }
+}
+
+function evaluationNativeHome(contract: Json, presets: string | undefined, patch: string | undefined) {
+  const home = contract.native_home
+  if (!home) return
+  return { ...home, mounts: [...home.mounts,
+    ...(contract.managed_source ? [{ source: contract.managed, target: home.bundle + '/plugins' }] : []),
+    ...(presets ? [{ source: presets, target: home.bundle + '/presets' }] : []),
+    ...(patch ? [{ source: patch, target: contract.patch }] : []),
+  ] }
+}
+
 async function provision(repo: string, registry: InstanceRegistry, name: string, directory: string, project: string, port: number, contract: Json, policy: Json,
-  image: ReturnType<typeof runtimeImage>, { analysis, businessFile, fixture, progress, instanceId }: LaunchOptions) {
+  image: ReturnType<typeof runtimeImage>, launch: LaunchOptions) {
+  const { analysis, businessFile, instanceId } = launch
   const user = owner()
   const workspace = workspaceId(repo), home = join(directory, 'dsh-home')
   const base = businessFile ? `/agents/${contract.agent_id}/instances/${name}/` : strictJson(sitesConfig(repo)).assistant
@@ -515,11 +556,30 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   const containerName = project === `dsh-dev-${name}` ? name : project + '-dsh'
   const preset = analysis ? 'scenario-analysis' : contract.preset_id
   const environment = nativeSettings(repo, contract, policy, analysis)
-  requireDirectory(directory)
-  mkdirSync(directory, { recursive: true, mode: 0o755 })
+  const layout = prepareEvaluationDirectory(repo, name, directory, contract, analysis)
   writeJson(join(directory, ownerFile), { schema_version: '1.0', name, project, workspace_id: workspace, asset_root: repo,
-    instance_id: instanceId, ...(analysis ? { analysis_workspace: analysis } : {}) })
-  const body = analysis ? {} : frozenWorkspace(contract, policy, directory)
+    instance_id: instanceId, ...(analysis ? { analysis_workspace: analysis } : {}),
+    ...(layout ? { harness_schema_version: contract.harness_schema_version } : {}) })
+  const temporary = layout && allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')))
+  try {
+    if (temporary) makeUserDirectory(temporary.path, user)
+    return await launchPreparedEvaluation(repo, registry, directory, contract, policy, image, {
+      ...launch, user, workspace, home, base, containerName, preset, environment, name, project, port,
+      projectWorkspace: layout?.projectWorkspace, temporary: temporary?.path,
+    })
+  } catch (error) {
+    temporary?.close()
+    throw error
+  }
+}
+
+async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry, directory: string, contract: Json, policy: Json,
+  image: ReturnType<typeof runtimeImage>, { analysis, businessFile, fixture, progress, instanceId, user, workspace, home, base, containerName,
+    preset, environment, name, project, port, projectWorkspace, temporary }: LaunchOptions & {
+    user: ReturnType<typeof owner>; workspace: string | null; home: string; base: string; containerName: string; preset: string;
+    environment: ReturnType<typeof nativeSettings>; name: string; project: string; port: number; projectWorkspace?: string; temporary?: string
+  }) {
+  const body = analysis ? {} : frozenWorkspace(contract, policy, directory, projectWorkspace)
   const workspacePath = analysis ? '/work/evaluation-run' : body.project ? projectWorkspacePath : harnessWorkspacePath
   makeUserDirectory(home, user)
   makeUserDirectory(join(home, 'profiles/web'), user)
@@ -527,12 +587,15 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   prepareRuntimeConfiguration(repo, sitesConfig(repo), user.uid, user.gid, Boolean(businessFile))
 
   const dependencyMounts = privateRuntimeMounts(repo, contract, analysis)
+  const nativeHome = !analysis ? evaluationNativeHome(contract, body.presets, profiles.managedPatch) : undefined
+  const generated = managedRuntimeFileRoot(directory, analysis ? undefined : contract.harness_schema_version)
   let rendered = renderManagedCompose({ template: readFileSync(join(adapter, 'verification.compose.yaml'), 'utf8'),
     name, project, workspaceId: workspace ?? undefined, port, analysisWorkspace: Boolean(analysis), bindHome: true,
     imageId: image.image_id, imageFingerprint: image.image_build_fingerprint, scheduleCompat: profiles.profile !== profiles.original,
-    managedPatchCompat: Boolean(profiles.managedPatch),
+    managedPatchCompat: !nativeHome && Boolean(profiles.managedPatch),
     harnessRuntime: Boolean(contract.harness_runtime), projectWorkspace: Boolean(body.project), dependencyMounts,
-    assetLoadDirectory: analysis ? undefined : join(directory, 'asset-load'), workspaceEnv: !analysis && existsSync(join(contract.workspace, '.env')),
+    nativeHome, nativeTask: nativeHome ? body.project ?? contract.workspace : undefined, taskTemporary: temporary,
+    assetLoadDirectory: analysis ? undefined : join(generated, 'asset-load'), workspaceEnv: !analysis && existsSync(join(contract.workspace, '.env')),
     evaluationWait: true, healthPath: base, runtimeSecret: true, profileModules: profiles.modules,
     unsafeNoAuth: Boolean(fixture), skipTestingNotice: !analysis })
   const business = businessFile ? await writeBusinessConfiguration({ repo, name, directory, businessFile, workspace, home, user,
@@ -548,7 +611,8 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   makeSecret(join(directory, secretFile), JSON.stringify(environment.values) + '\n', user)
   const composePath = join(directory, 'compose.yaml')
   atomicWrite(composePath, rendered, 0o644)
-  const manifest = evaluationInstanceManifest({ repo, workspace, home, name, project, port, containerName, contract, policy, image,
+  const mounted = { ...contract, native_home: nativeHome, runtime_temporary_directory: temporary }
+  const manifest = evaluationInstanceManifest({ repo, workspace, home, name, project, port, containerName, contract: mounted, policy, image,
     analysis, fixture, body, profiles, instanceId, preset, environment, workspacePath, base, business, businessFile })
   const composeEnv = { DSH_IMAGE_TAG: image.image_id, DSH_RUNTIME_UID: String(user.uid), DSH_RUNTIME_GID: String(user.gid),
     DSH_ADAPTER_HOST: adapter, DSH_HOME_HOST: home, DSH_SITES_CONFIG_HOST: sitesConfig(repo), DSH_WEB_ADAPTER_HOST: webAdapter,
@@ -626,7 +690,7 @@ function cleanupUnregisteredInstance(repo: string, name: string, directory: stri
   if (listDocker('container', project).length || listDocker('network', project).length || listDocker('volume', project).length) {
     throw new Error('实例登记缺失且 Docker 仍报告项目资源；保留现场')
   }
-  clearGeneratedFiles(directory)
+  clearGeneratedFiles(directory, staged.harness_schema_version)
   rmSync(join(directory, ownerFile))
   return { name, project, status: 'deleted', home_retained: true, deleted: true, registration_deleted: true }
 }
@@ -672,11 +736,12 @@ async function cleanup(repo: string, registry: InstanceRegistry, name: string, d
       }
       for (const network of networks) execute('docker', ['network', 'rm', network.Id], { timeout: 20_000 })
       if (listDocker('container', project).length || listDocker('network', project).length) throw new Error('评测容器或网络仍存在；保留登记')
+      retireManagedLaunchTemporary(PROGRAM_ROOT, repo, directory, manifest.runtime_temporary_directory)
       if (remove) {
         for (const name of volumeNames) execute('docker', ['volume', 'rm', name], { timeout: 20_000 })
         if (listDocker('volume', project).length) throw new Error('评测镜像派生卷仍存在；保留登记')
         // 只回收本次的运行目录，已登记 HOME 与业务项目文件保持可独立检查。
-        clearGeneratedFiles(directory)
+        clearGeneratedFiles(directory, manifest.harness_schema_version)
       }
     }
     if (remove && manifest.business_control) await updateGatewayRegistration(repo, registration(manifest), true, undefined, operate)

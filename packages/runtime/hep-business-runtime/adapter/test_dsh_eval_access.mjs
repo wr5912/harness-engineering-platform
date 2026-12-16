@@ -121,6 +121,9 @@ function actualCli(t) {
     copyFileSync(join(program, file), target)
   }
   symlinkSync(join(program, 'node_modules'), join(privateProgram, 'node_modules'), 'dir')
+  const plugin = 'packages/tooling/hep-deploy/platform-support/plugin'
+  mkdirSync(join(privateProgram, plugin), { recursive: true })
+  symlinkSync(join(program, plugin, 'node_modules'), join(privateProgram, plugin, 'node_modules'), 'dir')
   const sourceLoader = join(root, 'program-sources.mjs')
   writeFileSync(sourceLoader, `import { registerProgramPluginSources } from ${JSON.stringify(new URL('../../../../tests/support/program-plugin-sources.mjs', import.meta.url).href)}
 registerProgramPluginSources(new URL(${JSON.stringify(new URL('../../../../', import.meta.url).href)}))

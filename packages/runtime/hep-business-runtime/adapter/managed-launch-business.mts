@@ -14,7 +14,7 @@ export type ManagedBusinessLaunch = {
   recorded?: RecordedBusiness | null; accessMode?: BusinessPreviewInput['accessMode'] | null
   identityMode?: BusinessPreviewInput['identityMode'] | null; feedbackMode?: boolean | null
   providerBindings?: BusinessPreviewInput['providerBindings'] | null; providerDigest?: string | null; runtimeBundle?: string | null
-  sourcePaths: BusinessPreviewInput['sourcePaths']; profileManifest?: string
+  sourcePaths: BusinessPreviewInput['sourcePaths']; profileManifest?: string; profileSeed?: string
   sourceCandidate?: string; sourceRef?: string; sourcePath?: string
 }
 
@@ -51,7 +51,7 @@ function previewInput(input: ManagedBusinessLaunch, home: string, runtimeBundle:
     ? { access_mode: recorded.access_mode, identity_mode: recorded.identity_mode } : undefined
   const providerBindings = recorded && Object.hasOwn(recorded, 'provider_bindings') ? recorded.provider_bindings : input.providerBindings
   return { name, agentId, feedbackMode, profileManifest: input.profileManifest === undefined ? defaultProfile : input.profileManifest,
-    runtimeSettings: join(home, 'profiles/web/cordis.patch.yml'), sourcePaths,
+    runtimeSettings: join(home, 'profiles/web/cordis.patch.yml'), profileSeed: input.profileSeed, sourcePaths,
     ...(runtimeBundle ? { runtimeBundle } : {}), ...(identityMode ? { identityMode } : {}), ...(accessMode ? { accessMode } : {}),
     ...(startupModes ? { startupModes } : {}), ...(providerBindings != null ? { providerBindings } : {}),
     ...(providerDigest ? { expectedProviderConfigSha256: providerDigest } : {}),

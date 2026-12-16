@@ -8,6 +8,7 @@ import { managedInstanceEnvironment, managedLaunchComposeEnvironment } from './m
 import { renderManagedBusinessLaunch } from './managed-launch-assembly.mts'
 import { bindRuntimeBundle, runtimeBundleRoot } from './runtime-bundle.mts'
 import { prepareManagedBusinessLaunch } from './managed-launch-business.mts'
+import { businessSourceDigest, businessSourcePaths } from './business.ts'
 
 const program = resolve(import.meta.dirname, '../../../..')
 const selection = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' }
@@ -29,6 +30,20 @@ function fixture(t) {
   const remember = values => ({ agentId: target.agentId, instanceId: target.name, ...values })
   return { ...state, accessFile, plan, home, configure, remember, sourcePaths, preview: values => prepareManagedBusinessLaunch({ ...plan, ...values }) }
 }
+
+test('原生来源可省略任务种子，声明的实体种子仍计入来源摘要', t => {
+  const { root, sourcePaths } = fixture(t)
+  const workspace = join(root, 'project')
+  const native = { ...sourcePaths, workspace, harness_schema_version: '3.0' }
+  const omitted = businessSourcePaths(native)
+  assert.equal(Object.hasOwn(omitted, 'workspace'), false)
+  const withoutSeed = businessSourceDigest(omitted)
+  assert.throws(() => businessSourceDigest(businessSourcePaths({ ...native, harness_schema_version: '1.0' })), /业务资产缺失/)
+  symlinkSync(sourcePaths.workspace, workspace)
+  assert.throws(() => businessSourceDigest(businessSourcePaths(native)), /符号链接/)
+  const seeded = { ...native, workspace: sourcePaths.workspace }
+  assert.notEqual(businessSourceDigest(businessSourcePaths(seeded)), withoutSeed)
+})
 
 function publicFixture(t, requestedPreset) {
   const f = fixture(t), { dataRoot, directory, name, agentId } = f.plan, bin = join(f.root, 'bin')

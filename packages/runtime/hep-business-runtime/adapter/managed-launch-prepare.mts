@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
-import { bindBusinessCommandAuthority } from './business.ts'
+import { bindBusinessCommandAuthority, businessSourcePaths } from './business.ts'
 import { profileManager } from './evaluation-execution-plugins.mts'
 import { chooseManagedInstancePort } from './managed-instance-ports.mts'
 import { assertManagedReplacementIdentity, managedInstanceDirectory, readManagedStartupTarget } from './managed-instance-target.mts'
@@ -98,7 +98,7 @@ function businessPlan(dataRoot: string, directory: string, name: string, contrac
     providerBindings: request.providerBindings as BusinessInput['providerBindings'], providerDigest: request.providerDigest,
     runtimeBundle: options.business_runtime_bundle, recorded: current?.manifest.business_control,
     sourceCandidate: managed ?? undefined, sourceRef: contract.source_ref, sourcePath: contract.source_path, profileManifest: contract.profile_manifest,
-    sourcePaths: { workspace: contract.workspace, presets: contract.presets, managed: contract.managed } })
+    profileSeed: contract.native_home?.profile_seed, sourcePaths: businessSourcePaths(contract) })
 }
 
 function checkWorkspace(expected: string | null | undefined, contract: JsonMap, analysis: string | null) {

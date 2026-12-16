@@ -18,6 +18,7 @@ import { createCompositionReader, publishedCompositionReadBinding } from '../../
 import { workspaceConfigPath } from '../../../host/hep-context/contracts/workspace.ts'
 import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../host/hep-mcp/contracts/runtime-catalog.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../host/hep-assets/contracts/local-capabilities.ts'
+import { businessPluginDirectory } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { bindRuntimeBundle, businessRuntimeEntry, businessRuntimeManifest, verifiedRuntimeBundleRoot } from './runtime-bundle.mts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations, sdkNativeMcpGroupDeclarations } from './managed-mcp-seed.mts'
 import { scopedManagedMcpCatalog } from './managed-mcp-catalog.mts'
@@ -166,10 +167,16 @@ interface BusinessTarget {
   startupModes?: { identity_mode?: 'development' | 'published'; access_mode?: 'anonymous' | 'authenticated' }
 }
 
-type BusinessSource = NonNullable<BusinessRenderInput['sourcePaths']> & { workspace: string; presets: string }
+type BusinessSource = NonNullable<BusinessRenderInput['sourcePaths']> & { workspace?: string; presets: string }
 export type BusinessPreviewInput = BusinessTarget & {
-  sourcePaths: BusinessSource; profileManifest: string; runtimeSettings?: string; feedbackMode?: boolean
+  sourcePaths: BusinessSource; profileManifest: string; profileSeed?: string; runtimeSettings?: string; feedbackMode?: boolean
   sourceCandidate?: string; sourceRef?: string; sourcePath?: string
+}
+
+/** 原生 Harness 可以省略任务种子；来源身份始终取已冻结的资产。 */
+export function businessSourcePaths({ workspace, presets, managed, harness_schema_version }: Record<string, any>): BusinessSource {
+  if (harness_schema_version === '3.0' && !lstatSync(workspace, { throwIfNoEntry: false })) return { presets, managed }
+  return { workspace, presets, managed }
 }
 
 export function readLocalCapabilities(managed: string): { localTools: string[]; localModelRoutes: LocalModelRoute[] } {
@@ -232,7 +239,7 @@ export function readBusinessLaunchConfig(file: string, target?: BusinessTarget):
 }
 
 function plannedBusinessSource(config: BusinessLaunchConfig, input?: Partial<BusinessPreviewInput>) {
-  const overlay = input?.sourceCandidate && join(input.sourceCandidate, 'dsh/managed') === input.sourcePaths?.managed
+  const overlay = input?.sourceCandidate && join(input.sourceCandidate, businessPluginDirectory(input.sourceCandidate)) === input.sourcePaths?.managed
     ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef, input.sourcePath) : undefined
   return input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
 }
@@ -243,7 +250,7 @@ function previewBusinessConfig(config: BusinessLaunchConfig, input?: Partial<Bus
   const runtimeBundle = input?.previewRuntimeBundle ? bindRuntimeBundle(config.assetRoot, config.pluginRoot!, {
     control: !isUnrestrictedBusinessAccess(modes) || modes.accessMode === 'authenticated' || input.feedbackMode === true,
     feedback: input.feedbackMode === true,
-    mcp: Boolean(readManager(input.runtimeSettings) ?? readManager(join(dirname(input.profileManifest!), 'web-profile.seed.patch.yml'))),
+    mcp: Boolean(readManager(input.runtimeSettings) ?? readManager(input.profileSeed ?? join(dirname(input.profileManifest!), 'web-profile.seed.patch.yml'))),
   }, input.runtimeBundle) : undefined
   return { valid: true, assetRoot: config.assetRoot, pluginRoot: config.pluginRoot, ...modes,
     ...(sourceDigest ? { sourceDigest } : {}), ...(runtimeBundle ? { runtimeBundleSha256: runtimeBundle.sha256 } : {}) }

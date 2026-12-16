@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { nativeMcpGroupIds } from '../../../host/hep-business-control/contracts/runtime-transport.ts'
-import { businessSourceDigest, sdkNativeMcpGroupIds } from './business.ts'
+import { businessSourceDigest, businessSourcePaths, sdkNativeMcpGroupIds } from './business.ts'
 import { managedInstanceCommandArgs, runManagedInstanceCli } from './managed-instance-cli.mts'
 import { managedSdkRegistration } from './managed-sdk-registration.mts'
 import { bindManagedSdkTarget } from './managed-sdk-target.mts'
@@ -55,8 +55,8 @@ async function register(root: string, input: NonNullable<ReturnType<typeof parse
   if (source.profile !== 'sdk' || source.source_id !== input.source || source.source_ref !== `git:${input.source.slice(-40)}`) {
     throw new Error('受控 SDK 登记需要同一固定 Git 来源的 SDK Profile')
   }
-  const { workspace, presets, managed } = source
-  const sourceDigest = businessSourceDigest({ workspace, presets, managed })
+  const { managed } = source
+  const sourceDigest = businessSourceDigest(businessSourcePaths(source))
   const groups = sdkNativeMcpGroupIds(root, managed)
   const publication = groups.length ? { native_mcp_group_ids: groups } : {}
   const preview = { source_id: source.source_id, agent_id: source.agent_id, source_ref: source.source_ref, source_digest: sourceDigest, ...publication }

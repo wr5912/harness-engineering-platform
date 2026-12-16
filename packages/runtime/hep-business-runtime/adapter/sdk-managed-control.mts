@@ -52,8 +52,8 @@ export async function prepareManagedSdkControl(root: string, program: string, so
     || !/^git:[a-f0-9]{40}$/.test(source.source_ref ?? '') || source.source_ref !== prior.source_ref || source.agent_id !== prior.agent_id) {
     throw new Error('受控 SDK 须使用已登记的同一份冻结业务来源')
   }
-  const { businessSourceDigest, sdkNativeMcpGroupIds } = await import('./business.ts')
-  if (businessSourceDigest({ workspace: source.workspace, presets: source.presets, managed: source.managed }) !== control.source_digest) {
+  const { businessSourceDigest, businessSourcePaths, sdkNativeMcpGroupIds } = await import('./business.ts')
+  if (businessSourceDigest(businessSourcePaths(source)) !== control.source_digest) {
     throw new Error('受控 SDK 的装载资产摘要与已登记来源不一致')
   }
   const groups = nativeMcpGroupIds(control.native_mcp_group_ids)
