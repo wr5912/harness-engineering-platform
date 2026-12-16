@@ -1,8 +1,10 @@
-import { chmodSync, chownSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { chmodSync, chownSync, cpSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { createWorkspaceOperation } from '../../../platform/workspace-scratch.mts'
 
 /** 在实例锁内首次创建任务工作区。后续运行沿用其文件，并继续按原路径挂载。 */
-export function initializeWorkspace(directory: string, seed: string | undefined, owner: { uid: number; gid: number }) {
+export function initializeWorkspace(directory: string, seed: string | undefined, owner: { uid: number; gid: number }, scratchRoot: string) {
+  if (basename(directory) !== 'project-workspace') throw new Error('业务工作副本须使用登记的 project-workspace')
   if (lstatSync(directory, { throwIfNoEntry: false })) {
     if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) throw new Error('业务工作副本必须是普通目录')
     return
@@ -10,9 +12,12 @@ export function initializeWorkspace(directory: string, seed: string | undefined,
   if (seed && (!lstatSync(seed, { throwIfNoEntry: false })?.isDirectory() || realpathSync(seed) !== seed)) {
     throw new Error('业务工作副本种子必须是普通 Candidate 目录')
   }
+  if (seed && lstatSync(join(seed, '.tmp'), { throwIfNoEntry: false })) {
+    throw new Error('业务工作副本种子不能包含根级 .tmp 目录')
+  }
   const parent = dirname(directory)
   if (realpathSync(parent) !== parent) throw new Error('业务工作副本必须位于实体实例目录')
-  const pending = mkdtempSync(join(parent, '.project-workspace-'))
+  const pending = createWorkspaceOperation(scratchRoot, 'workspace-seed', parent)
   try {
     const staged = join(pending, 'workspace')
     if (seed) {
@@ -37,9 +42,9 @@ export function initializeWorkspace(directory: string, seed: string | undefined,
   }
 }
 
-export function initializeManagedWorkspace(directory: string, candidate: string | null, projectPath: string | null) {
-  if (projectPath !== null && (!candidate || projectPath.split('/').some(segment => !segment || segment === '.' || segment === '..'))) {
+export function initializeManagedWorkspace(directory: string, candidate: string | null, projectPath: string | null, assetRoot: string) {
+  if (projectPath !== null && (!candidate || projectPath.split('/').some(segment => !segment || segment === '.' || segment === '..' || segment === '.tmp'))) {
     throw new Error('业务工作副本种子路径无效')
   }
-  initializeWorkspace(resolve(directory), projectPath === null ? undefined : resolve(candidate!, projectPath), { uid: 1000, gid: 1000 })
+  initializeWorkspace(resolve(directory), projectPath === null ? undefined : resolve(candidate!, projectPath), { uid: 1000, gid: 1000 }, assetRoot)
 }

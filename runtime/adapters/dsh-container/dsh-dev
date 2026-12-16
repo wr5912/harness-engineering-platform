@@ -1286,7 +1286,7 @@ def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: 
 def initialize_project_workspace(workspace: Path, origin: dict) -> None:
     completed = subprocess.run(
         [NODE_EXECUTABLE, str(ADAPTER / "dsh-dev.mts"), "--managed-workspace", str(workspace),
-         origin["candidate_source_root"] or "", origin["project_path"] or ""],
+         origin["candidate_source_root"] or "", origin["project_path"] or "", str(REPO)],
         capture_output=True, text=True, timeout=300,
     )
     if completed.returncode:

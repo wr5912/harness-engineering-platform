@@ -249,8 +249,9 @@ function initializeState(launch: Launch) {
     }
   }
   if (!launch.writable && !launch.nativeHome) return
-  initializeWorkspace(join(launch.root, 'state/project-workspace'),
-    launch.seed ? join(launch.harness, launch.seed) : undefined, launch)
+  const state = join(launch.root, 'state')
+  initializeWorkspace(join(state, 'project-workspace'),
+    launch.seed ? join(launch.harness, launch.seed) : undefined, launch, state)
 }
 
 function lockInstance(root: string, name: string) {

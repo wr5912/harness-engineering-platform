@@ -17,8 +17,8 @@ try {
     process.exitCode = await runStandaloneInstance(resolve(root), args)
   } else if (mode === '--sdk-input' && root && !args.length) {
     console.log(JSON.stringify(readSdkInput(root)))
-  } else if (mode === '--managed-workspace' && root && args.length === 2) {
-    initializeManagedWorkspace(root, args[0] || null, args[1] || null)
+  } else if (mode === '--managed-workspace' && root && args.length === 3) {
+    initializeManagedWorkspace(root, args[0] || null, args[1] || null, args[2]!)
   } else if (mode === '--managed-web' && root && (args.length === 1 || args.length === 2 && args[1] === '--force-recreate')) {
     // 平台转交依据当前运行登记生成的受控 Compose 环境。
     const target = managedTarget(root, args[0])

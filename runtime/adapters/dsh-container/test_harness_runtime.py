@@ -188,7 +188,8 @@ class TestHarnessRuntime:
         assert json.loads(origin_file.read_text()) == origin
         assert project_total(self.target / "project-workspace/source.ts") == 1
 
-    def test_rejected_project_copy_does_not_publish_partial_workspace(self, capsys):
+    def test_rejected_project_copy_does_not_publish_partial_workspace(self, capsys, monkeypatch):
+        monkeypatch.setattr(dev, "REPO", self.root)
         link = self.candidate / "dsh/workspace/project/invalid-link"
         link.symlink_to("source.ts")
         with pytest.raises(SystemExit):
@@ -196,10 +197,19 @@ class TestHarnessRuntime:
         assert "种子不能包含符号链接" in capsys.readouterr().err
         assert not (self.target / "project-workspace").exists()
         assert not list(self.target.glob(".project-workspace-*"))
+        assert list((self.root / ".tmp/work").iterdir()) == []
         assert (self.target / "project-workspace-source.json").is_file()
         link.unlink()
+        reserved = link.parent / ".tmp"
+        reserved.mkdir()
+        with pytest.raises(SystemExit):
+            dev.prepare_harness_projection(self.contract, self.target)
+        assert "种子不能包含根级 .tmp" in capsys.readouterr().err
+        assert not (self.target / "project-workspace").exists()
+        reserved.rmdir()
         dev.prepare_harness_projection(self.contract, self.target)
         assert project_total(self.target / "project-workspace/source.ts") == 1
+        assert list((self.root / ".tmp/work").iterdir()) == []
 
     def test_node_dependency_probe_runs_without_bundling_or_type_transform(self):
         business = self.root / "business"
