@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { compositionConfig, type CompositionConfig } from './composition-config.ts'
 import { compositionQueries } from './composition-queries.ts'
@@ -274,16 +275,18 @@ function assertVersionHistory(previous: Catalog, catalog: Catalog): void {
   }
 }
 
-function writeIndexedCatalog(root: string, file: string, catalog: Catalog) {
+function writeIndexedCatalog(root: string, file: string, catalog: Catalog, previous: Catalog) {
   const backups = new Map<string, string | undefined>()
   const contents: string[] = []
+  const previousEntries = new Map(previous.compositions.map(entry => [entry.id, entry]))
   try {
     for (const entry of catalog.compositions) {
       const path = `compositions/${entry.id}/composition.json`
       const target = join(dirname(file), path)
-      const value = JSON.stringify(entry, null, 2) + '\n'
-      contents.push(path, value)
       const old = existsSync(target) ? readFileSync(target, 'utf8') : undefined
+      const value = old !== undefined && isDeepStrictEqual(previousEntries.get(entry.id), entry)
+        ? old : JSON.stringify(entry, null, 2) + '\n'
+      contents.push(path, value)
       if (value === old) continue
       mkdirSync(dirname(target), { recursive: true })
       writeWorkspaceFile(root, target, value)
@@ -310,13 +313,13 @@ function writeInlineCatalog(root: string, file: string, catalog: Catalog) {
   return revision
 }
 
-function writeCatalogFiles(file: string, catalog: Catalog, files?: PublicationFiles) {
+function writeCatalogFiles(file: string, catalog: Catalog, previous: Catalog, files?: PublicationFiles) {
   const directory = dirname(resolve(file))
   const root = basename(directory) === 'mcp' ? dirname(directory) : directory
   const restore = files?.prepare?.()
   try {
     const indexed = existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).schema_version === '2.0'
-    return indexed ? writeIndexedCatalog(root, file, catalog) : writeInlineCatalog(root, file, catalog)
+    return indexed ? writeIndexedCatalog(root, file, catalog, previous) : writeInlineCatalog(root, file, catalog)
   } catch (error) {
     restore?.()
     throw error
@@ -333,7 +336,7 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
   const lock = `${file}.lock`, descriptor = openSync(lock, 'wx')
   try {
     if (readCompositions(file, true).revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试')
-    const revision = writeCatalogFiles(file, catalog, files)
+    const revision = writeCatalogFiles(file, catalog, previous.catalog, files)
     if (files?.retire) {
       try { files.retire() }
       catch (error) { return { revision, cleanupError: `当前编排记录已写入，旧制品回收失败：${(error as Error).message}` } }
