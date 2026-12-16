@@ -242,13 +242,13 @@ function nativeProfile(repo: string, contract: Json, directory: string, analysis
   return { original: profile, profile: projected, webProfile, managedPatch, modules, seed }
 }
 
-function frozenWorkspace(contract: Json, policy: Json, directory: string, nativeProject?: string) {
+function frozenWorkspace(repo: string, contract: Json, policy: Json, directory: string, nativeProject?: string) {
   const runtime = contract.harness_runtime
   const presets = runtime ? prepareManagedLaunchPresets(PROGRAM_ROOT, contract, policy, directory, { persistRuntime: false }) : undefined
   if (nativeProject) return { presets, project: nativeProject }
   if (!runtime?.project_workspace) return { presets }
   const project = join(directory, 'project-workspace')
-  initializeManagedWorkspace(project, contract.candidate_source_root, runtime.project_workspace.path)
+  initializeManagedWorkspace(project, contract.candidate_source_root, runtime.project_workspace.path, repo)
   return { presets, project }
 }
 
@@ -579,7 +579,7 @@ async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry
     user: ReturnType<typeof owner>; workspace: string | null; home: string; base: string; containerName: string; preset: string;
     environment: ReturnType<typeof nativeSettings>; name: string; project: string; port: number; projectWorkspace?: string; temporary?: string
   }) {
-  const body = analysis ? {} : frozenWorkspace(contract, policy, directory, projectWorkspace)
+  const body = analysis ? {} : frozenWorkspace(repo, contract, policy, directory, projectWorkspace)
   const workspacePath = analysis ? '/work/evaluation-run' : body.project ? projectWorkspacePath : harnessWorkspacePath
   makeUserDirectory(home, user)
   makeUserDirectory(join(home, 'profiles/web'), user)

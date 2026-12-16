@@ -269,7 +269,7 @@ function initializeState(launch: Launch) {
     return
   }
   if (!launch.writable && !launch.nativeHome) return
-  initializeWorkspace(standaloneHostWorkspace(launch), seed, launch)
+  initializeWorkspace(standaloneHostWorkspace(launch), seed, launch, join(launch.root, 'state'))
 }
 
 function setInstallationOwner(path: string, launch: Launch) {

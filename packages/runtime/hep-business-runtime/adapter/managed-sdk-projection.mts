@@ -45,7 +45,7 @@ function adoptWorkspaceOrigin(contract: Json, originPath: string, seed: string, 
   return { ...recorded, agent_id: agent }
 }
 
-function projectWorkingDirectory(contract: Json, directory: string, current?: Json): string | undefined {
+function projectWorkingDirectory(root: string, contract: Json, directory: string, current?: Json): string | undefined {
   const workspace = join(directory, 'project-workspace')
   const seed = contract.harness_runtime?.project_workspace?.path
   const existing = stat(workspace)
@@ -62,7 +62,7 @@ function projectWorkingDirectory(contract: Json, directory: string, current?: Js
   if (!originFile || !isDeepStrictEqual(JSON.parse(readFileSync(originPath, 'utf8')), projection)) {
     atomicWrite(originPath, JSON.stringify(projection), 0o600)
   }
-  if (!existing) initializeManagedWorkspace(workspace, contract.candidate_source_root, seed)
+  if (!existing) initializeManagedWorkspace(workspace, contract.candidate_source_root, seed, root)
   return workspace
 }
 
@@ -77,7 +77,7 @@ export function prepareManagedSdkProjection(program: string, root: string, direc
       project_path: contract.harness_runtime?.project_workspace?.path ?? null,
     })
     : {}
-  const project = nativeWorkspace ? projection.project_workspace_host : projectWorkingDirectory(contract, directory, current)
+  const project = nativeWorkspace ? projection.project_workspace_host : projectWorkingDirectory(root, contract, directory, current)
   const presets = nativeWorkspace ? projection.runtime_presets_host : prepareManagedLaunchPresets(program, contract, contract.model_policy ?? {}, directory)
   const unavailable = optional.filter(plugin => plugin.reason).map(plugin => plugin.path)
   const patch = unavailable.length ? disableUnavailablePlugins(

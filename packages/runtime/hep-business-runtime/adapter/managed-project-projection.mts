@@ -75,7 +75,7 @@ export function prepareManagedProjectProjection(program: string, dataRoot: strin
   const workspace = join(directory, 'project-workspace'), receipt = join(directory, 'project-workspace-source.json')
   if (!isDeepStrictEqual(readProjectOrigin(receipt), origin)) atomicWrite(receipt, JSON.stringify(origin), 0o600)
   if (!stat(workspace)) {
-    if (copyWorkspace) initializeManagedWorkspace(workspace, origin.candidate_source_root ?? null, origin.project_path ?? null)
+    if (copyWorkspace) initializeManagedWorkspace(workspace, origin.candidate_source_root ?? null, origin.project_path ?? null, dataRoot)
     else mkdirSync(workspace, { mode: 0o700 })
   }
   return { ...paths, project_workspace_host: workspace, project_workspace_origin: origin }
