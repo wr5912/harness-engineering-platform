@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
-import { publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
+import { assertArchiveDestination, publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
 import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, saveAgentRuntimeImage, selectAgentRuntime } from './prepare.mts'
@@ -123,11 +123,13 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const out = resolve(input.out ?? workspaceLocalPath(input.assetRoot, 'artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
   const name = `${input.agentId}-${snapshot.candidateSha256.slice(0, 12)}-${input.arch}-${input.mode}-${randomUUID().slice(0, 8)}`
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.assetRoot, 'work'), 'operation-agent-pack-'))
+  const scratch = workspaceScratchDirectory(input.assetRoot, 'work')
+  assertArchiveDestination(scratch, out)
+  const temporary = mkdtempSync(join(scratch, 'operation-agent-pack-'))
   const staging = join(temporary, 'bundle')
   const imagePath = runtime.archive ?? join(temporary, 'runtime-image.tar')
   const archive = join(out, `${name}.zip`), partial = join(temporary, 'agent.zip')
-  let published = false
+  const published: string[] = []
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
     mkdirSync(staging, { mode: 0o700 })
@@ -198,17 +200,17 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, actualImage.id, archiveSha256)
-    publishArchive(partial, archive)
-    published = true
+    const checksumPath = join(temporary, 'agent.zip.sha256')
+    writeFileSync(checksumPath, `${sha256}  ${name}.zip\n`, { mode: 0o600 })
+    for (const [pending, complete] of [[partial, archive], [checksumPath, archive + '.sha256']] as const) {
+      publishArchive(pending, complete)
+      published.push(complete)
+    }
     writeZipInstaller(out, 'agent', input.programRoot)
-    writeFileSync(archive + '.sha256', `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     writeExportRecord(input.assetRoot, name, { manifest, sourceFiles: snapshot.files, omitted: snapshot.omitted, knowledge, dependencies: audit.agentReports }, input.evidenceDir)
     result = { archive, size: statSync(archive).size, sha256, manifest }
   } catch (error) {
-    if (published) {
-      rmSync(archive, { force: true })
-      rmSync(archive + '.sha256', { force: true })
-    }
+    for (const output of published) rmSync(output, { force: true })
     throw error
   } finally {
     rmSync(temporary, { recursive: true, force: true })

@@ -162,6 +162,8 @@
         ".hep/state/platform-service/platform.log",
         ".hep/state/platform-service/gateway-routes.json",
         ".hep/state/platform-service/business-control.cache.json",
+        ".hep/state/platform-service/business-control.observations.json",
+        ".hep/state/platform-service/business-control.reports.json",
         ".hep/state/platform-service/public/entry.json",
         ".hep/state/platform-service/operation.lock/owner.json"
       ]

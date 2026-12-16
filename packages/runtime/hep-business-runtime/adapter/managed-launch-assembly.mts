@@ -157,7 +157,7 @@ type RenderRequest = {
   repository: string; directory: string; name: string; project: string; mode: string; port: number; contract: JsonMap;
   runtimeEnvNames: string[]; home?: string | null; analysis?: string | null; basePath: string;
   imageId?: string | null; current?: { image_id?: string }; profile: Pick<ReturnType<typeof prepareManagedWebProfile>, 'scheduleCompatible' | 'modules'>;
-  preflight?: boolean; lanAccess?: boolean; unsafeNoAuth?: boolean; skipTestingNotice?: boolean; trustedHost?: string; moduleMount?: string;
+  preflight?: boolean; preflightDirectory?: string; lanAccess?: boolean; unsafeNoAuth?: boolean; skipTestingNotice?: boolean; trustedHost?: string; moduleMount?: string;
 }
 
 function loadLegacyFallback(directory: string, project: string, current: NonNullable<RenderRequest['current']>) {
@@ -174,8 +174,13 @@ export function renderManagedLaunch(request: RenderRequest) {
   const workspace = workspaceId(repository) ?? undefined
   if (project !== 'dsh-dev-' + name && project !== scopedManagedProject(name, workspace)) throw new Error('实例名与 Compose 项目名不匹配')
   const mounts = managedLaunchMounts({ repository, contract, analysis, privateDirectory: join(directory, 'dsh-home/private') })
+  const managedPatch = contract.runtime_managed_patch
+  const preflightFiles = preflight && request.preflightDirectory && managedRuntimeFileRoot(request.preflightDirectory, contract.harness_schema_version)
+  const stagedPatch = preflightFiles && ['managed.patch.yml', 'managed-availability.patch.yml'].some(file =>
+    managedPatch === join(preflightFiles, 'profile-compat', file)
+    && regular(managedPatch))
   assertDurableRuntimePaths([repository], [preflight ? undefined : directory, home, analysis, request.moduleMount, contract.workspace,
-    contract.presets, contract.managed, contract.runtime_managed_patch, contract.project_workspace_host,
+    contract.presets, contract.managed, stagedPatch ? undefined : managedPatch, contract.project_workspace_host,
     preflight ? undefined : contract.runtime_profile_manifest, contract.profile_manifest, ...mounts.map(mount => mount.source)])
   return renderManagedCompose({
     template: readFileSync(join(import.meta.dirname, 'verification.compose.yaml'), 'utf8'), name, project, workspaceId: workspace, port,
@@ -289,7 +294,7 @@ function buildLaunchArtifacts(program: string, input: ManagedLaunchAssemblyInput
   const profile = prepareManagedWebProfile({ ...input, directory, contract, home, preflight })
   Object.assign(contract, profile.paths)
   const base = renderManagedLaunch({ ...input, contract, home, profile, runtimeEnvNames: input.runtimeEnvironmentNames, moduleMount: input.pluginNodeModules,
-    current: input.current ?? undefined, preflight })
+    current: input.current ?? undefined, preflight, preflightDirectory: preflight ? directory : undefined })
   const business = contract.business_control ? renderManagedBusinessLaunch({ ...input, contract }, base, !preflight) : undefined
   const localRoutes = business ? business.localModelRoutes
     : input.analysis ? undefined : businessCommand(['--capabilities', contract.managed]).localModelRoutes
@@ -300,7 +305,7 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
   signal?.throwIfAborted()
   assertPreparedManagedWeb(program)
   const home = currentLaunchInput(program, input)
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.repository, 'work'), 'dsh-dev-preflight-'))
+  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.repository, 'work'), 'operation-dsh-dev-preflight-'))
   try {
     const { contract, business, localRoutes, compose } = buildLaunchArtifacts(program, input, temporary, home, true)
     if (business) writeFileSync(join(temporary, 'business.patch.yml'), business.patch, { mode: 0o600 })

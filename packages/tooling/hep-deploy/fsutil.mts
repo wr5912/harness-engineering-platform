@@ -1,4 +1,4 @@
-import { chmodSync, constants, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -123,15 +123,16 @@ export function zipCreate(directory: string, archive: string): void {
   run(process.execPath, zipArguments('create', directory, archive), { timeout: 0 })
 }
 
-/** 归档先在工作区 .tmp 写完。跨设备输出时保留同样的摘要签发顺序。 */
-export function publishArchive(staged: string, target: string, replace = false): void {
-  try {
-    if (replace) renameSync(staged, target)
-    else linkSync(staged, target)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
-    copyFileSync(staged, target, replace ? 0 : constants.COPYFILE_EXCL)
+export function assertArchiveDestination(scratch: string, destination: string): void {
+  if (statSync(scratch).dev !== statSync(destination).dev) {
+    throw new Error(`归档交付目录须与所属工作区 .tmp 位于同一文件系统：${destination}`)
   }
+}
+
+/** 将 .tmp 中的完整归档原子发布到交付目录。 */
+export function publishArchive(staged: string, target: string, replace = false): void {
+  if (replace) renameSync(staged, target)
+  else linkSync(staged, target)
 }
 
 export function zipExtract(archive: string, directory: string): void {

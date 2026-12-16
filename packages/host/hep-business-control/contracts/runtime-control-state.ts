@@ -1,4 +1,5 @@
-export { workspaceLocalPath } from '../../hep-context/contracts/paths.ts'
+export { workspaceLocalPath, workspaceStateDirectory } from '../../hep-context/contracts/paths.ts'
+export { writePlatformServiceRecord } from '../../hep-context/contracts/platform-entry.ts'
 import { loadEnvironment } from '../../hep-context/contracts/environment.ts'
 export { programRoot } from '../../hep-context/contracts/workspace.ts'
 export { businessAuthorityStore, businessPermissionAuditStore } from './postgres-authority.ts'

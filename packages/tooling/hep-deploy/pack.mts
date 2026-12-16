@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { bundledGlibcWarnings, copyTree, isGlibcLibrary, publishArchive, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
+import { assertArchiveDestination, bundledGlibcWarnings, copyTree, isGlibcLibrary, publishArchive, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
 import { assertGitBundle, collectSystemGit } from './git.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
@@ -457,6 +457,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
   const dataCheck = inspectPackData(programRoot, dataRoot)
   const parent = workspaceScratchDirectory(programRoot, 'work')
+  assertArchiveDestination(parent, out)
   const temporary = mkdtempSync(join(parent, 'operation-platform-pack-'))
   const staging = join(temporary, 'bundle')
   try {

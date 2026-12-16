@@ -17,7 +17,7 @@ import { isPermissionAuditEvent, isUnrestrictedBusinessAccess, retiredLocalRiskF
 import { BusinessControlError } from '@harness-engineering-platform/hep-business-control/runtime-error'
 import { runtimeHttpAdapters } from '../contracts/provider-factories.ts'
 import { businessAuthorityStore, postgresControlModes, programRoot, readBusinessAuthorityProjection,
-  resolveBusinessSecretFile, workspaceLocalPath, type BusinessAuthoritySnapshot } from '../contracts/runtime-control-state.ts'
+  resolveBusinessSecretFile, workspaceLocalPath, workspaceStateDirectory, writePlatformServiceRecord, type BusinessAuthoritySnapshot } from '../contracts/runtime-control-state.ts'
 
 import { digest, error, future, iso, matches, noSignal, type State } from './runtime-control-helpers.ts'
 import { agentChannelStatus, applyInstanceProviders, gatewayRegistration, kinds, matchesOperationTarget, reportInspectionInput, riskMeaning, trustedUserMatches,
@@ -164,7 +164,8 @@ export class BusinessControl extends RuntimeControlReplica {
     this.postgresAuthority = postgres?.businessControl ?? false
     this.postgresInstanceRegistry = postgres?.instanceRegistry ?? false
     this.isolatedState = Boolean(stateRoot)
-    this.path = join(stateRoot ?? workspaceLocalPath(assetRoot, 'business-control'), this.postgresAuthority ? 'observations.json' : 'state.json')
+    this.path = this.postgresAuthority ? workspaceLocalPath(assetRoot, 'platform-service', 'business-control.observations.json')
+      : join(stateRoot ?? workspaceLocalPath(assetRoot, 'business-control'), 'state.json')
     this.state = existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {
       schemaVersion: 1, restrictionVersion: 0, instances: {}, sessions: {}, resources: {}, riskFacts: {}, localRiskFacts: {}, restrictions: {}, events: [],
     }
@@ -268,6 +269,10 @@ export class BusinessControl extends RuntimeControlReplica {
   }
   enabled(): boolean { return this.config().enabled }
   stateDirectory(): string { return dirname(this.path) }
+  reportIndexPath(): string {
+    return join(this.stateDirectory(), this.postgresAuthority ? 'business-control.reports.json' : 'reports.json')
+  }
+  writeReportIndex(value: unknown): void { this.persistFile(this.reportIndexPath(), value) }
   usesIsolatedState(): boolean { return this.isolatedState }
   recordAgentAuthentication(binding: InstanceBinding): void {
     const registered = this.state.instances[binding.instanceId]
@@ -295,12 +300,19 @@ export class BusinessControl extends RuntimeControlReplica {
       credentialExpiresAt: session.identity?.evidence.expiresAt, observedAt: this.replicaObservedAt.get(session.sessionId) ?? session.observedAt ?? session.createdAt,
       state: session.identity && future(session.identity.expiresAt) && future(session.identity.evidence.expiresAt) ? 'evidence-held' : 'expired' }))
   }
+  private persistFile(path: string, value: unknown): void {
+    if (this.postgresAuthority) {
+      workspaceStateDirectory(this.assetRoot, 'platform-service')
+      writePlatformServiceRecord(this.assetRoot, path, value)
+      return
+    }
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
+    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
+    renameSync(temporary, path)
+  }
   protected persist(): void {
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
-    const temporary = `${this.path}.${process.pid}.${randomUUID()}.tmp`
-    const saved = this.postgresAuthority ? { ...this.state, sessions: {}, restrictions: {} } : this.state
-    writeFileSync(temporary, JSON.stringify(saved, null, 2) + '\n', { mode: 0o600 })
-    renameSync(temporary, this.path)
+    this.persistFile(this.path, this.postgresAuthority ? { ...this.state, sessions: {}, restrictions: {} } : this.state)
   }
   private record(action: string, outcome: ControlEvent['outcome'], context?: BusinessContext, operationId?: string, reason?: string, authorization?: AuthorizationReceipt): void {
     const event: ControlEvent = { id: randomUUID(), at: iso(), requestId: context?.requestId,

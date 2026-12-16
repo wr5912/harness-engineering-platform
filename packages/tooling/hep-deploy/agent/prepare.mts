@@ -2,7 +2,7 @@ import { workspaceLocalPath, workspaceScratchDirectory } from '../../../host/hep
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImage, inspectImageArchive, verifySharedRuntimeImage, verifyImageInfo, type ImageInfo } from '../image.mts'
-import { safeRelative } from '../fsutil.mts'
+import { assertArchiveDestination, safeRelative } from '../fsutil.mts'
 import { nativeRuntimeArch, selectedRuntimeImage, type RuntimeImageRecord } from '../runtime-image.mts'
 import { sha256File, type Arch } from '../manifest.mts'
 import { copyPlatformRuntimeArchive, platformRuntimeArchive } from '../runtime-image-archive.mts'
@@ -126,7 +126,9 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
   const offline = hooks.offline ?? (input.mode === 'offline')
   await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   mkdirSync(dirname(target), { recursive: true })
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.programRoot, 'work'), 'operation-agent-prepare-'))
+  const scratch = workspaceScratchDirectory(input.programRoot, 'work')
+  assertArchiveDestination(scratch, dirname(target))
+  const temporary = mkdtempSync(join(scratch, 'operation-agent-prepare-'))
   const staging = join(temporary, 'resources')
   let preserveBackup = false
   try {

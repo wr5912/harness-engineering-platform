@@ -1,14 +1,14 @@
 import { fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { BUSINESS_AGENT_ID, readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
-import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalPath, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { programRoot, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { platformAgentArch } from '@harness-engineering-platform/hep-deploy/agent-prepare'
 
@@ -48,7 +48,16 @@ export function createDeployments(assetRoot: string, services: DeploymentService
     for (const secret of secrets.sort((a,b) => b.length-a.length)) text = text.split(secret).join('[已隐藏]')
     return text.replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, '[已隐藏]').slice(0, 2000)
   }
-  const save = async (job: Job) => { await mkdir(join(root, job.id), { recursive: true }); const tmp = `${statePath(job.id)}.${randomUUID()}.tmp`; await writeFile(tmp, JSON.stringify(job), { mode: 0o600 }); await rename(tmp, statePath(job.id)); services.notify?.() }
+  const save = async (job: Job) => {
+    await mkdir(join(root, job.id), { recursive: true })
+    const temporary = await mkdtemp(join(workspaceScratchDirectory(assetRoot, 'work'), 'operation-agent-export-state-'))
+    try {
+      const staged = join(temporary, 'state.json')
+      await writeFile(staged, JSON.stringify(job), { mode: 0o600 })
+      await rename(staged, statePath(job.id))
+    } finally { await rm(temporary, { recursive: true, force: true }) }
+    services.notify?.()
+  }
   async function load(id: string): Promise<Job> {
     const running = active.get(id)
     if (running) {

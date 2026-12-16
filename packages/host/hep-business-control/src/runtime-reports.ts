@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { getBusinessControl, withBusinessContext, matchesOperationTarget } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import type { BusinessContext, BusinessOperation } from '../contracts/contract.ts'
 interface ReportRecord { sessionId: string; sourceUrl: string; expectedOrigin: string; serverId?: string }
@@ -13,9 +13,8 @@ export function setBusinessReportHeaderResolver(assetRoot: string, resolver: Hea
   const root = resolve(assetRoot); resolvers.set(root, resolver)
   return () => { if (resolvers.get(root) === resolver) resolvers.delete(root) }
 }
-function reportPath(assetRoot: string): string { return join(getBusinessControl(assetRoot).stateDirectory(), 'reports.json') }
 function records(assetRoot: string): Record<string, ReportRecord> {
-  const path = reportPath(assetRoot)
+  const path = getBusinessControl(assetRoot).reportIndexPath()
   if (!existsSync(path)) return {}
   return JSON.parse(readFileSync(path, 'utf8')) as Record<string, ReportRecord>
 }
@@ -33,8 +32,7 @@ export function registerBusinessReport(assetRoot: string, context: BusinessConte
   const url = source(sourceUrl, expectedOrigin), id = randomUUID()
   const value = records(assetRoot)
   value[id] = { sessionId: context.scope.sessionId, sourceUrl: url.href, expectedOrigin: url.origin, ...(upstream ? { serverId: upstream.serverId } : {}) }
-  const path = reportPath(assetRoot), temporary = `${path}.${randomUUID()}.tmp`
-  mkdirSync(control.stateDirectory(), { recursive: true, mode: 0o700 }); writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 }); renameSync(temporary, path)
+  control.writeReportIndex(value)
   control.bindResource(scoped, { kind: 'report', id })
   return `/agents/${context.scope.agentId}/instances/${context.scope.instanceId}/api/business-control/reports/${id}`
 }
