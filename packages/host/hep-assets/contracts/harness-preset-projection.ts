@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DEFAULT_SCHEMA, Type, dump, load } from 'js-yaml'
 import { assertCandidatePath } from './candidate-path.ts'
 import { nativeHarnessBundle, nativeHarnessHome, readHarnessDeclaration, type HarnessModelSelection, type HarnessRuntime } from './harness-runtime-config.ts'
@@ -20,7 +21,8 @@ function assertPlainTree(root: string): void {
   }
 }
 
-export function projectHarnessPresets(candidate: string, destination: string, runtime: HarnessRuntime): void {
+export function projectHarnessPresets(candidate: string, destination: string, runtime: HarnessRuntime,
+  modelBindingPath = MODEL_BINDING_CONTAINER): void {
   const harness = readHarnessDeclaration(readFileSync(assertCandidatePath(candidate, 'harness.yaml'), 'utf8'))
   const home = nativeHarnessHome(harness.schema_version)
   const presetsRoot = home ? nativeHarnessBundle(harness.loadable_assets?.profile, home) + '/presets' : 'dsh/presets'
@@ -63,7 +65,7 @@ export function projectHarnessPresets(candidate: string, destination: string, ru
     if (role || selection) {
       if (projected.some(value => value?.id === 'harness-model-binding')) throw new Error('来源 Preset 不应维护生成的 harness-model-binding 投影')
       const roleText = role ? readFileSync(assertCandidatePath(candidate, role), 'utf8') : undefined
-      projected.push({ id: 'harness-model-binding', name: `file://${MODEL_BINDING_CONTAINER}`, config: {
+      projected.push({ id: 'harness-model-binding', name: pathToFileURL(modelBindingPath).href, config: {
         presetId: id, ...(selection ? { selection } : {}), ...(role ? { roleFile: `${CANDIDATE_MOUNT}/${role}`,
           roleSha256: createHash('sha256').update(roleText!).digest('hex') } : {}),
       } })
