@@ -1188,11 +1188,12 @@ test('更新成功或回滚已经核验后只回收本批派生目录，保留�
     const keep = join(f.programRoot, 'retained-workspace-data.json')
     writeFileSync(keep, '{"keep":true}')
     const build = f.services.build
-    let stage
+    let stage, record
     f.services.build = async (...args) => {
       const entries = await build(...args)
       stage = args[1]
-      writeFileSync(join(stage, 'build.log'), 'build diagnostics')
+      record = args[3]
+      writeFileSync(join(record, 'build.log'), 'build diagnostics')
       for (const name of directories) {
         if (outcome === 'cleanup-warning' && name === 'extension-home') {
           symlinkSync(f.programRoot, join(stage, name), 'dir')
@@ -1207,21 +1208,26 @@ test('更新成功或回滚已经核验后只回收本批派生目录，保留�
     if (outcome === 'recovered') await assert.rejects(result, /旧制品已恢复并核验/)
     else if (outcome === 'recovery-unknown') await assert.rejects(result, /旧制品恢复未确认/)
     else assert.equal((await result).status, outcome === 'cleanup-warning' ? 'applied' : outcome)
-    const receipt = JSON.parse(readFileSync(join(stage, 'receipt.json'), 'utf8'))
-    assert.equal(readFileSync(join(stage, 'build.log'), 'utf8'), 'build diagnostics')
+    assert.ok(stage.startsWith(join(f.programRoot, '.tmp/work/operation-platform-update-')))
+    assert.ok(record.startsWith(join(f.programRoot, '.hep/state/platform-updates/')))
+    const receipt = JSON.parse(readFileSync(join(record, 'receipt.json'), 'utf8'))
+    assert.equal(readFileSync(join(record, 'build.log'), 'utf8'), 'build diagnostics')
     const expected = outcome === 'busy' || outcome === 'recovery-unknown' ? directories : outcome === 'cleanup-warning' ? ['extension-home'] : []
     assert.deepEqual(directories.filter(name => existsSync(join(stage, name))), expected, outcome)
+    assert.deepEqual(directories.filter(name => existsSync(join(record, name))), [])
+    assert.equal(receipt.scratch, expected.length ? stage : undefined)
+    assert.equal(existsSync(stage), Boolean(expected.length))
     assert.deepEqual(receipt.cleanupWarnings?.map(({ directory }) => directory), outcome === 'cleanup-warning' ? ['extension-home'] : undefined)
     if (['applied', 'cleanup-warning', 'recovered', 'recovery-unknown'].includes(outcome)) {
-      assert.equal(readFileSync(join(stage, 'backup/0'), 'utf8'), 'old-code')
+      assert.equal(readFileSync(join(record, 'backup/0'), 'utf8'), 'old-code')
     }
     assert.deepEqual(JSON.parse(readFileSync(keep, 'utf8')), { keep: true })
-    assert.equal(existsSync(join(stage, '../update.lock')), false)
+    assert.equal(existsSync(join(record, '../update.lock')), false)
   }
 })
 
 test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核验失败时恢复原字节', async t => {
-  for (const failure of ['none', 'verification', 'stale-extension', 'occupied-cache']) {
+  for (const failure of ['none', 'verification', 'stale-extension', 'occupied-cache', 'redirected-cache']) {
     const f = fixture(t, { failVerify: failure === 'verification' }), { programRoot, dataRoot } = f.options
     const home = f.home, profile = join(home, 'profiles/harness-platform')
     const overlay = join(profile, 'harness-platform.patch.yml'), sources = join(profile, 'harness-platform.sources.json')
@@ -1236,6 +1242,7 @@ test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核
     write(priorPlugin, 'export const revision = 1\n')
     write(join(dataRoot, previous, 'package.json'), '{"name":"fixture-extension","type":"module"}\n')
     if (failure === 'occupied-cache') write(nextPlugin, 'parallel extension')
+    if (failure === 'redirected-cache') symlinkSync(programRoot, join(dataRoot, '.tmp'), 'dir')
     mkdirSync(join(dataRoot, 'mcp/compositions'), { recursive: true })
     mkdirSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), { recursive: true })
     write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), '{}\n')
@@ -1283,6 +1290,11 @@ test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核
       assert.deepEqual(f.events, ['build'])
       assert.equal(readFileSync(nextPlugin, 'utf8'), 'parallel extension')
       assert.equal(readFileSync(sources, 'utf8'), oldSources)
+    } else if (failure === 'redirected-cache') {
+      await assert.rejects(updatePlatform(f.options, f.services), /存储位置须为实体目录/)
+      assert.deepEqual(f.events, ['build'])
+      assert.equal(existsSync(nextPlugin), false)
+      assert.equal(readFileSync(sources, 'utf8'), oldSources)
     } else if (failure !== 'none') {
       await assert.rejects(updatePlatform(f.options, f.services), /旧制品已恢复并核验/)
       assert.equal(readFileSync(overlay, 'utf8'), oldOverlay)
@@ -1293,6 +1305,8 @@ test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核
       assert.equal(applied.status, 'applied')
       assert.deepEqual(applied.workspaceExtension, { id, previousDigest: '1'.repeat(64), candidateDigest: '2'.repeat(64), loadedDigest: '2'.repeat(64) })
       assert.equal(readFileSync(f.live, 'utf8'), 'new-code')
+      assert.deepEqual(readdirSync(join(dataRoot, '.tmp/work')), [])
+      assert.deepEqual(readdirSync(join(dataRoot, '.hep/state/build-cache')).sort(), ['1'.repeat(64), '2'.repeat(64)])
     }
     assert.equal(readFileSync(priorPlugin, 'utf8'), 'export const revision = 1\n')
   }

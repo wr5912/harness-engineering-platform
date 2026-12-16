@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { extensionArtifact, workspaceExtensionPaths, type WorkspaceExtension } from './extensions/entries.mts'
 import { profileSourcesName } from './profile/management-projection.mts'
@@ -6,10 +6,12 @@ import { legacyManagementHostBundle, legacyManagementHostPatch, managementHostBu
 import { renderPreparedProfileProjection } from './profile/prepare.mts'
 import { linkProgramAsset } from './profile/program-links.mts'
 import { nativePlugins } from '../../host/hep-context/contracts/plugin-catalog.ts'
+import { createWorkspaceOperation } from '../../host/hep-context/contracts/paths.ts'
 import { linkNativeManagementPackagePeers } from './profile/native-package-links.mts'
 import { collectEntries, verifyEntries, type FileEntry } from './manifest.mts'
 import { copyTree, isSubpath } from './fsutil.mts'
 import { bundlePaths } from './bundle-layout.mts'
+import { verifyUpdateScratch } from './update-recovery.mts'
 
 type ProfileInput = { path: string; version: string | null; userPatch: { path: string; text: string } }
 type BuilderRoots = { programRoot: string; dataRoot: string; businessRoot?: string }
@@ -150,12 +152,13 @@ export function verifyUpdateExtensionCandidates(programRoot: string, dataRoot: s
       throw new Error(`扩展 ${candidate.id} 的暂存制品在更新期间变化`)
     }
     if (published || lstatSync(candidate.target, { throwIfNoEntry: false })) verifyPublished(programRoot, candidate)
+    else verifyUpdateScratch(dataRoot, candidate.target)
   }
 }
 
-function publishCandidate(programRoot: string, candidate: Candidate) {
+function publishCandidate(programRoot: string, dataRoot: string, candidate: Candidate) {
   if (lstatSync(candidate.target, { throwIfNoEntry: false })) return
-  const pending = mkdtempSync(join(dirname(candidate.target), '.update-extension-'))
+  const pending = createWorkspaceOperation(dataRoot, 'extension-cache', dirname(candidate.target))
   try {
     copyTree(candidate.source, pending, sourceFile)
     linkProgramAsset(programRoot, join(pending, 'node_modules'), 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
@@ -169,7 +172,7 @@ function publishCandidate(programRoot: string, candidate: Candidate) {
 export function publishUpdateExtensions(programRoot: string, dataRoot: string, candidates: Candidate[]) {
   for (const candidate of candidates) {
     ensureCacheParents(dataRoot, candidate.target, true)
-    publishCandidate(programRoot, candidate)
+    publishCandidate(programRoot, dataRoot, candidate)
     verifyPublished(programRoot, candidate)
   }
 }

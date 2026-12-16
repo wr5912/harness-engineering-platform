@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createWorkspaceOperation, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionPlan } from './workspace-extension-artifact.mts'
 import { businessRuntimeSha, type planBusinessRuntimeProjection } from './business-runtime-projection.mts'
+import type { UpdateReport } from './update.mts'
 
 export type UpdateBackup = { target: string; path: string; mode: number; existed: boolean; workspaceRoot: string }
 type ProfileEntry = { source: string; target: string }
@@ -28,6 +29,45 @@ export function writeUpdateArtifact({ workspaceRoot, target, mode }: UpdateBacku
   } finally {
     rmSync(stage, { recursive: true, force: true })
   }
+}
+
+function cleanupUpdateStage(stage: string): NonNullable<UpdateReport['cleanupWarnings']> {
+  const warnings: NonNullable<UpdateReport['cleanupWarnings']> = []
+  try {
+    if (!lstatSync(stage).isDirectory() || realpathSync(stage) !== stage) {
+      return [{ directory: stage, reason: '暂存路径已变更，原样保留' }]
+    }
+    for (const directory of readdirSync(stage)) {
+      const path = join(stage, directory)
+      try {
+        const entry = lstatSync(path, { throwIfNoEntry: false })
+        if (entry?.isDirectory() || entry?.isFile()) rmSync(path, { recursive: entry.isDirectory(), force: true })
+        else if (entry) warnings.push({ directory, reason: '路径已不是普通目录或文件，原样保留' })
+      } catch (error) {
+        warnings.push({ directory, reason: (error as NodeJS.ErrnoException).code ?? '清理暂存内容失败' })
+      }
+    }
+    if (!warnings.length) rmdirSync(stage)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      warnings.push({ directory: stage, reason: (error as NodeJS.ErrnoException).code ?? '清理暂存目录失败' })
+    }
+  }
+  return warnings
+}
+
+export function finishUpdate(stage: string | undefined, lock: string, report: UpdateReport) {
+  try {
+    if (!report.stage) return
+    if (stage) report.scratch = stage
+    if (stage && (report.status === 'applied' || report.status === 'unchanged' || report.recovery === 'verified')) {
+      const warnings = cleanupUpdateStage(stage)
+      if (warnings.length) report.cleanupWarnings = warnings
+      else delete report.scratch
+    }
+    report.receipt = join(report.stage, 'receipt.json')
+    writeFileSync(report.receipt, JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+  } finally { rmSync(lock, { recursive: true, force: true }) }
 }
 
 const digest = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')

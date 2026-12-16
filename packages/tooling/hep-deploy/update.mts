@@ -7,7 +7,7 @@ import { createRequire, findPackageJSON } from 'node:module'
 import { platformModuleEntries } from '../../host/hep-context/contracts/module-state.ts'
 import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
 import { businessAgentsRoot, workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
-import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, workspaceLocalPath, workspaceStateDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { compiledModuleReferences, unresolvedManagementArtifactReferences, type JavaScriptParser } from './profile/artifact-references.mts'
 import { codexPatchForUpdate } from './profile/codex-retirement.mts'
@@ -31,7 +31,7 @@ import { businessMcpManagerArtifact, nativeMcpManifestSource } from '../../host/
 
 import { connectUpdateRpc, readUpdateActivity, type BusyItem } from './update-activity.mts'
 import { collectManagementArtifacts } from './update-build-artifacts.mts'
-import { restoreBusinessRuntimeBackups, restoreUpdateArtifacts, verifyUpdateScratch, writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
+import { finishUpdate, restoreBusinessRuntimeBackups, restoreUpdateArtifacts, verifyUpdateScratch, writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
 import { businessRuntimeSha, planBusinessRuntimeProjection, runtimeProjectionMatches } from './business-runtime-projection.mts'
 
 export { readUpdateActivity, type BusyItem }
@@ -52,7 +52,7 @@ export type UpdateInspection = {
 export type UpdateEntry = { source: string; target: string }
 export interface UpdateServices {
   inspect(options: UpdateOptions): Promise<UpdateInspection>
-  build(options: UpdateOptions, stage: string, inspection: UpdateInspection): Promise<UpdateEntry[]>
+  build(options: UpdateOptions, stage: string, inspection: UpdateInspection, record: string): Promise<UpdateEntry[]>
   prepareMcpManagerReload?(options: UpdateOptions, inspection: UpdateInspection): Promise<() => Promise<void>>
   lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection): Promise<void>
   verify(options: UpdateOptions, activation: UpdateReport['activation']): Promise<UpdateInspection>
@@ -65,7 +65,7 @@ export type UpdateReport = {
   extensionArtifact?: ExtensionPlan['identity'] & { loadedDigest?: string; readyTimeoutMs: number }
   workspaceExtension?: { id: string; previousDigest: string; candidateDigest: string; loadedDigest?: string }
   cleanupWarnings?: { directory: string; reason: string }[]
-  changed: string[]; stage?: string; receipt?: string; error?: string; recovery?: 'verified' | 'unknown'
+  changed: string[]; stage?: string; scratch?: string; receipt?: string; error?: string; recovery?: 'verified' | 'unknown'
 }
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
@@ -121,33 +121,6 @@ function mcpManagerUpdateFiles(programRoot: string) {
   }
 }
 type RuntimeProjection = ReturnType<typeof planBusinessRuntimeProjection>
-
-function cleanupUpdateStage(stage: string): NonNullable<UpdateReport['cleanupWarnings']> {
-  const warnings: NonNullable<UpdateReport['cleanupWarnings']> = []
-  for (const directory of ['artifacts', 'profile', 'extension-home', 'extension-workspace']) {
-    const path = join(stage, directory)
-    try {
-      const entry = lstatSync(path, { throwIfNoEntry: false })
-      if (!entry) continue
-      if (entry.isDirectory()) rmSync(path, { recursive: true, force: true })
-      else warnings.push({ directory, reason: '路径已不是普通目录，原样保留' })
-    } catch (error) {
-      warnings.push({ directory, reason: (error as NodeJS.ErrnoException).code ?? '清理暂存目录失败' })
-    }
-  }
-  return warnings
-}
-
-function finishUpdate(stage: string, lock: string, report: UpdateReport) {
-  try {
-    if (report.status === 'applied' || report.status === 'unchanged' || report.recovery === 'verified') {
-      const warnings = cleanupUpdateStage(stage)
-      if (warnings.length) report.cleanupWarnings = warnings
-    }
-    report.receipt = join(stage, 'receipt.json')
-    writeFileSync(report.receipt, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
-  } finally { rmSync(lock, { recursive: true, force: true }) }
-}
 
 function files(path: string): string[] {
   if (!existsSync(path)) return []
@@ -370,7 +343,7 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
   if (options.managementOnly) {
     const names = (path: string) => new Set([...readFileSync(path, 'utf8').matchAll(/^\s+name:\s+['"]?(@harness-engineering-platform\/[a-z0-9-]+)['"]?\s*$/gm)].map(row => row[1]))
     const template = names(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'))
-    const applied = names(join(managerHome(options.dataRoot), 'profiles/harness-platform/harness-platform.patch.yml'))
+    const applied = names(join(managerHome(options.dataRoot, environment), 'profiles/harness-platform/harness-platform.patch.yml'))
     const missing = nativeManagementPackages(options.programRoot).find(node => template.has(node.package) && !applied.has(node.package))
     if (missing) throw new Error(`管理 Profile 尚未接入 ${missing.package}；首次装配切换使用完整平台更新。`)
     return {}
@@ -382,12 +355,13 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
   return { overlay: { path, text: overlay }, userPatch: { path: join(dirname(path), 'cordis.patch.yml'), text: codexPatchForUpdate(home) }, extensions, profileVersion: version }
 }
 
-function prepareWorkspaceProfile(options: UpdateOptions, stage: string, inspection: UpdateInspection, programEntries: UpdateEntry[]) {
+function prepareWorkspaceProfile(options: UpdateOptions, stage: string, record: string, inspection: UpdateInspection, programEntries: UpdateEntry[]) {
   if (options.preparedArtifact || options.clientOnly || options.managementOnly || inspection.profileVersion === undefined
     || !inspection.overlay || !inspection.userPatch) return
   const { programRoot, dataRoot } = options
   const home = join(stage, 'extension-home')
-  const environment = { ...inspection.environment, HEP_OFFLINE: '1', DSH_HOME: home, HARNESS_MANAGER_DSH_HOME: home }
+  const environment = { ...inspection.environment, HEP_OFFLINE: '1', DSH_HOME: home, HARNESS_MANAGER_DSH_HOME: home,
+    TMPDIR: stage, TMP: stage, TEMP: stage }
   const businessRoot = inspection.environment.HARNESS_BUSINESS_AGENTS_ROOT ?? businessAgentsRoot(dataRoot)
   mkdirSync(home, { mode: 0o700 })
   const declared = json(join(dataRoot, 'workspace.json')).extensions ?? []
@@ -397,7 +371,7 @@ function prepareWorkspaceProfile(options: UpdateOptions, stage: string, inspecti
       env: { ...environment, HEP_ROOT: staged.programRoot, HEP_PROGRAM_ROOT: staged.programRoot, HARNESS_PROGRAM_ROOT: staged.programRoot,
         HARNESS_ASSET_ROOT: staged.dataRoot, HEP_DATA_ROOT: staged.dataRoot, HEP_ASSET_ROOT: staged.dataRoot,
         HARNESS_MANAGER_WORKSPACE_ROOT: dirname(staged.dataRoot), HARNESS_BUSINESS_AGENTS_ROOT: staged.businessRoot },
-      log: join(stage, `extension-${hash(entry).slice(0, 10)}.log`), timeout: 120_000 }).trim(),
+      log: join(record, `extension-${hash(entry).slice(0, 10)}.log`), timeout: 120_000 }).trim(),
   })
 }
 
@@ -459,26 +433,27 @@ async function inspect(options: UpdateOptions): Promise<UpdateInspection> {
   }
   return { state, workspaceId, environment, command, pendingActivation, ...prepared, busy: await readUpdateActivity(options, state, workspaceId) }
 }
-async function build(options: UpdateOptions, stage: string, inspection: UpdateInspection): Promise<UpdateEntry[]> {
-  const output = join(stage, 'artifacts'), environment = { ...inspection.environment, HEP_OFFLINE: '1' }
+async function build(options: UpdateOptions, stage: string, inspection: UpdateInspection, record: string): Promise<UpdateEntry[]> {
+  const output = join(stage, 'artifacts')
+  const environment = { ...inspection.environment, HEP_OFFLINE: '1', TMPDIR: stage, TMP: stage, TEMP: stage }
   const selected = scopedTarget(options)
   if (options.preparedArtifact && selected) {
     const source = join(output, basename(selected))
     mkdirSync(output, { recursive: true })
     writeFileSync(source, readFileSync(options.preparedArtifact.path))
-    command(process.execPath, ['--check', source], { cwd: options.programRoot, env: environment, log: join(stage, 'build.log') })
+    command(process.execPath, ['--check', source], { cwd: options.programRoot, env: environment, log: join(record, 'build.log') })
     return [{ source, target: selected }]
   }
   const requirements = join(lfxRuntimeDirectory(options.programRoot), 'requirements.txt')
   if (!options.clientOnly && !options.managementOnly && existsSync(requirements)) {
     command(process.execPath, [join(options.programRoot, 'packages/tooling/hep-deploy/cli.mts'), 'lfx-prepare', '--offline', '--program-root', options.programRoot],
-      { cwd: options.programRoot, env: environment, log: join(stage, 'lfx-prepare.log'), timeout: 300_000 })
+      { cwd: options.programRoot, env: environment, log: join(record, 'lfx-prepare.log'), timeout: 300_000 })
   }
   const { file, cwd } = platformBuildEntry(options.programRoot)
   const buildOptions = [file, '--out-dir', output]
   if (options.clientOnly) buildOptions.push('--client-only')
   if (options.managementOnly) buildOptions.push('--management-only')
-  command(process.execPath, buildOptions, { cwd, env: environment, log: join(stage, 'build.log'), timeout: 300_000 })
+  command(process.execPath, buildOptions, { cwd, env: environment, log: join(record, 'build.log'), timeout: 300_000 })
   if (options.clientOnly) {
     const target = selected!, source = join(output, 'native-' + relative(options.programRoot, target))
     if (!existsSync(source)) throw new Error('平台客户端构建产物缺失，未应用')
@@ -495,7 +470,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
   const node = inspection.environment.HEP_NODE || inspection.command?.[0] || process.execPath
   const prepare = "import { pathToFileURL } from 'node:url'; const { preparePlatformBusinessBuilds } = await import(pathToFileURL(process.argv[1]).href); await preparePlatformBusinessBuilds(process.argv[2], {}, { offline: true });"
   command(node, ['--input-type=module', '--eval', prepare, join(options.programRoot, 'packages/tooling/hep-deploy/business-build.mts'), options.dataRoot],
-    { cwd: options.programRoot, env: environment, log: join(stage, 'business-build.log'), timeout: 300_000 })
+    { cwd: options.programRoot, env: environment, log: join(record, 'business-build.log'), timeout: 300_000 })
   return entries
 }
 async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection) {
@@ -600,8 +575,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if ((extensionPlan ? observed.busy.some(isBlocking) : observed.busy.length) && (!target || mcpManagerUpdate)) report.status = 'busy'
     return report
   }
-  const base = workspaceLocalPath(options.programRoot, 'platform-updates'), lock = join(base, 'update.lock')
-  mkdirSync(base, { recursive: true, mode: 0o700 })
+  const base = workspaceStateDirectory(options.programRoot, 'platform-updates'), lock = join(base, 'update.lock')
   try { mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) })) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
@@ -610,7 +584,8 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if (!stale) throw new Error('另一个平台更新仍在执行，请稍后重试')
     rmSync(lock, { recursive: true }); return updatePlatform(input, services)
   }
-  const stage = join(base, randomUUID()); mkdirSync(stage, { mode: 0o700 }); report.stage = stage
+  const record = join(base, randomUUID())
+  let scratch: string | undefined
   let stopped = false, applied = false
   let previousWorkspaceExtension: string | undefined, candidateWorkspaceExtension: string | undefined
   let profileEntries: UpdateEntry[] = []
@@ -641,6 +616,10 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     }
   }
   try {
+    mkdirSync(record, { mode: 0o700 })
+    report.stage = record
+    const stage = createWorkspaceOperation(extensionPlan ? options.dataRoot : options.programRoot, 'platform-update')
+    scratch = stage
     const mcpUpdateFiles = mcpManagerUpdate ? mcpManagerUpdateFiles(options.programRoot) : []
     const source = sourceSnapshot(options), live = liveSnapshot(options, mcpUpdateFiles), retiring = retiringOutputs(options)
     const retiringContents = retirementSnapshot(retiring)
@@ -648,12 +627,12 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
     if (target && expectedBase && live[target] !== expectedBase) throw new Error(baseError)
     if (artifactIdentity && source !== artifactIdentity.candidateSha256) throw new Error('指定业务 Runtime 制品在准备期间变化，未应用')
-    const programEntries = extensionPlan ? stageWorkspaceExtension(extensionPlan, stage) : await services.build(options, stage, observed)
+    const programEntries = extensionPlan ? stageWorkspaceExtension(extensionPlan, stage) : await services.build(options, stage, observed, record)
     if (localArtifactUpdate) {
       const unresolved = unresolvedManagementArtifactReferences(options.programRoot, new Map(programEntries.map(entry => [entry.target, entry.source])))
       if (unresolved.length) throw new Error(`候选管理制品仍引用已退役入口，未应用\n${unresolved.join('\n')}`)
     }
-    const profile = prepareWorkspaceProfile(options, stage, observed, programEntries)
+    const profile = prepareWorkspaceProfile(options, stage, record, observed, programEntries)
     profileEntries = profile?.entries ?? []
     const entries = [...programEntries, ...profileEntries]
     const candidateSecurityOperations = profile?.extensions.find(entry => entry.id === securityOperationsExtension)
@@ -711,7 +690,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     }
     report.activation = businessRuntime ? 'next-instance-reload' : clientOnly || reloadMcpManager ? 'native-hmr' : workerOnly ? 'next-sdk-operation' : 'managed-restart'
     for (const [index, entry] of changed.entries()) {
-      const existed = existsSync(entry.target), path = join(stage, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
+      const existed = existsSync(entry.target), path = join(record, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
       const workspaceRoot = extensionPlan || profileEntries.includes(entry) ? options.dataRoot : options.programRoot
       verifyUpdateScratch(workspaceRoot, entry.target)
       if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }
@@ -747,7 +726,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     }
     applied = true
     for (const target of retiring) {
-      const backup = join(stage, 'retired', relative(pluginRoot, target))
+      const backup = join(record, 'retired', relative(pluginRoot, target))
       mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
       renameSync(target, backup)
       retiredBackups.push({ target, backup })
@@ -818,8 +797,8 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       }
     } catch { /* 回执明确保留恢复未确认，不覆盖原始失败。 */ }
     report.recovery = restored ? 'verified' : 'unknown'
-    throw new Error(`${report.error}；旧制品${restored ? '已恢复并核验' : '恢复未确认，请查看保留目录'}：${stage}`)
+    throw new Error(`${report.error}；旧制品${restored ? '已恢复并核验' : '恢复未确认，请查看保留目录'}：${record}`)
   } finally {
-    finishUpdate(stage, lock, report)
+    finishUpdate(scratch, lock, report)
   }
 }
