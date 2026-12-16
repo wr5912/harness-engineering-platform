@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
@@ -17,8 +17,9 @@ import { writeMcpAuthorityProjection } from '@harness-engineering-platform/hep-m
 import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../../../../../tests/support/mcp.mts'
 import { publishedMcpServices } from './fixtures/published-mcp.mjs'
 import { bindPlatformEntry } from '../../../../../host/hep-context/contracts/platform-entry.ts'
+import { mcpRuntimeCatalogPath } from '@harness-engineering-platform/hep-mcp/runtime-catalog'
 
-const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
+const programRoot = fileURLToPath(new URL('../../../../../../', import.meta.url))
 
 // 与运行入口使用同一源码图，避免测试读到尚未更新的 lib 制品。
 async function sourceManager(t) {
@@ -28,15 +29,15 @@ async function sourceManager(t) {
   const { managerSources } = await import('../../../build/runtime-bundles.mts')
   const output = join(directory, 'bundle', 'manager.mjs')
   await build({ stdin: { contents: [
-    "export * from '../../packages/host/hep-mcp/src/manager-assembly.ts'",
-    "export { apply as applyPlatform } from '../../packages/host/hep-mcp/src/index.ts'",
-    "export { createPlatformContext } from '../../packages/host/hep-context/src/index.ts'",
+    "export * from './packages/host/hep-mcp/src/manager-assembly.ts'",
+    "export { apply as applyPlatform } from './packages/host/hep-mcp/src/index.ts'",
+    "export { createPlatformContext } from './packages/host/hep-context/src/index.ts'",
     "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'",
-    "export { BusinessConnection } from '../../packages/runtime/hep-business-runtime/src/index.ts'",
-    "export { platformSourceUrl } from '../../packages/host/hep-mcp/contracts/platform-links.ts'",
-    "export { McpConfigStore } from '../../packages/host/hep-mcp/contracts/configuration-store.ts'",
+    "export { BusinessConnection } from './packages/runtime/hep-business-runtime/src/index.ts'",
+    "export { platformSourceUrl } from './packages/host/hep-mcp/contracts/platform-links.ts'",
+    "export { McpConfigStore } from './packages/host/hep-mcp/contracts/configuration-store.ts'",
     "export { platformMcpConfigurationScope, readPlatformMcpSharedToken as readMcpSharedToken } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'",
-  ].join('\n'), resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
+  ].join('\n'), resolveDir: programRoot, loader: 'ts' }, outfile: output,
   bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
   alias: { '@harness-engineering-platform/hep-business-control/managed-rpc': fileURLToPath(new URL('../../../../../host/hep-business-control/src/managed-rpc.ts', import.meta.url)) },
   define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-proxy') } })
@@ -179,12 +180,13 @@ async function fixture(t, options = {}) {
   if (options.projected) {
     businessRoot = join(root, 'business')
     mkdirSync(join(businessRoot, 'config'), { recursive: true })
-    mkdirSync(join(businessRoot, '.hep/state/mcp'), { recursive: true })
+    const catalogDirectory = dirname(mcpRuntimeCatalogPath(businessRoot))
+    mkdirSync(dirname(catalogDirectory), { recursive: true })
     for (const file of ['sites.json', 'business-access.json']) {
       copyFileSync(join(root, 'config', file), join(businessRoot, 'config', file))
     }
     bindPlatformEntry(businessRoot, `${platformOrigin}/hep/`)
-    symlinkSync(join(root, '.hep/state/mcp/runtime'), join(businessRoot, '.hep/state/mcp/runtime'), 'dir')
+    symlinkSync(dirname(mcpRuntimeCatalogPath(root)), catalogDirectory, 'dir')
   }
   process.env.HARNESS_ASSET_ROOT = businessRoot
   try {
@@ -209,7 +211,7 @@ test('业务实例仅挂载生成目录，读到单文件保存后的工具选�
   const client = await f.open()
   assert.ok((await client.listTools()).tools.some(tool => tool.name === 'list_assets'))
   assert.equal(f.manager.readMcpSharedToken(f.businessRoot), f.token)
-  const projection = readFileSync(join(f.businessRoot, '.hep/state/mcp/cache/host/manager.json'), 'utf8')
+  const projection = readFileSync(mcpRuntimeCatalogPath(f.businessRoot), 'utf8')
   assert.ok(!projection.includes('fixture-upstream-only'))
   const token = 'c'.repeat(64)
   f.store.mutate([

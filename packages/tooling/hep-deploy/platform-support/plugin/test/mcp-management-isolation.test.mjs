@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { managementSkills } from '../../../../../host/hep-assistant-tools/src/business-assets.ts'
 import { useFileMcpRegistries, writeMcpFixture } from '../../../../../../tests/support/mcp.mts'
@@ -12,10 +12,13 @@ import { runtimeModule } from '../../../../../host/hep-context/contracts/dsh-run
 
 test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具', { timeout: 8000 }, async t => {
   useFileMcpRegistries(t)
-  const root = mkdtempSync(join(tmpdir(), 'mcp-management-isolation-'))
+  const directory = mkdtempSync(join(tmpdir(), 'mcp-management-isolation-'))
+  const root = join(directory, 'data'), home = join(directory, 'platform-manager-dsh-home')
   const previousRoot = process.env.HARNESS_ASSET_ROOT
   const previousEntry = process.env.HARNESS_DSH_ENTRY
+  const previousHome = process.env.HARNESS_MANAGER_DSH_HOME
   process.env.HARNESS_ASSET_ROOT = root
+  process.env.HARNESS_MANAGER_DSH_HOME = home
   process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
   const timers = new Set()
   let requests = 0
@@ -36,18 +39,21 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
     else process.env.HARNESS_ASSET_ROOT = previousRoot
     if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY
     else process.env.HARNESS_DSH_ENTRY = previousEntry
-    rmSync(root, { recursive: true, force: true })
+    if (previousHome === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME
+    else process.env.HARNESS_MANAGER_DSH_HOME = previousHome
+    rmSync(directory, { recursive: true, force: true })
   })
   const [{ Context }, { SessionStore }, { SessionProjectionRegistry }, { SystemPrompt }, { ToolRuntime },
-    { apply: applyNativeToolExecutor }, { createScope }] = await Promise.all([
-    '@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-system-prompt',
-    '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope',
+    { apply: applyNativeToolExecutor }, { createScope }, { MemorySessionDataService, createLiveSession }] = await Promise.all([
+    '@deepseek-ai/cordis', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-system-prompt',
+    '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-agent-loop-testkit',
   ].map(name => runtimeModule(name)))
   mkdirSync(join(root, 'config'), { recursive: true })
-  writeFileSync(join(root, 'AGENTS.md'), '管理当前测试数据工作区。')
+  mkdirSync(home)
+  writeFileSync(join(home, 'AGENTS.md'), '管理当前测试数据工作区。')
   for (const name of managementSkills) {
-    const path = join(root, 'skills', name, 'SKILL.md')
-    mkdirSync(join(root, 'skills', name), { recursive: true })
+    const path = join(home, 'skills', name, 'SKILL.md')
+    mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, `---\nname: ${name}\ndescription: 管理测试技能\n---\n办理测试工作区的管理任务。`)
   }
   const source = `http://127.0.0.1:${external.address().port}/mcp`

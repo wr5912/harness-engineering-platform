@@ -19,8 +19,10 @@ const sdk = runtimeRequire('@deepseek-ai/dsh/package.json')
 const { generateProfile } = standaloneBootstrap
 const lock = JSON.parse(await readFile(new URL('../../../../../runtime/hep-business-runtime/adapter/source.lock.json', import.meta.url), 'utf8'))
 assert.equal(JSON.parse(await readFile(sdk.resolve('@deepseek-ai/dsh/package.json'), 'utf8')).version, lock.cli_version, '原生 SDK 的 CLI 版本须与 Runtime 来源锁一致')
-const [{ Context }, { default: WebRuntime }, { default: ToolRuntime }, { default: SystemPrompt }, HttpFetch, ToolWeb] = await Promise.all([
-  '@deepseek-ai/cordis', '@deepseek-ai/dsh-web', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-web-fetch-http', '@deepseek-ai/dsh-tool-web',
+const [{ Context }, { default: WebRuntime }, { ToolRuntime }, { SystemPrompt }, HttpFetch, ToolWeb,
+  { apply: applyNativeToolExecutor }, { createScope }] = await Promise.all([
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-web', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt',
+  '@deepseek-ai/dsh-web-fetch-http', '@deepseek-ai/dsh-tool-web', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 const schema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => ({ expression: value }) }))
 const rows = entries => entries.flatMap(entry => [entry, ...rows(entry.insert ?? [])])
@@ -29,6 +31,7 @@ const baseWebConfig = rows(base).find(entry => entry.id === 'web').config
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'standalone-native-knowledge-')), data = join(directory, 'data'), candidate = join(data, 'evolution/experiments/EXP-one-001/candidate/dsh')
+  const manager = join(directory, 'platform-manager-dsh-home')
   t.after(() => rm(directory, { recursive: true, force: true }))
   let requests = 0
   const pages = {
@@ -42,12 +45,12 @@ async function fixture(t) {
   async function stop() { if (!stopped) { stopped = true; server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) } }
   t.after(stop)
   const origin = `http://127.0.0.1:${server.address().port}`
-  async function write(path, text) { const file = join(data, path); await mkdir(dirname(file), { recursive: true }); await writeFile(file, text) }
+  async function write(path, text, root = data) { const file = join(root, path); await mkdir(dirname(file), { recursive: true }); await writeFile(file, text) }
   const managementSkill = `[管理资料](${origin}/docs/management.html)\n`, businessSkill = `[业务资料](${origin}/docs/business.html)\n`
-  await write('.hep/state/platform-home/AGENTS.md', '# 平台管理身份\n')
-  await write('.hep/state/platform-home/skills/manage/SKILL.md', managementSkill)
+  await write('AGENTS.md', '# 平台管理身份\n', manager)
+  await write('skills/manage/SKILL.md', managementSkill, manager)
   await write('workspace.json', JSON.stringify({ extensions: [{ path: 'extensions/declared' }] }))
-  await write('.hep/state/platform-home/skills/helper/SKILL.md', `[管理扩展](${origin}/docs/extension.html)\n`)
+  await write('skills/helper/SKILL.md', `[管理扩展](${origin}/docs/extension.html)\n`, manager)
   await write('extensions/unselected/skills/helper/SKILL.md', `[不应采集](${origin}/docs/unselected.html)\n`)
   await write('evolution/experiments/EXP-one-001/candidate/dsh/workspace/.agents/skills/business/SKILL.md', businessSkill)
   await write('evolution/experiments/EXP-other-001/candidate/dsh/workspace/.agents/skills/other/SKILL.md', `[其他业务](${origin}/docs/other.html)\n`)
@@ -59,18 +62,22 @@ async function fixture(t) {
   assert.deepEqual(business.missing, []); assert.deepEqual(management.missing, [])
   assert.equal(requests, 3)
   await stop()
-  return { directory, data, candidate, origin, pages, business, management, businessOut, managementOut, managementSkill, businessSkill, requests: () => requests }
+  return { directory, data, candidate, manager, origin, pages, business, management, businessOut, managementOut, managementSkill, businessSkill, requests: () => requests }
 }
 
 async function mountNative(t, indexPath, config) {
   const previous = process.env.DSH_WEB_FETCH_PROVIDER
+  const agents = new Map()
   let ctx
   try {
     process.env.DSH_WEB_FETCH_PROVIDER = OfflineKnowledge.OFFLINE_KNOWLEDGE_PROVIDER_ID
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-tool-registry-native'))
+    await ctx.plugin({ name: 'offline-knowledge-tool-fixture', apply(inner) {
+      inner.provide('agents', { list: () => [...agents.values()], get: id => agents.get(id) })
+      new SystemPrompt(inner, {})
+      new ToolRuntime(inner)
+      applyNativeToolExecutor(inner)
+    } })
     await ctx.plugin(WebRuntime, config)
   } finally { if (previous === undefined) delete process.env.DSH_WEB_FETCH_PROVIDER; else process.env.DSH_WEB_FETCH_PROVIDER = previous }
   t.after(() => ctx.fiber.dispose())
@@ -82,8 +89,16 @@ async function mountNative(t, indexPath, config) {
   ctx.web.registerFetchProvider(networkProvider)
   const provider = await ctx.plugin(OfflineKnowledge, { indexPath })
   await ctx.plugin(ToolWeb, { search: false })
+  const agent = { id: 'offline-knowledge-agent', session: { id: 'offline-knowledge-session' }, model: { current: () => undefined } }
+  const scope = createScope(ctx, agent, { parent: {} })
+  agent.ctx = scope.ctx
+  agents.set(agent.id, agent)
+  t.after(() => scope.dispose())
+  await ctx.serial('agent/created', { agent })
   let calls = 0
-  return { ctx, provider, networkAttempts: () => networkAttempts, call: url => executeNative(ctx, { name: 'web_fetch', arguments: { url }, callId: `offline-native-${++calls}`, signal: new AbortController().signal }) }
+  return { ctx, provider, networkAttempts: () => networkAttempts, call: url => executeNative(ctx, {
+    name: 'web_fetch', arguments: { url }, agent, callId: `offline-native-${++calls}`, signal: new AbortController().signal,
+  }) }
 }
 
 async function generatedWebConfig(fixture, offlineKnowledge) {
@@ -137,7 +152,7 @@ test('管理助手与选定业务 Skill 独立归档并独立接入原生 Web，
   await assert.rejects(business.ctx.web.fetch({ url: f.origin + '/docs/other.html' }), /未包含/)
   assert.equal(business.networkAttempts() + management.networkAttempts(), 0)
   assert.equal(await readFile(join(f.candidate, 'workspace/.agents/skills/business/SKILL.md'), 'utf8'), f.businessSkill)
-  assert.equal(await readFile(join(f.data, '.hep/state/platform-home/skills/manage/SKILL.md'), 'utf8'), f.managementSkill)
+  assert.equal(await readFile(join(f.manager, 'skills/manage/SKILL.md'), 'utf8'), f.managementSkill)
 })
 
 test('原生 provider 生命周期与取消不触发公网兜底；在线投影保持原生 http 配置', async t => {

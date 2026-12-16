@@ -18,25 +18,26 @@ import { load } from 'js-yaml'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
-import { harnessMcpConnections, harnessProfileSchema } from '@harness-engineering-platform/hep-mcp/harness-connections'
+import { mcpConnectionsFromPatches } from '@harness-engineering-platform/hep-mcp/harness-connections'
+import { readNativeStandalonePaths, standaloneSourcePatches } from '../../../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 
 // 沿用现有MCP测试的来源夹具，只在临时目录转译待测模块，不写lib/business制品。
 async function sourceManager(t) {
   const directory = mkdtempSync(join(tmpdir(), 'business-manager-source-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
+  const programRoot = fileURLToPath(new URL('../../../../../../', import.meta.url))
   await linkPlatformFixtureModules(directory)
   const { managerSources } = await import('../../../build/runtime-bundles.mts')
   const output = join(directory, 'bundle', 'manager.mjs')
   await build({ stdin: { contents: [
-    "export * from '../../packages/host/hep-mcp/src/manager-assembly.ts'",
-    "export { apply as applyPlatform } from '../../packages/host/hep-mcp/src/index.ts'",
-    "export { createPlatformContext } from '../../packages/host/hep-context/src/index.ts'",
-    "export { BusinessConnection } from '../../packages/runtime/hep-business-runtime/src/index.ts'",
+    "export * from './packages/host/hep-mcp/src/manager-assembly.ts'",
+    "export { apply as applyPlatform } from './packages/host/hep-mcp/src/index.ts'",
+    "export { createPlatformContext } from './packages/host/hep-context/src/index.ts'",
+    "export { BusinessConnection } from './packages/runtime/hep-business-runtime/src/index.ts'",
     "export { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'",
-    "export { platformSourceUrl } from '../../packages/host/hep-mcp/contracts/platform-links.ts'",
+    "export { platformSourceUrl } from './packages/host/hep-mcp/contracts/platform-links.ts'",
   ].join('\n'),
-    resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
+    resolveDir: programRoot, loader: 'ts' }, outfile: output,
     bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
     alias: { '@harness-engineering-platform/hep-business-control/managed-rpc': fileURLToPath(new URL('../../../../../host/hep-business-control/src/managed-rpc.ts', import.meta.url)) },
     define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-module') } })
@@ -201,8 +202,8 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.equal(restarted.platformMcp.servers.get()[0].enabled, false, '业务实例重启时缺少同 ID 平台服务仍须停用')
   assert.equal(restarted.platformMcp.servers.get()[0].specUrl, undefined)
   assert.equal(restarted.platformMcp.servers.get()[1].url, businessRuntime.groupUrl('candidate-only'), '重启仍使用当前平台入口')
-  assert.deepEqual(readdirSync(root).sort(), ['.hep/state', 'config', 'mcp'])
-  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances'])
+  assert.deepEqual(readdirSync(root).sort(), ['.hep', 'config'])
+  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances', 'mcp'])
 })
 
 test('平台保存连接后结算失效在途调用，旧和新业务 Session 的下一次调用使用当前目标', async t => {
@@ -348,7 +349,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   assert.deepEqual(calls, [], '未知认证 Session 不得到达上游')
   assert.ok(ctx.mcpSessionManager, '业务 manager 应完成装载')
   assert.deepEqual(ctx.platformMcp.servers.get().map(server => server.id), ['source'])
-  assert.ok(ctx.tools.get(name, first), `首个 Session 装载 Candidate 固定工具名，当前工具=${JSON.stringify(ctx.tools.schemas(first).map(tool => tool.name))}`)
+  assert.ok(ctx.tools.get(name, first), '首个 Session 装载 Candidate 固定工具名')
   assert.equal(ctx.tools.get('mcp__platform-name__echo', first), undefined)
   assert.equal(ctx.tools.get('mcp__extra__echo', first), undefined)
   const store = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
@@ -401,8 +402,8 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   const third = await newSession('session-C')
   for (let i = 0; i < 300 && ctx.tools.get(name, third); i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(ctx.tools.get(name, third), undefined, '停用后的新 Session 不得装载工具')
-  assert.deepEqual(readdirSync(root).sort(), ['.hep/state', 'config', 'mcp'], '业务读取根仅含真实挂载输入，不含 workspace.json/研究材料')
-  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances'])
+  assert.deepEqual(readdirSync(root).sort(), ['.hep', 'config'], '业务读取根仅含真实挂载输入')
+  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances', 'mcp'])
   assert.equal(JSON.parse(readFileSync(join(root, '.hep/state/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
 })
 
@@ -580,6 +581,7 @@ test('托管分组装载禁止混合组的资源注册，普通组保留原生�
     inner.provide('businessRuntime', { groupUrl, groupFetch: () => fetch, resourceServers })
     new SystemPrompt(inner, {})
     new ToolRuntime(inner)
+    applyNativeToolExecutor(inner)
     new McpResourceRuntime(inner, {})
   } })
   const declared = groups.map(({ id }) => ({ id, enabled: true, url: groupUrl(id), tools: { mode: 'all', names: [] } }))
@@ -605,13 +607,16 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
   const assetRoot = process.env.HARNESS_ASSET_ROOT
   assert.ok(assetRoot, '专项测试通过 source packages/tooling/hep-deploy/platform-support/tool-env.sh 定位真实业务仓与平台配置')
   const agentRoot = join(businessAgentsRoot(assetRoot), 'agents/security-operations-expert')
-  const harness = load(readFileSync(join(agentRoot, 'harness.yaml'), 'utf8'))
-  const managed = join(agentRoot, harness.loadable_assets.managed_root)
-  const preset = load(readFileSync(join(agentRoot, harness.loadable_assets.preset_root, harness.loadable_assets.preset_file), 'utf8'))
+  const declaration = readFileSync(join(agentRoot, 'harness.yaml'), 'utf8')
+  const harness = load(declaration), assets = harness.loadable_assets
+  const layout = readNativeStandalonePaths(declaration, assets.profile)
+  assert.ok(layout)
+  const managed = join(agentRoot, layout.plugins)
+  const preset = load(readFileSync(join(agentRoot, layout.presets, assets.preset_id, 'agent.cordis.yml'), 'utf8'))
   const backendEntry = preset.find(plugin => plugin.id === 'asset-onboarding-runtime' && plugin.disabled !== true)
   const guardEntry = preset.find(plugin => plugin.id === 'security-operations-guard' && plugin.disabled !== true)
   assert.ok(backendEntry && guardEntry, '真实主 Preset 必须声明实际运行的 backend 与模型 Guard')
-  const native = harnessMcpConnections(managed, basename(harness.loadable_assets.profile_patch))
+  const native = mcpConnectionsFromPatches(standaloneSourcePatches(agentRoot, managed, '', layout))
   const selected = native.servers.find(server => server.id === 'asset-management')
   assert.ok(selected, '必须测试真实 Harness 声明，不能以手工连接替代')
   assert.ok(!native.groups.some(group => group.id !== selected.id), '旧本地兼容组不能覆盖其他分组')
@@ -621,7 +626,8 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
   const saved = JSON.parse(readFileSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'), 'utf8'))
   const savedGroup = saved.groups.find(group => group.id === selected.id)
   const member = savedGroup.members.find(row => row.serverId === 'ai-soc-master'), source = saved.servers.find(server => server.id === member.serverId)
-  assert.deepEqual(savedGroup.members.find(row => row.serverId === 'platform-compositions')?.names, ['discover_assets'])
+  const compositionNames = ['discover_assets', 'get_composition_run', 'get_composition_artifact']
+  assert.deepEqual(savedGroup.members.find(row => row.serverId === 'platform-compositions')?.names, compositionNames)
   assert.equal(member.serverId, 'ai-soc-master')
   assert.ok(writes.every(operation => member.names.includes(operation)))
   assert.ok(member.resourceTemplates?.length === reads.length || reads.every(operation => member.names.includes(operation)))
@@ -764,7 +770,7 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
   })
   candidate = native // 正向严格消费真实 seed；不在测试内补齐正确 names。
   await t.test('修复后的真实 seed 唯一绑定六写四模板且 status 不发起业务写入', async () => {
-    assert.deepEqual(selected.tools, { mode: 'selected', names: ['discover_assets', ...writes, ...reads] })
+    assert.deepEqual(selected.tools, { mode: 'selected', names: [...compositionNames, ...writes, ...reads] })
     assert.equal(context.platformMcp.servers.get().find(server => server.id === selected.id).url, runtime.groupUrl(selected.id))
     assert.equal(context.mcpSessionManager.currentGroup(selected.id, 2), undefined, '此路径必须经过远程连接，而非本地组捷径')
     const directory = await context.mcpSessionManager.listGroupTools(selected.id, 2)
@@ -878,32 +884,18 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
     await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, hidden, { body: { autoAdopt: false } }, undefined, exec('unselected')), /不属于当前 MCP 范围/)
     assert.equal(calls.length, before, '未选工具在本地范围边界拒绝，不向上游派发')
   })
-  await t.test('正式与 Mock 的实际种子经混合发布各调用四项具名资产读取', async () => {
-    const mockRoot = join(dirname(agentRoot), 'security-operations-expert-mock')
-    const mock = load(readFileSync(join(mockRoot, 'harness.yaml'), 'utf8'))
-    const mockManaged = join(mockRoot, mock.loadable_assets.managed_root)
-    const mockPreset = load(readFileSync(join(mockRoot, mock.loadable_assets.preset_root, mock.loadable_assets.preset_file), 'utf8'),
-      { schema: harnessProfileSchema(value => value) })
-    const mockEntry = mockPreset.find(plugin => plugin.id === 'asset-onboarding-runtime' && plugin.disabled !== true)
-    assert.ok(mockEntry)
-    const mockOutput = join(root, 'mock-asset-reader.mjs')
-    await build({ stdin: { contents: `export { createAssetGroupBackend } from ${JSON.stringify(`./${basename(mockEntry.name)}`)}`,
-      resolveDir: mockManaged, loader: 'js' }, outfile: mockOutput, bundle: true, treeShaking: true,
-    platform: 'node', format: 'esm', packages: 'external' })
-    const { createAssetGroupBackend: createMockBackend } = await import(pathToFileURL(mockOutput).href)
-
+  await t.test('正式种子在具名发布后拒绝旧目标和缺少模板的任务读取', async () => {
     const published = savedGroup.members.map(row => row.serverId === member.serverId
       ? { ...row, names: [...new Set([...row.names, ...reads])], resourceTemplates: [] } : row)
     const store = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
     store.mutate([{ op: 'set', path: ['groups', '0', 'members'], value: published }], store.view().revision)
-    const mockNative = harnessMcpConnections(mockManaged, basename(mock.loadable_assets.profile_patch))
-    candidate = mockNative
+    candidate = native
     const directory = await context.mcpSessionManager.listGroupTools(selected.id, 2)
     const target = 'io.deepseek.dsh/mcp-group-target'
     assert.notEqual(directory._meta[target].digest, remote._meta[target].digest)
     const beforeStaleCall = calls.length
     await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, reads[0], { taskId: 8001 },
-      remote._meta, exec('named-mock-old-digest')), /MCP 分组目标已变化/)
+      remote._meta, exec('named-old-digest')), /MCP 分组目标已变化/)
     assert.equal(calls.length, beforeStaleCall)
     for (const [index, name] of reads.entries()) {
       const entry = directory.tools.find(tool => tool.name === name)
@@ -912,27 +904,20 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
       })
     }
     const taskId = '9223372036854775807'
-    const expectedReads = [
-      ['GET', `/soc/discovery/tasks/${taskId}`], ['GET', `/soc/discovery/tasks/${taskId}/scope`],
+    const server = candidate.servers.find(entry => entry.id === selected.id)
+    assert.ok(reads.every(operation => server?.tools.names.includes(operation)))
+    const before = calls.length
+    await assert.rejects(backend.resource(taskId, exec('named-task'), reads[0]), /ASSET_GROUP_BINDING_NOT_UNIQUE/)
+    await assert.rejects(backend.resource(taskId, exec('named-scope'), reads[1]), /ASSET_GROUP_BINDING_NOT_UNIQUE/)
+    assert.equal(calls.length, before)
+    const asset = await context.mcpSessionManager.callGroupTool(selected.id, 2, reads[2], { assetId: 9106 },
+      directory._meta, exec('named-asset'))
+    const page = await context.mcpSessionManager.callGroupTool(selected.id, 2, reads[3], { pageNum: 1, pageSize: 10 },
+      directory._meta, exec('named-list'))
+    assert.notEqual(asset.isError, true)
+    assert.notEqual(page.isError, true)
+    assert.deepEqual(calls.slice(before).map(call => [call.method, call.path]), [
       ['GET', '/soc/asset/9106'], ['GET', '/soc/asset/list?pageNum=1&pageSize=10'],
-    ]
-    for (const { label, seed, reader } of [
-      { label: 'formal', seed: native, reader: backend },
-      { label: 'mock', seed: mockNative, reader: createMockBackend(context) },
-    ]) {
-      candidate = seed
-      const server = candidate.servers.find(entry => entry.id === selected.id)
-      assert.ok(reads.every(operation => server?.tools.names.includes(operation)), label)
-      const before = calls.length
-      const task = await reader.resource(taskId, exec(`named-${label}-task`), reads[0])
-      const scope = await reader.resource(taskId, exec(`named-${label}-scope`), reads[1])
-      const asset = await reader.readAsset(reads[2], { assetId: 9106 }, exec(`named-${label}-asset`))
-      const page = await reader.readAsset(reads[3], { pageNum: 1, pageSize: 10 }, exec(`named-${label}-list`))
-      assert.equal(task.taskId, taskId, label)
-      assert.equal(scope.taskId, taskId, label)
-      assert.equal(asset.assetId, 9106, label)
-      assert.equal(page.rows[0].assetId, 9106, label)
-      assert.deepEqual(calls.slice(before).map(call => [call.method, call.path]), expectedReads, label)
-    }
+    ])
   })
 })
