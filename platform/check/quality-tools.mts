@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { workspaceLocalPath } from '../paths.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 import type { Context, Finding } from './types.mts'
 
 const directory = dirname(fileURLToPath(import.meta.url))
@@ -73,7 +73,7 @@ function unusedJavaScript(context: Context): Finding[] {
 
 export function extraQuality(context: Context, sources: string[]): Finding[] {
   if (!sources.length) return []
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-quality-')), snapshot = join(temporary, 'source')
+  const temporary = createWorkspaceOperation(program, 'check-quality'), snapshot = join(temporary, 'source')
   const original = new Map<string, string>(), python: string[] = [], lengths: Finding[] = []
   try {
     for (const path of sources) {

@@ -1,9 +1,9 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed'
+type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'workspace-seed' | 'check-records' | 'check-quality' | 'check-baseline'
 
-export function createWorkspaceOperation(root: string, operation: Operation, destination: string): string {
+export function createWorkspaceOperation(root: string, operation: Operation, destination?: string): string {
   let directory = realpathSync(root)
   for (const part of ['.tmp', 'work']) {
     directory = join(directory, part)
@@ -13,7 +13,7 @@ export function createWorkspaceOperation(root: string, operation: Operation, des
       throw new Error(`工作区暂存路径须为实体目录：${directory}`)
     }
   }
-  if (statSync(destination).dev !== statSync(directory).dev) {
+  if (destination && statSync(destination).dev !== statSync(directory).dev) {
     throw new Error(`发布目录与工作区 .tmp 须在同一文件系统：${destination}`)
   }
   return mkdtempSync(join(directory, `operation-${operation}-`))

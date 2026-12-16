@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { repositoryContext } from './git-files.mts'
 import { registryIds, rules } from './rules.mts'
 import type { Check, Context, Finding, Point } from './types.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
+import { bundlePaths } from '../deploy/bundle-layout.mts'
+import { isLabRoot } from '../paths.mts'
 
 const day = 86_400_000
 const graceEnds = '2026-11-29'
@@ -79,11 +81,17 @@ function verifyStagedBaseline(context: Context): Finding[] {
 
 function updateBaseline(path: string, previous: string, next: Baseline) {
   if (readFileSync(path, 'utf8') !== previous) throw Error('棘轮基线已发生并发变更，请重跑检查')
-  const temporary = `${path}.${randomUUID()}.tmp`
+  const repository = dirname(dirname(path))
+  const workspace = [dirname(repository), dirname(dirname(repository))].find(root => isLabRoot(root)
+    && [bundlePaths.managerHome, bundlePaths.business].some(member => join(root, member) === repository))
+  const owner = workspace ? join(workspace, bundlePaths.program) : repository
+  const temporary = createWorkspaceOperation(owner, 'check-baseline', dirname(path))
   try {
-    writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' })
-    renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+    const staged = join(temporary, 'ratchet.json')
+    writeFileSync(staged, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' })
+    if (readFileSync(path, 'utf8') !== previous) throw Error('棘轮基线已发生并发变更，请重跑检查')
+    renameSync(staged, path)
+  } finally { rmSync(temporary, { recursive: true, force: true }) }
 }
 
 function scoresFor(findings: Finding[], metrics: readonly string[]): Counts {

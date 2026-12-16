@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { docRules } from './doc-rules.mts'
@@ -10,6 +9,7 @@ import { sourceAssertionsCheck } from './source-assertions.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
 import { pathsCheck } from './path-rules.mts'
 import { workspaceLocalPath } from '../paths.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
@@ -41,7 +41,7 @@ export function gitleaksCommand() {
 function scanRecords({ point, files, read }: Context): Finding[] {
   const paths = files.filter(path => records.test(path))
   if (!paths.length) return []
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-check-records-'))
+  const temporary = createWorkspaceOperation(resolve(here, '..', '..'), 'check-records')
   try {
     const source = join(temporary, 'source')
     mkdirSync(source, { mode: 0o700 })
