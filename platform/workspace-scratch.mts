@@ -10,6 +10,7 @@ type Operation = 'agent-export' | 'agent-export-state' | 'agent-prepare' | 'work
   | 'installation-backup' | 'installation-restore' | 'platform-update'
   | 'verify-build' | 'export-history' | 'apply-update' | 'prepare-update' | 'update-wire'
   | 'business-access' | 'agent-access-tests'
+  | 'dsh-typecheck' | 'dsh-api-compile' | 'dsh-api-business' | 'dsh-release-source'
   | 'evaluation-state' | `evaluation-policy-${string}`
   | `component-${'pack' | 'apply' | 'state' | 'generation' | 'extension'}`
 

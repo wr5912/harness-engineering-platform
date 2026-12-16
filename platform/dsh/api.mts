@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { preparedBuildNpm } from '../build-env.mts'
+import { createWorkspaceOperation } from '../workspace-scratch.mts'
 import { run } from '../deploy/fsutil.mts'
 import { standardNodeModulesRoot } from '../deploy/standard-dependencies.mts'
 import { businessBuilds, managedBusinessOutputs, workspaceCandidates } from '../deploy/business-build.mts'
@@ -115,13 +115,14 @@ function typeMap(programRoot: string, exports: Record<string, string[]>) {
   return { mapped, require, modules }
 }
 
-function compileProject(compiler: string, config: object, name: string, diagnosticRoot: string): Finding[] {
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-dsh-compile-'))
+function compileProject(programRoot: string, compiler: string, config: object, name: string, diagnosticRoot: string): Finding[] {
+  const temporary = createWorkspaceOperation(programRoot, 'dsh-api-compile')
   try {
     const configPath = join(temporary, 'tsconfig.json')
     writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 })
     const result = spawnSync(process.execPath, [compiler, '-p', configPath, '--noEmit', '--pretty', 'false'], {
       cwd: diagnosticRoot, encoding: 'utf8', timeout: 110_000, maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     })
     if (result.error || result.status === null) throw Error(`${name} tsc 执行异常：${result.error?.message ?? result.signal}`)
     if (result.status === 0) return []
@@ -186,11 +187,11 @@ function projectBusinessOutputs(root: string, dataRoot: string, target: string):
 }
 
 function compileBusiness(
-  compiler: string, root: string, files: string[], compilerOptions: object, dataRoot?: string,
+  programRoot: string, compiler: string, root: string, files: string[], compilerOptions: object, dataRoot?: string,
 ): Finding[] {
   const binding = dataRoot && businessAgentsRoot(dataRoot)
-  const temporary = binding && existsSync(binding) && realpathSync(binding) === realpathSync(root)
-    ? mkdtempSync(join(tmpdir(), 'hep-dsh-business-api-')) : undefined
+  const temporary = dataRoot && binding && existsSync(binding) && realpathSync(binding) === realpathSync(root)
+    ? createWorkspaceOperation(dataRoot, 'dsh-api-business') : undefined
   try {
     let source = root
     if (temporary && dataRoot) {
@@ -200,7 +201,7 @@ function compileBusiness(
       }
     }
     const options = source === root ? compilerOptions : { ...compilerOptions, preserveSymlinks: true }
-    return compileProject(compiler, { files: files.map(path => join(source, path)), compilerOptions: options }, '业务插件', source)
+    return compileProject(programRoot, compiler, { files: files.map(path => join(source, path)), compilerOptions: options }, '业务插件', source)
       .map(item => {
         const absolute = resolve(source, item.path), path = relative(source, absolute)
         return { ...item, path: path === '..' || path.startsWith('../') || isAbsolute(path) ? absolute : join(root, path) }
@@ -234,18 +235,18 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
     }
   }
   const overrides = { paths: mapped, typeRoots: [join(modules, '@types')], noEmit: true }
-  const platform = compileProject(compiler, {
+  const platform = compileProject(programRoot, compiler, {
     extends: join(programRoot, 'platform/plugin/tsconfig.json'), compilerOptions: { ...overrides, paths: { ...pluginTypePaths(programRoot, dataRoot), ...paths } },
   }, '平台插件', programRoot)
   const projectOptions = { ...overrides, module: 'ESNext', moduleResolution: 'Bundler', target: 'ES2023', jsx: 'react-jsx',
     skipLibCheck: true, allowJs: true, strict: false, allowImportingTsExtensions: true, types: ['node'] }
   const adapters = platformFiles.filter(path => !path.startsWith('platform/plugin/src/'))
-  if (adapters.length) platform.push(...compileProject(compiler, {
+  if (adapters.length) platform.push(...compileProject(programRoot, compiler, {
     files: adapters.map(path => join(programRoot, path)), compilerOptions: projectOptions,
   }, '平台通用插件和适配器', programRoot))
   // 业务插件使用各自的 React 声明。只有 DSH 公开 API 统一覆盖全部项目。
   const { react: _react, 'react-dom': _reactDom, ...businessPaths } = mapped
-  const business = compileBusiness(compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
+  const business = compileBusiness(programRoot, compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
   return { declarationsRoot: dsh, version: lock.cli_version, commit: lock.commit, publicExports: Object.keys(paths).length,
     sources: { platform: platformFiles.length, business: businessFiles.length }, findings: [...findings, ...platform, ...business] }
 }

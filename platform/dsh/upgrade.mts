@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
+import { createWorkspaceOperation, writeWorkspaceFile } from '../workspace-scratch.mts'
 import { checkDshApi, readDshLock, sourceLockPath, type DshLock } from './api.mts'
 
 type CandidatePlan = {
@@ -30,9 +30,9 @@ function git(directory: string, args: string[], timeout = 8000) {
   return ran.stdout
 }
 
-export function sourceAtTag(from: DshLock, tag: string, source?: string): DshLock {
+export function sourceAtTag(from: DshLock, tag: string, source?: string, root = programRoot): DshLock {
   if (!tagPattern.test(tag)) throw Error('请使用版本标签，例如 dsh-v0.3.0-rc.1')
-  const temporary = source ? undefined : mkdtempSync(join(tmpdir(), 'hep-dsh-tag-'))
+  const temporary = source ? undefined : createWorkspaceOperation(root, 'dsh-release-source')
   const directory = resolve(source ?? temporary!)
   try {
     const ref = `refs/tags/${tag}`
@@ -58,7 +58,7 @@ const sameLock = (left: DshLock, right: DshLock) => Object.keys(left).length ===
 
 function prepareUpgrade(root: string, business: string | undefined, options: { to: string, source?: string, declarations?: string, dataRoot?: string }): CandidatePlan {
   const previous = readDshLock(root)
-  const candidate = sourceAtTag(previous, options.to, options.source)
+  const candidate = sourceAtTag(previous, options.to, options.source, root)
   const plan: CandidatePlan = {
     schema_version: 1, operation: 'dsh-upgrade', tag: options.to, previous, candidate,
     phases: [
@@ -82,11 +82,7 @@ function prepareUpgrade(root: string, business: string | undefined, options: { t
 function writeLock(root: string, previous: DshLock, next: DshLock) {
   const target = join(root, sourceLockPath)
   if (!sameLock(readDshLock(root), previous)) throw Error('当前 DSH 锁与回执的目标版本不一致')
-  const temporary = `${target}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' })
-    renameSync(temporary, target)
-  } finally { rmSync(temporary, { force: true }) }
+  writeWorkspaceFile(root, target, JSON.stringify(next, null, 2) + '\n')
 }
 
 function readRollback(path: string, root: string): CandidatePlan {
