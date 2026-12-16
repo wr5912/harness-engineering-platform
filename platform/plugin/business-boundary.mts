@@ -25,6 +25,7 @@ const roleInputs = {
   managed: [
     'platform/env/config.mts',
     'platform/env/file-lock.mts',
+    'platform/workspace-scratch.mts',
     'platform/store/registration.mts',
     'platform/store/mcp-credentials-projection.mts',
     'platform/plugin/src/background.ts',

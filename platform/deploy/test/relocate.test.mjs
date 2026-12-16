@@ -11,7 +11,7 @@ function fixture(t, managedConfiguration = false) {
   const base = mkdtempSync(join(tmpdir(), managedConfiguration ? 'hep-relocate-' : 'hep relocate '))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const prefix = join(base, 'program'), fromDataRoot = join(base, managedConfiguration ? 'old-data' : 'old data'), dataRoot = join(base, managedConfiguration ? 'new-data' : 'new data')
-  for (const dir of [join(prefix, '.local'), join(prefix, 'bin'), join(prefix, 'platform'), fromDataRoot]) mkdirSync(dir, { recursive: true })
+  for (const dir of [join(prefix, '.hep/state'), join(prefix, 'bin'), join(prefix, 'platform'), fromDataRoot]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(prefix, '.hep/state/installation.json'), '{}')
   writeFileSync(join(prefix, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${fromDataRoot}'}\n`)
   writeFileSync(join(prefix, 'platform/lifecycle.mts'), 'export const managedState = () => undefined; export const ownsPort = () => false')

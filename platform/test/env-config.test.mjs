@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -41,6 +41,7 @@ test('单行 env 拒绝非法、越权和重复项，诊断只含字段及来源
 test('安装默认环境保留已有配置与注释，CLI 修改验证后原子持久化', t => {
   const { root, run } = workspace(t)
   assert.equal(ensurePlatformEnvironment(root, { HEP_PLATFORM_PORT: 19992 }), true)
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
   const path = platformEnvPath(root)
   writeFileSync(path, '# 现场记录\nHEP_PLATFORM_PORT=19992\n')
   assert.equal(ensurePlatformEnvironment(root, { HEP_PLATFORM_PORT: 19995 }), false)
@@ -183,7 +184,7 @@ test('管理进程再启动会重新解析受管凭据并保留显式原生环�
 })
 
 test('explain 按 schema、安装、实例和单次命令给出来源，实例只持久化不同项', t => {
-  const { root, stateRoot, run } = workspace(t)
+  const { root, dataRoot, stateRoot, run } = workspace(t)
   assert.equal(ensurePlatformEnvironment(root, {
     HEP_LLM_MODEL: 'installed-model', HEP_LLM_API_KEY_FILE: '/run/secrets/model', HEP_LLM_API_KEY_PROVIDER: 'sample-provider', HEP_DATABASE_URL_FILE: '/run/secrets/db',
   }), true)
@@ -197,6 +198,7 @@ test('explain 按 schema、安装、实例和单次命令给出来源，实例�
   assert.doesNotMatch(defaults.stdout, /\/run\/secrets\//)
 
   assert.equal(run('set', 'HEP_LLM_MODEL=instance-model', 'HEP_INSTANCE_BIND=127.0.0.1', '--instance', 'sample').status, 0)
+  assert.deepEqual(readdirSync(join(dataRoot, '.tmp/work')), [])
   const path = join(stateRoot, 'sample', 'hep-instance.env'), previous = readFileSync(path, 'utf8')
   assert.doesNotMatch(previous, /HEP_INSTANCE_BIND/)
   const temporary = run('explain', '--instance', 'sample', '--set', 'HEP_LLM_MODEL=one-time')
