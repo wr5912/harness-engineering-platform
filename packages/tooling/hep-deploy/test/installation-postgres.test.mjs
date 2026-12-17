@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -140,8 +140,7 @@ test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作
   })
   assert.equal((await initializeCorePostgres(source.prefix, source.dataRoot, image)).status.state, 'ready')
   stagePostgresProjections(source.prefix)
-  mkdirSync(join(source.prefix, 'packages/tooling/hep-deploy/platform-support'))
-  symlinkSync(fileURLToPath(new URL('../platform-support/store', import.meta.url)), join(source.prefix, 'packages/tooling/hep-deploy/platform-support/store'), 'dir')
+  stagePostgresInstanceDatabase(source.prefix)
   const { source_digest: digest } = planInstanceImport(source.dataRoot)
   await importInstances(source.dataRoot, database.appUrlFile, digest)
   await activateInstanceDatabase(source.dataRoot, database.appUrlFile, digest)

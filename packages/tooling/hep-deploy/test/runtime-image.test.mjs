@@ -20,6 +20,7 @@ prepareResilienceProgram(fileRegistryProgram, repo)
 symlinkSync(join(repo, 'node_modules'), join(fileRegistryProgram, 'node_modules'), 'dir')
 mkdirSync(join(fileRegistryProgram, 'config'))
 // 文件登记用例与部署现场的正式 PostgreSQL 配置独立。
+mkdirSync(join(fileRegistryProgram, '.hep/state/config'), { recursive: true })
 writeFileSync(join(fileRegistryProgram, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
 const id = char => `sha256:${char.repeat(64)}`
 function workspaceTag(root, imageId) {
@@ -48,7 +49,7 @@ const args = process.argv.slice(2), state = JSON.parse(readFileSync(stateFile, '
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args)+'\\n')
 const expectLock = state.checkLock === 'after-acquire' ? existsSync(process.env.FIXTURE_LOCK_ACQUISITIONS) : state.checkLock
 if (expectLock) {
-  const lock = openSync('/tmp/harness-engineering-platform-dsh-dev-startup.lock', 'r')
+  const lock = openSync('/run/lock/harness-engineering-platform-dsh-dev-startup.lock', 'r')
   const probe = spawnSync('/usr/bin/flock', ['--nonblock', '3'], { stdio: ['ignore', 'ignore', 'ignore', lock] })
   if (probe.status !== 1) { console.error('Docker fixture expected the existing host instance lock'); process.exit(1) }
 }
@@ -232,9 +233,11 @@ function trackLockAcquisitions(fixture) {
   const trackedFlock = [
     '#!' + process.execPath,
     "import { spawnSync } from 'node:child_process'",
-    "import { appendFileSync } from 'node:fs'",
+    "import { appendFileSync, fstatSync, lstatSync } from 'node:fs'",
+    "const held = fstatSync(3)",
+    "const hostLock = lstatSync('/run/lock/harness-engineering-platform-dsh-dev-startup.lock', { throwIfNoEntry: false })",
     "const result = spawnSync('/usr/bin/flock', process.argv.slice(2), { stdio: ['ignore', 'ignore', 'pipe', 3] })",
-    "if (result.status === 0) appendFileSync(process.env.FIXTURE_LOCK_ACQUISITIONS, 'acquired\\n')",
+    "if (result.status === 0 && hostLock?.dev === held.dev && hostLock.ino === held.ino) appendFileSync(process.env.FIXTURE_LOCK_ACQUISITIONS, 'acquired\\n')",
     "if (result.stderr) process.stderr.write(result.stderr)",
     "process.exit(result.status ?? 2)",
   ].join('\n') + '\n'
@@ -780,6 +783,7 @@ test('启用 PostgreSQL 登记后镜像引用采用登记查询，查询失败�
   symlinkSync(join(repo, 'packages/tooling/hep-deploy/platform-support/plugin'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), 'dir')
   const database = join(program, 'config/database-url')
   writeFileSync(database, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
+  mkdirSync(join(program, '.hep/state/config'), { recursive: true })
   writeFileSync(join(program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${database}\n`)
   const legacy = join(f.root, '.hep/state/instances/legacy')
   mkdirSync(legacy, { recursive: true })
@@ -1080,6 +1084,7 @@ test('镜像切换使用 PostgreSQL 登记入口提交实际镜像与装载凭�
   mkdirSync(join(program, 'config'))
   const database = join(program, 'config/database-url')
   writeFileSync(database, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
+  mkdirSync(join(program, '.hep/state/config'), { recursive: true })
   writeFileSync(join(program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${database}\n`)
   const legacy = readFileSync(join(directory, 'instance.json'), 'utf8'), record = join(directory, 'fixture-pg-row.json')
   writeFileSync(record, JSON.stringify({ ...JSON.parse(legacy), source_authority: 'fixture-pg' }))

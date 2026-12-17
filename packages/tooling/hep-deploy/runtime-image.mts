@@ -1,8 +1,9 @@
-import { defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { dshSourceLockPath, readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import { readStrictJson } from '../../host/hep-context/contracts/strict-json.ts'
 import { verifyRuntimeDshVersion } from '../../runtime/hep-business-runtime/adapter/instance-execution.mts'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -53,16 +54,9 @@ const proofDirectory = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot
 const internalTag = (tag: string) => /^hep-runtime-(reference|cache|prune):/.test(tag)
 const visibleTags = (info: ImageInfo) => (info.repoTags ?? []).filter(tag => !internalTag(tag))
 function atomicFile(dataRoot: string, target: string, bytes: string | Buffer, replace: boolean): void {
-  mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
-  const work = workspaceScratchDirectory(dataRoot, 'work')
-  if (statSync(work).dev !== statSync(dirname(target)).dev) throw Error('Runtime 制品与数据仓 .tmp/work 须在同一文件系统')
-  const staging = mkdtempSync(join(work, 'operation-runtime-image-record-'))
-  try {
-    const temporary = join(staging, 'record.json')
-    writeFileSync(temporary, bytes, { mode: 0o600, flag: 'wx' })
-    if (replace) renameSync(temporary, target)
-    else try { linkSync(temporary, target) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-  } finally { rmSync(staging, { recursive: true, force: true }) }
+  ensurePublicationParent(target, dataRoot, 0o700)
+  try { writeMigrationFile(dataRoot, target, bytes, 0o600, !replace) }
+  catch (error) { if (replace || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
 }
 function saveProof(dataRoot: string, proof: RuntimeImageRecord, replace = true, requireSavedProof = false): void {
   try {

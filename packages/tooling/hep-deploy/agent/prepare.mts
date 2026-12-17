@@ -1,5 +1,6 @@
-import { workspaceLocalPath, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
+import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImage, inspectImageArchive, verifySharedRuntimeImage, verifyImageInfo, type ImageInfo } from '../image.mts'
 import { assertArchiveDestination, safeRelative } from '../fsutil.mts'
@@ -126,12 +127,11 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
   const offline = hooks.offline ?? (input.mode === 'offline')
   await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   mkdirSync(dirname(target), { recursive: true })
-  const scratch = workspaceScratchDirectory(input.programRoot, 'work')
-  assertArchiveDestination(scratch, dirname(target))
-  const temporary = mkdtempSync(join(scratch, 'operation-agent-prepare-'))
+  const scratch = allocatePublicationScratch(input.programRoot), temporary = scratch.path
   const staging = join(temporary, 'resources')
-  let preserveBackup = false
+  let replacing = false, preserveBackup = false
   try {
+    assertArchiveDestination(temporary, dirname(target))
     hooks.onProgress?.({ stage: 'resources', message: '正在准备共享标准 DSH 镜像' })
     const imageArchive = 'images/dsh-runtime.tar'
     mkdirSync(join(staging, 'images'), { recursive: true })
@@ -153,6 +153,8 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
     assertAgentRuntimeStillSelected(input, info.id, archiveSha256)
     if (existsSync(target)) {
       const previous = join(temporary, 'previous')
+      scratch.setReferences(['runtime-resource-restore:' + target])
+      replacing = true
       renameSync(target, previous)
       try { renameSync(staging, target) } catch (error) {
         try { renameSync(previous, target) } catch (restore) {
@@ -163,5 +165,8 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
       }
     } else renameSync(staging, target)
     return { resourcesDir: target, manifest }
-  } finally { if (!preserveBackup) rmSync(temporary, { recursive: true, force: true }) }
+  } finally {
+    try { if (replacing && !preserveBackup) scratch.setReferences([]) }
+    finally { scratch.close() }
+  }
 }

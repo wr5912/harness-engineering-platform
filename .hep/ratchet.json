@@ -13,7 +13,7 @@
     "mcp-v1-store": 0
   },
   "C-REV-01": {
-    "max-depth": 329,
+    "max-depth": 328,
     "max-lines": 4,
     "max-lines-per-function": 103,
     "sonarjs/cognitive-complexity": 325,

@@ -100,7 +100,7 @@ export async function initializeCorePostgres(root: string, dataRoot: string, sel
     if (previous.state === 'schema_mismatch' && previous.applied?.length) {
       const directory = workspaceLocalPath(dataRoot, 'backups', 'postgres')
       mkdirSync(directory, { recursive: true, mode: 0o700 })
-      const recovery = backupDatabase(migrationUrlFile, join(directory, 'before-migrate-' + randomUUID() + '.dump'), image)
+      const recovery = backupDatabase(migrationUrlFile, join(directory, 'before-migrate-' + randomUUID() + '.dump'), image, dataRoot)
       try { await migrateStore(migrationUrlFile) }
       catch (error) { restoreDatabase(migrationUrlFile, recovery.archive, image); throw error }
     } else {
@@ -123,7 +123,7 @@ export async function initializeCorePostgres(root: string, dataRoot: string, sel
   if (previous.state === 'schema_mismatch' && previous.applied?.length) {
     const directory = workspaceLocalPath(dataRoot, 'backups', 'postgres')
     mkdirSync(directory, { recursive: true, mode: 0o700 })
-    recovery = backupDatabase(local.adminUrlFile, join(directory, 'before-migrate-' + randomUUID() + '.dump'), image)
+    recovery = backupDatabase(local.adminUrlFile, join(directory, 'before-migrate-' + randomUUID() + '.dump'), image, dataRoot)
   }
   try {
     await migrateStore(local.adminUrlFile)

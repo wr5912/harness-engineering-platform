@@ -18,8 +18,12 @@ test('同一平台镜像的原始归档可再次登记，但重新归档的字�
   assert.throws(() => retainPlatformRuntimeArchive(f.data, original, replacement), /已登记的原始归档 SHA-256/)
   assert.equal(previewAgentPackage(f.input).image.archiveSha256, original.sha256)
 
+  const staging = join(f.program, '.tmp/work')
+  const previous = existsSync(staging) ? readdirSync(staging).sort() : []
   const prepared = await prepareAgentResources(f.input)
   assert.equal(prepared.manifest.image.archiveSha256, original.sha256)
+  assert.deepEqual(readdirSync(join(prepared.resourcesDir, 'images')), ['dsh-runtime.tar'])
+  assert.deepEqual(readdirSync(staging).sort(), previous)
   await assert.rejects(prepareAgentResources({ ...f.input, imageArchive: replacement }), /原始文件.*SHA-256/)
 })
 
@@ -103,7 +107,9 @@ test('从平台归档按原字节准备离线资源并校验依赖', async t => 
   rmSync(join(f.resources, manifest.image.archive))
   const result = await prepareAgentResources(f.input, { onProgress(value) {
     if (value.stage !== 'resources') return
-    assert.match(readdirSync(join(f.program, '.tmp/work'))[0], /^operation-agent-prepare-/)
+    const entries = readdirSync(join(f.program, '.tmp/work'), { withFileTypes: true })
+    assert.equal(entries.length, 1)
+    assert.ok(entries[0].isDirectory())
     assert.equal(readdirSync(f.root).some(name => name.startsWith('.prepare-')), false)
   } })
   assert.deepEqual(readdirSync(join(f.program, '.tmp/work')), [])

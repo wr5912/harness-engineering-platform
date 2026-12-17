@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { closeSync, constants, copyFileSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { openConfigLock, tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
-import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { ensurePublicationParent, publishStagedFile, withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
+import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { agentCommand } from './agent/process.mts'
 import { publishArchive } from './fsutil.mts'
 import { inspectImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
@@ -52,32 +53,26 @@ export function retainPlatformRuntimeArchive(dataRoot: string, expected: Archive
   const target = join(directory, `${sha256}.tar`)
   const proof: ArchiveProof = { id: expected.id, arch: expected.arch, fingerprint: expected.fingerprint, sha256 }
   const receipt = join(directory, 'archive.json')
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  ensurePublicationParent(receipt, dataRoot, 0o700)
   const lock = openConfigLock(join(directory, 'archive.lock'))
-  let temporary: string | undefined
   try {
     if (!tryConfigLock(lock)) throw new Error('同一标准 Runtime 的原始归档正在登记，请重试')
     const registered = readArchiveProof(receipt, expected)
     if (registered && registered.sha256 !== sha256) {
       throw new Error(`镜像归档与已登记的原始归档 SHA-256 不一致：${registered.sha256}`)
     }
-    temporary = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-runtime-archive-'))
-    if (!lstatSync(target, { throwIfNoEntry: false })) {
-      const temporaryArchive = join(temporary, 'runtime-image.tar')
-      copyFileSync(source, temporaryArchive, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
-      assertArchiveFile(temporaryArchive, sha256)
-      publishArchive(temporaryArchive, target)
-    } else assertArchiveFile(target, sha256)
-    if (!registered) {
-      const temporaryReceipt = join(temporary, 'archive.json')
-      writeFileSync(temporaryReceipt, JSON.stringify(proof) + '\n', { mode: 0o600, flag: 'wx' })
-      publishArchive(temporaryReceipt, receipt)
-    }
-  } finally {
-    try {
-      if (temporary) rmSync(temporary, { recursive: true, force: true })
-    } finally { closeSync(lock) }
-  }
+    const present = lstatSync(target, { throwIfNoEntry: false })
+    if (present) assertArchiveFile(target, sha256)
+    if (!present || !registered) withPublicationScratch(dataRoot, staging => {
+      if (!present) publishStagedFile(staging, target, file => {
+        copyFileSync(source, file, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
+        assertArchiveFile(join(staging, basename(file)), sha256)
+      }, publishArchive)
+      if (!registered) publishStagedFile(staging, receipt, file => {
+        writeFileSync(file, JSON.stringify(proof) + '\n', { mode: 0o600, flag: 'wx' })
+      }, publishArchive)
+    })
+  } finally { closeSync(lock) }
   return { ...proof, path: target }
 }
 
@@ -108,12 +103,14 @@ export function retainBundledPlatformArchive(dataRoot: string, archive: string, 
 export async function copyPlatformRuntimeArchive(source: { path: string; sha256: string }, target: string, signal?: AbortSignal) {
   const destination = resolve(target)
   if (destination === source.path) return
+  if (!destination.split(sep).includes('.tmp') || realpathSync(dirname(destination)) !== dirname(destination)) {
+    throw new Error('镜像归档复制目标须位于已准备的实体 .tmp 目录')
+  }
   if (lstatSync(destination, { throwIfNoEntry: false })?.isFile() && realpathSync(destination) === destination
     && sha256File(destination) === source.sha256) return
-  mkdirSync(dirname(destination), { recursive: true })
   const partial = destination + `.${randomUUID()}.partial`
   try {
-    await agentCommand('/bin/cp', ['--reflink=auto', '--', source.path, partial], { signal })
+    await agentCommand('/bin/cp', ['--reflink=auto', '--', source.path, partial], { cwd: dirname(destination), signal })
     if (sha256File(partial) !== source.sha256) throw new Error('复制的镜像归档与平台原始归档不一致')
     renameSync(partial, destination)
   } finally { rmSync(partial, { force: true }) }

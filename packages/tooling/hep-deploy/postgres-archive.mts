@@ -1,17 +1,19 @@
 import { spawnSync } from 'node:child_process'
-import { closeSync, linkSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { closeSync, linkSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
 import { recordWorkspaceBackup } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
-import { defaultProgramRoot, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
+import { defaultProgramRoot } from '@harness-engineering-platform/hep-context/paths'
+import { allocatePublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
 
 export const postgresImage = 'postgres:17-alpine'
 
 type DbArchive = { archive: string; sha256: string }
 
-function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_restore' | 'psql', args: string[], data: number) {
+function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_restore' | 'psql', args: string[], data: number,
+  scratchOwner = defaultProgramRoot()) {
   const url = new URL(connection)
   const host = decodeURIComponent(url.searchParams.get('host') || url.hostname.replace(/^\[|\]$/g, ''))
   const pg = {
@@ -29,9 +31,9 @@ function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_r
   if (fields.some(value => value.includes('\r') || value.includes('\n') || value.includes('\0')) || !pg.PGUSER) {
     throw new Error('数据库连接凭据包含无效字段')
   }
-  const secretDirectory = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'operation-pg-client-'))
+  const scratch = allocatePublicationScratch(scratchOwner)
   try {
-    const secret = join(secretDirectory, 'pgpass')
+    const secret = join(scratch.path, 'pgpass')
     writeFileSync(secret, fields.map(escaped).join(':') + '\n', { mode: 0o600 })
     const socket = host.startsWith('/') ? ['--volume', host + ':' + host + ':ro'] : []
     const out = spawnSync('docker', ['run', '--rm', '--interactive', '--network', 'host', '--pull', 'never',
@@ -47,26 +49,27 @@ function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_r
       throw new Error(`${command} 失败${state ? `（SQLSTATE ${state}）` : ''}${detail}，请核对数据库连通性、客户端镜像和操作角色`)
     }
   } finally {
-    rmSync(secretDirectory, { recursive: true, force: true })
+    scratch.close()
   }
 }
 
-export function backupDatabase(urlFile: string, output: string, image = postgresImage): DbArchive {
-  return dumpDatabase(readDatabaseUrl(urlFile), output, image)
+export function backupDatabase(urlFile: string, output: string, image = postgresImage, scratchOwner = defaultProgramRoot()): DbArchive {
+  return dumpDatabase(readDatabaseUrl(urlFile), output, image, scratchOwner)
 }
 
 export function backupWorkspaceDatabase(root: string, urlFile: string, output: string, image = postgresImage) {
-  return recordWorkspaceBackup(root, urlFile, connection => dumpDatabase(connection, output, image))
+  return recordWorkspaceBackup(root, urlFile, connection => dumpDatabase(connection, output, image, root))
 }
 
-function dumpDatabase(connection: string, output: string, image: string): DbArchive {
+function dumpDatabase(connection: string, output: string, image: string, scratchOwner: string): DbArchive {
   const archive = resolve(output)
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'operation-pg-backup-'))
+  const scratch = allocatePublicationScratch(scratchOwner), temporary = scratch.path
   try {
+    if (statSync(temporary).dev !== statSync(dirname(archive)).dev) throw new Error('PostgreSQL 归档与 .tmp 须位于同一文件系统')
     const stage = join(temporary, 'archive.dump')
     const descriptor = openSync(stage, 'wx', 0o600)
     try {
-      runClient(connection, image, 'pg_dump', ['--format=custom', '--schema=hep', '--no-password'], descriptor)
+      runClient(connection, image, 'pg_dump', ['--format=custom', '--schema=hep', '--no-password'], descriptor, scratchOwner)
     } finally {
       closeSync(descriptor)
     }
@@ -80,9 +83,11 @@ function dumpDatabase(connection: string, output: string, image: string): DbArch
       unlinkSync(archive)
       throw error
     }
+    unlinkSync(stage)
+    unlinkSync(checksum)
     return { archive, sha256 }
   } finally {
-    rmSync(temporary, { recursive: true, force: true })
+    scratch.close()
   }
 }
 
@@ -107,7 +112,7 @@ export function restoreDatabase(urlFile: string, input: string, image = postgres
 
 /** 回退已迁移的本地数据库时，在同一事务内移除新版本新增的 schema 对象并恢复原归档。 */
 function restorePreviousSchema(connection: string, image: string, dump: number): void {
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'operation-pg-rollback-'))
+  const scratch = allocatePublicationScratch(defaultProgramRoot()), temporary = scratch.path
   try {
     const script = join(temporary, 'restore.sql')
     writeFileSync(script, 'DROP SCHEMA IF EXISTS hep CASCADE;\n', { mode: 0o600, flag: 'wx' })
@@ -120,5 +125,5 @@ function restorePreviousSchema(connection: string, image: string, dump: number):
     const input = openSync(script, 'r')
     try { runClient(connection, image, 'psql', ['--no-password', '--no-psqlrc', '--single-transaction', '--set=ON_ERROR_STOP=1', '--set=VERBOSITY=sqlstate', '--file=-'], input) }
     finally { closeSync(input) }
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  } finally { scratch.close() }
 }
