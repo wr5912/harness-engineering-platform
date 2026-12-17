@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { contract } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 
 type Cleanup = { after(callback: () => void | Promise<void>): unknown }
 
@@ -23,6 +25,16 @@ export function temporaryDirectory(test: Cleanup, prefix: string) {
   const path = mkdtempSync(join(tmpdir(), prefix))
   test.after(() => rmSync(path, { recursive: true, force: true }))
   return path
+}
+
+export function createGitWorkspaceFixture(root: string) {
+  for (const path of Object.values(contract.repositories)) {
+    const repository = join(root, path)
+    mkdirSync(repository, { recursive: true })
+    execFileSync('git', ['init', '--quiet', '--template=', repository])
+  }
+  writeFileSync(join(root, 'manager-workspace/.manager-workspace'), '')
+  return { programRoot: join(root, contract.repositories.program), dataRoot: join(root, contract.repositories.data), controlRoot: root }
 }
 
 export function isolatedWorkspace(test: Cleanup, prefix: string) {

@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { withGcAudit } from '@harness-engineering-platform/hep-deploy/gc-audit'
 import { mentions, postgresRunReferences, releaseLocks, runReferences, runtimeSelections } from '@harness-engineering-platform/hep-deploy/gc-references'
 import { postgresRunReferences as persistedRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
+import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-gc-contracts-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const programRoot = join(root, 'program'), dataRoot = join(root, 'data'), controlRoot = join(root, 'control')
-  mkdirSync(programRoot)
-  mkdirSync(dataRoot)
-  mkdirSync(controlRoot)
-  return { programRoot, dataRoot, controlRoot }
+  return createGitWorkspaceFixture(root)
 }
 
 function write(path, value) {
@@ -57,11 +54,11 @@ test('回执追加失败标记，并在数据根的本地目录被链接时阻�
   assert.equal(start.dry_run, false)
   assert.deepEqual(finish, { status: 'failed' })
 
-  const linked = join(roots.controlRoot, 'linked-data')
-  mkdirSync(join(linked, '.hep'), { recursive: true })
-  symlinkSync(join(roots.dataRoot, '.hep/state'), join(linked, '.hep/state'), 'dir')
-  await assert.rejects(withGcAudit({ ...context, dataRoot: linked }, async () => assert.fail('回执登记失败时不能执行清理')), /回执路径须为当前数据根下的实体目录/)
-  assert.equal(readdirSync(directory).length, 1)
+  const state = join(roots.dataRoot, '.hep/state'), retained = join(roots.dataRoot, '.hep/retained-state')
+  renameSync(state, retained)
+  symlinkSync(retained, state, 'dir')
+  await assert.rejects(withGcAudit(context, async () => assert.fail('回执登记失败时不能执行清理')), /登记目录须为实体目录/)
+  assert.equal(readdirSync(join(retained, 'gc-runs')).length, 1)
 })
 
 test('Run 引用包含登记文本和链接目标，运行镜像保留当前与实例上一版', t => {

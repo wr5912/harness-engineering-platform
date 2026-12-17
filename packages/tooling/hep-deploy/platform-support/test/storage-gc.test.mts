@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { linkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { initInstanceWorkspace } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { workspaceLocalPath } from '../../../../host/hep-context/contracts/paths.ts'
 import { planDocker } from '../../gc-docker.mts'
 import { runGc, storageReport } from '@harness-engineering-platform/hep-deploy/storage-gc'
 import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
+import { createGitWorkspaceFixture } from '../../../../../tests/support/testkit.mts'
 
 const require = createRequire(new URL('../plugin/package.json', import.meta.url))
 const { sql } = require('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
@@ -22,9 +24,8 @@ const hep = fileURLToPath(new URL('../../../../../apps/cli/hep.mts', import.meta
 
 function fixture(t: TestContext, cleanup = true) {
   const root = mkdtempSync(join(tmpdir(), 'hep-gc-runtime-'))
-  const programRoot = join(root, 'program'), dataRoot = join(root, 'data'), controlRoot = join(root, 'control')
+  const { programRoot, dataRoot, controlRoot } = createGitWorkspaceFixture(root)
   const workspace = `workspace-gc-${randomUUID()}`
-  for (const path of [programRoot, dataRoot, controlRoot]) mkdirSync(path)
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   if (cleanup) t.after(() => rmSync(root, { force: true, recursive: true }))
   return { root, programRoot, dataRoot, controlRoot, workspace }
@@ -35,6 +36,13 @@ function put(path: string, text: string) {
   writeFileSync(path, text)
   return path
 }
+
+test('Docker 回收在枚举资源和登记回执前校验五仓目录', async t => {
+  const roots = fixture(t)
+  mkdirSync(join(roots.dataRoot, 'unexpected'))
+  await assert.rejects(runGc({ ...roots, apply: true }), /unexpected.*目录未在合同登记/)
+  assert.equal(existsSync(workspaceLocalPath(roots.dataRoot, 'gc-runs')), false)
+})
 
 test('统一入口按类标注逻辑容量与安装阈值，并保留符号链接和硬链接边界', t => {
   const roots = fixture(t)
@@ -172,7 +180,8 @@ test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资�
   put(join(byDirectory, '.pin'), '')
   release('old-unpinned', 6, oldImage.id)
   put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), `container: fixture-linked-${suffix}\n`)
-  put(workspaceLocalPath(roots.dataRoot, 'instances', 'fixture-registered', 'instance.json'), JSON.stringify({ name: 'fixture-registered', image_id: registeredImage.id }))
+  const { instanceRoot } = initInstanceWorkspace(roots.controlRoot, 'fixture-registered')
+  put(join(instanceRoot, 'instance.json'), JSON.stringify({ name: 'fixture-registered', image_id: registeredImage.id }))
   assert.equal((await initializeCorePostgres(roots.programRoot, roots.dataRoot, postgres!)).status.state, 'ready')
   const seed = createStore(readDatabaseUrl(pg.appUrlFile))
   try {

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { requireLayout, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
 import { loadEnvironment } from '@harness-engineering-platform/hep-context/environment'
 import { isHepLabRoot, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
@@ -25,7 +26,10 @@ function workspace(dataRoot: string) {
 }
 
 export async function runGc(options: GcOptions) {
-  const roots = localRoots(options.programRoot, options.dataRoot, options.controlRoot)
+  const control = requirePlatformLayout(options.programRoot, options.dataRoot)
+  if (options.controlRoot && resolve(options.controlRoot) !== control) throw Error('清理控制仓须与程序和数据根属于同一五仓工作区')
+  requireLayout(control)
+  const roots = localRoots(options.programRoot, options.dataRoot, control)
   const configuredRoot = loadEnvironment({ root: roots.programRoot }).HEP_DATA_ROOT?.value
   if (typeof configuredRoot === 'string' && isAbsolute(configuredRoot) && realpathSync(configuredRoot) !== roots.dataRoot) {
     throw Error('清理数据根与安装级 HEP_DATA_ROOT 不一致')
