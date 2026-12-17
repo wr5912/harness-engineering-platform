@@ -152,7 +152,8 @@ function mountRegistration(input: PublishRequest) {
   const mounts = { workspace: source.workspace, presets: source.runtime_presets_host ?? source.presets,
     managed: source.managed, ...(moduleMount ? { plugin_node_modules: moduleMount } : {}) }
   const modes = { workspace: 'ro', presets: 'ro', managed: 'ro',
-    ...(source.project_workspace_host ? { project_workspace: 'rw' } : {}), ...(moduleMount ? { plugin_node_modules: 'ro' } : {}) }
+    ...(source.project_workspace_host ? { project_workspace: source.workspace_mode === 'read-only' ? 'ro' : 'rw' } : {}),
+    ...(moduleMount ? { plugin_node_modules: 'ro' } : {}) }
   return { ...shared, mounts, mount_modes: modes,
     ...(source.native_home ? { native_home: source.native_home, harness_schema_version: source.harness_schema_version } : {}),
     ...(source.asset_dependencies && Object.keys(source.asset_dependencies).length ? { asset_dependencies: source.asset_dependencies } : {}),
@@ -176,7 +177,8 @@ function webRegistration(input: PublishRequest, postgres: boolean, previous?: Js
   const { source, name, mode, project, port, repository, directory, runtimeHome, profiles, imageId, analysis, launch, business } = input
   if (!source.preset_id || mode !== 'verification') throw new Error('实例登记缺少可解析的 preset ID 或模式')
   const adapter = import.meta.dirname, workspace = workspaceId(repository)
-  const { capability } = managedWorkspaceReport({ stateDir: directory, workspacePath: input.workspacePath, projectPath: input.projectPath })
+  const { capability } = managedWorkspaceReport({ stateDir: directory, workspacePath: input.workspacePath,
+    projectPath: input.projectPath, workspaceMode: source.workspace_mode })
   return {
     schema_version: '2.8', instance_id: previous?.instance_id || randomBytes(16).toString('hex'),
     asset_root: repository, workspace_id: workspace, ...(runtimeHome ? { home_directory: runtimeHome } : {}),

@@ -111,10 +111,11 @@ async function prepareUp(programRoot: string, dataRoot: string, input: UpOptions
   const scope = workspaceId(dataRoot) ?? undefined
   const project = current ? managedProjectName(name, current.manifest.project, scope) : scopedManagedProject(name, scope)
   const origin = analysis ? null : managedProjectOrigin(registry, directory, contract)
-  const writable = !analysis && usesManagedProjectWorkspace(contract)
+  const persistent = !analysis && usesManagedProjectWorkspace(contract)
+  const writable = persistent && contract.workspace_mode !== 'read-only'
   const business = contract.business_control
   const basePath = business ? `/agents/${contract.agent_id}/instances/${name}/` : readStrictJson(sitesConfig(dataRoot)).assistant
-  const workspacePath = analysis ? '/work/evaluation-run' : writable ? projectWorkspacePath : harnessWorkspacePath
+  const workspacePath = analysis ? '/work/evaluation-run' : persistent ? projectWorkspacePath : harnessWorkspacePath
   const required = requiredEnvNames(contract, analysis)
   const values = contract.runtime_environment_values as Record<string, string>
   const runtimeEnvironmentNames = [...new Set([...required, ...(!analysis ? Object.keys(values) : [])])]
@@ -140,7 +141,7 @@ async function previewUp(programRoot: string, dataRoot: string, launch: Up) {
   const targetPreset = contract.preset_id
   if (!targetPreset) throw new Error('所选来源未声明可解析的 preset ID，无法确定待评估目标')
   if (!basePath && !contract.business_control) throw new Error('Web 基址未配置')
-  return buildManagedLaunchPlan({ stateDir: directory, workspacePath, projectPath: origin?.project_path,
+  return buildManagedLaunchPlan({ stateDir: directory, workspacePath, projectPath: origin?.project_path, workspaceMode: contract.workspace_mode,
     business: contract.business_control, name, port, project, containerName: managedContainerName(name, project),
     mode: options.mode, purpose: 'eval', basePath, webAdapter: join(programRoot, 'apps/web/dsh-adapter'),
     targetPreset, sessionPreset: options.analysis_workspace ? 'scenario-analysis' : targetPreset,

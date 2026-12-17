@@ -4,16 +4,17 @@ import { join } from 'node:path'
 import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.mts'
 
 type Json = Record<string, unknown>
-type Workspace = { stateDir: string; workspacePath: string; projectPath?: string; business?: Json }
+type LaunchSource = Json & { native_home?: { mounts: { target: string }[] } }
+type Workspace = { stateDir: string; workspacePath: string; projectPath?: string; business?: Json; workspaceMode?: 'read-only' | 'workspace-write' }
 type LaunchPlan = Workspace & { name: string; project: string; containerName: string; mode: string; purpose: string;
-  port: number; basePath: string; webAdapter: string; targetPreset: string; sessionPreset: string; source: Json;
+  port: number; basePath: string; webAdapter: string; targetPreset: string; sessionPreset: string; source: LaunchSource;
   image: Json; launchDigest?: string; nativeMcpHome?: Json; lanAccess: boolean; publicAccess: boolean; skipNotice: boolean;
   trustedHost?: string; analysis: boolean; nativeMcp: boolean; harnessRuntime: boolean; writable: boolean; mountDependencies: boolean;
   environment: { required: string[]; optional: string[]; missing: string[]; sources: Json; changes: string[] }; modelPolicy: Json }
 
-export function managedWorkspaceReport({ stateDir, workspacePath, projectPath, business }: Workspace) {
+export function managedWorkspaceReport({ stateDir, workspacePath, projectPath, business, workspaceMode }: Workspace) {
   const persistent = workspacePath === projectWorkspacePath
-  const mode = persistent ? 'workspace-write' : 'read-only'
+  const mode = persistent && workspaceMode !== 'read-only' ? 'workspace-write' : 'read-only'
   const capability = { workspace_mode: mode, permission_mode: mode, workspace_path: workspacePath,
     project_workspace_path: persistent ? projectPath ?? null : null, project_workspace_persistent: persistent,
     ...(persistent ? { project_workspace_host_sha256: 'sha256:' + createHash('sha256').update(join(stateDir, 'project-workspace')).digest('hex') } : {}) }
@@ -29,10 +30,13 @@ function mount(container: string, mode = 'ro') { return { container, mode } }
 
 function previewMounts(plan: LaunchPlan) {
   if (plan.analysis) return [mount(plan.workspacePath)]
-  return [mount(harnessWorkspacePath), mount('/opt/dsh-presets'), mount('/opt/dsh-managed'),
+  const native = plan.source.native_home
+  const harness = native ? native.mounts.map(({ target }) => mount(target))
+    : [mount(harnessWorkspacePath), mount('/opt/dsh-presets'), mount('/opt/dsh-managed')]
+  return [...harness,
     ...(plan.nativeMcp ? [mount('/opt/harness-native-mcp')] : []),
     ...(plan.harnessRuntime ? [mount('/opt/harness-candidate')] : []),
-    ...(plan.writable ? [mount(projectWorkspacePath, 'rw')] : []),
+    ...(plan.workspacePath === projectWorkspacePath ? [mount(projectWorkspacePath, plan.writable ? 'rw' : 'ro')] : []),
     ...(plan.mountDependencies ? [mount('/opt/node_modules')] : [])]
 }
 

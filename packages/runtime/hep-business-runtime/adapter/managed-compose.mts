@@ -33,6 +33,7 @@ interface ManagedComposeOptions {
   managedPatchCompat?: boolean
   harnessRuntime?: boolean
   projectWorkspace?: boolean
+  projectWorkspaceReadOnly?: boolean
   dependencyMounts?: { source: string; target: string }[]
   assetLoadDirectory?: string
   workspaceEnv?: boolean
@@ -119,12 +120,13 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
 
   if (options.taskTemporary) {
     const guest = projectWorkspacePath + '/.tmp/' + basename(options.taskTemporary)
-    const mount = binding(literal(options.taskTemporary), '/tmp', false)
     service.tmpfs = (service.tmpfs ?? []).filter((path: string) => path.split(':', 1)[0] !== '/tmp')
-    service.volumes.push({ ...mount, bind: { create_host_path: false } })
+    const source = literal(options.taskTemporary)
+    for (const target of ['/tmp', guest]) {
+      service.volumes.push({ ...binding(source, target, false), bind: { create_host_path: false } })
+    }
     if (analysisWorkspace) {
-      service.volumes.push(binding(literal(dirname(dirname(options.taskTemporary))), projectWorkspacePath),
-        binding(literal(options.taskTemporary), guest, false))
+      service.volumes.push(binding(literal(dirname(dirname(options.taskTemporary))), projectWorkspacePath))
     }
     service.environment.push('TMPDIR=' + guest, 'TMP=' + guest, 'TEMP=' + guest)
   }
@@ -136,9 +138,11 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   } else service.environment.push(...new Set(options.runtimeEnvNames))
   if (analysisWorkspace) service.working_dir = analysisWorkspacePath
   else if (options.projectWorkspace) {
-    service.volumes.push(binding('${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}', projectWorkspacePath, false))
+    service.volumes.push(binding('${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}', projectWorkspacePath, options.projectWorkspaceReadOnly === true))
     service.working_dir = projectWorkspacePath
-    service.environment[service.environment.indexOf('DSH_PERMISSION_MODE=read-only')] = 'DSH_PERMISSION_MODE=workspace-write'
+    if (!options.projectWorkspaceReadOnly) {
+      service.environment[service.environment.indexOf('DSH_PERMISSION_MODE=read-only')] = 'DSH_PERMISSION_MODE=workspace-write'
+    }
   } else if (nativeHome) {
     if (!nativeTask) throw new Error('原生 HOME 实例缺少只读任务工作区')
     service.working_dir = '/work/task'

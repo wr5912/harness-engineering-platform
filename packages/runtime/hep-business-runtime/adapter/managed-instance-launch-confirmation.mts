@@ -27,6 +27,7 @@ function launchConfirmationPlan({ options, contract, current }: LaunchConfirmati
   return {
     name: options.name, port: options.port, mode: options.mode, replace: Boolean(options.replace),
     source: [contract.source_id, contract.source_ref ?? null],
+    ...(contract.workspace_mode ? { workspace_mode: contract.workspace_mode } : {}),
     registered: [saved.instance_id, saved.source_id, saved.created_at, object(saved.business_control).runtime_generation,
       observed.container_id, observed.started_at],
     reload: [options.expected_asset_digest, options.expected_generation_digest, Boolean(options.apply_source_mcp)],

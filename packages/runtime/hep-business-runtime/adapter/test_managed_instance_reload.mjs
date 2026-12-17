@@ -80,6 +80,8 @@ function fixture(t, names = ['reload-a'], { deployEnvironment = false } = {}) {
   mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: 'business-agents' }] }))
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ assistant: '/assistant/' }))
+  writeFileSync(join(root, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2',
+    default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' } }))
   if (deployEnvironment) writeFileSync(join(root, 'config/deployment.yaml'), JSON.stringify({
     runtimeEnvironment: { [declaredAsset]: deployedAsset, UNDECLARED_RUNTIME: 'configured-private-fixture' },
   }))

@@ -154,7 +154,7 @@ export async function startRegisteredManagedInstance(program: string, request: R
   }
   if (expected) report.asset_status = await finishAssets(program, target, registry, request, generation, expected, signal)
   const { capability, ...workspace } = managedWorkspaceReport({ stateDir: directory,
-    workspacePath: manifest.workspace_path, projectPath: manifest.project_workspace_path, business: request.business })
+    workspacePath: manifest.workspace_path, projectPath: manifest.project_workspace_path, workspaceMode: manifest.workspace_mode, business: request.business })
   return { report: { ...report, ...capability }, workspace }
 }
 

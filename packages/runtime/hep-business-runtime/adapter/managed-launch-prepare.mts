@@ -101,7 +101,13 @@ function businessPlan(dataRoot: string, directory: string, name: string, contrac
     profileSeed: contract.native_home?.profile_seed, sourcePaths: businessSourcePaths(contract) })
 }
 
-function checkWorkspace(expected: string | null | undefined, contract: JsonMap, analysis: string | null) {
+function prepareWorkspaceMode(expected: string | null | undefined, contract: JsonMap, analysis: string | null, current: Current) {
+  if (!analysis && contract.harness_schema_version === '3.0') {
+    const mode = expected ?? current?.manifest.workspace_mode ?? 'workspace-write'
+    if (mode !== 'workspace-write' && mode !== 'read-only') throw new Error('工作区权限必须为 workspace-write 或 read-only')
+    contract.workspace_mode = mode
+    return
+  }
   if (!expected) return
   const actual = !analysis && usesManagedProjectWorkspace(contract) ? 'workspace-write' : 'read-only'
   if (expected !== actual) throw new Error(`工作区能力与请求不一致：所选实例阶段的实际能力为 ${actual}；请重新预览`)
@@ -142,7 +148,7 @@ export async function prepareManagedInstanceLaunch(program: string, dataRoot: st
     const directory = managedInstanceDirectory(dataRoot, name, stateRoot)
     contract.business_control = businessPlan(dataRoot, directory, name, contract, request, current, mount.candidate, options)
   }
-  checkWorkspace(options.workspace_mode, contract, analysis)
+  prepareWorkspaceMode(options.workspace_mode, contract, analysis, current)
   const port = await launchPort(program, dataRoot, name, options.port, current)
   return { contract, current, args: { name, port, analysis_workspace: analysis, lan_access: request.lanAccess,
     unsafe_no_auth: request.unsafeNoAuth, skip_testing_notice: request.skipTestingNotice, ...(edit ? { native_mcp_home_edit: edit } : {}) } }

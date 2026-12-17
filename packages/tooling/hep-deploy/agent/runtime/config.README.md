@@ -10,6 +10,8 @@
 
 默认 Harness 为包内 `harness/`，包含 `harness.yaml` 和原生 `dsh-home/`。可用 `--harness-root /绝对路径` 或 `AGENT_HARNESS_ROOT` 选择符合相同目录合同的外部 Harness 资产。安装目录的 `harness/dsh-home/` 是实例唯一的可写 HOME。Web 和 SDK 均将安装根的 `project-workspace/` 挂到 `/work/project`。首次运行用 `project_workspace.path` 指定的种子建工作区，无种子时建空目录，后续沿用其中的任务文件。执行暂存位于该工作区的 `.tmp/<UUID>/`。
 
+独立 Web 实例默认使用可写工作区。在 `config/deployment.env` 设置 `AGENT_WORKSPACE_MODE=read-only`，再执行 `./dsh-dev up --replace`，即可将同一工作区切换为只读。本次执行的 `.tmp/<UUID>/` 仍可写。
+
 `seed/standalone.json` 保存首次运行的模型与 MCP 配置。 `seed/environment.llm-api-key` 保存环境键与模型等连接凭据。Compose 仅将这两个文件作为初始化容器的 secrets；初始化会在 HOME 中为运行用户保存私有配置。包可能含凭据，应作为私有文件传递。初始化后，修改种子不会覆盖已保存配置。
 
 网络安全运营专家的威胁研判子智能体和取证后推理共用 `deployment.env` 中的模型选择：

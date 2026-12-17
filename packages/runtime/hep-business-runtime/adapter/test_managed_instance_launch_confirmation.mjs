@@ -45,6 +45,7 @@ test('启动确认对来源、代次、镜像、环境和重载输入的变化�
   for (const change of [
     state => { state.options.port++ },
     state => { state.options.apply_source_mcp = false },
+    state => { state.contract.workspace_mode = 'read-only' },
     state => { state.contract.source_ref = 'different' },
     state => { state.contract.image.image_id = digest('8') },
     state => { state.contract.runtime_environment_values.A_FIRST = 'changed' },

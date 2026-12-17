@@ -11,6 +11,7 @@ import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { assertTemporaryFile, gcDirectory } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
 import { spawnCompose } from './instance-execution.mts'
+import { managedWorkspaceReport } from './managed-instance-launch-report.mts'
 import { projectSdkControl } from './sdk-control-profile.mts'
 import { observeSdkContainer, sdkExecutionStatus } from './sdk-instance-state.mts'
 import { projectProfileBundles } from './profile-compat.mts'
@@ -270,7 +271,13 @@ const compose = {
   services: { dsh: service },
 }
 write(join(target, 'compose.yaml'), compose)
+const workspaceMode = readOnlyWorkspace ? 'read-only' : 'workspace-write'
+const workspaceCapability = nativeWorkspace ? managedWorkspaceReport({ stateDir: target, workspacePath: cwd,
+  projectPath: contract.harness_runtime?.project_workspace?.path, workspaceMode }).capability : {}
 const instance = { ...manifest, profile: 'sdk', port: null, base_url: null, web_base_path: null,
+  ...workspaceCapability,
+  ...(nativeWorkspace ? { project_workspace_host: contract.project_workspace_host,
+    mount_modes: { ...manifest.mount_modes, project_workspace: readOnlyWorkspace ? 'ro' : 'rw' } } : {}),
   sdk_operation_id: operationId,
   ...(taskIdentity ? { sdk_task: taskIdentity } : {}),
   status: 'starting', home_directory: home, sdk_options: join(runtime, 'options.json'), sdk_input: join(runtime, 'input.json') }
@@ -334,6 +341,7 @@ const cancelled = stopRequested() || result?.status === 'stopped'
 const status = sdkExecutionStatus(cancelled, code, result, container)
 if (controlOptions && (cancelled || status !== 'completed' && result?.status === 'completed')) result = undefined
 const report = { type: 'result', name, profile: 'sdk', status, port: null, base_url: null,
+  ...workspaceCapability,
   sdk_operation_id: operationId, runtime_started: true,
   container_state: container.state, container_stopped: container.stopped,
   session_id: result?.session_id ?? null, final_response: cancelled ? '' : result?.final_response ?? '',

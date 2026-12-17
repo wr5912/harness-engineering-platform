@@ -79,9 +79,9 @@ function existingProjectOrigin(target: SwitchTarget, origin: Json, recorded: Rec
 function reloadWorkspace(target: SwitchTarget, contract: Json) {
   const { manifest } = target, analysis = manifest.mounts?.analysis_workspace
   if (!['eval', 'verification'].includes(manifest.mode)) throw new Error('mode 只能是 eval')
-  const persistent = !analysis && hasBusinessControl(manifest.business_control)
+  const persistent = !analysis && (contract.harness_schema_version === '3.0' || hasBusinessControl(manifest.business_control))
   const origin = analysis ? null : validateReloadProjectOrigin(target, contract, persistent)
-  const permission = persistent ? 'workspace-write' : 'read-only'
+  const permission = persistent && manifest.workspace_mode !== 'read-only' ? 'workspace-write' : 'read-only'
   const workspace = analysis ? '/work/evaluation-run' : persistent ? projectWorkspacePath : harnessWorkspacePath
   return { workspace_mode: permission, permission_mode: permission, workspace_path: workspace,
     project_workspace_path: persistent ? origin?.project_path ?? null : null, project_workspace_persistent: persistent,

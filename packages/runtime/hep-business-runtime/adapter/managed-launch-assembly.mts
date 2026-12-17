@@ -191,6 +191,7 @@ export function renderManagedLaunch(request: RenderRequest) {
     imageFingerprint: contract.image?.build_fingerprint, fallbackOrigin: !preflight && imageId && current ? loadLegacyFallback(directory, project, current) : undefined,
     scheduleCompat: profile.scheduleCompatible, managedPatchCompat: Boolean(contract.runtime_managed_patch),
     harnessRuntime: !analysis && Boolean(contract.harness_runtime), projectWorkspace: !analysis && Boolean(contract.project_workspace_host),
+    projectWorkspaceReadOnly: contract.workspace_mode === 'read-only',
     nativeHome: analysis ? undefined : contract.native_home,
     nativeTask: analysis ? undefined : contract.project_workspace_host ?? contract.workspace,
     taskTemporary: preflight || analysis ? undefined : contract.runtime_temporary_directory,

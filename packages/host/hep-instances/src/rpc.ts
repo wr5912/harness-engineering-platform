@@ -246,14 +246,17 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   }
   const { businessControl, accessMode, identityMode, providerBindings, providerConfigSha256, registeredSourceDigest } = await launchGateway(assetRoot, request, manifest)
   const mounts = manifest?.mounts as Record<string, unknown> | undefined
-  const write = businessControl && !mounts?.analysis_workspace
-  const mode = write ? 'workspace-write' : 'read-only'
+  const nativeWorkspace = !mounts?.analysis_workspace && runtime?.harness_schema_version === '3.0'
+  const persistent = !mounts?.analysis_workspace && (nativeWorkspace || businessControl)
+  const mode = nativeWorkspace ? request.workspace_mode ?? observedWorkspace(manifest)?.workspace_mode ?? 'workspace-write'
+    : persistent ? 'workspace-write' : 'read-only'
   const seed = runtime && runtime.harness_runtime?.project_workspace?.path
   const workspace: WorkspaceCapability = { workspace_mode: mode, permission_mode: mode,
-    project_workspace_path: write && typeof seed === 'string' ? seed : null }
+    project_workspace_path: persistent && typeof seed === 'string' ? seed : null }
   assertWorkspaceCapability(request.workspace_mode, workspace)
   return {
     ...request, manifest, source_switch_from: sourceSwitchFrom,
+    ...(nativeWorkspace ? { workspace_mode: mode } : {}),
     business_control: businessControl,
     ...(businessControl ? {
       access_mode: accessMode,

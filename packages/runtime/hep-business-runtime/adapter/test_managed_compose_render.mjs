@@ -56,18 +56,26 @@ test('旧登记 Compose 项目与 HOME 卷保留，并固定监听、日志及 W
   assert.deepEqual(runtime.healthcheck.test.slice(-3), ['3081', '/', '127.0.0.1'])
 })
 
-test('任务暂存接管 /tmp，其他 tmpfs 仍按模板挂载', () => {
-  const task = '11111111-1111-4111-8111-111111111111'
-  const taskTemporary = '/fixture/project-workspace/.tmp/' + task
-  const guest = '/work/project/.tmp/' + task
-  const extended = template.replace('    tmpfs:\n', '    tmpfs:\n      - /run:rw,nosuid\n')
-  const { dsh } = render({ template: extended, projectWorkspace: true, taskTemporary }).services
-  assert.deepEqual(dsh.tmpfs, ['/run:rw,nosuid'])
-  assert.deepEqual(mount(dsh, '/tmp'), { type: 'bind', source: taskTemporary, target: '/tmp', read_only: false,
-    bind: { create_host_path: false } })
-  assert.ok(['TMPDIR', 'TMP', 'TEMP'].every(name => dsh.environment.includes(name + '=' + guest)))
-  assert.ok(render().services.dsh.tmpfs.some(path => path.startsWith('/tmp:')))
-})
+for (const projectWorkspaceReadOnly of [false, true]) {
+  test(`托管 Web 暂存始终可写且只使用实例暂存目录，只读工作区=${projectWorkspaceReadOnly}`, () => {
+    const task = '11111111-1111-4111-8111-111111111111'
+    const taskTemporary = '/fixture/project-workspace/.tmp/' + task
+    const guest = '/work/project/.tmp/' + task
+    const extended = template.replace('    tmpfs:\n', '    tmpfs:\n      - /run:rw,nosuid\n')
+    const { dsh } = render({ template: extended, projectWorkspace: true, projectWorkspaceReadOnly, taskTemporary }).services
+    assert.equal(dsh.working_dir, '/work/project')
+    assert.equal(mount(dsh, '/work/project').read_only, projectWorkspaceReadOnly)
+    assert.deepEqual(dsh.tmpfs, ['/run:rw,nosuid'])
+    for (const target of ['/tmp', guest]) {
+      assert.deepEqual(mount(dsh, target), { type: 'bind', source: taskTemporary, target, read_only: false,
+        bind: { create_host_path: false } })
+    }
+    const permission = projectWorkspaceReadOnly ? 'read-only' : 'workspace-write'
+    assert.ok(dsh.environment.includes('DSH_PERMISSION_MODE=' + permission))
+    assert.ok(['TMPDIR', 'TMP', 'TEMP'].every(name => dsh.environment.includes(name + '=' + guest)))
+    assert.ok(render().services.dsh.tmpfs.some(path => path.startsWith('/tmp:')))
+  })
+}
 
 test('LAN 监听仅装载监听 Patch，免认证和声明弹窗支持单独选择', () => {
   const { command } = render({ lanAccess: true, port: 3154 }).services.dsh

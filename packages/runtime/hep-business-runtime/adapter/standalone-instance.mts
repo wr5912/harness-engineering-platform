@@ -113,7 +113,13 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
   const arch = config.AGENT_ARCH
   if (arch !== undefined && arch !== 'amd64' && arch !== 'arm64') throw new Error('独立安装的运行架构无效')
-  const writable = profile === 'web' || (nativeHome?.home === 'dsh-home' ? config.SDK_CONTROL_MODE !== 'local' : Boolean(seed))
+  const workspaceMode = config.AGENT_WORKSPACE_MODE
+  if (workspaceMode !== undefined && (profile !== 'web' || nativeHome?.home !== 'dsh-home'
+    || !['workspace-write', 'read-only'].includes(workspaceMode))) {
+    throw new Error('AGENT_WORKSPACE_MODE 仅支持 v4.4 Web 实例的 workspace-write 或 read-only')
+  }
+  const writable = profile === 'web'
+    ? workspaceMode !== 'read-only' : nativeHome?.home === 'dsh-home' ? config.SDK_CONTROL_MODE !== 'local' : Boolean(seed)
   return { root, name, harness, project, image, arch, owner, host, profile, nativeHome, writable, seed, offlineKnowledge,
     archiveSha256: manifest?.image?.archiveSha256, imageFingerprint: manifest?.image?.fingerprint,
     runtimeAdapterPath: verifyStandaloneRuntimeAdapter(root, manifest?.runtimeAdapterSha256),

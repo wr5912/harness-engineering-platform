@@ -212,6 +212,11 @@ test('启动、停机、配置和清理使用同一实例身份，重启保留�
   assert.notEqual(f.runInstalled(['up', '--port', '18534']).status, 0)
   assert.match(success(f.runInstalled(['up', '--replace', '--port', '18534'])), /localhost:18534/)
   assert.equal(readFileSync(join(project, 'task.md'), 'utf8'), '本次任务')
+  const deployment = join(f.installed, 'config/deployment.env')
+  writeFileSync(deployment, readFileSync(deployment, 'utf8') + '\nAGENT_WORKSPACE_MODE=read-only\n')
+  success(f.runInstalled(['up', '--replace']))
+  assertWorkspaceMounts(f.launchedService(), f.installed, true)
+  assert.equal(readFileSync(join(project, 'task.md'), 'utf8'), '本次任务')
   const secret = 'isolated-fixture-secret'
   success(f.runInstalled(['configure', '--mcp-server', 'fixture', '--mcp-url', 'http://example.test/mcp', '--mcp-token', secret]))
   assert.ok(f.calls().some(args => args.includes('configure-mcp')))

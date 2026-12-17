@@ -45,7 +45,7 @@ const fields: MapValue = {
   case_ids: strings, critical_case_ids: strings, cases: strings, inputs: strings, artifacts: strings, parent_run_ids: strings, variant_run_ids: strings, run_ids: strings,
   fast: { type: 'boolean' }, enabled: { type: 'boolean' }, allow_missing_env: { type: 'boolean' },
   business_control: { type: 'boolean', description: '创建业务实例默认且必须经过统一网关；不能用 false 绕过网关。已有实例的生命周期沿用其登记。' },
-  workspace_mode: { type: 'string', enum: ['read-only', 'workspace-write'], description: '预期工作区能力。开发调试 Web 实例默认具有持久可写任务目录，发布 Web 实例只读。评测以实际实例登记为准。' },
+  workspace_mode: { type: 'string', enum: ['read-only', 'workspace-write'], description: 'v4.4 托管 Web 的工作区权限。新实例默认 workspace-write，已有实例在省略此字段时沿用登记权限。评测以实际实例登记为准。' },
   access_mode: { type: 'string', enum: ['authenticated', 'anonymous'], description: '业务实例访问方式；anonymous 为无需登录的局域网匿名访问。' },
   identity_mode: { type: 'string', enum: ['development', 'published'], description: '业务实例身份验证阶段。' },
   feedback_mode: { type: 'boolean', description: '创建开发调试实例时可启用原生评分的评测反馈入口。' },
