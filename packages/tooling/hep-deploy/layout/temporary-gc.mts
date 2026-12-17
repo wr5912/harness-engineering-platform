@@ -578,14 +578,3 @@ export function cleanTmp(root: string, {
 export function autoClean(root: string, options: Omit<GcOptions, 'apply' | 'automatic' | 'repository'> = {}) {
   return cleanTmp(root, { ...options, apply: true, automatic: true })
 }
-
-if (import.meta.main) {
-  try {
-    const [action, root, owner, pid] = process.argv.slice(2)
-    if (action !== 'allocate-command' || !root || !owner || !pid) throw new Error('须指定命令暂存的工作区、所属仓和进程')
-    console.log(allocateCommandTemporaryDirectory(root, owner, Number(pid)))
-  } catch (error) {
-    console.error(message(error))
-    process.exitCode = 1
-  }
-}

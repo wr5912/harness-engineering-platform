@@ -76,7 +76,8 @@ test('旧 v3 SDK 安装原址引入带摘要适配器，后续更新备份完整
   rmSync(adapter, { recursive: true, force: true })
   writeFileSync(path, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous,
     source: { agentId: 'alpha', profile: 'sdk' } }))
-  updateAgentRuntime(root, programRoot, image)
+  const installedImage = { tag: image.tag, id: previous.id }
+  updateAgentRuntime(root, programRoot, installedImage)
   const deployed = JSON.parse(readFileSync(path, 'utf8'))
   assert.equal(deployed.sdkAdapter?.schemaVersion, 7)
   assert.match(deployed.sdkAdapter.sha256, /^[a-f0-9]{64}$/)
@@ -89,7 +90,7 @@ test('旧 v3 SDK 安装原址引入带摘要适配器，后续更新备份完整
   assert.ok(deployed.files.some(file => file.path === controlManifest && file.type === 'file'))
   const control = readFileSync(join(root, controlManifest))
 
-  const result = updateAgentRuntime(root, programRoot, image)
+  const result = updateAgentRuntime(root, programRoot, installedImage)
   assert.deepEqual(readFileSync(join(result.backup, runner)), original)
   assert.deepEqual(readFileSync(join(result.backup, controlManifest)), control)
   assert.deepEqual(JSON.parse(readFileSync(join(result.backup, 'manifest.json'), 'utf8')).sdkAdapter, deployed.sdkAdapter)
@@ -103,7 +104,7 @@ test('旧 v3 SDK 安装原址引入带摘要适配器，后续更新备份完整
   })
   syncBuiltinESMExports()
   try {
-    const replacement = { ...image, id: 'sha256:' + 'd'.repeat(64) }
+    const replacement = { ...installedImage, tag: 'dsh:recovery-check' }
     assert.throws(() => updateAgentRuntime(root, programRoot, replacement), /模拟新运行器就位后的清单落盘异常/)
   } finally {
     failure.mock.restore()

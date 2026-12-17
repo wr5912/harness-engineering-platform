@@ -57,7 +57,7 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
   if (image && (image.id !== manifest.image.id || image.fingerprint !== manifest.image.fingerprint)) {
     throw new Error('更新运行入口须保留已安装实例登记的平台标准 Runtime 镜像')
   }
-  const native = manifest.source.paths.home === 'harness/dsh-home'
+  const native = manifest.source?.paths?.home === 'harness/dsh-home'
   const local = (path: string) => {
     if (native) return ensureDirectory(root, path, 'standalone')
     const directory = join(root, path)

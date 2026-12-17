@@ -1002,7 +1002,7 @@ test('迁移仍被配置引用的网关凭据与镜像构建回执，旧源码�
   try {
     const source = join(root, 'source'), target = join(root, 'target')
     const oldSecret = '.hep/state/business-control-mock/gateway-secret.bin'
-    const newSecret = '.hep/state/credentials/business-control-mock/gateway-secret.bin'
+    const newSecret = '.hep/state/credentials/business-gateway-mock.bin'
     const evidence = 'dsh-image-build-20261215T062059Z-389468.json'
     const write = (path, value) => {
       mkdirSync(dirname(join(source, path)), { recursive: true }); writeFileSync(join(source, path), value)

@@ -22,7 +22,7 @@ const businessStateDirectories = ['.hep/state/agent-access', '.hep/state/externa
 const previousImageBuilds = '.hep/state/image-build'
 const previousGatewayDirectory = '.hep/state/business-control-mock'
 const previousGatewaySecret = previousGatewayDirectory + '/gateway-secret.bin'
-const gatewaySecret = workspaceLocalRelativePath('credentials', 'business-control-mock', 'gateway-secret.bin')
+const gatewaySecret = workspaceLocalRelativePath('credentials', 'business-gateway-mock.bin')
 const stateRenames = [
   [previousRuntimeImages, runtimeImages],
   [previousMachineState, workspaceLocalRelativePath(localBusinessPaths.machineState)],

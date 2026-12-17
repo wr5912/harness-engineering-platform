@@ -199,7 +199,7 @@ hep_command_storage() {
   command_pid=${BASHPID:-$$}
   if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$program/.hep/state/installation.json" ] \
     || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
-    TMPDIR="$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/temporary-gc.mts" allocate-command \
+    TMPDIR="$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/allocate-command-temporary.mts" \
       "$lab_root" "$owner" "$command_pid")" || return 2
   else
     (umask 077; mkdir -p -- "$owner/.tmp/work") || return 2

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { collectEntries, verifyEntries } from '../manifest.mts'
@@ -24,7 +24,10 @@ test('复制到其他目录的 compiled worker 仍从显式程序根装载运行
   const preview = { agentId: 'demo', experimentId: 'business:demo', candidateSha256: 'f'.repeat(64), arch }
   await writeRuntimeBundle(staging, { ...preview, programRoot, imageTag: image.tag, imageId: image.id,
     imageFingerprint: image.fingerprint, presetId: 'demo', profilePatch: 'demo.patch.yml' })
-  execFileSync(join(staging, 'dsh-dev'), ['help'])
+  const help = spawnSync(join(staging, 'dsh-dev'), ['help'], { encoding: 'utf8' })
+  assert.ifError(help.error)
+  assert.equal(help.status, 0, help.stderr)
+  assert.doesNotMatch(help.stderr, /须指定命令暂存的工作区、所属仓和进程/)
   const deployment = readFileSync(join(staging, 'config/deployment.env'))
   mkdirSync(join(staging, 'state/home'), { recursive: true })
   writeFileSync(join(staging, 'state/home/session'), '原始会话')
@@ -45,5 +48,8 @@ test('复制到其他目录的 compiled worker 仍从显式程序根装载运行
   assert.deepEqual(readFileSync(join(staging, 'config/deployment.env')), deployment)
   execFileSync(join(staging, 'dsh-dev'), ['help'])
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json')))
-  assert.deepEqual(verifyEntries(staging, manifest.files, ['manifest.json', 'SHA256SUMS', 'state/home/session', 'state/package-update.lock']), [])
+  const backups = collectEntries(refreshed.backup).map(file => relative(staging, join(refreshed.backup, file.path)))
+  assert.deepEqual(verifyEntries(staging, manifest.files, [
+    'manifest.json', 'SHA256SUMS', 'state/home/session', 'state/package-update.lock', ...backups,
+  ]), [])
 })
