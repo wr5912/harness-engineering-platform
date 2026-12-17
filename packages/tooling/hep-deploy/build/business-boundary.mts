@@ -94,6 +94,7 @@ const roleInputs = {
     'packages/host/hep-business-control/contracts/secret-file.ts',
     'packages/host/hep-business-control/contracts/authorization-binding.ts',
     'packages/host/hep-business-control/src/runtime-control.ts',
+    'packages/host/hep-business-control/src/runtime-control-context.ts',
     'packages/host/hep-business-control/src/runtime-control-execution.ts',
     'packages/host/hep-business-control/src/runtime-control-helpers.ts',
     'packages/host/hep-business-control/src/runtime-control-policy.ts',

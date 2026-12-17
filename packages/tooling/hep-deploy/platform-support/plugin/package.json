@@ -190,10 +190,7 @@
     "@deepseek-ai/dsh-spill-policy": "0.3.0-rc.1",
     "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-tool-registry-ptc": "0.3.0-rc.1",
     "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-ptc-runtime": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-ptc-runtime-node": "0.3.0-rc.1",
     "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
     "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
@@ -204,7 +201,6 @@
     "@types/react": "~19.3",
     "@types/react-dom": "~19.3",
     "@types/semver": "7.7.1",
-    "clsx": "2.1.1",
     "esbuild": "^0.25.0",
     "react": "^19.3.1"
   },

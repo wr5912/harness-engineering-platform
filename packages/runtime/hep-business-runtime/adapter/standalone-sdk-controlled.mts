@@ -108,6 +108,29 @@ async function openStandaloneSdkOperation(directory: string, launch: StandaloneL
   return { channel, expectedScope, markPrepared(target: ComposeTarget) { prepared = { image: launch.image, target } } }
 }
 
+function standaloneControlScratch(launch: StandaloneLaunch) {
+  if (launch.nativeHome?.home === 'dsh-home') return allocateCommandScratch(launch.root, launch.root, 'standalone')
+  const area = join(launch.root, 'state/.tmp/work')
+  for (const path of [join(launch.root, 'state/.tmp'), area]) {
+    if (!lstatSync(path, { throwIfNoEntry: false })) mkdirSync(path, { mode: 0o700 })
+    if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) throw new Error('独立 SDK 暂存路径须为实体目录')
+  }
+  const path = mkdtempSync(join(area, 'operation-sdk-'))
+  return { path, close: () => rmSync(path, { recursive: true, force: true }) }
+}
+
+function standaloneMachineRegistration(enrollment: StandaloneSdkRegistration, operationId: string): SdkMachineRegistration {
+  return {
+    scope: {
+      workspaceId: enrollment.workspaceId, agentId: enrollment.agentId, instanceId: enrollment.instanceId,
+      runtimeInstanceId: enrollment.installationId, runtimeKind: 'standalone-dsh',
+      runtimeGeneration: operationId, operationId, sourceRef: 'git:' + enrollment.commit, sourceDigest: 'sha256:' + enrollment.harnessSha256,
+    },
+    subjectId: enrollment.subjectId, providers: enrollment.providers,
+    expectedProviderBindingRevision: enrollment.providerBindingRevision, nativeMcpGroupIds: enrollment.nativeMcpGroupIds,
+  }
+}
+
 export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrollment: StandaloneSdkRegistration,
   request: { input: string; session_id?: string },
   host: { prepare(): Promise<unknown>; target(file: string): ComposeTarget }) {
@@ -121,24 +144,8 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
   const stateRoot = join(assetRoot, 'state')
   if (!lstatSync(stateRoot, { throwIfNoEntry: false })) mkdirSync(stateRoot, { mode: 0o700 })
   const operationId = randomUUID()
-  const area = join(launch.root, 'state/.tmp/work')
-  if (launch.nativeHome?.home !== 'dsh-home') {
-    for (const path of [join(launch.root, 'state/.tmp'), area]) {
-      if (!lstatSync(path, { throwIfNoEntry: false })) mkdirSync(path, { mode: 0o700 })
-      if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) throw new Error('独立 SDK 暂存路径须为实体目录')
-    }
-  }
-  const hostTemporary = launch.nativeHome?.home === 'dsh-home' ? allocateCommandScratch(launch.root, launch.root, 'standalone') : undefined
-  const directory = hostTemporary?.path ?? mkdtempSync(join(area, 'operation-sdk-'))
-  const scope = {
-    workspaceId: enrollment.workspaceId, agentId: enrollment.agentId, instanceId: enrollment.instanceId,
-    runtimeInstanceId: enrollment.installationId, runtimeKind: 'standalone-dsh' as const,
-    runtimeGeneration: operationId, operationId, sourceRef: 'git:' + enrollment.commit, sourceDigest: 'sha256:' + enrollment.harnessSha256,
-  }
-  const registration: SdkMachineRegistration = {
-    scope, subjectId: enrollment.subjectId, providers: enrollment.providers,
-    expectedProviderBindingRevision: enrollment.providerBindingRevision, nativeMcpGroupIds: enrollment.nativeMcpGroupIds,
-  }
+  const hostTemporary = standaloneControlScratch(launch), directory = hostTemporary.path
+  const registration = standaloneMachineRegistration(enrollment, operationId)
   const currentEnrollment = () => getVerifiedStandaloneSdkRegistration(launch.root, {
     agentId: enrollment.agentId, profile: launch.profile, effectiveHarness: launch.harness, sdkAdapterPath: launch.sdkAdapterPath,
     image: launch.image, uid: launch.uid, gid: launch.gid,
@@ -163,7 +170,7 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
       assetRoot, stateRoot, runtimeEntry, credentialFile: join(assetRoot, '.credentials.yaml'),
       lifetime: lifetime.signal, riskAssessment: !!enrollment.providers.riskAssessment, publication,
       async read(instanceId, operation) {
-        if (instanceId === scope.instanceId && operation === operationId && isDeepStrictEqual(currentEnrollment(), enrollment)) return registration
+        if (instanceId === registration.scope.instanceId && operation === operationId && isDeepStrictEqual(currentEnrollment(), enrollment)) return registration
       },
     })
     const operation = await openStandaloneSdkOperation(directory, launch, registration, owner, request.input, lifetime.signal,
@@ -197,10 +204,8 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
     } finally {
       try { await owner?.close() }
       finally {
-        try {
-          if (hostTemporary) hostTemporary.close()
-          else rmSync(directory, { recursive: true, force: true })
-        } finally { temporary?.close() }
+        try { hostTemporary.close() }
+        finally { temporary?.close() }
       }
     }
   }

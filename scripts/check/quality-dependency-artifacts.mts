@@ -66,11 +66,21 @@ function readClientEntry(pkg: InstalledPackage): ts.SourceFile | undefined {
   } catch { return undefined }
 }
 
+function usesClientLoader(node: ts.CallExpression) {
+  if (!ts.isIdentifier(node.expression) || node.expression.text !== 'require') return false
+  const factory = ts.findAncestor(node, ts.isFunctionLike)
+  if (!factory || !ts.isPropertyAssignment(factory.parent) || factory.parent.name.getText() !== 'factory') return false
+  const parameter = factory.parameters[0]?.name
+  if (!parameter || !ts.isIdentifier(parameter) || parameter.text !== node.expression.text) return false
+  const loader = factory.parent.parent.parent
+  return ts.isCallExpression(loader) && loader.expression.getText() === 'window.__ModuleLoader__.load'
+}
+
 function addClientImportConsumers(name: string, file: ts.SourceFile, candidates: ReadonlyMap<string, InstalledPackage | undefined>, consumers: Set<string>) {
   for (const { at, typeOnly } of moduleReferences(file)) {
     const node = at.parent
     const literalImport = ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
-      || ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
+      || ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || usesClientLoader(node))
     if (typeOnly || !literalImport) continue
     const dependencyName = /^(@[^/]+\/[^/]+|[^./#][^/]*)(?:\/|$)/.exec(at.text)?.[1]
     if (!dependencyName || dependencyName === name || consumers.has(dependencyName)) continue

@@ -4,6 +4,7 @@ import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { platformEnvPath } from '@harness-engineering-platform/hep-context/environment'
 
 function fixture(t) {
   const root = fs.mkdtempSync(join(tmpdir(), 'hep-authority-projection-'))
@@ -154,7 +155,7 @@ test('H04 三个必需数据库定位器先检查配置，再按各自物理地�
   ]
   for (const name of ['source-one', 'source-two']) {
     const program = join(root, name), connection = join(program, 'connection.fixture')
-    const config = join(program, 'config', 'hep-platform.env'), store = join(program, 'packages/tooling/hep-deploy/platform-support', 'store')
+    const config = platformEnvPath(program), store = join(program, 'packages/tooling/hep-deploy/platform-support', 'store')
     fs.mkdirSync(dirname(config), { recursive: true })
     fs.mkdirSync(store, { recursive: true })
     process.env.HEP_ROOT = program
@@ -180,7 +181,7 @@ test('H04 三个必需数据库定位器先检查配置，再按各自物理地�
       await assert.rejects(load(), { message: `业务控制 PostgreSQL 公开入口未声明：./${entry}` })
     }
   }
-  const incomplete = join(root, 'incomplete'), config = join(incomplete, 'config', 'hep-platform.env')
+  const incomplete = join(root, 'incomplete'), config = platformEnvPath(incomplete)
   fs.mkdirSync(dirname(config), { recursive: true })
   fs.writeFileSync(config, `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${join(incomplete, 'connection.fixture')}\n`)
   process.env.HEP_ROOT = incomplete
@@ -191,7 +192,7 @@ test('H04 三个必需数据库定位器先检查配置，再按各自物理地�
 
 test('H04 外接权威只在配置缺失或开关关闭时允许文件状态', async t => {
   const { externalBusinessAuthorityLocation } = await import('@harness-engineering-platform/hep-business-control/postgres-authority')
-  const root = fixture(t), config = join(root, 'config', 'hep-platform.env'), connection = join(root, 'connection.fixture')
+  const root = fixture(t), config = platformEnvPath(root), connection = join(root, 'connection.fixture')
   assert.equal(externalBusinessAuthorityLocation(root), undefined)
   fs.mkdirSync(config, { recursive: true })
   assert.throws(() => externalBusinessAuthorityLocation(root), /配置文件无法读取/)
@@ -212,7 +213,7 @@ test('H04 外接权威只在配置缺失或开关关闭时允许文件状态', a
 
 test('H04 外接权威配置链接失去目标时拒绝切回文件状态', async t => {
   const { externalBusinessAuthorityLocation } = await import('@harness-engineering-platform/hep-business-control/postgres-authority')
-  const root = fixture(t), config = join(root, 'config', 'hep-platform.env')
+  const root = fixture(t), config = platformEnvPath(root)
   const target = join(root, 'install-configuration'), url = join(root, 'connection.fixture')
   fs.mkdirSync(dirname(config), { recursive: true })
   fs.writeFileSync(target, `HEP_BUSINESS_CONTROL_PG_ENABLED=true\nHEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${url}\n`)
@@ -234,8 +235,9 @@ test('H04 按所选程序根的 H14 声明装载日程与审计，现代审计�
   const declared = Object.fromEntries(entries.map(name => ['./' + name, './contracts/' + name + '.ts']))
   const config = program => {
     const url = join(program, 'connection.fixture')
-    fs.mkdirSync(join(program, 'config'), { recursive: true })
-    fs.writeFileSync(join(program, 'config', 'hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${url}\n`)
+    const file = platformEnvPath(program)
+    fs.mkdirSync(dirname(file), { recursive: true })
+    fs.writeFileSync(file, `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${url}\n`)
     return url
   }
   const modern = join(root, 'modern'), legacy = join(root, 'legacy')
@@ -266,7 +268,9 @@ test('H04 按所选程序根的 H14 声明装载日程与审计，现代审计�
   const broken = join(root, 'broken'), pkg = join(broken, 'packages/host/hep-persistence-postgres')
   config(broken)
   fs.mkdirSync(pkg, { recursive: true })
-  fs.symlinkSync(join(legacy, 'packages/tooling/hep-deploy/platform-support'), join(broken, 'packages/tooling/hep-deploy/platform-support'), 'dir')
+  const legacySupport = join(broken, 'packages/tooling/hep-deploy/platform-support')
+  fs.mkdirSync(dirname(legacySupport), { recursive: true })
+  fs.symlinkSync(join(legacy, 'packages/tooling/hep-deploy/platform-support'), legacySupport, 'dir')
   process.env.HEP_ROOT = broken
   const manifest = join(pkg, 'package.json')
   fs.writeFileSync(manifest, JSON.stringify({ type: 'module', exports: declared }))

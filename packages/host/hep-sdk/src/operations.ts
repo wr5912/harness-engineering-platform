@@ -133,8 +133,12 @@ async function reserveSdkControl(root: string, operation: SdkOperation, agentId:
   return openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: scratch }, expected, authority, request.input)
 }
 
-export function createSdkHandler(root: string, options: { modelPolicy?: SdkModelPolicy; worker?: string; cli?: string; stopCli?: string;
-  onChange?: () => void; control?: SdkControlAuthority } = {}): ConnectionRpcHandler {
+type SdkHandlerOptions = {
+  modelPolicy?: SdkModelPolicy; worker?: string; cli?: string; stopCli?: string
+  onChange?: () => void; control?: SdkControlAuthority
+}
+
+function sdkOperationStore(root: string) {
   const base = join(root, sdkOperationsRelative)
   const workspace = workspaceIdentity(root)
   const newScratch = () => allocateCommandScratch(dirname(programRoot()), root)
@@ -159,22 +163,106 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
   const list = () => !existsSync(base) ? [] : readdirSync(base).filter(name => sdkOperationId.test(name)).flatMap(id => {
     try { return [read(id)] } catch { return [] }
   }).sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return { base, workspaceId: workspace.id, read, list, save, newScratch }
+}
+
+type SdkOperationStore = ReturnType<typeof sdkOperationStore>
+type SdkSource = { source: string; agentId: string; candidate: string; unfrozenVariant: boolean }
+
+function sdkSource(root: string, body: Record<string, unknown>): SdkSource {
+  const source = text(body, 'source'), contract = runtimeSource(root, source)
+  const candidate = dataPath(contract.repository_root, contract.asset_root)
+  if (contract.profile !== 'sdk') throw new Error('该版本使用 Web 方式，请选择 TypeScript SDK 版本')
+  return { source, agentId: contract.agent_id, candidate, unfrozenVariant: Boolean(contract.variant_id && !contract.source_commit) }
+}
+
+function sdkStartRequest(body: Record<string, unknown>, source: string) {
+  if (Object.keys(body).some(key => !startKeys.has(key))) throw new Error('SDK 启动请求包含未知字段')
+  const id = operationId(body.request_id), instance = text(body, 'instance_id'), input = text(body, 'input'), session = body.session_id
+  if (!NAME.test(instance) || instance.length > 100) throw new Error('实例名必须是小写 kebab-case，且不超过 100 个字符')
+  if (Buffer.byteLength(input) > 128 * 1024) throw new Error('调试输入超过 128 KiB，请缩短后重试')
+  if (session !== undefined && (typeof session !== 'string' || !session.trim() || session.length > 256)) {
+    throw new Error('Session 标识必须为不超过 256 个字符的非空字符串')
+  }
+  const request = { source, instance_id: instance, input, ...(session ? { session_id: session } : {}) }
+  const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex')
+  return { id, instance, fingerprint, request }
+}
+
+type SdkStart = ReturnType<typeof sdkStartRequest>
+type SdkModelPreparation = PromiseSettledResult<Awaited<ReturnType<SdkModelPolicy>>>
+
+async function launchSdkOperation(root: string, store: SdkOperationStore, options: SdkHandlerOptions, source: SdkSource,
+  { id, instance, fingerprint, request }: SdkStart, worker: string, model: SdkModelPreparation | undefined, signal?: AbortSignal) {
+  const directory = sdkOperationPath(root, id), controlRoot = dirname(programRoot())
+  ensureDirectory(controlRoot, relative(controlRoot, store.base))
+  const scratch = store.newScratch()
+  const now = new Date().toISOString()
+  const operation: StoredSdkOperation = { id, request_id: id, fingerprint, workspace_id: store.workspaceId, source: source.source,
+    instance_id: instance, status: 'starting', created_at: now, updated_at: now, events: [], temporary: basename(scratch.path) }
+  let control: Awaited<ReturnType<typeof reserveSdkControl>> = undefined
+  let workerStarted = false, reserved = false
+  try {
+    mkdirSync(directory, { mode: 0o700 })
+    reserved = true
+    saveSdkOperation(directory, operation, scratch.path)
+    const { input, session_id } = request
+    writeFileSync(join(scratch.path, 'input.json'), JSON.stringify({ input, session_id }), { mode: 0o600 })
+    if (model?.status === 'rejected') throw model.reason
+    const projected = model?.value
+    control = await reserveSdkControl(root, operation, source.agentId, directory, scratch.path, request, options.control)
+    if (existsSync(join(scratch.path, 'stop-requested'))) {
+      operation.status = 'stopped'; saveSdkOperation(directory, operation, scratch.path)
+      return operation
+    }
+    signal?.throwIfAborted()
+    if (projected) writeFileSync(join(scratch.path, 'model-policy.json'), JSON.stringify(projected.policy), { mode: 0o600 })
+    writeFileSync(join(scratch.path, 'worker.json'), JSON.stringify({ root, program: programRoot(), cli: options.cli, stopCli: options.stopCli,
+      secret_env_keys: Object.keys(projected?.environment ?? {}), model_policy: Boolean(projected), controlFile: control?.controlFile }), { mode: 0o600 })
+    const descriptor = openSync(join(directory, 'worker.log'), 'a', 0o600)
+    try {
+      const child = spawn(process.execPath, [worker, directory, scratch.path], { detached: true, stdio: ['ignore', descriptor, descriptor],
+        cwd: root, env: { ...withoutPlatformInjectedModelCredential(), ...projected?.environment, HARNESS_PROGRAM_ROOT: programRoot(),
+          HARNESS_ASSET_ROOT: root, TMPDIR: scratch.path, TMP: scratch.path, TEMP: scratch.path } })
+      child.once('close', () => {
+        if (workerStarted) disposeSdkLaunch(scratch, control).catch(reportControlCleanupFailure)
+      })
+      await new Promise<void>((resolve, reject) => {
+        child.once('spawn', () => { workerStarted = true; resolve() })
+        child.once('error', reject)
+      })
+      child.unref()
+    } finally { closeSync(descriptor) }
+    options.onChange?.()
+    return store.read(id)
+  } catch (error) {
+    if (!workerStarted && reserved) {
+      operation.status = 'failed'; operation.error = redactText((error as Error).message)
+      saveSdkOperation(directory, operation, scratch.path)
+    }
+    throw error
+  } finally {
+    if (!workerStarted) await disposeSdkLaunch(scratch, control)
+  }
+}
+
+function sdkStarter(root: string, store: SdkOperationStore, options: SdkHandlerOptions) {
   const preparing = new Map<string, { instance: string; fingerprint: string; projection: ReturnType<SdkModelPolicy> }>()
-  function previousStart(id: string, fingerprint: string) {
-    if (!existsSync(join(base, id))) return
-    const previous = read(id)
+  function previousStart({ id, fingerprint }: SdkStart) {
+    if (!existsSync(join(store.base, id))) return
+    const previous = store.read(id)
     if (previous.fingerprint !== fingerprint) throw new Error('同一请求标识已用于其他输入，请使用新的请求标识')
     return previous
   }
-  function assertStartAvailable(id: string, instance: string, fingerprint: string) {
+  function assertStartAvailable({ id, instance, fingerprint }: SdkStart) {
     const current = preparing.get(id)
     if (current && current.fingerprint !== fingerprint) throw new Error('同一请求标识已用于其他输入，请使用新的请求标识')
     if ([...preparing.entries()].some(([other, entry]) => other !== id && entry.instance === instance)
-      || list().some(item => item.instance_id === instance && ACTIVE.has(item.status))) {
+      || store.list().some(item => item.instance_id === instance && ACTIVE.has(item.status))) {
       throw new Error('该实例已有执行或待核对操作，请先查看或停止原操作')
     }
   }
-  function prepareModel(id: string, instance: string, fingerprint: string, agentId: string, candidate: string, policy: SdkModelPolicy) {
+  function prepareModel({ id, instance, fingerprint }: SdkStart, { agentId, candidate }: SdkSource, policy: SdkModelPolicy) {
     const previous = preparing.get(id)
     if (previous) return previous
     const projection = Promise.resolve().then(() => policy(agentId, instanceModelSelection(programRoot(), root, instance), candidate, instance))
@@ -182,124 +270,90 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
     preparing.set(id, entry)
     return entry
   }
+  return async (body: Record<string, unknown>, source: SdkSource, signal?: AbortSignal) => {
+    const start = sdkStartRequest(body, source.source)
+    const previous = previousStart(start)
+    if (previous) return previous
+    if (source.unfrozenVariant) throw new Error('变体实例须使用已冻结的 Git 提交')
+    assertStartAvailable(start)
+    const worker = options.worker ?? fileURLToPath(new URL('./worker.js', import.meta.url))
+    if (!existsSync(worker)) throw new Error('SDK 调试程序尚未构建，请先构建平台插件')
+    const policy = options.modelPolicy
+    const preparation = policy && prepareModel(start, source, policy)
+    const model = preparation ? (await Promise.allSettled([preparation.projection]))[0] : undefined
+    if (preparation && preparing.get(start.id) === preparation) preparing.delete(start.id)
+    signal?.throwIfAborted()
+    if (preparation) {
+      const committed = previousStart(start)
+      if (committed) return committed
+      assertStartAvailable(start)
+    }
+    return launchSdkOperation(root, store, options, source, start, worker, model, signal)
+  }
+}
+
+async function requestSdkStop(root: string, store: SdkOperationStore, options: SdkHandlerOptions, id: string) {
+  const directory = sdkOperationPath(root, id), operation = store.read(id)
+  if (!ACTIVE.has(operation.status)) return operation
+  if (operation.status === 'unknown') {
+    const current = await sdkInstance(root, operation)
+    if (current) assertSdkInstance(root, operation, current)
+  }
+  const alive = workerAlive(operation, directory), pending = awaitingWorker(operation)
+  if (alive || pending) {
+    writeFileSync(join(sdkOperationScratchPath(root, operation.temporary), 'stop-requested'), '', { mode: 0o600 })
+  }
+  if (alive) process.kill(operation.worker_pid!, 'SIGTERM')
+  else if (operation.status === 'starting') {
+    operation.status = 'stopping'; store.save(directory, operation)
+  } else if (!pending) {
+    await stopSdkInstance(root, operation, options.stopCli ?? join(programRoot(), 'packages/runtime/hep-business-runtime/adapter/managed-instance-stop.mts'),
+      { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: root })
+    operation.status = 'stopped'; operation.final_response = ''; operation.error = undefined
+    store.save(directory, operation)
+  }
+  options.onChange?.()
+  return store.read(id)
+}
+
+function sdkGuide(workspaceId: string, { source, candidate }: SdkSource) {
+  const readAsset = (file: string) => readFileSync(dataPath(candidate, file), 'utf8')
+  return { workspace_id: workspaceId, profile: 'sdk', source,
+    markdown: readAsset('sdk/README.md'), example: readAsset('sdk/example.ts') }
+}
+
+function sdkHistory(store: SdkOperationStore, source: unknown) {
+  const operations = store.list()
+  if (!source) return operations.map(publicOperation)
+  const selector = String(source)
+  const filter = /^(business|experiment):/.test(selector) ? selector : `experiment:${selector}`
+  return operations.filter(item => item.source === filter).map(publicOperation)
+}
+
+export function createSdkHandler(root: string, options: SdkHandlerOptions = {}): ConnectionRpcHandler {
+  const store = sdkOperationStore(root)
+  const start = sdkStarter(root, store, options)
   return async (endpoint, payload, signal) => {
     try {
       signal?.throwIfAborted()
       const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : {}
-      if (endpoint === 'status') {
-        const operation = read(operationId(body.operation_id))
-        const receipt = readSdkControlReceipt(sdkOperationPath(root, operation.id), operation.workspace_id, operation.instance_id, operation.id)
-        return { ok: true, value: receipt ? { ...publicOperation(operation), control_ack: receipt } : publicOperation(operation) }
+      switch (endpoint) {
+        case 'status': {
+          const operation = store.read(operationId(body.operation_id))
+          const receipt = readSdkControlReceipt(sdkOperationPath(root, operation.id), operation.workspace_id, operation.instance_id, operation.id)
+          return { ok: true, value: receipt ? { ...publicOperation(operation), control_ack: receipt } : publicOperation(operation) }
+        }
+        case 'list':
+          return { ok: true, value: sdkHistory(store, body.source) }
+        case 'guide':
+          return { ok: true, value: sdkGuide(store.workspaceId, sdkSource(root, body)) }
+        case 'start':
+          return { ok: true, value: publicOperation(await start(body, sdkSource(root, body), signal)) }
+        case 'stop':
+          return { ok: true, value: publicOperation(await requestSdkStop(root, store, options, operationId(body.operation_id))) }
+        default:
+          throw new Error('未知 SDK 操作')
       }
-      if (endpoint === 'list') return { ok: true, value: list().filter(item => !body.source || item.source === (/^(business|experiment):/.test(String(body.source)) ? String(body.source) : `experiment:${body.source}`)).map(publicOperation) }
-      if (endpoint === 'guide' || endpoint === 'start') {
-        const selector = text(body, 'source'), contract = runtimeSource(root, selector)
-        const source = { source: selector, agent_id: contract.agent_id as string, candidate: dataPath(contract.repository_root, contract.asset_root) }
-        if (contract.profile !== 'sdk') throw new Error('该版本使用 Web 方式，请选择 TypeScript SDK 版本')
-        if (endpoint === 'guide') {
-          const readAsset = (file: string) => readFileSync(dataPath(source.candidate, file), 'utf8')
-          return { ok: true, value: { workspace_id: workspace.id, profile: 'sdk', source: source.source,
-            markdown: readAsset('sdk/README.md'), example: readAsset('sdk/example.ts') } }
-        }
-        if (Object.keys(body).some(key => !startKeys.has(key))) throw new Error('SDK 启动请求包含未知字段')
-        const id = operationId(body.request_id), instance = text(body, 'instance_id'), input = text(body, 'input')
-        if (!NAME.test(instance) || instance.length > 100) throw new Error('实例名必须是小写 kebab-case，且不超过 100 个字符')
-        if (Buffer.byteLength(input) > 128 * 1024) throw new Error('调试输入超过 128 KiB，请缩短后重试')
-        if (body.session_id !== undefined && (typeof body.session_id !== 'string' || !body.session_id.trim() || body.session_id.length > 256)) throw new Error('Session 标识必须为不超过 256 个字符的非空字符串')
-        const request = { source: source.source, instance_id: instance, input, ...(body.session_id ? { session_id: body.session_id } : {}) }
-        const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex')
-        const directory = sdkOperationPath(root, id)
-        const previous = previousStart(id, fingerprint)
-        if (previous) return { ok: true, value: publicOperation(previous) }
-        if (contract.variant_id && !contract.source_commit) throw new Error('变体实例须使用已冻结的 Git 提交')
-        assertStartAvailable(id, instance, fingerprint)
-        const worker = options.worker ?? fileURLToPath(new URL('./worker.js', import.meta.url))
-        if (!existsSync(worker)) throw new Error('SDK 调试程序尚未构建，请先构建平台插件')
-        const policy = options.modelPolicy
-        const preparation = policy && prepareModel(id, instance, fingerprint, source.agent_id, source.candidate, policy)
-        const model = preparation ? (await Promise.allSettled([preparation.projection]))[0] : undefined
-        if (preparation && preparing.get(id) === preparation) preparing.delete(id)
-        signal?.throwIfAborted()
-        const committed = preparation && previousStart(id, fingerprint)
-        if (committed) return { ok: true, value: publicOperation(committed) }
-        if (preparation) assertStartAvailable(id, instance, fingerprint)
-        const controlRoot = dirname(programRoot())
-        ensureDirectory(controlRoot, relative(controlRoot, base))
-        const scratch = newScratch()
-        const now = new Date().toISOString()
-        const operation: StoredSdkOperation = { id, request_id: id, fingerprint, workspace_id: workspace.id, source: source.source,
-          instance_id: instance, status: 'starting', created_at: now, updated_at: now, events: [], temporary: basename(scratch.path) }
-        let control: Awaited<ReturnType<typeof reserveSdkControl>> = undefined
-        let workerStarted = false, reserved = false
-        try {
-          mkdirSync(directory, { mode: 0o700 })
-          reserved = true
-          saveSdkOperation(directory, operation, scratch.path)
-          writeFileSync(join(scratch.path, 'input.json'), JSON.stringify({ input, ...(body.session_id ? { session_id: body.session_id } : {}) }), { mode: 0o600 })
-          if (model?.status === 'rejected') throw model.reason
-          const projected = model?.value
-          control = await reserveSdkControl(root, operation, source.agent_id, directory, scratch.path, request, options.control)
-          if (existsSync(join(scratch.path, 'stop-requested'))) {
-            operation.status = 'stopped'; saveSdkOperation(directory, operation, scratch.path)
-            return { ok: true, value: publicOperation(operation) }
-          }
-          signal?.throwIfAborted()
-          if (projected) writeFileSync(join(scratch.path, 'model-policy.json'), JSON.stringify(projected.policy), { mode: 0o600 })
-          writeFileSync(join(scratch.path, 'worker.json'), JSON.stringify({ root, program: programRoot(), cli: options.cli, stopCli: options.stopCli,
-            secret_env_keys: Object.keys(projected?.environment ?? {}), model_policy: Boolean(projected), controlFile: control?.controlFile }), { mode: 0o600 })
-          const descriptor = openSync(join(directory, 'worker.log'), 'a', 0o600)
-          try {
-            const child = spawn(process.execPath, [worker, directory, scratch.path], { detached: true, stdio: ['ignore', descriptor, descriptor],
-              cwd: root, env: { ...withoutPlatformInjectedModelCredential(), ...projected?.environment, HARNESS_PROGRAM_ROOT: programRoot(),
-                HARNESS_ASSET_ROOT: root, TMPDIR: scratch.path, TMP: scratch.path, TEMP: scratch.path } })
-            child.once('close', () => {
-              if (workerStarted) disposeSdkLaunch(scratch, control).catch(reportControlCleanupFailure)
-            })
-            await new Promise<void>((resolve, reject) => {
-              child.once('spawn', () => { workerStarted = true; resolve() })
-              child.once('error', reject)
-            })
-            child.unref()
-          } finally { closeSync(descriptor) }
-          options.onChange?.()
-          return { ok: true, value: publicOperation(read(id)) }
-        } catch (error) {
-          if (!workerStarted && reserved) {
-            operation.status = 'failed'; operation.error = redactText((error as Error).message)
-            saveSdkOperation(directory, operation, scratch.path)
-          }
-          throw error
-        } finally {
-          if (!workerStarted) await disposeSdkLaunch(scratch, control)
-        }
-      }
-      if (endpoint === 'stop') {
-        const id = operationId(body.operation_id), directory = sdkOperationPath(root, id), operation = read(id)
-        if (!ACTIVE.has(operation.status)) return { ok: true, value: publicOperation(operation) }
-        if (operation.status === 'unknown') {
-          const current = await sdkInstance(root, operation)
-          if (current) assertSdkInstance(root, operation, current)
-        }
-        const alive = workerAlive(operation, directory)
-        if (alive || awaitingWorker(operation)) {
-          writeFileSync(join(sdkOperationScratchPath(root, operation.temporary), 'stop-requested'), '', { mode: 0o600 })
-        }
-        if (alive) process.kill(operation.worker_pid!, 'SIGTERM')
-        else if (awaitingWorker(operation)) {
-          if (operation.status === 'starting') {
-            operation.status = 'stopping'; save(directory, operation)
-          }
-        }
-        else {
-          await stopSdkInstance(root, operation, options.stopCli ?? join(programRoot(), 'packages/runtime/hep-business-runtime/adapter/managed-instance-stop.mts'),
-            { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: root })
-          operation.status = 'stopped'; operation.final_response = ''; operation.error = undefined
-          save(directory, operation)
-        }
-        options.onChange?.()
-        return { ok: true, value: publicOperation(read(id)) }
-      }
-      throw new Error('未知 SDK 操作')
     } catch (error) {
       if (signal?.aborted && error === signal.reason) return { ok: false, error: { code: 'aborted', message: 'SDK 操作已取消', details: {} } }
       const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'

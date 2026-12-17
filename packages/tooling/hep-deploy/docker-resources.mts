@@ -29,6 +29,16 @@ export interface DockerResourceHooks extends AgentPackageHooks {
   download?: (url: string, target: string, signal?: AbortSignal) => Promise<void>
 }
 
+function validateDynamicSegment(bytes: Buffer, header: number, path: string) {
+  const start = Number(bytes.readBigUInt64LE(header + 8)), size = Number(bytes.readBigUInt64LE(header + 32))
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(size) || start + size > bytes.length) throw new Error(`ELF 动态段不完整：${path}`)
+  for (let entry = start; entry + 16 <= start + size; entry += 16) {
+    const tag = bytes.readBigInt64LE(entry)
+    if (tag === 0n) break
+    if (tag === 1n) throw new Error(`二进制依赖共享库，不能作为静态离线资源：${path}`)
+  }
+}
+
 /** 不携带宿主动态加载器或 glibc；直接检查 ELF 程序头，不依赖 file/readelf。 */
 export function validateStaticLinuxExecutable(path: string, arch: Arch): void {
   const bytes = readFileSync(path)
@@ -39,15 +49,7 @@ export function validateStaticLinuxExecutable(path: string, arch: Arch): void {
   for (let index = 0; index < count; index++) {
     const header = offset + index * width, type = bytes.readUInt32LE(header)
     if (type === 3) throw new Error(`二进制依赖宿主动态加载器，不能作为静态离线资源：${path}`)
-    if (type === 2) {
-      const start = Number(bytes.readBigUInt64LE(header + 8)), size = Number(bytes.readBigUInt64LE(header + 32))
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(size) || start + size > bytes.length) throw new Error(`ELF 动态段不完整：${path}`)
-      for (let entry = start; entry + 16 <= start + size; entry += 16) {
-        const tag = bytes.readBigInt64LE(entry)
-        if (tag === 0n) break
-        if (tag === 1n) throw new Error(`二进制依赖共享库，不能作为静态离线资源：${path}`)
-      }
-    }
+    if (type === 2) validateDynamicSegment(bytes, header, path)
   }
 }
 

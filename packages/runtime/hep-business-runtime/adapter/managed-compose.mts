@@ -50,63 +50,44 @@ interface ManagedComposeOptions {
 const binding = (source: string, target: string, read_only = true) => ({ type: 'bind', source, target, read_only })
 const literal = (value: string) => value.replaceAll('$', '$$$$')
 
-export function renderManagedCompose(options: ManagedComposeOptions): string {
-  const { name, project, workspaceId, port, analysisWorkspace, nativeHome, nativeTask, lanAccess, trustedHost, imageFingerprint, bindHome,
-    evaluationWait, runtimeSecret, assetLoadDirectory, healthPath = '/' } = options
-  const legacy = project === 'dsh-dev-' + name
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !legacy && !workspaceId) throw new Error('实例名与 Compose 项目名不匹配')
+type Mount = { source: string; target: string; read_only?: boolean }
+type WorkspaceService = { volumes: Mount[]; environment: string[]; tmpfs?: string[]; working_dir?: string; env_file?: unknown; secrets?: string[] }
+
+function validateManagedComposeOptions(options: ManagedComposeOptions, legacy: boolean) {
+  const { name, workspaceId, analysisWorkspace, lanAccess, trustedHost, imageFingerprint, imageId } = options
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || (!legacy && !workspaceId)) throw new Error('实例名与 Compose 项目名不匹配')
   if (analysisWorkspace && lanAccess) throw new Error('归因实例只允许监听 127.0.0.1，不能启用 --lan-access')
   if (analysisWorkspace && options.unsafeNoAuth) throw new Error('归因实例不能启用 --unsafe-no-auth')
   if (options.pluginNodeModules) throw new Error('实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules')
   validateTrustedHost(trustedHost)
   if (imageFingerprint && !/^sha256:[0-9a-f]{64}$/.test(imageFingerprint)) throw new Error('镜像构建指纹格式无效，不能确定只读安装 fallback 卷')
-  const { imageId, fallbackOrigin } = options
   if (imageId && !/^sha256:[0-9a-f]{64}$/.test(imageId)) throw new Error('镜像 ID 格式无效，不能确定只读安装 fallback 卷')
+}
 
-  const compose = load(options.template)
-  const init = compose?.services?.['home-init']
-  if (!init || !compose.services.dsh) throw new Error('Compose 模板必须定义 home-init 和 dsh 两个服务')
-  if (nativeHome) init.environment.push('DSH_NATIVE_HARNESS_HOME=1')
-  const service = runtimeComposeService(compose.services.dsh)
-  const fallbackVolume = fallbackOrigin?.volume ?? project + '-fallback' + (!imageId && imageFingerprint ? '-' + imageFingerprint.slice(7, 19) : '')
-  const homeVolume = project + '-home'
-  compose.name = project
-  compose.services.dsh = service
-  compose.volumes = { [fallbackVolume]: imageId ? { name: fallbackVolumeReference } : {},
-    ...(!bindHome ? { [homeVolume]: {} } : {}) }
-  if (fallbackOrigin) compose[fallbackOriginField] = fallbackOrigin
+function templateVolumes(volumes: Mount[], { evaluationWait, nativeHome, workspaceEnv, analysisWorkspace, bindHome }: ManagedComposeOptions,
+  homeVolume: string, fallbackVolume: string) {
+  return volumes.flatMap(mount => {
+    const { source, target } = mount
+    if (!evaluationWait && target === '/opt/harness-evaluation/evaluation-wait.mjs') return []
+    if (nativeHome && [harnessWorkspacePath, harnessWorkspacePath + '/.env', '/opt/dsh-presets', '/opt/dsh-managed',
+      '/var/lib/dsh/AGENTS.md'].includes(target)) return []
+    if (target === harnessWorkspacePath + '/.env' && (!workspaceEnv || analysisWorkspace)) return []
+    if (analysisWorkspace && ['/opt/dsh-presets', '/opt/dsh-managed'].includes(target)) return []
+    if (analysisWorkspace && target === harnessWorkspacePath) {
+      return [binding('${DSH_ANALYSIS_WORKSPACE_HOST:?归因 Run 根由启动器注入}', analysisWorkspacePath)]
+    }
+    if (source === 'dsh-verification-home') {
+      return [bindHome ? binding('${DSH_HOME_HOST:?实例 HOME 路径由启动器注入}', target, false) : { ...mount, source: homeVolume }]
+    }
+    if (source === 'dsh-verification-trusted-fallback') return [{ ...mount, source: fallbackVolume }]
+    if (source.startsWith('./')) return [{ ...mount, source: literal(join(adapter, source.slice(2))) }]
+    return [mount]
+  })
+}
 
-  for (const entry of [init, service]) {
-    entry.volumes = entry.volumes.flatMap((mount: { source: string; target: string }) => {
-      const { source, target } = mount
-      if (!evaluationWait && target === '/opt/harness-evaluation/evaluation-wait.mjs') return []
-      if (nativeHome && [harnessWorkspacePath, harnessWorkspacePath + '/.env', '/opt/dsh-presets', '/opt/dsh-managed',
-        '/var/lib/dsh/AGENTS.md'].includes(target)) return []
-      if (target === harnessWorkspacePath + '/.env' && (!options.workspaceEnv || analysisWorkspace)) return []
-      if (analysisWorkspace && ['/opt/dsh-presets', '/opt/dsh-managed'].includes(target)) return []
-      if (analysisWorkspace && target === harnessWorkspacePath) {
-        return [binding('${DSH_ANALYSIS_WORKSPACE_HOST:?归因 Run 根由启动器注入}', analysisWorkspacePath)]
-      }
-      if (source === 'dsh-verification-home') {
-        return [bindHome ? binding('${DSH_HOME_HOST:?实例 HOME 路径由启动器注入}', target, false) : { ...mount, source: homeVolume }]
-      }
-      if (source === 'dsh-verification-trusted-fallback') return [{ ...mount, source: fallbackVolume }]
-      if (source.startsWith('./')) return [{ ...mount, source: literal(join(adapter, source.slice(2))) }]
-      return [mount]
-    })
-  }
-
-  service.container_name = legacy ? name : project + '-dsh'
-  service.network_mode = 'host'
-  service.extra_hosts = ['host.docker.internal:host-gateway']
-  if (!legacy) {
-    const labels = { 'io.hep.workspace': workspaceId, 'io.hep.instance': name }
-    init.labels = service.labels = labels
-    for (const volume of Object.values(compose.volumes) as Record<string, unknown>[]) volume.labels = labels
-    compose.networks = { default: { labels } }
-  }
-
-  const modules = service.volumes.find((mount: { target: string }) => mount.target === '/var/lib/dsh/profiles/web/node_modules')
+function attachAssetMounts(service: WorkspaceService, options: ManagedComposeOptions) {
+  const { assetLoadDirectory, analysisWorkspace, nativeHome } = options
+  const modules = service.volumes.find(mount => mount.target === '/var/lib/dsh/profiles/web/node_modules')
   if (modules) modules.source = options.profileModules ?? join(adapter, 'verification-home-controls/module-deny')
   service.volumes.push(binding('${DSH_SITES_CONFIG_HOST:?站点路径由工作区配置注入}', '/opt/harness-config/sites.json'),
     binding('${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}', '/opt/harness-model-runtime/model-runtime.mjs'),
@@ -118,20 +99,26 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   if (options.managedPatchCompat) service.volumes.push(binding('${DSH_RUNTIME_MANAGED_PATCH_HOST:?兼容 Patch 由启动器注入}', '/opt/dsh-profile-compat/managed.patch.yml'))
   for (const mount of nativeHome?.mounts ?? []) service.volumes.push(binding(literal(mount.source), literal(mount.target)))
   if (!analysisWorkspace) for (const mount of options.dependencyMounts ?? []) service.volumes.push(binding(literal(mount.source), literal(mount.target)))
+}
 
-  const guest = options.taskTemporary && projectWorkspacePath + '/.tmp/' + basename(options.taskTemporary)
-  const temporaryEnvironment = guest ? taskTemporaryEnvironment(guest) : {}
-  if (guest && options.taskTemporary) {
-    service.tmpfs = (service.tmpfs ?? []).filter((path: string) => path.split(':', 1)[0] !== '/tmp')
-    const source = literal(options.taskTemporary)
-    for (const target of ['/tmp', guest]) {
-      service.volumes.push({ ...binding(source, target, false), bind: { create_host_path: false } })
-    }
-    if (analysisWorkspace) {
-      service.volumes.push(binding(literal(dirname(dirname(options.taskTemporary))), projectWorkspacePath))
-    }
-    service.environment.push(...Object.entries(temporaryEnvironment).map(([name, value]) => `${name}=${value}`))
+function attachTaskTemporary(service: WorkspaceService, { taskTemporary, analysisWorkspace }: ManagedComposeOptions) {
+  if (!taskTemporary) return {}
+  const guest = projectWorkspacePath + '/.tmp/' + basename(taskTemporary)
+  const environment = taskTemporaryEnvironment(guest)
+  service.tmpfs = (service.tmpfs ?? []).filter(path => path.split(':', 1)[0] !== '/tmp')
+  const source = literal(taskTemporary)
+  const mounts = ['/tmp', guest].map(target => ({ ...binding(source, target, false), bind: { create_host_path: false } }))
+  service.volumes.push(...mounts)
+  if (analysisWorkspace) {
+    service.volumes.push(binding(literal(dirname(dirname(taskTemporary))), projectWorkspacePath))
   }
+  service.environment.push(...Object.entries(environment).map(([name, value]) => `${name}=${value}`))
+  return environment
+}
+
+function attachWorkspace(service: WorkspaceService, compose: Record<string, unknown>, options: ManagedComposeOptions) {
+  const { analysisWorkspace, nativeHome, nativeTask, runtimeSecret } = options
+  const temporaryEnvironment = attachTaskTemporary(service, options)
   service.environment.push('HARNESS_SITES_CONFIG=/opt/harness-config/sites.json')
   if (runtimeSecret) {
     delete service.env_file
@@ -150,7 +137,10 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
     service.working_dir = '/work/task'
     service.volumes.push(binding(literal(nativeTask), service.working_dir))
   }
+}
 
+function managedWebPatches(compose: Record<string, unknown>, options: ManagedComposeOptions) {
+  const { analysisWorkspace, nativeHome, assetLoadDirectory, lanAccess } = options
   const declared: unknown = compose['x-hep-web-patches']
   if (!Array.isArray(declared) || !declared.length
     || declared.some(patch => typeof patch !== 'string' || !patch || patch.startsWith('--'))) {
@@ -170,6 +160,51 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   if (!analysisWorkspace) patches.push(compatibility + '/web-disable-hmr.patch.yml')
   if (lanAccess) patches.push(compatibility + '/lan-listen.patch.yml')
   patches.push('/opt/dsh-adapter/runtime-model.patch.yml', modelPatch)
+  return patches
+}
+
+function fallbackVolumeName({ imageId, imageFingerprint, fallbackOrigin, project }: ManagedComposeOptions) {
+  if (fallbackOrigin?.volume != null) return fallbackOrigin.volume
+  const suffix = !imageId && imageFingerprint ? '-' + imageFingerprint.slice(7, 19) : ''
+  return project + '-fallback' + suffix
+}
+
+export function renderManagedCompose(options: ManagedComposeOptions): string {
+  const { name, project, workspaceId, port, nativeHome, lanAccess, trustedHost, bindHome,
+    imageId, fallbackOrigin, runtimeSecret, assetLoadDirectory, healthPath = '/' } = options
+  const legacy = project === 'dsh-dev-' + name
+  validateManagedComposeOptions(options, legacy)
+
+  const compose = load(options.template)
+  const init = compose?.services?.['home-init']
+  if (!init || !compose.services.dsh) throw new Error('Compose 模板必须定义 home-init 和 dsh 两个服务')
+  if (nativeHome) init.environment.push('DSH_NATIVE_HARNESS_HOME=1')
+  const service = runtimeComposeService(compose.services.dsh)
+  const fallbackVolume = fallbackVolumeName(options)
+  const homeVolume = project + '-home'
+  compose.name = project
+  compose.services.dsh = service
+  compose.volumes = { [fallbackVolume]: imageId ? { name: fallbackVolumeReference } : {},
+    ...(!bindHome ? { [homeVolume]: {} } : {}) }
+  if (fallbackOrigin) compose[fallbackOriginField] = fallbackOrigin
+
+  for (const entry of [init, service]) {
+    entry.volumes = templateVolumes(entry.volumes, options, homeVolume, fallbackVolume)
+  }
+
+  service.container_name = legacy ? name : project + '-dsh'
+  service.network_mode = 'host'
+  service.extra_hosts = ['host.docker.internal:host-gateway']
+  if (!legacy) {
+    const labels = { 'io.hep.workspace': workspaceId, 'io.hep.instance': name }
+    init.labels = service.labels = labels
+    for (const volume of Object.values(compose.volumes) as Record<string, unknown>[]) volume.labels = labels
+    compose.networks = { default: { labels } }
+  }
+
+  attachAssetMounts(service, options)
+  attachWorkspace(service, compose, options)
+  const patches = managedWebPatches(compose, options)
   Object.assign(service, webLaunch({ patches, port, host: lanAccess ? undefined : '127.0.0.1',
     trustedHosts: trustedHost ? [trustedHost] : [], environmentLoader: runtimeSecret ? '/opt/dsh-adapter/runtime-environment.mts' : undefined }))
   service.healthcheck = runtimeComposeHealthcheck(port, healthPath)

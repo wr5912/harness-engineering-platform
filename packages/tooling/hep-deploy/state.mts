@@ -152,38 +152,47 @@ function migrateSiteRuntimeFiles(source: string, target: string) {
   if (existsSync(builds)) rmSync(builds, { recursive: true })
 }
 
-/** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
+function clearGatewayInstanceBindings(path: string) {
+  if (!existsSync(path)) return
+  const access = JSON.parse(readFileSync(path, 'utf8'))
+  if (Array.isArray(access.gateway?.instances) && access.gateway.instances.length) {
+    access.gateway.instances = []
+    writeFileSync(path, JSON.stringify(access, null, 2) + '\n', { mode: 0o600 })
+  }
+}
+
+function controlEntries(value: unknown): Record<string, any> | undefined {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value
+}
+
+function preservePortableControlState(path: string) {
+  if (!existsSync(path)) return
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  let changed = false
+  for (const key of ['instances', 'sessions', 'resources']) {
+    const entries = controlEntries(state[key])
+    if (!entries || !Object.keys(entries).length) continue
+    state[key] = {}
+    changed = true
+  }
+  for (const key of ['riskFacts', 'localRiskFacts', 'restrictions']) {
+    const entries = controlEntries(state[key])
+    if (!entries) continue
+    const original = Object.entries(entries)
+    const portable = original.filter(([, value]) => !value?.scope?.instanceId && !value?.scope?.runtimeGeneration && !value?.scope?.sessionId)
+    if (portable.length === original.length) continue
+    state[key] = Object.fromEntries(portable)
+    changed = true
+  }
+  // events 保留历史证据。
+  if (changed) writeFileSync(path, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
+}
+
+/** 新部署采用用户配置和资产；目标主机自行建立容器、运行绑定及实例 HOME。 */
 export function initializeDeploymentInstanceState(target: string): void {
   for (const path of deploymentInstanceStatePaths) rmSync(join(target, path), { recursive: true, force: true })
-  const accessPath = join(target, 'config/business-access.json')
-  if (existsSync(accessPath)) {
-    const access = JSON.parse(readFileSync(accessPath, 'utf8'))
-    if (Array.isArray(access.gateway?.instances) && access.gateway.instances.length) {
-      access.gateway.instances = []
-      writeFileSync(accessPath, JSON.stringify(access, null, 2) + '\n', { mode: 0o600 })
-    }
-  }
-  const controlPath = workspaceLocalPath(target, 'business-control', 'state.json')
-  if (existsSync(controlPath)) {
-    const state = JSON.parse(readFileSync(controlPath, 'utf8'))
-    let changed = false
-    for (const key of ['instances', 'sessions', 'resources']) {
-      if (state[key] && typeof state[key] === 'object' && !Array.isArray(state[key]) && Object.keys(state[key]).length) {
-        state[key] = {}; changed = true
-      }
-    }
-    for (const key of ['riskFacts', 'localRiskFacts', 'restrictions']) {
-      if (state[key] && typeof state[key] === 'object' && !Array.isArray(state[key])) {
-        const portable = Object.fromEntries(Object.entries<any>(state[key]).filter(([, value]) =>
-          !value?.scope?.instanceId && !value?.scope?.runtimeGeneration && !value?.scope?.sessionId))
-        if (Object.keys(portable).length !== Object.keys(state[key]).length) {
-          state[key] = portable; changed = true
-        }
-      }
-    }
-    // events 是历史证据，不能随当前运行绑定一起清除。
-    if (changed) writeFileSync(controlPath, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
-  }
+  clearGatewayInstanceBindings(join(target, 'config/business-access.json'))
+  preservePortableControlState(workspaceLocalPath(target, 'business-control', 'state.json'))
 }
 
 export function copyDataState(source: string, target: string, excluded: readonly string[] = [], excludeStandaloneDeployments = false): void {

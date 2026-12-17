@@ -132,7 +132,7 @@ async function sdkActivity(options: ActivityOptions, operations: any[]) {
   return busy
 }
 
-async function compositionActivity(dataRoot: string, workspaceId: string, rpc: UpdateRpc) {
+async function compositionExecutionActivity(dataRoot: string, workspaceId: string, rpc: UpdateRpc) {
   const busy: BusyItem[] = []
   const directory = mcpLocalPath(dataRoot, 'executions')
   let receipts: string[]
@@ -151,8 +151,14 @@ async function compositionActivity(dataRoot: string, workspaceId: string, rpc: U
     if (current?.execution_id !== saved.execution_id || current.workspace_id !== workspaceId || !['running', 'responded', 'unknown'].includes(current.state)) throw new Error('组合执行状态不完整，不能判断为空闲')
     if (current.state === 'running') busy.push({ kind: 'composition', id: saved.execution_id, state: 'running' })
   }
+  return busy
+}
+
+async function workflowRunActivity(dataRoot: string, rpc: UpdateRpc) {
+  const busy: BusyItem[] = []
   const runs = join(dataRoot, '.hep/state/mcp/runs')
-  if (existsSync(runs)) for (const name of readdirSync(runs).filter(name => /^run-[0-9a-f-]{36}\.json$/.test(name))) {
+  if (!existsSync(runs)) return busy
+  for (const name of readdirSync(runs).filter(name => /^run-[0-9a-f-]{36}\.json$/.test(name))) {
     const saved = json(join(runs, name))
     if (saved.engine !== 'workflow' || !['accepted', 'running'].includes(saved.status)) continue
     const current = await rpc('mcp/compositionRun', { run_id: saved.run_id })
@@ -178,6 +184,7 @@ export async function readUpdateActivity(options: ActivityOptions, state: Servic
     ...sessionActivity(options, workspaceId, sessions.items),
     ...evaluationActivity(evaluationRuns),
     ...await sdkActivity(options, operations),
-    ...await compositionActivity(options.dataRoot, workspaceId, rpc),
+    ...await compositionExecutionActivity(options.dataRoot, workspaceId, rpc),
+    ...await workflowRunActivity(options.dataRoot, rpc),
   ]
 }

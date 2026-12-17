@@ -61,6 +61,27 @@ function lockSdk(directory: string) {
   } catch (error) { closeSync(fd); throw error }
 }
 
+async function verifyNewSdkTarget(name: string, project: string, container: string, home: string, hasControl: boolean, signal: AbortSignal) {
+  if (hasControl) throw new Error('受控 SDK 须使用已登记的实例')
+  const results = await Promise.all([
+    dockerInstances(['label=com.docker.compose.project=' + project], { stopped: true, signal }),
+    dockerInstances(['name=^/' + container + '$'], { stopped: true, signal }),
+  ])
+  if (results.some(Boolean)) throw new Error(`Docker 中已存在同名项目或容器 ${name}，但当前工作区没有对应登记`)
+  if (stat(home) && !stat(home)?.isDirectory()) throw new Error('实例 HOME 必须是实体目录')
+}
+
+function prepareManagedSdkWorkspace(program: string, dataRoot: string, directory: string, name: string, source: Json) {
+  if (source.harness_schema_version !== '3.0') return
+  const root = requirePlatformLayout(program, dataRoot)
+  if (directory !== join(dataRoot, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
+  const seed = source.harness_runtime?.project_workspace?.path
+  const candidate = source.candidate_source_root
+  if (seed !== undefined && (typeof candidate !== 'string' || !isAbsolute(candidate))) throw new Error('SDK 项目种子缺少有效的固定来源')
+  initInstanceWorkspace(root, name, seed === undefined ? {} : { seed: join(candidate, seed) })
+  ensureDirectory(root, relative(root, managedRuntimeFileRoot(directory, source.harness_schema_version, 'sdk')))
+}
+
 export async function bindManagedSdkTarget(program: string, dataRoot: string, name: string, source: Json, signal: AbortSignal,
   { hasControl = false, createOnly = false } = {}) {
   const directory = join(instancesRoot(dataRoot), name)
@@ -78,25 +99,9 @@ export async function bindManagedSdkTarget(program: string, dataRoot: string, na
       assertExistingSdk(name, dataRoot, manifest, source, home, hasControl)
       await verifyManagedDockerRegistration({ directory, name, project, manifest, file: join(directory, 'compose.yaml'),
         dataRoot, legacyRoots: workspace?.legacyRoots ?? [] }, signal)
-    } else {
-      if (hasControl) throw new Error('受控 SDK 须使用已登记的实例')
-      const results = await Promise.all([
-        dockerInstances(['label=com.docker.compose.project=' + project], { stopped: true, signal }),
-        dockerInstances(['name=^/' + container + '$'], { stopped: true, signal }),
-      ])
-      if (results.some(Boolean)) throw new Error(`Docker 中已存在同名项目或容器 ${name}，但当前工作区没有对应登记`)
-      if (stat(home) && !stat(home)?.isDirectory()) throw new Error('实例 HOME 必须是实体目录')
-    }
+    } else await verifyNewSdkTarget(name, project, container, home, hasControl, signal)
     signal.throwIfAborted()
-    if (source.harness_schema_version === '3.0') {
-      const root = requirePlatformLayout(program, dataRoot)
-      if (directory !== join(dataRoot, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
-      const seed = source.harness_runtime?.project_workspace?.path
-      const candidate = source.candidate_source_root
-      if (seed !== undefined && (typeof candidate !== 'string' || !isAbsolute(candidate))) throw new Error('SDK 项目种子缺少有效的固定来源')
-      initInstanceWorkspace(root, name, seed === undefined ? {} : { seed: join(candidate, seed) })
-      ensureDirectory(root, relative(root, managedRuntimeFileRoot(directory, source.harness_schema_version, 'sdk')))
-    }
+    prepareManagedSdkWorkspace(program, dataRoot, directory, name, source)
     return { directory, home, manifest, workspace: workspace?.id ?? null, project, container, registry, release: lockSdk(directory) }
   } finally { releaseHost() }
 }

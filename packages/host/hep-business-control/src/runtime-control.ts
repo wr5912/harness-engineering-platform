@@ -1,6 +1,5 @@
 import { httpProviderIds, type ControlAdapters, type ControlAdapterResolver } from '../contracts/provider-adapter.ts'
 import type { ProviderCheck, ProviderCheckResult } from '@harness-engineering-platform/hep-business-control/runtime-transport'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
@@ -25,6 +24,9 @@ import { agentChannelStatus, applyInstanceProviders, gatewayRegistration, kinds,
 import { matchesReplicaEventBinding, RuntimeControlReplica } from './runtime-control-replica.ts'
 import { RuntimeControlExecution } from './runtime-control-execution.ts'
 import { checkRuntimeProvider } from './runtime-control-provider-checks.ts'
+import { currentBusinessContext, shared, withBusinessContext } from './runtime-control-context.ts'
+export { currentBusinessContext, currentSignedReadGuard, withBusinessContext, withSignedReadDispatch,
+  withSignedRuntimeSession } from './runtime-control-context.ts'
 
 export { matchesOperationTarget } from './runtime-control-policy.ts'
 
@@ -37,32 +39,10 @@ export function sharedInstanceIdentity(binding: Pick<InstanceBinding, 'workspace
     evidence: { issuer: 'gateway-shared', externalSubject: id, method: 'none', verifiedAt: new Date().toISOString(), expiresAt }, expiresAt }
 }
 
-interface Shared {
-  contexts: AsyncLocalStorage<BusinessContext>; services: Map<string, BusinessControl>; managers: WeakSet<BusinessContext>
-  signedRuntimeSessions: AsyncLocalStorage<boolean>
-  signedReadDispatch: AsyncLocalStorage<() => Promise<void>>
-  stateRoots: Map<string, string>
-}
-const symbol = Symbol.for('harness.platform.business-control.v1')
-const globals = globalThis as typeof globalThis & { [symbol]?: Shared }
-const shared = globals[symbol] ??= { contexts: new AsyncLocalStorage<BusinessContext>(), services: new Map(), managers: new WeakSet(),
-  signedRuntimeSessions: new AsyncLocalStorage<boolean>(), signedReadDispatch: new AsyncLocalStorage<() => Promise<void>>(), stateRoots: new Map() }
-shared.signedRuntimeSessions ??= new AsyncLocalStorage<boolean>()
-shared.signedReadDispatch ??= new AsyncLocalStorage<() => Promise<void>>()
-export function currentBusinessContext(): BusinessContext | undefined { return shared.contexts.getStore() }
-export function withBusinessContext<T>(context: BusinessContext, fn: () => T): T { return shared.contexts.run(context, fn) }
-
-export function currentSignedReadGuard() { return shared.signedReadDispatch.getStore() }
-
-export function withSignedReadDispatch<T>(assertCurrent: () => Promise<void>, dispatch: () => Promise<T>) {
-  return shared.signedReadDispatch.run(assertCurrent, dispatch)
-}
-
 export function managementDispatch<T>(assetRoot: string, dispatch: () => Promise<T>): Promise<T> {
   const control = getBusinessControl(assetRoot)
   return currentBusinessContext() ? dispatch() : withBusinessContext(control.managementContext(), dispatch)
 }
-export function withSignedRuntimeSession<T>(fn: () => T): T { return shared.signedRuntimeSessions.run(true, fn) }
 export function getBusinessControl(assetRoot: string, stateRoot?: string, recover?: RecoverGatewayInstances): BusinessControl {
   const root = resolve(assetRoot), selectedStateRoot = stateRoot ?? shared.stateRoots.get(root)
   if (selectedStateRoot && recover) return error('control_state_root_conflict', 503)

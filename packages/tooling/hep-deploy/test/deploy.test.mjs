@@ -8,6 +8,7 @@ import test from 'node:test'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { contract } from '@harness-engineering-platform/hep-context/directory-layout'
 import { sha256File as contextFileSha256 } from '@harness-engineering-platform/hep-context/sha256-file'
 import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
@@ -69,6 +70,14 @@ const output=join(data,'.hep/state/build-cache/example');mkdirSync(output,{recur
 function workspace() {
   const root = mkdtempSync(join(tmpdir(), 'hep-deploy-test-'))
   return { root, close: () => rmSync(root, { recursive: true, force: true }) }
+}
+
+function pathMappingWorkspace() {
+  const { root, close } = workspace()
+  const data = join(root, contract.repositories.data), home = join(root, contract.repositories.managerHome)
+  mkdirSync(data, { recursive: true })
+  mkdirSync(home)
+  return { root: data, home, close }
 }
 
 test('升级副本按旧工作区归属迁移 SDK 回执，暂存不随数据复制', t => {
@@ -492,7 +501,7 @@ test('打包时拒绝未构建的 DSH 和缺少二进制的 Git 资源', () => {
 })
 
 test('路径映射重写实例登记、Compose 与配置', () => {
-  const { root, close } = workspace()
+  const { root, home, close } = pathMappingWorkspace()
   try {
     mkdirSync(join(root, '.hep/state', 'instances', 'agent-1'), { recursive: true })
     mkdirSync(join(root, 'config'), { recursive: true })
@@ -504,7 +513,7 @@ test('路径映射重写实例登记、Compose 与配置', () => {
       mounts: { managed: '/home/old/data/evolution/x/candidate/dsh/managed' },
     }))
     writeFileSync(join(root, '.hep/state', 'instances', 'agent-1', 'compose.yaml'), 'source: /home/old/data\n')
-    const userPatch = join(root, '.hep/state/platform-home/profiles/harness-platform/cordis.patch.yml')
+    const userPatch = join(home, 'profiles/harness-platform/cordis.patch.yml')
     mkdirSync(join(userPatch, '..'), { recursive: true })
     writeFileSync(userPatch, 'baseURL: /home/old/data/provider\n')
     const report = rewriteKnownPaths(root, [
@@ -954,7 +963,7 @@ test('安装到新数据根时初始化业务接入，已有配置保留主动�
 })
 
 test('重叠路径只替换原文一次，合法目标和同值映射不被旧HOME扫描误拒绝', () => {
-  const { root, close } = workspace()
+  const { root, close } = pathMappingWorkspace()
   try {
     const file = join(root, 'workspace.json')
     writeFileSync(file, JSON.stringify({ data: '/home/old/data/agents', unchanged: '/home/old/kept/file', home: '/home/old/other', boundary: '/home/old/data-extra' }))
@@ -972,7 +981,7 @@ test('重叠路径只替换原文一次，合法目标和同值映射不被旧HO
 })
 
 test('安装迁移按配置值处理，保留 YAML 注释、锚点和原生标签', () => {
-  const { root, close } = workspace()
+  const { root, close } = pathMappingWorkspace()
   try {
     const directory = join(root, '.hep/state', 'instances', 'agent-1')
     mkdirSync(directory, { recursive: true })

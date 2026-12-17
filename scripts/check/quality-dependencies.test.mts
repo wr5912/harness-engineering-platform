@@ -36,12 +36,17 @@ test('选中原生包的 peer 和客户端公开制品消费真实供给，局�
     if (client) write(join(path, 'lib/client.js'), client)
     return path
   }
-  for (const name of ['fixture-peer', 'fixture-theme', 'fixture-local', 'fixture-unused']) installed(provider, name)
+  const names = new Set(['fixture-peer', 'fixture-theme', 'fixture-local', 'fixture-unused', 'fixture-store', 'fixture-other-loader'])
+  for (const name of names) installed(provider, name)
   installed(provider, 'fixture-graph', undefined, { 'fixture-peer': '^1.0.0' })
   const ui = '@deepseek-ai/fixture-ui'
-  const client = installed(provider, ui, "import 'fixture-theme'; import 'fixture-local';")
+  const client = installed(provider, ui, [
+    "import 'fixture-theme'; import 'fixture-local';",
+    "window.__ModuleLoader__.load({ factory: require => require('fixture-store') });",
+    "otherLoader.load({ factory: require => require('fixture-other-loader') });",
+  ].join('\n'))
   installed(join(client, 'node_modules'), 'fixture-local')
   installed(provider, '@deepseek-ai/fixture-unselected', "import 'fixture-unused';")
-  const names = new Set(['fixture-peer', 'fixture-theme', 'fixture-local', 'fixture-unused'])
-  assert.deepEqual(installedAggregateConsumers(provider, new Set(['fixture-graph']), new Set([ui]), names), new Set(['fixture-peer', 'fixture-theme']))
+  assert.deepEqual(installedAggregateConsumers(provider, new Set(['fixture-graph']), new Set([ui]), names),
+    new Set(['fixture-peer', 'fixture-theme', 'fixture-store']))
 })
