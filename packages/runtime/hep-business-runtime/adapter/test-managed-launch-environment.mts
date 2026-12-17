@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { deploymentRuntimeEnvironment } from '../../../tooling/hep-deploy/deployment-environment.mts'
+import { taskTemporaryEnvironment } from './instance-compose.mts'
 import { declaredLaunchEnvironment, readSavedInstanceEnvironment, resolveLaunchEnvironment,
   retainedLaunchEnvironment } from './managed-launch-environment.mts'
 
@@ -45,6 +46,23 @@ test('启动子进程只从当前来源选择变量，并移除平台注入凭�
   const result = spawnSync(process.execPath, [entry, 'declared'], { encoding: 'utf8', env, input: JSON.stringify({ repository: root, contract }), timeout: 20_000 })
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), { LOCAL_LLM_API_KEY: 'retained-native', APP_LABEL: 'explicit' })
+})
+
+test('原生运行器使用编排挂载的 HOME、工作区与执行暂存', t => {
+  const root = repository(t), file = join(root, secret)
+  const temporary = '/work/project/.tmp/11111111-1111-4111-8111-111111111111'
+  const launch = { HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh', DSH_WORKSPACE_PATH: '/work/project',
+    DSH_PERMISSION_MODE: 'read-only', ...taskTemporaryEnvironment(temporary) }
+  const keys = Object.keys(launch)
+  writeFileSync(file, JSON.stringify({ ...Object.fromEntries(keys.map(name => [name, 'fixture-override'])), APP_LABEL: 'fixture' }))
+  const loader = fileURLToPath(new URL('./runtime-environment.mts', import.meta.url))
+  const selection = 'console.log(JSON.stringify(Object.fromEntries(' + JSON.stringify([...keys, 'APP_LABEL'])
+    + '.map(name => [name, process.env[name]]))))'
+  const result = spawnSync(process.execPath, [loader, '-e', selection], {
+    env: { ...launch, HEP_RUNTIME_ENVIRONMENT_FILE: file }, encoding: 'utf8', timeout: 10_000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), { ...launch, APP_LABEL: 'fixture' })
 })
 
 test('既有实例和首次启动共用固定仓库的部署配置，排除未声明环境', t => {

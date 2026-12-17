@@ -62,7 +62,8 @@ for (const projectWorkspaceReadOnly of [false, true]) {
     const taskTemporary = '/fixture/project-workspace/.tmp/' + task
     const guest = '/work/project/.tmp/' + task
     const extended = template.replace('    tmpfs:\n', '    tmpfs:\n      - /run:rw,nosuid\n')
-    const { dsh } = render({ template: extended, projectWorkspace: true, projectWorkspaceReadOnly, taskTemporary }).services
+    const { dsh } = render({ template: extended, projectWorkspace: true, projectWorkspaceReadOnly, taskTemporary,
+      runtimeEnvNames: ['TMPDIR', 'XDG_CACHE_HOME'] }).services
     assert.equal(dsh.working_dir, '/work/project')
     assert.equal(mount(dsh, '/work/project').read_only, projectWorkspaceReadOnly)
     assert.deepEqual(dsh.tmpfs, ['/run:rw,nosuid'])
@@ -73,6 +74,9 @@ for (const projectWorkspaceReadOnly of [false, true]) {
     const permission = projectWorkspaceReadOnly ? 'read-only' : 'workspace-write'
     assert.ok(dsh.environment.includes('DSH_PERMISSION_MODE=' + permission))
     assert.ok(['TMPDIR', 'TMP', 'TEMP'].every(name => dsh.environment.includes(name + '=' + guest)))
+    assert.deepEqual(dsh.environment.filter(name => name === 'XDG_CACHE_HOME' || name.startsWith('XDG_CACHE_HOME=')),
+      ['XDG_CACHE_HOME=' + guest + '/xdg-cache'])
+    assert.ok(!dsh.environment.includes('TMPDIR'))
     assert.ok(render().services.dsh.tmpfs.some(path => path.startsWith('/tmp:')))
   })
 }

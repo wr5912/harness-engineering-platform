@@ -21,4 +21,10 @@ if (process.env.HEP_RUNTIME_BIND_BRIDGE === '1') {
   if (!host) throw new Error('独立 Web 容器缺少可用的 bridge IPv4 地址')
   args.push('--host', host)
 }
-process.execve(process.execPath, [process.execPath, ...args], { ...process.env, ...environment })
+// 编排已绑定的 HOME、任务工作区和暂存路径优先于业务环境文件。
+const runtime = { ...process.env, ...environment }
+for (const name of ['HOME', 'DSH_HOME', 'DSH_WORKSPACE_PATH', 'DSH_PERMISSION_MODE', 'TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME']) {
+  const value = process.env[name]
+  if (value !== undefined) runtime[name] = value
+}
+process.execve(process.execPath, [process.execPath, ...args], runtime)

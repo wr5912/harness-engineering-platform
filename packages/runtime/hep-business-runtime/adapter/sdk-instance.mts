@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { runtimeComposeService, sdkComposeArgs, sdkLaunch } from './instance-compose.mts'
+import { runtimeComposeService, sdkComposeArgs, sdkLaunch, taskTemporaryEnvironment } from './instance-compose.mts'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { assertTemporaryFile, gcDirectory } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
@@ -258,7 +258,7 @@ const service = runtimeComposeService({
   ...sdkLaunch('/opt/dsh-adapter', '/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'),
   environment: { DSH_TELEMETRY_DISABLED: '1', HARNESS_SDK_OPTIONS: '/opt/harness-sdk/options.json', HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh',
     ...(readOnlyWorkspace ? { DSH_PERMISSION_MODE: 'read-only' } : {}),
-    ...(temporaryGuest ? { TMPDIR: temporaryGuest, TMP: temporaryGuest, TEMP: temporaryGuest } : {}) },
+    ...(temporaryGuest ? taskTemporaryEnvironment(temporaryGuest) : {}) },
   secrets: [environmentSecret], volumes,
   tmpfs: [
     ...(temporaryGuest ? [] : ['/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777']),

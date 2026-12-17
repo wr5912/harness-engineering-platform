@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { fallbackOriginField, fallbackVolumeReference, harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, webLaunch } from './instance-compose.mts'
+import { fallbackOriginField, fallbackVolumeReference, harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck,
+  runtimeComposeService, taskTemporaryEnvironment, webLaunch } from './instance-compose.mts'
 import { validateTrustedHost } from './managed-launch-request.mts'
 
 const require = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
@@ -118,8 +119,9 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   for (const mount of nativeHome?.mounts ?? []) service.volumes.push(binding(literal(mount.source), literal(mount.target)))
   if (!analysisWorkspace) for (const mount of options.dependencyMounts ?? []) service.volumes.push(binding(literal(mount.source), literal(mount.target)))
 
-  if (options.taskTemporary) {
-    const guest = projectWorkspacePath + '/.tmp/' + basename(options.taskTemporary)
+  const guest = options.taskTemporary && projectWorkspacePath + '/.tmp/' + basename(options.taskTemporary)
+  const temporaryEnvironment = guest ? taskTemporaryEnvironment(guest) : {}
+  if (guest && options.taskTemporary) {
     service.tmpfs = (service.tmpfs ?? []).filter((path: string) => path.split(':', 1)[0] !== '/tmp')
     const source = literal(options.taskTemporary)
     for (const target of ['/tmp', guest]) {
@@ -128,14 +130,14 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
     if (analysisWorkspace) {
       service.volumes.push(binding(literal(dirname(dirname(options.taskTemporary))), projectWorkspacePath))
     }
-    service.environment.push('TMPDIR=' + guest, 'TMP=' + guest, 'TEMP=' + guest)
+    service.environment.push(...Object.entries(temporaryEnvironment).map(([name, value]) => `${name}=${value}`))
   }
   service.environment.push('HARNESS_SITES_CONFIG=/opt/harness-config/sites.json')
   if (runtimeSecret) {
     delete service.env_file
     service.secrets = ['hep_runtime_environment']
     compose.secrets = { hep_runtime_environment: { file: './runtime-environment.secret.json' } }
-  } else service.environment.push(...new Set(options.runtimeEnvNames))
+  } else service.environment.push(...[...new Set(options.runtimeEnvNames)].filter(name => !Object.hasOwn(temporaryEnvironment, name)))
   if (analysisWorkspace) service.working_dir = analysisWorkspacePath
   else if (options.projectWorkspace) {
     service.volumes.push(binding('${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}', projectWorkspacePath, options.projectWorkspaceReadOnly === true))

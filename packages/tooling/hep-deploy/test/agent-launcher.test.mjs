@@ -177,6 +177,7 @@ function assertWorkspaceMounts(service, root, readOnly) {
   assert.equal(temporary[0].read_only, false)
   const guest = '/work/project/.tmp/' + id
   assert.deepEqual(['TMPDIR', 'TMP', 'TEMP'].map(key => service.environment[key]), [guest, guest, guest])
+  assert.equal(service.environment.XDG_CACHE_HOME, guest + '/xdg-cache')
   assert.ok(service.volumes.some(mount => mount.target === guest && mount.source === temporary[0].source && !mount.read_only))
   assert.equal(existsSync(join(root, 'state/project-workspace')), false)
   assert.equal(existsSync(join(root, 'state/home')), false)

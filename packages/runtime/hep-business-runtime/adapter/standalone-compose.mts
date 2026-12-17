@@ -1,7 +1,8 @@
 import { basename, join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
-import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, sdkLaunch, webLaunch } from './instance-compose.mts'
+import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, sdkLaunch,
+  taskTemporaryEnvironment, webLaunch } from './instance-compose.mts'
 import type { NativeStandalonePaths } from './standalone/source.mts'
 import type { projectSdkControl } from './sdk-control-profile.mts'
 import { standaloneSdkAdapterMount, standaloneSdkBootstrapFile, standaloneSdkProfileFiles } from './standalone-sdk-adapter.mts'
@@ -125,7 +126,7 @@ export function standaloneCompose(options: StandaloneLaunch, controlled?: Contro
     bind(join(home, 'standalone/presets'), '/opt/dsh-presets')]
   const taskMounts = [...baseMounts, ...harnessMounts]
   const temporary = options.taskTemporaryDirectory && join(projectWorkspacePath, '.tmp', basename(options.taskTemporaryDirectory))
-  const taskEnvironment = temporary ? { TMPDIR: temporary, TMP: temporary, TEMP: temporary } : {}
+  const taskEnvironment = temporary ? taskTemporaryEnvironment(temporary) : {}
   if (temporary && options.taskTemporaryDirectory) {
     taskMounts.push(bind(options.taskTemporaryDirectory, temporary, false), bind(options.taskTemporaryDirectory, '/tmp', false))
   }

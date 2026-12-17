@@ -6,6 +6,10 @@ export const projectWorkspacePath = '/work/project'
 export const fallbackOriginField = 'x-hep-trusted-fallback-origin'
 export const fallbackVolumeReference = '${DSH_FALLBACK_VOLUME:?镜像派生卷由启动器注入}'
 
+export function taskTemporaryEnvironment(directory: string) {
+  return { TMPDIR: directory, TMP: directory, TEMP: directory, XDG_CACHE_HOME: directory + '/xdg-cache' }
+}
+
 export function isLegacyFallbackVolume(project: string, key: string) {
   const origin = project + '-fallback'
   return key === origin || key.startsWith(origin + '-') && /^[0-9a-f]{12}$/.test(key.slice(origin.length + 1))
