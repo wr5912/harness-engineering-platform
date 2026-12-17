@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync, symlinkSync, readlinkSync } from 'node:fs'
+import fs, { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, rmSync, symlinkSync, readlinkSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { planMcpMigration, applyMcpMigration, migrateMcpForUpgrade, planIncrementalMcpUpgrade } from '../mcp-migrate.mts'
+import { planMcpMigration, applyMcpMigration, migrateMcpForUpgrade, planIncrementalMcpUpgrade, applyIncrementalMcpUpgrade } from '../mcp-migrate.mts'
+import { initializeTestWorkspace } from '../../../../tests/support/resilience-program.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'mcp-migrate-'))
@@ -100,6 +102,47 @@ test('整包升级在数据仓暂存随包管理文件，失败后原样恢复�
   migrateMcpForUpgrade({ programRoot, dataRoot }, root, environment)
   assert.equal(JSON.parse(readFileSync(manager)).publicationAuth.bearerToken, 'local-fixture')
   assert.deepEqual(readdirSync(join(dataRoot, '.tmp/work')), [])
+})
+
+test('增量升级回滚从数据仓暂存发布管理 Patch 与原有链接', async t => {
+  const installation = mkdtempSync(join(tmpdir(), 'mcp-rollback-'))
+  t.after(() => rmSync(installation, { recursive: true, force: true }))
+  const { program, data, home } = initializeTestWorkspace(installation)
+  const profile = 'profiles/harness-platform/cordis.patch.yml'
+  const projection = '.hep/state/mcp/cache/host/manager.json'
+  const patch = join(home, profile), link = join(data, projection)
+  for (const path of [patch, link]) mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(patch, 'original\n', { mode: 0o640 })
+  chmodSync(patch, 0o640)
+  symlinkSync('previous.json', link)
+
+  const destinations = new Map()
+  const original = { renameSync: fs.renameSync, linkSync: fs.linkSync }
+  t.after(() => { Object.assign(fs, original); syncBuiltinESMExports() })
+  for (const method of Object.keys(original)) {
+    fs[method] = (from, to) => {
+      if (to === patch || to === link) destinations.set(to, from)
+      return original[method](from, to)
+    }
+  }
+  syncBuiltinESMExports()
+  const plan = {
+    dataRoot: data,
+    files: [{ root: home, path: profile }, { root: data, path: projection }],
+    apply() {
+      writeFileSync(patch, 'updated\n')
+      chmodSync(patch, 0o600)
+      rmSync(link)
+    },
+  }
+  await assert.rejects(applyIncrementalMcpUpgrade(program, plan, () => { throw new Error('prepare failed') }), /prepare failed/)
+  assert.equal(readFileSync(patch, 'utf8'), 'original\n')
+  assert.equal(statSync(patch).mode & 0o777, 0o640)
+  assert.equal(readlinkSync(link), 'previous.json')
+  assert.equal(destinations.size, 2)
+  const staging = join(data, '.tmp/work')
+  for (const source of destinations.values()) assert.ok(source.startsWith(staging + '/'))
+  assert.deepEqual(readdirSync(staging), [])
 })
 
 test('随包管理文件不掩盖孤立旧凭据，整包与增量升级均拒绝写入', t => {

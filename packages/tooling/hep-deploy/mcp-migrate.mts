@@ -2,12 +2,13 @@ import { migrateNativeMcpHome } from './native-mcp-home.mts'
 import { createWorkspaceOperation, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, lchownSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lchownSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from './platform-lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { directoryAt, ensureDirectory, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
+import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { readCompositions } from '../../host/hep-mcp/contracts/composition-catalog.ts'
 import { mcpRuntimeCatalogPath } from '../../host/hep-mcp/contracts/runtime-catalog.ts'
 import { applyMcpSchemaMigration, convertLegacyMcpDocument, hasCanonicalMcpSchema, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
@@ -233,7 +234,7 @@ export function migrateMcpForUpgrade(options: Options, previousRoot: string, env
 }
 
 type UpgradeFile = { root: string; path: string }
-type UpgradeMigration = { files: UpgradeFile[]; apply: () => string | undefined }
+type UpgradeMigration = { dataRoot: string; files: UpgradeFile[]; apply: () => string | undefined }
   | { workspace: ReturnType<typeof planMcpMigration> }
 type UpgradeFileState = { uid: number; gid: number; mode: number; bytes: Buffer } | { uid: number; gid: number; target: string }
 
@@ -246,6 +247,7 @@ export function planIncrementalMcpUpgrade(options: Options, environment: NodeJS.
   if (hasMcpHomePatch(dataRoot, environment)) {
     const home = migrateNativeMcpHome({ ...options, dryRun: true }, environment)
     if (home.status === 'planned') return {
+      dataRoot,
       files: [...dataFiles([canonicalManager]), { root: managerHome(dataRoot, environment), path: 'profiles/harness-platform/cordis.patch.yml' }],
       apply: () => migrateNativeMcpHome(options, environment).receipt,
     }
@@ -256,7 +258,7 @@ export function planIncrementalMcpUpgrade(options: Options, environment: NodeJS.
     return { workspace: planMcpMigration(dataRoot) }
   }
   const schema = planMcpSchemaMigration(dataRoot)
-  return { files: dataFiles(mcpSchemaMigrationPaths(schema)), apply: () => applyMcpSchemaMigration(schema, programRoot) }
+  return { dataRoot, files: dataFiles(mcpSchemaMigrationPaths(schema)), apply: () => applyMcpSchemaMigration(schema, programRoot) }
 }
 
 function upgradeFileState({ root, path }: UpgradeFile): UpgradeFileState | undefined {
@@ -276,30 +278,35 @@ function sameUpgradeFile(left: UpgradeFileState | undefined, right: UpgradeFileS
     : 'target' in left && 'target' in right && left.target === right.target
 }
 
-function restoreUpgradeFile(file: UpgradeFile, before: UpgradeFileState | undefined, applied: UpgradeFileState | undefined) {
+function restoreUpgradeFile(dataRoot: string, file: UpgradeFile, before: UpgradeFileState | undefined, applied: UpgradeFileState | undefined) {
+  const verify = (current: UpgradeFileState | undefined) => {
+    if (!sameUpgradeFile(current, applied)) throw new Error(`MCP 升级后路径已变化，未覆盖：${file.path}`)
+  }
   const current = upgradeFileState(file), path = join(file.root, file.path)
   if (sameUpgradeFile(current, before)) return
-  if (!sameUpgradeFile(current, applied)) throw new Error(`MCP 升级后路径已变化，未覆盖：${file.path}`)
+  verify(current)
   if (!before) { rmSync(path); return }
-  const temporary = path + '.upgrade-' + randomUUID()
+  if ('bytes' in before) {
+    writeMigrationFile(dataRoot, path, before.bytes, before.mode, !current, () => verify(upgradeFileState(file)), before)
+    return
+  }
+  const staging = createWorkspaceOperation(dataRoot, 'mcp-rollback', dirname(path))
+  const temporary = join(staging, 'link')
   try {
-    if ('bytes' in before) {
-      writeFileSync(temporary, before.bytes, { flag: 'wx', mode: before.mode })
-      chmodSync(temporary, before.mode)
-    } else {
-      symlinkSync(before.target, temporary)
-    }
+    symlinkSync(before.target, temporary)
     const owner = lstatSync(temporary)
     if (owner.uid !== before.uid || owner.gid !== before.gid) lchownSync(temporary, before.uid, before.gid)
-    renameSync(temporary, path)
-  } finally { rmSync(temporary, { force: true }) }
+    verify(upgradeFileState(file))
+    if (current) renameSync(temporary, path)
+    else linkSync(temporary, path)
+  } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
-function restoreUpgradeFiles(files: UpgradeFile[], before: Array<UpgradeFileState | undefined>, applied?: Array<UpgradeFileState | undefined>) {
+function restoreUpgradeFiles(dataRoot: string, files: UpgradeFile[], before: Array<UpgradeFileState | undefined>, applied?: Array<UpgradeFileState | undefined>) {
   if (!applied) return []
   const failures: unknown[] = []
   for (const [index, file] of files.entries()) {
-    try { restoreUpgradeFile(file, before[index], applied[index]) }
+    try { restoreUpgradeFile(dataRoot, file, before[index], applied[index]) }
     catch (failure) { failures.push(failure) }
   }
   return failures
@@ -349,7 +356,7 @@ export async function applyIncrementalMcpUpgrade(programRoot: string, plan: Upgr
     save()
     return report
   } catch (error) {
-    const failures = restoreUpgradeFiles(plan.files, before, applied)
+    const failures = restoreUpgradeFiles(plan.dataRoot, plan.files, before, applied)
     report.status = failures.length || migrated && !applied ? 'recovery-required' : applied ? 'rolled-back' : 'migration-failed'
     save()
     const detail = error instanceof Error ? error.message : String(error)

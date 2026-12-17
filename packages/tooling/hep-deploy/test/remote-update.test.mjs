@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -12,6 +12,7 @@ import { applyUpdate, cancelPreparation, decodeUpdate, encodeUpdate, inspectUpda
 import { bundlePaths, deployToolDirectory, deployToolLayout } from '../bundle-layout.mts'
 import { platformBuildEntry } from '../build/platform-build-entry.mts'
 import migrationLayout from '../mcp-migration-layout.json' with { type: 'json' }
+import { initializeTestWorkspace } from '../../../../tests/support/resilience-program.mts'
 
 const gitEnvironmentKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_OPTIONAL_LOCKS']
 let gitEnvironment
@@ -44,13 +45,18 @@ function advanceRepositories(update) {
     repo.bundle = readFileSync(bundle).toString('base64')
   }
 }
-function fixture(t) {
+function fixture(t, { workspaceLayout = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'hep-update-test-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
-  mkdirSync(join(base, 'platform-manager-dsh-home'))
-  const target = { prefix: join(base, 'program'), dataRoot: join(base, 'data') }
+  const workspace = workspaceLayout ? initializeTestWorkspace(join(base, 'installation')) : undefined
+  if (!workspace) mkdirSync(join(base, 'platform-manager-dsh-home'))
+  const target = { prefix: workspace?.program ?? join(base, 'program'), dataRoot: workspace?.data ?? join(base, 'data') }
   const repositories = Object.values(target).map(root => {
-    mkdirSync(root); execFileSync('git', ['init', '-q', root]); writeFileSync(join(root, 'asset'), 'old')
+    if (!workspace) {
+      mkdirSync(root)
+      execFileSync('git', ['init', '-q', root])
+    }
+    writeFileSync(join(root, 'asset'), 'old')
     execFileSync('git', ['-C', root, 'add', '.'])
     execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'baseline'])
     const before = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD']).toString().trim()
@@ -58,7 +64,7 @@ function fixture(t) {
   })
   mkdirSync(join(target.prefix, '.hep/state'), { recursive: true })
   writeFileSync(join(target.prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, files: [], package: {}, data: {} }))
-  return { target, update: { repositories, artifacts: [] } }
+  return { base, workspace, target, update: { repositories, artifacts: [] } }
 }
 
 test('平台构建入口按所选快照声明选择，声明缺件不回退', t => {
@@ -268,9 +274,10 @@ test('增量核对只读 Git index，即使 Git 默认会刷新同内容文件�
   assert.equal(readFileSync(file, 'utf8'), 'old')
 })
 
-function localUpdateSources(target) {
+function localUpdateSources(target, sourcesRoot) {
+  if (sourcesRoot) mkdirSync(sourcesRoot)
   const sources = [target.prefix, target.dataRoot].map(root => {
-    const source = `${root}-source`
+    const source = sourcesRoot ? join(sourcesRoot, basename(root)) : `${root}-source`
     execFileSync('git', ['clone', '-q', root, source])
     writeFileSync(join(source, 'asset'), 'new')
     return source
@@ -386,8 +393,14 @@ if (action === 'serve') {
   return { start, cleanup, state }
 }
 
+function migrationActivationFixture(t) {
+  const { base, workspace, target } = fixture(t, { workspaceLayout: true })
+  const sources = localUpdateSources(target, join(base, 'sources'))
+  return { target, sources, service: installedActivation(target, sources[0]), managerHome: workspace.home }
+}
+
 test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件，同批次重试只迁移一次', t => {
-  const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target, sources[0])
+  const { target, sources, service } = migrationActivationFixture(t)
   const manager = join(target.dataRoot, 'mcp/manager.json')
   const sidecar = join(target.dataRoot, migrationLayout.sidecars.previous)
   const catalog = join(target.dataRoot, '.hep/state/mcp/cache/host/manager.json')
@@ -399,6 +412,8 @@ test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件
   writeFileSync(manager, original, { mode: 0o640 })
   writeFileSync(sidecar, credentials, { mode: 0o600 })
   writeFileSync(catalog, '{"prior":"projection"}\n', { mode: 0o640 })
+  chmodSync(manager, 0o640)
+  chmodSync(catalog, 0o640)
   service.start()
   try {
     const pid = JSON.parse(readFileSync(service.state)).pid
@@ -440,8 +455,8 @@ test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件
 })
 
 test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原生 Patch 与运行投影', t => {
-  const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target, sources[0])
-  const profile = join(dirname(target.dataRoot), 'platform-manager-dsh-home/profiles/harness-platform')
+  const { target, sources, service, managerHome } = migrationActivationFixture(t)
+  const profile = join(managerHome, 'profiles/harness-platform')
   const patch = join(profile, 'cordis.patch.yml'), manager = join(target.dataRoot, 'mcp/manager.json')
   const catalog = join(target.dataRoot, '.hep/state/mcp/cache/host/manager.json')
   const priorCatalog = '{"prior":"projection"}\n', remaining = '- id: existing-plugin\n  config: {enabled: true}\n'
@@ -450,6 +465,7 @@ test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原�
   mkdirSync(profile, { recursive: true })
   mkdirSync(dirname(catalog), { recursive: true })
   writeFileSync(patch, original, { mode: 0o640 })
+  chmodSync(patch, 0o640)
   writeFileSync(catalog, priorCatalog)
   const interrupt = join(target.prefix, 'interrupt-prepare')
   writeFileSync(interrupt, '')
@@ -469,7 +485,7 @@ test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原�
 })
 
 test('增量激活联动迁移旧 MCP 分组与编排目录，失败保留原工作区登记', t => {
-  const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target, sources[0])
+  const { target, sources, service } = migrationActivationFixture(t)
   const root = target.dataRoot
   const put = (path, value) => writeFileSync(join(root, path), JSON.stringify(value))
   mkdirSync(join(root, 'config'), { recursive: true })
