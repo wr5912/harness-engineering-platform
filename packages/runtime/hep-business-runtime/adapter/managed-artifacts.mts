@@ -1,7 +1,8 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
-import { workspaceLocalRelativePath, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { chmodSync, cpSync, existsSync, lstatSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { workspaceLocalRelativePath } from '../../../host/hep-context/contracts/paths.ts'
+import { publishStagedDirectory } from '../../../host/hep-context/contracts/migration-file.ts'
 import { businessArtifacts, copyBusinessArtifact, inspectBusinessArtifact } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { managedBusinessOutputs } from '@harness-engineering-platform/hep-deploy/business-build'
 import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '@harness-engineering-platform/hep-deploy/manifest'
@@ -56,26 +57,14 @@ export function prepareManagedMount(candidate: string, dataRoot: string, dryRun 
   entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
   const digest = sha256Text(JSON.stringify(entries))
   const target = dataPath(dataRoot, `${managedProjectionDirectory}/${digest}`)
-  if (lstatSync(target, { throwIfNoEntry: false })) {
-    assertProjection(target, entries)
-    return { managed: target }
-  }
-  mkdirSync(dirname(target), { recursive: true })
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-managed-artifacts-'))
-  try {
+  publishStagedDirectory(dataRoot, target, 'managed-projection', temporary => {
     cpSync(managed, temporary, { recursive: true, filter: source => source === managed
       || !managedProjectionExcluded.includes(basename(source)) && !payloads.has(source.slice(managed.length + 1)) })
     for (const [path, artifact] of payloads) {
       const destination = dataPath(temporary, path)
       copyBusinessArtifact({ path, sha256: artifact.sha256, inline: destination }, artifact.sourcePath, destination, 0o644, temporary)
     }
-    assertProjection(temporary, entries)
     chmodSync(temporary, 0o755)
-    try { renameSync(temporary, target) }
-    catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
-      assertProjection(target, entries)
-    }
-    return { managed: target }
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  }, directory => assertProjection(directory, entries))
+  return { managed: target }
 }

@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, watch, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import {
@@ -15,7 +15,7 @@ import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, clea
 import { allocateDshWork } from '../dsh/scratch.mts'
 import { pack } from '../pack.mts'
 import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
-import { publishStagedFile, withPublicationScratch, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { publishStagedDirectory, publishStagedFile, withPublicationScratch, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
@@ -111,6 +111,38 @@ test('同盘原子发布拒绝符号链接、跨盘及并发抢先占用', t => 
     assert.notEqual(statSync(scratch).dev, statSync('/proc').dev)
     assert.throws(() => publishStagedFile(scratch, '/proc/hep-fixture', () => assert.fail(), () => assert.fail()), /同一文件系统/)
   })
+  assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
+})
+
+test('目录仅从数据仓登记的暂存发布，失败不暴露内容并保留先发布的正式目录', t => {
+  const root = workspace(t), data = join(root, contract.repositories.data)
+  const target = join(data, '.hep/state/artifacts/fixture')
+  const validate = path => assert.equal(readFileSync(join(path, 'value'), 'utf8'), '制品')
+  const prepare = path => {
+    const stage = dirname(path)
+    assert.equal(dirname(stage), join(data, '.tmp/work'))
+    assert.deepEqual(inspectTemporaryRegistration(root, relative(root, stage)).command, { pid: process.pid, running: true })
+    assert.equal(existsSync(target), false)
+    writeFileSync(join(path, 'value'), '制品')
+  }
+  assert.throws(() => publishStagedDirectory(data, join(data, '.hep/undeclared'), 'projection',
+    () => assert.fail(), () => assert.fail()), /目录未在工作区合同登记/)
+  assert.throws(() => publishStagedDirectory(data, target, 'projection', prepare,
+    () => { throw new Error('制品校验失败') }), /制品校验失败/)
+  assert.equal(existsSync(target), false)
+  publishStagedDirectory(data, target, 'projection', prepare, validate)
+  validate(target)
+
+  rmSync(target, { recursive: true })
+  let winner
+  publishStagedDirectory(data, target, 'projection', path => {
+    prepare(path)
+    mkdirSync(target)
+    writeFileSync(join(target, 'value'), '制品')
+    winner = lstatSync(target).ino
+  }, validate)
+  assert.equal(lstatSync(target).ino, winner)
+  publishStagedDirectory(data, target, 'projection', () => assert.fail(), validate)
   assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
 })
 
@@ -426,6 +458,35 @@ test('命令暂存按进程身份跟踪，终止后先记录保留期再由定�
   assert.ok(existsSync(retained))
   assert.equal(existsSync(directory), false)
   assert.equal(existsSync(recordFile), false)
+})
+
+test('定期 GC 只清理数据仓 Runtime 暂存中合同规定的终端链接', t => {
+  const root = workspace(t), now = Date.now() + 8 * 86_400_000
+  const rule = contract.gc.runtimeBundleLink
+  const protectedFile = join(root, 'protected.txt')
+  writeFileSync(protectedFile, '保留')
+  const stage = (owner, target) => {
+    const path = allocateCommandTemporaryDirectory(root, join(root, owner), process.pid)
+    mkdirSync(join(path, rule.directory))
+    symlinkSync(target, join(path, rule.directory, rule.name))
+    const key = relative(root, path)
+    trackGcDirectory(root, key, { state: 'terminal', references: [] })
+    return key
+  }
+  const valid = stage(contract.repositories.data, rule.target)
+  const wrongTarget = stage(contract.repositories.data, protectedFile)
+  const wrongOwner = stage(contract.repositories.program, rule.target)
+  const inspectOccupancy = () => () => false
+  const preview = cleanTmp(root, { now, inspectOccupancy })
+  assert.deepEqual(preview.candidates.map(item => item.path), [valid])
+  const result = cleanTmp(root, { now, inspectOccupancy, apply: true, automatic: true })
+  assert.deepEqual(result.removed, [valid])
+  assert.equal(existsSync(join(root, valid)), false)
+  for (const path of [wrongTarget, wrongOwner]) {
+    assert.equal(result.skipReasons[path], 'unsafe_tree')
+    assert.equal(lstatSync(join(root, path, rule.directory, rule.name)).isSymbolicLink(), true)
+  }
+  assert.equal(readFileSync(protectedFile, 'utf8'), '保留')
 })
 
 test('托管与独立 SDK 被强制终止后，挂载解除前保留两处登记暂存', async t => {

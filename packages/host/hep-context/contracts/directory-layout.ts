@@ -44,6 +44,7 @@ type LayoutContract = {
     temporary: GcRuleDefinition[]
     stagingDirectories: Record<string, string>
     receiptDirectories: Record<string, string>
+    runtimeBundleLink: { directory: string; name: string; target: string }
   }
 }
 type WorkspaceSeed = { seed?: string }

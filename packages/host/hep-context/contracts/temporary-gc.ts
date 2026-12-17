@@ -190,6 +190,12 @@ function managedSdkSocket(root: string, child: string, entry: Stats) {
   return commandName.test(basename(root)) && child === 'sdk-control/control.sock' && entry.isSocket() && (entry.mode & 0o077) === 0
 }
 
+function managedRuntimeBundleLink(root: string, child: string, path: string, entry: Stats) {
+  const { directory, name, target } = contract.gc.runtimeBundleLink
+  return entry.isSymbolicLink() && child === join(directory, name) && commandName.test(basename(root))
+    && dirname(root).endsWith('/' + contract.repositories.data + '/.tmp/work') && readlinkSync(path) === target
+}
+
 /** 逐层以目录句柄检查，不跟随用户工作区内的链接。 */
 function snapshot(path: string): ObservedTarget | undefined {
   const top = stat(path)
@@ -201,7 +207,7 @@ function snapshot(path: string): ObservedTarget | undefined {
   function visit(child: string, current: string, entry?: Stats): StorageTree | undefined {
     const name = basename(child || path)
     if (!entry || name === '.git' || entry.dev !== device) return undefined
-    const terminal = entry.isFile() || managedSdkSocket(path, child, entry)
+    const terminal = entry.isFile() || managedSdkSocket(path, child, entry) || managedRuntimeBundleLink(path, child, current, entry)
     if (terminal ? entry.nlink !== 1 : !entry.isDirectory()) return undefined
     modifiedAt = Math.max(modifiedAt, entry.mtimeMs)
     const key = fingerprint(entry)

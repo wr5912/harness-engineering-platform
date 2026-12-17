@@ -1,15 +1,17 @@
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { collectEntries, sha256File, sha256Text, verifyEntries, type FileEntry } from '@harness-engineering-platform/hep-deploy/manifest'
 import { copyBusinessArtifact } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { runtimeBundleDirectory, runtimePackageSourceContract } from './instance-assets.ts'
 import { dataPath } from '../../../host/hep-assets/contracts/asset-files.ts'
-import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { publishStagedDirectory } from '../../../host/hep-context/contracts/migration-file.ts'
 import { businessRuntimePackages, nativeBusinessRuntimeEntry } from '../contracts/boot.ts'
 import { businessRuntimeV1PackageFiles } from './runtime-package-layout.mts'
 
-const imageModules = '/opt/dsh-standalone/dependencies/node_modules'
-const imageModulesEntry: FileEntry = { path: 'node_modules', type: 'symlink', target: imageModules }
+const moduleLink = contract.gc.runtimeBundleLink
+const imageModules = moduleLink.target
+const imageModulesEntry: FileEntry = { path: moduleLink.name, type: 'symlink', target: imageModules }
 const packageFiles = {
   host: ['package.json', 'dist/runtime.js'],
   control: ['package.json', 'dist/contracts.js', 'dist/core.js', 'dist/dsh-adapter.js', 'dist/runtime.js'],
@@ -127,9 +129,7 @@ export function restoreManagedRuntimeLinks(dataRoot: string, digests: string[]) 
 }
 
 function publishBundle(dataRoot: string, root: string, entries: FileEntry[], sources: Map<string, string>, verify: (directory: string) => void) {
-  mkdirSync(dirname(root), { recursive: true })
-  const stage = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-runtime-bundle-'))
-  try {
+  publishStagedDirectory(dataRoot, root, moduleLink.directory, stage => {
     for (const entry of entries) {
       const target = join(stage, entry.path)
       const parents = entry.path.split('/').slice(0, -1)
@@ -139,13 +139,7 @@ function publishBundle(dataRoot: string, root: string, entries: FileEntry[], sou
       else copyBusinessArtifact({ path: entry.path, inline: target, sha256: entry.sha256! }, sources.get(entry.path)!, target, 0o644, stage)
     }
     chmodSync(stage, 0o755)
-    verify(stage)
-    try { renameSync(stage, root) }
-    catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
-      verify(root)
-    }
-  } finally { rmSync(stage, { recursive: true, force: true }) }
+  }, verify)
 }
 
 export function bindRuntimeBundle(dataRoot: string, pluginRoot: string, selection: { control: boolean; feedback: boolean; mcp: boolean },

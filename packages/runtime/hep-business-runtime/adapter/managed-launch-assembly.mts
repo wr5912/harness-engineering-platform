@@ -1,8 +1,9 @@
-import { assertDurableRuntimePaths, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { assertDurableRuntimePaths } from '../../../host/hep-context/contracts/paths.ts'
+import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
 import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
-import { lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { lchownSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
@@ -307,7 +308,8 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
   signal?.throwIfAborted()
   assertPreparedManagedWeb(program)
   const home = currentLaunchInput(program, input)
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(input.repository, 'work'), 'operation-dsh-dev-preflight-'))
+  const scratch = allocatePublicationScratch(input.repository)
+  const temporary = scratch.path
   try {
     const { contract, business, localRoutes, compose } = buildLaunchArtifacts(program, input, temporary, home, true)
     if (business) writeFileSync(join(temporary, 'business.patch.yml'), business.patch, { mode: 0o600 })
@@ -319,7 +321,7 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
     }
     await preflightManagedLaunchCompose({ ...input, program, imageId: input.imageId ?? undefined, analysis: input.analysis ?? undefined,
       contract: { ...contract, image: contract.image ?? {} }, patchDirectory: temporary, pluginModules: input.pluginNodeModules, resolvedEnvironment }, signal)
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  } finally { scratch.close() }
 }
 
 export function materializeManagedInstance(program: string, input: ManagedLaunchAssemblyInput) {

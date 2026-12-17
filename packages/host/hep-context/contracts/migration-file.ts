@@ -93,6 +93,49 @@ export function publishStagedFile<T>(staging: string, path: string, prepare: (fi
   return publishInDirectory(directory, resolve(path), prepare, publish)
 }
 
+function verifyPublishedDirectory(path: string, verify: (directory: string) => void) {
+  const entry = lstatSync(path, { throwIfNoEntry: false })
+  if (!entry) return false
+  if (!entry.isDirectory()) throw new Error('发布位置须为实体目录：' + path)
+  verify(path)
+  return true
+}
+
+function renamePreparedDirectory(staged: string, published: string, verify: (directory: string) => void) {
+  if (verifyPublishedDirectory(published, verify)) return
+  try { renameSync(staged, published) }
+  catch (error) {
+    if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')
+      || !verifyPublishedDirectory(published, verify)) throw error
+  }
+}
+
+/** 发布按摘要命名的目录，保留并复核同批先发布的制品。租约目录始终留在 .tmp。 */
+export function publishStagedDirectory(owner: string, path: string, name: string, prepare: (directory: string) => void,
+  verify: (directory: string) => void) {
+  if (!/^[a-z][a-z0-9-]*$/u.test(name)) throw new Error('目录发布暂存名称无效')
+  const target = resolve(path), parent = dirname(target), filename = basename(target)
+  const workspace = workspaceForOwner(resolve(owner))
+  if (workspace && !isCoveredByLayout(relative(workspace, target))) throw new Error('发布目标的目录未在工作区合同登记：' + target)
+  ensurePublicationParent(target, owner)
+  if (verifyPublishedDirectory(target, verify)) return
+  withPublicationScratch(owner, stage => {
+    const directory = join(stage, name)
+    withPhysicalDirectory(parent, output => withPhysicalDirectory(stage, scratch => {
+      if (statSync(scratch).dev !== statSync(output).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+      const staged = join(scratch, name), published = join(output, filename)
+      mkdirSync(staged, { mode: 0o700 })
+      const initial = lstatSync(staged)
+      prepare(directory)
+      verify(directory)
+      const current = lstatSync(staged)
+      if (!current.isDirectory() || current.ino !== initial.ino || current.dev !== initial.dev
+        || realpathSync(output) !== parent || realpathSync(scratch) !== stage) throw new Error('发布目录或暂存目录已变化：' + target)
+      renamePreparedDirectory(staged, published, verify)
+    }))
+  })
+}
+
 export function writeMigrationFile(scratchRoot: string, path: string, payload: string | Buffer, mode = 0o600, create = false,
   beforePublish?: (target: string) => void, owner?: Owner) {
   withPublicationScratch(scratchRoot, staging => publishStagedFile(staging, path, temporary => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,7 +9,8 @@ import {
   runtimeBundleRoot, stageManagedRuntimeLinks, verifiedRuntimeBundleRoot,
 } from '../../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { nativeBusinessRuntimeEntry } from '../../../runtime/hep-business-runtime/contracts/boot.ts'
-import { bundlePaths } from '../bundle-layout.mts'
+import { inspectLayout, requireLayoutIdentity } from '@harness-engineering-platform/hep-context/directory-layout'
+import { bundlePaths, deployToolDirectory, deployToolLayout } from '../bundle-layout.mts'
 import { copyTree, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, readManifest, sha256Text, verifyEntries, writeManifest } from '../manifest.mts'
 
@@ -29,8 +30,9 @@ function fixture(t, count = 0) {
   const data = join(root, 'source-data')
   const staging = join(root, 'staging')
   const stagedData = join(staging, bundlePaths.data)
-  write(join(data, 'records/entry.txt'), 'fixture\n')
-  symlinkSync('entry.txt', join(data, 'records/alias'))
+  const evidence = join(data, 'evolution/evidence/transport-fixture')
+  write(join(evidence, 'entry.txt'), 'fixture\n')
+  symlinkSync('entry.txt', join(evidence, 'alias'))
   const plugin = join(root, 'plugin')
   write(join(plugin, 'business/runtime-layout.json'), '{"schemaVersion":1,"layout":"independent-packages"}\n')
   write(join(plugin, businessRuntimeManifest(nativeBusinessRuntimeEntry)), '{"type":"module"}\n')
@@ -42,19 +44,44 @@ function fixture(t, count = 0) {
   return { root, data, staging, stagedData, digests }
 }
 
-function packageMedia(staging, archive, managedRuntimeBundles) {
+function packageMedia(staging, archive, managedRuntimeBundles, repositories) {
   const address = join(staging, bundlePaths.manifest)
   mkdirSync(dirname(address), { recursive: true })
+  const program = repositories?.find(item => item.name === 'program')
+  const data = repositories?.find(item => item.name === 'data')
   writeManifest(address, {
     schemaVersion: 1,
-    package: { name: 'fixture', version: '0.0.0', commit: '0'.repeat(40), dirty: false, arch: 'amd64', createdAt: '2026-12-09T00:00:00.000Z' },
-    source: { home: '/fixture/home', programRoot: '/fixture/program' },
+    package: { name: 'fixture', version: '0.0.0', commit: program?.commit ?? '0'.repeat(40), dirty: false, arch: 'amd64',
+      createdAt: '2026-12-09T00:00:00.000Z', ...(program && { deployLayout: deployToolLayout }) },
+    source: { home: '/fixture/home', programRoot: '/fixture/program',
+      ...(program && { programOrigin: program.origin, dataOrigin: data.origin }) },
     files: collectEntries(staging),
     runtime: {},
-    data: { sensitive: false },
+    data: { sensitive: false, ...(data && { commit: data.commit }) },
+    ...(repositories && { workspace: { sourceRoot: '/fixture', repositories: repositories.filter(item => item !== program && item !== data) } }),
     ...(managedRuntimeBundles?.length ? { managedRuntimeBundles } : {}),
   })
   zipCreate(staging, archive)
+}
+
+function installRepositories(root, staging) {
+  const directory = join(staging, bundlePaths.repositories)
+  mkdirSync(directory, { recursive: true })
+  write(join(staging, 'manager-workspace/.manager-workspace'), '')
+  return [['control', '.'], ['program', bundlePaths.program], ['data', bundlePaths.data],
+    ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]].map(([name, path]) => {
+    const source = join(root, 'source-git', name)
+    const origin = 'https://example.invalid/runtime-transport/' + name + '.git'
+    write(join(source, 'README.md'), name + '\n')
+    mkdirSync(join(staging, path), { recursive: true })
+    const git = (...args) => execFileSync('git', ['-C', source, '-c', 'init.templateDir=', '-c', 'user.name=Fixture',
+      '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' }).trim()
+    git('init', '-q', '-b', 'main')
+    git('add', 'README.md')
+    git('commit', '-qm', '安装测试仓库')
+    git('bundle', 'create', join(directory, name + '.bundle'), 'HEAD', 'main')
+    return { name, path, origin, commit: git('rev-parse', 'HEAD') }
+  })
 }
 
 test('正式 ZIP 暂存三个固定 Runtime 并在安装副本恢复原摘要和容器链接', t => {
@@ -98,25 +125,36 @@ test('正式安装入口从 ZIP 读取名单，只在目标恢复 Runtime 链接
   write(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-transport-fixture"}\n')
   const sourceEntries = collectEntries(data)
   copyTree(data, stagedData)
-  write(join(staging, bundlePaths.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'),
+  const deployment = join(staging, bundlePaths.program, deployToolDirectory)
+  write(join(deployment, 'cli.mts'), '')
+  write(join(deployment, 'install.sh'), '')
+  write(join(deployment, 'package.json'), '{"name":"@harness-engineering-platform/hep-deploy"}')
+  write(join(deployment, 'platform-support/plugin/package.json'),
     '{"peerDependencies":{"@deepseek-ai/dsh-client-connection":"fixture-runtime"}}\n')
-  for (const file of ['node/bin/node', 'pnpm/bin/pnpm', 'git/git', 'python/bin/python3']) {
+  for (const file of ['node/bin/node', 'pnpm/bin/pnpm', 'python/bin/python3']) {
     write(join(staging, bundlePaths.offline, file), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n', 0o755)
   }
+  write(join(staging, bundlePaths.offline, 'git/git'), '#!/bin/sh\nexec /usr/bin/git "$@"\n', 0o755)
   write(join(staging, bundlePaths.offline, 'dsh/apps/cli/lib/bin.js'), '')
   const archive = join(root, 'install.zip')
   const media = join(root, 'extracted')
-  packageMedia(staging, archive, stageManagedRuntimeLinks(stagedData))
+  const repositories = installRepositories(root, staging)
+  packageMedia(staging, archive, stageManagedRuntimeLinks(stagedData), repositories)
   zipExtract(archive, media)
   const extractedEntries = collectEntries(media)
 
-  const prefix = join(root, 'installed-program')
-  const dataRoot = join(root, 'installed-data')
+  const workspace = join(root, 'installed')
+  const prefix = join(workspace, bundlePaths.program)
+  const dataRoot = join(workspace, bundlePaths.data)
   const fixtureHome = join(root, 'home')
   const guardedBin = join(root, 'guarded-bin')
   const dockerMarker = join(root, 'unexpected-docker')
   mkdirSync(fixtureHome)
-  write(join(guardedBin, 'docker'), `#!/bin/sh\nprintf "%s\\n" docker > "${dockerMarker}"\nexit 91\n`, 0o755)
+  write(join(guardedBin, 'docker'), `#!/bin/sh
+if [ "$*" = 'ps -aq' ]; then exit 0; fi
+printf '%s\\n' "$*" > "${dockerMarker}"
+exit 91
+`, 0o755)
   const options = { bundleRoot: media, prefix, dataRoot, deferLocator: true, skipImage: true,
     skipPrepare: true, start: false, dryRun: false, json: true }
   const installer = new URL('../install.mts', import.meta.url).href
@@ -133,6 +171,9 @@ test('正式安装入口从 ZIP 读取名单，只在目标恢复 Runtime 链接
   assert.equal(report.status, 'installed')
   assert.equal(report.prefix, prefix)
   assert.equal(report.dataRoot, dataRoot)
+  assert.equal(report.repositories.length, 5)
+  assert.equal(requireLayoutIdentity(workspace), workspace)
+  assert.deepEqual(inspectLayout(workspace).issues, [])
   assert.equal(report.prepare, 'skipped')
   assert.equal(report.autostart, 'skipped')
   assert.equal(stat(dockerMarker), undefined)
