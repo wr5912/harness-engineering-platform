@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import test from 'node:test'
+import { contract, gcDirectory, initInstanceWorkspace, inspectLayout } from '@harness-engineering-platform/hep-context/directory-layout'
 import { dockerCommands, installInstanceIoFixture } from './fixtures/managed-instance.mts'
 
 const program = resolve(import.meta.dirname, '../../../..')
@@ -75,21 +76,32 @@ switch (args[0]) {
 `
 }
 
-function fixture(t, { named = false, pg = false, docker = {} } = {}) {
+function fixture(t, { named = false, pg = false, docker = {}, fullLayout = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-adopt-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const data = join(root, 'data'), dir = join(data, '.hep/state/instances', name), binary = join(root, 'bin')
+  const control = join(root, 'hep-lab')
+  const data = fullLayout ? join(control, contract.repositories.data) : join(root, 'data')
+  const dir = join(data, '.hep/state/instances', name), binary = join(root, 'bin')
+  const backups = join(data, '.hep/state/backups/instance-adoptions')
   const authority = join(root, 'program')
   const state = join(root, 'docker.json'), log = join(root, 'docker.jsonl'), home = join(dir, 'dsh-home')
   const record = join(dir, 'instance.json'), compose = join(dir, 'compose.yaml')
-  mkdirSync(dir, { recursive: true })
+  if (fullLayout) {
+    for (const path of Object.values(contract.repositories)) {
+      const repository = join(control, path)
+      mkdirSync(repository, { recursive: true })
+      execFileSync('git', ['-C', repository, '-c', 'init.templateDir=', 'init', '-q'])
+    }
+    writeFileSync(join(control, 'manager-workspace/.manager-workspace'), '')
+    initInstanceWorkspace(control, name)
+  } else mkdirSync(dir, { recursive: true })
   mkdirSync(binary)
   installInstanceIoFixture(authority, pg)
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   writeFileSync(record, JSON.stringify({ name, source_id: 'business:neutral-fixture', asset_root: data, project: old,
     container_name: name, port: 31889, image_id: image, ...(named ? {} : { home_directory: home }), mounts: {} }), { mode: 0o600 })
   if (!named) {
-    mkdirSync(home)
+    mkdirSync(home, { recursive: true })
     writeFileSync(join(home, 'saved-session'), '保留原会话和原路径')
   }
   const fallback = `${old}-fallback-${'a'.repeat(12)}`
@@ -111,21 +123,23 @@ function fixture(t, { named = false, pg = false, docker = {} } = {}) {
     if (result.error) throw result.error
     return { ...result, value: result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
   }
-  return { root, data, dir, home, record, compose, state, call, commands: () => dockerCommands(log) }
+  return { root, control, data, dir, backups, home, record, compose, state, call, commands: () => dockerCommands(log) }
 }
 
 test('公开 Node adopt 无 Python 完成只读预览、原地采用、原字节备份和幂等查询', t => {
-  const f = fixture(t)
+  const f = fixture(t, { fullLayout: true })
   const original = [readFileSync(f.compose), readFileSync(f.record)]
   const planned = f.call()
   assert.equal(planned.status, 0, planned.stderr)
   assert.deepEqual(planned.value, { name, previousProject: old, project, homeVolume: null, homeDirectory: f.home, status: 'planned' })
   assert.deepEqual(f.commands().map(args => args[0]), ['ps'])
-  assert.deepEqual(readdirSync(f.dir).sort(), ['compose.yaml', 'dsh-home', 'instance.json'])
+  assert.deepEqual(readdirSync(f.dir).sort(), ['compose.yaml', 'dsh-home', 'instance.json', 'project-workspace'])
+  assert.equal(existsSync(f.backups), false)
   assert.deepEqual([readFileSync(f.compose), readFileSync(f.record)], original)
   const apply = f.call('--apply')
   assert.equal(apply.status, 0, apply.stderr)
   assert.equal(apply.value.status, 'adopted')
+  assert.equal(dirname(apply.value.backup), f.backups)
   assert.deepEqual([readFileSync(join(apply.value.backup, 'compose.yaml')), readFileSync(join(apply.value.backup, 'instance.json'))], original)
   assert.deepEqual(readdirSync(apply.value.backup).sort(), ['compose.yaml', 'instance.json'])
   assert.equal(read(f.record).port, 31889)
@@ -138,6 +152,11 @@ test('公开 Node adopt 无 Python 完成只读预览、原地采用、原字节
   const count = f.commands().length
   assert.deepEqual(f.call('--apply').value, { name, project, status: 'already-adopted' })
   assert.equal(f.commands().length, count)
+  assert.deepEqual(inspectLayout(f.control).issues, [])
+  assert.throws(() => gcDirectory(f.control, relative(f.control, apply.value.backup)), /不属于定期 GC 范围/)
+  const extra = join(apply.value.backup, 'extra')
+  mkdirSync(extra)
+  assert.deepEqual(inspectLayout(f.control).issues.map(({ code, path }) => [code, path]), [['undeclared_directory', relative(f.control, extra)]])
 })
 
 test('已停止的旧命名 HOME 按实际容器和不可变镜像复制，私有 Compose 重写只指向新卷', t => {
@@ -183,7 +202,7 @@ test('采用先拒绝 PG、运行容器、外部归属以及不明 Compose 卷',
     assert.match(result.stderr, error)
     if (options.pg) assert.deepEqual(f.commands(), [])
     assert.ok(!f.commands().some(args => args[0] === 'run' || args.includes('down') || args.includes('create')))
-    assert.ok(!readdirSync(f.dir).some(path => path.startsWith('resource-adoption-')))
+    assert.equal(existsSync(f.backups), false)
   })
   await t.test('自定义持久卷保留原声明', t => {
     const f = fixture(t)
@@ -211,8 +230,9 @@ test('采用活动期间失败保留原字节，补偿仅回收本次确认且�
     assert.equal(readFileSync(f.record, 'utf8'), original[1] + (docker.concurrentManifest || docker.concurrentOnDown ? '\n' : ''))
     assert.equal(read(f.state).originalHome, true)
     assert.equal(Boolean(read(f.state).created), volumeKept)
-    const backup = readdirSync(f.dir).find(path => path.startsWith('resource-adoption-'))
-    assert.deepEqual(readdirSync(join(f.dir, backup)).sort(), ['compose.yaml', 'instance.json'])
+    const [backup, extra] = readdirSync(f.backups)
+    assert.equal(extra, undefined)
+    assert.deepEqual(readdirSync(join(f.backups, backup)).sort(), ['compose.yaml', 'instance.json'])
     assert.ok(!f.commands().some(args => args[0] === 'volume' && args[1] === 'rm' && args[2] !== newHome))
     if (!docker.downFails && !docker.concurrentOnDown) assert.ok(!f.commands().some(args => args.includes('down')))
   })

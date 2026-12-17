@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
-import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
-import { createWorkspaceOperation, platformServiceRoot, resolveWorkspaceLocation } from '../../../host/hep-context/contracts/paths.ts'
+import { allocatePublicationScratch, publishStagedDirectory, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { pendingInstanceDelete } from '../../../host/hep-instances/contracts/business-instance.ts'
 import { InstanceRegistry, workspaceDescriptor } from './evaluation-workspace.mts'
 import { composeArguments } from './instance-execution.mts'
@@ -112,11 +112,20 @@ async function resolveAdoption(programRoot: string, dataRoot: string, name: stri
 }
 
 function saveAdoptionBackup(data: Adoption) {
-  const backup = mkdtempSync(join(data.target.directory, 'resource-adoption-'))
-  for (const snapshot of [data.compose, data.record]) {
-    writeMigrationFile(data.target.dataRoot, join(backup, basename(snapshot.path)), snapshot.bytes, 0o600, true,
-      () => assertUnchanged(snapshot))
-  }
+  const root = data.target.dataRoot
+  const backup = workspaceLocalPath(root, 'backups', 'instance-adoptions', randomUUID())
+  const files = [['compose.yaml', data.compose], ['instance.json', data.record]] as const
+  publishStagedDirectory(root, backup, 'instance-adoption', temporary => {
+    for (const [name, snapshot] of files) {
+      assertUnchanged(snapshot)
+      writeFileSync(join(temporary, name), snapshot.bytes, { mode: 0o600, flag: 'wx' })
+    }
+  }, directory => {
+    for (const [name, snapshot] of files) {
+      const file = readAdoptionFile(join(directory, name))
+      if (file.mode !== 0o600 || !file.bytes.equals(snapshot.bytes)) throw new Error('接管备份内容或权限不符：' + name)
+    }
+  })
   return backup
 }
 
@@ -155,7 +164,7 @@ async function applyAdoption(programRoot: string, data: Adoption, signal: AbortS
   const backup = saveAdoptionBackup(data)
   const manifest = { ...target.manifest, project, workspace_id: workspace, container_name: project + '-dsh' }
   const payload = fileJson(rendered.compose)
-  const staging = createWorkspaceOperation(target.dataRoot, 'adopt-compose'), file = join(staging, 'compose.new.json')
+  const scratch = allocatePublicationScratch(target.dataRoot), file = join(scratch.path, 'compose.new.json')
   let copying = false, unloading = false
   try {
     writeFileSync(file, payload, { mode: 0o600, flag: 'wx' })
@@ -174,7 +183,7 @@ async function applyAdoption(programRoot: string, data: Adoption, signal: AbortS
       catch (cleanup) { throw new Error(`迁移未完成，请按备份 ${backup} 确认 HOME。${(error as Error).message}；${(cleanup as Error).message}`) }
     }
     throw new Error(`迁移未完成，旧配置保留于 ${backup}。${(error as Error).message}`)
-  } finally { rmSync(staging, { recursive: true, force: true }) }
+  } finally { scratch.close() }
   return { status: 'adopted', backup, ...(copy ? { copiedHomeVolume: copy.target } : {}) }
 }
 

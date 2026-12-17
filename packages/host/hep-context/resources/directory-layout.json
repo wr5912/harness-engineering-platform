@@ -152,6 +152,7 @@
         ".hep/state/credentials": "平台账号及本机凭据"
       },
       "directories": [
+        ".hep/state/backups/instance-adoptions/<UUID>",
         ".hep/state/evaluation-jobs",
         ".hep/state/evaluation-staging",
         ".hep/state/gc-runs",
@@ -165,6 +166,8 @@
         ".hep/state/platform-service/operation.lock"
       ],
       "strictFiles": [
+        ".hep/state/backups/instance-adoptions",
+        ".hep/state/backups/instance-adoptions/<UUID>",
         ".hep/state/evaluation-jobs",
         ".hep/state/evaluation-staging",
         ".hep/state/instance-operations",
@@ -180,6 +183,8 @@
       ],
       "files": [
         "mcp/compositions/README.md",
+        ".hep/state/backups/instance-adoptions/<UUID>/compose.yaml",
+        ".hep/state/backups/instance-adoptions/<UUID>/instance.json",
         ".hep/state/evaluation-jobs/<run-job-file>",
         ".hep/state/instance-operations/<instance-operation-file>",
         ".hep/state/instance-operations/sdk/<sdk-operation-id>/operation.json",

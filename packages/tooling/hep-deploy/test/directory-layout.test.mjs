@@ -43,9 +43,11 @@ function workspace(t) {
 test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => {
   const root = workspace(t)
   assert.equal(requireLayoutIdentity(root), root)
-  const manager = join(root, contract.repositories.managerHome)
+  const manager = join(root, contract.repositories.managerHome), data = join(root, contract.repositories.data)
   rmSync(manager, { recursive: true })
   assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
+  assert.throws(() => withPublicationScratch(data, () => assert.fail()), errorCode('required_directory_missing'))
+  assert.equal(existsSync(join(data, '.tmp')), false)
   symlinkSync(join(root, contract.repositories.business), manager)
   assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
 })
