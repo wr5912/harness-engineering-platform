@@ -42,10 +42,12 @@ if (command === 'image') {
   assert.deepEqual(argv.slice(0, 3), ['image', 'inspect', '--format'])
   console.log(JSON.stringify(setup.volumes || null))
 } else if (command === 'create') {
+  const [directory, options] = value('--tmpfs').split(':', 2)
   fs.writeFileSync(state, JSON.stringify({
     id: setup.id, name: '/' + value('--name'), image: setup.image, owner: value('--label').split('=')[1],
     user: '1000:1000', network: 'none', readOnly: true, privileged: false,
-    capabilities: ['ALL'], security: ['no-new-privileges:true'], binds: null, mounts: [], ...setup.observed,
+    capabilities: ['ALL'], security: ['no-new-privileges:true'], binds: null, mounts: [],
+    tmpfs: { [directory]: options }, ...setup.observed,
   }))
   setTimeout(() => {
     if (!setup.createFailure) console.log(setup.id)
@@ -96,10 +98,11 @@ test('PTC worker 仅使用固定镜像和隔离参数，控制流可双向传输
     for (const [flag, value] of [
       ['--pull', 'never'], ['--network', 'none'], ['--cap-drop', 'ALL'], ['--security-opt', 'no-new-privileges:true'],
       ['--user', '1000:1000'], ['--pids-limit', '48'], ['--memory', '256m'], ['--memory-swap', '256m'], ['--cpus', '1'],
-      ['--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m'], ['--workdir', '/tmp'], ['--entrypoint', '/usr/local/bin/node'],
+      ['--tmpfs', '/.tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m'], ['--workdir', '/.tmp'], ['--entrypoint', '/usr/local/bin/node'],
     ]) assert.equal(args[args.indexOf(flag) + 1], value, flag)
     assert.ok(args.includes('--read-only') && args.includes('--interactive') && args.includes('--no-healthcheck'))
     assert.ok(args[args.indexOf('--label') + 1].startsWith(expectedOwnerLabel))
+    assert.ok(['TMPDIR', 'TMP', 'TEMP'].every(name => args.includes(name + '=/.tmp')))
     assert.ok(['--mount', '--volume', '-v', '--privileged', '--env-file'].every(flag => !args.includes(flag)))
     worker.control.end('控制回应\n')
     const chunks = []
@@ -131,6 +134,12 @@ test('PTC worker 拒绝镜像标签、已有卷声明和实际边界漂移', asy
     await assert.rejects(startWorker(image, new AbortController().signal), /隔离边界/)
     assert.equal(f.calls().some(args => args[0] === 'start'), false)
     assert.equal(removed(f.calls()), true)
+    assert.equal(f.exists(), false)
+  })
+  await t.test('缺少登记的 .tmp 挂载时回收容器', async subtest => {
+    const f = fixture(subtest, { observed: { tmpfs: { '/tmp': 'rw' } } })
+    await assert.rejects(startWorker(image, new AbortController().signal), /隔离边界/)
+    assert.equal(f.calls().some(args => args[0] === 'start'), false)
     assert.equal(f.exists(), false)
   })
 })
