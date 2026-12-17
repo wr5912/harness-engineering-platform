@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { createWorkspaceOperation, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
+import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
+import { programFile } from '../../host/hep-context/contracts/program-io.ts'
 import { verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionPlan } from './workspace-extension-artifact.mts'
 import { businessRuntimeSha, type planBusinessRuntimeProjection } from './business-runtime-projection.mts'
 import type { UpdateReport } from './update.mts'
@@ -9,6 +12,34 @@ import type { UpdateReport } from './update.mts'
 export type UpdateBackup = { target: string; path: string; mode: number; existed: boolean; workspaceRoot: string }
 type ProfileEntry = { source: string; target: string }
 type RetiredBackup = { target: string; backup: string }
+
+function staleUpdateLock(parent: string) {
+  try {
+    const file = programFile(parent, 'update.lock/owner.json', '平台更新锁')
+    if (!file) return false
+    const { pid, birth } = JSON.parse(readFileSync(file, 'utf8'))
+    return Number.isSafeInteger(pid) && pid > 0 && typeof birth === 'string' && /^\d+$/u.test(birth) && processBirth(pid) !== birth
+  } catch { return false }
+}
+
+export function acquireUpdateLock(programRoot: string) {
+  const lock = workspaceLocalPath(programRoot, 'platform-updates', 'update.lock')
+  ensurePublicationParent(lock, programRoot, 0o700)
+  try { mkdirSync(lock, { mode: 0o700 }) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    if (!staleUpdateLock(dirname(lock))) throw new Error('另一个平台更新仍在执行或更新锁归属不明，请稍后重试')
+    rmSync(lock, { recursive: true })
+    return
+  }
+  try {
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) }), { mode: 0o600, flag: 'wx' })
+    return lock
+  } catch (error) {
+    rmSync(lock, { recursive: true, force: true })
+    throw error
+  }
+}
 
 export function verifyUpdateScratch(workspaceRoot: string, target: string) {
   let parent = dirname(target)
@@ -23,17 +54,8 @@ export function verifyUpdateScratch(workspaceRoot: string, target: string) {
 }
 
 export function writeUpdateArtifact({ workspaceRoot, target, mode }: UpdateBackup, value: string | Uint8Array) {
-  const parent = dirname(target)
-  mkdirSync(parent, { recursive: true })
-  const stage = createWorkspaceOperation(workspaceRoot, 'write', parent)
-  const temporary = join(stage, 'content')
-  try {
-    writeFileSync(temporary, value, { flag: 'wx', mode })
-    chmodSync(temporary, mode)
-    renameSync(temporary, target)
-  } finally {
-    rmSync(stage, { recursive: true, force: true })
-  }
+  ensurePublicationParent(target, workspaceRoot)
+  writeMigrationFile(workspaceRoot, target, value, mode)
 }
 
 function removeStageEntry(path: string): string | undefined {
@@ -64,7 +86,7 @@ function cleanupUpdateStage(stage: string): NonNullable<UpdateReport['cleanupWar
   }
 }
 
-export function finishUpdate(stage: string | undefined, lock: string, report: UpdateReport) {
+export function finishUpdate(programRoot: string, stage: string | undefined, lock: string, report: UpdateReport) {
   try {
     if (!report.stage) return
     if (stage) report.scratch = stage
@@ -74,7 +96,7 @@ export function finishUpdate(stage: string | undefined, lock: string, report: Up
       else delete report.scratch
     }
     report.receipt = join(report.stage, 'receipt.json')
-    writeFileSync(report.receipt, JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+    writeMigrationFile(programRoot, report.receipt, JSON.stringify(report, null, 2) + '\n', 0o600, true)
   } finally { rmSync(lock, { recursive: true, force: true }) }
 }
 

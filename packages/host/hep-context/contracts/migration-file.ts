@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, realpathSync,
   renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, managerControlGitMasked, withPhysicalDirectory } from './directory-layout.ts'
+import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, managerControlGitMasked, requireLayoutIdentity,
+  withPhysicalDirectory } from './directory-layout.ts'
 import { createWorkspaceOperation, isHepLabRoot } from './paths.ts'
 import { allocateCommandScratch } from './temporary-gc.ts'
 
@@ -65,7 +66,8 @@ export function ensurePublicationParent(file: string, owner?: string, mode?: num
     if (path === '..' || path.startsWith('..' + sep) || !isCoveredByLayout(path)) {
       throw new Error('发布目标的目录未在工作区合同登记：' + parent)
     }
-    if (!lstatSync(parent, { throwIfNoEntry: false })) {
+    if (lstatSync(parent, { throwIfNoEntry: false })) requireLayoutIdentity(workspace)
+    else {
       // 调用方核对所属组件的相对路径。先用合同校验并建立其边界。
       while (!isDeclaredDirectory(path)) path = dirname(path)
       if (ensureDirectory(workspace, path) === parent) return
@@ -141,7 +143,7 @@ export function publishStagedDirectory(owner: string, path: string, name: string
   })
 }
 
-export function writeMigrationFile(scratchRoot: string, path: string, payload: string | Buffer, mode = 0o600, create = false,
+export function writeMigrationFile(scratchRoot: string, path: string, payload: string | Uint8Array, mode = 0o600, create = false,
   beforePublish?: (target: string) => void, owner?: Owner) {
   withPublicationScratch(scratchRoot, staging => publishStagedFile(staging, path, temporary => {
     const fd = openSync(temporary, 'wx', owner ? 0o600 : mode)

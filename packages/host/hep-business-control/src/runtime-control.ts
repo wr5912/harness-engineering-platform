@@ -16,7 +16,7 @@ import { isPermissionAuditEvent, isUnrestrictedBusinessAccess, retiredLocalRiskF
 import { BusinessControlError } from '@harness-engineering-platform/hep-business-control/runtime-error'
 import { runtimeHttpAdapters } from '../contracts/provider-factories.ts'
 import { businessAuthorityStore, postgresControlModes, programRoot, readBusinessAuthorityProjection,
-  resolveBusinessSecretFile, workspaceLocalPath, workspaceStateDirectory, writePlatformServiceRecord, type BusinessAuthoritySnapshot } from '../contracts/runtime-control-state.ts'
+  resolveBusinessSecretFile, workspaceLocalPath, writePlatformServiceRecord, type BusinessAuthoritySnapshot } from '../contracts/runtime-control-state.ts'
 
 import { digest, error, future, iso, matches, noSignal, type State } from './runtime-control-helpers.ts'
 import { agentChannelStatus, applyInstanceProviders, gatewayRegistration, kinds, matchesOperationTarget, reportInspectionInput, riskMeaning, trustedUserMatches,
@@ -282,7 +282,6 @@ export class BusinessControl extends RuntimeControlReplica {
   }
   private persistFile(path: string, value: unknown): void {
     if (this.postgresAuthority) {
-      workspaceStateDirectory(this.assetRoot, 'platform-service')
       writePlatformServiceRecord(this.assetRoot, path, value)
       return
     }

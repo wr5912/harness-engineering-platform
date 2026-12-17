@@ -722,6 +722,18 @@ test('隔离构建失败不影响运行制品，失败回执和目录保留', as
   assert.equal(JSON.parse(readFileSync(join(directory, stage, 'receipt.json'))).status, 'failed')
 })
 
+test('平台更新拒绝读取仓外目录伪装的旧锁', async t => {
+  const f = fixture(t), lock = join(f.programRoot, '.hep/state/platform-updates/update.lock')
+  const foreign = join(f.options.dataRoot, 'foreign-lock'), marker = '{"pid":1,"birth":"1"}'
+  mkdirSync(foreign)
+  writeFileSync(join(foreign, 'owner.json'), marker)
+  mkdirSync(dirname(lock), { recursive: true })
+  symlinkSync(foreign, lock, 'dir')
+  await assert.rejects(updatePlatform(f.options, f.services), /更新锁归属不明/)
+  assert.equal(readFileSync(join(foreign, 'owner.json'), 'utf8'), marker)
+  assert.deepEqual(f.events, [])
+})
+
 test('构建期间并行制品修改保留原样，不被更新覆盖', async t => {
   const f = fixture(t, { conflict: true })
   await assert.rejects(updatePlatform(f.options, f.services), /构建期间变化/)

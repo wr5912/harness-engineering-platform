@@ -62,6 +62,7 @@
         ".git": "Git",
         ".hep/hooks": "Git 检查钩子",
         ".hep/state": "程序运行和构建工具",
+        ".hep/state/platform-updates/<UUID>": "平台更新回执及回退备份",
         "apps/cli": "平台 CLI 装配",
         "apps/web": "独立前端装配",
         "packages/tooling": "维护工具包合同",
@@ -77,16 +78,20 @@
         "packages/provider",
         "packages/client",
         "packages/runtime",
-        ".codex"
+        ".codex",
+        ".hep/state/platform-updates/update.lock"
       ],
       "strictFiles": [
-        ".codex"
+        ".codex",
+        ".hep/state/platform-updates",
+        ".hep/state/platform-updates/update.lock"
       ],
       "forbiddenChildren": {
         ".hep/state": ["sdk-control"]
       },
       "files": [
-        ".codex/config.toml"
+        ".codex/config.toml",
+        ".hep/state/platform-updates/update.lock/owner.json"
       ]
     },
     "managerHome": {

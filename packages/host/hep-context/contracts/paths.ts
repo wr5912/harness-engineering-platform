@@ -109,8 +109,8 @@ function ownedDirectory(root: string, parts: string[]) {
   return directory
 }
 
-export function workspaceScratchDirectory(root: string, area: string) {
-  if (!/^[a-z][a-z0-9-]*$/.test(area)) throw new Error('暂存目录名无效')
+export function workspaceScratchDirectory(root: string, area: 'work' | 'cache') {
+  if (area !== 'work' && area !== 'cache') throw new Error('暂存目录未在工作区合同登记')
   return ownedDirectory(root, ['.tmp', area])
 }
 
@@ -157,11 +157,6 @@ export function replaceWorkspaceDirectory(root: string, source: string, destinat
   } finally {
     if (!keepBackup) rmSync(recovery, { recursive: true, force: true })
   }
-}
-
-export function workspaceStateDirectory(root: string, area: string) {
-  if (!/^[a-z][a-z0-9-]*$/.test(area)) throw new Error('状态目录名无效')
-  return ownedDirectory(root, ['.hep', 'state', area])
 }
 
 export function assertDurableRuntimePaths(roots: string[], paths: (string | null | undefined | false)[]) {

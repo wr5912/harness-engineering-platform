@@ -5,9 +5,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire, findPackageJSON } from 'node:module'
 import { platformModuleEntries } from '../../host/hep-context/contracts/module-state.ts'
-import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
+import { managedState, ownsPort, platformNodeOptions, restoreManagedProcess, serviceOwner, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
 import { businessAgentsRoot, workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
-import { createWorkspaceOperation, workspaceLocalPath, workspaceStateDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { compiledModuleReferences, unresolvedManagementArtifactReferences, type JavaScriptParser } from './profile/artifact-references.mts'
 import { codexPatchForUpdate } from './profile/codex-retirement.mts'
@@ -32,7 +32,8 @@ import { businessMcpManagerArtifact, nativeMcpManifestSource } from '../../host/
 
 import { connectUpdateRpc, readUpdateActivity, type BusyItem } from './update-activity.mts'
 import { collectManagementArtifacts } from './update-build-artifacts.mts'
-import { finishUpdate, restoreBusinessRuntimeBackups, restoreUpdateArtifacts, verifyUpdateScratch, writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
+import { acquireUpdateLock, finishUpdate, restoreBusinessRuntimeBackups, restoreUpdateArtifacts, verifyUpdateScratch,
+  writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
 import { businessRuntimeSha, planBusinessRuntimeProjection, runtimeProjectionMatches } from './business-runtime-projection.mts'
 
 export { readUpdateActivity, type BusyItem }
@@ -594,16 +595,9 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if ((extensionPlan ? observed.busy.some(isBlocking) : observed.busy.length) && (!target || mcpManagerUpdate)) report.status = 'busy'
     return report
   }
-  const base = workspaceStateDirectory(options.programRoot, 'platform-updates'), lock = join(base, 'update.lock')
-  try { mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) })) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    let stale = false
-    try { const owner = json(join(lock, 'owner.json')); stale = !!owner.birth && processBirth(owner.pid) !== owner.birth } catch { /* 不清理来源未知的锁。 */ }
-    if (!stale) throw new Error('另一个平台更新仍在执行，请稍后重试')
-    rmSync(lock, { recursive: true }); return updatePlatform(input, services)
-  }
-  const record = join(base, randomUUID())
+  const lock = acquireUpdateLock(options.programRoot)
+  if (!lock) return updatePlatform(input, services)
+  const record = join(dirname(lock), randomUUID())
   let scratch: string | undefined
   let stopped = false, applied = false
   let previousWorkspaceExtension: string | undefined, candidateWorkspaceExtension: string | undefined
@@ -818,6 +812,6 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     report.recovery = restored ? 'verified' : 'unknown'
     throw new Error(`${report.error}；旧制品${restored ? '已恢复并核验' : '恢复未确认，请查看保留目录'}：${record}`)
   } finally {
-    finishUpdate(scratch, lock, report)
+    finishUpdate(options.programRoot, scratch, lock, report)
   }
 }

@@ -15,7 +15,9 @@ import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, clea
 import { allocateDshWork } from '../dsh/scratch.mts'
 import { pack } from '../pack.mts'
 import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
-import { publishStagedDirectory, publishStagedFile, withPublicationScratch, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { ensurePublicationParent, publishStagedDirectory, publishStagedFile, withPublicationScratch,
+  writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 import { stageBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
 
@@ -45,12 +47,43 @@ test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => 
   const root = workspace(t)
   assert.equal(requireLayoutIdentity(root), root)
   const manager = join(root, contract.repositories.managerHome), data = join(root, contract.repositories.data)
+  const config = ensureDirectory(root, contract.repositories.data + '/config')
   rmSync(manager, { recursive: true })
   assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
   assert.throws(() => withPublicationScratch(data, () => assert.fail()), errorCode('required_directory_missing'))
+  assert.throws(() => ensurePublicationParent(join(config, 'runtime.json'), data), errorCode('required_directory_missing'))
   assert.equal(existsSync(join(data, '.tmp')), false)
   symlinkSync(join(root, contract.repositories.business), manager)
   assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
+})
+
+test('普通暂存入口只建立目录合同中的工作区和缓存根', t => {
+  const root = workspace(t), data = join(root, contract.repositories.data)
+  for (const invalid of ['scratch', 'gc', '../state']) {
+    assert.throws(() => workspaceScratchDirectory(data, invalid), /暂存目录未在工作区合同登记/)
+  }
+  assert.equal(existsSync(join(data, '.tmp')), false)
+  for (const name of ['work', 'cache']) {
+    const actual = workspaceScratchDirectory(data, name)
+    assert.equal(actual, ensureDirectory(root, `${contract.repositories.data}/.tmp/${name}`))
+  }
+  assert.deepEqual(inspectLayout(root).issues, [])
+})
+
+test('程序更新状态只接受 UUID 回执与固定的更新锁', t => {
+  const root = workspace(t), base = `${contract.repositories.program}/.hep/state/platform-updates`
+  const receipt = ensureDirectory(root, `${base}/11111111-2222-4333-8444-555555555555`)
+  const lock = ensureDirectory(root, `${base}/update.lock`)
+  writeFileSync(join(receipt, 'receipt.json'), '{}')
+  writeFileSync(join(lock, 'owner.json'), '{}')
+  assert.deepEqual(inspectLayout(root).issues, [])
+  const unregistered = join(root, base, 'next')
+  assert.throws(() => ensurePublicationParent(join(unregistered, 'receipt.json'), join(root, contract.repositories.program)),
+    /目录未在工作区合同登记/)
+  assert.equal(existsSync(unregistered), false)
+  mkdirSync(unregistered)
+  writeFileSync(join(lock, 'stray.tmp'), 'fixture')
+  assert.deepEqual(inspectLayout(root).issues.map(issue => issue.path).sort(), [`${base}/next`, `${base}/update.lock/stray.tmp`])
 })
 
 test('原子写入和制品复制只在数据仓登记暂存，目标目录仅收到正式文件', async t => {
