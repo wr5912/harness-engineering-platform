@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { deployToolDirectory, deployToolDirectoryForManifest, deployToolLayout, legacyDeployToolDirectory, programCliLayout, programDeployLayout } from '../bundle-layout.mts'
+import { readManifest, writeManifest } from '../manifest.mts'
 
 test('安装清单通过明示的布局读回历史和当前部署工具', () => {
   const v1 = packageInfo => ({ schemaVersion: 1, package: packageInfo })
@@ -12,6 +13,19 @@ test('安装清单通过明示的布局读回历史和当前部署工具', () =>
   assert.equal(deployToolDirectoryForManifest(v1({ deployLayout: deployToolLayout })), deployToolDirectory)
   assert.throws(() => deployToolDirectoryForManifest(v1({ deployLayout: null })), /布局无效/)
   assert.throws(() => deployToolDirectoryForManifest({ schemaVersion: 2, package: {} }), /清单版本/)
+})
+
+test('安装清单紧凑写入，逐文件摘要和 UTF-8 路径均可读回', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-deploy-manifest-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, 'manifest.json')
+  const manifest = {
+    schemaVersion: 1, package: { arch: 'amd64' }, runtime: {},
+    files: [{ path: '资料/带空格.txt', type: 'file', size: 12, sha256: 'a'.repeat(64), mode: 0o644 }],
+  }
+  writeManifest(path, manifest)
+  assert.equal(readFileSync(path, 'utf8'), JSON.stringify(manifest) + '\n')
+  assert.deepEqual(readManifest(path), manifest)
 })
 
 test('源码要求当前包，固定历史可回读，混合和缺件均拒绝', t => {

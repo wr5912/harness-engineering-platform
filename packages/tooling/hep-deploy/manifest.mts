@@ -82,6 +82,8 @@ export interface Manifest {
 
 export { collectEntries, sha256File }
 
+export const offlineManifestByteLimit = 64 * 1024 * 1024
+
 export function sha256Text(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
@@ -97,7 +99,11 @@ export function readManifest(path: string): Manifest {
 }
 
 export function writeManifest(path: string, manifest: Manifest): void {
-  writeFileSync(path, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o644 })
+  const content = JSON.stringify(manifest) + '\n'
+  if (Buffer.byteLength(content, 'utf8') >= offlineManifestByteLimit) {
+    throw new Error(`离线包清单过大：${path}`)
+  }
+  writeFileSync(path, content, { mode: 0o644 })
 }
 
 export function writeChecksums(root: string, files: FileEntry[]): void {
