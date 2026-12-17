@@ -3,7 +3,7 @@ import { existsSync, readdirSync, statSync, watch } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { instanceStateRoot, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { instanceStateRoot, localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot, workspaceConfigPath, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { gatewayProjectionPath } from '@harness-engineering-platform/hep-instances/route-projection'
 import { evaluationEnabled, evaluationStaging } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-registration'
@@ -176,8 +176,9 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
       observe(configRoot, ['instances'], false, ['external-instances.json', 'business-access.json'])
     }
     if (!existsSync(configRoot)) observe(root, ['instances'], false, basename(configRoot))
-    observePolling(workspaceLocalPath(root, 'agent-access'), ['instances'], 'state.json')
-    observePolling(workspaceLocalPath(root, 'external-instances/records'), ['instances'])
+    const machineState = workspaceLocalPath(root, localBusinessPaths.machineState)
+    observePolling(dirname(machineState), ['instances'], basename(machineState))
+    observePolling(workspaceLocalPath(root, localBusinessPaths.externalRecords), ['instances'])
     observe(stateRoot, ['instances', 'agents'], false)
     for (const entry of entries(stateRoot)) if (entry.isDirectory() && INSTANCE_DIRECTORY.test(entry.name)) {
       observe(join(stateRoot, entry.name), ['instances', 'agents'], false, ['instance.json', 'provider-rebind.json', 'runtime-image-switch.json'])

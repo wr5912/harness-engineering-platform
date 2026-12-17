@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
+import { localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import * as access from '../../../../../host/hep-instances/src/external/access.ts'
 import * as external from '../../../../../host/hep-instances/src/external/index.ts'
 import * as registry from '../../../../../host/hep-instances/src/external/registry.ts'
@@ -102,7 +103,7 @@ test('文件模式在读取审计归档前拒绝不存在或已移除的接入�
   const f = await fixture(t)
   await f.save()
   await f.mutate('remove')
-  const records = join(f.root, '.hep/state', 'external-instances', 'records')
+  const records = workspaceLocalPath(f.root, localBusinessPaths.externalRecords)
   rmSync(records, { recursive: true })
   writeFileSync(records, '')
 

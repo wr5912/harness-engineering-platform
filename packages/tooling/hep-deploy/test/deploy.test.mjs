@@ -6,6 +6,7 @@ import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
+import { localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { sha256File as contextFileSha256 } from '@harness-engineering-platform/hep-context/sha256-file'
 import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
@@ -1003,9 +1004,15 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
   try {
     const source = join(root, 'source'), target = join(root, 'target'), home = join(root, 'manager')
     const write = (file, value) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, value) }
-    const retained = ['config/mcp-manager.json', '.hep/state/agent-access/state.json', '.hep/state/credentials/models.llm-api-key',
+    const retained = ['config/mcp-manager.json', '.hep/state/credentials/models.llm-api-key',
       'mcp/manager.json', '.hep/state/mcp/runs/one.json']
+    const migratedBusiness = [
+      ['.hep/state/agent-access/state.json', localBusinessPaths.machineState],
+      ['.hep/state/agent-access/records/2026-12-15.jsonl', localBusinessPaths.machineRecords + '/2026-12-15.jsonl'],
+      ['.hep/state/external-instances/records/2026-12-15.jsonl', localBusinessPaths.externalRecords + '/2026-12-15.jsonl'],
+    ]
     for (const path of retained) write(join(source, path), path)
+    for (const [from] of migratedBusiness) write(join(source, from), from)
     const imageFiles = ['proofs/' + 'a'.repeat(64) + '.json', 'evidence/' + 'b'.repeat(64) + '.json', 'proofs/.registry-migrated']
     for (const path of imageFiles) write(join(source, '.hep/state/runtime-images', path), path)
     for (const path of ['.hep/state/build-cache/obsolete', '.hep/state/mcp/cache/source/obsolete', '.hep/state/platform-service/status.json',
@@ -1018,6 +1025,11 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     process.env.HARNESS_ASSET_ROOT = source
     copyDataState(source, target)
     for (const path of retained) assert.equal(readFileSync(join(target, path), 'utf8'), path)
+    for (const [from, to] of migratedBusiness) {
+      assert.equal(readFileSync(workspaceLocalPath(target, to), 'utf8'), from)
+      assert.equal(readFileSync(join(source, from), 'utf8'), from)
+      assert.equal(existsSync(join(target, from)), false)
+    }
     for (const path of imageFiles) {
       assert.equal(readFileSync(join(target, '.hep/state/artifacts/runtime-images', path), 'utf8'), path)
       assert.equal(readFileSync(join(source, '.hep/state/runtime-images', path), 'utf8'), path)

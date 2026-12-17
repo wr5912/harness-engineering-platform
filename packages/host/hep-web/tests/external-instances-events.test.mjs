@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import { localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { gatewayProjectionPath } from '@harness-engineering-platform/hep-instances/route-projection'
 import { createPlatformEvents } from '../src/events.ts'
 
@@ -38,8 +39,9 @@ test('同目录的MCP、接入登记及策略都通知；首次身份目录创�
   })
   assert.deepEqual(projectionEvent, { revision: projectionEvent.revision, domains: ['instances'], ids: [] })
   const event = await changed(() => {
-    mkdirSync(join(root, '.hep/state/agent-access'), { recursive: true })
-    writeFileSync(join(root, '.hep/state/agent-access/state.json'), JSON.stringify({ secret: 'must-not-be-broadcast' }))
+    const state = workspaceLocalPath(root, localBusinessPaths.machineState)
+    mkdirSync(dirname(state), { recursive: true })
+    writeFileSync(state, JSON.stringify({ secret: 'must-not-be-broadcast' }))
   })
   assert.ok(event.domains.includes('instances'))
   assert.equal(JSON.stringify(event).includes('must-not-be-broadcast'), false)

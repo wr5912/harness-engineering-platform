@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdir
 import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceConfigPath, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
-import { workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
+import { localBusinessPaths, workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { withWorkspaceConfigLockSync } from '@harness-engineering-platform/hep-context/config-lock'
 import { writeBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
 import type { ExternalManagementOperation } from '@harness-engineering-platform/hep-persistence-postgres/external-management'
@@ -87,7 +87,7 @@ export function projectExternalList(root: string, registry: Registry, revision: 
     entryState: readExternalBusinessConfig(root).enabled !== true ? 'disabled' : value.entryState === 'enabled' && !isExternalEnabled(root, value) ? 'pending' : value.entryState })), observedAt: new Date().toISOString() }
 }
 export function readExternalRecords(root: string, id: string, limit = 100): ExternalRecord[] {
-  const directory = workspaceLocalPath(root, 'external-instances', 'records')
+  const directory = workspaceLocalPath(root, localBusinessPaths.externalRecords)
   if (!existsSync(directory)) return []
   const rows: ExternalRecord[] = []
   for (const file of readdirSync(directory).filter(file => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file)).sort().reverse().slice(0, 30)) {
@@ -100,7 +100,7 @@ export function readExternalRecords(root: string, id: string, limit = 100): Exte
 }
 export function appendExternalRecord(root: string, input: Omit<ExternalRecord, 'id' | 'at'>): ExternalRecord {
   const record: ExternalRecord = { ...input, id: randomUUID(), at: new Date().toISOString() }
-  const directory = workspaceLocalPath(root, 'external-instances', 'records'); mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const directory = workspaceLocalPath(root, localBusinessPaths.externalRecords); mkdirSync(directory, { recursive: true, mode: 0o700 })
   appendFileSync(join(directory, record.at.slice(0, 10) + '.jsonl'), JSON.stringify(record) + '\n', { mode: 0o600 })
   const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)
   for (const file of readdirSync(directory)) if (/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file) && file.slice(0, 10) < cutoff) rmSync(join(directory, file))

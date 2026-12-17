@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, appendFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { withWorkspaceConfigLockSync } from '@harness-engineering-platform/hep-context/config-lock'
-import { workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
+import { localBusinessPaths, workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { writeBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
 import { AccessError, type AccessEvent, type AgentAccessConfiguration, type CredentialMetadata } from './contracts.ts'
 
@@ -10,7 +10,7 @@ export interface Credential extends CredentialMetadata { hash: string }
 export interface SigningKey { kid: string; privateKey: string; publicJwk: Record<string, unknown>; status: 'active' | 'retiring' | 'revoked'; retireAt?: string }
 export interface MachineState { schemaVersion: 1; credentials: Credential[]; keys: SigningKey[]; currentKid?: string }
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
-export const statePath = (root: string) => workspaceLocalPath(root, 'agent-access/state.json')
+export const statePath = (root: string) => workspaceLocalPath(root, localBusinessPaths.machineState)
 export function readState(root: string): MachineState {
   const path = statePath(root)
   if (!existsSync(path)) return { schemaVersion: 1, credentials: [], keys: [] }
@@ -71,7 +71,7 @@ export function updateConfiguration<T>(root: string, revision: string, update: (
   })
 }
 export function recordEvent(root: string, event: AccessEvent): void {
-  const directory = workspaceLocalPath(root, 'agent-access/records')
+  const directory = workspaceLocalPath(root, localBusinessPaths.machineRecords)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const { requestId, at, instanceId, credentialId, resourceId, operation, jti, grantVersion, stage, reason, httpStatus } = event
   appendFileSync(join(directory, `${at.slice(0, 10)}.jsonl`), JSON.stringify({ requestId, at, instanceId, credentialId, resourceId, operation, jti, grantVersion, stage, reason, httpStatus }) + '\n', { mode: 0o600 })
@@ -79,7 +79,7 @@ export function recordEvent(root: string, event: AccessEvent): void {
   for (const file of readdirSync(directory)) if (/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file) && file.slice(0, 10) < cutoff) rmSync(join(directory, file))
 }
 export function readEvents(root: string, instanceId?: string): AccessEvent[] {
-  const directory = workspaceLocalPath(root, 'agent-access/records')
+  const directory = workspaceLocalPath(root, localBusinessPaths.machineRecords)
   if (!existsSync(directory)) return []
   const cutoff = Date.now() - 30 * 86400000
   const files = readdirSync(directory).filter(file => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file) && Date.parse(file.slice(0, 10)) >= cutoff).sort().reverse()

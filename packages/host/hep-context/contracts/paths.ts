@@ -92,6 +92,12 @@ export function workspaceLocalPath(dataRoot: string, ...parts: string[]): string
   return join(resolve(dataRoot), workspaceLocalRelativePath(...parts))
 }
 
+export const localBusinessPaths = {
+  machineState: 'credentials/agent-access/state.json',
+  machineRecords: 'business-control/agent-access/records',
+  externalRecords: 'business-control/external-instances/records',
+} as const
+
 function ownedDirectory(root: string, parts: string[]) {
   let directory = realpathSync(root)
   for (const part of parts) {

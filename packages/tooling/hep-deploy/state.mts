@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { copyTree, run } from './fsutil.mts'
-import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { localBusinessPaths, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { sha256File } from './manifest.mts'
@@ -17,6 +17,19 @@ const previousRuntimeImages = '.hep/state/runtime-images'
 const runtimeImages = '.hep/state/artifacts/runtime-images'
 const digestName = /^[a-f0-9]{64}$/
 const recordName = /^[a-f0-9]{64}\.json$/
+const previousMachineState = '.hep/state/agent-access/state.json'
+const businessStateDirectories = ['.hep/state/agent-access', '.hep/state/external-instances']
+const stateRenames = [
+  [previousRuntimeImages, runtimeImages],
+  [previousMachineState, workspaceLocalRelativePath(localBusinessPaths.machineState)],
+  ['.hep/state/agent-access/records', workspaceLocalRelativePath(localBusinessPaths.machineRecords)],
+  ['.hep/state/external-instances/records', workspaceLocalRelativePath(localBusinessPaths.externalRecords)],
+] as const
+
+function relocatedStatePath(path: string) {
+  const relocation = stateRenames.find(([previous]) => path === previous || path.startsWith(previous + '/'))
+  return relocation ? relocation[1] + path.slice(relocation[0].length) : path
+}
 
 function runtimeArchives(legacy: string) {
   return readdirSync(join(legacy, 'archives'), { withFileTypes: true }).flatMap(entry => {
@@ -57,24 +70,50 @@ function listRuntimeImageRecords(legacy: string) {
   })
 }
 
-/** 只迁移安装副本，完整核对目录、归档摘要与已有同名记录后再发布。 */
-function migrateRuntimeImageRecords(target: string): void {
-  const legacy = dataPath(target, previousRuntimeImages)
-  const previous = lstatSync(legacy, { throwIfNoEntry: false })
-  if (!previous) return
-  if (!previous.isDirectory()) throw Error('旧 Runtime 制品位置须为实体目录')
-  const moves = listRuntimeImageRecords(legacy).flatMap(path => {
-    const from = join(legacy, path), to = dataPath(target, `${runtimeImages}/${path}`)
+function moveCopiedState(target: string, files: string[]) {
+  const moves = files.flatMap(path => {
+    const from = dataPath(target, path), to = dataPath(target, relocatedStatePath(path))
     const existing = lstatSync(to, { throwIfNoEntry: false })
     if (!existing) return [{ from, to }]
-    if (!existing.isFile() || sha256File(from) !== sha256File(to)) throw Error(`Runtime 制品迁移遇到不同的同名记录：${path}`)
+    if (!existing.isFile() || sha256File(from) !== sha256File(to)) throw Error(`本机状态迁移遇到不同的同名记录：${path}`)
     return []
   })
   for (const { from, to } of moves) {
     mkdirSync(dirname(to), { recursive: true, mode: 0o700 })
     renameSync(from, to)
   }
+}
+
+/** 只迁移安装副本，完整核对目录、归档摘要与已有同名记录后再发布。 */
+function migrateRuntimeImageRecords(target: string): void {
+  const legacy = dataPath(target, previousRuntimeImages)
+  const previous = lstatSync(legacy, { throwIfNoEntry: false })
+  if (!previous) return
+  if (!previous.isDirectory()) throw Error('旧 Runtime 制品位置须为实体目录')
+  moveCopiedState(target, listRuntimeImageRecords(legacy).map(path => `${previousRuntimeImages}/${path}`))
   rmSync(legacy, { recursive: true })
+}
+
+function migrateBusinessState(target: string) {
+  const directories = businessStateDirectories.filter(path => existsSync(dataPath(target, path)))
+  const files = directories.flatMap(path => {
+    const legacy = dataPath(target, path)
+    if (!lstatSync(legacy).isDirectory()) throw Error(`旧业务状态须为实体目录：${path}`)
+    return readdirSync(legacy, { withFileTypes: true }).flatMap(entry => {
+      const relativePath = `${path}/${entry.name}`
+      if (relativePath === previousMachineState && entry.isFile()) return [relativePath]
+      if (relativePath === previousMachineState + '.lock') throw Error('机器访问状态仍有写入锁，须核对旧进程后再迁移')
+      if (entry.name !== 'records' || !entry.isDirectory()) throw Error(`旧业务状态目录项未登记：${relativePath}`)
+      return readdirSync(join(legacy, 'records'), { withFileTypes: true }).map(record => {
+        if (!record.isFile() || !/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(record.name)) {
+          throw Error(`旧业务审计记录未登记：${relativePath}/${record.name}`)
+        }
+        return `${relativePath}/${record.name}`
+      })
+    })
+  })
+  moveCopiedState(target, files)
+  for (const path of directories) rmSync(dataPath(target, path), { recursive: true })
 }
 
 /** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
@@ -118,9 +157,7 @@ export function copyDataState(source: string, target: string, excluded: readonly
     rmSync(join(target, path), { recursive: true, force: true })
     copyTree(join(source, path), join(target, path), file => {
       const name = relative(source, file).split('\\').join('/')
-      const destination = name === previousRuntimeImages || name.startsWith(previousRuntimeImages + '/')
-        ? runtimeImages + name.slice(previousRuntimeImages.length) : name
-      if (isExcluded(name) || isExcluded(destination) || name === managerTasksRelativePath || name.startsWith(managerTasksRelativePath + '/')) return false
+      if (isExcluded(name) || isExcluded(relocatedStatePath(name)) || name === managerTasksRelativePath || name.startsWith(managerTasksRelativePath + '/')) return false
       // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
       if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
         let manifest: any
@@ -133,6 +170,7 @@ export function copyDataState(source: string, target: string, excluded: readonly
     })
   }
   migrateRuntimeImageRecords(target)
+  migrateBusinessState(target)
   if (!excludeStandaloneDeployments && [source, target].every(root => basename(dirname(root)) === 'manager-workspace')) {
     const tasks = join(dirname(source), managerTasksRelativePath)
     if (existsSync(tasks)) {
