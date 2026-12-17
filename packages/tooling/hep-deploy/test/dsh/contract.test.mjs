@@ -34,6 +34,7 @@ function testSources(t, { historicalTypeProject = false } = {}) {
   const version = '0.0.0-test.1', pnpm = 'pnpm@11.28.5'
   const upstreamLock = 'lockfileVersion: "9.0"\n'
   mkdirSync(native)
+  mkdirSync(data)
   git(native, 'init', '-q')
   git(native, 'config', 'user.name', 'fixture')
   git(native, 'config', 'user.email', 'fixture@example.invalid')
@@ -96,6 +97,21 @@ test('C-EXT-02 从锁定声明读取签名，破坏性变化定位到业务插�
   assert.ok(diagnostic)
   assert.equal(diagnostic.line, 2)
   assert.match(diagnostic.message, /TS2345/)
+})
+
+test('C-EXT-02 从 v4.4 Harness 声明定位原生 HOME 插件', t => {
+  const { business, native, write, run } = testSources(t)
+  const source = 'agents/sample/dsh-home/profiles/web/harness-bundle/plugins/labels/src/index.ts'
+  write(business, 'agents/sample/harness.yaml', { schema_version: '3.0', loadable_assets: { home: 'dsh-home', profile: 'web' } })
+  rmSync(join(business, 'agents/sample/dsh/managed/hello.ts'))
+  write(business, source, 'import { formatLabel } from "@deepseek-ai/dsh-contract-fixture"\nexport const label = formatLabel("item")\n')
+  const ready = run('check', '--declarations', native)
+  assert.equal(ready.code, 0, JSON.stringify(ready.receipt))
+  assert.equal(ready.receipt.sources.business, 1)
+  write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: number): string\n')
+  const broken = run('check', '--declarations', native)
+  assert.equal(broken.code, 1)
+  assert.ok(broken.receipt.findings.some(item => item.path === join(business, source) && item.line === 2 && /TS2345/.test(item.message)))
 })
 
 test('hep dsh check 使用 H05 工作流 SDK 源码并定位业务签名不兼容', t => {
@@ -292,7 +308,15 @@ test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败'
   copyFileSync(join(project, build), join(program, build))
   mkdirSync(join(program, 'apps/cli'), { recursive: true })
   symlinkSync(cli, join(program, 'apps/cli/dsh.mts'))
-  write(program, 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'export HEP_APT_MIRROR=test HEP_NPM_REGISTRY=test HEP_PIP_INDEX_URL=test\n')
+  write(program, 'packages/tooling/hep-deploy/platform-support/tool-env.sh', [
+    'export HEP_APT_MIRROR=test HEP_NPM_REGISTRY=test HEP_PIP_INDEX_URL=test',
+    'hep_command_storage() {',
+    '  mkdir -p -- "$1/.tmp/work"',
+    '  TMPDIR="$(mktemp -d -- "$1/.tmp/work/test-image-preflight-XXXXXX")"',
+    '  export TMPDIR',
+    '}',
+    '',
+  ].join('\n'))
   const docker = join(root, 'bin/docker')
   write(root, 'bin/docker', '#!/usr/bin/env bash\nprintf touched > "$HEP_DOCKER_TEST_MARKER"\nexit 99\n')
   chmodSync(docker, 0o755)

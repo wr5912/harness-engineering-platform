@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { reportModuleBindings } from '../../../host/hep-assets/contracts/business-module.ts'
@@ -10,6 +9,7 @@ import { workflowImports } from '@harness-engineering-platform/hep-mcp/workflow-
 import { nativePlugins, platformPluginTypeSources } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 import { linkNativeManagementPackagePeers } from '../profile/native-package-links.mts'
 import { businessPackageSources } from '../build/business-packages.mts'
+import { allocateDshWork } from './scratch.mts'
 
 const sourceProgramRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 
@@ -46,7 +46,7 @@ if (import.meta.main) {
   const base = plugin ? join(programRoot, plugin.directory, 'tsconfig.json') : join(programRoot, 'tsconfig.platform.json')
   linkNativeManagementPackagePeers(programRoot)
   const compiler = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')).resolve('typescript/lib/tsc.js')
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-plugin-check-'))
+  const temporary = allocateDshWork(programRoot, 'program', 'dsh-typecheck')
   try {
     const path = join(temporary, 'tsconfig.json')
     writeFileSync(path, JSON.stringify({
@@ -56,7 +56,9 @@ if (import.meta.main) {
         ...(plugin ? { typeRoots: [join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@types')] } : {}),
       },
     }), { mode: 0o600 })
-    const result = spawnSync(process.execPath, [compiler, '-p', path, ...options], { stdio: 'inherit' })
+    const result = spawnSync(process.execPath, [compiler, '-p', path, ...options], {
+      stdio: 'inherit', env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
+    })
     if (result.error) throw result.error
     process.exitCode = result.status ?? 1
   } finally { rmSync(temporary, { force: true, recursive: true }) }

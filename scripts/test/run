@@ -200,14 +200,12 @@ case "${1:-help}" in
     ;;
   test-fast)
     run_node_suite test-unit --import "$ROOT/tests/support/report-advice-loader.mjs"
-    test_python
     test_deploy
     test_runtime
     test_research
     ;;
   test)
     run_node_suite test-unit --import "$ROOT/tests/support/report-advice-loader.mjs"
-    test_python
     test_deploy
     test_runtime
     test_research

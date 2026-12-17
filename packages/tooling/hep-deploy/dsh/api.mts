@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { standardNodeModulesRoot } from '../standard-dependencies.mts'
 import { businessBuilds, managedBusinessOutputs, workspaceCandidates } from '../business-build.mts'
@@ -14,6 +13,7 @@ import { dshSourceLockFile, readDshSourceLock } from '../../../host/hep-context/
 import { pluginTypePaths } from './typecheck.mts'
 import { declarationsRoot } from './declarations.mts'
 import { inspectDshInternals, type DshApiFinding as Finding } from './boundary.mts'
+import { allocateDshWork } from './scratch.mts'
 
 type Package = {
   name?: string
@@ -113,13 +113,14 @@ function typeMap(programRoot: string, exports: Record<string, string[]>) {
   return { mapped, require, modules }
 }
 
-function compileProject(compiler: string, config: object, name: string, diagnosticRoot: string): Finding[] {
-  const temporary = mkdtempSync(join(tmpdir(), 'hep-dsh-compile-'))
+function compileProject(programRoot: string, compiler: string, config: object, name: string, diagnosticRoot: string): Finding[] {
+  const temporary = allocateDshWork(programRoot, 'program', 'dsh-api-compile')
   try {
     const configPath = join(temporary, 'tsconfig.json')
     writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 })
     const result = spawnSync(process.execPath, [compiler, '-p', configPath, '--noEmit', '--pretty', 'false'], {
       cwd: diagnosticRoot, encoding: 'utf8', timeout: 110_000, maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     })
     if (result.error || result.status === null) throw Error(`${name} tsc 执行异常：${result.error?.message ?? result.signal}`)
     if (result.status === 0) return []
@@ -142,7 +143,7 @@ function linkBusinessSources(root: string, target: string, replaced: ReadonlySet
   for (const directory of directories) {
     mkdirSync(join(target, directory), { recursive: true })
     for (const name of readdirSync(join(root, directory))) {
-      if (name === '.git' || name === '.local') continue
+      if (name === '.git' || name === '.local' || name === '.tmp') continue
       const path = join(directory, name)
       if (!directories.has(path) && !replaced.has(path)) symlinkSync(join(root, path), join(target, path))
     }
@@ -175,7 +176,9 @@ function projectBusinessOutputs(root: string, dataRoot: string, target: string):
   for (const path of packages) {
     // 类型检查重用已缓存的锁定依赖，构建脚本只在制品准备入口执行。
     try {
-      run(npm, ['ci', '--offline', '--include=dev', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: join(target, path) })
+      run(npm, ['ci', '--offline', '--include=dev', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], {
+        cwd: join(target, path), env: { ...process.env, TMPDIR: target, TMP: target, TEMP: target },
+      })
     } catch (error) {
       throw Error(`业务插件 ${path} 的锁定依赖不可用，请先准备业务制品：${(error as Error).message}`)
     }
@@ -184,11 +187,11 @@ function projectBusinessOutputs(root: string, dataRoot: string, target: string):
 }
 
 function compileBusiness(
-  compiler: string, root: string, files: string[], compilerOptions: object, dataRoot?: string,
+  programRoot: string, compiler: string, root: string, files: string[], compilerOptions: object, dataRoot?: string,
 ): Finding[] {
   const binding = dataRoot && businessAgentsRoot(dataRoot)
-  const temporary = binding && existsSync(binding) && realpathSync(binding) === realpathSync(root)
-    ? mkdtempSync(join(tmpdir(), 'hep-dsh-business-api-')) : undefined
+  const temporary = dataRoot && binding && existsSync(binding) && realpathSync(binding) === realpathSync(root)
+    ? allocateDshWork(dataRoot, 'data', 'dsh-api-business') : undefined
   try {
     let source = root
     if (temporary && dataRoot) {
@@ -198,7 +201,7 @@ function compileBusiness(
       }
     }
     const options = source === root ? compilerOptions : { ...compilerOptions, preserveSymlinks: true }
-    return compileProject(compiler, { files: files.map(path => join(source, path)), compilerOptions: options }, '业务插件', source)
+    return compileProject(programRoot, compiler, { files: files.map(path => join(source, path)), compilerOptions: options }, '业务插件', source)
       .map(item => {
         const absolute = resolve(source, item.path), path = relative(source, absolute)
         return { ...item, path: path === '..' || path.startsWith('../') || isAbsolute(path) ? absolute : join(root, path) }
@@ -221,7 +224,8 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   const pluginFiles = typedSources(programRoot, ['packages/tooling/hep-deploy/platform-support/plugin/src/**/*.{ts,tsx}', 'packages/*/*/src/**/*.{ts,tsx}'])
   const adapters = typedSources(programRoot, ['apps/web/dsh-adapter/src/**/*.{ts,tsx}', 'plugins/mcp-manager/**/*.{ts,tsx}'])
   const platformFiles = [...pluginFiles, ...adapters]
-  const businessFiles = typedSources(businessRoot, ['agents/*/dsh/managed/**/*.{ts,tsx,mts,js,mjs}'])
+  const businessSources = businessPluginRoots(businessRoot).map(({ plugins }) => join(plugins, '**/*.{ts,tsx,mts,js,mjs}'))
+  const businessFiles = typedSources(businessRoot, businessSources)
     .filter(path => !/\.[cm]?js$/.test(path) || statSync(join(businessRoot, path)).size <= 1_000_000)
   if (!platformFiles.length || !businessFiles.length) throw Error('平台或业务仓未发现待查的源码，请核对程序根与业务仓根')
   const findings: Finding[] = []
@@ -241,17 +245,17 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   }
   const overrides = { paths: mapped, typeRoots: [join(modules, '@types')], noEmit: true }
   const platformPaths = { ...pluginTypePaths(programRoot, dataRoot), ...paths }
-  const platform = compileProject(compiler, {
+  const platform = compileProject(programRoot, compiler, {
     extends: platformTypeProject(programRoot), compilerOptions: { ...overrides, paths: platformPaths },
   }, '平台插件', programRoot)
   const projectOptions = { ...overrides, module: 'ESNext', moduleResolution: 'Bundler', target: 'ES2023', jsx: 'react-jsx',
     skipLibCheck: true, allowJs: true, strict: false, allowImportingTsExtensions: true, types: ['node'] }
-  if (adapters.length) platform.push(...compileProject(compiler, {
+  if (adapters.length) platform.push(...compileProject(programRoot, compiler, {
     files: adapters.map(path => join(programRoot, path)), compilerOptions: { ...projectOptions, paths: platformPaths, strictNullChecks: true },
   }, '平台通用插件和适配器', programRoot))
   // 业务插件使用各自的 React 声明。只有 DSH 公开 API 统一覆盖全部项目。
   const { react: _react, 'react-dom': _reactDom, ...businessPaths } = mapped
-  const business = compileBusiness(compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
+  const business = compileBusiness(programRoot, compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
   return { declarationsRoot: dsh, version: lock.cli_version, commit: lock.commit, publicExports: Object.keys(paths).length,
     sources: { platform: platformFiles.length, business: businessFiles.length }, findings: [...findings, ...platform, ...business] }
 }

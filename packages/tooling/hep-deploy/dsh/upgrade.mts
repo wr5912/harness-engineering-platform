@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { dshSourceLockPath, readDshSourceLock, type DshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 import { checkDshApi } from './api.mts'
+import { allocateDshWork } from './scratch.mts'
 
 type CandidatePlan = {
   schema_version: 1
@@ -27,9 +27,9 @@ function git(directory: string, args: string[], timeout = 8000) {
   return ran.stdout
 }
 
-function sourceAtTag(from: DshSourceLock, tag: string, source?: string): DshSourceLock {
+function sourceAtTag(root: string, from: DshSourceLock, tag: string, source?: string): DshSourceLock {
   if (!tagPattern.test(tag)) throw Error('请使用版本标签，例如 dsh-v0.3.0-rc.1')
-  const temporary = source ? undefined : mkdtempSync(join(tmpdir(), 'hep-dsh-tag-'))
+  const temporary = source ? undefined : allocateDshWork(root, 'program', 'dsh-release-source')
   const directory = resolve(source ?? temporary!)
   try {
     const ref = `refs/tags/${tag}`
@@ -56,7 +56,7 @@ const sameLock = (left: DshSourceLock, right: DshSourceLock) => Object.keys(left
 export function prepareDshUpgrade(root: string, business: string | undefined,
   options: { to: string; source?: string; declarations?: string; dataRoot?: string; stageLock?: string }): CandidatePlan {
   const previous = readDshSourceLock(root, { requireIdentity: true })
-  const candidate = sourceAtTag(previous, options.to, options.source)
+  const candidate = sourceAtTag(root, previous, options.to, options.source)
   const plan: CandidatePlan = {
     schema_version: 1, operation: 'dsh-upgrade', tag: options.to, previous, candidate,
     phases: [
@@ -87,11 +87,13 @@ export function prepareDshUpgrade(root: string, business: string | undefined,
 function writeLock(root: string, previous: DshSourceLock, next: DshSourceLock) {
   const target = dshSourceLockPath(root)
   if (!sameLock(readDshSourceLock(root, { requireIdentity: true }), previous)) throw Error('当前 DSH 锁与回执的目标版本不一致')
-  const temporary = `${target}.${randomUUID()}.tmp`
+  const staging = allocateDshWork(root, 'program', 'dsh-rollback')
   try {
+    if (statSync(staging).dev !== statSync(dirname(target)).dev) throw Error('DSH 来源锁与暂存须位于同一文件系统')
+    const temporary = join(staging, 'source.lock.json')
     writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' })
     renameSync(temporary, target)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally { rmSync(staging, { force: true, recursive: true }) }
 }
 
 function readRollback(path: string, root: string): CandidatePlan {
