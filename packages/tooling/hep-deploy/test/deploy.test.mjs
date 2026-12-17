@@ -961,6 +961,41 @@ test('安装接受仍位于旧HOME中的完整目标路径，保留字面特殊�
 })
 
 
+test('在候选副本迁移旧 Runtime 登记和原始归档，保留原位置与文件摘要', () => {
+  const { root, close } = workspace()
+  try {
+    const source = join(root, 'source'), target = join(root, 'target')
+    const legacy = join(source, '.hep/state/runtime-images')
+    const current = join(target, '.hep/state/artifacts/runtime-images')
+    const image = 'a'.repeat(64), archive = 'fixture original archive'
+    const sha256 = createHash('sha256').update(archive).digest('hex')
+    const registration = JSON.stringify({ schemaVersion: 1, environment: 'fixture', previousByInstance: {} })
+    const archiveDirectory = join(legacy, 'archives', image)
+    mkdirSync(archiveDirectory, { recursive: true })
+    writeFileSync(join(legacy, 'registry.json'), registration)
+    writeFileSync(join(archiveDirectory, 'archive.json'), JSON.stringify({
+      id: `sha256:${image}`, arch: 'amd64', fingerprint: `sha256:${'b'.repeat(64)}`, sha256,
+    }))
+    writeFileSync(join(archiveDirectory, 'archive.lock'), '')
+    writeFileSync(join(archiveDirectory, sha256 + '.tar'), archive)
+
+    copyDataState(source, target)
+    assert.equal(readFileSync(join(current, 'registry.json'), 'utf8'), registration)
+    assert.equal(sha256File(join(current, 'archives', image, sha256 + '.tar')), sha256)
+    assert.equal(sha256File(join(archiveDirectory, sha256 + '.tar')), sha256)
+    assert.equal(existsSync(join(target, '.hep/state/runtime-images')), false)
+
+    copyDataState(source, target, ['.hep/state/artifacts/runtime-images/archives'])
+    assert.equal(existsSync(join(current, 'archives')), false)
+    assert.equal(readFileSync(join(current, 'registry.json'), 'utf8'), registration)
+
+    writeFileSync(join(archiveDirectory, sha256 + '.tar'), 'changed archive')
+    assert.throws(() => copyDataState(source, target), /旧 Runtime 归档文件或摘要无效/)
+    assert.equal(existsSync(join(current, 'registry.json')), false)
+    assert.equal(readFileSync(join(target, '.hep/state/runtime-images/registry.json'), 'utf8'), registration)
+  } finally { close() }
+})
+
 test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存与进程文件重新生成', () => {
   const { root, close } = workspace()
   const previous = process.env.HARNESS_MANAGER_DSH_HOME

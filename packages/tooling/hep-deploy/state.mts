@@ -1,9 +1,10 @@
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { copyTree, run } from './fsutil.mts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
+import { sha256File } from './manifest.mts'
 
 export const dataStatePaths = ['config', '.hep/state', 'mcp/manager.json'] as const
 export const isDataState = (path: string) => path === 'workspace.json'
@@ -12,28 +13,66 @@ export const isDataState = (path: string) => path === 'workspace.json'
 const regenerated = ['.hep/state/build-cache', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
 export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state/deployment-firewall.json'] as const
 
-/** 只迁移安装副本中的旧制品记录。校验失败时保留来源和目标现场。 */
+const previousRuntimeImages = '.hep/state/runtime-images'
+const runtimeImages = '.hep/state/artifacts/runtime-images'
+const digestName = /^[a-f0-9]{64}$/
+const recordName = /^[a-f0-9]{64}\.json$/
+
+function runtimeArchives(legacy: string) {
+  return readdirSync(join(legacy, 'archives'), { withFileTypes: true }).flatMap(entry => {
+    const id = entry.name
+    if (!entry.isDirectory() || !digestName.test(id)) throw Error(`旧 Runtime 归档目录未登记：${id}`)
+    const directory = join(legacy, 'archives', id)
+    const files = readdirSync(directory, { withFileTypes: true })
+    const receipt = files.find(file => file.name === 'archive.json')
+    if (!receipt?.isFile()) throw Error(`旧 Runtime 归档缺少实体记录：${id}`)
+    const proof = JSON.parse(readFileSync(join(directory, receipt.name), 'utf8'))
+    if (proof.id !== `sha256:${id}` || !['amd64', 'arm64'].includes(proof.arch) || !digestName.test(proof.sha256 ?? '')
+        || !/^sha256:[a-f0-9]{64}$/.test(proof.fingerprint ?? '')) throw Error(`旧 Runtime 归档登记身份无效：${id}`)
+    const archive = proof.sha256 + '.tar'
+    if (files.some(file => !file.isFile() || !['archive.json', 'archive.lock', archive].includes(file.name))
+        || !files.some(file => file.name === archive) || sha256File(join(directory, archive)) !== proof.sha256) {
+      throw Error(`旧 Runtime 归档文件或摘要无效：${id}`)
+    }
+    return files.map(file => `archives/${id}/${file.name}`)
+  })
+}
+
+function listRuntimeImageRecords(legacy: string) {
+  return readdirSync(legacy, { withFileTypes: true }).flatMap(area => {
+    if (area.name === 'registry.json' && area.isFile()) {
+      const value = JSON.parse(readFileSync(join(legacy, area.name), 'utf8'))
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('旧 Runtime 登记内容须为对象')
+      return [area.name]
+    }
+    if (!area.isDirectory()) throw Error(`旧 Runtime 制品包含未登记的文件：${area.name}`)
+    if (area.name === 'archives') return runtimeArchives(legacy)
+    if (!['proofs', 'evidence'].includes(area.name)) throw Error(`旧 Runtime 制品包含未登记的目录：${area.name}`)
+    return readdirSync(join(legacy, area.name), { withFileTypes: true }).map(file => {
+      if (!file.isFile() || !(recordName.test(file.name) || area.name === 'proofs' && file.name === '.registry-migrated')) {
+        throw Error(`旧 Runtime 制品文件未登记：${area.name}/${file.name}`)
+      }
+      return `${area.name}/${file.name}`
+    })
+  })
+}
+
+/** 只迁移安装副本，完整核对目录、归档摘要与已有同名记录后再发布。 */
 function migrateRuntimeImageRecords(target: string): void {
-  const legacy = dataPath(target, '.hep/state/runtime-images')
+  const legacy = dataPath(target, previousRuntimeImages)
   const previous = lstatSync(legacy, { throwIfNoEntry: false })
   if (!previous) return
   if (!previous.isDirectory()) throw Error('旧 Runtime 制品位置须为实体目录')
-  for (const area of readdirSync(legacy, { withFileTypes: true })) {
-    if (!area.isDirectory() || !['proofs', 'evidence'].includes(area.name)) {
-      throw Error(`旧 Runtime 制品包含未登记的目录项：${area.name}`)
-    }
-    const destination = dataPath(target, `.hep/state/artifacts/runtime-images/${area.name}`)
-    mkdirSync(destination, { recursive: true, mode: 0o700 })
-    const source = join(legacy, area.name)
-    for (const entry of readdirSync(source, { withFileTypes: true })) {
-      if (!entry.isFile() || !(/^[a-f0-9]{64}\.json$/.test(entry.name) || area.name === 'proofs' && entry.name === '.registry-migrated')) {
-        throw Error(`旧 Runtime 制品文件未登记：${area.name}/${entry.name}`)
-      }
-      const from = join(source, entry.name), to = join(destination, entry.name)
-      const existing = lstatSync(to, { throwIfNoEntry: false })
-      if (!existing) copyFileSync(from, to, constants.COPYFILE_EXCL)
-      else if (!existing.isFile() || !readFileSync(from).equals(readFileSync(to))) throw Error(`Runtime 制品迁移遇到不同的同名记录：${entry.name}`)
-    }
+  const moves = listRuntimeImageRecords(legacy).flatMap(path => {
+    const from = join(legacy, path), to = dataPath(target, `${runtimeImages}/${path}`)
+    const existing = lstatSync(to, { throwIfNoEntry: false })
+    if (!existing) return [{ from, to }]
+    if (!existing.isFile() || sha256File(from) !== sha256File(to)) throw Error(`Runtime 制品迁移遇到不同的同名记录：${path}`)
+    return []
+  })
+  for (const { from, to } of moves) {
+    mkdirSync(dirname(to), { recursive: true, mode: 0o700 })
+    renameSync(from, to)
   }
   rmSync(legacy, { recursive: true })
 }
@@ -79,7 +118,9 @@ export function copyDataState(source: string, target: string, excluded: readonly
     rmSync(join(target, path), { recursive: true, force: true })
     copyTree(join(source, path), join(target, path), file => {
       const name = relative(source, file).split('\\').join('/')
-      if (isExcluded(name) || name === managerTasksRelativePath || name.startsWith(managerTasksRelativePath + '/')) return false
+      const destination = name === previousRuntimeImages || name.startsWith(previousRuntimeImages + '/')
+        ? runtimeImages + name.slice(previousRuntimeImages.length) : name
+      if (isExcluded(name) || isExcluded(destination) || name === managerTasksRelativePath || name.startsWith(managerTasksRelativePath + '/')) return false
       // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
       if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
         let manifest: any
