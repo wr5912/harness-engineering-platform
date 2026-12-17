@@ -1,0 +1,52 @@
+{
+  "name": "@harness-engineering-platform/hep-assets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "业务与管理资产操作",
+  "hepAssetContract": "^1.0.0",
+  "hepHarnessAssetContract": "^2.0.0 || ^3.0.0",
+  "hepHarnessAssetContractPath": "contract/asset-contract.v3.schema.json",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./agent-actions": "./contracts/agent-actions.ts",
+    "./assets": "./lib/assets.js",
+    "./source": "./lib/source.js",
+    "./asset-error": "./contracts/asset-error.ts",
+    "./asset-files": "./contracts/asset-files.ts",
+    "./asset-rpc": "./contracts/asset-rpc.ts",
+    "./business-asset-contract": "./contracts/business-asset-contract.ts",
+    "./business-identity": "./contracts/business-identity.ts",
+    "./business-module": "./contracts/business-module.ts",
+    "./candidate-files": "./contracts/candidate-files.ts",
+    "./dependency-declarations": "./contracts/dependency-declarations.ts",
+    "./candidate-path": "./contracts/candidate-path.ts",
+    "./evaluation-document": "./contracts/evaluation-document.ts",
+    "./harness-runtime": "./contracts/harness-runtime.ts",
+    "./harness-runtime-config": "./contracts/harness-runtime-config.ts",
+    "./installed-harness-digest": "./contracts/installed-harness-digest.ts",
+    "./harness-preset-projection": "./contracts/harness-preset-projection.ts",
+    "./local-capabilities": "./contracts/local-capabilities.ts",
+    "./version-id": "./contracts/version-id.ts",
+    "./version-source": "./contracts/version-source.ts",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "js-yaml": "4.3.2",
+    "semver": "7.7.3",
+    "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-business-control": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/semver": "7.7.1"
+  }
+}

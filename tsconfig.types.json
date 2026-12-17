@@ -1,0 +1,9 @@
+{
+  "files": [
+    "scripts/check/types/js-yaml.d.ts",
+    "packages/client/hep-platform-client/types/font.d.ts",
+    "packages/host/hep-mcp/types/openapi-libraries.d.ts",
+    "packages/host/hep-web/types/svg.d.ts",
+    "apps/web/dsh-adapter/src/webserver.d.ts"
+  ]
+}

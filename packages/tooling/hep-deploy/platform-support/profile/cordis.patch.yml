@@ -1,0 +1,69 @@
+# 此模板通过 Profile 绑定的程序包公开出口装载各领域插件；修改后重新 prepare 并启动。
+# Patch 的 name 仅校验；插入同 ID 后 Loader 使用最后一项，保留必需启动检查。
+- insert:
+    - id: webserver
+      name: {{HARNESS_PLATFORM_WEBSERVER}}
+      inject: [webStartup]
+      disabled: false
+      config:
+        host: !!js ctx.webStartup.host ?? '127.0.0.1'
+        port: !!js ctx.webStartup.port ?? 3080
+        tls: !!js ctx.webStartup.tls
+        compression: gzip
+        compressionLevel: 1
+        compressionThresholdBytes: 1024
+    - id: hep-web
+      name: '@harness-engineering-platform/hep-web'
+      inject: [webStartup]
+      disabled: false
+      config:
+        openBrowser: false
+        publicUrl: !!js ctx.webStartup.publicUrl
+    - id: hep-platform-client
+      name: '@harness-engineering-platform/hep-platform-client'
+    - id: hep-feedback
+      name: '@harness-engineering-platform/hep-feedback'
+    - id: hep-instances
+      name: '@harness-engineering-platform/hep-instances'
+    - id: hep-delivery
+      name: '@harness-engineering-platform/hep-delivery'
+    - id: hep-sdk
+      name: '@harness-engineering-platform/hep-sdk'
+    - id: hep-assets
+      name: '@harness-engineering-platform/hep-assets'
+    - id: hep-context
+      name: '@harness-engineering-platform/hep-context'
+    - id: hep-persistence-postgres
+      name: '@harness-engineering-platform/hep-persistence-postgres'
+    - id: hep-compute-variants
+      name: '@harness-engineering-platform/hep-compute-variants'
+    - id: hep-engineering
+      name: '@harness-engineering-platform/hep-engineering'
+    - id: hep-gateway
+      name: '@harness-engineering-platform/hep-gateway'
+    - id: hep-mcp
+      name: '@harness-engineering-platform/hep-mcp'
+    - id: hep-business-control
+      name: '@harness-engineering-platform/hep-business-control'
+    - id: hep-identity-provider
+      name: '@harness-engineering-platform/hep-identity-provider'
+    - id: hep-assessment-provider
+      name: '@harness-engineering-platform/hep-assessment-provider'
+    - id: hep-policy-provider
+      name: '@harness-engineering-platform/hep-policy-provider'
+    - id: hep-evaluation
+      name: '@harness-engineering-platform/hep-evaluation'
+    - id: hep-assistant-tools
+      name: '@harness-engineering-platform/hep-assistant-tools'
+    # security-operations-compositions 由工作区 extensions 登记附加。
+# 原生必需条目负责 WebApp 的唯一装载。平台登录和路由须先就绪。
+- id: web-runtime
+  inject: [webStartup, platformWeb]
+  config:
+    openBrowser: false
+    publicUrl: !!js ctx.platformWeb.startup.publicUrl ?? ctx.platformWeb.startup.fallback
+- id: ui-settings-models
+  config:
+    credentialOnboarding: false
+- id: skill-filesystem
+  disabled: false

@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.1",
+  "repository": "https://github.com/deepseek-ai/deepseek-harness.git",
+  "commit": "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87",
+  "tree": "32c38185272d240c64ce8c8f8792e34000bdfd87",
+  "cli_package": "@deepseek-ai/dsh",
+  "cli_version": "0.3.0-rc.1",
+  "package_manager": "pnpm@11.28.5",
+  "pnpm_lock_sha256": "9eeaab5e5bb6e15775b2443cd54ae63f679e6ce9980b346d34c715911b64d831",
+  "node_base": "public.ecr.aws/docker/library/node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530",
+  "local_image_tag": "hep_standard_image:bb6cdc382"
+}

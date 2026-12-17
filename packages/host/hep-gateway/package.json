@@ -1,0 +1,27 @@
+{
+  "name": "@harness-engineering-platform/hep-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "业务网关",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./entry": "./contracts/entry.ts",
+    "./projection-path": "./contracts/projection-path.ts",
+    "./gateway": "./lib/gateway.js",
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0",
+    "@harness-engineering-platform/hep-business-feedback": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-feedback": "0.1.0",
+    "@harness-engineering-platform/hep-instances": "0.1.0",
+    "@harness-engineering-platform/hep-mcp": "0.1.0",
+    "httpxy": "0.5.5"
+  }
+}

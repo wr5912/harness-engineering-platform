@@ -1,7 +1,0 @@
-[tool.mutmut]
-source_paths = ["src/workspace_paths.py"]
-pytest_add_cli_args_test_selection = ["tests/test_workspace_paths.py"]
-pytest_add_cli_args = ["-k", "business_registration or business_sources"]
-
-[tool.pytest.ini_options]
-pythonpath = ["src"]

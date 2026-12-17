@@ -1,0 +1,23 @@
+{
+  "name": "@harness-engineering-platform/hep-assessment-provider",
+  "version": "0.1.0",
+  "description": "业务风险评估提供方",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./http-assessment": "./contracts/http-assessment.ts",
+    "./local-assessment": "./lib/local-assessment.js",
+    "./local-assessment-settings": "./contracts/local-assessment-settings.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "contracts"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "@harness-engineering-platform/hep-business-control-client",
+  "version": "0.1.0",
+  "description": "宿主和 SDK 的动作派发与撤权边界",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./binding": "./contracts/binding.ts",
+    "./contracts": "./lib/contracts.js",
+    "./core": "./lib/core.js",
+    "./dsh-adapter": "./lib/dsh-adapter.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "contracts"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
+  }
+}

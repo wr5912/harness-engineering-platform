@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+deploy_scope=--node-only
+deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+case "${1:-}" in
+  lfx-prepare) deploy_scope=all ;;
+  release-prepare)
+    deploy_kind=platform
+    deploy_prev=
+    for deploy_arg in "${@:2}"; do
+      case "$deploy_prev:$deploy_arg" in
+        --kind:*) deploy_kind=$deploy_arg ;;
+        :--kind=*) deploy_kind=${deploy_arg#--kind=} ;;
+      esac
+      deploy_prev=
+      if [ "$deploy_arg" = --kind ]; then deploy_prev=$deploy_arg; fi
+    done
+    if [ "$deploy_kind" != agent ]; then deploy_scope=all; fi
+    ;;
+esac
+deploy_program=$(CDPATH= cd -- "$deploy_dir/../../../.." && pwd -P)
+deploy_lab=$(CDPATH= cd -- "$deploy_program/.." && pwd -P)
+if [ "$deploy_scope" = all ] && [ -z "${HEP_PYTHON:-}" ] \
+  && [ "$deploy_program" = "$deploy_lab/harness-engineering-platform" ] && [ -f "$deploy_lab/tools/hep-env.sh" ]; then
+  . "$deploy_lab/tools/hep-env.sh" --inherit
+else
+  . "$deploy_dir/tool-env.sh" "$deploy_scope"
+fi
+hep_command_storage "$deploy_program"
+exec "$HEP_NODE" "$deploy_program/packages/tooling/hep-deploy/cli.mts" "$@"

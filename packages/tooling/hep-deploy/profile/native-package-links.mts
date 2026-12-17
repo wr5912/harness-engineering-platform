@@ -1,0 +1,70 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { deployToolDirectory, legacyDeployToolDirectory } from '../bundle-layout.mts'
+
+import {
+  nativeManagementPackages, programToolPackages, readProgramPackageManifest as manifest,
+  readProgramPluginCatalog as catalog, selectedNativePlugins,
+} from '../../../host/hep-context/contracts/plugin-catalog.ts'
+
+function linkPeer(root: string, location: string, dependency: string, version: string, formerDependency?: string) {
+  const link = lstatSync(location, { throwIfNoEntry: false })
+  const moved = formerDependency && link?.isSymbolicLink()
+    && readlinkSync(location) === relative(dirname(location), formerDependency) ? link : undefined
+  const installed = !moved && existsSync(location)
+  const source = installed ? location : dependency
+  if (!existsSync(join(source, 'package.json')) || manifest(source).version !== version) {
+    throw new Error(`${root} 需要锁定依赖 ${location.slice(root.length + '/node_modules/'.length)}@${version}；请先准备程序依赖。`)
+  }
+  if (installed) {
+    if (formerDependency && realpathSync(location) !== realpathSync(dependency)) throw new Error(`部署工具依赖来源不明，保留原路径：${location}`)
+    return
+  }
+  const expected = relative(dirname(location), dependency)
+  if (moved) {
+    const staging = `${location}.${randomUUID()}`
+    symlinkSync(expected, staging, 'dir')
+    try {
+      const current = lstatSync(location)
+      if (current.ino !== moved.ino || current.dev !== moved.dev) throw new Error(`部署工具依赖链接已变化：${location}`)
+      renameSync(staging, location)
+    } finally { rmSync(staging, { force: true }) }
+    return
+  }
+  if (link?.isSymbolicLink()) {
+    if (readlinkSync(location) !== expected) throw new Error(`插件依赖链接来源不明，保留原路径：${location}`)
+    return
+  }
+  mkdirSync(dirname(location), { recursive: true })
+  symlinkSync(expected, location, 'dir')
+}
+
+export function nativePackageLinkDeclarations(programRoot: string, development = false) {
+  const roots = [...nativeManagementPackages(programRoot), ...programToolPackages(programRoot)].map(item => join(programRoot, item.directory))
+  if (existsSync(join(programRoot, 'package.json'))) roots.push(programRoot)
+  const runtimeTestRoots = new Set(development ? selectedNativePlugins(programRoot, node => node.id.startsWith('R'))
+    .map(item => join(programRoot, item.directory)) : [])
+  roots.push(...runtimeTestRoots)
+  return roots.flatMap(root => {
+    const config = manifest(root)
+    const peers = runtimeTestRoots.has(root) ? {} : config.peerDependencies
+    return Object.entries({ ...(development ? config.devDependencies : {}), ...config.dependencies, ...peers })
+      .map(([peer, requirement]) => ({ root, peer, requirement }))
+  })
+}
+
+export function linkNativeManagementPackagePeers(programRoot: string, development = false) {
+  const plan = catalog(programRoot)
+  for (const { root, peer, requirement } of nativePackageLinkDeclarations(programRoot, development)) {
+    if (!/^(?:@[a-z0-9-]+\/)?[a-z0-9.-]+$/.test(peer)) throw new Error(`${root} 的依赖名称无效：${peer}`)
+    const internal = plan.packages[peer]
+    const dependency = internal ? join(programRoot, internal) : join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', peer)
+    const version = internal && requirement === 'workspace:*' ? manifest(dependency).version : requirement
+    const former = internal === deployToolDirectory ? join(programRoot, legacyDeployToolDirectory) : undefined
+    linkPeer(root, join(root, 'node_modules', peer), dependency, version, former)
+  }
+}
+
+if (import.meta.main) linkNativeManagementPackagePeers(fileURLToPath(new URL('../../../../', import.meta.url)), process.argv.includes('--development'))

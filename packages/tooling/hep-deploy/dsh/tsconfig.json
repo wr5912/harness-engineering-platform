@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "typeRoots": ["../platform-support/plugin/node_modules/@types"],
+    "paths": {
+      "typescript": ["../platform-support/plugin/node_modules/typescript/lib/typescript.d.ts"]
+    }
+  },
+  "include": ["*.mts", "../../../../apps/cli/dsh.mts", "../../../../scripts/check/external-checks.mts", "../../../../scripts/check/types/js-yaml.d.ts"]
+}

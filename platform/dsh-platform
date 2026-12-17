@@ -1,4 +1,0 @@
-#!/bin/sh
-set -eu
-. "$(dirname -- "$0")/tool-env.sh"
-exec "$HEP_NODE" "$HEP_ROOT/platform/lifecycle.mts" "$@"

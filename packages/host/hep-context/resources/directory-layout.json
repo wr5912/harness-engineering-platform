@@ -1,0 +1,433 @@
+{
+  "schemaVersion": 2,
+  "document": "11-data-persistence.md",
+  "heading": "12. 五仓目标目录与清理边界",
+  "repositories": {
+    "control": ".",
+    "program": "harness-engineering-platform",
+    "managerHome": "platform-manager-dsh-home",
+    "data": "manager-workspace/harness-engineering-platform-data",
+    "business": "manager-workspace/business-agents"
+  },
+  "segments": {
+    "agent-id": "[a-z0-9]+(?:-[a-z0-9]+)*",
+    "skill-id": "[a-z0-9]+(?:-[a-z0-9]+)*",
+    "instance-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
+    "variant-id": "VAR-[A-Za-z0-9][A-Za-z0-9_.-]{0,89}",
+    "release-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
+    "flow-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
+    "digest": "(?:sha256-)?[a-f0-9]{64}",
+    "UUID": "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+    "run-id": "run-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+    "run-job-file": "(?:run-)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json",
+    "scratch-id": "(?:test|bootstrap|clone|operation)-[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
+    "pytest-scope": "default|platform|home|data|business|lfx",
+    "config-revision": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
+    "pruning-task": "\\.prune-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+    "gc-stage-file": "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json"
+  },
+  "layouts": {
+    "control": {
+      "include": {
+        ".agents": "development",
+        ".tmp": "temporary"
+      },
+      "owned": {
+        ".git": "Git",
+        "tools": "工作区工具",
+        "tests": "工作区测试",
+        ".hep/hooks": "Git 检查钩子",
+        ".hep/state/migrations": "布局迁移",
+        ".hep/toolchain": "工作区工具链",
+        ".hep/operations": "登记的运维任务和工作树",
+        ".hep/evidence": "验收证据",
+        ".hep/releases/<release-id>/platform-bundle": "发布批次的平台制品",
+        ".hep/releases/<release-id>/agent-bundles": "发布批次的独立制品",
+        ".hep/releases/<release-id>/evidence": "发布批次的验收证据",
+        ".hep/releases/<release-id>/logs": "发布批次的日志",
+        ".hep/plans": "版本化实施计划"
+      },
+      "directories": [
+        ".hep/state/gc-runs"
+      ]
+    },
+    "program": {
+      "include": {
+        ".agents": "development",
+        ".tmp": "temporary"
+      },
+      "owned": {
+        ".git": "Git",
+        ".hep/hooks": "Git 检查钩子",
+        ".hep/state": "程序运行和构建工具",
+        "apps/cli": "平台 CLI 装配",
+        "apps/web": "独立前端装配",
+        "packages/tooling": "维护工具包合同",
+        "docs": "程序文档",
+        "examples": "原生装配示例",
+        "scripts": "程序工程入口",
+        "tests": "程序验收",
+        "node_modules": "包管理器",
+        ".hep/toolchain": "程序运行解释器和已安装工具链"
+      },
+      "directories": [
+        "packages/host",
+        "packages/provider",
+        "packages/client",
+        "packages/runtime",
+        ".codex"
+      ],
+      "strictFiles": [
+        ".codex"
+      ],
+      "files": [
+        ".codex/config.toml"
+      ]
+    },
+    "managerHome": {
+      "include": {
+        ".": "nativeRuntime",
+        "skills": "skills"
+      },
+      "owned": {
+        ".git": "Git",
+        ".hep/hooks": "Git 检查钩子",
+        "profiles/node_modules": "管理助手 Profile 运行依赖",
+        "profiles/harness-platform": "管理平台原生 Profile",
+        "profiles/headless": "无界面原生 Profile",
+        "profiles/studio-dev": "开发原生 Profile",
+        "docs/harness-research": "管理助手研究方法",
+        "tests": "管理方法的跨 Skill 合同测试"
+      }
+    },
+    "managerWorkspace": {
+      "owned": {
+        ".tmp/<UUID>/tmp": "管理任务中间文件",
+        ".tmp/<UUID>/out": "管理任务临时交付",
+        ".tmp/<pruning-task>": "待完成清理的已登记管理任务"
+      },
+      "strictFiles": [
+        ".tmp",
+        ".tmp/<UUID>"
+      ],
+      "files": [
+        ".tmp/<UUID>/.task.json"
+      ]
+    },
+    "data": {
+      "include": {
+        ".tmp": "temporary",
+        ".hep/state/instances": "instances"
+      },
+      "owned": {
+        ".git": "Git",
+        ".hep/hooks": "Git 检查钩子",
+        ".hep/state/artifacts": "文件制品管理",
+        ".hep/state/backups/postgres": "PostgreSQL 备份与恢复回执",
+        ".hep/state/business-control": "业务控制的本机运行资料",
+        ".hep/state/config-locks": "配置保存互斥锁",
+        ".hep/state/evaluation-staging/<run-id>": "评测 Run 封存前的可恢复记录",
+        ".hep/state/instance-operations": "实例操作的本机执行回执和锁",
+        ".hep/state/postgres": "PostgreSQL 部署",
+        ".hep/state/mcp/cache": "MCP 缓存",
+        ".hep/state/mcp/build-cache": "MCP 构建制品",
+        ".hep/state/mcp/migration-originals": "MCP 迁移原始资料",
+        ".hep/state/mcp-migrations/<UUID>": "MCP 迁移回执与回滚资料",
+        "config": "部署及工作区配置",
+        "registry/agents": "业务来源登记",
+        "evolution/decisions": "评测决定",
+        "evolution/evidence": "评测证据",
+        "evolution/runs": "评测运行资料",
+        "mcp/compositions/<flow-id>/src": "组合源码合同",
+        "mcp/compositions/<flow-id>/versions/<digest>": "冻结组合合同",
+        "mcp/extensions": "MCP 扩展",
+        "mcp/shared": "组合共享资产",
+        "mcp/docs": "MCP 文档",
+        "mcp/tests": "MCP 合同测试",
+        "mcp/node_modules": "数据仓 MCP 包管理器",
+        ".hep/state/credentials": "平台账号及本机凭据"
+      },
+      "directories": [
+        ".hep/state/evaluation-jobs",
+        ".hep/state/evaluation-staging",
+        ".hep/state/gc-runs",
+        ".tmp/gc",
+        ".hep/state/mcp-migration.lock",
+        ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
+        ".hep/state/platform-service",
+        ".hep/state/platform-service/public",
+        ".hep/state/platform-service/operation.lock"
+      ],
+      "strictFiles": [
+        ".hep/state/evaluation-jobs",
+        ".hep/state/evaluation-staging",
+        ".hep/state/mcp-migration.lock",
+        ".hep/state/mcp/runtime",
+        ".hep/state/mcp/runtime/<instance-id>",
+        ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
+        ".hep/state/platform-service",
+        ".hep/state/platform-service/public",
+        ".hep/state/platform-service/operation.lock"
+      ],
+      "files": [
+        "mcp/compositions/README.md",
+        ".hep/state/evaluation-jobs/<run-job-file>",
+        ".hep/state/mcp/runtime/<instance-id>/<config-revision>/manager.json",
+        ".hep/state/platform-service/state.json",
+        ".hep/state/platform-service/last-exit.json",
+        ".hep/state/platform-service/explicit-stop",
+        ".hep/state/platform-service/platform.log",
+        ".hep/state/platform-service/gateway-routes.json",
+        ".hep/state/platform-service/business-control.cache.json",
+        ".hep/state/platform-service/business-control.observations.json",
+        ".hep/state/platform-service/business-control.reports.json",
+        ".hep/state/platform-service/public/entry.json",
+        ".hep/state/platform-service/operation.lock/owner.json"
+      ]
+    },
+    "instances": {
+      "include": {
+        "<instance-id>/dsh-home": "nativeRuntime",
+        "<instance-id>/project-workspace": "projectWorkspace"
+      },
+      "owned": {
+        "<instance-id>/dsh-home/business-control-state": "业务控制插件的实例本地存储",
+        "<instance-id>/dsh-home/profiles/web": "托管 Web 实例生成的运行配置",
+        "<instance-id>/dsh-home/profiles/sdk": "托管 SDK 实例生成的运行配置"
+      },
+      "strictFiles": [
+        "<instance-id>/dsh-home/skills",
+        "<instance-id>/dsh-home/references",
+        "<instance-id>/dsh-home/node_modules",
+        "<instance-id>/dsh-home/profiles/node_modules"
+      ],
+      "requiredChildren": {
+        "<instance-id>": [
+          "dsh-home",
+          "project-workspace"
+        ]
+      }
+    },
+    "business": {
+      "include": {
+        "agents/<agent-id>": "businessAgent",
+        "agents/<agent-id>/variants/<variant-id>": "businessAgent"
+      },
+      "owned": {
+        ".git": "Git",
+        ".hep/hooks": "Git 检查钩子",
+        "contract": "业务资产合同与夹具",
+        "tools": "业务资产维护工具",
+        "node_modules": "包管理器",
+        ".hep/state/hep-check": "登记版本的业务检查工具"
+      }
+    },
+    "businessAgent": {
+      "include": {
+        "dsh-home": "harnessHome"
+      },
+      "owned": {
+        "docs": "业务设计",
+        "tests": "业务资产测试",
+        "project": "任务目录种子",
+        "sdk": "业务 SDK 接入资产"
+      },
+      "forbiddenChildren": {
+        "project": [
+          ".tmp"
+        ]
+      }
+    },
+    "harnessHome": {
+      "include": {
+        "skills": "skills"
+      },
+      "owned": {
+        "references": "Harness 原生参考资料",
+        "profiles/web/harness-bundle/presets": "Web Bundle 的 Preset",
+        "profiles/web/harness-bundle/plugins": "Web Bundle 的业务插件",
+        "profiles/sdk/harness-bundle/presets": "SDK Bundle 的 Preset",
+        "profiles/sdk/harness-bundle/plugins": "SDK Bundle 的业务插件"
+      }
+    },
+    "standalone": {
+      "include": {
+        "harness/dsh-home": [
+          "harnessHome",
+          "nativeRuntime"
+        ],
+        "project-workspace": "projectWorkspace",
+        "state/.tmp": "standaloneTemporary"
+      },
+      "owned": {
+        "harness/project": "独立包任务目录种子",
+        "harness/sdk": "独立 SDK 接入资产",
+        "harness/knowledge/offline": "离线知识资料",
+        "harness/dsh-home/profiles/node_modules": "原生 Profile 运行依赖",
+        "harness/dsh-home/profiles/web/node_modules": "Web Profile 依赖",
+        "harness/dsh-home/profiles/sdk/node_modules": "SDK Profile 依赖",
+        "harness/dsh-home/standalone": "独立启动器运行设置与装载派生文件",
+        "harness/dsh-home/standalone/profile": "独立实例装载的可写 Profile 副本",
+        "harness/dsh-home/standalone/profile/node_modules": "独立运行 Profile 依赖",
+        "config/seed": "独立实例初始化",
+        "runtime": "独立运行组件",
+        "images": "离线镜像介质",
+        "host-resources": "主机安装资源",
+        "state/sdk-control": "独立受控 SDK 本机登记",
+        "state/asset-updates": "独立 Harness 更新回退资料",
+        "state/runtime-updates": "独立运行器更新回退资料"
+      },
+      "directories": [
+        "state",
+        "state/gc-runs"
+      ],
+      "forbiddenChildren": {
+        "harness/project": [
+          ".tmp"
+        ],
+        "state": [
+          "project-workspace",
+          "home"
+        ]
+      }
+    },
+    "nativeRuntime": {
+      "owned": {
+        "sessions": "DSH 原生会话",
+        "attachments": "DSH 原生附件",
+        "storages": "DSH 原生插件存储",
+        "indexes": "DSH 原生索引",
+        "state": "DSH 原生运行状态",
+        "logs": "DSH 日志",
+        "cache": "DSH 缓存",
+        "runtime": "DSH 原生进程运行文件",
+        "office-kit/outputs": "DSH Office 产物",
+        "plugins/subscriptions": "DSH 原生插件订阅状态",
+        "llm-deepseek": "DeepSeek 原生组件运行状态"
+      }
+    },
+    "development": {
+      "include": {
+        "skills": "skills"
+      }
+    },
+    "skills": {
+      "owned": {
+        "<skill-id>/references": "Skill 包参考资料",
+        "<skill-id>/scripts": "Skill 包脚本",
+        "<skill-id>/assets": "Skill 包资源",
+        "<skill-id>/tests": "Skill 包测试",
+        "<skill-id>/agents": "Skill 包代理声明",
+        "<skill-id>/examples": "Skill 包示例"
+      }
+    },
+    "temporary": {
+      "owned": {
+        "work/<scratch-id>": "工作区暂存工具",
+        "cache/pytest/<pytest-scope>": "pytest 缓存",
+        "cache/dependencies/xdg": "命令依赖缓存",
+        "cache/dependencies/npm": "命令依赖缓存",
+        "cache/dependencies/pnpm": "命令依赖缓存",
+        "cache/dependencies/uv": "命令依赖缓存",
+        "cache/dependencies/pip": "命令依赖缓存",
+        "cache/image-dependencies": "可重建的镜像依赖缓存"
+      },
+      "strictFiles": [
+        ".",
+        "work",
+        "cache",
+        "cache/pytest",
+        "cache/dependencies"
+      ]
+    },
+    "projectWorkspace": {
+      "owned": {
+        ".": "实例持久任务文件",
+        ".tmp/<UUID>": "单次业务任务暂存"
+      },
+      "strictFiles": [
+        ".tmp"
+      ]
+    },
+    "standaloneTemporary": {
+      "owned": {
+        "work/<scratch-id>": "独立部署与 SDK 的宿主私有暂存"
+      },
+      "strictFiles": [
+        ".",
+        "work"
+      ]
+    }
+  },
+  "gc": {
+    "receiptDirectories": {
+      "workspace": "manager-workspace/harness-engineering-platform-data/.hep/state/gc-runs",
+      "standalone": "state/gc-runs"
+    },
+    "stagingDirectories": {
+      "workspace": "manager-workspace/harness-engineering-platform-data/.tmp/gc",
+      "standalone": "state/.tmp/gc"
+    },
+    "temporary": [
+      {
+        "layout": "workspace",
+        "kind": "private",
+        "directory": ".tmp/work/<scratch-id>",
+        "retentionDays": 7
+      },
+      {
+        "layout": "workspace",
+        "kind": "pytest",
+        "directory": ".tmp/cache/pytest/<pytest-scope>",
+        "retentionDays": 30
+      },
+      {
+        "layout": "workspace",
+        "kind": "private",
+        "directory": "harness-engineering-platform/.tmp/work/<scratch-id>",
+        "retentionDays": 7
+      },
+      {
+        "layout": "workspace",
+        "kind": "pytest",
+        "directory": "harness-engineering-platform/.tmp/cache/pytest/<pytest-scope>",
+        "retentionDays": 30
+      },
+      {
+        "layout": "workspace",
+        "kind": "private",
+        "directory": "manager-workspace/harness-engineering-platform-data/.tmp/work/<scratch-id>",
+        "retentionDays": 7
+      },
+      {
+        "layout": "workspace",
+        "kind": "pytest",
+        "directory": "manager-workspace/harness-engineering-platform-data/.tmp/cache/pytest/<pytest-scope>",
+        "retentionDays": 30
+      },
+      {
+        "layout": "workspace",
+        "kind": "agent",
+        "directory": "manager-workspace/harness-engineering-platform-data/.hep/state/instances/<instance-id>/project-workspace/.tmp/<UUID>",
+        "retentionDays": 7
+      },
+      {
+        "layout": "standalone",
+        "kind": "private",
+        "directory": "state/.tmp/work/<scratch-id>",
+        "retentionDays": 7
+      },
+      {
+        "layout": "standalone",
+        "kind": "agent",
+        "directory": "project-workspace/.tmp/<UUID>",
+        "retentionDays": 7
+      }
+    ]
+  },
+  "standaloneRequired": [
+    "harness/dsh-home",
+    "state",
+    "project-workspace"
+  ]
+}

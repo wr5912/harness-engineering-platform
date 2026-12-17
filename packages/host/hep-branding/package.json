@@ -1,0 +1,23 @@
+{
+  "name": "@harness-engineering-platform/hep-branding",
+  "version": "0.1.0",
+  "description": "平台品牌名称和副标题的 DSH 原生配置插件",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./defaults": "./contracts/defaults.ts"
+  },
+  "files": [
+    "lib"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/schemastery": "3.20.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0"
+  }
+}

@@ -1,0 +1,87 @@
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { dataPath } from './asset-files.ts'
+import { candidateFiles } from './candidate-files.ts'
+
+export type DependencyTarget = { image: string; image_id: string; python_version: string; python_abi: string; os: string; libc: string; architecture: string }
+export type DependencyMount = { source: string; target: string; read_only: true }
+export type PreparedAssetDependencies = { status: 'ready' | 'pending'; reasons: string[]; mounts: DependencyMount[]; environment: Record<string, string>; target?: DependencyTarget; receipt?: Record<string, any> }
+
+type Declaration = { kind: 'node' | 'python'; path: string; directory: string; files: { path: string; sha256: string }[] }
+const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
+const omitted = ['.venv', 'venv', '.local', '.hep', '.tmp', '.env']
+
+export function staticPythonDependencyArray(projectSection: string): string | undefined {
+  const opening = /(?:^|\n)\s*dependencies\s*=\s*\[/.exec(projectSection)
+  if (!opening) return
+  const start = opening.index + opening[0].length
+  let quote = ''
+  for (let index = start; index < projectSection.length; index++) {
+    const char = projectSection[index]
+    if (quote) {
+      if (char === '\\' && quote === '"') index++
+      else if (char === quote) quote = ''
+    } else if (char === '"' || char === "'") quote = char
+    else if (char === ']') return projectSection.slice(start, index)
+  }
+}
+
+function readNodeManifest(path: string) {
+  try { return JSON.parse(readFileSync(path, 'utf8')) }
+  catch (error) { throw new Error(`无法读取依赖声明 ${path}：${error instanceof Error ? error.message : String(error)}`) }
+}
+function declarations(candidate: string, rootExclusions: string[]): Declaration[] {
+  const files = candidateFiles(candidate, omitted, rootExclusions).filter(path => /^dsh\/(?:managed|workspace)\//.test(path))
+  const folders = new Map<string, string[]>()
+  for (const path of files) if (/\/(?:package\.json|requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(path)) {
+    const directory = dirname(path), names = folders.get(directory) ?? []; names.push(path); folders.set(directory, names)
+  }
+  const result: Declaration[] = []
+  for (const [directory, names] of folders) {
+    const node = names.find(path => path.endsWith('/package.json'))
+    if (node) {
+      const manifest = readNodeManifest(dataPath(candidate, node))
+      if (Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).length) {
+        const lock = `${directory}/package-lock.json`
+        result.push({ kind: 'node', path: node, directory, files: [node, ...(existsSync(dataPath(candidate, lock)) ? [lock] : [])].map(path => ({ path, sha256: hash(readFileSync(dataPath(candidate, path))) })) })
+      }
+    }
+    const pythonNames = names.filter(path => !path.endsWith('/package.json'))
+    const python = pythonNames.find(path => path.endsWith('/pyproject.toml')) ?? pythonNames.find(path => path.endsWith('/requirements.txt')) ?? pythonNames.filter(path => !path.endsWith('/requirements.lock.txt')).sort()[0] ?? pythonNames.find(path => path.endsWith('/requirements.lock.txt'))
+    if (python && !python.endsWith('/package.json')) {
+      const lock = `${directory}/requirements.lock.txt`
+      result.push({ kind: 'python', path: python, directory, files: [python, ...(python !== lock && existsSync(dataPath(candidate, lock)) ? [lock] : [])].map(path => ({ path, sha256: hash(readFileSync(dataPath(candidate, path))) })) })
+    }
+  }
+  return result.sort((a, b) => a.path.localeCompare(b.path))
+}
+function declarationHash(items: Declaration[]) { return hash(JSON.stringify(items)) }
+
+function pythonRequirements(candidate: string, item: Declaration) {
+  const text = readFileSync(dataPath(candidate, item.path), 'utf8')
+  let lines: string[]
+  if (item.path.endsWith('.toml')) {
+    const project = /(?:^|\n)\s*\[project\]\s*\n([\s\S]*?)(?=\n\s*\[|$)/.exec(text)?.[1] ?? ''
+    const list = staticPythonDependencyArray(project)
+    if (list === undefined) throw new Error('Python 项目没有静态 dependencies，需先声明明确的业务依赖')
+    lines = [...list.matchAll(/"([^"\r\n]+)"|'([^'\r\n]+)'/g)].map(match => match[1] ?? match[2])
+  } else lines = text.split(/\r?\n/).map(line => line.replace(/\s+--hash=sha256:[a-f0-9]{64}/g, '').trim()).filter(line => line && !line.startsWith('#'))
+  if (lines.some(line => !/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\[[A-Za-z0-9_,.-]+\])?(?:\s*[<>=!~].*)?$/.test(line) || /(?:https?:|git\+|file:|\s@\s|--)/.test(line))) throw new Error('Python 依赖含本地、VCS、URL 或安装选项；请先提供包索引版本声明')
+  return lines.join('\n') + '\n'
+}
+
+export function readAssetDependencyDeclarations(candidate: string, rootExclusions: string[]) {
+  const declarationsFound = declarations(candidate, rootExclusions)
+  if (!declarationsFound.length) return undefined
+  const entries = declarationsFound.map(item => ({
+    path: item.path,
+    manifest: item.kind === 'node' ? readNodeManifest(dataPath(candidate, item.path)) : undefined,
+    requirements: item.kind === 'python' ? pythonRequirements(candidate, item).trim().split('\n').filter(Boolean) : [],
+  }))
+  return { entries, receipt: { declarations_sha256: declarationHash(declarationsFound) } }
+}
+
+export function assetDependencyFailure(experimentId: string, error: unknown): string {
+  return `业务来源 ${experimentId} 的标准 Runtime 依赖检查失败：${error instanceof Error ? error.message : String(error)}`
+}

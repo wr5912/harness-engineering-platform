@@ -1,0 +1,283 @@
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { synchronizeInheritedRuntimeImageReferences } from '@harness-engineering-platform/hep-deploy/runtime-image'
+import { preflightGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
+import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
+import { prepareRuntimeConfiguration, registerStartedBusinessInstance, syncSourceMcp } from './business.ts'
+import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
+import { managedPluginDependencies, verifySelectedLegacyMcp } from './evaluation-execution-plugins.mts'
+import { InstancePortConflict, sitesConfig, workspaceId } from './evaluation-workspace.mts'
+import { inspectAssets } from './instance-assets.mts'
+import { confirmManagedInstanceLaunch, LaunchConfirmationError } from './managed-instance-launch-confirmation.mts'
+import { validateLaunchRuntimeImage } from './managed-instance-launch-image.mts'
+import { runningManagedService } from './managed-instance-ownership.mts'
+import { chooseManagedInstancePort, reservedManagedInstancePorts } from './managed-instance-ports.mts'
+import { reloadSnapshot } from './managed-instance-reload-snapshot.mts'
+import { startRegisteredManagedInstance } from './managed-instance-start.mts'
+import { switchedSource } from './managed-instance-switch-input.mts'
+import { writeSwitchedRegistration } from './managed-instance-switch-runtime.mts'
+import { managedInstanceRegistrationIdentity, readManagedInstanceTarget, scopedManagedProject, verifyManagedDockerRegistration,
+  verifyUnusedManagedDockerName } from './managed-instance-target.mts'
+import { managedUnloadTiming, UnconfirmedManagedUnload, unloadRegisteredManagedInstance } from './managed-instance-unload.mts'
+import type { PreparedManagedUp, UpOptions } from './managed-instance-up.mts'
+import { materializeManagedInstance, preflightManagedInstance, type ManagedLaunchAssemblyInput } from './managed-launch-assembly.mts'
+import { launchAssetDependencies } from './managed-launch-dependencies.mts'
+import { retireManagedLaunchTemporary } from './managed-launch-workspace.mts'
+import { prepareNativeMcpHomeTransaction } from './native-mcp-home.mts'
+import type { JsonMap } from './run-record-files.mts'
+import { assertModelPolicyCurrent } from './run-record-policy.mts'
+import { tcpPortAvailable } from './tcp-port-probe.mts'
+
+export class UncertainManagedReplacement extends Error {}
+
+type Stage = (name: string) => void
+type Up = PreparedManagedUp
+type Image = Awaited<ReturnType<typeof validateLaunchRuntimeImage>>
+
+export function confirmManagedUpImage({ options, contract, override, current }: Up, identity?: Image) {
+  contract.image = { ...contract.image, ...override, ...(identity ? { local_image_tag: identity.image_tag,
+    image_id: identity.image_id, build_fingerprint: identity.image_build_fingerprint, platform: identity.platform } : {}) }
+  contract.launch_digest = confirmManagedInstanceLaunch({ options, contract, current: current?.manifest ?? null },
+    process.env.HEP_INSTANCE_PREVIEW_KEY ?? '')
+}
+
+export async function assertManagedReloadCas(programRoot: string, dataRoot: string, input: UpOptions, signal: AbortSignal) {
+  const { target, status } = await reloadSnapshot(programRoot, dataRoot, input.name!, signal)
+  if (status.current_digest !== input.expected_asset_digest || status.generation_digest !== input.expected_generation_digest) {
+    throw new Error('资产来源或运行代次已变化，请重新预览重载；本次未执行')
+  }
+  if (!isDeepStrictEqual(target.manifest, input.reload_manifest)) throw new Error('实例登记已变化，请重新预览重载；本次未执行')
+}
+
+function previousGatewayDigest(dataRoot: string, launch: Up) {
+  const { current, name, registry, directory } = launch
+  const prior = current?.manifest.business_control?.source_digest
+  if (!['running', 'unknown'].includes(current?.manifest.asset_reload_attempt?.status)) return prior
+  try {
+    if (registry.postgres) return registry.read(directory).business_control?.source_digest ?? prior
+    const rows: unknown = readStrictJson(join(dataRoot, 'config/business-access.json')).gateway?.instances
+    if (Array.isArray(rows)) return rows.find(row => row?.instanceId === name && typeof row.sourceDigest === 'string')?.sourceDigest ?? prior
+  } catch {}
+  return prior
+}
+
+function noteReload(launch: Up, status: 'running' | 'unknown', message: string) {
+  const manifest = launch.registry.read(launch.directory)
+  const at = new Date().toISOString().replace(/Z$/, '000+00:00')
+  writeSwitchedRegistration(launch.registry, launch.directory, { ...manifest, asset_reload_attempt: { status, at, message } })
+}
+
+function reloadSourceDigest(dataRoot: string, launch: Up) {
+  const manifest = launch.options.reload_manifest!
+  const contract = switchedSource(dataRoot, manifest)
+  const source = inspectAssets({ contract, manifest, directory: launch.directory, includeRuntimeConfiguration: false }, 'source')
+  if (Array.isArray(source) || !('digest' in source)) throw new Error('无法核对重载的来源摘要')
+  return source.digest
+}
+
+function sourceMcpSync(launch: Up, apply = false, expectedDigest?: string) {
+  const manifest = launch.current?.manifest
+  if (!manifest?.business_control) throw new Error('同步来源 MCP 连接仅适用于业务实例')
+  const home = manifest.home_directory || join(launch.directory, 'dsh-home')
+  return syncSourceMcp(join(home, 'profiles/web/cordis.patch.yml'), join(launch.contract.managed, 'web-profile.seed.patch.yml'), apply, expectedDigest)
+}
+
+export function prepareConfiguration(dataRoot: string, launch: Up) {
+  const home = launch.current?.manifest.home_directory
+  const state = typeof home === 'string' ? statSync(home, { throwIfNoEntry: false }) : undefined
+  const owner = state?.isDirectory() ? state : undefined
+  const uid = owner?.uid ?? process.geteuid?.()
+  const gid = uid ? owner?.gid ?? process.getegid?.() ?? 1000 : 1000
+  return prepareRuntimeConfiguration(dataRoot, sitesConfig(dataRoot), uid || 1000, gid, Boolean(launch.contract.business_control))
+}
+
+function optionsForAssembly(dataRoot: string, launch: Up, imageId: string): ManagedLaunchAssemblyInput {
+  const { options, directory, project, name, port, contract, current, basePath, workspacePath, required, runtimeEnvironmentNames } = launch
+  return { repository: dataRoot, directory, project, name, port, contract, current: current?.manifest, imageId,
+    mode: options.mode, analysis: options.analysis_workspace, basePath, workspacePath, requiredEnvironment: required,
+    runtimeEnvironmentNames, migrateHome: options.migrate_home, lanAccess: options.lan_access, unsafeNoAuth: options.unsafe_no_auth,
+    skipTestingNotice: options.skip_testing_notice, trustedHost: options.trusted_host ?? undefined,
+    pluginNodeModules: options.plugin_node_modules ?? undefined }
+}
+
+async function verifyLaunchOwner(dataRoot: string, launch: Up, signal: AbortSignal) {
+  if (!launch.current) {
+    await verifyUnusedManagedDockerName(dataRoot, launch.name, signal)
+    return
+  }
+  await verifyManagedDockerRegistration(readManagedInstanceTarget(launch.authority, dataRoot, launch.name, signal), signal)
+  if (launch.project !== scopedManagedProject(launch.name, workspaceId(dataRoot) ?? undefined)) {
+    console.error(`dsh-dev: 实例 ${launch.name} 使用旧 Compose 项目；停止后用 hep instance adopt ${launch.name} 预览迁移。`)
+  }
+}
+
+async function replaceContainer(dataRoot: string, launch: Up, signal: AbortSignal) {
+  if (!launch.current || !launch.options.replace) return
+  const { schema_version } = launch.current.manifest
+  console.error(JSON.stringify({ replacing: launch.name, previous_state_schema: schema_version ?? null }))
+  const target = readManagedInstanceTarget(launch.authority, dataRoot, launch.name, signal)
+  const planned = managedInstanceRegistrationIdentity(launch.current.manifest)
+  const actual = managedInstanceRegistrationIdentity(target.manifest)
+  if (Object.entries(planned.fields).some(([field, value]) => (value ?? null) !== (actual.fields[field] ?? null))
+    || planned.generation !== actual.generation) {
+    throw new Error('实例登记已变化，保留当前容器与 HOME')
+  }
+  const stop = await unloadRegisteredManagedInstance(launch.authority, target, managedUnloadTiming, signal)
+  return { previous_state_schema: schema_version ?? null, stop }
+}
+
+async function assertPortReady(dataRoot: string, launch: Up, signal: AbortSignal) {
+  const { authority, name, port } = launch
+  if (await tcpPortAvailable(port, '0.0.0.0')) return
+  const holder = await runningManagedService(authority, dataRoot, name, signal)
+  if (holder === 'dsh') throw new Error(`端口 ${port} 正被本实例 ${name} 占用。请用 hep instance reload ${name} 重载，或为本次启动添加 --replace。`)
+  throw new Error(`端口 ${port} 已被占用；启动阶段不会静默改用其它端口，请重试或显式指定 --port`)
+}
+
+function assetContract(contract: JsonMap) {
+  const fields = ['workspace', 'presets', 'managed', 'asset_dependencies', 'harness_runtime', 'candidate_source_root',
+    'profile_manifest', 'source_kind', 'source_id', 'image', 'patch', 'asset_root', 'source_ref', 'source_path',
+    'harness_schema_version', 'native_home', 'runtime_presets_host']
+  return Object.fromEntries(fields.filter(field => Object.hasOwn(contract, field)).map(field => [field, contract[field]]))
+}
+
+async function validateUpPlan(program: string, dataRoot: string, launch: Up, signal: AbortSignal) {
+  const { authority, options, contract, override, registration, name, port } = launch
+  await verifyLaunchOwner(dataRoot, launch, signal)
+  if (launch.missing.length && !options.allow_missing_env) {
+    throw new Error('以下运行时环境变量未注入，按 fail-closed 拒绝启动：'
+      + launch.missing.join('、') + '（配置部署环境，或在首次启动时按声明注入）')
+  }
+  if (launch.missing.length) console.error(JSON.stringify({
+    warning: '缺少运行时环境变量，按显式降级启动（仅技术装载核验）', missing_env_names: launch.missing,
+  }))
+  const mcpSync = options.apply_source_mcp ? sourceMcpSync(launch) : undefined
+  const identity = await validateLaunchRuntimeImage(program, { action: 'verify', dataRoot, contract,
+    current: registration, override, replace: options.replace })
+  if ((await reservedManagedInstancePorts(authority, dataRoot, name)).has(port)) {
+    throw new Error(`端口 ${port} 已由其它 DSH 实例保留（包括停止的实例）；请使用新的端口或删除对应实例后重试`)
+  }
+  confirmManagedUpImage(launch, identity)
+  signal.throwIfAborted()
+  return { identity, mcpSync }
+}
+
+function preflightAssets(dataRoot: string, launch: Up, imageId: string) {
+  if (launch.options.analysis_workspace) return
+  const { contract } = launch
+  const dependencies = launchAssetDependencies(dataRoot, contract, imageId)
+  if (dependencies != null) contract.asset_dependencies = dependencies
+  contract.optional_managed_plugins = managedPluginDependencies(contract, imageId, {})
+  if (!contract.business_control) verifySelectedLegacyMcp(contract, imageId)
+}
+
+async function preflightUp(program: string, dataRoot: string, launch: Up, signal: AbortSignal) {
+  const { authority, options, contract, name } = launch
+  const { identity, mcpSync } = await validateUpPlan(program, dataRoot, launch, signal)
+  preflightAssets(dataRoot, launch, identity.image_id)
+  const assembly = optionsForAssembly(dataRoot, launch, identity.image_id)
+  await preflightManagedInstance(program, assembly, signal)
+  const previousDigest = previousGatewayDigest(dataRoot, launch), business = contract.business_control
+  if (business) await preflightGatewayRegistration(dataRoot, { agentId: contract.agent_id, instanceId: name,
+    sourceId: contract.source_id, sourceDigest: business.source_digest, accessMode: business.access_mode,
+    identityMode: business.identity_mode }, false, previousDigest)
+  if (contract.model_policy) assertModelPolicyCurrent(contract.model_policy, dataRoot, contract)
+  signal.throwIfAborted()
+  prepareConfiguration(dataRoot, launch)
+  let digest: string | undefined
+  if (options.reload_manifest) {
+    await assertManagedReloadCas(authority, dataRoot, options, signal)
+    digest = reloadSourceDigest(dataRoot, launch)
+    noteReload(launch, 'running', '正在重载；连接中断后请核对实际回执，不自动重试')
+  }
+  return { identity, assembly, business, previousDigest, mcpSync, digest }
+}
+
+async function startManagedUp(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal) {
+  const { authority, options, contract, name, port, project } = launch
+  const { identity, assembly, business, previousDigest, mcpSync, digest } = await preflightUp(program, dataRoot, launch, signal)
+  const analysis = options.analysis_workspace
+  const edit = options.native_mcp_home_edit
+  const transaction = edit ? prepareNativeMcpHomeTransaction(authority, edit.request, edit.receipt.digest, AbortSignal.timeout(1_500_000)) : undefined
+  try {
+    const replaced = await replaceContainer(dataRoot, launch, signal)
+    if (mcpSync) sourceMcpSync(launch, true, mcpSync.before_digest)
+    await assertPortReady(dataRoot, launch, signal)
+    signal.throwIfAborted()
+    transaction?.apply()
+    const { directory, contract: materialized } = materializeManagedInstance(program, assembly)
+    if (contract.model_policy) assertModelPolicyCurrent(contract.model_policy, dataRoot, contract)
+    if (digest !== undefined && reloadSourceDigest(dataRoot, launch) !== digest) {
+      throw new Error('重载期间来源已变化，加载结果尚未核验；请重新预览')
+    }
+    const { report, workspace } = await startRegisteredManagedInstance(authority, { name, dataRoot, directory, project, port, descriptor,
+      compose: { analysis: analysis ?? undefined, contract: { ...materialized, image: materialized.image },
+        mode: options.mode, pluginModules: assembly.pluginNodeModules, resolvedEnvironment: true },
+      ...(!analysis ? { assetContract: assetContract(materialized) } : {}),
+      business, previousDigest, identity, launchDigest: contract.launch_digest, replaced, nativeMcpHome: edit?.receipt,
+      progress: Boolean(options.startup_progress),
+    }, signal)
+    if (replaced) {
+      try { retireManagedLaunchTemporary(program, dataRoot, directory, launch.current?.manifest.runtime_temporary_directory) }
+      catch (error) { console.error('旧实例暂存仍保留：' + redactInstanceText((error as Error).message)) }
+    }
+    console.error(JSON.stringify(workspace))
+    return report
+  } catch (error) {
+    if (await transaction?.rollback()) console.error('dsh-dev: 原生 MCP 切换未完成，已恢复原有 HOME 配置与启动登记。')
+    throw error
+  }
+}
+
+async function recoverFailedUp(dataRoot: string, launch: Up, error: unknown) {
+  if (!launch.current) return
+  const { authority, options, contract, directory, name, registry } = launch
+  const latest = registry.read(directory)
+  const running = options.reload_manifest && latest.asset_reload_attempt?.status === 'running'
+  if (running) noteReload(launch, 'unknown', '重载未完成或加载结果尚未核验；保留 HOME 与最后回执，请检查日志后重新预览')
+  const previousDigest = previousGatewayDigest(dataRoot, launch)
+  if (contract.business_control && previousDigest && latest.agent_id === contract.agent_id && latest.source_id === contract.source_id
+    && latest.business_control?.source_digest === contract.business_control.source_digest) {
+    try { await registerStartedBusinessInstance(authority, dataRoot, name, previousDigest, AbortSignal.timeout(30_000)) }
+    catch { throw new UncertainManagedReplacement('启动失败后的网关登记未同步，请核对实例与网关配置后重试', { cause: error }) }
+  }
+  if (running) throw new UncertainManagedReplacement((error as Error).message, { cause: error })
+}
+
+async function startWithAvailablePort(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal, attempted: number[]) {
+  const automatic = launch.options.requested_port == null
+  for (;;) {
+    try { return await startManagedUp(program, dataRoot, launch, descriptor, signal) }
+    catch (error) {
+      if (!(error instanceof InstancePortConflict) || !automatic || launch.current) throw error
+      attempted.push(launch.port)
+      launch.options.port = launch.port = await chooseManagedInstancePort(launch.authority, dataRoot, launch.name, attempted)
+    }
+  }
+}
+
+async function maintainImageReferences(program: string, dataRoot: string, descriptor: number, stage: Stage) {
+  stage('image-references')
+  try {
+    const result = await synchronizeInheritedRuntimeImageReferences(program, dataRoot, descriptor)
+    for (const warning of result.warnings) console.error('dsh-dev warning: ' + redactInstanceText(warning))
+  } catch (error) {
+    console.error('dsh-dev warning: Runtime 工作区引用同步未完成：' + redactInstanceText((error as Error).message))
+  }
+}
+
+export async function executeManagedUp(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal, stage: Stage) {
+  const attempted: number[] = []
+  let maintain = true
+  try {
+    return await startWithAvailablePort(program, dataRoot, launch, descriptor, signal, attempted)
+  } catch (error) {
+    if (error instanceof UnconfirmedManagedUnload) console.error(redactInstanceText(JSON.stringify(error.report)))
+    maintain = !(error instanceof LaunchConfirmationError && !attempted.length)
+    if (maintain) await recoverFailedUp(dataRoot, launch, error)
+    throw error
+  } finally {
+    if (maintain) await maintainImageReferences(program, dataRoot, descriptor, stage)
+  }
+}

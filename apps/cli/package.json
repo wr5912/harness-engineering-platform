@@ -1,0 +1,29 @@
+{
+  "name": "@harness-engineering-platform/cli",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@harness-engineering-platform/hep-assets": "0.1.0",
+    "@harness-engineering-platform/hep-business-control": "0.1.0",
+    "@harness-engineering-platform/hep-compute-variants": "0.1.0",
+    "@harness-engineering-platform/hep-context": "0.1.0",
+    "@harness-engineering-platform/hep-deploy": "0.1.0",
+    "@harness-engineering-platform/hep-engineering": "0.1.0",
+    "@harness-engineering-platform/hep-evaluation": "0.1.0",
+    "@harness-engineering-platform/hep-instances": "0.1.0",
+    "@harness-engineering-platform/hep-mcp": "0.1.0",
+    "@harness-engineering-platform/hep-persistence-postgres": "0.1.0",
+    "@harness-engineering-platform/hep-sdk": "0.1.0"
+  },
+  "bin": { "hep": "./hep" },
+  "exports": {
+    "./agent-access-connector": "./agent-access-connector.mts",
+    "./dsh": "./dsh.mts",
+    "./evaluation-io": "./evaluation-io.mts",
+    "./instance-io": "./instance-io.mts",
+    "./paths": "./paths.mts",
+    "./platform": "./platform.mts"
+  },
+  "engines": { "node": "^24.22.3 || >=26.13.1" }
+}
