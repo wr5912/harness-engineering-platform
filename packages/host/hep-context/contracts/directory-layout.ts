@@ -244,12 +244,16 @@ export function verifyManagerControlGit(root: string) {
   return verifyGitRoots(realRoot(root))
 }
 
-function maskedManagerControlGit(base: string) {
+function maskedManagerControlGit(base: string, mounts?: MountEntry[]) {
   const control = process.env[managerControlGitKey]
   if (!control || !isAbsolute(control) || process.env.HARNESS_MANAGER_WORKSPACE_ROOT !== join(base, 'manager-workspace')
     || process.env.HARNESS_PROGRAM_ROOT !== join(base, contract.repositories.program)) return
-  const masked = readMountEntries().some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
+  const masked = (mounts ?? readMountEntries()).some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
   if (masked) return control
+}
+
+export function managerControlGitMasked(root: string) {
+  return Boolean(maskedManagerControlGit(resolve(root)))
 }
 
 const sha256 = /^[a-f0-9]{64}$/u
@@ -368,7 +372,7 @@ export function ensureDirectory(root: string, relativePath: string, name = 'work
   const layout = getLayout(name)
   requireRule(layout, parts)
   const temp = parts.indexOf('.tmp')
-  if (temp !== -1) assertNoTempMount(join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
+  if (temp !== -1) assertNoTempMount(base, join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
   const paths = parts.map((_, index) => parts.slice(0, index + 1))
   for (const prefix of paths) {
     requireRule(layout, prefix)
@@ -432,7 +436,7 @@ export function inspectLayout(root: string, name = 'workspace') {
         if (!directoryRule) fail('undeclared_directory', relativePath, '目录未在合同登记')
         if (!checkDirectory(path)) fail('directory_changed', relativePath, '目录在检查时发生变化')
         if (entry.name === '.tmp') {
-          mountPoints ??= readMountEntries().map(({ path }) => path)
+          mountPoints ??= temporaryMountEntries(base).map(({ path }) => path)
           const mounted = mountPoints.find(mount => within(mount, path))
           if (mounted) fail('temporary_mount', mounted, '暂存目录及内部路径禁止额外挂载')
         }
@@ -520,18 +524,35 @@ function within(path: string, parent: string) {
   return path === parent || path.startsWith(parent + sep)
 }
 
-function readMountEntries() {
+type MountEntry = { path: string; root: string; device: string; type: string; readOnly: boolean }
+const mountPath = (value: string) => value.replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
+
+function readMountEntries(): MountEntry[] {
   return readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
     .filter(Boolean)
     .map(line => {
       const fields = line.split(' ')
-      const path = fields[4].replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
-      return { path, type: fields[fields.indexOf('-') + 1], readOnly: fields[5].split(',').includes('ro') }
+      return { path: mountPath(fields[4]), root: mountPath(fields[3]), device: fields[2],
+        type: fields[fields.indexOf('-') + 1], readOnly: fields[5].split(',').includes('ro') }
     })
 }
 
-function assertNoTempMount(tempRoot: string, target: string) {
-  const mount = readMountEntries().find(({ path }) => within(path, tempRoot) && within(target, path))
+function temporaryMountEntries(base: string) {
+  const mounts = readMountEntries()
+  if (!maskedManagerControlGit(base, mounts)) return mounts
+  const temporary = mounts.filter(({ path }) => path === join(base, '.tmp'))
+  const workspace = mounts.filter(({ path }) => path === join(base, 'manager-workspace'))
+  if (temporary.length !== 1 || workspace.length !== 1) return mounts
+  const [bound] = temporary
+  const [sibling] = workspace
+  // 管理进程掩蔽外层 Git 时，控制仓暂存及管理工作区仍绑定同一检出的宿主目录。
+  const expected = basename(sibling.root) === 'manager-workspace'
+    && bound.device === sibling.device && bound.root === join(dirname(sibling.root), '.tmp')
+  return expected ? mounts.filter(entry => entry !== bound) : mounts
+}
+
+function assertNoTempMount(base: string, tempRoot: string, target: string) {
+  const mount = temporaryMountEntries(base).find(({ path }) => within(path, tempRoot) && within(target, path))
   if (mount) fail('temporary_mount', mount.path, '暂存目录及内部路径禁止额外挂载')
 }
 
@@ -542,7 +563,7 @@ export function allocateTemporaryDirectory(root: string, relativePath: string, n
   const parts = segments(relativePath)
   const parent = ensureDirectory(base, dirname(relativePath), name)
   const path = join(base, relativePath)
-  assertNoTempMount(join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), path)
+  assertNoTempMount(base, join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), path)
   try {
     withPhysicalDirectory(parent, anchor => mkdirSync(join(anchor, basename(path)), { mode: 0o700 }))
   } catch (error) {
@@ -574,7 +595,7 @@ export function assertTemporaryFile(root: string, relativePath: string, name = '
     if (!checkDirectory(parent)) fail('required_directory_missing', relativePath, '应先分配临时目录')
   }
   const target = join(base, relativePath)
-  assertNoTempMount(join(base, ...parts.slice(0, rootEnd)), target)
+  assertNoTempMount(base, join(base, ...parts.slice(0, rootEnd)), target)
   const current = stat(target)
   if (current && (!current.isFile() || current.nlink !== 1)) {
     fail('invalid_temp_file', relativePath, '临时文件须为普通文件且不得有额外硬链接')
@@ -634,7 +655,7 @@ function withInitializationLock<T>(directory: string, build: (anchor: string) =>
 function stageWorkspace(base: string, layout: Layout, stagingPath: string, target: string, targetAnchor: string, build: (source: string) => void) {
   const parts = segments(stagingPath)
   const stagingDirectory = join(base, stagingPath)
-  assertNoTempMount(join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), stagingDirectory)
+  assertNoTempMount(base, join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), stagingDirectory)
   const stagingParent = mkdirChecked(base, parts, layout)
   if (stat(stagingParent)?.dev !== stat(dirname(target))?.dev) {
     fail('staging_device_mismatch', target, '暂存目录和发布目录须处于同一文件系统')

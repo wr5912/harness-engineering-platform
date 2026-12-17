@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import test from 'node:test'
 import {
   allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, initInstanceWorkspace,
-  initStandaloneWorkspace, inspectLayout, requireLayoutIdentity,
+  initStandaloneWorkspace, inspectLayout, managerControlGitKey, requireLayoutIdentity, verifyManagerControlGit,
 } from '@harness-engineering-platform/hep-context/directory-layout'
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
 import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
@@ -110,6 +110,58 @@ test('受管目录拒绝未知路径，临时文件须归入已分配的任务�
   assert.equal(assertTemporaryFile(root, `${task}/draft.json`), join(root, task, 'draft.json'))
   assert.throws(() => allocateTemporaryDirectory(root, task), errorCode('temporary_directory_exists'))
   assert.equal(existsSync(join(root, 'random')), false)
+})
+
+test('管理进程只认可同一控制仓的暂存绑定', t => {
+  const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--', '/usr/bin/true'])
+  if (probe.status !== 0) return t.skip('当前环境无法运行 bubblewrap')
+  const root = workspace(t), temporary = join(root, '.tmp'), wrong = area(t)
+  const controlCandidate = '.tmp/work/test-layout-sandbox-control'
+  const dataCandidate = `${contract.repositories.data}/.tmp/work/test-layout-sandbox-data`
+  const now = Date.now(), old = new Date(now - 8 * 86_400_000)
+  for (const candidate of [controlCandidate, dataCandidate]) {
+    const directory = allocateTemporaryDirectory(root, candidate)
+    writeFileSync(join(directory, 'draft'), 'fixture')
+    utimesSync(join(directory, 'draft'), old, old)
+    utimesSync(directory, old, old)
+    trackGcDirectory(root, candidate, { state: 'active', references: [], now: +old })
+    trackGcDirectory(root, candidate, { state: 'terminal', references: [], now: +old })
+  }
+  execFileSync('git', ['-C', root, 'add', '-f', '--', controlCandidate + '/draft'])
+  const control = verifyManagerControlGit(root)
+  const entries = readdirSync(root).filter(name => !['.git', '.tmp'].includes(name))
+  const module = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
+  const gc = new URL('../layout/temporary-gc.mts', import.meta.url).href
+  const inspect = `import { inspectLayout } from ${JSON.stringify(module)}
+    import { cleanTmp } from ${JSON.stringify(gc)}
+    const root = process.argv[1]
+    const layout = inspectLayout(root)
+    const result = layout.ok ? cleanTmp(root, { apply: true, automatic: true, now: ${now}, inspectOccupancy: () => () => false }) : undefined
+    console.log(JSON.stringify({ layout, result }))`
+  for (const [source, extra, expected] of [
+    [temporary, [], undefined],
+    [wrong, [], temporary],
+    [temporary, ['--bind', wrong, join(temporary, 'work')], join(temporary, 'work')],
+  ]) {
+    const args = ['--dev-bind', '/', '/', '--tmpfs', root,
+      ...entries.flatMap(name => ['--bind', join(root, name), join(root, name)]),
+      '--bind', source, temporary, ...extra, '--remount-ro', root,
+      '--setenv', managerControlGitKey, control,
+      '--setenv', 'HARNESS_MANAGER_WORKSPACE_ROOT', join(root, 'manager-workspace'),
+      '--setenv', 'HARNESS_PROGRAM_ROOT', join(root, contract.repositories.program), '--',
+      process.execPath, '--input-type=module', '--eval', inspect, root]
+    const { layout, result } = JSON.parse(execFileSync('bwrap', args, { encoding: 'utf8', timeout: 20_000 }))
+    assert.equal(layout.ok, expected === undefined)
+    assert.deepEqual(layout.issues.map(({ code, path }) => [code, path]), expected ? [['temporary_mount', expected]] : [])
+    if (layout.ok) {
+      assert.equal(result.skipReasons[controlCandidate], 'git_tracking_unverified')
+      assert.deepEqual(result.removed, [dataCandidate])
+    }
+  }
+  assert.equal(existsSync(join(root, controlCandidate, 'draft')), true)
+  const hostRun = cleanTmp(root, { apply: true, automatic: true, now, inspectOccupancy: () => () => false })
+  assert.equal(hostRun.skipReasons[controlCandidate], 'git_tracked')
+  assert.equal(cleanTmp(root, { apply: true, automatic: true, now }).skipped, 'today')
 })
 
 test('评测留存仅接受有效 Run 标识及正式作业回执', t => {

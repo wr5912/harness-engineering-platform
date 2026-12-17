@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
   readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
-  gcDirectory, requireLayout, requireLayoutIdentity, temporaryGcRules } from '../../../host/hep-context/contracts/directory-layout.ts'
+  gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRules } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 type DirectoryIdentity = { device: number; inode: number; createdAt: number }
 type StorageTree = { name: string; key: string; children?: StorageTree[] }
@@ -22,7 +22,7 @@ type Journal = Plan & {
   version: 1; mode: 'automatic' | 'apply'; layout: string; at: string; recovered: string[]
   status: 'running' | 'interrupted' | 'failed' | 'completed'
 }
-type DailyReceipt = { version: 1; status: 'completed'; layout: string; day: string; journal: string }
+type DailyReceipt = { version: 1; status: 'completed'; layout: string; day: string; journal: string; controlGitChecked?: boolean }
 type Plan = {
   candidates: Candidate[]; removed: string[]; skipped: string[]; failed: { path: string; message: string }[]
   skipReasons: Record<string, string>
@@ -436,6 +436,9 @@ function eligible(root: string, layout: string, registry: string, path: string, 
   if (record.references.length > 0) return { reason: 'protected_reference' }
   const cutoff = now - candidate.retentionDays * dayMs
   if (record.changedAt > cutoff || entry.mtimeMs > cutoff) return { reason: 'retention' }
+  if (layout === 'workspace' && path.startsWith('.tmp/') && managerControlGitMasked(root)) {
+    return { reason: 'git_tracking_unverified' }
+  }
   if (gitTracked(candidate.path)) return { reason: 'git_tracked' }
   if (occupied(candidate.path)) return { reason: 'mounted_or_in_use' }
   const observed = snapshot(candidate.path)
@@ -550,12 +553,13 @@ export function cleanTmp(root: string, {
   const mode = automatic ? 'automatic' : 'apply'
   const at = new Date(now).toISOString()
   const day = at.slice(0, 10)
+  const checkControlGit = layout === 'workspace' && !managerControlGitMasked(base)
   return withState(base, layout, () => ({ mode, skipped: 'running' }), context => {
     const recovered = recoverInterrupted(context, now)
     const dailyName = 'tmp-' + day + '.json'
     const daily = automatic ? readJson<DailyReceipt>(join(context.anchor, dailyName)) : undefined
     if (daily?.version === 1 && daily.status === 'completed' && daily.day === day && daily.layout === layout
-      && journalName.test(daily.journal)) {
+      && journalName.test(daily.journal) && (!checkControlGit || daily.controlGitChecked === true)) {
       const previous = readJson<Journal>(join(context.anchor, daily.journal))
       if (previous?.status === 'completed' && previous.layout === layout && previous.at.startsWith(day)
         && previous.mode === 'automatic' && previous.failed?.length === 0) return { mode, skipped: 'today' }
@@ -569,7 +573,7 @@ export function cleanTmp(root: string, {
     report.status = result.failed.length ? 'failed' : 'completed'
     update()
     if (automatic && report.status === 'completed') {
-      writeAtomic(context, dailyName, { version: 1, status: 'completed', layout, day, journal })
+      writeAtomic(context, dailyName, { version: 1, status: 'completed', layout, day, journal, controlGitChecked: checkControlGit })
     }
     return { ...report, receipt: relative(base, join(registry, journal)) }
   })

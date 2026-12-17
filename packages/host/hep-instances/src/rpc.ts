@@ -236,6 +236,20 @@ async function launchGateway(assetRoot: string, request: InstanceActionRequest, 
   return { businessControl, accessMode, identityMode, providerBindings, providerConfigSha256, registeredSourceDigest }
 }
 
+function workspaceForUp(request: InstanceActionRequest, manifest: Record<string, unknown> | undefined | null,
+  runtime: ReturnType<typeof runtimeSource> | undefined, businessControl: boolean) {
+  const mounts = manifest?.mounts as Record<string, unknown> | undefined
+  const nativeWorkspace = !mounts?.analysis_workspace && runtime?.harness_schema_version === '3.0'
+  const persistent = !mounts?.analysis_workspace && (nativeWorkspace || businessControl)
+  const mode = nativeWorkspace ? request.workspace_mode ?? observedWorkspace(manifest)?.workspace_mode ?? 'workspace-write'
+    : persistent ? 'workspace-write' : 'read-only'
+  const seed = runtime?.harness_runtime?.project_workspace?.path
+  const capability: WorkspaceCapability = { workspace_mode: mode, permission_mode: mode,
+    project_workspace_path: persistent && typeof seed === 'string' ? seed : null }
+  assertWorkspaceCapability(request.workspace_mode, capability)
+  return { workspace_capability: capability, ...(nativeWorkspace ? { workspace_mode: mode } : {}) }
+}
+
 async function requestForUp(assetRoot: string, request: InstanceActionRequest, requireRecordedModel: boolean): Promise<InstanceActionRequest & { manifest?: any; registered_source_digest?: string; provider_config_sha256?: string; source_switch_from?: string; workspace_capability: WorkspaceCapability }> {
   const registration = await readLaunchRegistration(assetRoot, request)
   const { manifest, requestedSource, sourceSwitchFrom, runtime } = selectedLaunchSource(assetRoot, request, registration)
@@ -245,18 +259,9 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
     throw new Error('此实例未记录默认模型，请先明确选择模型并重新预览；本次未执行。')
   }
   const { businessControl, accessMode, identityMode, providerBindings, providerConfigSha256, registeredSourceDigest } = await launchGateway(assetRoot, request, manifest)
-  const mounts = manifest?.mounts as Record<string, unknown> | undefined
-  const nativeWorkspace = !mounts?.analysis_workspace && runtime?.harness_schema_version === '3.0'
-  const persistent = !mounts?.analysis_workspace && (nativeWorkspace || businessControl)
-  const mode = nativeWorkspace ? request.workspace_mode ?? observedWorkspace(manifest)?.workspace_mode ?? 'workspace-write'
-    : persistent ? 'workspace-write' : 'read-only'
-  const seed = runtime && runtime.harness_runtime?.project_workspace?.path
-  const workspace: WorkspaceCapability = { workspace_mode: mode, permission_mode: mode,
-    project_workspace_path: persistent && typeof seed === 'string' ? seed : null }
-  assertWorkspaceCapability(request.workspace_mode, workspace)
   return {
     ...request, manifest, source_switch_from: sourceSwitchFrom,
-    ...(nativeWorkspace ? { workspace_mode: mode } : {}),
+    ...workspaceForUp(request, manifest, runtime, businessControl),
     business_control: businessControl,
     ...(businessControl ? {
       access_mode: accessMode,
@@ -266,7 +271,6 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
     } : {}),
     source: requestedSource ? assertSource(requestedSource) : undefined,
     provider_config_sha256: providerConfigSha256,
-    workspace_capability: workspace,
     port: request.port ?? optionalPort(manifest?.port),
     model_selection: selectedModel ?? (registeredDefault == null ? undefined : modelSelection(registeredDefault)),
   }
