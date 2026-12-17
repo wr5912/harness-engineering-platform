@@ -20,7 +20,7 @@ const runtimeExportConditions = new Set(['default', 'import', 'node', 'node-addo
 const catalogOwner = 'packages/host/hep-context'
 const catalogExport = './plugin-catalog-data'
 const catalogTarget = './resources/plugin-catalog.json'
-const historicalCatalogPath = 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'
+export const historicalPluginCatalogPath = 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'
 export const pluginCatalogSourcePath = catalogOwner + catalogTarget.slice(1)
 
 export function programPluginCatalogFile(root: string) {
@@ -28,7 +28,7 @@ export function programPluginCatalogFile(root: string) {
   const current = programFile(root, pluginCatalogSourcePath, '插件目录')
   if (declaration === undefined) {
     if (current) throw new Error(`插件目录公开入口未声明：${catalogExport}`)
-    return programFile(root, historicalCatalogPath, '历史插件目录')
+    return programFile(root, historicalPluginCatalogPath, '历史插件目录')
   }
   if (declaration !== catalogTarget) throw new Error(`插件目录公开入口声明无效：${catalogExport}`)
   if (!current) throw new Error(`插件目录公开入口缺失：${pluginCatalogSourcePath}`)

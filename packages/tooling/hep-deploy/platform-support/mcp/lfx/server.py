@@ -1,1 +1,1 @@
-../../../packages/host/hep-mcp/resources/lfx/server.py
+../../../../../host/hep-mcp/resources/lfx/server.py

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { createServer } from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -481,6 +481,31 @@ test('仅管理平台更新检测独立插件源码、目录和现用制品在�
     await assert.rejects(updatePlatform({ ...f.options, managementOnly: true }, f.services), /构建期间变化/)
     assert.deepEqual(f.events, ['build'])
   }
+})
+
+test('完整管理更新只接受指向所属资源的已登记源码链接', async t => {
+  for (const mode of ['canonical', 'redirected', 'unregistered']) await t.test(mode, async t => {
+    const f = fixture(t)
+    const { catalog } = stageManagementFixture(f)
+    const current = prepareCurrentCatalog(f, catalog)
+    const registration = JSON.parse(readFileSync(current, 'utf8'))
+    registration.packages['@harness-engineering-platform/hep-deploy'] = dirname(deployManifest)
+    writeFileSync(current, JSON.stringify(registration))
+    rmSync(catalog)
+    const redirect = join(dirname(catalog), 'catalog-unregistered.json')
+    if (mode === 'redirected') copyFileSync(current, redirect)
+    symlinkSync(relative(dirname(catalog), mode === 'redirected' ? redirect : current), catalog)
+    if (mode === 'unregistered') symlinkSync('absent.ts', join(dirname(catalog), 'unregistered.ts'))
+
+    const update = updatePlatform({ ...f.options, managementOnly: true }, f.services)
+    if (mode === 'canonical') {
+      assert.equal((await update).status, 'applied')
+      assert.ok(f.events.includes('build'))
+    } else {
+      await assert.rejects(update, /更新来源不能是符号链接/)
+      assert.deepEqual(f.events, [])
+    }
+  })
 })
 
 test('仅管理平台更新失败时恢复已存在的独立插件制品并删除新制品', async t => {
@@ -1227,13 +1252,13 @@ test('更新成功或回滚已经核验后只回收本批派生目录，保留�
 })
 
 
-test('更新目标父目录是失效的链接时在启停前拒绝应用', async t => {
+test('更新制品父目录是失效的链接时在构建和启停前拒绝', async t => {
   const f = fixture(t)
   const parent = dirname(f.live), saved = join(dirname(parent), 'fixture-live')
   renameSync(parent, saved)
   symlinkSync(join(dirname(parent), 'missing-output'), parent, 'dir')
-  await assert.rejects(updatePlatform(f.options, f.services), /更新目标的父路径须为实体目录/)
-  assert.deepEqual(f.events, ['build'])
+  await assert.rejects(updatePlatform(f.options, f.services), /更新来源不能是符号链接/)
+  assert.deepEqual(f.events, [])
   assert.ok(existsSync(join(saved, basename(f.live))))
 })
 

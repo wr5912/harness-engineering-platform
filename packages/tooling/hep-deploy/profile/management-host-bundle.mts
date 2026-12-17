@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 
 export const managementHostBundle = { package: '@harness-engineering-platform/hep-management-host', directory: 'apps/cli/management-host' }
 export const legacyManagementHostBundle = { package: '@harness-engineering-platform/harness-platform', directory: 'packages/tooling/hep-deploy/platform-support/plugin' }
 const bundleManifestPath = `${managementHostBundle.directory}/package.json`
 const patchName = 'cordis.patch.yml'
-const bundlePatchPath = `${managementHostBundle.directory}/${patchName}`
+export const managementHostPatch = `${managementHostBundle.directory}/${patchName}`
 const legacyPatchName = 'management-host.patch.yml'
 export const legacyManagementHostPatch = `${legacyManagementHostBundle.directory}/${legacyPatchName}`
 
@@ -20,7 +20,7 @@ function bundleList(manifest: string) {
 }
 
 function usesManagementHostBundle(program: string) {
-  if (existsSync(join(program, bundleManifestPath)) || existsSync(join(program, bundlePatchPath))) return true
+  if (existsSync(join(program, bundleManifestPath)) || existsSync(join(program, managementHostPatch))) return true
   const template = join(program, 'packages/tooling/hep-deploy/platform-support/profile/package.json')
   return existsSync(template) && bundleList(readFileSync(template, 'utf8')).includes(managementHostBundle.package)
 }
@@ -41,10 +41,10 @@ export function managementHostBundleInputs(program: string): Record<string, stri
   if (declaration?.name !== managementHostBundle.package || declaration?.dsh?.bundle?.patch !== `./${patchName}`) {
     throw new Error(`管理 Host Bundle 清单声明无效：${bundleManifestPath}`)
   }
-  const patch = readBundleFile(program, bundlePatchPath)
-  if (!patch.toString().trim()) throw new Error(`管理 Host Bundle 的 Patch 为空：${bundlePatchPath}`)
+  const patch = readBundleFile(program, managementHostPatch)
+  if (!patch.toString().trim()) throw new Error(`管理 Host Bundle 的 Patch 为空：${managementHostPatch}`)
   const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-  return { [bundleManifestPath]: digest(manifest), [bundlePatchPath]: digest(patch) }
+  return { [bundleManifestPath]: digest(manifest), [managementHostPatch]: digest(patch) }
 }
 
 export function managementHostLink(program: string, profileManifest: string | undefined, includeHistorical: boolean) {
@@ -62,7 +62,8 @@ export function managementHostLink(program: string, profileManifest: string | un
   const declaration = JSON.parse(readBundleFile(program, `${directory}/package.json`).toString())
   const legacyPatch = join(program, legacyManagementHostPatch)
   if (declaration?.name !== name || declaration?.dsh?.bundle?.patch !== `./${legacyPatchName}`
-    || !lstatSync(legacyPatch, { throwIfNoEntry: false })?.isSymbolicLink() || readlinkSync(legacyPatch) !== `../../${bundlePatchPath}`) {
+    || !lstatSync(legacyPatch, { throwIfNoEntry: false })?.isSymbolicLink()
+    || readlinkSync(legacyPatch) !== relative(dirname(legacyPatch), join(program, managementHostPatch))) {
     throw new Error('旧管理 Host Bundle 须指向当前程序的管理 Host Patch。')
   }
   return legacyManagementHostBundle

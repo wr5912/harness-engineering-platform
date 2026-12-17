@@ -12,13 +12,14 @@ import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { compiledModuleReferences, unresolvedManagementArtifactReferences, type JavaScriptParser } from './profile/artifact-references.mts'
 import { codexPatchForUpdate } from './profile/codex-retirement.mts'
 import { managementSupportIndex, validateManagementSupportIndex } from './profile/management-support-index.mts'
-import { legacyManagementHostPatch, managementHostBundleInputs } from './profile/management-host-bundle.mts'
+import { legacyManagementHostPatch, managementHostBundleInputs, managementHostPatch } from './profile/management-host-bundle.mts'
 import { renderPreparedProfile } from './profile/prepare.mts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
 import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
-import { lfxPythonModuleValidator, lfxRuntimeDirectory } from '../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
+import { lfxHistoricalRuntimePath, lfxPythonModuleValidator, lfxRuntimeDirectory, lfxRuntimeResourcePath } from '../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { resolveWorkspaceExtensionEntry } from './extensions/entries.mts'
-import { nativeManagementPackages, nativePlugins, platformSupportSources, programPluginCatalogFile, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
+import { historicalPluginCatalogPath, nativeManagementPackages, nativePlugins, platformSupportSources, pluginCatalogSourcePath,
+  programPluginCatalogFile, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { retiredPluginOutputs, findRetiredPluginArtifacts } from '../../../packages/host/hep-context/contracts/plugin-retirement.ts'
 import { nativeBusinessRuntimeEntry } from '../../runtime/hep-business-runtime/contracts/boot.ts'
 import { activeSecurityOperationsExtension, securityOperationsExtension } from './security-operations-extension.mts'
@@ -122,11 +123,26 @@ function mcpManagerUpdateFiles(programRoot: string) {
 }
 type RuntimeProjection = ReturnType<typeof planBusinessRuntimeProjection>
 
-function files(path: string): string[] {
-  if (!existsSync(path)) return []
-  const stat = lstatSync(path)
-  if (stat.isSymbolicLink()) throw new Error(`更新来源不能是符号链接：${path}`)
-  return stat.isDirectory() ? readdirSync(path).sort().filter(name => !['node_modules', '.git', '__pycache__'].includes(name)).flatMap(name => files(join(path, name))) : stat.isFile() ? [path] : []
+function files(path: string, aliases?: ReadonlyMap<string, string>): string[] {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return []
+  if (stat.isSymbolicLink()) {
+    if (!aliases?.has(path)) throw new Error(`更新来源不能是符号链接：${path}`)
+    return [path]
+  }
+  return stat.isDirectory() ? readdirSync(path).sort().filter(name => !['node_modules', '.git', '__pycache__'].includes(name))
+    .flatMap(name => files(join(path, name), aliases)) : stat.isFile() ? [path] : []
+}
+
+function sourceDigest(path: string, aliases: ReadonlyMap<string, string>) {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return sha(path)
+  const target = aliases.get(path)
+  const link = readlinkSync(path)
+  if (!target || link !== relative(dirname(path), target)
+    || !lstatSync(target, { throwIfNoEntry: false })?.isFile() || realpathSync(target) !== target) {
+    throw new Error(`更新来源不能是符号链接：${path}`)
+  }
+  return 'symlink:' + hash(link)
 }
 function retiringOutputs(options: UpdateOptions) {
   if (options.clientOnly || options.preparedArtifact || !currentPluginOutput(options.programRoot, 'C01')) return []
@@ -134,7 +150,7 @@ function retiringOutputs(options: UpdateOptions) {
     .map(path => join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path)).filter(path => Boolean(lstatSync(path, { throwIfNoEntry: false })))
 }
 function retirementSnapshot(paths: readonly string[]) {
-  return Object.fromEntries(paths.flatMap(files).map(path => [path, sha(path)]))
+  return Object.fromEntries(paths.flatMap(path => files(path)).map(path => [path, sha(path)]))
 }
 
 function mcpCompatibilityOutputs(programRoot: string, outputs: string[]) {
@@ -223,6 +239,11 @@ function sourceSnapshot(options: UpdateOptions) {
     return hash(JSON.stringify(['plugin.js', 'package.json'].map(name => sha(join(options.preparedArtifact!.path, name)))))
   }
   if (options.preparedArtifact) return sha(options.preparedArtifact.path)
+  const aliases = new Map<string, string>([
+    [historicalPluginCatalogPath, pluginCatalogSourcePath],
+    [legacyManagementHostPatch, managementHostPatch],
+    [join(lfxHistoricalRuntimePath, 'server.py'), join(lfxRuntimeResourcePath, 'server.py')],
+  ].map(([path, target]) => [join(options.programRoot, path), join(options.programRoot, target)]))
   const lfx = relative(options.programRoot, lfxRuntimeDirectory(options.programRoot))
   const roots = ['packages/tooling/hep-deploy/platform-support/plugin/src', 'packages/tooling/hep-deploy/platform-support/plugin/contracts', 'packages/tooling/hep-deploy/platform-support/plugin/assets', 'packages/tooling/hep-deploy/platform-support/plugin/business',
     ...['hep_lfx.py', 'server.py', lfxPythonModuleValidator, 'requirements.txt', 'requirements.in', 'python-runtime.json'].map(file => join(lfx, file)),
@@ -264,7 +285,7 @@ function sourceSnapshot(options: UpdateOptions) {
     selected.push(...files(join(options.programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone')))
     for (const { directory } of programToolPackages(options.programRoot)) {
       const packageRoot = join(options.programRoot, directory)
-      selected.push(...files(packageRoot).filter(path => !relative(packageRoot, path).startsWith('test/')))
+      selected.push(...files(packageRoot, aliases).filter(path => !relative(packageRoot, path).startsWith('test/')))
     }
     selected.push(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/hep'), ...files(join(options.programRoot, 'apps/cli')))
     selected.push(...files(join(options.programRoot, 'scripts/test')))
@@ -274,13 +295,11 @@ function sourceSnapshot(options: UpdateOptions) {
   const workspace = join(options.dataRoot, 'workspace.json')
   if (existsSync(workspace)) selected.push(workspace)
   selected.push(...workspaceExtensionSources(options))
-  const digests = new Map([...new Set(selected)].map(path => [path, sha(path)]))
+  selected.push(join(options.programRoot, legacyManagementHostPatch))
+  const digests = new Map([...new Set(selected)].map(path => [path, sourceDigest(path, aliases)]))
   for (const [path, digest] of Object.entries(managementHostBundleInputs(options.programRoot))) {
     digests.set(join(options.programRoot, path), digest)
   }
-  const legacyPatch = join(options.programRoot, legacyManagementHostPatch)
-  const legacyLink = lstatSync(legacyPatch, { throwIfNoEntry: false })?.isSymbolicLink()
-  digests.set(legacyPatch, legacyLink ? 'symlink:' + hash(readlinkSync(legacyPatch)) : sha(legacyPatch))
   return hash([...digests.keys()].sort().map(path => `${path}\0${digests.get(path)}`).join('\n'))
 }
 function liveSnapshot(options: UpdateOptions, mcpUpdateFiles: readonly string[] = []) {
@@ -307,7 +326,7 @@ function liveSnapshot(options: UpdateOptions, mcpUpdateFiles: readonly string[] 
     ...files(join(options.programRoot, 'apps/web/dsh-adapter/lib')),
     ...[join(options.programRoot, 'packages/runtime/hep-business-runtime/adapter/dsh-browser-inspect.mjs')].filter(existsSync),
     ...files(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/business/mcp-manager.js')),
-    ...retiringOutputs(options).flatMap(files),
+    ...retiringOutputs(options).flatMap(path => files(path)),
     ...files(join(managerHome(options.dataRoot), 'profiles/harness-platform')).filter(path => !path.includes('/node_modules/') && !path.endsWith('/node_modules')),
     ...activeExtensions,
   ].map(path => [path, sha(path)]))

@@ -1,5 +1,5 @@
 import { lstatSync, readlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { lfxHistoricalRuntimePath, lfxPythonModuleValidator, lfxRuntimeResourcePath } from '../../packages/host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { lfxDraftFlowPath, lfxPythonModulePath } from '../../packages/host/hep-mcp/contracts/lfx-python-path.ts'
 import { pluginCatalogSourcePath } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
@@ -47,8 +47,8 @@ const platformSource = /^(?:platform|runtime|plugins)\/.*\.(?:py|mjs|sh)$/
 const testFile = /(?:^|\/)(?:test|test[-_][^/]*)\.(?:[cm]?[jt]sx?|py)$|\.test\.[cm]?[jt]sx?$|_test\.py$/
 const fixtures = /(?:^|\/)(?:test|tests|fixtures|bootstrap)(?:\/|$)|(?:^|\/)(?:bootstrap-[^/]+|[^/]+-bootstrap)\.sh$/
 const managedSource = /^(?:(?:apps|examples|packages|platform|plugins|runtime|scripts|tools|tests)\/|(?:\.agents\/)?skills\/[^/]+\/(?:scripts|tests)\/|mcp\/[^/]+\.py$|mcp\/tests\/)/
-const dataMcpSource = /^mcp\/(?:compositions|extensions|shared)\//
-const lfxPythonFixture = /^mcp\/shared\/[a-z0-9-]+\/tests\/fixtures\/[a-zA-Z0-9_-]+\.py$/
+const dataMcpSource = /^mcp\/(?:compositions|extensions|shared|tests)\//
+const lfxPythonFixture = /^mcp\/(?:shared\/[a-z0-9-]+\/tests|tests\/[a-z0-9-]+)\/fixtures\/[a-zA-Z0-9_-]+\.py$/
 const pythonShebang = /^#![^\r\n]*\bpython(?:3(?:\.\d+)?)?\b/
 const externalSamples = /^examples\/cross-framework\/fixtures\/agent-migration\/agentscope\/(?:agent|version_tool)\.py$/
 const kevOwner = 'packages/host/hep-compute-variants/'
@@ -68,7 +68,7 @@ function legacyLfxPaths({ root, point, read, git }: Context): Finding[] {
     .filter(path => read(path) || (point !== 'H' && lstatSync(join(root, path), { throwIfNoEntry: false })))
     .map(path => ({ path, message: 'LFX 源码、测试和依赖由 H03 持有，移除已退役的旧路径' }))
   const target = `${lfxRuntimeResourcePath}/server.py`
-  const expected = `../../../${target}`
+  const expected = relative(dirname(legacyLfxServer), target)
   const prior = read(legacyLfxServer)
   if (point === 'H') {
     const stagedMode = (path: string) => git(['ls-files', '--stage', '--', path]).slice(0, 6)
@@ -100,7 +100,8 @@ function retiredInstanceConsumers(read: Context['read']): Finding[] {
   if (!read(managedRuntime + 'managed-instance-up.mts')) return []
   const consumers = ['apps/cli/hep.mts', 'packages/host/hep-instances/src/rpc.ts', 'packages/host/hep-instances/src/operations.ts',
     managedRuntime + 'managed-instance-reload.mts']
-  return consumers.flatMap(path => /['"](?:runtime\/adapters\/dsh-container\/)?dsh-dev['"]/.test(read(path)?.toString('utf8') ?? '')
+  const retiredRunner = /['"](?:(?:runtime\/adapters\/dsh-container|packages\/runtime\/hep-business-runtime\/adapter)\/)?dsh-dev['"]/
+  return consumers.flatMap(path => retiredRunner.test(read(path)?.toString('utf8') ?? '')
     ? [{ path, message: '平台实例启动与重载使用 TypeScript 实例命令，移除 Python 运行器分派' }] : [])
 }
 

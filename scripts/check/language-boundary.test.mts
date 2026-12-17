@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { pluginCatalogSourcePath } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { repositoryContext } from './git-files.mts'
@@ -78,6 +78,7 @@ test('数据仓语言门禁核对登记的 LFX Python 模块和原生测试夹�
     'mcp/compositions/demo/src/registered.py': 'value = 1',
     'mcp/shared/demo/registered.py': 'value = 2',
     'mcp/shared/demo/tests/fixtures/receipt.py': 'def receipt(): return {}',
+    'mcp/tests/demo/fixtures/receipt.py': 'def receipt(): return {}',
     'mcp/tests/asset-discovery/discovery-graph.test.mts': 'import test from "node:test"',
     'mcp/compositions/demo/src/index.ts': 'export {}',
     'mcp/compositions/demo/versions/1/bundle.json': '{}',
@@ -86,7 +87,7 @@ test('数据仓语言门禁核对登记的 LFX Python 模块和原生测试夹�
   for (const point of ['H', 'L', 'B'] as const) {
     assert.deepEqual((await check(point, dataFiles)).map(item => item.path), Object.keys(prohibited), point)
     assert.deepEqual((await check(point, dataFiles, [])).map(item => item.path), Object.keys(prohibited), point)
-    assert.deepEqual(await check(point, files), [], point)
+    assert.deepEqual(await check(point, files, []), [], point)
   }
 })
 
@@ -116,7 +117,7 @@ test('提交点按暂存内容核对 LFX 兼容链接，日常检查按工作树
   const root = mkdtempSync(join(tmpdir(), 'hep-lfx-language-boundary-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const legacy = 'packages/tooling/hep-deploy/platform-support/mcp/lfx/server.py', owned = 'packages/host/hep-mcp/resources/lfx/server.py'
-  const relativeTarget = '../../../' + owned
+  const relativeTarget = relative(dirname(legacy), owned)
   const oldPath = join(root, legacy)
   const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args])
   git('init', '-q')
@@ -126,6 +127,7 @@ test('提交点按暂存内容核对 LFX 兼容链接，日常检查按工作树
   git('add', '--', legacy, owned)
   rmSync(oldPath)
   symlinkSync(relativeTarget, oldPath)
+  assert.equal(readFileSync(oldPath, 'utf8'), 'import lfx\n')
   const evaluated = async (point: Context['point']) =>
     (await languageBoundary.run(repositoryContext(root, point, false, false))).map(item => item.path)
   assert.deepEqual(await evaluated('H'), [legacy])
