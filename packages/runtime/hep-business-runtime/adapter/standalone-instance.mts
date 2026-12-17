@@ -23,7 +23,7 @@ import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSd
 import { inspectImageArchive, verifyImageInfo } from '../../../tooling/hep-deploy/image.mts'
 import { sha256File, type Arch } from '../../../tooling/hep-deploy/manifest.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
-import { autoClean } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { allocateCommandScratch, autoClean } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { allocateStandaloneTaskTemporary, trackWebTemporary } from './standalone/temporary.mts'
 
 const deploymentFile = 'config/deployment.env'
@@ -222,12 +222,12 @@ function ownedContainers(launch: Launch, running = false) {
 
 function writeOwned(launch: Launch, file: string, data: string) {
   const scratch = standaloneScratch(launch)
-  const temporary = scratchFile(launch, scratch, 'write')
   try {
+    const temporary = scratchFile(launch, scratch.path, 'write')
     writeFileSync(temporary, data, { flag: 'wx', mode: 0o600 })
     if (process.getuid?.() === 0) chownSync(temporary, launch.uid, launch.gid)
     renameSync(temporary, file)
-  } finally { rmSync(scratch, { recursive: true, force: true }) }
+  } finally { scratch.close() }
 }
 
 function makeStateDirectory(path: string, user?: Pick<Launch, 'uid' | 'gid'>) {
@@ -242,13 +242,18 @@ function makeStateDirectory(path: string, user?: Pick<Launch, 'uid' | 'gid'>) {
   if (user && process.getuid?.() === 0) chownSync(path, user.uid, user.gid)
 }
 
-function standaloneScratch(launch: Launch) {
-  if (launch.nativeHome?.home === 'dsh-home') {
-    return allocateTemporaryDirectory(launch.root, `state/.tmp/work/operation-${randomUUID()}`, 'standalone')
+function standaloneScratch(launch: Launch, leased = false) {
+  const native = launch.nativeHome?.home === 'dsh-home'
+  if (native && leased) return allocateCommandScratch(launch.root, launch.root, 'standalone')
+  let path: string
+  if (native) {
+    path = allocateTemporaryDirectory(launch.root, `state/.tmp/work/operation-${randomUUID()}`, 'standalone')
+  } else {
+    const state = join(launch.root, 'state')
+    for (const path of ['.tmp', '.tmp/work']) makeStateDirectory(join(state, path), launch)
+    path = mkdtempSync(join(state, '.tmp/work/operation-'))
   }
-  const state = join(launch.root, 'state')
-  for (const path of ['.tmp', '.tmp/work']) makeStateDirectory(join(state, path), launch)
-  return mkdtempSync(join(state, '.tmp/work/operation-'))
+  return { path, close() { rmSync(path, { recursive: true, force: true }) } }
 }
 
 function scratchFile(launch: Launch, directory: string, name: string) {
@@ -381,10 +386,10 @@ function prepareLaunch(launch: Launch, previous?: SavedLaunch) {
     const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
     const underTest = standaloneScratch(launch)
     try {
-      const file = scratchFile(launch, underTest, 'compose.yaml')
+      const file = scratchFile(launch, underTest.path, 'compose.yaml')
       writeFileSync(file, rendered, { mode: 0o600 })
       compose(target(launch, file), ['config', '--quiet'])
-    } finally { rmSync(underTest, { recursive: true, force: true }) }
+    } finally { underTest.close() }
     if (launch.profile === 'web') {
       saveLaunch(launch, 'pending')
       temporary = undefined
@@ -541,18 +546,16 @@ async function runOrdinarySdk(launch: Launch, action: Action, request: ReturnTyp
   }
   const native = launch.nativeHome?.home === 'dsh-home'
   if (action === 'sdk-example' && !native) return bootstrap(launch, ['sdk-example-json'], { input: JSON.stringify(request) })
-  const scratch = standaloneScratch(launch)
+  const scratch = standaloneScratch(launch, true)
   let temporary: ReturnType<typeof allocateStandaloneTaskTemporary> | undefined
   try {
-    if (native) {
-      temporary = allocateStandaloneTaskTemporary(launch)
-    }
-    const taskInput = action !== 'sdk-example' ? scratchFile(launch, scratch, 'input.json') : undefined
+    temporary = native ? allocateStandaloneTaskTemporary(launch, process.pid) : undefined
+    const taskInput = action !== 'sdk-example' ? scratchFile(launch, scratch.path, 'input.json') : undefined
     if (taskInput) {
       writeFileSync(taskInput, JSON.stringify(request), { flag: 'wx', mode: 0o600 })
       if (process.getuid?.() === 0) chownSync(taskInput, launch.uid, launch.gid)
     }
-    const composeFile = scratchFile(launch, scratch, 'compose.yaml')
+    const composeFile = scratchFile(launch, scratch.path, 'compose.yaml')
     writeFileSync(composeFile, JSON.stringify(standaloneCompose({ ...launch, sdkInputFile: taskInput, taskTemporaryDirectory: temporary?.path })), { mode: 0o600, flag: 'wx' })
     if (action === 'sdk-example') return await bootstrap(launch, ['sdk-example-json'], { input: JSON.stringify(request), composeFile })
     await bootstrap(launch, ['sdk-prepare'], { quiet: true, ...(native ? { composeFile } : {}) })
@@ -563,8 +566,8 @@ async function runOrdinarySdk(launch: Launch, action: Action, request: ReturnTyp
       .map(([, value]) => value)
     return await startSdk(target(launch, composeFile), secrets)
   } finally {
-    rmSync(scratch, { recursive: true, force: true })
-    temporary?.close()
+    try { scratch.close() }
+    finally { temporary?.close() }
   }
 }
 

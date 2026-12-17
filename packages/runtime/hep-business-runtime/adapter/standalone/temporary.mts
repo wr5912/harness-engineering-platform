@@ -6,8 +6,8 @@ import type { StandaloneLaunch } from '../standalone-compose.mts'
 
 const taskTemporaryRoot = 'project-workspace/.tmp'
 
-export function allocateStandaloneTaskTemporary(launch: Pick<StandaloneLaunch, 'root' | 'uid' | 'gid'>) {
-  const temporary = allocateTaskTemporaryDirectory(launch.root, taskTemporaryRoot, 'standalone')
+export function allocateStandaloneTaskTemporary(launch: Pick<StandaloneLaunch, 'root' | 'uid' | 'gid'>, pid?: number) {
+  const temporary = allocateTaskTemporaryDirectory(launch.root, taskTemporaryRoot, 'standalone', pid)
   try {
     if (process.geteuid?.() === 0) {
       chownSync(temporary.path, launch.uid, launch.gid)

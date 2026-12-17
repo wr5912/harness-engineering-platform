@@ -10,7 +10,7 @@ import { runSdk, sdkCliSummary, sdkRootOutcome } from './sdk-runner.mts'
 import { sdkControlStatus } from './sdk-control-client.mts'
 import { issueSdkDirectoryTask, sdkDirectoryOperation } from './sdk-task.mts'
 import { readHostSdkInput, readSdkInput } from './sdk-input.mts'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
@@ -84,7 +84,7 @@ test('SDK 原生关闭失败仍清理本次操作的进程信号监听', async t
 
 function nativeSdkFixture(t, prefix) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const anchor = fileURLToPath(new URL(`../../../.hep/state/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
+  const anchor = fileURLToPath(new URL(`../../../../.hep/state/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
   const dshBin = resolve(anchor, '../lib/bin.js')
   if (!existsSync(dshBin)) return t.skip('此工作区缺少已准备的锁定 DSH')
   const root = mkdtempSync(join(tmpdir(), prefix))
@@ -160,8 +160,10 @@ test('真实 SDK Profile 经私有通道确认 R02，实际模型和工具均未
     })
   })
   const model = createHttpServer((_request, response) => { modelCalls++; response.writeHead(503).end() })
+  const socketDirectory = openSync(root, 'r')
   t.after(async () => {
-    await Promise.all([broker, model].map(server => server.listening ? new Promise(resolve => server.close(resolve)) : undefined))
+    try { await Promise.all([broker, model].map(server => server.listening ? new Promise(resolve => server.close(resolve)) : undefined)) }
+    finally { closeSync(socketDirectory) }
   })
   mkdirSync(join(controlRoot, 'lib'), { recursive: true })
   writeFileSync(control.capabilityFile, token, { mode: 0o600 })
@@ -170,7 +172,7 @@ test('真实 SDK Profile 经私有通道确认 R02，实际模型和工具均未
   for (const [name, source] of [['contracts', 'contracts/binding.ts'], ['core', 'src/core.ts'], ['dsh-adapter', 'src/dsh-adapter.ts']]) {
     writeFileSync(join(controlRoot, 'lib', `${name}.js`), `export * from ${JSON.stringify(new URL(source, r02).href)}\n`)
   }
-  broker.listen(control.socketPath)
+  broker.listen(`/proc/self/fd/${socketDirectory}/control.sock`)
   model.listen(0, '127.0.0.1')
   await Promise.all([once(broker, 'listening'), once(model, 'listening')])
   const patch = join(root, 'control.patch.json')
@@ -315,12 +317,14 @@ test('启用业务控制时宿主拒绝当前未接入 H04 的 SDK 只读任务'
 function stageSdkWorker(source, adapter) {
   copyFileSync(join(source, 'sdk-instance.mts'), join(adapter, 'sdk-instance.mts'))
   for (const file of ['instance-compose.mts', 'instance-execution.mts', 'sdk-control-profile.mts', 'sdk-instance-state.mts',
-    'sdk-managed-control.mts', 'sdk-task.mts', 'evaluation-workspace.mts']) {
+    'sdk-managed-control.mts', 'sdk-task.mts', 'evaluation-workspace.mts', 'managed-instance-launch-report.mts',
+    'profile-compat.mts']) {
     symlinkSync(join(source, file), join(adapter, file))
   }
   const assets = join(adapter, '../../../host/hep-assets')
   mkdirSync(assets, { recursive: true })
   symlinkSync(join(source, '../../../host/hep-assets/contracts'), join(assets, 'contracts'))
+  symlinkSync(join(source, '../../../host/hep-context'), join(adapter, '../../../host/hep-context'))
 }
 
 function sdkLaunchFixture(t, scenario = {}) {
@@ -338,13 +342,13 @@ function sdkLaunchFixture(t, scenario = {}) {
   const name = 'fixture-sdk', project = 'fixture-project', operationId = 'fixture-current-operation'
   const target = join(data, 'instances', name)
   const resultFile = join(target, 'sdk-result.json')
-  for (const directory of [adapter, join(program, 'config'), join(program, 'packages/tooling/hep-deploy/platform-support/store'), bin, target]) {
+  for (const directory of [adapter, join(program, '.hep/state/config'), join(program, 'apps/cli'), bin, target]) {
     mkdirSync(directory, { recursive: true })
   }
   stageSdkWorker(source, adapter)
-  for (const directory of ['env', 'plugin']) symlinkSync(join(source, '../../../tooling/hep-deploy/platform-support', directory), join(program, 'platform', directory))
   writeFileSync(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
-  writeFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts'), `
+  writeFileSync(join(program, 'apps/cli/package.json'), JSON.stringify({ exports: { './instance-io': './instance-io.mts' } }))
+  writeFileSync(join(program, 'apps/cli/instance-io.mts'), `
 import assert from 'node:assert/strict'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 const [operation, program, data, name, expected] = process.argv.slice(2)
@@ -538,6 +542,7 @@ test('SDK worker 投影源码保留类和私有 tmpfs，历史目录不参与运
   mkdirSync(adapter, { recursive: true })
   const source = fileURLToPath(new URL('.', import.meta.url))
   stageSdkWorker(source, adapter)
+  mkdirSync(join(temp, 'packages/tooling/hep-deploy'), { recursive: true })
   symlinkSync(join(source, '../../../tooling/hep-deploy/platform-support'), join(temp, 'packages/tooling/hep-deploy/platform-support'))
   const target = join(temp, 'test-sdk')
   const runtime = join(target, 'sdk-runtime')

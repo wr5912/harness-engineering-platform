@@ -6,7 +6,7 @@ import type { SdkMachineEvidence, SdkMachineRegistration } from '@harness-engine
 import { createSdkPtcAvailability, createSdkPtcWorkerAuthority, openSdkControlChannel, startIsolatedPtcWorker } from '@harness-engineering-platform/hep-sdk/control-channel'
 import { readProfileFile } from '@harness-engineering-platform/hep-context/profile-files'
 import { parseStrictJson, readStrictJson } from '@harness-engineering-platform/hep-context/strict-json'
-import { allocateTemporaryDirectory } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { allocateCommandScratch } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import type { ComposeTarget } from './instance-execution.mts'
 import sourceLock from './source.lock.json' with { type: 'json' }
 import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.mts'
@@ -127,9 +127,8 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
       if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) throw new Error('独立 SDK 暂存路径须为实体目录')
     }
   }
-  const directory = launch.nativeHome?.home === 'dsh-home'
-    ? allocateTemporaryDirectory(launch.root, 'state/.tmp/work/operation-sdk-' + operationId, 'standalone')
-    : mkdtempSync(join(area, 'operation-sdk-'))
+  const hostTemporary = launch.nativeHome?.home === 'dsh-home' ? allocateCommandScratch(launch.root, launch.root, 'standalone') : undefined
+  const directory = hostTemporary?.path ?? mkdtempSync(join(area, 'operation-sdk-'))
   const scope = {
     workspaceId: enrollment.workspaceId, agentId: enrollment.agentId, instanceId: enrollment.instanceId,
     runtimeInstanceId: enrollment.installationId, runtimeKind: 'standalone-dsh' as const,
@@ -175,7 +174,7 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
     if (!isDeepStrictEqual(currentEnrollment(), enrollment)) throw new Error('独立 SDK 安装身份在准备期间发生变化')
 
     if (launch.nativeHome?.home === 'dsh-home') {
-      temporary = allocateStandaloneTaskTemporary(launch)
+      temporary = allocateStandaloneTaskTemporary(launch, process.pid)
     }
     const descriptor = readStrictJson(channel.controlFile, 8192)
     const connection = { operationId, socketPath: descriptor.socketPath, capabilityFile: descriptor.capabilityFile }
@@ -197,8 +196,10 @@ export async function runStandaloneControlledSdk(launch: StandaloneLaunch, enrol
     } finally {
       try { await owner?.close() }
       finally {
-        rmSync(directory, { recursive: true, force: true })
-        temporary?.close()
+        try {
+          if (hostTemporary) hostTemporary.close()
+          else rmSync(directory, { recursive: true, force: true })
+        } finally { temporary?.close() }
       }
     }
   }

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { runtimeComposeService, sdkComposeArgs, sdkLaunch, taskTemporaryEnvironment } from './instance-compose.mts'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
-import { assertTemporaryFile, gcDirectory } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { assertTemporaryFile } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
 import { spawnCompose } from './instance-execution.mts'
 import { managedWorkspaceReport } from './managed-instance-launch-report.mts'
@@ -133,9 +133,15 @@ if (nativeWorkspace) {
   const file = process.argv[2]
   const task = launch.taskTemporaryDirectory
   if (!absolutePath(runtime) || dirname(file) !== runtime || !absolutePath(task)
+    || dirname(runtime) !== join(manifest.asset_root, '.tmp/work')
     || dirname(task) !== join(workspace, '.tmp') || contract.project_workspace_host !== workspace
-    || assertTemporaryFile(root, relative(root, file)) !== file
-    || gcDirectory(root, relative(root, task)).path !== task) throw new Error('SDK 启动计划的暂存目录未按目录合同登记')
+    || assertTemporaryFile(root, relative(root, file)) !== file) throw new Error('SDK 启动计划的暂存目录不符合目录合同')
+  const { inspectTemporaryRegistration } = await import('../../../tooling/hep-deploy/layout/temporary-gc.mts')
+  for (const [directory, kind] of [[runtime, 'private'], [task, 'agent']]) {
+    const registration = inspectTemporaryRegistration(root, relative(root, directory))
+    if (registration?.kind !== kind || registration.state !== 'active' || !registration.command?.running
+      || registration.command.pid !== process.ppid) throw new Error('SDK 暂存缺少本次启动器的活动登记')
+  }
   temporaryGuest = '/work/project/.tmp/' + basename(task)
 }
 if (home !== join(target, 'dsh-home')) throw new Error('SDK 启动计划中的 HOME 与登记目录不一致')

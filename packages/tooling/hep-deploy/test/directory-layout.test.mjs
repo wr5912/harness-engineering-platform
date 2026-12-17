@@ -338,6 +338,60 @@ test('命令暂存按进程身份跟踪，终止后先记录保留期再由定�
   assert.equal(existsSync(recordFile), false)
 })
 
+test('托管与独立 SDK 被强制终止后，挂载解除前保留两处登记暂存', async t => {
+  const managed = workspace(t), standalone = area(t)
+  for (const path of ['harness/dsh-home', 'state']) mkdirSync(join(standalone, path), { recursive: true })
+  writeFileSync(join(standalone, 'harness/harness.yaml'), 'schema_version: "3.0"\nagent:\n  id: example-agent\n')
+  writeFileSync(join(standalone, 'manifest.json'), JSON.stringify({ schemaVersion: 3, kind: 'standalone-agent',
+    source: { agentId: 'example-agent', profile: 'sdk', harnessSha256: 'a'.repeat(64) } }))
+  const cases = [
+    { root: managed, owner: join(managed, contract.repositories.data), layout: 'workspace', project: initInstanceWorkspace(managed, 'example-sdk').projectWorkspace },
+    { root: standalone, owner: standalone, layout: 'standalone', project: initStandaloneWorkspace(standalone).projectWorkspace },
+  ]
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+  await once(child, 'spawn')
+  const observations = cases.map(({ root, owner, layout, project }) => {
+    const privatePath = allocateCommandTemporaryDirectory(root, owner, child.pid, [], layout)
+    const task = allocateTaskTemporaryDirectory(root, relative(root, join(project, '.tmp')), layout, child.pid)
+    const untouched = allocateTaskTemporaryDirectory(root, relative(root, join(project, '.tmp')), layout)
+    const paths = [privatePath, task.path].map(path => relative(root, path))
+    writeFileSync(join(project, 'result.md'), '任务交付文件')
+    for (const path of paths) {
+      assert.deepEqual(inspectTemporaryRegistration(root, path, layout).command, { pid: child.pid, running: true })
+      assert.equal(cleanTmp(root, { layout }).skipReasons[path], 'active')
+    }
+    return { root, layout, project, paths, untouched }
+  })
+  const exited = once(child, 'exit')
+  child.kill('SIGKILL')
+  await exited
+  const now = Date.now()
+  for (const { root, layout, project, paths, untouched } of observations) {
+    const mounted = { layout, now, inspectOccupancy: () => target => paths.includes(relative(root, target)) }
+    const held = cleanTmp(root, { ...mounted, apply: true, automatic: true })
+    assert.deepEqual(held.removed, [])
+    for (const path of paths) {
+      assert.equal(held.skipReasons[path], 'mounted_or_in_use')
+      const registration = inspectTemporaryRegistration(root, path, layout)
+      assert.equal(registration.state, 'active')
+      assert.deepEqual(registration.command, { pid: child.pid, running: false })
+    }
+    const unmounted = { layout, inspectOccupancy: () => () => false }
+    const preview = cleanTmp(root, { ...unmounted, now })
+    for (const path of paths) {
+      assert.equal(preview.skipReasons[path], 'command_finished')
+      assert.equal(inspectTemporaryRegistration(root, path, layout).state, 'active')
+    }
+    assert.deepEqual(cleanTmp(root, { ...unmounted, now, apply: true }).removed, [])
+    for (const path of paths) assert.equal(inspectTemporaryRegistration(root, path, layout).state, 'terminal')
+    const later = cleanTmp(root, { ...unmounted, now: now + 8 * 86_400_000, apply: true, automatic: true })
+    assert.deepEqual(later.removed.sort(), paths.sort())
+    assert.ok(existsSync(untouched.path))
+    assert.equal(readFileSync(join(project, 'result.md'), 'utf8'), '任务交付文件')
+  }
+})
+
 test('平台包、独立包和离线资源准备的暂存按所属仓登记', t => {
   const root = workspace(t)
   const deployment = [

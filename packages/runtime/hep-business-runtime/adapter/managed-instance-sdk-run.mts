@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { chownSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chownSync, existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
-import { allocateTemporaryDirectory, assertTemporaryFile } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { assertTemporaryFile } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { allocateCommandScratch, allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { execute } from './instance-execution.mts'
 import { managedInstanceCommandArgs } from './managed-instance-cli.mts'
 import { managedInstanceDataRoot } from './managed-instance-target.mts'
@@ -79,7 +79,7 @@ async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<ty
   if (channel && isSdkDirectoryRead(input)) throw new Error('受控 SDK 尚未装配目录操作授权')
   checkpoint(signal)
   const bound = await bindManagedSdkTarget(program, root, options.name, source, signal, { hasControl: Boolean(channel) })
-  let privateDirectory: string | undefined
+  let hostTemporary: ReturnType<typeof allocateCommandScratch> | undefined
   let taskTemporary: ReturnType<typeof allocateTaskTemporaryDirectory> | undefined
   try {
     const sdkControl = channel && await prepareManagedSdkControl(root, program, source, bound.manifest, channel)
@@ -100,11 +100,12 @@ async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<ty
     const controlRoot = dirname(program)
     if (contract.harness_schema_version === '3.0') {
       if (!contract.project_workspace_host) throw new Error('原生 SDK 缺少持久任务工作区')
-      privateDirectory = allocateTemporaryDirectory(controlRoot, relative(controlRoot, root) + '/.tmp/work/operation-sdk-' + randomUUID())
+      hostTemporary = allocateCommandScratch(controlRoot, root)
       const workspace = relative(controlRoot, contract.project_workspace_host)
-      taskTemporary = allocateTaskTemporaryDirectory(controlRoot, workspace + '/.tmp')
+      taskTemporary = allocateTaskTemporaryDirectory(controlRoot, workspace + '/.tmp', 'workspace', process.pid)
       if (process.geteuid?.() === 0) chownSync(taskTemporary.path, 1000, 1000)
     }
+    const privateDirectory = hostTemporary?.path
     const launch = privateDirectory ? assertTemporaryFile(controlRoot, relative(controlRoot, join(privateDirectory, 'sdk-launch.json')))
       : join(bound.directory, 'sdk-launch.json')
     const launchData = JSON.stringify({
@@ -127,8 +128,8 @@ async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<ty
     return await handOffSdk(launch, variables.values, signal)
   } finally {
     try {
-      if (privateDirectory) rmSync(privateDirectory, { recursive: true, force: true })
-      taskTemporary?.close()
+      try { hostTemporary?.close() }
+      finally { taskTemporary?.close() }
     } finally { bound.release() }
   }
 }
