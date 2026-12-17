@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { closeSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { writeCompactRuntime } from '../agent/runtime/compact.mts'
+import { harnessDigest } from '../agent/layout.mts'
 import { writeZipInstaller, zipCreate } from '../fsutil.mts'
 import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
+import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 const programRoot = fileURLToPath(new URL('../../../..', import.meta.url))
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -18,6 +19,7 @@ const imageConfig = JSON.stringify({ architecture: arch, os: 'linux',
 const imageDigest = createHash('sha256').update(imageConfig).digest('hex')
 const imageId = `sha256:${imageDigest}`
 const { cli_version: version } = JSON.parse(readFileSync(join(programRoot, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
+const taskId = new RegExp(`^${contract.segments.UUID}$`, 'u')
 
 function writeRuntimeArchive(archive, staging, config) {
   const configFile = createHash('sha256').update(config).digest('hex') + '.json'
@@ -27,14 +29,47 @@ function writeRuntimeArchive(archive, staging, config) {
   execFileSync('tar', ['-C', staging, '-cf', archive, 'manifest.json', configFile])
 }
 
-async function fixture(t, profile = 'web') {
-  const parent = mkdtempSync(join(tmpdir(), 'hep agent target-'))
+function writeHarness(root, profile, { legacy, seed }) {
+  const harness = join(root, 'harness')
+  const seedPath = legacy ? 'dsh/workspace/project' : 'project'
+  if (legacy) {
+    for (const path of ['workspace', 'presets', 'managed']) mkdirSync(join(harness, 'dsh', path), { recursive: true })
+  } else {
+    const home = join(harness, 'dsh-home')
+    const profileDirectory = join(home, 'profiles', profile)
+    const bundle = join(profileDirectory, 'harness-bundle')
+    mkdirSync(bundle, { recursive: true })
+    const name = 'zz-test-harness-bundle'
+    writeFileSync(join(home, 'AGENTS.md'), '仅使用测试资产。\n')
+    writeFileSync(join(profileDirectory, 'package.json'), JSON.stringify({
+      dependencies: { [name]: 'link:./harness-bundle' },
+      dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', `@deepseek-ai/dsh-${profile}-app`, name] } },
+    }))
+    writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+    for (const directory of [profileDirectory, bundle]) writeFileSync(join(directory, 'cordis.patch.yml'), '[]\n')
+  }
+  if (seed) {
+    mkdirSync(join(harness, seedPath), { recursive: true })
+    writeFileSync(join(harness, seedPath, 'original.md'), '业务工作区种子')
+  }
+  writeFileSync(join(harness, 'harness.yaml'), [
+    ...(legacy ? [] : ["schema_version: '3.0'"]),
+    'agent: {id: zz-test-node}',
+    legacy ? 'loadable_assets: {preset_id: zz-test-node}' : `loadable_assets: {home: dsh-home, profile: ${profile}, preset_id: zz-test-node}`,
+    ...(seed ? [`project_workspace: {path: ${seedPath}}`] : []),
+    '',
+  ].join('\n'))
+  return harness
+}
+
+async function fixture(t, profile = 'web', { legacy = false, seed = true } = {}) {
+  const scratch = join(programRoot, '.tmp/work')
+  mkdirSync(scratch, { recursive: true, mode: 0o700 })
+  const parent = mkdtempSync(join(scratch, 'test-agent-launcher-'))
   t.after(() => rmSync(parent, { recursive: true, force: true }))
   const root = join(parent, 'source'), bin = join(parent, 'bin'), trace = join(parent, 'docker.jsonl')
   mkdirSync(bin)
-  for (const path of ['workspace/project', 'presets', 'managed']) mkdirSync(join(root, 'harness/dsh', path), { recursive: true })
-  writeFileSync(join(root, 'harness/harness.yaml'), 'agent: {id: zz-test-node}\nloadable_assets: {preset_id: zz-test-node}\nproject_workspace: {path: dsh/workspace/project}\n')
-  writeFileSync(join(root, 'harness/dsh/workspace/project/original.md'), '业务工作区种子')
+  const harness = writeHarness(root, profile, { legacy, seed })
   const { sdkAdapter, runtimeAdapterSha256 } = await writeCompactRuntime(root, {
     programRoot, arch, agentId: 'zz-test-node', profile,
     imageTag: 'dsh:zz-test', imageId, imageFingerprint: fingerprint,
@@ -43,14 +78,16 @@ async function fixture(t, profile = 'web') {
   mkdirSync(join(root, 'images'))
   writeRuntimeArchive(archivePath, join(parent, 'image-archive'), imageConfig)
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({
-    schemaVersion: 3, kind: 'standalone-agent', source: { agentId: 'zz-test-node', profile },
+    schemaVersion: 3, kind: 'standalone-agent', package: { arch },
+    source: { agentId: 'zz-test-node', profile, harnessSha256: harnessDigest(harness) },
+    image: { archive, arch, fingerprint, id: imageId, archiveSha256: createHash('sha256').update(readFileSync(archivePath)).digest('hex') },
     runtimeAdapterSha256, ...(sdkAdapter ? { sdkAdapter } : {}),
   }))
   writeFileSync(join(root, 'config/seed/standalone.json'), '{}')
   writeFileSync(join(root, 'config/seed/environment.llm-api-key'), '{}')
   writeFileSync(join(root, 'runtime/bootstrap-docker.sh'), '#!/bin/sh\nexec docker compose version\n', { mode: 0o755 })
   for (const cmd of ['bash', 'dirname', 'realpath', 'mktemp', 'basename', 'chmod', 'unzip', 'rm', 'cat', 'flock', 'tar']) symlinkSync('/usr/bin/' + cmd, join(bin, cmd))
-  const state = { trace, active: join(parent, 'active'), root: join(parent, 'root'), failure: join(parent, 'failure') }
+  const state = { trace, active: join(parent, 'active'), root: join(parent, 'root'), failure: join(parent, 'failure'), compose: join(parent, 'compose.json') }
   const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify({ ...state, imageId, arch, fingerprint, version }) + '\n' + String.raw`
 const fs = require('node:fs')
 const { createHash } = require('node:crypto')
@@ -75,6 +112,7 @@ if (args[0] === 'ps') {
 } else if (args[0] === 'inspect') {
   console.log(createHash('sha256').update(fs.readFileSync(state.root, 'utf8')).digest('hex'))
 } else if (action === 'up') {
+  fs.copyFileSync(args[index + 1], state.compose)
   fs.writeFileSync(active, args.includes('--abort-on-container-exit') ? 'stopped' : 'running')
 } else if (action === 'stop') {
   fs.writeFileSync(active, 'stopped')
@@ -85,8 +123,10 @@ if (args[0] === 'ps') {
 } else if (action === 'ps') {
   console.log('[]')
 } else if (action === 'run' && args.includes('home-init')) {
-  fs.mkdirSync(join(root, 'state/home/standalone'), {recursive:true})
-  fs.writeFileSync(join(root, 'state/home/standalone/initialized.json'), '{}')
+  const compose = JSON.parse(fs.readFileSync(args[index + 1], 'utf8'))
+  const home = compose.services['home-init'].volumes.find(mount => mount.target === '/var/lib/dsh').source
+  fs.mkdirSync(join(home, 'standalone'), {recursive:true})
+  fs.writeFileSync(join(home, 'standalone/initialized.json'), '{}')
 } else if (action === 'run' && args.includes('configure-mcp')) {
   fs.writeFileSync(join(root, 'state/configure-receipt'), String(fs.readFileSync(0).toString().split('\0').length))
 }
@@ -100,7 +140,9 @@ os.userInfo = () => ({ ...userInfo(), homedir: ${JSON.stringify(accountHome)} })
 require('node:module').syncBuiltinESMExports()
 `)
   const installed = join(accountHome, 'standalone', 'zz-test-node')
-  const env = { PATH: bin, HOME: parent, NODE_OPTIONS: '--require=' + JSON.stringify(preload),
+  const temporary = join(parent, '.tmp/work/test-extraction')
+  mkdirSync(temporary, { recursive: true, mode: 0o700 })
+  const env = { PATH: bin, HOME: parent, TMPDIR: temporary, NODE_OPTIONS: '--require=' + JSON.stringify(preload),
     HEP_PYTHON: '/missing-python', HARNESS_PYTHON: '/missing-python' }
   const command = (args, opts = {}) => {
     if (opts.fail) writeFileSync(state.failure, opts.fail)
@@ -110,10 +152,34 @@ require('node:module').syncBuiltinESMExports()
   }
   const calls = () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) : []
   const runInstalled = (args, opts = {}) => command(args, { ...opts, program: join(installed, 'dsh-dev') })
-  return { parent, root, accountHome, installed, env, command, runInstalled, calls }
+  const launchedService = () => JSON.parse(readFileSync(state.compose, 'utf8')).services.dsh
+  return { parent, root, accountHome, installed, command, runInstalled, calls, launchedService }
 }
 
 const success = result => { assert.equal(result.status, 0, result.stderr || result.error?.message); return result.stdout }
+
+function assertWorkspaceMounts(service, root, readOnly) {
+  assert.equal(service.working_dir, '/work/project')
+  const home = service.volumes.filter(({ target }) => target === '/var/lib/dsh')
+  assert.equal(home.length, 1)
+  assert.equal(home[0].source, join(root, 'harness/dsh-home'))
+  assert.equal(home[0].read_only, false)
+  const workspace = service.volumes.filter(({ target }) => target === '/work/project')
+  assert.equal(workspace.length, 1)
+  assert.equal(workspace[0].source, join(root, 'project-workspace'))
+  assert.equal(workspace[0].read_only, readOnly)
+  const temporary = service.volumes.filter(({ target }) => target === '/tmp')
+  assert.equal(temporary.length, 1)
+  const id = basename(temporary[0].source)
+  assert.match(id, taskId)
+  assert.equal(temporary[0].source, join(root, 'project-workspace/.tmp', id))
+  assert.equal(temporary[0].read_only, false)
+  const guest = '/work/project/.tmp/' + id
+  assert.deepEqual(['TMPDIR', 'TMP', 'TEMP'].map(key => service.environment[key]), [guest, guest, guest])
+  assert.ok(service.volumes.some(mount => mount.target === guest && mount.source === temporary[0].source && !mount.read_only))
+  assert.equal(existsSync(join(root, 'state/project-workspace')), false)
+  assert.equal(existsSync(join(root, 'state/home')), false)
+}
 
 test('随包 Node 在无宿主 Node/Python 的 PATH 中展开预览，调用原生 Web Profile', async t => {
   const f = await fixture(t)
@@ -127,7 +193,7 @@ test('随包 Node 在无宿主 Node/Python 的 PATH 中展开预览，调用原�
   assert.deepEqual(external.compose.services.dsh.ports, ['18533:18533'])
   assert.equal(service.working_dir, '/work/project')
   assert.ok(service.volumes.some(mount => mount.target === '/work/project' && !mount.read_only))
-  assert.ok(service.volumes.some(mount => mount.target === '/work/harness/workspace' && mount.read_only))
+  assert.ok(service.volumes.some(mount => mount.target === '/var/lib/dsh/AGENTS.md' && mount.read_only))
   assert.deepEqual(f.calls(), [])
   assert.equal(existsSync(join(f.root, 'state')), false)
 })
@@ -137,7 +203,8 @@ test('启动、停机、配置和清理使用同一实例身份，重启保留�
   assert.match(success(f.command(['install', '--host', 'localhost', '--port', '18533'])), /localhost:18533/)
   assert.equal(JSON.parse(readFileSync(join(f.installed, 'state/instance.json'), 'utf8')).root, f.installed)
   assert.equal(existsSync(join(f.root, 'state')), false)
-  const project = join(f.installed, 'state/project-workspace')
+  const project = join(f.installed, 'project-workspace')
+  assertWorkspaceMounts(f.launchedService(), f.installed, false)
   assert.equal(readFileSync(join(project, 'original.md'), 'utf8'), '业务工作区种子')
   writeFileSync(join(project, 'task.md'), '本次任务')
   success(f.runInstalled(['up']))
@@ -167,7 +234,7 @@ test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式�
   const failed = f.command(['install'], { fail: 'up' })
   assert.equal(failed.status, 37)
   assert.match(failed.stderr, /模拟 Compose 启动失败/)
-  assert.ok(existsSync(join(f.installed, 'state/project-workspace/original.md')))
+  assert.ok(existsSync(join(f.installed, 'project-workspace/original.md')))
   success(f.runInstalled(['up']))
   const sdk = await fixture(t, 'sdk')
   success(sdk.command(['install']))
@@ -177,7 +244,8 @@ test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式�
   writeFileSync(input, JSON.stringify({ input: '列出本次待办', session_id: 'fixture-session' }))
   success(sdk.runInstalled(['sdk-run', '--input-file', input]))
   assert.ok(sdk.calls().some(args => args.includes('--abort-on-container-exit')))
-  const service = JSON.parse(readFileSync(join(sdk.installed, 'state/compose.yaml'), 'utf8')).services.dsh
+  const service = sdk.launchedService()
+  assertWorkspaceMounts(service, sdk.installed, false)
   assert.equal(service.entrypoint.at(-1), '/opt/dsh-adapter/sdk-runner.mts')
   assert.ok(service.volumes.some(volume => volume.target === '/opt/dsh-adapter'
     && volume.source === join(sdk.installed, 'runtime/sdk-adapter') && volume.read_only === true))
@@ -196,6 +264,16 @@ test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式�
   assert.notEqual(missing.status, 0)
   assert.match(missing.stderr, /SDK 适配器文件集合不符/)
   assert.deepEqual(sdk.calls(), calls)
+})
+
+test('独立 SDK 无种子时提供空的只读任务工作区，单次暂存仍可写', async t => {
+  const f = await fixture(t, 'sdk', { seed: false })
+  success(f.command(['install']))
+  assert.deepEqual(readdirSync(join(f.installed, 'project-workspace')), [])
+  const input = join(f.parent, 'input.json')
+  writeFileSync(input, JSON.stringify({ input: '读取本次任务资料' }))
+  success(f.runInstalled(['sdk-run', '--input-file', input]))
+  assertWorkspaceMounts(f.launchedService(), f.installed, true)
 })
 
 test('Web 和 SDK 安装拒绝旧 DSH 镜像，且未启动 Compose 或写入登记', async t => {
@@ -277,7 +355,7 @@ test('独立安装拒绝不同前缀、部署身份冲突及占用目录，且�
 })
 
 test('既有绝对路径上的登记实例可以在原目录继续启动和停止', async t => {
-  const f = await fixture(t)
+  const f = await fixture(t, 'web', { legacy: true })
   const owner = createHash('sha256').update(f.root).digest('hex')
   const record = { root: f.root, owner, project: 'hep-agent-zz-test-node-' + owner.slice(0, 12),
     name: 'zz-test-node', profile: 'web' }
