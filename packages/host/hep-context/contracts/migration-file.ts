@@ -30,7 +30,12 @@ export function allocatePublicationScratch(owner: string) {
   const root = resolve(owner), workspace = workspaceForOwner(root)
   if (workspace) return allocateCommandScratch(workspace, root)
   const path = createWorkspaceOperation(root, 'migration-file')
-  return { path, close() { rmSync(path, { recursive: true, force: true }) } }
+  let retained = false
+  return {
+    path,
+    setReferences(references: string[]) { retained = references.length > 0 },
+    close() { if (!retained) rmSync(path, { recursive: true, force: true }) },
+  }
 }
 
 export function withPublicationScratch<T>(owner: string, use: (path: string) => T): T {

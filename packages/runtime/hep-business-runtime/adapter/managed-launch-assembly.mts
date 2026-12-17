@@ -16,7 +16,7 @@ import { legacyComposeFallbackOrigin } from './instance-compose.mts'
 import { execute } from './instance-execution.mts'
 import { renderManagedCompose } from './managed-compose.mts'
 import { preflightManagedLaunchCompose } from './managed-instance-environment.mts'
-import { publishManagedInstance, writeRuntimeEnvironment } from './managed-instance-publish.mts'
+import { publishManagedInstance, runtimeSecret } from './managed-instance-publish.mts'
 import { assertManagedReplacementIdentity, managedInstanceDirectory, readManagedStartupTarget, scopedManagedProject } from './managed-instance-target.mts'
 import { selectManagedHome } from './managed-launch-workspace.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
@@ -317,7 +317,7 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
     writeFileSync(join(temporary, 'compose.yaml'), compose)
     const resolvedEnvironment = Object.hasOwn(contract, 'runtime_environment_values')
     if (resolvedEnvironment) {
-      writeRuntimeEnvironment(input.repository, temporary, {}, { uid: process.geteuid?.() ?? 1000, gid: process.getegid?.() ?? 1000 })
+      writeFileSync(join(temporary, runtimeSecret), '{}\n', { mode: 0o600, flag: 'wx' })
     }
     await preflightManagedLaunchCompose({ ...input, program, imageId: input.imageId ?? undefined, analysis: input.analysis ?? undefined,
       contract: { ...contract, image: contract.image ?? {} }, patchDirectory: temporary, pluginModules: input.pluginNodeModules, resolvedEnvironment }, signal)

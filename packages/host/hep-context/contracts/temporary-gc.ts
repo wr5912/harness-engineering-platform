@@ -481,6 +481,9 @@ export function allocateCommandScratch(root: string, owner: string, layout = 'wo
   const key = relative(base, path), initial = identity(lstatSync(path))
   return {
     path,
+    setReferences(references: string[]) {
+      trackGcDirectory(base, key, { layout, state: 'active', references, requireTracked: true })
+    },
     close() {
       let observed: ObservedTarget | undefined
       try {

@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync,
-  rmSync, writeFileSync, type Stats } from 'node:fs'
+  rmSync, statSync, writeFileSync, type Stats } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { createWorkspaceOperation, defaultAssetRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { defaultAssetRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { InstancePortConflict, InstanceRegistry, instanceBelongsToWorkspace, instanceFileText, sitesConfig, workspaceId } from './evaluation-workspace.mts'
 import { execute } from './instance-execution.mts'
@@ -31,7 +32,7 @@ type FileState = { body: Buffer; mode: number; uid: number; gid: number; dev: nu
 type StagedFile = { target: string; previous?: FileState; saved: string; pending: string }
 type PublishedFile = StagedFile & { after: Stats }
 const require = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
-const runtimeSecret = 'runtime-environment.secret.json'
+export const runtimeSecret = 'runtime-environment.secret.json'
 const instanceOverride = 'hep-instance.env'
 const compareFields = ['name', 'instance_id', 'asset_root', 'workspace_id', 'project', 'source_id', 'source_ref', 'agent_id', 'profile']
 
@@ -96,16 +97,15 @@ function restoreFiles(published: PublishedFile[]) {
   }
 }
 
-function applyInstanceFiles(repository: string, directory: string, files: PublicationFile[], prepare: () => void, commit: () => void,
-  canRestore: (error: unknown) => boolean) {
-  const staging = createWorkspaceOperation(repository, 'managed-launch', directory)
+function recoveryRequired(cause: unknown, staging: string) {
+  return new Error((cause instanceof Error ? cause.message : String(cause)) + '；已保留本批备用文件：' + staging, { cause })
+}
+
+function commitInstanceFiles(files: StagedFile[], staging: string, commit: () => void, canRestore: (error: unknown) => boolean) {
   const published: PublishedFile[] = []
   let committing = false
-  let recoveryFailed = false
   try {
-    const prepared = files.map(file => stageFile(directory, staging, file)).filter(file => file !== undefined)
-    prepare()
-    for (const file of prepared) {
+    for (const file of files) {
       assertStableBeforePublish(file)
       renameSync(file.pending, file.target)
       published.push({ ...file, after: lstatSync(file.target) })
@@ -113,16 +113,26 @@ function applyInstanceFiles(repository: string, directory: string, files: Public
     committing = true
     commit()
   } catch (error) {
-    if (!committing || canRestore(error)) {
-      recoveryFailed = true
-      try { restoreFiles(published) }
-      catch (cause) { throw new Error((cause as Error).message + '；已保留本批备用文件：' + staging, { cause }) }
-      recoveryFailed = false
-    }
-    throw error
-  } finally {
-    if (!recoveryFailed) rmSync(staging, { recursive: true, force: true })
+    if (committing && !canRestore(error)) throw recoveryRequired(error, staging)
+    try { restoreFiles(published) }
+    catch (cause) { throw recoveryRequired(cause, staging) }
+    return { error }
   }
+}
+
+function applyInstanceFiles(repository: string, directory: string, files: PublicationFile[], prepare: () => void, commit: () => void,
+  canRestore: (error: unknown) => boolean) {
+  const scratch = allocatePublicationScratch(repository), staging = scratch.path
+  try {
+    if (statSync(staging).dev !== statSync(directory).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+    const prepared = files.map(file => stageFile(directory, staging, file)).filter(file => file !== undefined)
+    prepare()
+    // 第一份文件发布前保护备用文件，直至实例登记确认或所有文件恢复成功。
+    scratch.setReferences(['managed-instance-publication:' + basename(directory)])
+    const failure = commitInstanceFiles(prepared, staging, commit, canRestore)
+    scratch.setReferences([])
+    if (failure) throw failure.error
+  } finally { scratch.close() }
 }
 
 function savedRegistration(registry: InstanceRegistry, directory: string) {

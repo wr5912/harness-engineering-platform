@@ -489,6 +489,50 @@ test('定期 GC 只清理数据仓 Runtime 暂存中合同规定的终端链接'
   assert.equal(readFileSync(protectedFile, 'utf8'), '保留')
 })
 
+test('托管实例发布中断后，定期 GC 保留仍可恢复的上一版文件', t => {
+  const root = workspace(t), data = join(root, contract.repositories.data)
+  const name = 'zz-test-launch-recovery'
+  initInstanceWorkspace(root, name)
+  const directory = join(data, '.hep/state/instances', name)
+  const filename = 'runtime-environment.secret.json', installed = join(directory, filename)
+  const implementation = new URL('../../../runtime/hep-business-runtime/adapter/managed-instance-publish.mts', import.meta.url).href
+  const publish = stop => spawnSync(process.execPath, ['--input-type=module', '--eval', `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { dirname } from 'node:path'
+const [data, directory, installed, implementation, operation] = process.argv.slice(1)
+const rename = fs.renameSync
+fs.renameSync = (source, target) => {
+  rename(source, target)
+  if (target !== installed) return
+  fs.writeSync(1, dirname(source))
+  if (operation === 'stop') process.exit(73)
+}
+syncBuiltinESMExports()
+const { writeRuntimeEnvironment } = await import(implementation)
+const value = operation === 'stop' ? 'replacement' : 'previous'
+writeRuntimeEnvironment(data, directory, { TEST_VALUE: value }, { uid: process.getuid(), gid: process.getgid() })
+`, data, directory, installed, implementation, stop ? 'stop' : 'commit'], { encoding: 'utf8' })
+  const committed = publish(false)
+  assert.equal(committed.status, 0, committed.stderr || String(committed.error))
+  const child = publish(true)
+  assert.equal(child.status, 73, child.stderr || String(child.error))
+  const path = relative(root, child.stdout), previous = join(root, path, filename + '.previous')
+  assert.equal(dirname(child.stdout), join(data, '.tmp/work'))
+  assert.deepEqual(inspectTemporaryRegistration(root, path).command, { pid: child.pid, running: false })
+  assert.equal(readFileSync(installed, 'utf8'), '{"TEST_VALUE":"replacement"}\n')
+  assert.equal(readFileSync(previous, 'utf8'), '{"TEST_VALUE":"previous"}\n')
+  assert.equal(lstatSync(previous).mode & 0o777, 0o600)
+  const now = Date.now(), inspectOccupancy = () => () => false
+  assert.equal(cleanTmp(root, { now, inspectOccupancy }).skipReasons[path], 'command_finished')
+  assert.deepEqual(cleanTmp(root, { now, inspectOccupancy, apply: true, automatic: true }).removed, [])
+  assert.equal(inspectTemporaryRegistration(root, path).state, 'terminal')
+  const later = cleanTmp(root, { now: now + 8 * 86_400_000, inspectOccupancy, apply: true, automatic: true })
+  assert.equal(existsSync(committed.stdout), false)
+  assert.equal(later.skipReasons[path], 'protected_reference')
+  assert.equal(existsSync(previous), true)
+})
+
 test('托管与独立 SDK 被强制终止后，挂载解除前保留两处登记暂存', async t => {
   const managed = workspace(t), standalone = area(t)
   for (const path of ['harness/dsh-home', 'state']) mkdirSync(join(standalone, path), { recursive: true })
