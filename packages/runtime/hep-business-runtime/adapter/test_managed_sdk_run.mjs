@@ -4,11 +4,14 @@ import { chmodSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdi
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
 import { installPathsCliFixture } from '../../../../apps/cli/tests/fixtures/paths.mts'
+import { createSdkWorkspaceLayout } from '../../../../tests/support/sdk-workspace.mjs'
+import { allocateCommandScratch } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { sdkOperationPath } from '../../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { businessSourceDigest } from './business.ts'
 
 isolateBusinessEnvironment(test)
@@ -100,7 +103,7 @@ if (args[0] === 'ps') {
 function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-sdk-run-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const data = join(root, 'data'), program = join(root, 'program')
+  const { data, program } = createSdkWorkspaceLayout(root)
   const { agent, git } = createBusinessRepository(data, { id: name })
   const harness = join(agent, 'harness.yaml')
   write(harness, readFileSync(harness, 'utf8').replace('loadable_assets:\n', 'loadable_assets:\n  profile: ' + (sdk ? 'sdk' : 'web') + '\n'))
@@ -248,19 +251,22 @@ test('SDK 公开入口拒绝把已有受控 SDK 登记当作普通提示词运�
 })
 
 async function attachSdkControlFixture(t, fx, operation) {
-  const privateDir = join(fx.root, 'control-material'), socketPath = join(privateDir, 'control.sock'), capabilityFile = join(privateDir, 'capability')
+  const scratch = allocateCommandScratch(fx.root, fx.data)
+  const privateDir = join(scratch.path, 'sdk-control'), socketPath = join(privateDir, 'control.sock'), capabilityFile = join(privateDir, 'capability')
   mkdirSync(privateDir, { mode: 0o700 })
   const directoryFd = openSync(privateDir, constants.O_RDONLY | constants.O_DIRECTORY)
   const server = createServer(socket => socket.destroy()).listen(`/proc/self/fd/${directoryFd}/control.sock`)
   t.after(async () => {
     try { await new Promise(resolve => server.close(resolve)) }
-    finally { closeSync(directoryFd) }
+    finally { closeSync(directoryFd); if (existsSync(scratch.path)) scratch.close() }
   })
   await once(server, 'listening')
   chmodSync(socketPath, 0o600)
   const opaqueToken = 'sdk_fixture_private_channel_capability_V001'
   write(capabilityFile, opaqueToken, 0o600)
-  const descriptor = join(fx.data, '.hep/state/sdk-operations', operation, 'control.json')
+  const descriptor = join(scratch.path, 'control.json')
+  write(join(sdkOperationPath(fx.data, operation), 'operation.json'), JSON.stringify({ id: operation, instance_id: name,
+    temporary: basename(scratch.path), status: 'running' }), 0o600)
   write(descriptor, JSON.stringify({ version: 1, instanceId: name, operationId: operation, socketPath, capabilityFile }), 0o600)
   fx.env.HARNESS_SDK_CONTROL_FILE = descriptor
   return opaqueToken
@@ -428,16 +434,18 @@ test('SDK 准备取消保留原实例，缺 HOME 和 Docker 同名归属也会�
 test('H09 包的管理 Worker 通过默认 SDK Node 入口运行并记录终态', t => {
   const fx = fixture(t)
   const worker = fileURLToPath(new URL('./worker.js', import.meta.resolve('@harness-engineering-platform/hep-sdk/operations')))
-  const operation = join(fx.data, '.hep/state/sdk-operations/fixture-worker-operation')
-  write(join(operation, 'worker.json'), JSON.stringify({ root: fx.data, program: fx.program, model_policy: false, secret_env_keys: [] }))
-  write(join(operation, 'input.json'), '{"input":"neutral fixture"}')
+  const operation = sdkOperationPath(fx.data, 'fixture-worker-operation')
+  const scratch = allocateCommandScratch(fx.root, fx.data)
+  write(join(scratch.path, 'worker.json'), JSON.stringify({ root: fx.data, program: fx.program, model_policy: false, secret_env_keys: [] }))
+  write(join(scratch.path, 'input.json'), '{"input":"neutral fixture"}')
   write(join(operation, 'operation.json'), JSON.stringify({ id: 'fixture-worker-operation', source, instance_id: name,
-    workspace_id: 'workspace-fixture-sdk', status: 'starting', events: [] }))
-  const result = spawnSync(process.execPath, [worker, operation], { cwd: fx.data, env: fx.env, encoding: 'utf8', timeout: 20_000 })
+    workspace_id: 'workspace-fixture-sdk', status: 'starting', events: [], temporary: basename(scratch.path) }))
+  const result = spawnSync(process.execPath, [worker, operation, scratch.path], { cwd: fx.data, env: fx.env, encoding: 'utf8', timeout: 20_000 })
   assert.equal(result.status, 0, result.error?.message ?? result.stderr)
   const receipt = readJson(join(operation, 'operation.json'))
   assert.equal(receipt.status, 'completed', JSON.stringify(receipt))
   assert.equal(receipt.final_response, 'fixture-response')
   assert.equal(readJson(fx.registration).sdk_operation_id, 'fixture-worker-operation')
-  assert.equal(existsSync(join(operation, 'input.json')), false)
+  assert.equal(existsSync(join(scratch.path, 'input.json')), false)
+  assert.equal(existsSync(join(operation, 'worker.json')), false)
 })

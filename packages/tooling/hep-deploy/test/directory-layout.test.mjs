@@ -114,6 +114,27 @@ test('受管目录拒绝未知路径，临时文件须归入已分配的任务�
   assert.equal(existsSync(join(root, 'random')), false)
 })
 
+test('实际五仓检查严格拒绝 SDK 回执目录中的临时文件和额外子目录', t => {
+  const root = workspace(t)
+  const sdk = `${contract.repositories.data}/.hep/state/instance-operations/sdk/sdk-one`
+  const directory = ensureDirectory(root, sdk)
+  writeFileSync(join(directory, 'operation.json'), '{}')
+  writeFileSync(join(directory, 'control-ack.json'), '{}')
+  writeFileSync(join(directory, 'worker.log'), '')
+  assert.equal(inspectLayout(root).ok, true)
+  assert.throws(() => ensureDirectory(root, `${sdk}/extra`), errorCode('undeclared_directory'))
+  writeFileSync(join(directory, 'input.json'), '{}')
+  mkdirSync(join(directory, 'extra'))
+  const legacy = `${contract.repositories.program}/.hep/state/sdk-control`
+  mkdirSync(join(root, legacy), { recursive: true })
+  const issues = inspectLayout(root).issues.filter(issue => issue.path.startsWith(sdk + '/'))
+  assert.deepEqual(issues.map(issue => [issue.path, issue.code]).sort(), [
+    [`${sdk}/extra`, 'undeclared_directory'],
+    [`${sdk}/input.json`, 'invalid_directory_entry'],
+  ])
+  assert.ok(inspectLayout(root).issues.some(issue => issue.path === legacy && issue.code === 'forbidden_path'))
+})
+
 test('管理进程只认可同一控制仓的暂存绑定', t => {
   const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--', '/usr/bin/true'])
   if (probe.status !== 0) return t.skip('当前环境无法运行 bubblewrap')
@@ -348,26 +369,45 @@ test('托管与独立 SDK 被强制终止后，挂载解除前保留两处登记
     { root: managed, owner: join(managed, contract.repositories.data), layout: 'workspace', project: initInstanceWorkspace(managed, 'example-sdk').projectWorkspace },
     { root: standalone, owner: standalone, layout: 'standalone', project: initStandaloneWorkspace(standalone).projectWorkspace },
   ]
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+  const sockets = `
+const { chmodSync, openSync, readFileSync } = require('node:fs')
+const { createServer } = require('node:net')
+const { basename, dirname } = require('node:path')
+const paths = JSON.parse(readFileSync(0, 'utf8'))
+Promise.all(paths.map(path => new Promise(resolve => {
+  const fd = openSync(dirname(path), 'r')
+  createServer().listen('/proc/self/fd/' + fd + '/' + basename(path), () => {
+    chmodSync(path, 0o600)
+    resolve()
+  })
+}))).then(() => console.log('ready'))
+`
+  const child = spawn(process.execPath, ['-e', sockets])
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
   await once(child, 'spawn')
   const observations = cases.map(({ root, owner, layout, project }) => {
     const privatePath = allocateCommandTemporaryDirectory(root, owner, child.pid, [], layout)
     const task = allocateTaskTemporaryDirectory(root, relative(root, join(project, '.tmp')), layout, child.pid)
     const untouched = allocateTaskTemporaryDirectory(root, relative(root, join(project, '.tmp')), layout)
+    const unknown = allocateCommandTemporaryDirectory(root, owner, child.pid, [], layout)
+    mkdirSync(join(privatePath, 'sdk-control'))
+    const socketPaths = [join(privatePath, 'sdk-control/control.sock'), join(unknown, 'unknown.sock')]
     const paths = [privatePath, task.path].map(path => relative(root, path))
     writeFileSync(join(project, 'result.md'), '任务交付文件')
     for (const path of paths) {
       assert.deepEqual(inspectTemporaryRegistration(root, path, layout).command, { pid: child.pid, running: true })
       assert.equal(cleanTmp(root, { layout }).skipReasons[path], 'active')
     }
-    return { root, layout, project, paths, untouched }
+    return { root, layout, project, paths, untouched, unknown, socketPaths }
   })
+  child.stdin.end(JSON.stringify(observations.flatMap(({ socketPaths }) => socketPaths)))
+  const ready = await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => [])])
+  assert.equal(String(ready[0]), 'ready\n')
   const exited = once(child, 'exit')
   child.kill('SIGKILL')
   await exited
   const now = Date.now()
-  for (const { root, layout, project, paths, untouched } of observations) {
+  for (const { root, layout, project, paths, untouched, unknown } of observations) {
     const mounted = { layout, now, inspectOccupancy: () => target => paths.includes(relative(root, target)) }
     const held = cleanTmp(root, { ...mounted, apply: true, automatic: true })
     assert.deepEqual(held.removed, [])
@@ -387,6 +427,8 @@ test('托管与独立 SDK 被强制终止后，挂载解除前保留两处登记
     for (const path of paths) assert.equal(inspectTemporaryRegistration(root, path, layout).state, 'terminal')
     const later = cleanTmp(root, { ...unmounted, now: now + 8 * 86_400_000, apply: true, automatic: true })
     assert.deepEqual(later.removed.sort(), paths.sort())
+    assert.equal(later.skipReasons[relative(root, unknown)], 'unsafe_tree')
+    assert.ok(existsSync(join(unknown, 'unknown.sock')))
     assert.ok(existsSync(untouched.path))
     assert.equal(readFileSync(join(project, 'result.md'), 'utf8'), '任务交付文件')
   }

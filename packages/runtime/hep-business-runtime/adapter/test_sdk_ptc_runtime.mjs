@@ -41,7 +41,7 @@ async function authorizeFixture(t, imageId) {
   const lifetime = AbortSignal.timeout(30_000)
   const permits = []
   const input = '查询合成算术值'
-  const channel = await openSdkControlChannel(directory, registration, { read: async () => registration, issue: async () => identity,
+  const channel = await openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory }, registration, { read: async () => registration, issue: async () => identity,
     verify: async () => identity, authorizeMessage: async () => {}, lifetime,
     authorizePtcWorker: createSdkPtcWorkerAuthority({ readImage: async () => imageId, async authorize(_evidence, request) {
       permits.push(request)

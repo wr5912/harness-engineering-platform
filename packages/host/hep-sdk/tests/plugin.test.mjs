@@ -1,34 +1,48 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { closeSync, constants, openSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import * as plugin from '@harness-engineering-platform/hep-sdk'
 import { sdkPublishedToolRevision } from '@harness-engineering-platform/hep-business-control/authorization-binding'
+import { contract } from '@harness-engineering-platform/hep-context/directory-layout'
 import { readSdkControlReceipt } from '@harness-engineering-platform/hep-instances/sdk-control-receipt'
+import { sdkOperationPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
+import { allocateCommandScratch } from '@harness-engineering-platform/hep-deploy/temporary-gc'
 import { openSdkControlChannel } from '../src/control-channel.ts'
 import { sdkToolAuthority } from '../src/control-tools.ts'
 
 test('SDK owner 路由、卸载和在途 Worker 回执', { timeout: 15_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'hep-plugin-sdk-'))
   const ctx = new Context()
-  let worker, exited
+  let scratch, worker, exited
   t.after(async () => {
-    if (worker && worker.exitCode === null && worker.signalCode === null) worker.kill('SIGTERM')
-    await exited?.catch(() => {})
-    await ctx.fiber.dispose()
-    await rm(root, { recursive: true, force: true })
+    try {
+      if (worker && worker.exitCode === null && worker.signalCode === null) worker.kill('SIGTERM')
+      await exited?.catch(() => {})
+      await ctx.fiber.dispose()
+      scratch?.close()
+    } finally { await rm(root, { recursive: true, force: true }) }
   })
+  for (const path of Object.values(contract.repositories)) {
+    const repository = join(root, path)
+    await mkdir(repository, { recursive: true })
+    execFileSync('git', ['-C', repository, '-c', 'init.templateDir=', 'init', '-q'])
+  }
+  await writeFile(join(root, 'manager-workspace/.manager-workspace'), '')
+  const program = join(root, contract.repositories.program), data = join(root, contract.repositories.data)
+  scratch = allocateCommandScratch(root, data)
   const signal = AbortSignal.timeout(10_000)
   const routes = new Map()
-  ctx.provide('platformContext', { dataRoot: root, describe: () => ({ dataRoot: root, programRoot: root }) })
+  ctx.provide('platformContext', { dataRoot: data, describe: () => ({ dataRoot: data, programRoot: program }) })
   ctx.provide('platformWeb', { notify() {}, register(host, name, request) {
     host.effect(() => {
       routes.set(name, request)
@@ -36,15 +50,15 @@ test('SDK owner 路由、卸载和在途 Worker 回执', { timeout: 15_000 }, as
     })
   } })
   const operation = 'in-flight-owner-operation', workspace = 'workspace-sdk-owner-fixture'
-  const directory = join(root, '.hep/state', 'sdk-operations', operation)
-  const receipt = join(directory, 'operation.json'), release = join(directory, 'release-fixture')
-  const cli = join(root, 'fixture-sdk.mjs'), now = new Date().toISOString()
+  const directory = sdkOperationPath(data, operation)
+  const receipt = join(directory, 'operation.json'), release = join(scratch.path, 'release-fixture')
+  const cli = join(scratch.path, 'fixture-sdk.mjs'), now = new Date().toISOString()
   await mkdir(directory, { recursive: true })
-  await writeFile(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
+  await writeFile(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   await writeFile(receipt, JSON.stringify({ id: operation, workspace_id: workspace, source: 'business:fixture',
-    instance_id: 'fixture', status: 'starting', events: [], created_at: now, updated_at: now }))
-  await writeFile(join(directory, 'worker.json'), JSON.stringify({ root, program: root, cli, secret_env_keys: [], model_policy: false }))
-  await writeFile(join(directory, 'input.json'), '{"input":"fixture"}')
+    instance_id: 'fixture', status: 'starting', events: [], created_at: now, updated_at: now, temporary: basename(scratch.path) }))
+  await writeFile(join(scratch.path, 'worker.json'), JSON.stringify({ root: data, program, cli, secret_env_keys: [], model_policy: false }))
+  await writeFile(join(scratch.path, 'input.json'), '{"input":"fixture"}')
   await writeFile(cli, `import { existsSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
 const signal = AbortSignal.timeout(8_000)
@@ -61,13 +75,15 @@ console.log(JSON.stringify({ name: 'fixture', profile: 'sdk', status: 'completed
     assert.equal((await request('status', input, signal, peer)).error.code, 'forbidden')
   }
   const workerPath = fileURLToPath(new URL('../lib/worker.js', import.meta.url))
-  worker = spawn(process.execPath, [workerPath, directory], { cwd: root, stdio: 'ignore',
-    env: { PATH: process.env.PATH, HOME: root, HEP_NODE: process.execPath } })
+  worker = spawn(process.execPath, [workerPath, directory, scratch.path], { cwd: data, stdio: 'ignore',
+    env: { PATH: process.env.PATH, HOME: root, HEP_NODE: process.execPath,
+      HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, TMPDIR: scratch.path } })
   exited = once(worker, 'close')
   while (JSON.parse(await readFile(receipt, 'utf8')).status === 'starting') await wait(25, undefined, { signal })
   const running = await request('status', input, signal, owner)
   assert.equal(running.ok, true, JSON.stringify(running))
   assert.equal(running.value.status, 'running')
+  assert.equal(Object.hasOwn(running.value, 'temporary'), false)
   await fiber.dispose()
   assert.equal(ctx.get('platformSdk'), undefined)
   assert.equal(routes.has('sdk'), false)
@@ -80,10 +96,24 @@ console.log(JSON.stringify({ name: 'fixture', profile: 'sdk', status: 'completed
   assert.equal(completed.ok, true, JSON.stringify(completed))
   assert.equal(completed.value.status, 'completed')
   assert.equal(completed.value.final_response, 'fixture terminal')
+  await assert.rejects(stat(join(directory, 'worker.json')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(scratch.path, 'input.json')), { code: 'ENOENT' })
 })
 
+function connectSdkFixtureSocket(path) {
+  const fd = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    const socket = createConnection(`/proc/self/fd/${fd}/${basename(path)}`)
+    socket.once('close', () => closeSync(fd))
+    return socket
+  } catch (error) {
+    closeSync(fd)
+    throw error
+  }
+}
+
 async function sendControlRequest(path, request) {
-  const socket = createConnection(path)
+  const socket = connectSdkFixtureSocket(path)
   socket.write(JSON.stringify(request) + '\n')
   const chunks = []
   for await (const chunk of socket) chunks.push(chunk)
@@ -102,18 +132,18 @@ test('SDK Unix 属主匹配安装身份，非法或无法设置的属主不创�
   const uid = process.geteuid(), gid = process.getegid()
   const owner = uid === 0 ? { uid: 42001, gid: 42002 } : { uid, gid }
   for (const invalid of [{ uid: 0, gid: owner.gid }, { uid: owner.uid, gid: 0x80000000 }]) {
-    await assert.rejects(openSdkControlChannel(directory, registration, authority, undefined, invalid), /UID\/GID 无效/)
+    await assert.rejects(openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory }, registration, authority, undefined, invalid), /UID\/GID 无效/)
   }
   if (uid !== 0) {
     const otherUid = uid === 1 ? 2 : 1
     const otherGid = 0x7fffffff
     for (const unavailable of [{ uid: otherUid, gid }, { uid, gid: otherGid }]) {
-      await assert.rejects(openSdkControlChannel(directory, registration, authority, undefined, unavailable), /无法设置.*UID\/GID/)
+      await assert.rejects(openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory }, registration, authority, undefined, unavailable), /无法设置.*UID\/GID/)
     }
   }
   await assert.rejects(stat(join(directory, 'control.json')), { code: 'ENOENT' })
 
-  const channel = await openSdkControlChannel(directory, registration, authority, undefined, owner)
+  const channel = await openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory }, registration, authority, undefined, owner)
   const { socketPath, capabilityFile } = JSON.parse(await readFile(channel.controlFile, 'utf8'))
   const privateDirectory = dirname(socketPath)
   for (const [path, mode] of [[privateDirectory, 0o700], [socketPath, 0o600], [capabilityFile, 0o600]]) {
@@ -128,6 +158,8 @@ test('SDK Unix 属主匹配安装身份，非法或无法设置的属主不创�
 
 test('SDK Unix 通道只确认当前受控实例代次并在宿主卸载时回收', { timeout: 10000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sdk-broker-operation-'))
+  const temporary = join(directory, '.tmp')
+  await mkdir(temporary, { mode: 0o700 })
   const scope = { workspaceId: 'fixture-workspace', agentId: 'fixture-agent', instanceId: 'fixture-sdk', runtimeInstanceId: 'fixture-incarnation',
     operationId: 'fixture-operation', runtimeGeneration: 'fixture-operation', sourceRef: 'git:' + 'a'.repeat(40), sourceDigest: 'sha256:' + 'b'.repeat(64) }
   const providers = { authentication: 'local-machine-auth', identityTrust: 'local-machine-trust', accessAuthorization: 'local-sdk-policy' }
@@ -139,7 +171,7 @@ test('SDK Unix 通道只确认当前受控实例代次并在宿主卸载时回�
   const input = 'fixture exact input', decisions = []
   let current = true
   t.after(async () => { lifetime.abort(); await rm(directory, { recursive: true, force: true }) })
-  const channel = await openSdkControlChannel(directory, registration, {
+  const channel = await openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: temporary }, registration, {
     async read() { return current ? registration : undefined },
     async issue(instanceId, operationId) { assert.deepEqual([instanceId, operationId], [scope.instanceId, scope.operationId]); return identity },
     async verify(candidate) { assert.deepEqual(candidate, evidence); return identity },
@@ -147,6 +179,8 @@ test('SDK Unix 通道只确认当前受控实例代次并在宿主卸载时回�
     lifetime: lifetime.signal,
   }, input)
   const descriptor = JSON.parse(await readFile(channel.controlFile, 'utf8'))
+  assert.equal(channel.controlFile, join(temporary, 'control.json'))
+  assert.equal(descriptor.socketPath, join(temporary, 'sdk-control/control.sock'))
   assert.deepEqual(Object.keys(descriptor), ['version', 'instanceId', 'operationId', 'socketPath', 'capabilityFile'])
   for (const path of [descriptor.capabilityFile, descriptor.socketPath, channel.controlFile]) assert.equal((await stat(path)).mode & 0o777, 0o600)
   const token = await readFile(descriptor.capabilityFile, 'utf8')
@@ -175,7 +209,7 @@ test('SDK Unix 通道只确认当前受控实例代次并在宿主卸载时回�
   assert.equal((await call('authorize-input', { ...args, inputDigest })).ok, true)
   assert.equal((await call('authorize-input', { ...args, inputDigest })).ok, false)
   assert.equal((await call('status')).inputDigest, inputDigest)
-  const output = 'fixture held output', releaseFile = join(directory, 'control-result.json')
+  const output = 'fixture held output', releaseFile = join(temporary, 'control-result.json')
   assert.equal((await call('stage-output', { ...args, text: output })).ok, true)
   assert.equal((await call('release-output', { bindingDigest })).ok, false)
   await assert.rejects(stat(releaseFile), { code: 'ENOENT' })
@@ -184,6 +218,8 @@ test('SDK Unix 通道只确认当前受控实例代次并在宿主卸载时回�
   assert.equal((await call('release-output', { token: release, bindingDigest })).ok, true)
   assert.deepEqual(decisions, [{ phase: 'input', sessionId, text: input }, { phase: 'output', sessionId, text: output }])
   assert.equal(JSON.parse(await readFile(releaseFile, 'utf8')).finalResponse, output)
+  await assert.rejects(stat(join(directory, 'control-result.json')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(temporary, 'control-ack.json')), { code: 'ENOENT' })
   assert.equal((await call('release-output', { token: release, bindingDigest })).ok, false)
   current = false
   assert.equal((await call('status')).ok, false)
@@ -205,7 +241,7 @@ test('SDK 私有通道拒绝授权等待期间变更登记的输入和最终输�
     let current = registration
     const input = 'fixture exact input'
     t.after(async () => { resume.resolve(); lifetime.abort(); await rm(directory, { recursive: true, force: true }) })
-    const { controlFile } = await openSdkControlChannel(directory, registration, {
+    const { controlFile } = await openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory }, registration, {
       async read() { return current },
       async issue() { return identity },
       async verify() { return identity },
@@ -253,7 +289,7 @@ async function openSdkToolFixture(t, authorizeTool, listTools) {
   const identity = { subject: { id: registration.subjectId, kind: 'service' }, evidence, expiresAt: new Date(Date.now() + 60_000).toISOString() }
   const lifetime = new AbortController(), input = 'fixture exact input'
   t.after(async () => { lifetime.abort(); await rm(directory, { recursive: true, force: true }) })
-  const { controlFile } = await openSdkControlChannel(directory, registration, {
+  const { controlFile } = await openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory }, registration, {
     async read() { return registration },
     async issue() { return identity },
     async verify() { return identity },
@@ -266,7 +302,7 @@ async function openSdkToolFixture(t, authorizeTool, listTools) {
   const wire = (type, extra) => ({ version: 1, token, operationId: scope.operationId, type, ...extra })
   const call = (type, extra = {}) => sendControlRequest(socketPath, wire(type, extra))
   const connect = (type, extra) => {
-    const socket = createConnection(socketPath)
+    const socket = connectSdkFixtureSocket(socketPath)
     socket.on('error', () => socket.destroy())
     socket.once('connect', () => socket.write(JSON.stringify(wire(type, extra)) + '\n'))
     return socket

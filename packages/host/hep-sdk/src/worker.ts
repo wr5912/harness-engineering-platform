@@ -1,28 +1,44 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { withoutPlatformInjectedModelCredential } from '@harness-engineering-platform/hep-context/model-credential'
 import { background } from '@harness-engineering-platform/hep-context/background'
 import { redactText } from '@harness-engineering-platform/hep-context/redaction'
+import { inspectTemporaryRegistration } from '@harness-engineering-platform/hep-deploy/temporary-gc'
+import { sdkOperationPath, sdkOperationScratchPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
 import { readSdkOperation, saveSdkOperation, sdkInstance, stopSdkInstance } from './operations.ts'
 import { clearSdkOperationInputs } from './operation-inputs.ts'
 
-const directory = process.argv[2]
-const config = JSON.parse(readFileSync(join(directory, 'worker.json'), 'utf8')) as {
+const [directory, temporary] = process.argv.slice(2)
+const dataRoot = process.env.HARNESS_ASSET_ROOT
+const program = process.env.HARNESS_PROGRAM_ROOT
+if (!directory || !dataRoot || !program || sdkOperationPath(dataRoot, basename(directory)) !== directory
+  || realpathSync(directory) !== directory) throw new Error('SDK Worker 的操作回执不属于当前工作区')
+const operation = readSdkOperation(directory)
+if (operation.id !== basename(directory) || sdkOperationScratchPath(dataRoot, operation.temporary) !== temporary
+  || realpathSync(temporary) !== temporary) {
+  throw new Error('SDK Worker 的操作回执与暂存目录不一致')
+}
+const controlRoot = dirname(program)
+const lease = inspectTemporaryRegistration(controlRoot, relative(controlRoot, temporary))
+if (lease?.kind !== 'private' || lease.state !== 'active' || !('command' in lease) || !lease.command.running) {
+  throw new Error('SDK Worker 的暂存租约不可用')
+}
+const config = JSON.parse(readFileSync(join(temporary, 'worker.json'), 'utf8')) as {
   root: string; program: string; cli?: string; stopCli?: string; secret_env_keys: string[]; model_policy: boolean; controlFile?: string
 }
-const operation = readSdkOperation(directory)
+if (config.root !== dataRoot || config.program !== program) throw new Error('SDK Worker 的部署配置不属于当前工作区')
 const secrets = config.secret_env_keys.map(key => process.env[key]).filter((value): value is string => Boolean(value))
 const redact = (text: string) => secrets.reduce((text, secret) => text.split(secret).join('[REDACTED]'), redactText(text))
 const cli = config.cli ?? join(config.program, 'packages/runtime/hep-business-runtime/adapter/managed-instance-sdk-run.mts')
-const stopFile = join(directory, 'stop-requested')
+const stopFile = join(temporary, 'stop-requested')
 const environment = { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: config.root, HARNESS_PROGRAM_ROOT: config.program,
   HARNESS_SDK_OPERATION_ID: operation.id, HARNESS_SDK_STOP_FILE: stopFile, HARNESS_SDK_CONTROL_FILE: config.controlFile }
 let stopping = false, finished = false, stderr = '', pending = '', result: Record<string, any> | undefined
 const stdoutDecoder = new StringDecoder('utf8'), stderrDecoder = new StringDecoder('utf8')
 let stopPromise: Promise<boolean> | undefined
-const save = () => saveSdkOperation(directory, operation)
+const save = () => saveSdkOperation(directory, operation, temporary)
 const stop = async () => {
   if (stopping || finished) return
   stopping = true; operation.status = 'stopping'; save()
@@ -42,8 +58,8 @@ const stop = async () => {
     return false
   })
 }
-const args = [cli, '--repo', config.root, 'sdk-run', '--source', operation.source, '--instance', operation.instance_id, '--input-file', join(directory, 'input.json')]
-if (config.model_policy) args.push('--model-policy', join(directory, 'model-policy.json'))
+const args = [cli, '--repo', config.root, 'sdk-run', '--source', operation.source, '--instance', operation.instance_id, '--input-file', join(temporary, 'input.json')]
+if (config.model_policy) args.push('--model-policy', join(temporary, 'model-policy.json'))
 const child = spawn(process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath, args,
   { cwd: config.root, env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
 function consumeTerminal(value: Record<string, any>) {
@@ -121,7 +137,7 @@ async function finish(code: number | null) {
   const finalResponse = result?.final_response
   if (cancelled || result) operation.final_response = !cancelled && typeof finalResponse === 'string' ? finalResponse : ''
   try { save(); finished = true }
-  finally { clearSdkOperationInputs(directory) }
+  finally { clearSdkOperationInputs(temporary) }
 }
 child.once('close', code => {
   background('保存 SDK 运行结果', () => finish(code), { onError(type) {

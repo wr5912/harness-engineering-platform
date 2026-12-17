@@ -102,7 +102,8 @@ async function openStandaloneSdkOperation(directory: string, launch: StandaloneL
     },
   })
   const ptcAvailability = supportsPtc ? createSdkPtcAvailability({ readImage, eligible: checkSdkPtcEligibility }) : undefined
-  const channel = await openSdkControlChannel(directory, registration, { ...authority, authorizePtcWorker, ptcAvailability }, input,
+  const channel = await openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory },
+    registration, { ...authority, authorizePtcWorker, ptcAvailability }, input,
     { uid: launch.uid, gid: launch.gid })
   return { channel, expectedScope, markPrepared(target: ComposeTarget) { prepared = { image: launch.image, target } } }
 }

@@ -5,6 +5,7 @@ import { delimiter, join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeAppliedPlatform } from './applied-platform-prepare.mts'
 import { requireLayout, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { prepareSdkOperationHistory } from '../layout/sdk-operation-history.mts'
 import { executablePath, runtimeEnvironment, type RuntimeRequest } from '../../../host/hep-context/contracts/runtime-environment.ts'
 import { workspaceExtensionPaths, type WorkspaceExtensionPaths } from '../extensions/entries.mts'
 import { migrateNativeProfileReferences } from '../native-profile-references.mts'
@@ -216,7 +217,9 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   if (options.offline) context = { ...context, env: { ...context.env, HEP_OFFLINE: '1' } }
   if (options.buildOnly) { sourceBuild(context, options.offline); return }
   const { programRoot, dataRoot, home, profile, managerRoot, businessRoot } = context
-  requireLayout(requirePlatformLayout(programRoot, dataRoot, home))
+  const layout = requirePlatformLayout(programRoot, dataRoot, home)
+  prepareSdkOperationHistory(programRoot, dataRoot)
+  requireLayout(layout)
   managementHostBundleInputs(programRoot)
   const workspace = managerWorkspaceDescriptor(dataRoot)
   const { executable, version } = nativeVersion(context)

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Dirent } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from 'node:fs'
 import { join } from 'node:path'
-import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import type { InstanceOperationRecord, InstanceOperationRepository, StoredInstanceOperation } from '@harness-engineering-platform/hep-persistence-postgres/instance-operations'
 import type { InstanceActionReceipt, InstanceActionRequest, InstanceOperation } from '../contracts/actions.ts'
@@ -38,16 +38,7 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
     if (typeof id !== 'string' || !UUID.test(id)) throw new InstanceOperationError('invalid_request', '实例操作标识必须是 UUID')
     return join(directory, `${id}.json`)
   }
-  const save = (path: string, value: SavedOperation) => {
-    const temporary = `${path}.${randomUUID()}.tmp`
-    try {
-      writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
-      renameSync(temporary, path)
-    } catch (error) {
-      try { rmSync(temporary, { force: true }) } catch {   }
-      throw error
-    }
-  }
+  const save = (path: string, value: SavedOperation) => writeWorkspaceFile(root, path, JSON.stringify(value, null, 2) + '\n', 0o600)
   function readSaved(id: unknown): SavedOperation | undefined {
     const path = file(id)
     let value: SavedOperation

@@ -228,7 +228,7 @@ export function install(options: InstallOptions): InstallReport {
         const source = options.preserveFrom.prefix, target = prefix
         if (!existsSync(join(source, relative))) continue
         rmSync(join(target, relative), { recursive: true, force: true })
-        const generated = new Set(['applied-platform.json', 'applied-components.json', 'component-updates'].map(name => join(source, relative, name)))
+        const generated = new Set(['applied-platform.json', 'applied-components.json', 'component-updates', 'sdk-control'].map(name => join(source, relative, name)))
         copyTree(join(source, relative), join(target, relative), path => !generated.has(path))
       }
       copyDataState(options.preserveFrom.dataRoot, dataRoot)

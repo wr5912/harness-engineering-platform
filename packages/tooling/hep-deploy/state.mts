@@ -4,7 +4,9 @@ import { copyTree, run } from './fsutil.mts'
 import { localBusinessPaths, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
+import { legacySdkOperationsRelative, sdkOperationsRelative } from '../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { sha256File } from './manifest.mts'
+import { migrateSdkOperationHistory } from './layout/sdk-operation-history.mts'
 
 export const dataStatePaths = ['config', '.hep/state', 'mcp/manager.json'] as const
 export const isDataState = (path: string) => path === 'workspace.json'
@@ -192,6 +194,7 @@ export function copyDataState(source: string, target: string, excluded: readonly
     copyTree(join(source, path), join(target, path), file => {
       const name = relative(source, file).split('\\').join('/')
       if (isExcluded(name) || isExcluded(relocatedStatePath(name)) || name === managerTasksRelativePath || name.startsWith(managerTasksRelativePath + '/')) return false
+      if (name === legacySdkOperationsRelative) return false
       // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
       if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
         let manifest: any
@@ -206,6 +209,7 @@ export function copyDataState(source: string, target: string, excluded: readonly
   migrateRuntimeImageRecords(target)
   migrateBusinessState(target)
   migrateSiteRuntimeFiles(source, target)
+  if (!isExcluded(legacySdkOperationsRelative) && !isExcluded(sdkOperationsRelative)) migrateSdkOperationHistory(target, { sourceRoot: source })
   if (!excludeStandaloneDeployments && [source, target].every(root => basename(dirname(root)) === 'manager-workspace')) {
     const tasks = join(dirname(source), managerTasksRelativePath)
     if (existsSync(tasks)) {

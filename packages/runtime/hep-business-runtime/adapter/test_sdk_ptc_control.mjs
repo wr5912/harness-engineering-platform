@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
-import { createConnection } from 'node:net'
+import { connectSdkFixtureSocket } from '../../../../tests/support/sdk-workspace.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -33,7 +33,7 @@ async function fixture(t, authorizePtcWorker, options = {}) {
   const identity = { subject: { kind: 'service', id: subjectId }, evidence, expiresAt }
   let current = registration
   const signal = AbortSignal.timeout(12_000)
-  const channel = await openSdkControlChannel(directory, registration, {
+  const channel = await openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory: directory }, registration, {
     read: async () => current, issue: async () => identity, verify: async () => identity, lifetime: signal,
     authorizeMessage: async () => {}, authorizePtcWorker, ptcAvailability: options.ptcAvailability,
   }, input)
@@ -114,7 +114,7 @@ test('SDK PTC 运行端提交镜像 ID 时通道直接拒绝', async t => {
   await f.allowInput()
   const { socketPath, capabilityFile, operationId } = f.connection
   const token = await readFile(capabilityFile, 'utf8')
-  const socket = createConnection({ path: socketPath, signal: f.signal })
+  const socket = connectSdkFixtureSocket(socketPath, { signal: f.signal })
   socket.write(JSON.stringify({ type: 'ptc-worker', version: 1, operationId, token, ...f.binding,
     actionId: randomUUID(), programDigest, imageId: 'sha256:' + 'e'.repeat(64) }) + '\n')
   const response = []

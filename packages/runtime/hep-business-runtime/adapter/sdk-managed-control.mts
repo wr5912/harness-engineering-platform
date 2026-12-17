@@ -1,20 +1,20 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
 import { nativeMcpGroupIds } from '../../../host/hep-business-control/contracts/runtime-transport.ts'
-import { readSdkReleasedText } from '../../../host/hep-instances/contracts/sdk-control-receipt.ts'
+import { readSdkOperationRecord, readSdkReleasedText } from '../../../host/hep-instances/contracts/sdk-control-receipt.ts'
+import { sdkOperationId, sdkOperationScratchPath } from '../../../host/hep-instances/contracts/sdk-operation-paths.ts'
+import { inspectTemporaryRegistration } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 
 type Descriptor = { version: 1; instanceId: string; operationId: string; socketPath: string; capabilityFile: string }
 export type ManagedSdkControl = Descriptor & { controlRoot: string }
-const operationKey = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}$/
 const capabilityBytes = 43
 
 export function assertSdkControlFiles(value: unknown, instanceId: string, operationId: string): asserts value is Descriptor {
   const descriptor = value as Descriptor | undefined
   if (descriptor?.version !== 1 || descriptor.instanceId !== instanceId || descriptor.operationId !== operationId
-    || !operationKey.test(operationId) || typeof descriptor.socketPath !== 'string' || !isAbsolute(descriptor.socketPath)
+    || !sdkOperationId.test(operationId) || typeof descriptor.socketPath !== 'string' || !isAbsolute(descriptor.socketPath)
     || typeof descriptor.capabilityFile !== 'string' || !isAbsolute(descriptor.capabilityFile)) throw new Error('SDK 控制通道与当前实例或执行代次不一致')
   const { socketPath, capabilityFile } = descriptor, directory = dirname(socketPath)
   if (basename(socketPath) !== 'control.sock' || capabilityFile !== join(directory, 'capability') || realpathSync(directory) !== directory) {
@@ -30,14 +30,22 @@ export function assertSdkControlFiles(value: unknown, instanceId: string, operat
 
 export function readManagedSdkControl(root: string, instanceId: string, operationId: string, file?: string): Descriptor | undefined {
   if (!file) return
-  const target = join(workspaceLocalPath(root, 'sdk-operations'), operationId, 'control.json')
-  if (!operationKey.test(operationId) || file !== target || realpathSync(file) !== file) throw new Error('SDK 控制通道描述文件不属于当前操作')
+  const record = readSdkOperationRecord(root, operationId)
+  const temporary = sdkOperationScratchPath(root, record.temporary)
+  if (record.id !== operationId || record.instance_id !== instanceId || !['starting', 'running', 'stopping'].includes(record.status)
+    || file !== join(temporary, 'control.json') || realpathSync(file) !== file) throw new Error('SDK 控制通道描述文件不属于当前操作')
+  const workspace = dirname(dirname(root))
+  const lease = inspectTemporaryRegistration(workspace, relative(workspace, temporary))
+  if (lease?.kind !== 'private' || lease.state !== 'active' || !('command' in lease) || !lease.command.running) {
+    throw new Error('SDK 控制通道缺少有效的暂存租约')
+  }
   const stat = lstatSync(file)
   if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.geteuid?.() || (stat.mode & 0o077) !== 0) {
     throw new Error('SDK 控制通道描述文件须由宿主私有保存')
   }
   const value = readStrictJson(file, 8192)
   assertSdkControlFiles(value, instanceId, operationId)
+  if (dirname(value.socketPath) !== join(temporary, 'sdk-control')) throw new Error('SDK 控制通道不在本次操作暂存中')
   return { version: 1, instanceId, operationId, socketPath: value.socketPath, capabilityFile: value.capabilityFile }
 }
 
@@ -82,10 +90,11 @@ export async function verifySdkControlProjection(value: unknown, assetRoot: stri
   return projected
 }
 
-export function readManagedSdkTextRelease(assetRoot: string, manifest: Record<string, any>, operationId: string, bindingDigest: string) {
+export function readManagedSdkTextRelease(manifest: Record<string, any>, channel: Descriptor, bindingDigest: string) {
   const control = manifest.business_control
   if (!control) return
-  return readSdkReleasedText(join(workspaceLocalPath(assetRoot, 'sdk-operations'), operationId), {
+  const { operationId, socketPath } = channel
+  return readSdkReleasedText(dirname(dirname(socketPath)), {
     workspaceId: manifest.workspace_id, agentId: manifest.agent_id, instanceId: manifest.name, runtimeInstanceId: manifest.instance_id,
     sourceRef: manifest.source_ref, sourceDigest: control.source_digest, providerBindingRevision: control.sdk_provider_binding_revision,
     operationId, runtimeGeneration: operationId,

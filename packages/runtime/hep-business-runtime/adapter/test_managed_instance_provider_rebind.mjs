@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { sdkOperationSettled, sdkProviderBindingStatus } from '../../../host/hep-instances/contracts/sdk-control-receipt.ts'
-import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
+import { sdkOperationPath } from '../../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { runProviderRebindTransaction } from './managed-instance-provider-rebind.mts'
 import { runSdkProviderRebind } from './managed-sdk-provider-rebind.mts'
 import { switchHomeSnapshot, verifySwitchHome } from './managed-instance-switch-runtime.mts'
@@ -77,7 +77,7 @@ test('SDK 改绑状态仅核对当前完成握手的私有宿主回执', t => {
       runtime_generation: 'first-op', access_mode: 'authenticated', identity_mode: 'published', sdk_machine_subject_id: 'fixture-machine',
       source_digest: sourceDigest, sdk_provider_binding_revision: revision, provider_bindings: providerBindings,
     } }
-  const directory = workspaceLocalPath(dataRoot, 'sdk-operations', 'first-op')
+  const directory = sdkOperationPath(dataRoot, 'first-op')
   mkdirSync(directory, { recursive: true })
   const file = join(directory, 'control-ack.json')
   const receipt = { acknowledged: true, promptAllowed: false, bindingDigest: 'sha256:' + 'c'.repeat(64), scope: {

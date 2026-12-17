@@ -2,8 +2,8 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } fro
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { InstanceProviderBindings, SdkMachineScope } from '@harness-engineering-platform/hep-business-control/contract'
-import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { parseStrictJson } from '@harness-engineering-platform/hep-context/strict-json'
+import { sdkOperationId, sdkOperationPath } from './sdk-operation-paths.ts'
 
 export interface SdkControlReceipt {
   scope: SdkMachineScope
@@ -15,7 +15,6 @@ export interface SdkControlReceipt {
 export const sdkControlReceiptFilename = 'control-ack.json'
 export const sdkRebindTerminalStates = new Set(['stopped', 'failed', 'completed'])
 const digest = /^sha256:[a-f0-9]{64}$/
-const operation = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}$/
 const providers = ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'] as const
 const providerId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const receiptLimit = 8 * 1024
@@ -36,9 +35,13 @@ function readPrivateSdkJson(directory: string, name: string, limit: number) {
   } finally { closeSync(fd) }
 }
 
+export function readSdkOperationRecord(root: string, id: string) {
+  return readPrivateSdkJson(sdkOperationPath(root, id), 'operation.json', 1024 * 1024)
+}
+
 export function readSdkControlReceipt(directory: string, workspaceId: string, instanceId: string, operationId: string): SdkControlReceipt | undefined {
   try {
-    if (!operation.test(operationId)) return
+    if (!sdkOperationId.test(operationId)) return
     const { scope, bindingDigest, acknowledged, promptAllowed } = readPrivateSdkJson(directory, sdkControlReceiptFilename, receiptLimit)
     if (!scope || scope.workspaceId !== workspaceId || scope.instanceId !== instanceId || scope.operationId !== operationId
       || scope.runtimeGeneration !== operationId || (scope.runtimeKind !== undefined && scope.runtimeKind !== 'standalone-dsh')
@@ -75,9 +78,9 @@ type Registration = {
 export function sdkOperationSettled(root: string, registration: Registration) {
   const id = registration.sdk_operation_id
   if (id === undefined) return true
-  if (typeof id !== 'string' || !operation.test(id)) return false
+  if (typeof id !== 'string' || !sdkOperationId.test(id)) return false
   try {
-    const value = readPrivateSdkJson(join(workspaceLocalPath(root, 'sdk-operations'), id), 'operation.json', 1024 * 1024)
+    const value = readSdkOperationRecord(root, id)
     return value.id === id && value.workspace_id === registration.workspace_id && value.instance_id === registration.name
       && value.source === registration.source_id && sdkRebindTerminalStates.has(value.status)
   } catch (error) {
@@ -98,8 +101,8 @@ export function sdkProviderBindingStatus(root: string, registration: Registratio
   }
   const summary = { bindings, configuration_revision: revision }
   const { sdk_operation_id: id, workspace_id: workspace, name } = registration
-  if (!revision || !id || !operation.test(id) || !workspace || !name || control.runtime_generation !== id) return { ...summary, status: 'pending' as const }
-  const receipt = readSdkControlReceipt(join(workspaceLocalPath(root, 'sdk-operations'), id), workspace, name, id)
+  if (!revision || !id || !sdkOperationId.test(id) || !workspace || !name || control.runtime_generation !== id) return { ...summary, status: 'pending' as const }
+  const receipt = readSdkControlReceipt(sdkOperationPath(root, id), workspace, name, id)
   const scope = receipt?.scope
   if (!scope || scope.runtimeKind !== undefined || scope.agentId !== registration.agent_id || scope.runtimeInstanceId !== registration.instance_id
     || scope.sourceRef !== registration.source_ref || scope.sourceDigest !== control.source_digest

@@ -333,7 +333,7 @@ if (controlOptions) {
     if (!stopRequested()) {
       const release = { operationId, socketPath: control.socketPath, capabilityFile: join(dirname(control.capabilityFile), 'release') }
       const released = await releaseSdkText(release, controlAck).then(() => true, () => false)
-      if (released && !stopRequested()) approved = readManagedSdkTextRelease(manifest.asset_root, manifest, operationId, controlAck)
+      if (released && !stopRequested()) approved = readManagedSdkTextRelease(manifest, control, controlAck)
     }
   }
   result = container.stopped === true ? approved ?? { status: 'failed',

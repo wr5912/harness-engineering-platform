@@ -24,6 +24,7 @@
     "./route-projection": "./contracts/route-projection.ts",
     "./route-projection-write": "./contracts/route-projection-write.ts",
     "./sdk-control-receipt": "./contracts/sdk-control-receipt.ts",
+    "./sdk-operation-paths": "./contracts/sdk-operation-paths.ts",
     "./postgres-registry": "./contracts/postgres-registry.ts",
     "./external-contract": "./contracts/external-contract.ts",
     "./package.json": "./package.json",

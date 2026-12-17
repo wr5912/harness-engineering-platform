@@ -186,6 +186,10 @@ function fingerprint(entry: Stats) {
   return [entry.dev, entry.ino, entry.mode, entry.size, entry.mtimeMs, entry.ctimeMs, entry.birthtimeMs].join(',')
 }
 
+function managedSdkSocket(root: string, child: string, entry: Stats) {
+  return commandName.test(basename(root)) && child === 'sdk-control/control.sock' && entry.isSocket() && (entry.mode & 0o077) === 0
+}
+
 /** 逐层以目录句柄检查，不跟随用户工作区内的链接。 */
 function snapshot(path: string): ObservedTarget | undefined {
   const top = stat(path)
@@ -194,14 +198,15 @@ function snapshot(path: string): ObservedTarget | undefined {
   let bytes = 0
   let modifiedAt = top.mtimeMs
   const digest = createHash('sha256')
-  function visit(name: string, current: string, entry?: Stats): StorageTree | undefined {
+  function visit(child: string, current: string, entry?: Stats): StorageTree | undefined {
+    const name = basename(child || path)
     if (!entry || name === '.git' || entry.dev !== device) return undefined
-    if (entry.isFile() && entry.nlink !== 1) return undefined
-    if (!entry.isFile() && !entry.isDirectory()) return undefined
+    const terminal = entry.isFile() || managedSdkSocket(path, child, entry)
+    if (terminal ? entry.nlink !== 1 : !entry.isDirectory()) return undefined
     modifiedAt = Math.max(modifiedAt, entry.mtimeMs)
     const key = fingerprint(entry)
     digest.update(JSON.stringify([name, key]))
-    if (entry.isFile()) {
+    if (terminal) {
       bytes += entry.size
       return { name, key }
     }
@@ -212,9 +217,9 @@ function snapshot(path: string): ObservedTarget | undefined {
       const children = []
       for (const childName of readdirSync(anchor).sort()) {
         const childPath = join(anchor, childName)
-        const child = visit(childName, childPath, stat(childPath))
-        if (!child) return undefined
-        children.push(child)
+        const observed = visit(join(child, childName), childPath, stat(childPath))
+        if (!observed) return undefined
+        children.push(observed)
       }
       if (fingerprint(fstatSync(fd)) !== key) return undefined
       return { name, key, children }
@@ -222,7 +227,7 @@ function snapshot(path: string): ObservedTarget | undefined {
       closeSync(fd)
     }
   }
-  const tree = visit(basename(path), path, top)
+  const tree = visit('', path, top)
   if (!tree) return undefined
   return { tree, observation: { ...identity(top), modifiedAt, bytes, digest: digest.digest('hex') } }
 }

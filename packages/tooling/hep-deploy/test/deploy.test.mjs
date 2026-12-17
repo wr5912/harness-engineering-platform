@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { sha256File as contextFileSha256 } from '@harness-engineering-platform/hep-context/sha256-file'
 import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
@@ -20,6 +21,8 @@ import { verifyFrozenCompositionSources } from '../frozen-compositions.mts'
 import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
 import { copyDataState } from '../state.mts'
+import { migrateSdkOperationHistory, prepareSdkOperationHistory } from '../layout/sdk-operation-history.mts'
+import { legacySdkOperationsRelative, sdkOperationPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
 import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
@@ -67,6 +70,67 @@ function workspace() {
   const root = mkdtempSync(join(tmpdir(), 'hep-deploy-test-'))
   return { root, close: () => rmSync(root, { recursive: true, force: true }) }
 }
+
+test('升级副本按旧工作区归属迁移 SDK 回执，暂存不随数据复制', t => {
+  const { root, close } = workspace()
+  t.after(close)
+  const source = join(root, 'source'), target = join(root, 'target'), id = 'sdk-history-one'
+  const old = join(source, legacySdkOperationsRelative, id)
+  mkdirSync(old, { recursive: true })
+  mkdirSync(target)
+  writeFileSync(join(source, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-sdk-history-source"}')
+  writeFileSync(join(target, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-sdk-history-target"}')
+  const record = { id, workspace_id: 'workspace-sdk-history-source', status: 'running', worker_pid: 123 }
+  writeFileSync(join(old, 'operation.json'), JSON.stringify(record))
+  writeFileSync(join(old, 'worker.log'), '历史诊断')
+  writeFileSync(join(old, 'control-ack.json'), '{}')
+  writeFileSync(join(old, 'input.json'), '{"input":"本次临时输入"}')
+  writeFileSync(join(old, 'control-result.json'), '{"finalResponse":"待审结果"}')
+
+  copyDataState(source, target)
+  const migrated = sdkOperationPath(target, id)
+  assert.deepEqual(readdirSync(migrated).sort(), ['control-ack.json', 'operation.json', 'worker.log'])
+  const saved = JSON.parse(readFileSync(join(migrated, 'operation.json'), 'utf8'))
+  assert.deepEqual([saved.id, saved.workspace_id, saved.status, saved.worker_pid], [id, record.workspace_id, 'unknown', undefined])
+  assert.equal(readFileSync(join(migrated, 'worker.log'), 'utf8'), '历史诊断')
+  assert.equal(existsSync(join(target, legacySdkOperationsRelative)), false)
+  assert.equal(existsSync(join(old, 'input.json')), true)
+
+  migrateSdkOperationHistory(target, { sourceRoot: source })
+  writeFileSync(join(migrated, 'worker.log'), '不同回执')
+  assert.throws(() => migrateSdkOperationHistory(target, { sourceRoot: source }), /不同的同名记录/u)
+  assert.equal(readFileSync(join(migrated, 'worker.log'), 'utf8'), '不同回执')
+  assert.deepEqual(JSON.parse(readFileSync(join(old, 'operation.json'), 'utf8')), record)
+})
+
+test('现场迁移等待旧 SDK Worker 退出，保留持久历史并退役通道目录', async t => {
+  const { root, close } = workspace()
+  const program = join(root, 'program'), data = join(root, 'data'), id = 'sdk-legacy-worker'
+  const old = join(data, legacySdkOperationsRelative, id), channel = join(program, '.hep/state/sdk-control/c-fixture')
+  mkdirSync(old, { recursive: true })
+  mkdirSync(channel, { recursive: true })
+  writeFileSync(join(channel, 'capability'), '已废止的测试凭据')
+  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-sdk-migrate-worker"}')
+  const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', old])
+  const exited = once(worker, 'exit')
+  t.after(async () => {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGTERM')
+    await exited
+    close()
+  })
+  await once(worker, 'spawn')
+  writeFileSync(join(old, 'operation.json'), JSON.stringify({
+    id, workspace_id: 'workspace-sdk-migrate-worker', status: 'running', worker_pid: worker.pid,
+  }))
+  assert.throws(() => prepareSdkOperationHistory(program, data), /旧 SDK Worker 仍在运行/u)
+  assert.ok(existsSync(old) && existsSync(channel))
+  worker.kill('SIGTERM')
+  await exited
+  prepareSdkOperationHistory(program, data)
+  assert.equal(existsSync(old), false)
+  assert.equal(existsSync(join(program, '.hep/state/sdk-control')), false)
+  assert.equal(JSON.parse(readFileSync(join(sdkOperationPath(data, id), 'operation.json'))).status, 'unknown')
+})
 
 test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不混入未提交源码', () => {
   const { root, close } = workspace()

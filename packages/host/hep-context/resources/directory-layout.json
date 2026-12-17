@@ -20,6 +20,8 @@
     "UUID": "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
     "run-id": "run-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
     "run-job-file": "(?:run-)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json",
+    "instance-operation-file": "[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json",
+    "sdk-operation-id": "[a-zA-Z0-9][a-zA-Z0-9-]{0,99}",
     "scratch-id": "(?:test|bootstrap|clone|operation)-[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
     "pytest-scope": "default|platform|home|data|business|lfx",
     "config-revision": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
@@ -80,6 +82,9 @@
       "strictFiles": [
         ".codex"
       ],
+      "forbiddenChildren": {
+        ".hep/state": ["sdk-control"]
+      },
       "files": [
         ".codex/config.toml"
       ]
@@ -127,7 +132,6 @@
         ".hep/state/business-control": "业务控制的本机运行资料",
         ".hep/state/config-locks": "配置保存互斥锁",
         ".hep/state/evaluation-staging/<run-id>": "评测 Run 封存前的可恢复记录",
-        ".hep/state/instance-operations": "实例操作的本机执行回执和锁",
         ".hep/state/postgres": "PostgreSQL 部署",
         ".hep/state/mcp/cache": "MCP 缓存",
         ".hep/state/mcp/build-cache": "MCP 构建制品",
@@ -151,6 +155,8 @@
         ".hep/state/evaluation-jobs",
         ".hep/state/evaluation-staging",
         ".hep/state/gc-runs",
+        ".hep/state/instance-operations",
+        ".hep/state/instance-operations/sdk/<sdk-operation-id>",
         ".tmp/gc",
         ".hep/state/mcp-migration.lock",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
@@ -161,6 +167,9 @@
       "strictFiles": [
         ".hep/state/evaluation-jobs",
         ".hep/state/evaluation-staging",
+        ".hep/state/instance-operations",
+        ".hep/state/instance-operations/sdk",
+        ".hep/state/instance-operations/sdk/<sdk-operation-id>",
         ".hep/state/mcp-migration.lock",
         ".hep/state/mcp/runtime",
         ".hep/state/mcp/runtime/<instance-id>",
@@ -172,6 +181,10 @@
       "files": [
         "mcp/compositions/README.md",
         ".hep/state/evaluation-jobs/<run-job-file>",
+        ".hep/state/instance-operations/<instance-operation-file>",
+        ".hep/state/instance-operations/sdk/<sdk-operation-id>/operation.json",
+        ".hep/state/instance-operations/sdk/<sdk-operation-id>/control-ack.json",
+        ".hep/state/instance-operations/sdk/<sdk-operation-id>/worker.log",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>/manager.json",
         ".hep/state/platform-service/state.json",
         ".hep/state/platform-service/last-exit.json",

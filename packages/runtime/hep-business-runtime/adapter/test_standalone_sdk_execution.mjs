@@ -70,7 +70,7 @@ async function fixture(t, scenario = {}) {
     evidence: { method: 'sdk-machine-credential', externalSubject: registration.subjectId, scope: expected, expiresAt } }
   const phases = []
   let worker
-  const channel = await openSdkControlChannel(root, registration, {
+  const channel = await openSdkControlChannel({ receiptDirectory: root, temporaryDirectory: root }, registration, {
     read: async () => registration, issue: async () => verified, verify: async () => verified, lifetime: lifetime.signal,
     async authorizeMessage(_evidence, message, signal) {
       phases.push(message)

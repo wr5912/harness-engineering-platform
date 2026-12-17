@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import fs, { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { createInstanceOperationStore } from '../src/operations.ts'
@@ -134,7 +134,10 @@ test('外部命令返回后保存终态失败，查询原 ID 只返回未知并�
   const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID(), path = f.file(id)
   const rename = fs.renameSync
   const fault = t.mock.method(fs, 'renameSync', (source, target) => {
-    if (target === path && JSON.parse(readFileSync(source, 'utf8')).state === 'responded') throw new Error('final receipt write failed')
+    if (target === path) {
+      assert.match(relative(f.root, source), /^\.tmp\/work\//u)
+      if (JSON.parse(readFileSync(source, 'utf8')).state === 'responded') throw new Error('final receipt write failed')
+    }
     return rename(source, target)
   })
   syncBuiltinESMExports()
@@ -150,6 +153,7 @@ test('外部命令返回后保存终态失败，查询原 ID 只返回未知并�
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).result, undefined)
   assert.deepEqual(restored.start(id, f.request, run), original)
   assert.deepEqual(readdirSync(dirname(path)), [`${id}.json`])
+  assert.deepEqual(readdirSync(join(f.root, '.tmp/work')), [])
   assert.equal(effects, 1)
 })
 

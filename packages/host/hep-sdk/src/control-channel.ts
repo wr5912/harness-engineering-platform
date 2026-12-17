@@ -1,12 +1,11 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
-import { chmodSync, chownSync, closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, closeSync, linkSync, lstatSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { AuthenticatedIdentity, SdkMachineEvidence, SdkMachineRegistration } from '@harness-engineering-platform/hep-business-control/contract'
 import { sdkControlReceiptFilename, type SdkControlReceipt } from '@harness-engineering-platform/hep-instances/sdk-control-receipt'
-import { defaultProgramRoot, workspaceStateDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { controlledText, maxOutputBytes, type SdkMessageAuthorization } from './control-messages.ts'
 import { controlledTools, type AuthorizeSdkTool, type ReadSdkToolCatalogue } from './control-tools.ts'
 import { createPtcWorkers, isPtcWorkerTransfer, relayPtcWorker, type AuthorizeSdkPtcWorker, type SdkPtcAvailability } from './control-ptc.ts'
@@ -99,7 +98,16 @@ function dispatchControlRequests(handle: ControlRequestHandler) {
   }
 }
 
-function operationControl(expected: SdkMachineRegistration, authority: SdkControlAuthority, receiptFile: string, input?: string) {
+type SdkControlStorage = { receiptDirectory: string; temporaryDirectory: string }
+
+function writeControlAcknowledgement(storage: SdkControlStorage, value: SdkControlReceipt) {
+  const staged = join(storage.temporaryDirectory, `ack-${randomUUID()}.json`)
+  writePrivateJson(staged, value)
+  try { linkSync(staged, join(storage.receiptDirectory, sdkControlReceiptFilename)) }
+  finally { rmSync(staged, { force: true }) }
+}
+
+function operationControl(expected: SdkMachineRegistration, authority: SdkControlAuthority, storage: SdkControlStorage, input?: string) {
   const { instanceId, operationId } = expected.scope
   async function registrationCurrent(signal: AbortSignal) {
     signal.throwIfAborted()
@@ -109,7 +117,7 @@ function operationControl(expected: SdkMachineRegistration, authority: SdkContro
   }
   const authorize = authority.authorizeMessage
   const text = input !== undefined && expected.providers.accessAuthorization && authorize
-    ? controlledText(input, dirname(receiptFile), async (evidence, message, signal) => {
+    ? controlledText(input, storage.temporaryDirectory, async (evidence, message, signal) => {
       await authorize(evidence, message, signal)
       if (!await registrationCurrent(signal)) throw new Error('SDK 本次授权等待期间登记已变化')
     }, writePrivateJson) : undefined
@@ -131,7 +139,7 @@ function operationControl(expected: SdkMachineRegistration, authority: SdkContro
     if (receipt || !isDeepStrictEqual(request.scope, verified.evidence.scope)
       || typeof request.bindingDigest !== 'string' || !digestFormat.test(request.bindingDigest)) return refused
     const acknowledged: SdkControlReceipt = { scope: verified.evidence.scope, bindingDigest: request.bindingDigest, acknowledged: true, promptAllowed: false }
-    writePrivateJson(receiptFile, acknowledged)
+    writeControlAcknowledgement(storage, acknowledged)
     receipt = acknowledged
     return { ok: true, ...receipt }
   }
@@ -241,27 +249,34 @@ function sdkControlOwner(owner: SdkControlOwner | undefined): SdkControlOwner | 
   return { uid, gid }
 }
 
-export async function openSdkControlChannel(directory: string, expected: SdkMachineRegistration, authority: SdkControlAuthority,
+export async function openSdkControlChannel(storage: SdkControlStorage, expected: SdkMachineRegistration, authority: SdkControlAuthority,
   input?: string, owner?: SdkControlOwner) {
   authority.lifetime.throwIfAborted()
   const ownership = sdkControlOwner(owner)
   const { instanceId, operationId } = expected.scope
-  const channelRoot = workspaceStateDirectory(defaultProgramRoot(), 'sdk-control')
-  const privateDirectory = mkdtempSync(join(channelRoot, 'c-'))
+  for (const path of [storage.temporaryDirectory, storage.receiptDirectory]) {
+    const state = lstatSync(path)
+    if (!state.isDirectory() || realpathSync(path) !== path || state.uid !== process.geteuid?.() || (state.mode & 0o022) !== 0) {
+      throw new Error('SDK 控制通道须使用本账户的实体目录')
+    }
+  }
+  if (lstatSync(storage.temporaryDirectory).dev !== lstatSync(storage.receiptDirectory).dev) throw new Error('SDK 控制回执与暂存须在同一文件系统')
+  const privateDirectory = join(storage.temporaryDirectory, 'sdk-control')
   const socketPath = join(privateDirectory, 'control.sock'), capabilityFile = join(privateDirectory, 'capability')
-  const directoryFd = openSync(privateDirectory, 'r')
-  const controlFile = join(directory, 'control.json')
+  const controlFile = join(storage.temporaryDirectory, 'control.json')
   const capability = () => Buffer.from(randomBytes(32).toString('base64url'))
   const tokens = { runtime: capability(), release: capability() }
   const lifecycle = new AbortController()
   const connections = new Set<Socket>()
-  const handling = operationControl(structuredClone(expected), authority, join(directory, sdkControlReceiptFilename), input)
+  const handling = operationControl(structuredClone(expected), authority, storage, input)
   const server = createServer(socket => {
     if (connections.size >= maxConnections || lifecycle.signal.aborted) { socket.destroy(); return }
     connections.add(socket)
     socket.once('close', () => connections.delete(socket))
     acceptRequest(socket, tokens, operationId, handling.dispatch, lifecycle.signal)
   })
+  let directoryFd: number | undefined
+  let directoryCreated = false
   let descriptorWritten = false
   const close = () => {
     if (lifecycle.signal.aborted) return
@@ -271,8 +286,8 @@ export async function openSdkControlChannel(directory: string, expected: SdkMach
     server.close()
     try { if (descriptorWritten) rmSync(controlFile, { force: true }) }
     finally {
-      closeSync(directoryFd)
-      rmSync(privateDirectory, { force: true, recursive: true })
+      if (directoryFd !== undefined) closeSync(directoryFd)
+      if (directoryCreated) rmSync(privateDirectory, { force: true, recursive: true })
     }
   }
   const dispose = async () => {
@@ -280,6 +295,9 @@ export async function openSdkControlChannel(directory: string, expected: SdkMach
     finally { await handling.waitForPtcWorkers() }
   }
   try {
+    mkdirSync(privateDirectory, { mode: 0o700 })
+    directoryCreated = true
+    directoryFd = openSync(privateDirectory, 'r')
     chmodSync(privateDirectory, 0o700)
     const releaseFile = join(privateDirectory, 'release')
     for (const [path, token] of [[capabilityFile, tokens.runtime], [releaseFile, tokens.release]] as const) {
