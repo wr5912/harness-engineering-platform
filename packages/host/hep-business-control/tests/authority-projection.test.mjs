@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { platformEnvPath } from '@harness-engineering-platform/hep-context/environment'
 
@@ -63,7 +63,7 @@ test('H04 投影原子发布失败时保留旧字节并回收本次临时文件'
   const original = fs.readFileSync(cache)
   const realRename = fs.renameSync
   const failure = t.mock.method(fs, 'renameSync', (from, to) => {
-    if (to === cache) throw new Error('合成投影发布失败')
+    if (basename(to) === basename(cache) && fs.realpathSync(dirname(to)) === dirname(cache)) throw new Error('合成投影发布失败')
     return realRename(from, to)
   })
   syncBuiltinESMExports()

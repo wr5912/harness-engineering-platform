@@ -217,14 +217,18 @@ test('取消导出不自动重放；进程中断回读明确区分，原工作�
   const accepted = await manager.handler('export', { ...input, expected_candidate_sha256: preview.value.candidateSha256 }, signal())
   await manager.handler('cancel', { job_id: accepted.value.id }, signal())
   await manager.dispose()
-  const status = await manager.handler('status', { job_id: accepted.value.id }, signal())
+  const restored = createDeployments(f.data, { seed: async () => ({ seed: {} }) })
+  t.after(() => restored.dispose())
+  const status = await restored.handler('status', { job_id: accepted.value.id }, signal())
+  assert.equal(status.ok, true, JSON.stringify(status.error))
   assert.equal(status.value.state, 'cancelled')
   assert.equal(readFileSync(join(f.candidate, 'dsh/workspace/AGENTS.md'), 'utf8'), original)
   const id = '00000000-0000-4000-8000-000000000001'
   write(join(f.data, '.hep/state/artifacts/agent-deployments', id, 'state.json'), JSON.stringify({ id, ...input, state: 'running' }))
-  const interrupted = await manager.handler('status', { job_id: id }, signal())
+  const interrupted = await restored.handler('status', { job_id: id }, signal())
+  assert.equal(interrupted.ok, true, JSON.stringify(interrupted.error))
   assert.equal(interrupted.value.state, 'interrupted')
-  assert.equal((await manager.handler('status', { job_id: id }, signal())).value.state, 'interrupted')
+  assert.equal((await restored.handler('status', { job_id: id }, signal())).value.state, 'interrupted')
 })
 
 test('连接种子沿用业务原生MCP连接和环境，不复制平台下游服务或治理配置', async t => {

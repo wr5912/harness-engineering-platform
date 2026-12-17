@@ -2,9 +2,10 @@ import { execFile, spawnSync } from 'node:child_process'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { promisify } from 'node:util'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { defaultProgramRoot, isSitePath, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath, workspaceScratchDirectory } from './paths.ts'
+import { defaultProgramRoot, isSitePath, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from './paths.ts'
+import { ensurePublicationParent, writeMigrationFile } from './migration-file.ts'
 import { workspaceConfigPath, workspaceIdentity } from './workspace.ts'
 
 export type PlatformStartup = { fallback: string; publicUrl?: string; host?: string }
@@ -106,20 +107,14 @@ export function platformEntryProjectionPath(assetRoot: string): string {
 
 export function preparePlatformEntryProjection(assetRoot: string): string {
   const path = platformEntryProjectionPath(assetRoot)
-  const directory = dirname(path)
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  chmodSync(directory, 0o711)
+  ensurePublicationParent(path, assetRoot, 0o700)
+  chmodSync(dirname(path), 0o711)
   return path
 }
 
 export function writePlatformServiceRecord(assetRoot: string, path: string, value: unknown, mode = 0o600): void {
-  const staging = mkdtempSync(join(workspaceScratchDirectory(assetRoot, 'work'), 'operation-platform-publish-'))
-  const temporary = join(staging, 'record.json')
-  try {
-    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-    chmodSync(temporary, mode)
-    renameSync(temporary, path)
-  } finally { rmSync(staging, { recursive: true, force: true }) }
+  ensurePublicationParent(path, assetRoot, 0o700)
+  writeMigrationFile(assetRoot, path, JSON.stringify(value, null, 2) + '\n', mode)
 }
 
 export function publishPlatformEntry(assetRoot: string, publicUrl: string): void {

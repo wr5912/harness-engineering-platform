@@ -1,7 +1,7 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, rmSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, join } from 'node:path'
-import { workspaceLocalPath, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { ensurePublicationParent, writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import type { Restriction, SessionBinding } from './contract.ts'
 
@@ -40,12 +40,7 @@ export function invalidateBusinessAuthorityProjection(assetRoot: string) {
 
 export function writeBusinessAuthorityProjection(assetRoot: string, value: BusinessAuthoritySnapshot) {
   const path = authorityPath(assetRoot)
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(assetRoot, 'work'), 'operation-business-projection-'))
-  const staged = join(temporary, 'business-control.cache.json')
-  try {
-    const report = { schema: 1, cache: true, generatedAt: new Date().toISOString(), workspace: binding(assetRoot), value }
-    writeFileSync(staged, JSON.stringify(report) + '\n', { mode: 0o400, flag: 'wx' })
-    renameSync(staged, path)
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  ensurePublicationParent(path, assetRoot, 0o700)
+  const report = { schema: 1, cache: true, generatedAt: new Date().toISOString(), workspace: binding(assetRoot), value }
+  writeMigrationFile(assetRoot, path, JSON.stringify(report) + '\n', 0o400)
 }

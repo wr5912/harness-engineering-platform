@@ -43,21 +43,21 @@ export function withPublicationScratch<T>(owner: string, use: (path: string) => 
   try { return use(scratch.path) } finally { scratch.close() }
 }
 
-function createPhysicalDirectory(path: string) {
+function createPhysicalDirectory(path: string, mode?: number) {
   const current = lstatSync(path, { throwIfNoEntry: false })
   if (current) {
     if (!current.isDirectory() || realpathSync(path) !== path) throw new Error('发布位置须为实体目录：' + path)
     return
   }
   const parent = dirname(path)
-  createPhysicalDirectory(parent)
+  createPhysicalDirectory(parent, mode)
   withPhysicalDirectory(parent, anchor => {
-    try { mkdirSync(join(anchor, basename(path))) }
+    try { mkdirSync(join(anchor, basename(path)), { mode }) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
   })
 }
 
-export function ensurePublicationParent(file: string, owner?: string) {
+export function ensurePublicationParent(file: string, owner?: string, mode?: number) {
   const parent = dirname(resolve(file))
   const workspace = owner && workspaceForOwner(resolve(owner))
   if (workspace && workspace !== parent) {
@@ -71,7 +71,7 @@ export function ensurePublicationParent(file: string, owner?: string) {
       if (ensureDirectory(workspace, path) === parent) return
     }
   }
-  createPhysicalDirectory(parent)
+  createPhysicalDirectory(parent, mode)
 }
 
 function publishInDirectory<T>(directory: string, target: string, prepare: (file: string) => void,

@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from 'node:child_process'
-import { closeSync, constants, openSync, existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
+import { closeSync, constants, openSync, existsSync, readFileSync, mkdirSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
@@ -14,7 +14,8 @@ import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset,
 import { assetText } from './asset-text.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
-import { workspaceLocalRelativePath, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
+import { publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
+import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 export { businessIdentity }
 
@@ -136,11 +137,7 @@ function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessI
   const location = variantId ? `${commit}/_variants/${id}/${variantId}` : `${commit}/${id}`
   const repository = dataPath(cacheRoot, location)
   const base = `agents/${id}`, manifest = `${base}/harness.yaml`
-  if (existsSync(dataPath(repository, manifest))) return repository
-  const container = dirname(repository)
-  mkdirSync(container, { recursive: true })
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(root, 'work'), 'operation-business-source-'))
-  try {
+  publishStagedDirectory(root, repository, 'business-source', temporary => {
     const archive = spawnSync('git', ['--no-replace-objects', 'archive', commit, '--', ...businessGitPathspec(identity)], {
       cwd: origin, maxBuffer: 256 * 1024 * 1024,
     })
@@ -149,10 +146,9 @@ function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessI
     if (variantId) mkdirSync(destination, { recursive: true })
     const unpack = spawnSync('tar', ['-xf', '-', '-C', destination, ...(variantId ? ['--strip-components=4'] : [])], { input: archive.stdout })
     if (unpack.status !== 0) throw new Error('业务 Harness 缓存展开失败')
-    if (!lstatSync(dataPath(temporary, manifest), { throwIfNoEntry: false })?.isFile()) throw new Error('固定 Git 来源中没有所选 Harness')
-    try { renameSync(temporary, repository) }
-    catch (error) { if (!existsSync(dataPath(repository, manifest))) throw error }
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  }, directory => {
+    if (!lstatSync(dataPath(directory, manifest), { throwIfNoEntry: false })?.isFile()) throw new Error('固定 Git 来源中没有所选 Harness')
+  })
   return repository
 }
 

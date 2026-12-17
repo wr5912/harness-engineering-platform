@@ -146,6 +146,47 @@ test('目录仅从数据仓登记的暂存发布，失败不暴露内容并保�
   assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
 })
 
+test('平台回执、网关路由及业务授权缓存从数据仓登记暂存发布，保留合同权限', t => {
+  const root = workspace(t), data = join(root, contract.repositories.data)
+  const moduleUrl = path => new URL('../../../host/' + path, import.meta.url).href
+  const child = execFileSync(process.execPath, ['--input-type=module', '--eval', `
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename, dirname, join, relative } from 'node:path'
+const [root, data, entry, gateway, authority, gc] = process.argv.slice(1)
+const { inspectTemporaryRegistration } = await import(gc)
+const names = new Set(['entry.json','gateway-routes.json','business-control.cache.json'])
+const observations = []
+const rename = fs.renameSync
+fs.renameSync = (source, target) => {
+  if (names.has(basename(target))) {
+    const stage = fs.realpathSync(dirname(source))
+    assert.equal(dirname(stage), join(data,'.tmp/work'))
+    assert.deepEqual(inspectTemporaryRegistration(root,relative(root,stage)).command,{ pid:process.pid, running:true })
+    observations.push({ name:basename(target), mode:fs.lstatSync(source).mode & 0o777 })
+  }
+  return rename(source,target)
+}
+syncBuiltinESMExports()
+const { platformEntryProjectionPath, preparePlatformEntryProjection, writePlatformServiceRecord } = await import(entry)
+const { writeGatewayProjection } = await import(gateway)
+const { writeBusinessAuthorityProjection } = await import(authority)
+preparePlatformEntryProjection(data)
+writePlatformServiceRecord(data, platformEntryProjectionPath(data), { schemaVersion:1 }, 0o644)
+writeGatewayProjection(data, [])
+writeBusinessAuthorityProjection(data, { restrictionVersion:0, sessions:[], restrictions:[] })
+console.log(JSON.stringify(observations))
+`, root, data, moduleUrl('hep-context/contracts/platform-entry.ts'),
+  moduleUrl('hep-instances/contracts/route-projection-write.ts'), moduleUrl('hep-business-control/contracts/authority-projection.ts'),
+  moduleUrl('hep-context/contracts/temporary-gc.ts')], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(child), [{ name: 'entry.json', mode: 0o644 }, { name: 'gateway-routes.json', mode: 0o400 },
+    { name: 'business-control.cache.json', mode: 0o400 }])
+  const service = join(data, '.hep/state/platform-service')
+  assert.deepEqual(readdirSync(service).sort(), ['business-control.cache.json', 'gateway-routes.json', 'public'])
+  assert.equal(lstatSync(join(service, 'public')).mode & 0o777, 0o711)
+})
+
 test('开发平台的真实管理挂载隐藏控制仓 Git，仍可按五仓合同创建暂存', t => {
   const root = workspace(t), manager = join(root, 'manager-workspace')
   const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href

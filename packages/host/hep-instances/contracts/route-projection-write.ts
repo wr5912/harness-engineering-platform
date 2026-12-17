@@ -1,9 +1,8 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, join } from 'node:path'
 import { nativeMcpGroupIds } from '../../hep-business-control/contracts/runtime-transport.ts'
 import { workspaceIdentity } from '../../hep-context/contracts/workspace.ts'
-import { workspaceScratchDirectory } from '../../hep-context/contracts/paths.ts'
+import { ensurePublicationParent, writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
 import { gatewayProjectionPath } from './route-projection.ts'
 
 type RouteSource = Record<string, unknown>
@@ -33,15 +32,10 @@ export function writeGatewayProjection(root: string, payloads: RouteSource[]) {
   const workspace = workspaceIdentity(root)
   const path = gatewayProjectionPath(root)
   const routes = payloads.map(projectedRegistration).filter(route => route !== null)
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(root, 'work'), 'operation-gateway-projection-'))
-  const staged = join(temporary, 'gateway-routes.json')
-  try {
-    writeFileSync(staged, JSON.stringify({
-      schema: 1, cache: true, generatedAt: new Date().toISOString(),
-      workspace: workspace.id, root: workspace.root, host: hostname(), routes,
-    }) + '\n', { mode: 0o400, flag: 'wx' })
-    renameSync(staged, path)
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  ensurePublicationParent(path, root, 0o700)
+  writeMigrationFile(root, path, JSON.stringify({
+    schema: 1, cache: true, generatedAt: new Date().toISOString(),
+    workspace: workspace.id, root: workspace.root, host: hostname(), routes,
+  }) + '\n', 0o400)
   return routes.length
 }
