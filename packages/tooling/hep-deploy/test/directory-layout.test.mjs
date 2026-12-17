@@ -17,6 +17,7 @@ import { pack } from '../pack.mts'
 import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
 import { publishStagedDirectory, publishStagedFile, withPublicationScratch, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
+import { stageBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
@@ -187,6 +188,28 @@ console.log(JSON.stringify(observations))
   const service = join(data, '.hep/state/platform-service')
   assert.deepEqual(readdirSync(service).sort(), ['business-control.cache.json', 'gateway-routes.json', 'public'])
   assert.equal(lstatSync(join(service, 'public')).mode & 0o777, 0o711)
+})
+
+test('网关配置草稿已登记，取消时保留原配置，确认后才发布', t => {
+  const root = workspace(t), data = join(root, contract.repositories.data)
+  const directory = ensureDirectory(root, contract.repositories.data + '/config')
+  const path = join(directory, 'business-access.json'), work = join(data, '.tmp/work')
+  writeFileSync(path, '{"enabled":true}\n', { mode: 0o600 })
+  const cancelled = stageBusinessAccessFile(data, '{"enabled":false}\n')
+  try {
+    const [temporary, extra] = readdirSync(work)
+    assert.equal(extra, undefined)
+    const key = relative(root, join(work, temporary))
+    assert.deepEqual(inspectTemporaryRegistration(root, key).command, { pid: process.pid, running: true })
+    assert.equal(cleanTmp(root, { inspectOccupancy: () => () => false }).skipReasons[key], 'active')
+    assert.equal(readFileSync(path, 'utf8'), '{"enabled":true}\n')
+  } finally { cancelled.dispose() }
+  assert.equal(readFileSync(path, 'utf8'), '{"enabled":true}\n')
+  const submitted = stageBusinessAccessFile(data, '{"enabled":false}\n')
+  try { submitted.publish() } finally { submitted.dispose() }
+  assert.equal(readFileSync(path, 'utf8'), '{"enabled":false}\n')
+  assert.equal(lstatSync(path).mode & 0o777, 0o600)
+  assert.deepEqual(readdirSync(directory), ['business-access.json'])
 })
 
 test('开发平台的真实管理挂载隐藏控制仓 Git，仍可按五仓合同创建暂存', t => {

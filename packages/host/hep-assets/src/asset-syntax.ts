@@ -1,7 +1,8 @@
-import { defaultProgramRoot, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
+import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
+import { defaultProgramRoot } from '@harness-engineering-platform/hep-context/paths'
 import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, extname } from 'node:path'
 import { promisify } from 'node:util'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
 import { redactText } from '@harness-engineering-platform/hep-context/redaction'
@@ -39,7 +40,7 @@ export async function validateAssetSyntax(changes: Draft[], signal?: AbortSignal
   }
   const javascript = drafts.filter(draft => ['.js', '.mjs', '.cjs'].includes(extname(draft.rel)))
   if (!javascript.length) return { javascript: false }
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(defaultProgramRoot(), 'work'), 'operation-asset-syntax-'))
+  const scratch = allocatePublicationScratch(defaultProgramRoot()), temporary = scratch.path
   try {
     for (const draft of javascript) {
       cancelled()
@@ -48,7 +49,8 @@ export async function validateAssetSyntax(changes: Draft[], signal?: AbortSignal
       writeFileSync(path, draft.content, { mode: 0o600 })
       try {
         await promisify(execFile)(process.execPath, ['--check', path], {
-          cwd: temporary, env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 20_000, signal,
+          cwd: temporary, env: { ...process.env, NODE_OPTIONS: '', TMPDIR: temporary, TMP: temporary, TEMP: temporary },
+          encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 20_000, signal,
         })
       } catch (error) {
         cancelled()
@@ -59,5 +61,5 @@ export async function validateAssetSyntax(changes: Draft[], signal?: AbortSignal
       }
     }
     return { javascript: true }
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  } finally { scratch.close() }
 }

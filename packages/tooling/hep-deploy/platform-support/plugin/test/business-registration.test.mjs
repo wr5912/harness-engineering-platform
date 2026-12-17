@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { isolatedWorkspace, overrideProgramRoot } from '../../../../../../tests/support/testkit.mts'
 import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
@@ -26,8 +27,9 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
       source_digest: digest, identity_mode: identityMode, access_mode: accessMode, origin: 'http://127.0.0.1:18500' } }
   const save = () => writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
   save()
+  const entry = fileURLToPath(new URL('../../../../../runtime/hep-business-runtime/adapter/business.ts', import.meta.url))
   const cli = (...args) => JSON.parse(execFileSync(process.execPath, ['--experimental-strip-types',
-    '../packages/runtime/hep-business-runtime/adapter/business.ts', '--register', root, 'probe', ...args], { cwd: new URL('../../', import.meta.url), env: cliEnv, encoding: 'utf8' }))
+    entry, '--register', root, 'probe', ...args], { cwd: new URL('../../', import.meta.url), env: cliEnv, encoding: 'utf8' }))
   await preflightGatewayRegistration(root, registration)
   assert.equal(cli().url, 'http://business.example:53105/agents/example/instances/probe/')
   await updateGatewayRegistration(root, registration)

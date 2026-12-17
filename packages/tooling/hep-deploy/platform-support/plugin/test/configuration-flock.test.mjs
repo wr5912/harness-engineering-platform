@@ -93,9 +93,9 @@ test('外接、网关、机器授权与网关登记竞争同一访问配置锁',
   } finally { release() }
   await assert.rejects(updateGatewayRegistration(root, registration, false, undefined, async () => {
     const scratch = join(root, '.tmp/work')
-    const [staged] = readdirSync(scratch)
-    assert.match(staged, /^operation-business-access-/)
-    assert.equal(JSON.parse(readFileSync(join(scratch, staged, 'business-access.json'), 'utf8')).gateway.instances[0].instanceId, 'runtime')
+    const staged = readdirSync(scratch)
+    assert.equal(staged.length, 1)
+    assert.equal(JSON.parse(readFileSync(join(scratch, staged[0], 'business-access.json'), 'utf8')).gateway.instances[0].instanceId, 'runtime')
     assert.deepEqual(readdirSync(join(root, 'config')), ['business-access.json'])
     assert.equal(readFileSync(path, 'utf8'), before)
     throw new Error('模拟事务取消')
