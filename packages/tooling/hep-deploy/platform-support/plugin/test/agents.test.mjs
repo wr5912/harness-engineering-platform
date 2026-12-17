@@ -195,7 +195,7 @@ test('评测 RPC 封闭独立评测选择及私有工作区证据读取', async 
 function evaluationScript(body) {
   return `import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 const args = process.argv.slice(2), value = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : null
 const print = value => console.log(JSON.stringify(value))
@@ -993,12 +993,13 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
   try {
     write(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-eval.mts'), evaluationScript([
       `const path = value('--model-policy'), raw = readFileSync(path, 'utf8'), policy = JSON.parse(raw), key = process.env.MODEL_API_KEY`,
+      `const temporary_bound = ['TMPDIR','TMP','TEMP'].every(name => process.env[name] === dirname(path))`,
       `if (dry) { print({ case_ids: ['U-CASE-001'], agent_id: policy.agent_id, key_present: Boolean(key),
-        key_in_policy: raw.includes(key), policy_mode: '0o' + (statSync(path).mode & 0o777).toString(8) }); process.exit(0) }`,
+        key_in_policy: raw.includes(key), policy_mode: '0o' + (statSync(path).mode & 0o777).toString(8), temporary_bound }); process.exit(0) }`,
       `if (args.includes('U-CASE-FAIL')) process.exit(2)`,
       `console.error('started'); console.error(key)`,
       `await sleep(350)`,
-      `print({ policy_exists_at_exit: existsSync(path), agent_id: policy.agent_id })`,
+      `print({ policy_exists_at_exit: existsSync(path), agent_id: policy.agent_id, temporary_bound })`,
     ].join('\n')))
     const projected = []
     const handler = createTestAgentsHandler(fx.root, { modelPolicy: async agentId => {
@@ -1011,6 +1012,7 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
     assert.equal(preview.result.key_present, true)
     assert.equal(preview.result.key_in_policy, false)
     assert.equal(preview.result.policy_mode, '0o600')
+    assert.equal(preview.result.temporary_bound, true)
     assert.equal(preview.command.includes(secret), false)
     assert.equal(preview.command.some(part => part.includes(policyRoot)), false)
     assert.deepEqual(readdirSync(policyRoot), [])
@@ -1026,11 +1028,11 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
     assert.match(running.stderr, /\[REDACTED\]/)
     const directories = readdirSync(policyRoot)
     assert.equal(directories.length, 1)
-    assert.ok(directories[0].startsWith(`operation-evaluation-policy-${started.run_id}-`))
     assert.equal(statSync(join(policyRoot, directories[0], 'policy.json')).mode & 0o777, 0o600)
     const finished = await waitForJob(handler, started.run_id)
     assert.equal(finished.status, 'completed')
     assert.equal(finished.result.policy_exists_at_exit, true)
+    assert.equal(finished.result.temporary_bound, true)
     assert.deepEqual(readdirSync(policyRoot), [])
     const failed = await startEvaluation(handler, { ...payload, cases: ['U-CASE-FAIL'] })
     assert.equal((await waitForJob(handler, failed.run_id)).status, 'failed')

@@ -120,6 +120,15 @@ if (args[0] === 'ps') {
   }
 } else if (args[0] === 'up') {
   const dry = args.includes('--dry-run')
+  const modelScratchTrace = require('node:path').join(__dirname, 'model-scratch.calls')
+  if (require('node:fs').existsSync(modelScratchTrace) && args.includes('--model-policy')) {
+    const policy = args[args.indexOf('--model-policy') + 1]
+    const stage = require('node:path').dirname(policy)
+    require('node:fs').appendFileSync(modelScratchTrace, JSON.stringify({
+      bound: ['TMPDIR', 'TMP', 'TEMP'].every(name => process.env[name] === stage),
+      mode: require('node:fs').statSync(policy).mode & 0o777, stage,
+    }) + '\\n')
+  }
   const modelEnvTrace = require('node:path').join(__dirname, 'model-environment.calls')
   if (require('node:fs').existsSync(modelEnvTrace)) {
     const key = process.env.XIAOMI_TOKEN_PLAN_CN_API_KEY
@@ -1431,6 +1440,8 @@ test('实例创建预览固定模型投影，执行前拒绝缺失或过期的�
   const handler = createInstancesHandler(fx.root, provider)
   const signal = new AbortController().signal
   const item = { operation: 'create', name: 'model-new', source: 'business:real-agent', model_selection: defaultModel, expected_source_digest: 'sha256:' + 'a'.repeat(64) }
+  const trace = join(fx.root, 'packages/runtime/hep-business-runtime/adapter/model-scratch.calls')
+  writeFileSync(trace, '')
   const preview = await handler('preview', item, signal)
   assert.equal(preview.ok, true)
   assert.deepEqual(preview.value.model_selection, defaultModel)
@@ -1462,17 +1473,25 @@ test('实例创建预览固定模型投影，执行前拒绝缺失或过期的�
   assert.equal(current.value.ok, true)
   const calls = readFileSync(callsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.equal(calls.filter(args => args[0] === 'up' && !args.includes('--dry-run')).length, 1)
+  const observed = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(observed.length, calls.filter(args => args.includes('--model-policy')).length)
+  for (const { bound, mode, stage } of observed) {
+    assert.equal(bound, true)
+    assert.equal(mode, 0o600)
+    assert.ok(stage.startsWith(join(fx.root, '.tmp/work') + '/'))
+    assert.equal(existsSync(stage), false)
+  }
 })
 
 test('已有实例继续使用登记的默认模型，显式选择只影响该实例操作', async t => {
   const fx = fixture()
-  const previous = process.env.XDG_STATE_HOME
-  process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
+  t.after(fx.cleanup)
   const oldModel = { provider: 'deepseek-official', model: 'deepseek-chat' }
   const globalModel = { provider: 'openai', model: 'gpt-5' }
-  const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const directory = join(fx.root, '.hep/state/instances/running-one')
+  const manifestPath = join(directory, 'instance.json')
+  const manifest = JSON.parse(readFileSync(join(fx.state, 'dsh-dev/running-one/instance.json'), 'utf8'))
+  mkdirSync(directory, { recursive: true })
   writeFileSync(manifestPath, JSON.stringify({ ...manifest, model_policy: { default: oldModel } }))
   const selections = []
   const provider = async (_agentId, selected) => {

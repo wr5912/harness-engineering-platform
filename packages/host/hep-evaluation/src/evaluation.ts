@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
@@ -7,8 +7,9 @@ import { RpcError, agentIdField, failure as generalFailure, ok, optionalString, 
   stringField, type JsonMap } from '@harness-engineering-platform/hep-assets/asset-rpc'
 import { EvaluationContractError, parseEvaluationDocument } from '@harness-engineering-platform/hep-assets/evaluation-document'
 import { VERSION_ID } from '@harness-engineering-platform/hep-assets/version-id'
+import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
 import { withoutPlatformInjectedModelCredential } from '@harness-engineering-platform/hep-context/model-credential'
-import { workspaceLocalPath, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { isEvaluationAction } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { failure as rpcFailure } from '@harness-engineering-platform/hep-context/rpc-result'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
@@ -229,7 +230,7 @@ function cleanupEvalPolicies(root: string, runId: string) {
 }
 
 async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, modelPolicy?: EvalModelPolicyProvider,
-  runId = 'preview', inputsSha256?: string): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> {
+  inputsSha256?: string): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> {
   if (Object.hasOwn(payload, 'evaluation_asset') || Object.hasOwn(payload, 'independent_evaluation')) {
     throw new RpcError('forbidden', '独立评测资产仅用于专用私有工作区的本地评测入口')
   }
@@ -259,15 +260,15 @@ async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, mode
   }
   catch (error) { throw new RpcError('model_policy_unavailable', redact((error as Error).message)) }
   if (!projected && !fixture) return { executable: nodeExecutable(), args: args(), environment }
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(root, 'work'), `operation-evaluation-policy-${runId}-`))
+  const scratch = allocatePublicationScratch(root), temporary = scratch.path
   try {
     const file = join(temporary, 'policy.json')
     if (projected) writeFileSync(file, JSON.stringify(projected.policy), { mode: 0o600, flag: 'wx' })
     const fixtureFile = fixture ? join(temporary, 'mcp-fixture.json') : undefined
     if (fixtureFile) writeFileSync(fixtureFile, JSON.stringify(fixture, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
     return { executable: nodeExecutable(), args: args(projected ? file : undefined, fixtureFile),
-      environment: { ...projected?.environment, ...environment }, dispose: () => rmSync(temporary, { recursive: true, force: true }) }
-  } catch (error) { rmSync(temporary, { recursive: true, force: true }); throw error }
+      environment: { ...projected?.environment, ...environment, TMPDIR: temporary, TMP: temporary, TEMP: temporary }, dispose: scratch.close }
+  } catch (error) { scratch.close(); throw error }
 }
 
 async function evalPreview(root: string, payload: JsonMap, signal?: AbortSignal, modelPolicy?: EvalModelPolicyProvider) {
@@ -330,7 +331,7 @@ export function createEvaluationAgentsHandler(assetRoot: string, { onChange, mod
   const root = rootOf(assetRoot)
   const staging = evaluationEnabled() ? evaluationStaging(root) : undefined
   const jobs = createEvaluationJobs(root, {
-    command: (payload, runId, inputsSha256) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId, inputsSha256),
+    command: (payload, runId, inputsSha256) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, inputsSha256),
     environment: () => programEnvironment(root), redact: text => redact(text, 16 * 1024), onChange,
     cleanup: runId => cleanupEvalPolicies(root, runId),
     staging, archived: staging ? runId => archivedEvaluationArtifacts(root, runId) : undefined,

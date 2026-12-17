@@ -1,5 +1,5 @@
-import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
+import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
@@ -70,11 +70,11 @@ async function applyReloadProjection(programRoot: string, dataRoot: string, mani
     skip_testing_notice: manifest.skip_testing_notice }
   const deadline = AbortSignal.timeout(1_800_000)
   const launchSignal = AbortSignal.any([signal, deadline])
-  let temporary: string | undefined
+  let scratch: ReturnType<typeof allocatePublicationScratch> | undefined
   try {
     if (fixture) {
-      temporary = mkdtempSync(join(workspaceScratchDirectory(dataRoot, 'work'), 'operation-dsh-reload-'))
-      launch.mcp_fixture = join(temporary, 'fixture.json')
+      scratch = allocatePublicationScratch(dataRoot)
+      launch.mcp_fixture = join(scratch.path, 'fixture.json')
       const connections = fixture.connections.map(({ field: _field, ...connection }: Json) => connection)
       writeFileSync(launch.mcp_fixture, JSON.stringify({ schema_version: 1, mode: 'mock', connections }), { mode: 0o600 })
     }
@@ -84,7 +84,7 @@ async function applyReloadProjection(programRoot: string, dataRoot: string, mani
     throw new ReloadExecutionError(redactInstanceText((error as Error).message || defaultReloadError),
       deadline.aborted || error instanceof UncertainManagedReplacement)
   } finally {
-    if (temporary) rmSync(temporary, { recursive: true, force: true })
+    scratch?.close()
   }
 }
 
