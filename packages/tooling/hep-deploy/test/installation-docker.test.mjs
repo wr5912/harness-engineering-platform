@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { bundlePaths } from '../bundle-layout.mts'
 import { backupVolumes, discoverDocker, purgeDocker, restoreDocker, stopDocker } from '../installation-docker.mts'
 import { installedLocation } from '../installation-files.mts'
 import { run } from '../fsutil.mts'
@@ -24,7 +25,7 @@ test('真实 Docker 命名卷备份恢复校验数据并保留其他工作区', 
     }
     rmSync(root, { recursive: true, force: true })
   })
-  for (const directory of [join(prefix, '.hep/state'), dataRoot, backups]) mkdirSync(directory, { recursive: true })
+  for (const directory of [join(prefix, '.hep/state'), join(root, bundlePaths.managerHome), dataRoot, backups]) mkdirSync(directory, { recursive: true })
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [], image: { id: imageId } }))
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   for (const [name, owner] of [[own, workspace], [other, previous]]) {
@@ -59,15 +60,19 @@ test('同名旧 Compose 项目只清理挂载在本安装内的容器', { skip: 
     }
     rmSync(root, { recursive: true, force: true })
   })
-  for (const directory of [join(prefix, '.hep/state'), dataRoot, other, instance]) mkdirSync(directory, { recursive: true })
+  for (const directory of [join(prefix, '.hep/state'), join(root, bundlePaths.managerHome), dataRoot, other, instance]) mkdirSync(directory, { recursive: true })
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   writeFileSync(join(instance, 'instance.json'), JSON.stringify({ name, project, asset_root: dataRoot }))
+  const destinations = ['/third', '/owned', '/before']
   for (const source of [instance, other]) touched.push(docker('run', '--detach', '--network', 'none', '--pull', 'never',
-    '--label', `com.docker.compose.project=${project}`, '--mount', `type=bind,source=${source},target=/owned,readonly`,
+    '--label', `com.docker.compose.project=${project}`,
+    ...destinations.flatMap(target => ['--mount', `type=bind,source=${source},target=${target},readonly`]),
     '--entrypoint', '/bin/sh', image, '-c', 'exec sleep 120'))
-  const resources = await discoverDocker(installedLocation(prefix, dataRoot))
+  const location = installedLocation(prefix, dataRoot), resources = await discoverDocker(location)
   assert.deepEqual(resources.containers.map(container => container.id), [touched[0]])
+  assert.deepEqual(resources.containers[0].binds.map(mount => mount.Destination), destinations.toSorted())
+  assert.deepEqual(await discoverDocker(location), resources)
   stopDocker(resources)
   purgeDocker(resources)
   assert.equal(docker('ps', '-aq', '--filter', `id=${touched[0]}`), '')

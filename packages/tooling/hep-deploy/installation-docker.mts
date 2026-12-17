@@ -22,7 +22,7 @@ interface Container {
   name: string
   labels?: Labels | null
   running: boolean
-  binds?: { Type: string; Source: string; Name?: string }[] | null
+  binds?: { Type: string; Source: string; Destination: string; Name?: string }[] | null
   ports?: Record<string, { HostIp: string; HostPort: string }[] | null> | null
 }
 interface Volume { name: string; driver: string; labels?: Labels | null; options?: Record<string, string> | null; archive?: ArchiveFile }
@@ -105,6 +105,8 @@ export async function discoverDocker(location: InstallationLocation): Promise<Do
   const containers = inspect<Container>('container', scopedIds('container', location.workspaceId, legacy),
     '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}}}')
   const owned = containers.filter(container => ownsContainer(location, installations, container))
+  // Docker 不保证两次检查返回相同的挂载顺序，维护快照按容器挂载点比较。
+  for (const container of owned) container.binds?.sort((left, right) => left.Destination.localeCompare(right.Destination))
   const legacyProjects = new Set(owned.flatMap(container => !container.labels?.[owner] && container.labels?.[projectLabel] ? [container.labels[projectLabel]] : []))
   const belongs = (labels: Labels | null | undefined) => labels?.[component] !== 'postgres'
     && (labels?.[owner] ? labels[owner] === location.workspaceId : legacyProjects.has(labels?.[projectLabel] ?? ''))
