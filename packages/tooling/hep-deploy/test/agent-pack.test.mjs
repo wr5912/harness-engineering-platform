@@ -73,7 +73,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   write(join(first, plugin, 'build.mjs'), build.replace('frozen', 'local draft'))
   assert.equal(inspectAgentSnapshot(f.input).candidateSha256, parentDigest)
 
-  const media = join(f.root, 'variant-media'), checkout = join(media, bundlePaths.business)
+  const media = join(f.root, '.tmp/work/operation-variant-media'), checkout = join(media, bundlePaths.business)
   cpSync(f.business, checkout, { recursive: true, filter: path => basename(path) !== '.git' })
   copyWorkspaceBusinessOutputs(checkout, f.data, head, f.business, media)
   packWorkspaceBusinessArtifacts(media, f.data, f.business)

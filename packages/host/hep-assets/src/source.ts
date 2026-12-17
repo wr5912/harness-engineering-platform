@@ -458,7 +458,7 @@ async function editBusinessAssets(root: string, selector: string, edits: Record<
         if (row.content === null) rmSync(row.file)
         else {
           for (let directory = dirname(row.file); !existsSync(directory); directory = dirname(directory)) createdDirectories.add(directory)
-          atomicWrite(row.file, row.content, row.mode)
+          atomicWrite(root, row.file, row.content, row.mode)
         }
         written.push(row)
         if (row.moved) rmSync(row.original.file)
@@ -471,13 +471,13 @@ async function editBusinessAssets(root: string, selector: string, edits: Record<
       }
     } catch (error) {
       for (const row of written.reverse()) {
-        if (row.content === null) { if (!existsSync(row.file)) atomicWrite(row.file, row.before!, row.mode); continue }
+        if (row.content === null) { if (!existsSync(row.file)) atomicWrite(root, row.file, row.before!, row.mode); continue }
         if (!existsSync(row.file) || sha256(readFileSync(row.file)) !== sha256(row.content)) continue
         if (row.moved) {
-          if (!existsSync(row.original.file)) atomicWrite(row.original.file, row.before!, row.mode)
+          if (!existsSync(row.original.file)) atomicWrite(root, row.original.file, row.before!, row.mode)
           rmSync(row.file)
         } else if (row.before === null) rmSync(row.file)
-        else atomicWrite(row.file, row.before, row.mode)
+        else atomicWrite(root, row.file, row.before, row.mode)
       }
       for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
         try { rmdirSync(directory) } catch {   }

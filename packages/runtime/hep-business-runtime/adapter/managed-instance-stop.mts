@@ -108,7 +108,7 @@ function confirmLifecycle(target: Target) {
   const record = join(directory, 'instance.json')
   const file = lstatSync(record)
   if (!file.isFile() || file.nlink !== 1) throw new Error('实例登记已变化，无法确认本次生命周期操作')
-  atomicWrite(record, JSON.stringify(latest, null, 2) + '\n')
+  atomicWrite(dataRoot, record, JSON.stringify(latest, null, 2) + '\n')
 }
 
 async function stopReport(target: Target, signal: AbortSignal): Promise<Report> {

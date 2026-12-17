@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs'
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { documentOperation } from '../src/document-operations.ts'
 
@@ -30,6 +30,7 @@ test('只读体检不建状态；移动与直接引用同批预览、执行、�
   assert.equal(existsSync(join(f.root, '.hep/state')), false)
   const prepared = f.call('prepare', { changes: changes(f) })
   assert.equal(prepared.state, 'prepared'); assert.equal(existsSync(join(f.root, 'docs/old.md')), true)
+  assert.ok(existsSync(join(f.root, '.hep/state/artifacts/document-operations', prepared.operation_id, 'operation.json')))
   const receipt = f.call('apply', prepared.apply_input)
   assert.equal(receipt.state, 'applied'); assert.equal(existsSync(join(f.root, 'docs/old.md')), false)
   assert.match(readFileSync(join(f.root, 'README.md'), 'utf8'), /new.md/)
@@ -69,19 +70,19 @@ test('后项写入失败撤回先前修改，保留未涉及的文件', t => {
     { kind: 'update', path: 'README.md', content: updated, expected_sha256: f.hash('README.md') },
     { kind: 'update', path: 'docs/new.md', content: '无法写入', expected_sha256: null },
   ] })
-  const rename = fs.renameSync
-  fs.renameSync = (from, to) => {
-    if (to === target) {
+  const link = fs.linkSync
+  fs.linkSync = (from, to) => {
+    if (basename(to) === basename(target) && realpathSync(dirname(to)) === dirname(target)) {
       assert.equal(readFileSync(join(f.root, 'README.md'), 'utf8'), updated)
       throw Object.assign(new Error('测试写入失败'), { code: 'EACCES' })
     }
-    return rename(from, to)
+    return link(from, to)
   }
   syncBuiltinESMExports()
   try {
     assert.throws(() => f.call('apply', prepared.apply_input), { code: 'EACCES' })
   } finally {
-    fs.renameSync = rename
+    fs.linkSync = link
     syncBuiltinESMExports()
   }
   assert.equal(readFileSync(join(f.root, 'README.md'), 'utf8'), original)
@@ -94,10 +95,15 @@ test('专用事实源、HOME、符号链接、凭据不进入通用写入或扫�
   const f = fixture(t)
   symlinkSync(join(f.root, 'docs/old.md'), join(f.root, 'docs/alias.md'))
   f.write('config/key.md', '不读取')
+  const frozen = 'mcp/compositions/demo/versions'
+  const version = `${frozen}/sha256-${'a'.repeat(64)}`
+  f.write(`${version}/bundle.json`, JSON.stringify({ text: 'a'.repeat(2 * 1024 * 1024) }))
   const inspected = f.call('inspect', { path: '.' })
+  assert.equal(inspected.complete, true)
   assert.ok(inspected.unscanned.some(row => row.path === 'docs/alias.md'))
+  assert.ok(inspected.unscanned.some(row => row.path === frozen))
   assert.ok(!inspected.scanned_files.includes('config/key.md'))
-  for (const path of ['agents/alpha/evaluation.md', 'evolution/experiments/EXP-a/candidate/README.md', '.hep/state/home/readme.md', '../escape.md', 'docs/alias.md', 'config/key.md']) {
+  for (const path of ['agents/alpha/evaluation.md', 'evolution/experiments/EXP-a/candidate/README.md', '.hep/state/home/readme.md', '../escape.md', 'docs/alias.md', 'config/key.md', `${version}/README.md`]) {
     assert.throws(() => f.call('prepare', { changes: [{ kind: 'update', path, content: '改动', expected_sha256: null }] }))
   }
 })

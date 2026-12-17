@@ -334,7 +334,7 @@ function checkRequiredChildren(base: string, rule: Rule, relativePath: string) {
   }
 }
 
-function withPhysicalDirectory<T>(path: string, operation: (anchor: string) => T): T {
+export function withPhysicalDirectory<T>(path: string, operation: (anchor: string) => T): T {
   const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
     const anchor = `/proc/self/fd/${fd}`

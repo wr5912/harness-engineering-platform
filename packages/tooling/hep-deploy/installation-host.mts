@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { managedState, systemdUserEnvironment } from './platform-lifecycle.mts'
-import { workspaceLocator } from '../../host/hep-context/contracts/paths.ts'
+import { userHome, workspaceLocator } from '../../host/hep-context/contracts/paths.ts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
 import { atomicWrite } from '../../host/hep-assets/contracts/asset-files.ts'
 import { containedBy, type InstallationLocation } from './installation-files.mts'
@@ -123,7 +123,7 @@ function restoreUnit(location: InstallationLocation, unit: UnitState) {
   const asset = `HARNESS_ASSET_ROOT=${systemdQuoted(location.dataRoot)}`
   const program = `HARNESS_PROGRAM_ROOT=${systemdQuoted(location.prefix)}`
   if (!unit.content.includes(asset) || !unit.content.includes(program)) throw new Error('备份 systemd 单元的目录与恢复目标不一致')
-  atomicWrite(unit.path, unit.content, 0o600)
+  atomicWrite(userHome(), unit.path, unit.content, 0o600)
   const env = systemdUserEnvironment()
   run('systemctl', ['--user', 'daemon-reload'], { env, timeout: 15_000 })
   if (unit.enabled) run('systemctl', ['--user', 'enable', unit.service], { env, timeout: 15_000 })
@@ -145,7 +145,7 @@ export function restoreHost(location: InstallationLocation, host: HostState) {
   if (host.locator) {
     if (host.locator.path !== workspaceLocator() || JSON.parse(host.locator.content).assetRoot !== location.dataRoot) throw new Error('备份定位文件与恢复目标不一致')
     if (existsSync(host.locator.path) && readFileSync(host.locator.path, 'utf8') !== host.locator.content) throw new Error('当前定位文件指向另一个安装，恢复未覆盖')
-    atomicWrite(host.locator.path, host.locator.content, 0o600)
+    atomicWrite(userHome(), host.locator.path, host.locator.content, 0o600)
   }
   for (const link of host.links) restoreLink(location, link)
 }

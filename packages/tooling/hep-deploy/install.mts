@@ -153,7 +153,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
 
 export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {
   const locator = workspaceLocator()
-  atomicWrite(locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome }, null, 2) + '\n', 0o600)
+  atomicWrite(userHome(), locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome }, null, 2) + '\n', 0o600)
 }
 
 export function install(options: InstallOptions): InstallReport {
@@ -204,7 +204,7 @@ export function install(options: InstallOptions): InstallReport {
         descriptor.id = dataCheck.workspaceId = `workspace-${randomUUID()}`
         descriptor.legacyRoots = []
         const mode = statSync(workspacePath).mode & 0o777
-        atomicWrite(workspacePath, JSON.stringify(descriptor, null, 2) + '\n', mode)
+        atomicWrite(dataRoot, workspacePath, JSON.stringify(descriptor, null, 2) + '\n', mode)
       }
       if (dataCheck.missing.length) warnings.push(`数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
     }
@@ -263,7 +263,7 @@ export function install(options: InstallOptions): InstallReport {
     console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
     const runtime = installRuntime(bundleRoot, prefix, dataRoot)
     mkdirSync(workspaceLocalPath(prefix), { recursive: true })
-    atomicWrite(workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest) + '\n', 0o600)
+    atomicWrite(prefix, workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest) + '\n', 0o600)
     report.runtime = runtime.versions
     warnings.push(...runtime.warnings)
 
@@ -445,7 +445,7 @@ export function install(options: InstallOptions): InstallReport {
   if (manifest.data) {
     const installed = inspectDataRoot(dataRoot)
     if (installed.workspaceId) {
-      atomicWrite(workspaceLocalPath(prefix, 'installation-resources.json'), JSON.stringify({
+      atomicWrite(prefix, workspaceLocalPath(prefix, 'installation-resources.json'), JSON.stringify({
         schemaVersion: 1, observedAt: new Date().toISOString(), workspaceId: installed.workspaceId,
         installation: [prefix, dataRoot], dockerLabel: `io.hep.workspace=${installed.workspaceId}`,
         autostart: report.autostart, locator: options.deferLocator ? undefined : workspaceLocator(),

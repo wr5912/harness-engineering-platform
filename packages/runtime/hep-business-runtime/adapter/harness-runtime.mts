@@ -1,4 +1,4 @@
-import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
+import { defaultAssetRoot, workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertRuntimeCandidateOrigin } from '../../../host/hep-assets/contracts/harness-runtime.ts'
@@ -50,7 +50,7 @@ try {
   } else if (candidate === '--launch-presets') {
     const { prepareManagedLaunchPresets } = await import('./managed-launch-presets.mts')
     const { program, directory, contract, policy } = JSON.parse(readFileSync(0, 'utf8'))
-    process.stdout.write(JSON.stringify(prepareManagedLaunchPresets(program, contract, policy, directory) ?? null))
+    process.stdout.write(JSON.stringify(prepareManagedLaunchPresets(program, defaultAssetRoot(), contract, policy, directory) ?? null))
   } else {
     if (!candidate || !destination || !runtimeFile) throw new Error('缺少运行投影参数')
     projectHarnessPresets(candidate, destination, JSON.parse(readFileSync(runtimeFile, 'utf8')))

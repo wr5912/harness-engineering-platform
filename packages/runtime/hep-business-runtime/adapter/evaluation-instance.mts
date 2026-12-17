@@ -60,8 +60,8 @@ function node(script: string, args: string[], payload?: unknown) {
   }).stdout.trim()
 }
 
-function writeJson(path: string, data: unknown, mode = 0o600) {
-  atomicWrite(path, JSON.stringify(data) + '\n', mode)
+function writeJson(repo: string, path: string, data: unknown, mode = 0o600) {
+  atomicWrite(repo, path, JSON.stringify(data) + '\n', mode)
 }
 
 function exists(path: string) {
@@ -211,8 +211,8 @@ function makeUserDirectory(path: string, user: ReturnType<typeof owner>) {
   if (process.getuid?.() === 0) chownSync(path, user.uid, user.gid)
 }
 
-function makeSecret(path: string, value: string, user: ReturnType<typeof owner>) {
-  atomicWrite(path, value, 0o600)
+function makeSecret(repo: string, path: string, value: string, user: ReturnType<typeof owner>) {
+  atomicWrite(repo, path, value, 0o600)
   if (process.getuid?.() === 0) chownSync(path, user.uid, user.gid)
 }
 
@@ -224,8 +224,8 @@ function evaluationProfileSeed(repo: string, profile: string, generated: string,
   if (!compatible) return original
   const seed = join(generated, 'profile-seed')
   mkdirSync(seed, { mode: 0o755 })
-  atomicWrite(join(seed, 'web-profile.seed.patch.yml'), compatible, 0o644)
-  atomicWrite(join(seed, 'web-profile.package.json'), readFileSync(profile), 0o644)
+  atomicWrite(repo, join(seed, 'web-profile.seed.patch.yml'), compatible, 0o644)
+  atomicWrite(repo, join(seed, 'web-profile.package.json'), readFileSync(profile), 0o644)
   return seed
 }
 
@@ -248,7 +248,7 @@ function nativeProfile(repo: string, contract: Json, directory: string, analysis
 
 function frozenWorkspace(repo: string, contract: Json, policy: Json, directory: string, nativeProject?: string) {
   const runtime = contract.harness_runtime
-  const presets = runtime ? prepareManagedLaunchPresets(PROGRAM_ROOT, contract, policy, directory, { persistRuntime: false }) : undefined
+  const presets = runtime ? prepareManagedLaunchPresets(PROGRAM_ROOT, repo, contract, policy, directory, { persistRuntime: false }) : undefined
   if (nativeProject) return { presets, project: nativeProject }
   if (!runtime?.project_workspace) return { presets }
   const project = join(directory, 'project-workspace')
@@ -260,7 +260,7 @@ function inspectedAsset(operation: string, contract: Json, manifest: Json, direc
   return JSON.parse(node('instance-assets.mts', [operation], { contract, manifest, directory }))
 }
 
-function expectedAssets(contract: Json, manifest: Json, directory: string) {
+function expectedAssets(repo: string, contract: Json, manifest: Json, directory: string) {
   const source = inspectedAsset('source', contract, manifest, directory)
   const files = inspectedAsset('applied', contract, manifest, directory)
   const expected = { nonce: randomBytes(16).toString('hex'), source_id: manifest.source_id, digest: source.digest,
@@ -269,7 +269,7 @@ function expectedAssets(contract: Json, manifest: Json, directory: string) {
     ...(manifest.optional_managed_plugins?.length ? { optional_plugins: manifest.optional_managed_plugins } : {}) }
   const target = join(managedRuntimeFileRoot(directory, manifest.harness_schema_version), 'asset-load')
   mkdirSync(target, { mode: 0o755 })
-  writeJson(join(target, 'expected.json'), expected, 0o644)
+  writeJson(repo, join(target, 'expected.json'), expected, 0o644)
   return expected
 }
 
@@ -443,7 +443,7 @@ async function writeBusinessConfiguration({ repo, name, directory, businessFile,
     port, compose: rendered, profileManifest: originalProfile, profileSeed, harnessSchemaVersion: contract.harness_schema_version,
     basePath: base, presetId: preset, sourcePaths, runtimeSettings, workspacePath,
     managedPatch: managedPatchSource(contract), materializeRuntimeBundle: true })
-  makeSecret(join(directory, 'business.patch.yml'), business.patch, user)
+  makeSecret(repo, join(directory, 'business.patch.yml'), business.patch, user)
   return business
 }
 
@@ -493,7 +493,7 @@ async function startConfiguredInstance(repo: string, registry: InstanceRegistry,
   const { name, port, business_control: business, image_id: imageId, mounts } = manifest
   compose(target, ['config', '--quiet'])
   registry.write(directory, manifest)
-  const expected = mounts.analysis_workspace ? undefined : expectedAssets(contract, manifest, directory)
+  const expected = mounts.analysis_workspace ? undefined : expectedAssets(repo, contract, manifest, directory)
   startupStage(progress, 'compose-up')
   startWeb(target)
   startupStage(progress, 'listener-verify')
@@ -561,7 +561,7 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   const preset = analysis ? 'scenario-analysis' : contract.preset_id
   const environment = nativeSettings(repo, contract, policy, analysis)
   const layout = prepareEvaluationDirectory(repo, name, directory, contract, analysis)
-  writeJson(join(directory, ownerFile), { schema_version: '1.0', name, project, workspace_id: workspace, asset_root: repo,
+  writeJson(repo, join(directory, ownerFile), { schema_version: '1.0', name, project, workspace_id: workspace, asset_root: repo,
     instance_id: instanceId, ...(analysis ? { analysis_workspace: analysis } : {}),
     ...(layout ? { harness_schema_version: contract.harness_schema_version } : {}) })
   const temporary = layout && allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')))
@@ -607,14 +607,14 @@ async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry
   rendered = business?.compose ?? rendered
   if (fixture) {
     const patch = join(directory, 'mcp.fixture.patch.yml')
-    atomicWrite(patch, fixture.patch, 0o644)
+    atomicWrite(repo, patch, fixture.patch, 0o644)
     rendered = renderMcpFixtureCompose(rendered, patch)
   }
   const localRoutes = analysis ? undefined : (business?.localModelRoutes ?? readLocalCapabilities(contract.managed).localModelRoutes)
-  atomicWrite(join(directory, 'model.patch.yml'), modelPolicyPatch(policy, localRoutes, { business: Boolean(business) }), 0o644)
-  makeSecret(join(directory, secretFile), JSON.stringify(environment.values) + '\n', user)
+  atomicWrite(repo, join(directory, 'model.patch.yml'), modelPolicyPatch(policy, localRoutes, { business: Boolean(business) }), 0o644)
+  makeSecret(repo, join(directory, secretFile), JSON.stringify(environment.values) + '\n', user)
   const composePath = join(directory, 'compose.yaml')
-  atomicWrite(composePath, rendered, 0o644)
+  atomicWrite(repo, composePath, rendered, 0o644)
   const mounted = { ...contract, native_home: nativeHome, runtime_temporary_directory: temporary }
   const manifest = evaluationInstanceManifest({ repo, workspace, home, name, project, port, containerName, contract: mounted, policy, image,
     analysis, fixture, body, profiles, instanceId, preset, environment, workspacePath, base, business, businessFile })

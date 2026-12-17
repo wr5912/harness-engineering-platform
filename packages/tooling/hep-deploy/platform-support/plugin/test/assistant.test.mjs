@@ -1980,7 +1980,7 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   assert.equal(registered.status, 'registered')
   assert.equal(registered.fixed_source_id, registered.variant.source_id)
   assert.equal((await f.rpc('session', payload)).ok, true)
-  const receiptPath = workspaceLocalPath(root, 'variant-generations', payload.request_id + '.json')
+  const receiptPath = workspaceLocalPath(root, 'artifacts', 'variant-generations', payload.request_id + '.json')
   const { variant: _settled, ...partiallySaved } = JSON.parse(readFileSync(receiptPath, 'utf8'))
   writeFileSync(receiptPath, JSON.stringify(partiallySaved))
   const beforeRecovery = fx.git(['rev-parse', 'HEAD'])

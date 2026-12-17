@@ -67,7 +67,7 @@ export function prepareManagedMount(candidate: string, dataRoot: string, dryRun 
       || !managedProjectionExcluded.includes(basename(source)) && !payloads.has(source.slice(managed.length + 1)) })
     for (const [path, artifact] of payloads) {
       const destination = dataPath(temporary, path)
-      copyBusinessArtifact({ path, sha256: artifact.sha256, inline: destination }, artifact.sourcePath, destination, 0o644)
+      copyBusinessArtifact({ path, sha256: artifact.sha256, inline: destination }, artifact.sourcePath, destination, 0o644, temporary)
     }
     assertProjection(temporary, entries)
     chmodSync(temporary, 0o755)

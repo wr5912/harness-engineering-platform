@@ -105,7 +105,7 @@ function resultReceipt({ previous_manifest: _manifest, home_snapshot: _home, ...
 }
 
 function saveSwitchReceipt(target: SwitchTarget, receipt: SwitchReceipt) {
-  atomicWrite(switchReceiptPath(target.directory), JSON.stringify(receipt, null, 2) + '\n', 0o600)
+  atomicWrite(target.dataRoot, switchReceiptPath(target.directory), JSON.stringify(receipt, null, 2) + '\n', 0o600)
 }
 
 type BootContext = { program: string; target: SwitchTarget; home: HomeSnapshot; values: NodeJS.ProcessEnv; signal: AbortSignal; operations: SwitchOperations }

@@ -69,14 +69,14 @@ export function managedProjectOrigin(registry: InstanceRegistry, directory: stri
 export function prepareManagedProjectProjection(program: string, dataRoot: string, directory: string,
   contract: JsonMap, policy: JsonMap, copyWorkspace: boolean, initialOrigin?: JsonMap | null, presetDirectory = directory) {
   const origin = initialOrigin ?? managedProjectOrigin(new InstanceRegistry(program, dataRoot), directory, contract)
-  const presets = prepareManagedLaunchPresets(program, contract, policy, presetDirectory, { persistRuntime: copyWorkspace })
+  const presets = prepareManagedLaunchPresets(program, dataRoot, contract, policy, presetDirectory, { persistRuntime: copyWorkspace })
   const paths: JsonMap = presets ? { runtime_presets_host: presets } : {}
   if (!origin) return paths
   const workspace = join(directory, 'project-workspace')
   const projection = { ...paths, project_workspace_host: workspace, project_workspace_origin: origin }
   if (!copyWorkspace) return projection
   const receipt = join(directory, 'project-workspace-source.json')
-  if (!isDeepStrictEqual(readProjectOrigin(receipt), origin)) atomicWrite(receipt, JSON.stringify(origin), 0o600)
+  if (!isDeepStrictEqual(readProjectOrigin(receipt), origin)) atomicWrite(dataRoot, receipt, JSON.stringify(origin), 0o600)
   if (!stat(workspace)) {
     initializeManagedWorkspace(workspace, origin.candidate_source_root ?? null, origin.project_path ?? null, dataRoot)
   }

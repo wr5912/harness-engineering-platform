@@ -123,7 +123,7 @@ async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<ty
       modelRuntime: join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-runtime.js'), modelBinding: join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'),
     })
     if (privateDirectory) writeFileSync(launch, launchData, { mode: 0o600, flag: 'wx' })
-    else atomicWrite(launch, launchData, 0o600)
+    else atomicWrite(root, launch, launchData, 0o600)
     checkpoint(signal)
     return await handOffSdk(launch, variables.values, signal)
   } finally {

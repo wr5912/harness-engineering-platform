@@ -3,6 +3,7 @@ import { basename, join } from 'node:path'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
+import { withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
 import { businessArtifactDeclaration, businessArtifactObject, businessArtifactStoreDirectory, copyBusinessArtifact,
   inspectBusinessArtifact, readBusinessArtifactLocks, type BusinessArtifact, type LockedBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -72,14 +73,14 @@ export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: str
 export function packWorkspaceBusinessArtifacts(staging: string, dataRoot: string, repository?: string): void {
   const business = dataPath(staging, bundlePaths.business)
   for (const { artifact, source } of workspaceArtifactObjects(business, dataRoot)) {
-    copyBusinessArtifact(artifact, source, dataPath(staging, `${mediaDirectory}/${artifact.sha256}`), 0o400)
+    copyBusinessArtifact(artifact, source, dataPath(staging, `${mediaDirectory}/${artifact.sha256}`), 0o400, staging)
   }
   if (!repository) return
   const provided = new Set(workspaceLocks(business).flatMap(group => group.artifacts.map(artifact => artifact.sha256)))
   for (const artifact of variantArtifacts(business, repository, dataRoot).values()) {
     if (provided.has(artifact.sha256)) continue
     const object = variantArtifactObject(dataRoot, artifact)
-    copyBusinessArtifact(artifact, object, dataPath(staging, `${variantMediaDirectory}/${artifact.sha256}`), 0o400)
+    copyBusinessArtifact(artifact, object, dataPath(staging, `${variantMediaDirectory}/${artifact.sha256}`), 0o400, staging)
   }
 }
 
@@ -164,10 +165,14 @@ export function restoreWorkspaceBusinessArtifacts(business: string, dataRoot: st
     return { source, lock }
   })
   if (remaining.size) throw new Error('离线介质含未登记变体的制品')
-  for (const { path, source, lock } of verified.artifacts) {
-    const object = businessArtifactObject(dataRoot, lock)
-    copyBusinessArtifact(lock, source, object, 0o400)
-    copyBusinessArtifact(lock, object, dataPath(business, path), 0o644)
-  }
-  for (const { source, lock } of variantObjects) copyBusinessArtifact(lock, source, businessArtifactObject(dataRoot, lock), 0o400)
+  if (verified.artifacts.length || variantObjects.length) withPublicationScratch(dataRoot, staging => {
+    for (const { path, source, lock } of verified.artifacts) {
+      const object = businessArtifactObject(dataRoot, lock)
+      copyBusinessArtifact(lock, source, object, 0o400, staging, dataRoot)
+      copyBusinessArtifact(lock, object, dataPath(business, path), 0o644, staging, dataRoot)
+    }
+    for (const { source, lock } of variantObjects) {
+      copyBusinessArtifact(lock, source, businessArtifactObject(dataRoot, lock), 0o400, staging, dataRoot)
+    }
+  })
 }

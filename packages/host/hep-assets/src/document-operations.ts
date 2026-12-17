@@ -7,6 +7,7 @@ import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-co
 
 function excluded(path: string) {
   const parts = path.split('/')
+  if (parts[0] === 'mcp' && parts[1] === 'compositions' && parts[3] === 'versions') return true
   return /^(?:evolution|config|extensions|runs|sessions|cache|RuntimeHOME)$/.test(parts[0]) || parts.some(part =>
     (part.startsWith('.') && part !== '.agents') || /^(?:node_modules|__pycache__|sources|imports|evidence)$/.test(part) ||
     /\.llm-api-key$|credential|secret|token|password|private-key/i.test(part))
@@ -111,9 +112,9 @@ function inspect(root: string, input: Input) {
 }
 function directory(root: string, id: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) fail('operation_id 无效')
-  return dataPath(root, workspaceLocalRelativePath(`document-operations/${id}/operation.json`))
+  return dataPath(root, workspaceLocalRelativePath('artifacts', 'document-operations', id, 'operation.json'))
 }
-function save(root: string, op: Operation) { atomicWrite(directory(root, op.operation_id), JSON.stringify(op, null, 2), 0o600) }
+function save(root: string, op: Operation) { atomicWrite(root, directory(root, op.operation_id), JSON.stringify(op, null, 2), 0o600) }
 type Input = Record<string, unknown>
 function read(root: string, input: Input): Operation { return JSON.parse(readFileSync(directory(root, textField(input.operation_id, 'operation_id')), 'utf8')) }
 function receipt(root: string, op: Operation) {
@@ -184,7 +185,7 @@ function prepare(root: string, input: Input) {
   return { ...receipt(root, op), preview: rows.map(row => ({ path: row.path, before_sha256: row.before?.sha256 ?? null, content: row.after?.text ?? null })),
     apply_input: { operation_id: op.operation_id, expected_plan_sha256: op.plan_sha256 }, limitations: ['预览不修改文档；动态消费者须先由助手核对。执行后可按原 operation_id 查询或恢复。'] }
 }
-function write(root: string, path: string, file: File | null) { const full = dataPath(root, path); if (file) atomicWrite(full, file.text, file.mode); else rmSync(full) }
+function write(root: string, path: string, file: File | null) { const full = dataPath(root, path); if (file) atomicWrite(root, full, file.text, file.mode); else rmSync(full) }
 function recover(root: string, op: Operation) {
   for (const row of op.rows) {
     const current = fileAt(root, row.path)

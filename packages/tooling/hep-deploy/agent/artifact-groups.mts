@@ -1,8 +1,9 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
-import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { dirname, posix, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { chmodSync, closeSync, constants, copyFileSync, fstatSync, linkSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { posix, resolve } from 'node:path'
 import { workspaceLocalRelativePath } from '../../../host/hep-context/contracts/paths.ts'
+import { ensurePublicationParent, publishStagedFile, withPublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { dataPath } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { assertAssetPath } from '../../../host/hep-assets/contracts/candidate-files.ts'
@@ -102,20 +103,27 @@ export function businessArtifacts(candidate: string, dataRoot: string): Readonly
   return files
 }
 
-export function copyBusinessArtifact(artifact: LockedBusinessArtifact, source: string, target: string, mode: number): void {
-  if (inspectBusinessArtifact(target, artifact)) return
-  mkdirSync(dirname(target), { recursive: true })
-  const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`
+function stageBusinessArtifact(artifact: LockedBusinessArtifact, source: string, temporary: string, mode: number) {
+  const fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    copyFileSync(source, temporary, constants.COPYFILE_EXCL)
+    if (!fstatSync(fd).isFile()) throw new Error('业务制品来源须为普通文件：' + source)
+    copyFileSync('/proc/self/fd/' + fd, temporary, constants.COPYFILE_EXCL)
     verifyDigest(temporary, artifact)
     chmodSync(temporary, mode)
-    try { linkSync(temporary, target) }
+  } finally { closeSync(fd) }
+}
+
+export function copyBusinessArtifact(artifact: LockedBusinessArtifact, source: string, target: string, mode: number,
+  staging: string, owner?: string): void {
+  if (inspectBusinessArtifact(target, artifact)) return
+  ensurePublicationParent(target, owner)
+  publishStagedFile(staging, target, temporary => stageBusinessArtifact(artifact, source, temporary, mode), (temporary, destination) => {
+    try { linkSync(temporary, destination) }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !regularFile(target)) throw error
-      verifyDigest(target, artifact)
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !regularFile(destination)) throw error
+      verifyDigest(destination, artifact)
     }
-  } finally { rmSync(temporary, { force: true }) }
+  })
 }
 
 export function syncBusinessArtifacts(dataRoot: string, selector: string, mode: 'publish' | 'prepare') {
@@ -124,10 +132,14 @@ export function syncBusinessArtifacts(dataRoot: string, selector: string, mode: 
   const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const entries = verifiedArtifacts(candidate, dataRoot)
   if (!entries.length) throw new Error('当前智能体没有业务制品组声明')
-  return entries.map(({ artifact, object, inline, stored, sourcePath }) => {
-    const target = mode === 'publish' ? object : artifact.inline
-    const present = mode === 'publish' ? stored : inline
-    if (!present) copyBusinessArtifact(artifact, sourcePath, target, mode === 'publish' ? 0o400 : 0o644)
-    return { path: artifact.path, sha256: artifact.sha256, target }
+  const publish = mode === 'publish'
+  const files = entries.map(({ artifact, object, stored, inline, sourcePath }) => ({
+    artifact, target: publish ? object : artifact.inline, present: publish ? stored : inline, sourcePath,
+  }))
+  if (files.some(file => !file.present)) withPublicationScratch(dataRoot, staging => {
+    for (const { artifact, target, present, sourcePath } of files) {
+      if (!present) copyBusinessArtifact(artifact, sourcePath, target, publish ? 0o400 : 0o644, staging, dataRoot)
+    }
   })
+  return files.map(({ artifact, target }) => ({ path: artifact.path, sha256: artifact.sha256, target }))
 }

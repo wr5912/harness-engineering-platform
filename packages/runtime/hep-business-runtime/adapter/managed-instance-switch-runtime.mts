@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -122,17 +122,12 @@ export function migrateSwitchFallbackVolume(target: SwitchTarget, previous: unkn
   compose.volumes[volume] = { ...definition, name: fallbackVolumeReference }
   const original = lstatSync(target.file)
   if (!original.isFile()) throw new Error('Compose 必须为已登记的实体文件')
-  const temporary = target.file + '.image-switch-' + randomBytes(12).toString('hex')
-  try {
-    atomicWrite(temporary, yaml.dump(compose, { noRefs: true }), original.mode & 0o777)
-    if (process.geteuid?.() === 0) chownSync(temporary, original.uid, original.gid)
-    renameSync(temporary, target.file)
-  } finally { rmSync(temporary, { force: true }) }
+  atomicWrite(target.dataRoot, target.file, yaml.dump(compose, { noRefs: true }), original.mode & 0o777)
 }
 
 export function writeSwitchedRegistration(registry: InstanceRegistry, directory: string, manifest: Json) {
   if (registry.postgres) registry.write(directory, manifest)
-  else atomicWrite(join(directory, 'instance.json'), instanceFileText(manifest))
+  else atomicWrite(registry.data, join(directory, 'instance.json'), instanceFileText(manifest))
 }
 
 function inspected(operation: 'source', target: SwitchTarget, contract: Json): ReturnType<typeof sourceAssets>
@@ -154,7 +149,7 @@ export function prepareManagedAssetExpectation(target: SwitchTarget, contract: J
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('资产装载目录必须为已登记的实体目录')
   mkdirSync(path, { recursive: true })
   chmodSync(path, 0o755)
-  atomicWrite(join(path, 'expected.json'), JSON.stringify(expected), 0o644)
+  atomicWrite(target.dataRoot, join(path, 'expected.json'), JSON.stringify(expected), 0o644)
   return expected
 }
 

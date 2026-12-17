@@ -153,7 +153,7 @@ const owned = (path: string) => { if (process.getuid?.() === 0) chownSync(path, 
 const write = (path: string, value: unknown, mode?: number) => {
   const body = JSON.stringify(value, null, 2) + '\n'
   if (mode === undefined) writeFileSync(path, body, { mode: 0o644 })
-  else atomicWrite(path, body, mode)
+  else atomicWrite(registry.data, path, body, mode)
   owned(path)
 }
 const writeRegistration = (value: JsonRecord, expected?: string) => {
@@ -172,7 +172,7 @@ function reportGeneration(value: JsonRecord, report: JsonRecord, releaseTask?: (
   const path = join(target, 'sdk-result.json')
   const previous = lstatSync(path, { throwIfNoEntry: false })
   if (previous && !previous.isFile()) throw new Error('SDK 结果文件不是普通文件，未发布成功回执')
-  atomicWrite(path, JSON.stringify(report, null, 2) + '\n', previous ? previous.mode & 0o777 : 0o644)
+  atomicWrite(registry.data, path, JSON.stringify(report, null, 2) + '\n', previous ? previous.mode & 0o777 : 0o644)
   owned(path)
   if (!postgres) writeRegistration(value, operationId)
   return true

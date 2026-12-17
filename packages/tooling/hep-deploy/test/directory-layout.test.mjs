@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import {
   allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, initInstanceWorkspace,
@@ -12,6 +14,9 @@ import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runti
 import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, inspectTemporaryRegistration, trackGcDirectory } from '../layout/temporary-gc.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
 import { pack } from '../pack.mts'
+import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
+import { publishStagedFile, withPublicationScratch, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
@@ -43,6 +48,70 @@ test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => 
   assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
   symlinkSync(join(root, contract.repositories.business), manager)
   assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
+})
+
+test('原子写入和制品复制只在数据仓登记暂存，目标目录仅收到正式文件', async t => {
+  const root = workspace(t)
+  const data = join(root, contract.repositories.data)
+  const parent = ensureDirectory(root, contract.repositories.data + '/config')
+  const work = ensureDirectory(root, contract.repositories.data + '/.tmp/work')
+  const paths = new Set(), commands = new Set()
+  const destination = watch(parent, (_event, path) => paths.add(path))
+  const staging = watch(work, (_event, path) => commands.add(path))
+  t.after(() => { destination.close(); staging.close() })
+  const settings = join(parent, 'fixture.json')
+  atomicWrite(data, settings, '{"test":1}', 0o640)
+  atomicWrite(data, settings, '{"test":2}')
+  assert.equal(readFileSync(settings, 'utf8'), '{"test":2}')
+  assert.equal(lstatSync(settings).mode & 0o777, 0o640)
+  const body = Buffer.from('本地合成制品')
+  const artifact = { path: 'fixture.bin', inline: settings, sha256: createHash('sha256').update(body).digest('hex') }
+  const downloaded = join(parent, 'fixture.bin')
+  withPublicationScratch(data, scratch => {
+    const record = inspectTemporaryRegistration(root, relative(root, scratch))
+    assert.deepEqual(record.command, { pid: process.pid, running: true })
+    const source = join(scratch, 'source')
+    writeFileSync(source, body)
+    assert.throws(() => copyBusinessArtifact({ ...artifact, sha256: '0'.repeat(64) }, source,
+      downloaded, 0o400, scratch, data), /摘要不符/)
+    assert.equal(existsSync(downloaded), false)
+    copyBusinessArtifact(artifact, source, downloaded, 0o400, scratch, data)
+    copyBusinessArtifact(artifact, source, downloaded, 0o400, scratch, data)
+  })
+  assert.deepEqual(readFileSync(downloaded), body)
+  assert.equal(lstatSync(downloaded).nlink, 1)
+  assert.equal(lstatSync(downloaded).mode & 0o777, 0o400)
+  assert.deepEqual(readdirSync(work), [])
+  await delay(70)
+  assert.deepEqual([...paths].sort(), ['fixture.bin', 'fixture.json'])
+  assert.equal(commands.size, 3)
+  assert([...commands].every(name => name.startsWith('operation-command-')))
+})
+
+test('同盘原子发布拒绝符号链接、跨盘及并发抢先占用', t => {
+  const root = workspace(t)
+  const data = join(root, contract.repositories.data)
+  const config = ensureDirectory(root, contract.repositories.data + '/config')
+  const target = join(config, 'settings.json')
+  assert.throws(() => writeMigrationFile(data, target, '本次内容', 0o600, true, () => {
+    writeFileSync(target, '另一进程的内容', { flag: 'wx' })
+  }), { code: 'EEXIST' })
+  assert.equal(readFileSync(target, 'utf8'), '另一进程的内容')
+  const alias = join(config, 'alias.json')
+  symlinkSync(target, alias)
+  assert.throws(() => atomicWrite(data, alias, '无效覆盖'), /单链接普通文件/)
+  assert.equal(readFileSync(target, 'utf8'), '另一进程的内容')
+  const rogue = join(data, 'unregistered', 'output.json')
+  assert.throws(() => atomicWrite(data, rogue, '无效目录'), /目录未在工作区合同登记/)
+  assert.equal(existsSync(join(data, 'unregistered')), false)
+  mkdirSync(join(data, 'unregistered'))
+  assert.throws(() => atomicWrite(data, rogue, '无效目录'), /目录未在工作区合同登记/)
+  assert.equal(existsSync(rogue), false)
+  withPublicationScratch(data, scratch => {
+    assert.notEqual(statSync(scratch).dev, statSync('/proc').dev)
+    assert.throws(() => publishStagedFile(scratch, '/proc/hep-fixture', () => assert.fail(), () => assert.fail()), /同一文件系统/)
+  })
+  assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
 })
 
 test('开发平台的真实管理挂载隐藏控制仓 Git，仍可按五仓合同创建暂存', t => {

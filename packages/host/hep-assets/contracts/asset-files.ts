@@ -1,19 +1,24 @@
-import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, type Stats } from 'node:fs'
+import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { join, relative, resolve, sep } from 'node:path'
 import { AssetOperationError } from './asset-error.ts'
 
 export const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 
-export function atomicWrite(file: string, body: string | Buffer, desiredMode?: number) {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}.tmp`
-  const mode = desiredMode ?? (existsSync(file) ? lstatSync(file).mode & 0o777 : undefined)
-  try {
-    writeFileSync(tmp, body, { flag: 'wx', mode })
-    if (mode !== undefined) chmodSync(tmp, mode)
-    renameSync(tmp, file)
-  } finally { rmSync(tmp, { force: true }) }
+function verifyPublication(file: string, anchored: string, previous: Stats) {
+  const latest = lstatSync(anchored, { throwIfNoEntry: false })
+  if (!latest?.isFile() || latest.nlink !== 1 || latest.dev !== previous.dev || latest.ino !== previous.ino
+    || latest.ctimeMs !== previous.ctimeMs) throw new Error('发布文件已发生变化：' + file)
+}
+
+export function atomicWrite(root: string, file: string, body: string | Buffer, desiredMode?: number) {
+  ensurePublicationParent(file, root)
+  const previous = lstatSync(file, { throwIfNoEntry: false })
+  if (previous && (!previous.isFile() || previous.nlink !== 1)) throw new Error('发布目标须为单链接普通文件：' + file)
+  const mode = desiredMode ?? (previous ? previous.mode & 0o777 : 0o666 & ~process.umask())
+  writeMigrationFile(root, file, body, mode, !previous,
+    previous ? target => verifyPublication(file, target, previous) : undefined, previous)
 }
 
 export function dataPath(root: string, path: string): string {

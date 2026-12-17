@@ -69,7 +69,7 @@ function firewallRecorder(dataRoot?: string) {
     const previous = rules.find(entry => firewallRuleIdentity(entry) === firewallRuleIdentity(rule))
     if (previous) previous.added ||= rule.added
     else rules.push(rule)
-    atomicWrite(deploymentFirewallPath(dataRoot), JSON.stringify({ schemaVersion: 1, rules }, null, 2) + '\n', 0o600)
+    atomicWrite(dataRoot, deploymentFirewallPath(dataRoot), JSON.stringify({ schemaVersion: 1, rules }, null, 2) + '\n', 0o600)
   }
 }
 

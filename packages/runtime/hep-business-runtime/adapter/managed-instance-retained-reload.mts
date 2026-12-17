@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
+import { allocatePublicationScratch, ensurePublicationParent, withPublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
 import { inspectAssets } from './instance-assets.mts'
 import { digest, type AssetFile } from './instance-assets.ts'
@@ -148,17 +149,18 @@ function existingEnvironment(program: string, setup: Plan) {
 
 function stageMount(setup: Plan) {
   const retained = setup.plan.retained_managed, parent = dirname(retained.host)
+  const { dataRoot } = setup.snapshot.target
   const info = stat(parent)
   if (info && (!info.isDirectory() || !scoped(parent))) throw new Error('保留资产目录不能为符号链接；未复启实例')
   if (stat(retained.host)) return
-  mkdirSync(parent, { recursive: true, mode: 0o755 })
-  const stage = mkdtempSync(join(parent, '.preflight-'))
-  try {
+  ensurePublicationParent(retained.host, dataRoot)
+  withPublicationScratch(dataRoot, stage => {
+    if (statSync(stage).dev !== statSync(parent).dev) throw new Error('保留资产与暂存须位于同一文件系统')
     const candidate = join(stage, 'candidate')
     retainedManaged({ ...setup.spec, destination: candidate })
     if (!scoped(parent) || stat(retained.host)) throw new Error('保留目录在预检期间出现冲突；未复启实例')
     renameSync(candidate, retained.host)
-  } finally { rmSync(stage, { recursive: true, force: true }) }
+  })
 }
 
 function verifyOverlay(setup: Plan, snapshot: Snapshot) {
@@ -184,9 +186,9 @@ async function compareCompose(setup: Plan, environment: NodeJS.ProcessEnv, signa
       throw new Error('无法展开原 Compose 或本次预览；未复启实例')
     }
   }
-  const original = await normalize(target.file), stage = mkdtempSync(join(target.directory, '.retained-reload-'))
+  const original = await normalize(target.file), stage = allocatePublicationScratch(target.dataRoot)
   try {
-    const file = join(stage, 'compose.yaml')
+    const file = join(stage.path, 'retained-reload.compose.yaml')
     writeFileSync(file, setup.rendered, { flag: 'wx', mode: 0o600 })
     const prospective = await normalize(file)
     const volumes: Json[] = prospective.services?.dsh?.volumes
@@ -197,7 +199,7 @@ async function compareCompose(setup: Plan, environment: NodeJS.ProcessEnv, signa
     }
     prospective.services.dsh.volumes = volumes.filter(mount => mount.target !== destination)
     if (!isDeepStrictEqual(original, prospective)) throw new Error('展开的 Compose 还有其他变化；未复启实例')
-  } finally { rmSync(stage, { recursive: true, force: true }) }
+  } finally { stage.close() }
 }
 
 function requireOwnedAttempt(registry: InstanceRegistry, setup: Plan, attempt: Json) {
@@ -236,8 +238,8 @@ async function dispatchRetained(registry: InstanceRegistry, setup: Plan, previou
   let dispatched = false
   try {
     writeSwitchedRegistration(registry, target.directory, prepared)
-    atomicWrite(setup.expectedPath, JSON.stringify(expected))
-    atomicWrite(target.file, setup.rendered)
+    atomicWrite(target.dataRoot, setup.expectedPath, JSON.stringify(expected))
+    atomicWrite(target.dataRoot, target.file, setup.rendered)
     signal.throwIfAborted()
     dispatched = true
     await captureCompose({ ...target, environment }, ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--force-recreate', 'dsh'],
@@ -250,8 +252,8 @@ async function dispatchRetained(registry: InstanceRegistry, setup: Plan, previou
       retained_managed: retained, deferred_paths: setup.plan.deferred_paths, asset_status: status }
   } catch (error) {
     if (!dispatched) {
-      atomicWrite(setup.expectedPath, setup.expectation)
-      atomicWrite(target.file, setup.original)
+      atomicWrite(target.dataRoot, setup.expectedPath, setup.expectation)
+      atomicWrite(target.dataRoot, target.file, setup.original)
       if (!isDeepStrictEqual(registry.read(target.directory), manifest)) {
         requireOwnedAttempt(registry, setup, attempt)
         writeSwitchedRegistration(registry, target.directory, manifest)

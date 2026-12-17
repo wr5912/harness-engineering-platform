@@ -6,7 +6,7 @@ import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { managedRuntimeFileRoot } from './instance-assets.ts'
 import type { JsonMap } from './run-record-files.mts'
 
-export function prepareManagedLaunchPresets(program: string, contract: JsonMap, policy: JsonMap, directory: string, {
+export function prepareManagedLaunchPresets(program: string, dataRoot: string, contract: JsonMap, policy: JsonMap, directory: string, {
   persistRuntime = true,
 }: { persistRuntime?: boolean } = {}) {
   const { harness_runtime: runtime, candidate_source_root: candidate } = contract
@@ -26,6 +26,6 @@ export function prepareManagedLaunchPresets(program: string, contract: JsonMap, 
   const effective = { ...runtime, ...(bindings ? { model_bindings: bindings } : {}) }
   if (state) rmSync(presets, { recursive: true })
   projectHarnessPresets(candidate, presets, effective)
-  if (persistRuntime) atomicWrite(join(generated, 'harness-runtime.json'), JSON.stringify(effective))
+  if (persistRuntime) atomicWrite(dataRoot, join(generated, 'harness-runtime.json'), JSON.stringify(effective))
   return presets
 }

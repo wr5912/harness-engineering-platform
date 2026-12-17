@@ -1,11 +1,11 @@
 import { defaultProgramRoot, workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
-import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
 import { redactText } from '@harness-engineering-platform/hep-context/redaction'
+import { dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 
 type Draft = { rel: string; content: string | Buffer | null }
@@ -43,9 +43,11 @@ export async function validateAssetSyntax(changes: Draft[], signal?: AbortSignal
   try {
     for (const draft of javascript) {
       cancelled()
-      atomicWrite(join(temporary, draft.rel), draft.content)
+      const path = dataPath(temporary, draft.rel)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, draft.content, { mode: 0o600 })
       try {
-        await promisify(execFile)(process.execPath, ['--check', join(temporary, draft.rel)], {
+        await promisify(execFile)(process.execPath, ['--check', path], {
           cwd: temporary, env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 20_000, signal,
         })
       } catch (error) {

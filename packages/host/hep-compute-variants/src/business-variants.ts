@@ -3,10 +3,9 @@ import { join, resolve } from 'node:path'
 import { load } from 'js-yaml'
 import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID, businessIdentity, businessIdentityPath, businessSelector } from '@harness-engineering-platform/hep-assets/business-identity'
 import { businessDetail, harnessSource } from '@harness-engineering-platform/hep-assets/source'
-import { dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
+import { atomicWrite, dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
 import { readBusinessAssetContract, validateBusinessAsset, validateBusinessHarness } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
-import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
 import { openConfigLock, tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { activeAgents, businessVariantDeclarations, commit, recordPath, recordRelative, variantDeclarationReader, view,
@@ -71,11 +70,11 @@ export function withVariantWrite<T>(root: string, agent: string, write: (reposit
   } finally { closeSync(descriptor) }
 }
 
-function writeDeclaration(repository: string, value: Declaration) {
+function writeDeclaration(root: string, repository: string, value: Declaration) {
   const path = recordPath(repository, value.agent_id, value.id)
   validateBusinessAsset(readBusinessAssetContract(repository), 'variantRegistration', value, path)
   const raw = JSON.stringify(value, null, 2) + '\n'
-  atomicWrite(path, raw)
+  atomicWrite(root, path, raw)
   return view(value, raw)
 }
 
@@ -136,9 +135,9 @@ function checkedRegistration(root: string, repository: string, input: ReturnType
   if (businessDetail(root, parentSource).digest === businessDetail(root, fixedSource).digest) invalid('父版和变体的业务资产内容相同')
 }
 
-function saveRegistration(repository: string, input: ReturnType<typeof registrationInput>) {
+function saveRegistration(root: string, repository: string, input: ReturnType<typeof registrationInput>) {
   const { agent, id, fixed, parent, variantName, computeTier } = input
-  return writeDeclaration(repository, { schema_version: 1, id, agent_id: agent, variant_name: variantName, compute_tier: computeTier,
+  return writeDeclaration(root, repository, { schema_version: 1, id, agent_id: agent, variant_name: variantName, compute_tier: computeTier,
     source_commit: fixed, parent_commit: parent })
 }
 
@@ -148,7 +147,7 @@ export async function registerBusinessVariant(root: string, request: Fields, ver
   const existing = withVariantWrite(root, agent, repository => checkedRegistration(root, repository, input))
   if (!existing) await verify(businessSelector({ id: agent, variantId: id, tag: fixed }))
   return withVariantWrite(root, agent, repository => {
-    const saved = checkedRegistration(root, repository, input) ?? saveRegistration(repository, input)
+    const saved = checkedRegistration(root, repository, input) ?? saveRegistration(root, repository, input)
     commitBusinessVariantRegistration(repository, saved)
     return saved
   })
@@ -156,7 +155,7 @@ export async function registerBusinessVariant(root: string, request: Fields, ver
 
 export function registerPreparedBusinessVariant(root: string, repository: string, request: Fields) {
   const input = registrationInput(request)
-  return checkedRegistration(root, repository, input, true) ?? saveRegistration(repository, input)
+  return checkedRegistration(root, repository, input, true) ?? saveRegistration(root, repository, input)
 }
 
 export function renameBusinessVariant(root: string, request: Fields) {
@@ -169,7 +168,7 @@ export function renameBusinessVariant(root: string, request: Fields) {
     if (!current) throw new AssetOperationError('not_found', '变体不存在，请刷新列表')
     if (current.revision !== request.expected_revision) throw new AssetOperationError('conflict', '变体记录已变化，请重新核对')
     if (current.variant_name === variantName) return current
-    return writeDeclaration(repository, { schema_version: 1, id, agent_id: agent, variant_name: variantName, compute_tier: current.compute_tier,
+    return writeDeclaration(root, repository, { schema_version: 1, id, agent_id: agent, variant_name: variantName, compute_tier: current.compute_tier,
       source_commit: current.source_commit, parent_commit: current.parent_commit })
   })
 }

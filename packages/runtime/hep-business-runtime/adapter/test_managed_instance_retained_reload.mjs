@@ -67,7 +67,7 @@ else if (args[0] === 'inspect') {
 } else if (args[0] === 'compose') {
   if (args.includes('config')) {
     const value = configured()
-    if (fixtureCase === 'compose-drift' && args[args.indexOf('-f') + 1].includes('.retained-reload-')) value.services.dsh.image = 'unrelated-image'
+    if (fixtureCase === 'compose-drift' && args[args.indexOf('-f') + 1].endsWith('/retained-reload.compose.yaml')) value.services.dsh.image = 'unrelated-image'
     console.log(JSON.stringify(value))
   } else if (args.includes('up') && args.includes('--no-deps') && args.includes('--no-build') && args.includes('--force-recreate')) {
     if (fixtureCase === 'dispatch-fail') process.exit(65)
@@ -217,6 +217,7 @@ test('正式 hep 外壳在 Python 不可用时只读返回相同的保留计划'
   const cli = new URL('../../../tooling/hep-deploy/platform-support/hep', import.meta.url)
   const result = spawnSync(cli.pathname, ['instance', '--repo', f.dataRoot, 'reload', name, '--retain-loaded-managed', f.retainedSource, '--dry-run'],
     { cwd: f.root, timeout: 20_000, encoding: 'utf8', env: { ...process.env, HEP_NODE: process.execPath,
+      HARNESS_PROGRAM_ROOT: new URL('../../../../', import.meta.url).pathname,
       HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: unavailable, HARNESS_PYTHON: unavailable } })
   assert.equal(result.status, 0, result.error?.message ?? result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), expected)

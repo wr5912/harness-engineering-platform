@@ -60,7 +60,7 @@ function projectWorkingDirectory(root: string, contract: Json, directory: string
   const origin = originFile ? adoptWorkspaceOrigin(contract, originPath, seed, current) : undefined
   const projection = existing ? origin : { agent_id: contract.agent_id, candidate_source_root: contract.candidate_source_root, project_path: seed }
   if (!originFile || !isDeepStrictEqual(JSON.parse(readFileSync(originPath, 'utf8')), projection)) {
-    atomicWrite(originPath, JSON.stringify(projection), 0o600)
+    atomicWrite(root, originPath, JSON.stringify(projection), 0o600)
   }
   if (!existing) initializeManagedWorkspace(workspace, contract.candidate_source_root, seed, root)
   return workspace
@@ -78,7 +78,7 @@ export function prepareManagedSdkProjection(program: string, root: string, direc
     })
     : {}
   const project = nativeWorkspace ? projection.project_workspace_host : projectWorkingDirectory(root, contract, directory, current)
-  const presets = nativeWorkspace ? projection.runtime_presets_host : prepareManagedLaunchPresets(program, contract, contract.model_policy ?? {}, directory)
+  const presets = nativeWorkspace ? projection.runtime_presets_host : prepareManagedLaunchPresets(program, root, contract, contract.model_policy ?? {}, directory)
   const unavailable = optional.filter(plugin => plugin.reason).map(plugin => plugin.path)
   const patch = unavailable.length ? disableUnavailablePlugins(
     contract.native_home?.patch_host ?? join(contract.managed, contract.patch.slice('/opt/dsh-managed/'.length)), contract.patch,

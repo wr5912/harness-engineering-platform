@@ -1,8 +1,9 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { atomicWrite, dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
-import { createWorkspaceOperation, workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
+import { ensurePublicationParent, withPublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
+import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { resolvePreparedAssetDependencies } from '@harness-engineering-platform/hep-engineering/asset-dependencies'
 import { inspectAssetBuild } from '@harness-engineering-platform/hep-engineering/asset-build'
@@ -36,7 +37,7 @@ function fail(code: string, message: string): never { throw new AssetOperationEr
 
 function requestPath(root: string, id: unknown) {
   if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(id)) fail('invalid_request', '生成请求编号无效')
-  return dataPath(root, workspaceLocalRelativePath('variant-generations', id + '.json'))
+  return dataPath(root, workspaceLocalRelativePath('artifacts', 'variant-generations', id + '.json'))
 }
 
 function stored(root: string, id: unknown): Generation | undefined {
@@ -46,7 +47,7 @@ function stored(root: string, id: unknown): Generation | undefined {
 }
 
 function save(root: string, generation: Generation) {
-  atomicWrite(requestPath(root, generation.request_id), JSON.stringify(generation) + '\n', 0o600)
+  atomicWrite(root, requestPath(root, generation.request_id), JSON.stringify(generation) + '\n', 0o600)
 }
 
 function targetOf(value: Generation) { return { id: value.agent_id, variantId: value.variant_id } }
@@ -80,9 +81,10 @@ function seedDraft(root: string, target: string, parent: ReturnType<typeof busin
     if (!lstatSync(target).isDirectory() || !existsSync(dataPath(target, 'harness.yaml'))) fail('conflict', '目标目录已有其他内容')
     return
   }
-  mkdirSync(dirname(target), { recursive: true })
-  const staging = createWorkspaceOperation(root, 'variant-draft', dirname(target))
-  try {
+  ensurePublicationParent(target, root)
+  withPublicationScratch(root, scratch => {
+    const staging = dataPath(scratch, 'draft')
+    mkdirSync(staging, { mode: 0o700 })
     for (const part of parent.files) {
       const from = dataPath(parent.path, part), to = dataPath(staging, part)
       mkdirSync(dirname(to), { recursive: true })
@@ -90,7 +92,7 @@ function seedDraft(root: string, target: string, parent: ReturnType<typeof busin
       chmodSync(to, lstatSync(from).mode & 0o777)
     }
     renameSync(staging, target)
-  } finally { rmSync(staging, { recursive: true, force: true }) }
+  })
 }
 
 export function variantGenerationInput(context: Fields, requestId: string) {

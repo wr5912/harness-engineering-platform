@@ -136,7 +136,7 @@ function publishBundle(dataRoot: string, root: string, entries: FileEntry[], sou
       let parent = stage
       for (const name of parents) { parent = join(parent, name); mkdirSync(parent, { recursive: true }); chmodSync(parent, 0o755) }
       if (entry.type === 'symlink') symlinkSync(imageModules, target)
-      else copyBusinessArtifact({ path: entry.path, inline: target, sha256: entry.sha256! }, sources.get(entry.path)!, target, 0o644)
+      else copyBusinessArtifact({ path: entry.path, inline: target, sha256: entry.sha256! }, sources.get(entry.path)!, target, 0o644, stage)
     }
     chmodSync(stage, 0o755)
     verify(stage)
