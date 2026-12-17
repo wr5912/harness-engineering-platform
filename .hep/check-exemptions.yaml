@@ -1,9 +1,4 @@
 - id: C-REV-01
-  path: packages/tooling/hep-deploy/platform-support/plugin/src/business-control/gateway.ts
-  reason: 原生日程试点复用签名控制入口，签名信封与匿名实例校验增加一处嵌套。保留拒绝顺序，限期与现有控制入口复杂度一起复核。
-  expires: '2026-12-15'
-
-- id: C-REV-01
   path: packages/tooling/hep-deploy/platform-support/plugin/src/workflows/graph.ts
   reason: 现役旧 H05 SDK 读取旧顺序图，保留原件至制品切换。
   expires: '2026-12-24'
