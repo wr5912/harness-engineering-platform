@@ -1,7 +1,7 @@
 /** 为一次 SDK 应用执行生成无业务监听端口的标准容器。 */
 import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chownSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,7 @@ import { InstanceRegistry } from './evaluation-workspace.mts'
 import { spawnCompose } from './instance-execution.mts'
 import { projectSdkControl } from './sdk-control-profile.mts'
 import { observeSdkContainer, sdkExecutionStatus } from './sdk-instance-state.mts'
+import { projectProfileBundles } from './profile-compat.mts'
 import { isSdkDirectoryRead, issueSdkDirectoryTask, sdkTaskIdentity, type SdkInput } from './sdk-task.mts'
 import { readManagedSdkTextRelease, verifySdkControlProjection } from './sdk-managed-control.mts'
 
@@ -49,6 +50,9 @@ function validateRuntimePlan(plan: JsonRecord) {
     contract.managed, contract.candidate_source_root ?? contract.candidate_root, plan.modelRuntime]
   if (!paths.every(absolutePath) || typeof identity.image_id !== 'string' || !identity.image_id || typeof plan.modelPatch !== 'string') {
     throw new Error('SDK 启动计划缺少运行材料或镜像')
+  }
+  if (contract.harness_schema_version === '3.0' && !absolutePath(contract.native_home?.profile_seed)) {
+    throw new Error('v4.4 SDK 启动计划缺少原生 Profile 模板')
   }
 }
 
@@ -103,12 +107,14 @@ if (!object(input)) throw new Error('SDK 启动计划缺少已核验的输入')
 const control = launch.sdkControl && await verifySdkControlProjection(launch.sdkControl, manifest.asset_root, name, operationId,
   manifest.business_control.sdk_control_bundle)
 const selectedWorkspace = nativeWorkspace ? '/work/project' : '/work/harness/workspace'
+if (nativeWorkspace && cwd !== selectedWorkspace) throw new Error('v4.4 SDK 必须从 /work/project 执行')
 if (control && manifest.business_control.provider_bindings.accessAuthorization && cwd !== selectedWorkspace) {
   throw new Error('受控 SDK 文本仅支持固定只读工作区')
 }
 if (control && isSdkDirectoryRead(input)) throw new Error('受控 SDK 尚未装配目录操作授权')
 const task = isSdkDirectoryRead(input) ? directoryTask() : undefined
 const taskIdentity = task && sdkTaskIdentity(task)
+const readOnlyWorkspace = nativeWorkspace && Boolean(task || (control && manifest.business_control.provider_bindings.accessAuthorization))
 function directoryTask() {
   const accessPath = join(manifest.asset_root, 'config', 'business-access.json')
   if (existsSync(accessPath)) {
@@ -171,12 +177,25 @@ for (const directory of [target, runtime, home, join(home, 'profiles'), join(hom
 }
 // Profile 是可复现来源，用户的持久设置不随每次调用覆盖。
 const profileManifest = join(home, 'profiles/sdk/package.json')
+const existingManifest = lstatSync(profileManifest, { throwIfNoEntry: false })
+if (existingManifest && !existingManifest.isFile()) throw new Error('SDK Profile 清单必须是普通文件')
 copyFileSync(contract.profile_manifest, profileManifest); owned(profileManifest)
+if (nativeWorkspace) {
+  const settings = join(home, 'profiles/sdk/cordis.patch.yml')
+  const existing = lstatSync(settings, { throwIfNoEntry: false })
+  if (!existing) {
+    copyFileSync(native.profile_seed, settings, constants.COPYFILE_EXCL)
+    owned(settings)
+  } else if (!existing.isFile()) throw new Error('SDK Profile 的现场 Patch 必须是普通文件')
+}
 write(join(runtime, 'input.json'), input, 0o600)
-write(join(runtime, 'preset.patch.json'), [{ insert: [
-  { id: 'legacy-prompt-variables', name: 'file:///opt/dsh-adapter/runtime-compat/index.ts' },
-  { id: 'harness-sdk-preset', name: 'file:///opt/dsh-adapter/sdk-preset.mts', config: { presetId: contract.preset_id } },
-] }])
+write(join(runtime, 'preset.patch.json'), [
+  ...(nativeWorkspace ? [{ id: 'agent-preset-registry', config: { default: contract.preset_id } }] : []),
+  { insert: [
+    { id: 'legacy-prompt-variables', name: 'file:///opt/dsh-adapter/runtime-compat/index.ts' },
+    { id: 'harness-sdk-preset', name: 'file:///opt/dsh-adapter/sdk-preset.mts', config: { presetId: contract.preset_id } },
+  ] },
+])
 const controlProjection = control && projectSdkControl(control, runtime, {
   ...(manifest.business_control.native_mcp_group_ids?.length ? { nativeTools: true } : {}),
   ...(cwd === selectedWorkspace ? { workspace: cwd } : {}),
@@ -199,27 +218,29 @@ const mount = (source: string, target: string, read_only = true) => ({ type: 'bi
 const inputs = ['options.json', 'input.json', 'model.patch.json', 'preset.patch.json']
 const volumes = [mount(adapter, '/opt/dsh-adapter'),
   ...inputs.map(file => mount(join(runtime, file), '/opt/harness-sdk/' + file)),
-  mount(home, '/var/lib/dsh', false), mount(contract.workspace, '/work/harness/workspace'),
-  mount(contract.runtime_presets_host ?? contract.presets, '/opt/dsh-presets'),
-  mount(contract.managed, '/opt/dsh-managed'),
+  mount(home, '/var/lib/dsh', false),
   mount(launch.modelRuntime, '/opt/harness-model-runtime/model-runtime.mjs'),
   mount(contract.candidate_source_root ?? dirname(contract.candidate_root), '/opt/harness-candidate'),
 ]
+if (!nativeWorkspace) volumes.push(mount(contract.workspace, '/work/harness/workspace'),
+  mount(contract.runtime_presets_host ?? contract.presets, '/opt/dsh-presets'), mount(contract.managed, '/opt/dsh-managed'))
 if (native) {
   for (const { source, target } of native.mounts) volumes.push(mount(source, target))
-  volumes.push(mount(contract.profile_manifest, '/var/lib/dsh/profiles/sdk/package.json'))
-  volumes.push(mount(contract.sdk_profile_modules, '/var/lib/dsh/profiles/sdk/node_modules'))
-  if (contract.native_task) volumes.push(mount(contract.native_task, '/work/task'))
-} else {
-  volumes.push(mount(contract.workspace, '/work/harness/workspace'),
-    mount(contract.runtime_presets_host ?? contract.presets, '/opt/dsh-presets'),
-    mount(contract.managed, '/opt/dsh-managed'))
+  const modules = nativeWorkspace
+    ? projectProfileBundles(contract.profile_manifest, join(runtime, 'profile-compat', 'modules'), native.bundle).directory
+    : contract.sdk_profile_modules
+  if (!absolutePath(modules)) throw new Error('原生 SDK 缺少 Profile 依赖投影')
+  volumes.push(mount(modules, '/var/lib/dsh/profiles/sdk/node_modules'))
+  if (nativeWorkspace) {
+    if (contract.runtime_presets_host) volumes.push(mount(contract.runtime_presets_host, native.bundle + '/presets'))
+    if (contract.managed_source) volumes.push(mount(contract.managed, native.bundle + '/plugins'))
+  } else volumes.push(mount(contract.profile_manifest, '/var/lib/dsh/profiles/sdk/package.json'))
+  if (!nativeWorkspace && contract.native_task) volumes.push(mount(contract.native_task, '/work/task'))
 }
 if (contract.harness_runtime) volumes.push(mount(launch.modelBinding, '/opt/harness-model-runtime/model-binding-runtime.mjs'))
 if (contract.runtime_managed_patch) volumes.push(mount(contract.runtime_managed_patch, '/opt/harness-sdk/managed.patch.yml'))
 if (controlProjection) volumes.push(...controlProjection.mounts.map(({ source, target }) => mount(source, target)))
-if (contract.project_workspace_host) volumes.push(mount(contract.project_workspace_host, '/work/project',
-  nativeWorkspace && Boolean(control && manifest.business_control.provider_bindings.accessAuthorization)))
+if (contract.project_workspace_host) volumes.push(mount(contract.project_workspace_host, '/work/project', readOnlyWorkspace))
 if (temporaryGuest) volumes.push(mount(launch.taskTemporaryDirectory, temporaryGuest, false), mount(launch.taskTemporaryDirectory, '/tmp', false))
 for (const dependency of launch.dependencyMounts ?? contract.asset_dependencies?.mounts ?? []) volumes.push(mount(dependency.source, dependency.target))
 const environmentNames: string[] = launch.environmentNames
@@ -235,6 +256,7 @@ const service = runtimeComposeService({
   user: '1000:1000', working_dir: options.cwd, read_only: true,
   ...sdkLaunch('/opt/dsh-adapter', '/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'),
   environment: { DSH_TELEMETRY_DISABLED: '1', HARNESS_SDK_OPTIONS: '/opt/harness-sdk/options.json', HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh',
+    ...(readOnlyWorkspace ? { DSH_PERMISSION_MODE: 'read-only' } : {}),
     ...(temporaryGuest ? { TMPDIR: temporaryGuest, TMP: temporaryGuest, TEMP: temporaryGuest } : {}) },
   secrets: [environmentSecret], volumes,
   tmpfs: [

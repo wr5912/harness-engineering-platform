@@ -158,7 +158,8 @@ export function readModelPolicy(repo: string, agentId: string, policyPath?: stri
   if (business.migrationRequired || !business.default) throw new Error('尚未确认业务智能体统一默认模型，请先在设置 → 模型中配置')
   if (selected != null && !isDeepStrictEqual(selected, business.default)) throw new Error('直连启动只能使用业务统一默认模型；实例另选模型请从平台预览并启动')
   const { provider, model } = business.default
-  return modelPolicy({ agent_id: agentId, allowed: [{ provider, model }], default: business.default, business_model_revision: business.revision }, agentId, 'business-config', manifest)
+  return modelPolicy({ agent_id: agentId, allowed: [{ provider, model }], default: business.default,
+    business_model_revision: business.revision, harness_runtime: contract?.harness_runtime }, agentId, 'business-config', manifest)
 }
 
 export function reviewModelContract(executor?: string | null, reviewMode?: string) {

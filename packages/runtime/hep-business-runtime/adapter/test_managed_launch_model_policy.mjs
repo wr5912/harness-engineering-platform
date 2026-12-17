@@ -125,6 +125,18 @@ test('直连模型只认适配器内置连接或来源明确声明的唯一连�
   assert.throws(() => assertDirectModelAvailable(contract, route(xiaomi)), /--model-policy/)
 })
 
+test('直连 SDK 策略保留固定 Harness 的工作区种子声明', t => {
+  const { repo } = fixture(t)
+  const harnessRuntime = {
+    harness_sha256: hash('fixture-harness'), main_preset: agent,
+    preset_files: { [agent]: `dsh-home/profiles/sdk/harness-bundle/presets/${agent}/agent.cordis.yml` },
+    role_instructions: {}, project_workspace: { path: 'project' },
+  }
+  const policy = readModelPolicy(repo, agent, undefined, { contract: { harness_runtime: harnessRuntime } })
+  assert.deepEqual(policy.harness_runtime, harnessRuntime)
+  assert.deepEqual(policy.default, deepseek)
+})
+
 test('平台策略绑定来源、已确认默认值与修订，拒绝越权插件和含原值的配置', t => {
   const f = fixture(t), raw = f.project(), policy = readModelPolicy(f.repo, agent, f.projection)
   assert.deepEqual([policy.source, policy.credential_refs, policy.manifest_sha256], ['platform', ['DEEPSEEK_API_KEY'], raw.manifest_sha256])

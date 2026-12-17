@@ -35,16 +35,16 @@ const actionOptions = {
   up: ['replace', 'dry-run', 'port', 'host', 'harness-root'],
   ps: ['all'], url: [], logs: ['tail', 'follow'], stop: [], cleanup: [],
   configure: ['config-file', 'mcp-server', 'mcp-url', 'mcp-token'],
-  'sdk-run': ['input-file'], 'sdk-prepare': [], 'sdk-example': [],
+  'sdk-run': ['input-file', 'read-only'], 'sdk-prepare': [], 'sdk-example': [],
 } as const
-const flags = new Set(['replace', 'dry-run', 'all', 'follow'])
+const flags = new Set(['replace', 'dry-run', 'all', 'follow', 'read-only'])
 type Action = keyof typeof actionOptions
 type Args = Record<string, boolean | string | undefined>
 type Launch = StandaloneLaunch & { name: string; seed?: string; arch?: Arch; sdkControlMode?: string; archiveSha256?: string; imageFingerprint?: string }
 type WebStartup = 'pending' | 'failed' | 'ready'
 type SavedLaunch = Launch & { web_startup?: WebStartup }
 type VerifiedSdkAdapter = { record: unknown; directory?: string }
-const help = '用法：./dsh-dev install|up|ps|url|logs|stop|cleanup|configure|sdk-prepare|sdk-run|sdk-example [参数]\n独立智能体首次安装到安装账户的 ~/standalone/<agent_id>'
+const help = '用法：./dsh-dev install|up|ps|url|logs|stop|cleanup|configure|sdk-prepare|sdk-run|sdk-example [参数]\nSDK：./dsh-dev sdk-run --input-file <JSON> [--read-only]\n独立智能体首次安装到安装账户的 ~/standalone/<agent_id>'
 
 function readDeployment(root: string) {
   return parseEnv(readFileSync(join(root, deploymentFile), 'utf8'))
@@ -113,7 +113,8 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
   const arch = config.AGENT_ARCH
   if (arch !== undefined && arch !== 'amd64' && arch !== 'arm64') throw new Error('独立安装的运行架构无效')
-  return { root, name, harness, project, image, arch, owner, host, profile, nativeHome, writable: profile === 'web' || !!seed, seed, offlineKnowledge,
+  const writable = profile === 'web' || (nativeHome?.home === 'dsh-home' ? config.SDK_CONTROL_MODE !== 'local' : Boolean(seed))
+  return { root, name, harness, project, image, arch, owner, host, profile, nativeHome, writable, seed, offlineKnowledge,
     archiveSha256: manifest?.image?.archiveSha256, imageFingerprint: manifest?.image?.fingerprint,
     runtimeAdapterPath: verifyStandaloneRuntimeAdapter(root, manifest?.runtimeAdapterSha256),
     sdkAdapterRecord: manifest?.sdkAdapter, sdkControlMode: config.SDK_CONTROL_MODE,
@@ -548,7 +549,7 @@ async function runOrdinarySdk(launch: Launch, action: Action, request: ReturnTyp
     const composeFile = scratchFile(launch, scratch, 'compose.yaml')
     writeFileSync(composeFile, JSON.stringify(standaloneCompose({ ...launch, sdkInputFile: taskInput, taskTemporaryDirectory: temporary?.path })), { mode: 0o600, flag: 'wx' })
     if (action === 'sdk-example') return await bootstrap(launch, ['sdk-example-json'], { input: JSON.stringify(request), composeFile })
-    await bootstrap(launch, ['sdk-prepare'], { quiet: true })
+    await bootstrap(launch, ['sdk-prepare'], { quiet: true, ...(native ? { composeFile } : {}) })
     const secretFile = join(standaloneHostHome(launch), 'standalone/environment.llm-api-key')
     const environment = existsSync(secretFile) ? JSON.parse(readFileSync(secretFile, 'utf8')) as Record<string, string> : {}
     const secrets = Object.entries(environment)
@@ -563,6 +564,7 @@ async function runOrdinarySdk(launch: Launch, action: Action, request: ReturnTyp
 
 async function sdk(root: string, action: Action, args: Args, input?: string) {
   const source = option(args, 'input-file')
+  const readOnly = args['read-only'] === true
   if (action === 'sdk-run' && !source) throw new Error('sdk-run 需要 --input-file <JSON>')
   const request = source ? readSdkInput(source)
     : action === 'sdk-example' ? parseSdkPromptInput({ input: input || '请介绍你的职责。' }) : undefined
@@ -575,6 +577,8 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
     const { launch, enrollment } = withLock(root, 'instance', () => {
       const selected = readComposeLaunch(root, {}, 'sdk')
       assertLaunchIdentity(selected, saved(root))
+      const native = selected.nativeHome?.home === 'dsh-home'
+      if (readOnly && !native) throw new Error('--read-only 需要 v4.4 的独立 SDK 实例')
       const mode = selected.sdkControlMode
       if (mode !== undefined && mode !== 'local') throw new Error('独立 SDK 控制模式无效')
       const enrollment = getVerifiedStandaloneSdkRegistration(root, {
@@ -582,6 +586,7 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
         sdkAdapterPath: selected.sdkAdapterPath, image: selected.image, uid: selected.uid, gid: selected.gid,
       })
       if (mode === 'local' && !enrollment) throw new Error('独立 SDK 启动要求宿主受控安装登记')
+      if (native && enrollment) selected.writable = false
       return { launch: selected, enrollment }
     })
     const initialize = () => withLock(root, 'instance', () => {
@@ -603,7 +608,8 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
       })
     }
     initialize()
-    return await runOrdinarySdk(launch, action, request)
+    const taskLaunch = readOnly ? { ...launch, writable: false } : launch
+    return await runOrdinarySdk(taskLaunch, action, request)
   } finally {
     if (packageLock !== undefined) closeSync(packageLock)
     closeSync(lock)

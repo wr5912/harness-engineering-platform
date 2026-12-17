@@ -168,6 +168,7 @@ function assertWorkspaceMounts(service, root, readOnly) {
   assert.equal(workspace.length, 1)
   assert.equal(workspace[0].source, join(root, 'project-workspace'))
   assert.equal(workspace[0].read_only, readOnly)
+  assert.equal(service.environment.DSH_PERMISSION_MODE, readOnly ? 'read-only' : 'workspace-write')
   const temporary = service.volumes.filter(({ target }) => target === '/tmp')
   assert.equal(temporary.length, 1)
   const id = basename(temporary[0].source)
@@ -250,6 +251,9 @@ test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式�
   assert.ok(service.volumes.some(volume => volume.target === '/opt/dsh-adapter'
     && volume.source === join(sdk.installed, 'runtime/sdk-adapter') && volume.read_only === true))
   assert.equal(service.ports, undefined)
+  success(sdk.runInstalled(['sdk-run', '--input-file', input, '--read-only']))
+  assertWorkspaceMounts(sdk.launchedService(), sdk.installed, true)
+  assert.equal(readFileSync(join(sdk.installed, 'project-workspace/original.md'), 'utf8'), '业务工作区种子')
   const calls = sdk.calls()
   const lock = openConfigLock(join(sdk.installed, 'state/package-update.lock'))
   try {
@@ -266,14 +270,18 @@ test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式�
   assert.deepEqual(sdk.calls(), calls)
 })
 
-test('独立 SDK 无种子时提供空的只读任务工作区，单次暂存仍可写', async t => {
+test('独立 SDK 无种子时默认装载空的可写工作区，单次只读任务仍可写入暂存', async t => {
   const f = await fixture(t, 'sdk', { seed: false })
   success(f.command(['install']))
   assert.deepEqual(readdirSync(join(f.installed, 'project-workspace')), [])
   const input = join(f.parent, 'input.json')
   writeFileSync(input, JSON.stringify({ input: '读取本次任务资料' }))
   success(f.runInstalled(['sdk-run', '--input-file', input]))
+  assertWorkspaceMounts(f.launchedService(), f.installed, false)
+  success(f.runInstalled(['sdk-run', '--input-file', input, '--read-only']))
   assertWorkspaceMounts(f.launchedService(), f.installed, true)
+  success(f.runInstalled(['sdk-run', '--input-file', input]))
+  assertWorkspaceMounts(f.launchedService(), f.installed, false)
 })
 
 test('Web 和 SDK 安装拒绝旧 DSH 镜像，且未启动 Compose 或写入登记', async t => {
