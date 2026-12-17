@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { appliedPlatformPath, readAppliedPlatform } from '../../../../host/hep-context/contracts/applied-platform.ts'
 import { readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
+import { workspaceScratchDirectory } from '../../../../host/hep-context/contracts/paths.ts'
 import { publishAppliedBinding, writeAppliedPlatform } from '../../profile/applied-platform-prepare.mts'
 import { overlayName, profileSourcesName } from '../../profile/management-projection.mts'
 import { installPathsCliFixture } from '../../../../../apps/cli/tests/fixtures/paths.mts'
+import { initializeTestWorkspace, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
+import mcpMigrationLayout from '../../mcp-migration-layout.json' with { type: 'json' }
 
 const programSource = fileURLToPath(new URL('../../../../../', import.meta.url))
 const sourceLock = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
@@ -22,10 +24,11 @@ const legacyHostPackage = '@harness-engineering-platform/harness-platform'
 const legacyHostDirectory = 'packages/tooling/hep-deploy/platform-support/plugin'
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-applied-platform-'))
+  const root = mkdtempSync(join(workspaceScratchDirectory(programSource, 'work'), 'test-applied-platform-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const program = join(root, 'program'), managerRoot = join(root, 'manager-workspace')
-  const data = join(managerRoot, '数据'), businessRoot = join(managerRoot, 'business-agents')
+  const { program, data, home, managerWorkspace: managerRoot, business: businessRoot } = initializeTestWorkspace(root)
+  const auxiliary = join(root, '.tmp/work/test-launcher-inputs')
+  mkdirSync(auxiliary, { recursive: true })
   const path = appliedPlatformPath(program)
   mkdirSync(dirname(path), { recursive: true })
   mkdirSync(join(data, 'config'), { recursive: true })
@@ -36,7 +39,7 @@ function fixture(t) {
   write('config/assistant-workspace.json', scope)
   const extension = { id: 'fixture-extension', output: join(data, '.hep/state/build-cache/fixture') }
   const binding = { managerRoot, businessRoot, extensions: [extension], generation: 'Frozen-release-01' }
-  return { root, program, data, path, binding, scope, write }
+  return { root, auxiliary, program, data, home, path, binding, scope, write }
 }
 
 test('离线准备生成可读取的已应用启动记录，并保留扩展世代和私有权限', t => {
@@ -88,7 +91,7 @@ test('并行创建、替换和链接冲突保留现有记录并回收暂存文�
   assert.throws(() => publishAppliedBinding(f.program, f.path, binding, original), /保留并行写入/)
   assert.throws(() => publishAppliedBinding(f.program, f.path, binding, null), /保留并行写入/)
   assert.deepEqual(readFileSync(f.path), concurrent)
-  const target = join(f.root, 'outside-binding')
+  const target = join(f.auxiliary, 'outside-binding')
   writeFileSync(target, original)
   rmSync(f.path)
   symlinkSync(target, f.path)
@@ -102,21 +105,31 @@ test('并行创建、替换和链接冲突保留现有记录并回收暂存文�
 
 function launcherFixture(t) {
   const f = fixture(t)
-  const bin = join(f.root, 'bin'), cwd = join(f.root, '任意工作目录')
+  useInstallationFixtureIdentity(f.root)
+  const bin = join(f.auxiliary, 'bin'), cwd = join(f.auxiliary, '任意工作目录')
   const lock = join(f.program, sourceLock), manifest = join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
   const locked = readFileSync(join(programSource, sourceLock))
   const version = JSON.parse(locked).cli_version
   const peer = '@deepseek-ai/dsh-client-connection'
-  const home = join(f.data, '.hep/state/platform-home'), dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm')
-  const dshTrace = join(f.root, 'native-version-probe'), pnpmTrace = join(f.root, 'pnpm-probe')
+  const { home } = f, dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm')
+  const dshTrace = join(f.auxiliary, 'native-version-probe'), pnpmTrace = join(f.auxiliary, 'pnpm-probe')
   for (const directory of [bin, cwd, dirname(lock), dirname(manifest)]) mkdirSync(directory, { recursive: true })
+  for (const [group, name] of [['host', 'hep-context'], ['host', 'hep-mcp'], ['runtime', 'hep-business-runtime']]) {
+    const directory = join(f.program, 'packages', group, name)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: '@harness-engineering-platform/' + name, type: 'module' }))
+  }
+  for (const tool of ['git', 'flock', 'mkdir', 'mktemp']) {
+    const executable = execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim()
+    symlinkSync(executable, join(bin, tool))
+  }
   writeFileSync(lock, locked)
   writeFileSync(join(dirname(manifest), 'catalog.json'), JSON.stringify({ nodes: [], packages: {} }))
   const writePeer = value => writeFileSync(manifest, JSON.stringify({ peerDependencies: { [peer]: value } }))
   writePeer(version)
   writeFileSync(pnpm, '#!/bin/sh\nprintf "%s\\n" "$*" > "$FIXTURE_PNPM_PROBE"\nexit 90\n', { mode: 0o700 })
   const env = {
-    HOME: join(f.root, 'user-home'), PATH: bin, HEP_ROOT: f.program, HEP_DATA_ROOT: f.data,
+    HOME: join(f.auxiliary, 'user-home'), PATH: bin, HEP_ROOT: f.program, HEP_DATA_ROOT: f.data,
     HEP_NODE: process.execPath, HEP_DSH: dsh, HEP_PNPM: pnpm, HEP_OFFLINE: '1',
     FIXTURE_DSH_PROBE: dshTrace, FIXTURE_PNPM_PROBE: pnpmTrace,
   }
@@ -146,9 +159,22 @@ test('首次准备找不到 DSH 时保留空白 HOME 且不执行 pnpm', t => {
   const result = f.prepare()
   assert.equal(result.status, 78, result.stderr)
   assert.match(result.stderr, /统一环境未找到 DSH/)
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(join(f.home, 'profiles/harness-platform')), false)
   assert.equal(existsSync(f.dshTrace), false)
   assert.equal(existsSync(f.pnpmTrace), false)
+})
+
+test('MCP 迁移预演拒绝经过链接的回执目录', t => {
+  const f = withNativeMcpMigration(prepareLauncherFixture(t))
+  const outside = join(f.auxiliary, 'outside-migration'), receipts = join(f.data, '.hep/state/mcp-migrations')
+  mkdirSync(outside)
+  mkdirSync(dirname(receipts), { recursive: true })
+  symlinkSync(outside, receipts)
+  const result = f.migrateMcp('--dry-run')
+  assert.notEqual(result.status, 0, result.stderr || result.stdout)
+  assert.match(result.stderr, /mcp-migrations.*登记目录须为实体目录/u)
+  assert.equal(readlinkSync(receipts), outside)
+  assert.deepEqual(readdirSync(outside), [])
 })
 
 test('空白 HOME 上的启动预检报告真实缺件并保留只读', t => {
@@ -167,7 +193,7 @@ test('空白 HOME 上的启动预检报告真实缺件并保留只读', t => {
   assert.ok(missing.stderr.includes(`H12 ${web.output}`))
   assert.ok(missing.stderr.includes(`Web ${webserver}`))
   assert.equal(missing.stdout, '')
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(join(f.home, 'profiles/harness-platform')), false)
   assert.equal(existsSync(f.dshTrace), false)
   assert.equal(existsSync(f.pnpmTrace), false)
 
@@ -176,13 +202,15 @@ test('空白 HOME 上的启动预检报告真实缺件并保留只读', t => {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, 'export {}\n')
   }
+  const webPackage = join(f.program, catalog.packages[web.package], 'package.json')
+  writeFileSync(webPackage, JSON.stringify({ name: web.package, type: 'module' }))
   const withoutProfile = f.preview()
   const profile = join(f.home, 'profiles/harness-platform')
   const patch = join(profile, overlayName)
   assert.equal(withoutProfile.status, 78, withoutProfile.stderr)
   assert.match(withoutProfile.stderr, /缺少管理 Profile 生成文件/)
   assert.ok(withoutProfile.stderr.includes(patch))
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(join(f.home, 'profiles/harness-platform')), false)
 
   const overlay = '[]\n'
   const sources = JSON.stringify({ schemaVersion: 1, overlaySha256: createHash('sha256').update(overlay).digest('hex'), extensions: [] })
@@ -207,7 +235,7 @@ for (const [output, exit, actual] of [['0.0.1-fixture', 0, '0.0.1-fixture'], [''
     assert.ok(result.stderr.includes(f.version), result.stderr)
     assert.ok(result.stderr.includes(actual), result.stderr)
     assert.equal(readFileSync(f.dshTrace, 'utf8'), '--version\n')
-    assert.equal(existsSync(f.home), false)
+    assert.equal(existsSync(join(f.home, 'profiles/harness-platform')), false)
     assert.equal(existsSync(f.pnpmTrace), false)
   })
 }
@@ -227,19 +255,24 @@ test('准备先核验 DSH 来源锁，再探测版本并拒绝非精确 peer', t
   assert.equal(incompatible.status, 78, incompatible.stderr || incompatible.stdout)
   assert.ok(incompatible.stderr.includes(`${f.peer}=^${f.version}`), incompatible.stderr)
   assert.equal(readFileSync(f.dshTrace, 'utf8'), '--version\n')
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(join(f.home, 'profiles/harness-platform')), false)
   assert.equal(existsSync(f.pnpmTrace), false)
 })
 
 test('已应用预检读取原生包绑定并跳过启动器，绑定失效时回到可观测版本探测', t => {
   const f = launcherFixture(t)
+  const web = join(f.program, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')
+  mkdirSync(dirname(web), { recursive: true })
+  writeFileSync(web, 'export {}\n')
   writeAppliedPlatform(f.program, f.data, f.binding)
   const original = readFileSync(f.path)
   const profile = join(f.home, 'profiles/harness-platform')
   mkdirSync(profile, { recursive: true })
   const patch = join(profile, 'harness-platform.patch.yml')
   writeFileSync(patch, '[]\n')
-  const native = join(f.root, 'native-dsh'), entry = join(native, 'lib/bin.js')
+  writeFileSync(join(profile, profileSourcesName), JSON.stringify({ schemaVersion: 1, extensions: [],
+    overlaySha256: createHash('sha256').update(readFileSync(patch)).digest('hex') }))
+  const native = join(f.auxiliary, 'native-dsh'), entry = join(native, 'lib/bin.js')
   mkdirSync(dirname(entry), { recursive: true })
   f.probe(entry, '0.0.1-fixture')
   symlinkSync(entry, f.dsh)
@@ -279,6 +312,7 @@ function prepareLauncherFixture(t) {
   f.env.HEP_OFFLINE = '0'
   for (const file of [
     'packages/tooling/hep-deploy/profile/native-store.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
+    'packages/tooling/hep-deploy/manager-skill-profile.mts', 'packages/host/hep-context/contracts/directory-layout.ts',
     'packages/tooling/hep-deploy/extensions/entries.mts', 'packages/host/hep-mcp/contracts/workflow-imports.ts',
     'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/workspace.ts', 'packages/host/hep-context/contracts/manager-home.ts',
@@ -365,10 +399,6 @@ async function freeLaunchPort() {
 test('安装后实际启动使用冻结的管理工作区、站点和扩展绑定', async t => {
   const f = prepareLauncherFixture(t)
   const { managerRoot, businessRoot } = f.binding
-  mkdirSync(businessRoot)
-  const marker = join(f.program, '.hep/state/installation.json')
-  mkdirSync(dirname(marker), { recursive: true })
-  writeFileSync(marker, JSON.stringify({ workspace: { repositories: [] }, data: { commit: 'fixture' } }))
   const prepared = f.prepare()
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
   const original = readFileSync(f.path), snapshot = JSON.parse(original)
@@ -383,10 +413,15 @@ test('安装后实际启动使用冻结的管理工作区、站点和扩展绑�
   snapshot.extensions = [{ id: 'frozen-extension', name: join(f.data, 'fixture/plugin.js'), disabled: false }]
   writeFileSync(f.path, JSON.stringify(snapshot))
   for (const file of ['workspace.json', 'config/sites.json', 'config/assistant-workspace.json']) f.write(file, 'invalid candidate')
-  rmSync(businessRoot, { recursive: true })
   rmSync(f.dshTrace)
   const trace = captureNativeStart(f), port = await freeLaunchPort()
   const flags = ['--host', '127.0.0.1', '--port', port]
+  const withheld = join(f.auxiliary, 'withheld-business')
+  renameSync(businessRoot, withheld)
+  const missing = f.start(...flags, '--dry-run')
+  assert.equal(missing.status, 78, missing.stderr || missing.stdout)
+  assert.match(missing.stderr, /缺少仓库根/)
+  renameSync(withheld, businessRoot)
   const preview = f.start(...flags, '--dry-run')
   assert.equal(preview.status, 0, preview.stderr || preview.stdout)
   assert.equal(JSON.parse(preview.stdout).workspace_id, 'workspace-test')
@@ -508,7 +543,8 @@ for (const [label, bytes] of [
   for (const [file, saved] of original) assert.deepEqual(readFileSync(file), saved, file)
 
   const preview = f.preview()
-  assert.equal(preview.status, 0, preview.stderr || preview.stdout)
+  assert.equal(preview.status, 78, preview.stderr || preview.stdout)
+  assert.match(preview.stderr, /JSON|管理 Profile/u)
   assert.doesNotMatch(preview.stderr, /Traceback/u)
   for (const [file, saved] of original) assert.deepEqual(readFileSync(file), saved, file)
 })
@@ -609,7 +645,7 @@ for (const dangling of [false, true]) {
     versionedProfile(f)
     const patch = join(f.profile, 'cordis.patch.yml')
     const manager = join(f.data, 'mcp/manager.json')
-    const retired = join(f.data, '.hep/state/credentials/mcp-manager.json')
+    const retired = join(f.data, mcpMigrationLayout.sidecars.alias)
     const oldBytes = Buffer.from('synthetic historical fixture\n')
     const missingTarget = 'mcp-manager/credentials.json'
     mkdirSync(dirname(retired), { recursive: true })
@@ -620,7 +656,7 @@ for (const dangling of [false, true]) {
 
     const result = f.prepare('--offline')
     assert.equal(result.status, 78, result.stderr || result.stdout)
-    assert.match(result.stderr, /仅有旧 MCP 凭据.*hep mcp migrate/u)
+    assert.match(result.stderr, /\.local.*目录未在合同登记/u)
     assert.equal(existsSync(manager), false)
     assert.deepEqual(readFileSync(patch), original)
     if (dangling) {
@@ -665,7 +701,7 @@ test('缺少旧私有凭据时显式迁移保留禁用服务，平台随后可�
 test('移动 HOME 的原生 MCP 身份可显式迁移，保留其他设置与私有原件', async t => {
   const f = nativeMcpIdentityFixture(t)
   rmSync(f.manager)
-  const oldBundle = join(f.root, '旧 HOME/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform')
+  const oldBundle = join(f.auxiliary, '旧 HOME/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform')
   const legacyArtifact = join(f.plugin, 'lib/mcp-manager.js')
   mkdirSync(dirname(legacyArtifact), { recursive: true })
   writeFileSync(legacyArtifact, 'export {}\n')
@@ -758,7 +794,7 @@ for (const [label, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
 test('原生 MCP 旧 HOME 的折行名称在 id 前时仍可迁移，保留相邻配置', async t => {
   const f = nativeMcpIdentityFixture(t)
   rmSync(f.manager)
-  const oldBundle = join(f.root, 'old missing home/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform')
+  const oldBundle = join(f.auxiliary, 'old missing home/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform')
   const name = pathToFileURL(join(oldBundle, 'lib/mcp-manager.js')).href
   const folded = [name.slice(0, 70), name.slice(70)].join('\\\n    ')
   const credential = 'fixture-private-value'
@@ -793,7 +829,7 @@ test('已有 v2 MCP 配置的版本化 HOME 离线准备保留退役凭据链接
   const initialized = f.prepare('--offline')
   assert.equal(initialized.status, 0, initialized.stderr || initialized.stdout)
   const manager = join(f.data, 'mcp/manager.json'), retired = join(f.data, '.hep/state/credentials/mcp-manager.json')
-  const recovery = join(f.data, '.hep/state/mcp-migrations'), outside = join(f.root, 'outside-fixture.json')
+  const recovery = join(f.data, '.hep/state/mcp-migrations'), outside = join(f.auxiliary, 'outside-fixture.json')
   const original = readFileSync(manager), historical = Buffer.from('synthetic historical fixture\n')
   assert.equal(JSON.parse(original).schemaVersion, 2)
   mkdirSync(dirname(retired), { recursive: true })
@@ -879,11 +915,15 @@ test('程序和数据迁往新根后迁移 MCP，保留原根和新根的用户�
   writeFileSync(session, 'unchanged history')
   const kept = [f.patch, session].map(path => [path, savedFileIdentity(path)])
 
-  const program = join(f.root, 'replacement program'), data = join(dirname(f.data), 'recovered data')
+  const recovered = join(f.auxiliary, 'recovered workspace')
+  const { program, data, home } = initializeTestWorkspace(recovered)
+  useInstallationFixtureIdentity(recovered)
   copyFileSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), join(f.program, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))
-  cpSync(f.program, program, { recursive: true, verbatimSymlinks: true })
-  cpSync(f.data, data, { recursive: true, verbatimSymlinks: true })
-  const home = join(data, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const copyOptions = { recursive: true, verbatimSymlinks: true, filter: path => !path.endsWith('/.git') }
+  cpSync(f.program, program, copyOptions)
+  cpSync(f.data, data, copyOptions)
+  cpSync(f.home, home, copyOptions)
+  const profile = join(home, 'profiles/harness-platform')
   const roots = { HEP_ROOT: program, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_ASSET_ROOT: data }
   const oldLink = readlinkSync(f.bundle)
   const oldLinkInode = lstatSync(f.bundle, { bigint: true }).ino
@@ -928,7 +968,7 @@ test('程序和数据迁往新根后迁移 MCP，保留原根和新根的用户�
   assert.equal(existsSync(f.manager), false)
 })
 
-test('迁移的私有 MCP Header 在重建管理 HOME 后仍由原配置提供', async t => {
+test('迁移的私有 MCP Header 在重建管理 Profile 后仍由原配置提供', async t => {
   const f = nativeMcpIdentityFixture(t)
   rmSync(f.manager)
   const name = pathToFileURL(join(f.bundle, 'lib/mcp-manager.js')).href
@@ -948,9 +988,10 @@ test('迁移的私有 MCP Header 在重建管理 HOME 后仍由原配置提供',
   assert.equal(existsSync(join(f.data, '.hep/state/credentials/mcp-manager.json')), false)
   assert.equal(readFileSync(f.patch, 'utf8'), retained)
 
-  const savedHome = join(dirname(f.home), 'saved-platform-home')
+  const savedHome = join(f.auxiliary, 'saved-manager-profile')
   const savedPatch = savedFileIdentity(f.patch)
-  renameSync(f.home, savedHome)
+  mkdirSync(savedHome)
+  renameSync(join(f.home, 'profiles'), join(savedHome, 'profiles'))
   const prepared = f.prepare()
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
   assert.equal(readFileSync(f.patch, 'utf8'), '[]\n')
@@ -986,8 +1027,8 @@ for (const [label, sameName, diagnostic] of [
 ]) test(`原生 MCP 移交拒绝${label}，保持原 Patch 和当前聚合链接`, t => {
   const f = nativeMcpIdentityFixture(t)
   const foreign = sameName
-    ? join(f.root, '无关 HOME/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js')
-    : join(f.root, '无关文件/plugin.js')
+    ? join(f.auxiliary, '无关 HOME/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js')
+    : join(f.auxiliary, '无关文件/plugin.js')
   mkdirSync(dirname(foreign), { recursive: true })
   writeFileSync(foreign, 'foreign fixture\n')
   const original = Buffer.from(`- id: mcp-session-manager\n  name: ${JSON.stringify(pathToFileURL(foreign).href)}\n  config: {servers: []}\n`)
@@ -1010,7 +1051,7 @@ test('离线预制准备拒绝缺少 C01，保留原 Profile 且不触发重建'
   assert.equal(existsSync(outputs.C01), false)
   const result = f.prepare('--offline', '--use-prebuilt')
   assert.equal(result.status, 78, result.stderr || result.stdout)
-  assert.ok(result.stderr.includes(`缺少插件构建产物：${outputs.C01}`), result.stderr)
+  assert.ok(result.stderr.includes(outputs.C01), result.stderr)
   assert.match(result.stderr, /缺少独立管理插件制品/u)
   for (const [file, bytes] of original) assert.deepEqual(readFileSync(file), bytes)
   assert.equal(existsSync(f.pnpmTrace), false)
@@ -1019,6 +1060,7 @@ test('离线预制准备拒绝缺少 C01，保留原 Profile 且不触发重建'
 
 test('没有 Python 也可执行引导预检和 MCP 配置准备', t => {
   const f = launcherFixture(t)
+  initializeTestWorkspace(f.root)
   f.probe(f.dsh, f.version)
   f.env.PATH += ':/usr/bin:/bin'
   f.env.HEP_PYTHON = join(f.root, 'missing-python')
@@ -1027,8 +1069,6 @@ test('没有 Python 也可执行引导预检和 MCP 配置准备', t => {
   mkdirSync(dirname(account), { recursive: true })
   writeFileSync(account, '{"username":"fixture","password":"fixture-account"}\n', { mode: 0o600 })
   f.write('config/mcp-compositions.json', { schema_version: '1.0', compositions: [] })
-  const git = spawnSync('git', ['init', '--quiet', f.data], { cwd: f.root, env: f.env, encoding: 'utf8' })
-  assert.equal(git.status, 0, git.stderr)
   const entry = new URL('../../bootstrap-preflight.mts', import.meta.url).href
   const preflight = spawnSync(process.execPath, ['--input-type=module', '-e',
     `import { bootstrapPreflight } from ${JSON.stringify(entry)};
@@ -1056,10 +1096,10 @@ test('没有 Python 也可执行引导预检和 MCP 配置准备', t => {
   assert.equal(JSON.parse(readFileSync(manager, 'utf8')).schemaVersion, 2)
 })
 
-test('首次准备使用数据根的默认 HOME，非法端口在原生启动前被拒绝', t => {
+test('首次准备使用工作区登记的 HOME，非法端口在原生启动前被拒绝', t => {
   const f = preparedLauncher(t)
   assert.equal(f.env.XDG_STATE_HOME, undefined)
-  const profile = join(f.data, '.hep/state/platform-home/profiles/harness-platform/package.json')
+  const profile = join(f.home, 'profiles/harness-platform/package.json')
   assert.equal(lstatSync(profile).isFile(), true)
   const original = readFileSync(profile)
   for (const port of ['0', '65536', 'invalid']) {
@@ -1139,7 +1179,7 @@ test('原生 Profile 从 v10 迁至 v11 时仅重链制品齐备的程序包', {
   const clientIndex = join(dirname(outputs.C01), 'index.js')
   writeFileSync(outputs.C01, 'export {}\n')
   rmSync(clientIndex)
-  const previous = join(f.root, 'previous program')
+  const previous = join(f.auxiliary, 'previous program')
   mkdirSync(join(previous, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
   copyFileSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), join(previous, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))
 
@@ -1271,7 +1311,7 @@ for (const [label, content, diagnostic] of [
   assert.ok(result.stderr.includes(diagnostic), result.stderr)
   assert.doesNotMatch(result.stdout + result.stderr, /fixture-sensitive|123/u)
   assert.equal(readFileSync(f.credentials, 'utf8'), content)
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(join(f.home, 'profiles/harness-platform')), false)
   assert.equal(existsSync(f.dshTrace), false)
   assert.equal(existsSync(f.pnpmTrace), false)
 })
@@ -1425,32 +1465,32 @@ test('准备拒绝覆盖外来的 Host Bundle 目录，启动预检仍保留原�
 
 test('预检缺少 C01 客户端时输出实际制品路径，补齐后保留用户 Patch', t => {
   const f = preparedLauncher(t), outputs = stagePreviewArtifacts(f)
+  const userPatch = join(f.profile, 'cordis.patch.yml'), original = readFileSync(userPatch)
   const missing = f.preview()
-  assert.equal(missing.status, 0, missing.stderr || missing.stdout)
-  assert.ok(missing.stderr.includes(outputs.C01), missing.stderr)
-  assert.equal(JSON.parse(missing.stdout).client, outputs.C01)
+  assert.equal(missing.status, 78, missing.stderr || missing.stdout)
+  assert.ok(missing.stderr.includes(relative(f.program, outputs.C01)), missing.stderr)
+  assert.equal(missing.stdout, '')
   writeFileSync(outputs.C01, 'export {}\n')
-  writeFileSync(f.overlay, '[]\n')
   const recovered = f.preview()
   assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout)
   assert.equal(recovered.stderr.includes(outputs.C01), false)
-  assert.equal(readFileSync(f.overlay, 'utf8'), '[]\n')
+  assert.deepEqual(readFileSync(userPatch), original)
   assert.equal(readFileSync(f.dshTrace, 'utf8'), '--version\n')
   assert.equal(existsSync(f.pnpmTrace), false)
 })
 
-test('预检缺少 Web 基址适配时保留可用启动计划，补齐后撤销警告', t => {
+test('预检缺少 Web 基址适配时拒绝启动，补齐后保留已生成的配置', t => {
   const f = preparedLauncher(t), before = readFileSync(f.overlay)
   rmSync(f.web)
   const missing = f.preview()
-  assert.equal(missing.status, 0, missing.stderr || missing.stdout)
-  assert.match(missing.stderr, /Web 基址适配构建产物/u)
-  assert.equal(JSON.parse(missing.stdout).webserver, f.web)
+  assert.equal(missing.status, 78, missing.stderr || missing.stdout)
+  assert.ok(missing.stderr.includes(relative(f.program, f.web)), missing.stderr)
+  assert.equal(missing.stdout, '')
 
   writeFileSync(f.web, 'export {}\n')
   const recovered = f.preview()
   assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout)
-  assert.doesNotMatch(recovered.stderr, /Web 基址适配构建产物/u)
+  assert.equal(JSON.parse(recovered.stdout).webserver, f.web)
   assert.deepEqual(readFileSync(f.overlay), before)
   assert.equal(readFileSync(f.dshTrace, 'utf8'), '--version\n')
   assert.equal(existsSync(f.pnpmTrace), false)

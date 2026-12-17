@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
+import { readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
+import { workspaceScratchDirectory } from '../../../../host/hep-context/contracts/paths.ts'
 import { readDshSourceLock } from '../../../../host/hep-context/contracts/source-lock.ts'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { resolveWorkspaceExtensionEntry } from '../../extensions/entries.mts'
-import { prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
 import { dshExecutable } from '../../profile/manager-context.mts'
 import { legacyManagementHostBundle, managementHostBundle } from '../../profile/management-host-bundle.mts'
 import { readManagementProjection } from '../../profile/management-projection.mts'
@@ -30,6 +30,7 @@ const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex
 const hostBundleManifest = `${managementHostBundle.directory}/package.json`
 const hostBundlePatch = `${managementHostBundle.directory}/cordis.patch.yml`
 const hostBundleLink = (profile: string) => join(profile, 'node_modules', managementHostBundle.package)
+const profileManifest = 'packages/tooling/hep-deploy/platform-support/profile/package.json'
 
 function write(path: string, content: string, mode?: number) {
   mkdirSync(dirname(path), { recursive: true })
@@ -37,18 +38,26 @@ function write(path: string, content: string, mode?: number) {
 }
 
 function fixture(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), 'zz-test-platform-prepare-'))
+  const root = mkdtempSync(join(workspaceScratchDirectory(programSource, 'work'), 'test-platform-prepare-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const [program, data, home, bin, trace] = ['program', 'data root', 'home', 'bin', 'trace.jsonl'].map(path => join(root, path))
+  const { program, data, home } = initializeTestWorkspace(root)
+  const auxiliary = join(root, '.tmp/work/test-profile-inputs')
+  const bin = join(auxiliary, 'bin'), trace = join(auxiliary, 'trace.jsonl')
   const launcher = join(bin, 'dsh')
   const session = join(home, 'sessions/keep.txt'), credentials = join(home, '.credentials.yaml')
   const descriptor = join(data, 'workspace.json')
   const web = join(program, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')
   const sources = join(home, 'profiles/harness-platform/harness-platform.sources.json')
+  write(join(dirname(sources), 'package.json'), readFileSync(new URL(profileManifest, programUrl), 'utf8'))
   write(launcher, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`, 0o700)
   write(session, sessionContent)
   write(credentials, credentialsContent)
   write(descriptor, JSON.stringify({ schemaVersion: 1, id: 'workspace-prebuilt', extensions: [] }))
+  write(join(data, 'config/sites.json'), '{"platform":"/hep/","assistant":"/assistant/"}')
+  write(join(data, 'config/assistant-workspace.json'), '{"workspaceRoot":"..","defaultRepositoryId":"manager-workspace"}')
+  for (const [group, name] of [['host', 'hep-mcp'], ['runtime', 'hep-business-runtime']]) {
+    write(join(program, 'packages', group, name, 'package.json'), JSON.stringify({ name: '@harness-engineering-platform/' + name }))
+  }
   write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/catalog.json'), '{"nodes":[],"packages":{}}')
   const { name, dsh } = JSON.parse(readFileSync(new URL('packages/tooling/hep-deploy/platform-support/plugin/package.json', programUrl), 'utf8'))
   write(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({ name, dsh, peerDependencies: { '@deepseek-ai/dsh-base': version } }))
@@ -89,7 +98,7 @@ process.stdout.write(${JSON.stringify(reply)})
 
 function declareExtension(f: ReturnType<typeof fixture>) {
   const { programRoot, dataRoot } = f.context
-  const extension = { id: 'fixture-extension', path: 'mcp', entry: 'mcp/extension/build.mts' }
+  const extension = { id: 'fixture-extension', path: 'mcp', entry: 'mcp/extensions/fixture-extension/build.mts' }
   const record = { id: extension.id, output: '.hep/state/mcp/build-cache/fixture-frozen-output' }
   const plugin = join(dataRoot, record.output, 'plugin.js')
   const install = join(programRoot, '.hep/state/installation.json')
@@ -102,11 +111,15 @@ function declareExtension(f: ReturnType<typeof fixture>) {
 
 function prepareLauncherFixture(t: TestContext) {
   const source = programSource
-  const root = mkdtempSync(join(tmpdir(), 'zz-test-prepare-launcher-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const [program, data, user, bin, cwd, trace] = ['program with spaces', 'data with spaces', 'user', 'bin', 'other cwd', 'pnpm.jsonl']
-    .map(name => join(root, name))
-  for (const path of [bin, cwd, user]) mkdirSync(path)
+  const scratch = mkdtempSync(join(workspaceScratchDirectory(source, 'work'), 'test-prepare-launcher-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const root = join(scratch, 'workspace with spaces')
+  const { program, data, home } = initializeTestWorkspace(root)
+  const auxiliary = join(root, '.tmp/work/test-launcher-inputs')
+  const [user, bin, cwd, trace] = ['user', 'bin', 'other cwd', 'pnpm.jsonl'].map(name => join(auxiliary, name))
+  for (const path of [bin, cwd, user]) mkdirSync(path, { recursive: true })
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  symlinkSync(git, join(bin, 'git'))
   prepareResilienceProgram(program, source)
   for (const path of ['package.json', 'packages/tooling/hep-deploy/platform-support/plugin']) rmSync(join(program, path))
   rmSync(lfxRuntimeDirectory(program), { recursive: true })
@@ -115,10 +128,8 @@ function prepareLauncherFixture(t: TestContext) {
   const web = catalog.nodes.find(node => node.id === 'H12')!
   assert.ok(web)
   const webDirectory = join(program, catalog.packages[web.package])
-  rmSync(join(webDirectory, 'package.json'))
   rmSync(join(webDirectory, 'lib'), { force: true })
-  write(join(webDirectory, 'package.json'), JSON.stringify({ name: web.package, type: 'module', version: '0.0.0', exports: { '.': './lib/index.js' } }))
-  write(join(program, pluginCatalogSourcePath), JSON.stringify({ nodes: [web], packages: { [web.package]: catalog.packages[web.package] } }))
+  cpSync(join(source, catalog.packages[web.package], 'lib'), join(webDirectory, 'lib'), { recursive: true })
   mkdirSync(plugin, { recursive: true })
   for (const name of ['package.json', 'pnpm-lock.yaml', 'node_modules']) {
     symlinkSync(join(source, 'packages/tooling/hep-deploy/platform-support/plugin', name), join(plugin, name))
@@ -135,17 +146,17 @@ const { dirname } = require('node:path')
 const args = process.argv.slice(2)
 appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ args, cwd: process.cwd() }) + '\\n')
 if (args.join(' ') === 'run build') {
-  for (const output of ${JSON.stringify([join(program, web.output), webserver])}) {
-    mkdirSync(dirname(output), { recursive: true }); writeFileSync(output, 'export {}\\n')
-  }
+  const output = ${JSON.stringify(webserver)}
+  mkdirSync(dirname(output), { recursive: true }); writeFileSync(output, 'export {}\\n')
 }
 `, 0o700)
   write(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-prepare-launcher', extensions: [] }))
-  const home = join(data, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const profile = join(home, 'profiles/harness-platform')
+  write(join(profile, 'package.json'), readFileSync(new URL(profileManifest, programUrl), 'utf8'))
   const overlay = join(profile, 'harness-platform.patch.yml'), nativePatch = join(profile, 'cordis.patch.yml')
   const env = (inherited: NodeJS.ProcessEnv = process.env) => ({ LANG: inherited.LANG, LC_ALL: inherited.LC_ALL,
     HOME: user, XDG_CONFIG_HOME: join(user, '.config'), PATH: bin, HEP_ROOT: program, HEP_DATA_ROOT: data,
-    HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_DSH: dsh, DSH_HOME: join(root, 'unrelated native home') })
+    HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_DSH: dsh, DSH_HOME: join(auxiliary, 'unrelated native home') })
   const prepare = (inherited?: NodeJS.ProcessEnv, workingDirectory = cwd) => {
     const result = spawnSync(process.execPath, [join(program, 'packages/tooling/hep-deploy/profile/prepare.mts'), 'prepare'], {
       cwd: workingDirectory, env: env(inherited), encoding: 'utf8', timeout: 25_000,
@@ -153,12 +164,12 @@ if (args.join(' ') === 'run build') {
     assert.equal(result.status, 0, result.stderr || String(result.error))
     return result.stdout
   }
-  return { root, cwd, program, data, home, profile, overlay, nativePatch, plugin, web, webserver, env, prepare,
+  return { root, auxiliary, cwd, program, data, home, profile, overlay, nativePatch, plugin, web, webserver, env, prepare,
     calls: () => readFileSync(trace, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) }
 }
 
 test('prepare 夹具隔离从父进程继承的程序、工作区、状态和管理 HOME', t => {
-  const f = prepareLauncherFixture(t), outside = join(f.root, 'external-context')
+  const f = prepareLauncherFixture(t), outside = join(f.auxiliary, 'external-context')
   const profile = join(outside, 'manager/profiles/harness-platform'), patch = join(profile, 'cordis.patch.yml')
   const packageLink = join(profile, 'node_modules/@harness-engineering-platform/harness-platform')
   const original = join(outside, 'original-plugin'), sentinel = '# 外部管理 HOME 不得改变\n'
@@ -186,7 +197,8 @@ test('从任意 cwd 准备原生 Profile、公开 Web 插件和空 MCP，重复�
   const f = prepareLauncherFixture(t), session = join(f.home, 'sessions/keep-session')
   write(session, sessionContent)
   f.prepare()
-  const expected = [['install', '--no-frozen-lockfile'], ['run', 'build']].map(args => ({ args, cwd: f.plugin }))
+  const expected = [{ args: ['install', '--no-frozen-lockfile'], cwd: f.profile },
+    ...[['install', '--no-frozen-lockfile'], ['run', 'build']].map(args => ({ args, cwd: f.plugin }))]
   assert.deepEqual(f.calls(), expected)
   const manifest = join(f.profile, 'package.json')
   assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).dsh.profile, {
@@ -272,7 +284,7 @@ for (const withWorkspace of [true, false]) {
     if (!withWorkspace) rmSync(f.descriptor)
     preparePlatform(f.context, { ...offline, buildOnly: true })
     assert.deepEqual(f.calls(), [['--offline']])
-    assert.equal(existsSync(f.context.profile), false)
+    assert.equal(existsSync(f.sources), false)
     f.assertKept()
   })
 }
@@ -281,7 +293,7 @@ test('互斥构建模式在运行任何外部步骤前被拒绝', t => {
   const f = fixture(t)
   assert.throws(() => preparePlatform(f.context, { ...prebuilt, buildOnly: true }), /不能同时使用/)
   assert.deepEqual(f.calls(), [])
-  assert.equal(existsSync(f.context.profile), false)
+  assert.equal(existsSync(f.sources), false)
 })
 
 test('预构建按安装登记读取扩展，移除安装登记后可以从当前 Profile 只读回放', t => {
@@ -315,7 +327,7 @@ test('预构建缺少扩展制品时拒绝，保持 Profile 与扩展目录未�
   const f = fixture(t), { plugin } = declareExtension(f)
   rmSync(plugin)
   assert.throws(() => preparePlatform(f.context, prebuilt), /编译制品不可用/)
-  assert.equal(existsSync(f.context.profile), false)
+  assert.equal(existsSync(f.sources), false)
   assert.equal(existsSync(join(dirname(plugin), 'node_modules')), false)
   assert.equal(f.calls().length, 1)
 })
@@ -349,7 +361,7 @@ test('待应用 Profile 按候选模板和目标路径生成一致的清单及 O
   assert.ok(candidate.overlay.includes(join(targetProgram, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')))
   assert.ok(candidate.overlay.includes(join(output, 'plugin.js')))
   assert.equal(existsSync(output), false)
-  assert.equal(existsSync(profile), false)
+  assert.equal(existsSync(f.sources), false)
 })
 
 test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级', t => {
@@ -390,7 +402,7 @@ test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级
   write(join(profile, 'package.json'), manifest.replace(managementHostBundle.package, legacyManagementHostBundle.package))
   linkProfile(context.programRoot, profile)
   const legacy = rows(['--patch', patch])
-  for (const id of ['agent-default-model', 'llm-deepseek', 'hep-branding', 'hep-database-browser', 'platform-directory-picker']) {
+  for (const id of ['agent-default-model', 'llm-deepseek', 'hep-branding', 'hep-database-browser']) {
     assert.ok(actual.has(id), id)
     assert.deepEqual(legacy.get(id), actual.get(id), id)
   }
@@ -399,6 +411,7 @@ test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级
 
 test('旧管理 HOME 的 Bundle 切换保留用户配置，拒绝选择两次或 Patch 摘要变化', t => {
   const f = fixture(t), { programRoot, profile } = f.context
+  useInstallationFixtureIdentity(dirname(programRoot))
   const manifest = join(profile, 'package.json'), userPatch = join(profile, 'cordis.patch.yml')
   const custom = '@fixture/custom', retained = '- id: agent-default-model\n  config:\n    reasoningEffort: high\n'
   write(manifest, JSON.stringify({ dsh: { profile: { bundles: [legacyManagementHostBundle.package, custom] } } }))

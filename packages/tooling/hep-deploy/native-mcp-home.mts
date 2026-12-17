@@ -1,8 +1,10 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, readFileSync, rmSync, rmdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
+import { directoryAt, ensureDirectory, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { mcpRuntimeCatalogPath } from '../../host/hep-mcp/contracts/runtime-catalog.ts'
 import { convertNativeMcpProfile } from './native-mcp-profile.mts'
@@ -11,6 +13,7 @@ import layout from './mcp-migration-layout.json' with {type: 'json'}
 
 type Options = { programRoot: string; dataRoot: string; dryRun?: boolean }
 type Snapshot = { bytes: Buffer; mode: number }
+type Publication = { workspace: string; root: string; patch: string; original: Snapshot; replacement: Buffer; manager: string; data: Buffer }
 const stat = (path: string) => lstatSync(path, {throwIfNoEntry: false})
 
 function snapshot(path: string): Snapshot | undefined {
@@ -48,17 +51,15 @@ function prepareCatalog(options: Options, environment: NodeJS.ProcessEnv) {
   if (result.status !== 0) throw Error(result.stderr?.trim() || 'MCP 单文件配置准备失败', {cause:result.error})
 }
 
-function publish(root: string, patch: string, original: Snapshot, replacement: Buffer, manager: string, data: Buffer, prepare: () => void) {
+function publish({ workspace, root, patch, original, replacement, manager, data }: Publication, prepare: () => void) {
   const runtime = mcpRuntimeCatalogPath(root)
   const before = snapshot(runtime)
-  const archive = workspaceLocalPath(root, 'mcp-migrations')
-  mkdirSync(archive, {recursive:true, mode:0o700})
-  const recovery = mkdtempSync(join(archive, 'home-'))
+  const recovery = ensureDirectory(workspace, relative(workspace, workspaceLocalPath(root, 'mcp-migrations', randomUUID())))
   const backup = join(recovery, 'cordis.patch.yml')
   let published = false, patched = false
   try {
     writeMigrationFile(root, backup, original.bytes, 0o600, true)
-    mkdirSync(dirname(manager), {recursive:true})
+    ensureDirectory(workspace, relative(workspace, dirname(manager)))
     writeMigrationFile(root, manager, data, 0o600, true)
     published = true
     writeMigrationFile(root, patch, replacement, original.mode, false, () => assertBytes(patch, original.bytes))
@@ -90,6 +91,7 @@ export function migrateNativeMcpHome(options: Options, environment = process.env
   const original = snapshot(patch)
   const conversion = original && convertNativeMcpProfile(new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(original.bytes), profile)
   if (!original || !conversion) return {status:'unchanged', paths:[]}
+  const workspace = requirePlatformLayout(options.programRoot, root, home)
   const paths = ['mcp/manager.json', relative(home,patch)]
   const sources = [paths[0]!, layout.previousManager, ...Object.values(layout.sidecars)].map(p => join(root, p))
   const lock = workspaceLocalPath(root, 'mcp-migration.lock')
@@ -99,12 +101,13 @@ export function migrateNativeMcpHome(options: Options, environment = process.env
   }
   assertSingleSource()
   if (options.dryRun) return {status:'planned', paths}
-  mkdirSync(dirname(lock), {recursive:true, mode:0o700})
+  directoryAt(workspace, relative(workspace, lock))
+  ensureDirectory(workspace, relative(workspace, dirname(lock)))
   mkdirSync(lock, {mode:0o700})
   try {
     assertSingleSource()
     const data = Buffer.from(JSON.stringify(conversion.canonical, null, 2) + '\n')
-    const receipt = publish(root, patch, original, Buffer.from(conversion.replacement), sources[0]!, data, prepare)
+    const receipt = publish({ workspace, root, patch, original, replacement: Buffer.from(conversion.replacement), manager: sources[0]!, data }, prepare)
     return {status:'applied', paths, receipt}
   } finally { rmdirSync(lock) }
 }

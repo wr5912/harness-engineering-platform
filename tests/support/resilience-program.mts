@@ -1,8 +1,8 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { nativeManagementPackages, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
+import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { contract as directoryContract } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
@@ -36,7 +36,7 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   const packageGroups = new Map<string, string[]>()
   const projectedPackages = new Set([
     'packages/tooling/hep-deploy', 'packages/runtime/hep-business-runtime',
-    ...[...managedPackages, ...programToolPackages(sourceRoot)].map(item => item.directory),
+    ...[...nativePlugins(sourceRoot), ...programToolPackages(sourceRoot)].map(item => item.directory),
   ])
   for (const directory of projectedPackages) {
     const group = dirname(directory)
@@ -77,7 +77,7 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   }
   for (const path of ['package.json', 'tsconfig.base.json', 'tsconfig.types.json', 'tsconfig.platform.json']) {
     const file = join(sourceRoot, path)
-    if (existsSync(file)) symlinkSync(file, join(program, path))
+    if (existsSync(file)) copyFileSync(file, join(program, path))
   }
   if (existsSync(join(sourceRoot, 'scripts/check/types'))) project('scripts/check/types', [])
   if (existsSync(join(sourceRoot, 'plugins'))) project('plugins', [])
@@ -97,12 +97,36 @@ export function resilienceWorkspacePaths(root: string) {
   }
 }
 
-/** 实际启动需要五个实体 Git 根。程序投影仅供单项装配测试使用。 */
-export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
+export function initializeTestWorkspace(root: string) {
   const paths = resilienceWorkspacePaths(root)
   for (const directory of [root, paths.program, paths.data, paths.home, paths.business]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
-    execFileSync('git', ['-C', directory, 'init', '--quiet', '-b', 'main'])
+    execFileSync('git', ['-C', directory, '-c', 'init.templateDir=', 'init', '--quiet', '-b', 'main'])
+  }
+  writeFileSync(join(paths.managerWorkspace, '.manager-workspace'), '')
+  return paths
+}
+
+/** 安装夹具以五仓来源清单替代开发态的 Git 工作树身份。 */
+export function useInstallationFixtureIdentity(root: string) {
+  const { repositories } = directoryContract
+  const commit = 'a'.repeat(40), origin = 'file:///workspace-fixture'
+  const path = join(root, repositories.program, '.hep/state/installation.json')
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
+    source: { programOrigin: origin, dataOrigin: origin }, workspace: { repositories: [
+      { name: 'control', path: repositories.control, commit, origin },
+      { name: 'manager-home', path: repositories.managerHome, commit, origin },
+      { name: 'business', path: repositories.business, commit, origin },
+    ] } }))
+  for (const directory of Object.values(repositories)) rmSync(join(root, directory, '.git'), { recursive: true })
+  return path
+}
+
+/** 实际启动需要五个实体 Git 根。程序投影仅供单项装配测试使用。 */
+export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
+  const paths = initializeTestWorkspace(root)
+  for (const directory of [root, paths.program, paths.data, paths.home, paths.business]) {
     execFileSync('git', ['-C', directory, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
       '-c', 'user.name=Resilience Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', '建立隔离验收根'])
   }

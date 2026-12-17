@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { migrateNativeMcpHome } from '../native-mcp-home.mts'
 import { convertNativeMcpProfile } from '../native-mcp-profile.mts'
 import { isolatedWorkspace } from '../../../../tests/support/testkit.mts'
+import { initializeTestWorkspace } from '../../../../tests/support/resilience-program.mts'
+import { inspectLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 
 test('首次准备拒绝旧归属及并行写锁，投影失败后回滚并可原样重试', t => {
   const { data, manager: profile, env } = isolatedWorkspace(t, 'native-mcp-startup-')
@@ -41,10 +43,12 @@ test('首次准备拒绝旧归属及并行写锁，投影失败后回滚并可�
 })
 
 for (const existing of [false, true]) test('原生 Profile 迁移回滚保留 CRLF、权限及' + (existing ? '已有投影' : '缺省投影'), t => {
-  const root = mkdtempSync(join(tmpdir(), 'native-mcp-home-'))
+  const programSource = fileURLToPath(new URL('../../../../', import.meta.url))
+  const root = mkdtempSync(join(workspaceScratchDirectory(programSource, 'work'), 'test-native-mcp-home-'))
   t.after(() => rmSync(root, {recursive:true, force:true}))
-  const home = join(root, 'home'), profile = join(home, 'profiles/harness-platform'), patch = join(profile, 'cordis.patch.yml')
-  const data = join(root, 'data'), manager = join(data, 'mcp/manager.json'), runtime = join(data, '.hep/state/mcp/cache/host/manager.json')
+  const { program, home, data } = initializeTestWorkspace(root)
+  const profile = join(home, 'profiles/harness-platform'), patch = join(profile, 'cordis.patch.yml')
+  const manager = join(data, 'mcp/manager.json'), runtime = join(data, '.hep/state/mcp/cache/host/manager.json')
   mkdirSync(profile, {recursive:true})
   mkdirSync(dirname(runtime), {recursive:true})
   const plugin = pathToFileURL(join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js')).href
@@ -53,7 +57,7 @@ for (const existing of [false, true]) test('原生 Profile 迁移回滚保留 CR
   writeFileSync(patch, bytes, {mode:0o640})
   if (existing) writeFileSync(runtime, 'old', {mode:0o640})
   const env = { HOME: root, XDG_CONFIG_HOME: join(root, 'config'), HARNESS_ASSET_ROOT: data, HARNESS_MANAGER_DSH_HOME: home }
-  const opts = { programRoot: root, dataRoot: data }
+  const opts = { programRoot: program, dataRoot: data }
   const call = prepare => migrateNativeMcpHome(opts, env, prepare)
   assert.equal(migrateNativeMcpHome({...opts, dryRun:true}, env).status, 'planned')
   assert.equal(existsSync(manager), false)
@@ -71,6 +75,8 @@ for (const existing of [false, true]) test('原生 Profile 迁移回滚保留 CR
   assert.equal(existsSync(join(data, '.hep/state/mcp-migration.lock')), false)
   assert.deepEqual(readdirSync(join(data, '.hep/state/mcp-migrations')), [])
   const success = call()
+  assert.match(basename(success.receipt), /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+  assert.deepEqual(inspectLayout(root).issues, [])
   assert.equal(JSON.parse(readFileSync(runtime)).schemaVersion, 'runtime')
   assert.equal(readFileSync(join(success.receipt, 'cordis.patch.yml'), 'utf8'), bytes)
   assert.equal(call(() => assert.fail()).status, 'unchanged')

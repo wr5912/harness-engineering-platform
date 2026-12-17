@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from './platform-lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
+import { directoryAt, ensureDirectory, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { readCompositions } from '../../host/hep-mcp/contracts/composition-catalog.ts'
 import { mcpRuntimeCatalogPath } from '../../host/hep-mcp/contracts/runtime-catalog.ts'
 import { applyMcpSchemaMigration, convertLegacyMcpDocument, hasCanonicalMcpSchema, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
@@ -359,6 +360,11 @@ export async function applyIncrementalMcpUpgrade(programRoot: string, plan: Upgr
 
 export async function migrateMcp(input: Options) {
   const options = { ...input, programRoot: resolve(input.programRoot), dataRoot: resolve(input.dataRoot) }
+  const workspace = requirePlatformLayout(options.programRoot, options.dataRoot, managerHome(options.dataRoot))
+  const lock = workspaceLocalPath(options.dataRoot, 'mcp-migration.lock')
+  for (const path of [lock, workspaceLocalPath(options.dataRoot, 'mcp-migrations')]) {
+    directoryAt(workspace, relative(workspace, path))
+  }
   const canonical = pathState(join(options.dataRoot, canonicalManager))
   const previous = pathState(join(options.dataRoot, previousManager))
   if (hasMcpHomePatch(options.dataRoot)) {
@@ -386,21 +392,21 @@ export async function migrateMcp(input: Options) {
   if (state && !ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程与监听不符，未迁移')
   const busy = state ? await readUpdateActivity(options, state, workspaceIdentity(options.dataRoot).id) : []
   if (busy.length || options.dryRun) return { status: busy.length ? 'busy' : 'planned', busy, paths: [...plan.moves.map(item => item.to), ...plan.writes.map(item => item.path)] }
-  const lock = workspaceLocalPath(options.dataRoot, 'mcp-migration.lock')
   const environment = state ? Object.fromEntries(readFileSync(`/proc/${state.pid}/environ`, 'utf8').split('\0').filter(Boolean).map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)])) : { ...process.env, HARNESS_ASSET_ROOT: options.dataRoot, HARNESS_PROGRAM_ROOT: options.programRoot }
   const original = state ? [readlinkSync(`/proc/${state.pid}/exe`), ...readFileSync(`/proc/${state.pid}/cmdline`, 'utf8').split('\0').filter(Boolean).slice(1)] : []
   function command(args: string[]) {
     const result = spawnSync(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: options.programRoot, env: environment, encoding: 'utf8', timeout: 300_000 })
     if (result.status !== 0) throw new Error(`迁移激活失败：${args[0]}（退出状态 ${result.status ?? '超时'}）`)
   }
-  const recovery = workspaceLocalPath(options.dataRoot, 'mcp-migrations', 'runtime-' + randomUUID())
   const artifacts = [join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib'), join(managerHome(options.dataRoot), 'profiles/harness-platform')]
+  let recovery: string | undefined
   let stopped = !state
+  ensureDirectory(workspace, relative(workspace, dirname(lock)))
   mkdirSync(lock)
   try {
     if (state) { command(['stop']); stopped = true }
     assertLegacyMcpUnlocked(options.dataRoot)
-    mkdirSync(recovery, { recursive: true, mode: 0o700 })
+    recovery = ensureDirectory(workspace, relative(workspace, workspaceLocalPath(options.dataRoot, 'mcp-migrations', randomUUID())))
     for (const [index, path] of artifacts.entries()) if (existsSync(path)) cpSync(path, join(recovery, String(index)), { recursive: true, dereference: false })
     const receipt = await applyMcpMigration(plan, async () => {
       command(['prepare', '--offline'])
@@ -415,7 +421,10 @@ export async function migrateMcp(input: Options) {
   } catch (error) {
     if (!stopped) throw error
     if (managedState(options.dataRoot, options.programRoot)) command(['stop'])
-    for (const [index, path] of artifacts.entries()) if (existsSync(join(recovery, String(index)))) { rmSync(path, { recursive: true, force: true }); cpSync(join(recovery, String(index)), path, { recursive: true, dereference: false }) }
+    if (recovery) for (const [index, path] of artifacts.entries()) {
+      const backup = join(recovery, String(index))
+      if (existsSync(backup)) { rmSync(path, { recursive: true, force: true }); cpSync(backup, path, { recursive: true, dereference: false }) }
+    }
     if (state) await restoreManagedProcess(state, original, environment)
     throw error
   } finally { rmSync(lock, { recursive: true, force: true }) }
