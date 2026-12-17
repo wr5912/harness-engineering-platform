@@ -126,7 +126,7 @@ task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerpri
 if [[ -z "$task_evidence_file" ]]; then
   task_data_local="$(HEP_DATA_ROOT="$HARNESS_ASSET_ROOT" "$task_node" "$task_repo_dir/apps/cli/paths.mts" --json |
     "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).local')"
-  task_evidence_file="$task_data_local/image-build/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
+  task_evidence_file="$task_data_local/artifacts/runtime-images/build-evidence/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
 fi
 
 git -C "$task_source_dir" init -q

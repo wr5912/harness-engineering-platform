@@ -10,7 +10,7 @@ export const dataStatePaths = ['config', '.hep/state', 'mcp/manager.json'] as co
 export const isDataState = (path: string) => path === 'workspace.json'
   || dataStatePaths.some(root => path === root || path.startsWith(root + '/'))
 
-const regenerated = ['.hep/state/build-cache', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
+const regenerated = ['.hep/state/build-cache', '.hep/state/business-sources', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
 export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state/deployment-firewall.json'] as const
 
 const previousRuntimeImages = '.hep/state/runtime-images'
@@ -19,11 +19,17 @@ const digestName = /^[a-f0-9]{64}$/
 const recordName = /^[a-f0-9]{64}\.json$/
 const previousMachineState = '.hep/state/agent-access/state.json'
 const businessStateDirectories = ['.hep/state/agent-access', '.hep/state/external-instances']
+const previousImageBuilds = '.hep/state/image-build'
+const previousGatewayDirectory = '.hep/state/business-control-mock'
+const previousGatewaySecret = previousGatewayDirectory + '/gateway-secret.bin'
+const gatewaySecret = workspaceLocalRelativePath('credentials', 'business-control-mock', 'gateway-secret.bin')
 const stateRenames = [
   [previousRuntimeImages, runtimeImages],
   [previousMachineState, workspaceLocalRelativePath(localBusinessPaths.machineState)],
   ['.hep/state/agent-access/records', workspaceLocalRelativePath(localBusinessPaths.machineRecords)],
   ['.hep/state/external-instances/records', workspaceLocalRelativePath(localBusinessPaths.externalRecords)],
+  [previousImageBuilds, runtimeImages + '/build-evidence'],
+  [previousGatewaySecret, gatewaySecret],
 ] as const
 
 function relocatedStatePath(path: string) {
@@ -116,6 +122,34 @@ function migrateBusinessState(target: string) {
   for (const path of directories) rmSync(dataPath(target, path), { recursive: true })
 }
 
+function migrateSiteRuntimeFiles(source: string, target: string) {
+  const builds = dataPath(target, previousImageBuilds)
+  const oldGateway = dataPath(target, previousGatewayDirectory)
+  const records = existsSync(builds) ? readdirSync(builds, { withFileTypes: true }).map(file => {
+    if (!file.isFile() || !/^dsh-image-build-\d{8}T\d{6}Z-\d+\.json$/.test(file.name)) {
+      throw Error(`旧镜像构建回执未登记：${file.name}`)
+    }
+    return previousImageBuilds + '/' + file.name
+  }) : []
+  if (existsSync(oldGateway)) {
+    const files = readdirSync(oldGateway, { withFileTypes: true })
+    if (files.some(file => !file.isFile() || file.name !== 'gateway-secret.bin')) throw Error('旧网关凭据目录含未登记的文件')
+    const accessPath = dataPath(target, 'config/business-access.json')
+    const access = existsSync(accessPath) ? JSON.parse(readFileSync(accessPath, 'utf8')) : undefined
+    const current = access?.gateway?.sharedSecretFile
+    const used = current === previousGatewaySecret || current === join(source, previousGatewaySecret)
+    if (used && !files.length) throw Error('缺少业务网关仍引用的旧凭据文件')
+    if (files.length) records.push(previousGatewaySecret)
+    moveCopiedState(target, records)
+    if (used) {
+      access.gateway.sharedSecretFile = gatewaySecret
+      writeFileSync(accessPath, JSON.stringify(access, null, 2) + '\n', { mode: 0o600 })
+    }
+    rmSync(oldGateway, { recursive: true })
+  } else moveCopiedState(target, records)
+  if (existsSync(builds)) rmSync(builds, { recursive: true })
+}
+
 /** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
 export function initializeDeploymentInstanceState(target: string): void {
   for (const path of deploymentInstanceStatePaths) rmSync(join(target, path), { recursive: true, force: true })
@@ -171,6 +205,7 @@ export function copyDataState(source: string, target: string, excluded: readonly
   }
   migrateRuntimeImageRecords(target)
   migrateBusinessState(target)
+  migrateSiteRuntimeFiles(source, target)
   if (!excludeStandaloneDeployments && [source, target].every(root => basename(dirname(root)) === 'manager-workspace')) {
     const tasks = join(dirname(source), managerTasksRelativePath)
     if (existsSync(tasks)) {

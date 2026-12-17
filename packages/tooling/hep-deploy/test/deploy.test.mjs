@@ -997,6 +997,37 @@ test('在候选副本迁移旧 Runtime 登记和原始归档，保留原位置�
   } finally { close() }
 })
 
+test('迁移仍被配置引用的网关凭据与镜像构建回执，旧源码缓存按需重建', () => {
+  const { root, close } = workspace()
+  try {
+    const source = join(root, 'source'), target = join(root, 'target')
+    const oldSecret = '.hep/state/business-control-mock/gateway-secret.bin'
+    const newSecret = '.hep/state/credentials/business-control-mock/gateway-secret.bin'
+    const evidence = 'dsh-image-build-20261215T062059Z-389468.json'
+    const write = (path, value) => {
+      mkdirSync(dirname(join(source, path)), { recursive: true }); writeFileSync(join(source, path), value)
+    }
+    const signature = Buffer.alloc(40, 23)
+    const access = JSON.stringify({ gateway: { sharedSecretFile: oldSecret }, retained: true })
+    write('config/business-access.json', access)
+    write(oldSecret, signature)
+    write('.hep/state/image-build/' + evidence, '{"build_status":"pass"}')
+    write('.hep/state/business-sources/example/ignored', 'rebuildable source')
+
+    copyDataState(source, target)
+    assert.deepEqual(readFileSync(join(target, newSecret)), signature)
+    assert.deepEqual(readFileSync(join(source, oldSecret)), signature)
+    assert.equal(readFileSync(join(source, 'config/business-access.json'), 'utf8'), access)
+    assert.deepEqual(JSON.parse(readFileSync(join(target, 'config/business-access.json'), 'utf8')), {
+      gateway: { sharedSecretFile: newSecret }, retained: true,
+    })
+    assert.equal(readFileSync(join(target, '.hep/state/artifacts/runtime-images/build-evidence', evidence), 'utf8'), '{"build_status":"pass"}')
+    for (const retired of ['business-control-mock', 'image-build', 'business-sources']) {
+      assert.equal(existsSync(join(target, '.hep/state', retired)), false)
+    }
+  } finally { close() }
+})
+
 test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存与进程文件重新生成', () => {
   const { root, close } = workspace()
   const previous = process.env.HARNESS_MANAGER_DSH_HOME
