@@ -6,6 +6,7 @@ import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
+import { allocateCommandTemporaryDirectory } from './layout/temporary-gc.mts'
 import { migrateNativeProfileReferences } from './native-profile-references.mts'
 import { assertDurableRuntimePaths, defaultAssetRoot, isSitePath } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
@@ -119,6 +120,10 @@ function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPla
   process.chdir(managerRoot)
   const environment = runtimeEnvironment({ ...request, native })
   try {
+    // 原生进程取代启动器，继续使用同一进程租约登记的数据仓暂存。
+    const root = requirePlatformLayout(programRoot, dataRoot, request.home)
+    const temporary = allocateCommandTemporaryDirectory(root, dataRoot, process.pid)
+    Object.assign(environment, { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
     return execRuntimeCommand(process.execPath, [join(programRoot, 'apps/cli/manager-process.mts'), ...plan.command], environment)
   } catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
 }

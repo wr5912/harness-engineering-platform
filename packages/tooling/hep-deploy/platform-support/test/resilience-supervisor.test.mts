@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -157,7 +157,16 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.equal(previous.publicUrl, publicUrl)
   assert.deepEqual(projection(), { schemaVersion: 1, workspaceId: id, publicUrl })
   const usesPrivateHome = (pid: number) => readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`DSH_HOME=${home}`)
+  const runtimeTemporaryDirectory = (pid: number) => {
+    const rows = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+    const temporary = rows.find(row => row.startsWith('TMPDIR='))?.slice('TMPDIR='.length)
+    assert.ok(temporary && existsSync(temporary), '原生平台须使用已创建的暂存目录')
+    assert.equal(dirname(temporary), join(dataRoot, '.tmp/work'))
+    assert.ok(rows.includes(`TMP=${temporary}`) && rows.includes(`TEMP=${temporary}`))
+    return temporary
+  }
   assert.ok(usesPrivateHome(previous.pid), '平台初次启动须使用私有 HOME')
+  const previousTemporary = runtimeTemporaryDirectory(previous.pid)
   const clockTicks = Number(checked(command('getconf', ['CLK_TCK']), '读取 Linux 进程时钟频率'))
   assert.ok(Number.isSafeInteger(clockTicks) && clockTicks > 0)
   const started = performance.now()
@@ -180,6 +189,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.deepEqual(projection(), { schemaVersion: 1, workspaceId: id, publicUrl })
   assert.equal(readFileSync(platformEnvPath(privateProgram), 'utf8'), environment)
   assert.ok(usesPrivateHome(recovered.pid), '恢复须复用私有 HOME')
+  assert.notEqual(runtimeTemporaryDirectory(recovered.pid), previousTemporary, '新进程使用新登记的暂存')
   const after = instanceState()
   assert.equal(after.Running, true)
   assert.equal(after.Pid, before.Pid)
