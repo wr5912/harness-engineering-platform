@@ -98,7 +98,20 @@ test('现用与候选摘要核对后，仅切换工作区扩展记录，确认�
   assert.deepEqual(state.inputs, { lock: 'unchanged' }); assert.equal((await import(pathToFileURL(join(f.targetDir, 'plugin.js')).href)).revision, 2)
   assert.equal(readlinkSync(join(f.targetDir, 'node_modules')), f.dependencies)
   assert.equal((await import(pathToFileURL(join(f.oldDir, 'plugin.js')).href)).revision, 1)
+  assert.deepEqual(readdirSync(join(args.dataRoot, '.tmp/work')), [])
   for (const [path, text] of [[f.main, 'unchanged main'], [f.access, 'unchanged access'], [f.userPatch, '[]\n']]) assert.equal(readFileSync(path, 'utf8'), text)
+})
+
+test('数据仓暂存目录不符时，保留现用记录也不启停平台', async t => {
+  const f = fixture(t), redirected = join(f.options.programRoot, 'redirected')
+  mkdirSync(redirected)
+  symlinkSync(redirected, join(f.options.dataRoot, '.tmp'), 'dir')
+  await assert.rejects(updatePlatform(f.options, f.services), /存储位置须为实体目录/)
+  assert.deepEqual(f.events, [])
+  assert.deepEqual(readdirSync(redirected), [])
+  assert.equal(existsSync(f.targetDir), false)
+  assert.equal(readFileSync(f.overlay, 'utf8'), f.oldOverlay)
+  assert.equal(readFileSync(f.sources, 'utf8'), f.oldSources)
 })
 
 test('允许点名唯一当前原生会话；其他会话、提案和组合均阻止定向切换', async t => {

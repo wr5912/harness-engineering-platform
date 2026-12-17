@@ -60,6 +60,8 @@ test('外接登记文件锁阻止保存，释放后原修订仍可保存', t => 
   const saved = externalSave(root)
   assert.deepEqual(saved.policy.subjects, ['platform-owner'])
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).preserved, '现有持久配置')
+  assert.deepEqual(readdirSync(join(root, 'config')).sort(), ['business-access.json', 'external-instances.json'])
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [])
 })
 
 test('首次登记保留初始化配置目录的行为', t => {
