@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
 import test from 'node:test'
@@ -14,6 +14,8 @@ import { collectKnowledge } from '../knowledge/index.mts'
 import { preparePlatformBusinessBuilds, restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { managerProfileAssets, managerProfileProject, managerSkillAssets, managerSkillProject } from '../program-dependencies.mts'
+import { inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
+import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
 
 test('预制业务制品核对实际介质输入，完整准备复用已安装回执并忽略无 Harness 的插件', async t => {
   const f = fixture(t), packagePath = 'agents/alpha/dsh/managed/weather/package.json'
@@ -98,6 +100,54 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(readFileSync('
   const changed = resolve().files.get(output)
   assert.notEqual(changed.sha256, first.sha256)
   assert.equal(readFileSync(changed.sourcePath, 'utf8'), 'export default "阴"')
+})
+
+test('五仓业务构建使用数据仓的命令租约，成功与失败后均清理暂存', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-business-build-lease-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { dataRoot } = createGitWorkspaceFixture(root)
+  write(join(root, 'tools/hep-lab'), '#!/bin/sh\n', 0o755)
+  write(join(root, '.hep/sources.json'), '{}')
+  const business = join(root, 'manager-workspace/business-agents')
+  const agent = join(business, 'agents/weather-fixture')
+  const plugin = join(agent, 'dsh-home/profiles/web/harness-bundle/plugins/weather')
+  const pkg = { name: 'hep-weather-fixture', version: '1.0.0' }
+  write(join(agent, 'harness.yaml'), 'schema_version: "3.0"\nloadable_assets: { home: dsh-home, profile: web }\n')
+  write(join(plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' }, hep: { build: {
+    identity: 'inputs', inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'],
+  } } }))
+  write(join(plugin, 'package-lock.json'), JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { '': pkg } }))
+  const build = join(plugin, 'build.mjs')
+  write(build, `
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+assert.equal(process.env.TMPDIR, process.env.TMP)
+assert.equal(process.env.TMPDIR, process.env.TEMP)
+assert.match(process.env.TMPDIR, /harness-engineering-platform-data\\/\\.tmp\\/work\\/operation-command-[a-f0-9-]+\\/build$/)
+mkdirSync('lib')
+writeFileSync('lib/client.js', 'export default "晴"')
+`)
+  command('git', ['add', '.'], business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '登记业务构建夹具'], business)
+  const work = join(dataRoot, '.tmp/work')
+  const leases = []
+  const prepare = () => preparePlatformBusinessBuilds(dataRoot, { onProgress() {
+    const [id, ...others] = readdirSync(work)
+    assert.match(id, /^operation-command-/)
+    assert.deepEqual(others, [])
+    const path = join(work, id)
+    const receipt = inspectTemporaryRegistration(root, relative(root, path))
+    assert.equal(receipt?.state, 'active')
+    assert.deepEqual(receipt?.command, { pid: process.pid, running: true })
+    leases.push(path)
+  } }, { offline: true, workingTree: true })
+  await prepare()
+  write(build, "throw new Error('模拟构建失败')\n")
+  await assert.rejects(prepare())
+  assert.equal(leases.length, 2)
+  assert.notEqual(leases[0], leases[1])
+  assert.deepEqual(readdirSync(work), [])
+  for (const path of leases) assert.equal(inspectTemporaryRegistration(root, relative(root, path)), undefined)
 })
 
 test('平台资源镜像更新保留知识原始index与正文，新资源提交后现有知识消费者仍离线复用', async t => {

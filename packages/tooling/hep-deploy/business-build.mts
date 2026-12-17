@@ -1,6 +1,5 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
-import { randomUUID } from 'node:crypto'
-import { allocateTemporaryDirectory, contract as directoryContract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
+import { contract as directoryContract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
 import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
 import { createWorkspaceOperation, isHepLabRoot, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
@@ -15,6 +14,7 @@ import { collectEntries, sha256File, sha256Text, verifyEntries, type FileEntry, 
 import { bundlePaths } from './bundle-layout.mts'
 import { agentCommand } from './agent/process.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
+import { allocateCommandScratch } from './layout/temporary-gc.mts'
 
 const localReceipt = { schemaVersion: 2, node: process.version, platform: process.platform, arch: process.arch }
 const installedReceipt = { schemaVersion: 1, source: 'deployment-media' }
@@ -158,12 +158,13 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   if (cachedFiles(target, build, commit, localReceipt)) return
   mkdirSync(dirname(target), { recursive: true })
   const workspace = resolve(dataRoot, '../..')
-  const temporary = isHepLabRoot(workspace)
-    ? allocateTemporaryDirectory(requirePlatformLayout(join(workspace, directoryContract.repositories.program), dataRoot),
-        `${directoryContract.repositories.data}/.tmp/work/operation-build-${randomUUID()}`)
-    : createWorkspaceOperation(dataRoot, 'business-build', dirname(target))
+  const scratch = isHepLabRoot(workspace)
+    ? allocateCommandScratch(requirePlatformLayout(join(workspace, directoryContract.repositories.program), dataRoot), dataRoot)
+    : undefined
+  const temporary = scratch ? join(scratch.path, 'build') : createWorkspaceOperation(dataRoot, 'business-build', dirname(target))
   const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
   try {
+    mkdirSync(temporary, { recursive: true, mode: 0o700 })
     if (statSync(temporary).dev !== statSync(dirname(target)).dev) throw new Error('业务构建产物与数据仓 .tmp 须在同一文件系统')
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
     mkdirSync(home, { mode: 0o700 })
@@ -184,7 +185,10 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
     }
     hooks.signal?.throwIfAborted()
     publishBuild(target, staged, build, commit, localReceipt)
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  } finally {
+    try { rmSync(temporary, { recursive: true, force: true }) }
+    finally { scratch?.close() }
+  }
 }
 
 function businessGitHead(repository: string): string {

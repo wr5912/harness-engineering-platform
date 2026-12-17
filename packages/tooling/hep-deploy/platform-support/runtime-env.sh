@@ -183,7 +183,11 @@ hep_command_storage() {
   local owner cache path lab_root command_pid program
   program=${HEP_ROOT:-$HARNESS_PROGRAM_ROOT}
   owner="$(CDPATH= cd -- "$1" && pwd -P)" || return 2
+  lab_root="$(dirname -- "$program")"
   case "$owner" in
+    "$lab_root/manager-workspace/business-agents")
+      owner="$lab_root/manager-workspace/harness-engineering-platform-data"
+      ;;
     */manager-workspace/business-agents|*/platform-manager-dsh-home)
       if [ -d "$program/packages/host/hep-context" ]; then owner="$program"; fi
       ;;
@@ -195,7 +199,6 @@ hep_command_storage() {
       return 2
     fi
   done
-  lab_root="$(dirname -- "$program")"
   command_pid=${BASHPID:-$$}
   if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$program/.hep/state/installation.json" ] \
     || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
