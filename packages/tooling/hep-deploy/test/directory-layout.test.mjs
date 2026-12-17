@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import test from 'node:test'
 import {
@@ -9,7 +9,7 @@ import {
   initStandaloneWorkspace, inspectLayout, managerControlGitKey, requireLayoutIdentity, verifyManagerControlGit,
 } from '@harness-engineering-platform/hep-context/directory-layout'
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
-import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
+import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, inspectTemporaryRegistration, trackGcDirectory } from '../layout/temporary-gc.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
 import { pack } from '../pack.mts'
 
@@ -234,6 +234,11 @@ test('托管任务在数据仓登记暂存，回执失败后回收本次空目�
   const root = workspace(t)
   const parent = `${contract.repositories.data}/.hep/state/instances/example-instance/project-workspace/.tmp`
   initInstanceWorkspace(root, 'example-instance')
+  const receipts = join(root, contract.gc.receiptDirectories.workspace)
+  const unregistered = allocateTemporaryDirectory(root, parent + '/00000000-0000-4000-8000-000000000001')
+  assert.equal(inspectTemporaryRegistration(root, relative(root, unregistered)), undefined)
+  assert.equal(existsSync(receipts), false)
+  rmSync(unregistered, { recursive: true })
   const staging = join(root, contract.repositories.data, '.tmp/gc')
   symlinkSync(join(root, 'manager-workspace'), staging)
   assert.throws(() => allocateTaskTemporaryDirectory(root, parent), errorCode('invalid_directory'))
@@ -241,12 +246,19 @@ test('托管任务在数据仓登记暂存，回执失败后回收本次空目�
   unlinkSync(staging)
 
   const temporary = allocateTaskTemporaryDirectory(root, parent)
+  const path = relative(root, temporary.path)
+  const active = inspectTemporaryRegistration(root, path)
+  assert.equal(active.kind, 'agent')
+  assert.equal(active.state, 'active')
   temporary.close()
-  const receipts = join(root, contract.repositories.data, '.hep/state/gc-runs')
+  assert.deepEqual(inspectTemporaryRegistration(root, path), { ...active, state: 'terminal' })
   const [record, extra] = readdirSync(receipts)
   assert.equal(extra, undefined)
   assert.equal(JSON.parse(readFileSync(join(receipts, record), 'utf8')).state, 'terminal')
   assert.equal(existsSync(join(root, '.tmp')), false)
+  renameSync(temporary.path, temporary.path + '.previous')
+  mkdirSync(temporary.path)
+  assert.throws(() => inspectTemporaryRegistration(root, path), /暂存身份已变化/)
 })
 
 test('定期与手动清理共用目录合同及登记，保留未知目录、活跃目录、引用和挂载', t => {
@@ -299,11 +311,13 @@ test('命令暂存按进程身份跟踪，终止后先记录保留期再由定�
   const retained = allocateCommandTemporaryDirectory(root, owner, child.pid, ['pack:keep-staging'])
   const retainedPath = relative(root, retained)
   const inspectOccupancy = () => () => false
+  assert.deepEqual(inspectTemporaryRegistration(root, path).command, { pid: child.pid, running: true })
   assert.equal(cleanTmp(root, { inspectOccupancy }).skipReasons[path], 'active')
   const exited = once(child, 'exit')
   child.kill('SIGTERM')
   await exited
   const now = Date.now()
+  assert.deepEqual(inspectTemporaryRegistration(root, path).command, { pid: child.pid, running: false })
   assert.equal(cleanTmp(root, { now, inspectOccupancy }).skipReasons[path], 'command_finished')
   assert.equal(JSON.parse(readFileSync(recordFile, 'utf8')).state, 'active')
 

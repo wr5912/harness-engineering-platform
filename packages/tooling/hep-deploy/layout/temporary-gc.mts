@@ -359,6 +359,36 @@ function readRecord(directory: string, path: string) {
   return record
 }
 
+/** 验收只读取现有登记及目录身份，不创建状态目录或改变回收状态。 */
+export function inspectTemporaryRegistration(root: string, path: string, layout = 'workspace') {
+  const base = requireLayoutIdentity(root, layout)
+  const candidate = gcDirectory(base, path, layout)
+  if (!candidate.path) return undefined
+  const directory = location(base, layout, 'receiptDirectories')
+  if (!stat(directory)) return undefined
+  const initial = privateDirectory(directory)
+  const fd = openSync(directory, directoryFlags)
+  try {
+    const anchor = fdPath(fd)
+    if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(anchor) !== directory) throw new Error('GC 状态目录已变化')
+    const record = readRecord(anchor, path)
+    if (!record) return undefined
+    const target = openSync(candidate.path, directoryFlags)
+    try {
+      if (realpathSync(fdPath(target)) !== candidate.path || !sameIdentity(record.identity, identity(fstatSync(target)))) {
+        throw new Error('暂存身份已变化：' + path)
+      }
+    } finally { closeSync(target) }
+    const observed = { path: record.path, state: record.state, kind: candidate.kind, identity: record.identity }
+    const lease = record.lease
+    if (!lease) return observed
+    const running = record.state === 'active' && lease.boot === bootId() && lease.start === commandStart(lease.pid)
+    return { ...observed, command: { pid: lease.pid, running } }
+  } finally {
+    closeSync(fd)
+  }
+}
+
 /** 由宿主生命周期在分配和引用变更时登记。结束态只能转换自已登记的同一目录。 */
 export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now(),
   requireTracked = false, lease }: {
