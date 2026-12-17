@@ -120,6 +120,22 @@ function dockerMountSources(docker: DockerCommand) {
   }))
 }
 
+function recordProcessPaths(processRoot: string, occupied: string[]) {
+  const status = readFileSync(join(processRoot, 'status'), 'utf8')
+  if (/^State:\s+[ZXx]\b/mu.test(status)) return
+  const handles = ['cwd', 'exe', ...readdirSync(join(processRoot, 'fd')).map(fd => 'fd/' + fd)]
+  for (const handle of handles) {
+    try {
+      const path = readlinkSync(join(processRoot, handle))
+      if (isAbsolute(path)) occupied.push(path.replace(/ \(deleted\)$/u, ''))
+    } catch (error) {
+      if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
+    }
+  }
+  const temporary = readFileSync(join(processRoot, 'environ'), 'utf8').split('\0').find(item => item.startsWith('TMPDIR='))
+  if (temporary && isAbsolute(temporary.slice(7))) occupied.push(temporary.slice(7))
+}
+
 function protectedPaths(root: string, layout: string): Occupancy {
   const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
     .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
@@ -132,19 +148,7 @@ function protectedPaths(root: string, layout: string): Occupancy {
     const info = stat(processRoot)
     if (!info || (uid !== 0 && info.uid !== uid)) continue
     try {
-      const status = readFileSync(join(processRoot, 'status'), 'utf8')
-      if (/^State:\s+[ZXx]\b/mu.test(status)) continue
-      const handles = ['cwd', 'exe', ...readdirSync(join(processRoot, 'fd')).map(fd => 'fd/' + fd)]
-      for (const handle of handles) {
-        try {
-          const path = readlinkSync(join(processRoot, handle))
-          if (isAbsolute(path)) occupied.push(path.replace(/ \(deleted\)$/u, ''))
-        } catch (error) {
-          if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
-        }
-      }
-      const temporary = readFileSync(join(processRoot, 'environ'), 'utf8').split('\0').find(item => item.startsWith('TMPDIR='))
-      if (temporary && isAbsolute(temporary.slice(7))) occupied.push(temporary.slice(7))
+      recordProcessPaths(processRoot, occupied)
     } catch (error) {
       if (['EACCES', 'EPERM'].includes(errorCode(error)) && isExternalProtectedProcess(processRoot, root, uid, platform?.pid)) continue
       if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
@@ -452,26 +456,30 @@ function belongsToRepository(path: string, repository?: GcOptions['repository'])
   return path.startsWith(contract.repositories[repository] + '/')
 }
 
+function* candidatePaths(root: string, layout: string) {
+  for (const rule of temporaryGcRules.filter(rule => rule.layout === layout)) {
+    for (const parent of gcCandidateParents(root, rule)) {
+      const paths = readdirSync(parent).map(name => relative(root, join(parent, name)))
+      yield* paths.filter(path => rule.matches(path))
+    }
+  }
+}
+
 function plan(root: string, layout: string, registry: string, now: number, inspectOccupancy: () => Occupancy,
   repository?: GcOptions['repository'], context?: GcContext) {
   const result = newResult()
   let occupied: Occupancy | undefined
-  for (const rule of temporaryGcRules.filter(rule => rule.layout === layout)) {
-    for (const parent of gcCandidateParents(root, rule)) {
-      for (const entry of readdirSync(parent, { withFileTypes: true })) {
-        const path = relative(root, join(parent, entry.name))
-        if (!rule.matches(path) || !belongsToRepository(path, repository)) continue
-        try {
-          const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target),
-            context && (record => writeAtomic(context, recordName(path), {
-              ...record, state: 'terminal', lease: undefined, changedAt: Math.max(now, record.changedAt),
-            })))
-          if ('reason' in checked) skip(result, path, checked.reason)
-          else result.candidates.push({ path, ...checked.observation })
-        } catch (error) {
-          result.failed.push({ path, message: message(error) })
-        }
-      }
+  for (const path of candidatePaths(root, layout)) {
+    if (!belongsToRepository(path, repository)) continue
+    try {
+      const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target),
+        context && (record => writeAtomic(context, recordName(path), {
+          ...record, state: 'terminal', lease: undefined, changedAt: Math.max(now, record.changedAt),
+        })))
+      if ('reason' in checked) skip(result, path, checked.reason)
+      else result.candidates.push({ path, ...checked.observation })
+    } catch (error) {
+      result.failed.push({ path, message: message(error) })
     }
   }
   return result
