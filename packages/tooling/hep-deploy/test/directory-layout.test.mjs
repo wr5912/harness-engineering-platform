@@ -10,6 +10,8 @@ import {
 } from '@harness-engineering-platform/hep-context/directory-layout'
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
 import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, trackGcDirectory } from '../layout/temporary-gc.mts'
+import { allocateDshWork } from '../dsh/scratch.mts'
+import { pack } from '../pack.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
@@ -294,6 +296,8 @@ test('命令暂存按进程身份跟踪，终止后先记录保留期再由定�
   const path = relative(root, directory)
   const registry = join(root, contract.gc.receiptDirectories.workspace)
   const recordFile = join(registry, readdirSync(registry).find(name => name.startsWith('record-')))
+  const retained = allocateCommandTemporaryDirectory(root, owner, child.pid, ['pack:keep-staging'])
+  const retainedPath = relative(root, retained)
   const inspectOccupancy = () => () => false
   assert.equal(cleanTmp(root, { inspectOccupancy }).skipReasons[path], 'active')
   const exited = once(child, 'exit')
@@ -314,8 +318,47 @@ test('命令暂存按进程身份跟踪，终止后先记录保留期再由定�
   assert.equal(cleanTmp(root, { now: later, inspectOccupancy: mounted }).skipReasons[path], 'mounted_or_in_use')
   const final = cleanTmp(root, { now: later, inspectOccupancy, apply: true, automatic: true })
   assert.deepEqual(final.removed, [path])
+  assert.equal(final.skipReasons[retainedPath], 'protected_reference')
+  assert.ok(existsSync(retained))
   assert.equal(existsSync(directory), false)
   assert.equal(existsSync(recordFile), false)
+})
+
+test('平台包、独立包和离线资源准备的暂存按所属仓登记', t => {
+  const root = workspace(t)
+  const deployment = [
+    ['program', 'platform-pack'], ['data', 'agent-pack'], ['program', 'platform-resources'],
+  ]
+  const allocated = deployment.map(([owner, purpose]) => {
+    const repository = join(root, contract.repositories[owner])
+    const path = allocateDshWork(repository, owner, purpose, { destination: repository })
+    assert.equal(relative(repository, path).split('/').slice(0, 2).join('/'), '.tmp/work')
+    return relative(root, path)
+  })
+  const preview = cleanTmp(root, { inspectOccupancy: () => () => false })
+  assert.deepEqual(preview.candidates, [])
+  for (const path of allocated) assert.equal(preview.skipReasons[path], 'active')
+})
+
+test('平台包失败时仅保留明确要求保留的已登记暂存', t => {
+  const root = workspace(t)
+  const programRoot = join(root, contract.repositories.program)
+  const assetsDir = allocateTemporaryDirectory(root, '.tmp/work/test-platform-assets')
+  const cli = join(assetsDir, 'dsh/apps/cli/lib')
+  mkdirSync(cli, { recursive: true })
+  writeFileSync(join(cli, 'bin.js'), '')
+  const options = { programRoot, assetsDir, out: join(root, '.hep/releases/v44-lease-test/platform-bundle'),
+    arch: 'amd64', includeImage: false, includeData: false, allowDirty: false, keepStaging: true }
+  assert.throws(() => pack(options), /安装包缺少离线 Node 资源/)
+  const preview = () => cleanTmp(root, { repository: 'program', inspectOccupancy: () => () => false })
+  const kept = preview()
+  assert.equal(kept.skipped.length, 1)
+  const [path] = kept.skipped
+  assert.equal(kept.skipReasons[path], 'active')
+  assert.ok(existsSync(join(root, path, 'bundle')))
+
+  assert.throws(() => pack({ ...options, keepStaging: false }), /安装包缺少离线 Node 资源/)
+  assert.deepEqual(preview().skipped, [path])
 })
 
 test('目录布局有漂移时拒绝清理并保留文件', t => {

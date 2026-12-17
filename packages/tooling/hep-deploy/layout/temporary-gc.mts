@@ -388,10 +388,10 @@ export function trackGcDirectory(root: string, path: string, { layout = 'workspa
   }, Boolean(lease))
 }
 
-function allocateTracked(root: string, relative: string, layout: string, lease?: CommandLease) {
+function allocateTracked(root: string, relative: string, layout: string, lease?: CommandLease, references: string[] = []) {
   const path = allocateTemporaryDirectory(root, relative, layout)
   const initial = lstatSync(path)
-  try { trackGcDirectory(root, relative, { layout, state: 'active', references: [], lease }) }
+  try { trackGcDirectory(root, relative, { layout, state: 'active', references, lease }) }
   catch (error) {
     if (sameDirectory(initial, stat(path))) {
       try { rmdirSync(path) } catch { /* 只移除仍为空的本次分配。 */ }
@@ -401,14 +401,14 @@ function allocateTracked(root: string, relative: string, layout: string, lease?:
   return path
 }
 
-export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number) {
+export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number, references: string[] = []) {
   const base = requireLayoutIdentity(root)
   const repository = [contract.repositories.control, contract.repositories.program, contract.repositories.data]
     .find(path => join(base, path) === owner)
   const start = validPid(pid) ? commandStart(pid) : undefined
   if (repository === undefined || !start) throw new Error('须核实命令进程和所属仓')
   const path = join(repository, '.tmp/work', 'operation-command-' + randomUUID())
-  return allocateTracked(base, path, 'workspace', { pid, start, boot: bootId() })
+  return allocateTracked(base, path, 'workspace', { pid, start, boot: bootId() }, references)
 }
 
 export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace') {

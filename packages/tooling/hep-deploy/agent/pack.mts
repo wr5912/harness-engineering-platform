@@ -1,6 +1,6 @@
 import { workspaceLocalPath, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
@@ -20,6 +20,7 @@ import { authoredHarnessFiles } from '../../../host/hep-assets/contracts/install
 import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
 import { deploymentRuntimeEnvironment } from '../deployment-environment.mts'
 import { verifyDockerResourceFiles } from '../docker-resources.mts'
+import { allocateDshWork } from '../dsh/scratch.mts'
 
 export { defaultAgentResourcesDir } from './prepare.mts'
 export { agentSeed } from './seed.mts'
@@ -126,7 +127,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const name = `${input.agentId}-${snapshot.candidateSha256.slice(0, 12)}-${input.arch}-${input.mode}-${randomUUID().slice(0, 8)}`
   const scratch = workspaceScratchDirectory(input.assetRoot, 'work')
   assertArchiveDestination(scratch, out)
-  const temporary = mkdtempSync(join(scratch, 'operation-agent-pack-'))
+  const temporary = allocateDshWork(input.assetRoot, 'data', 'agent-pack')
   const staging = join(temporary, 'bundle')
   const imagePath = runtime.archive ?? join(temporary, 'runtime-image.tar')
   const archive = join(out, `${name}.zip`), partial = join(temporary, 'agent.zip')

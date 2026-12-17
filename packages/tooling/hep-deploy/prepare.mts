@@ -1,4 +1,4 @@
-import { createWorkspaceOperation, replaceWorkspaceDirectory, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { replaceWorkspaceDirectory, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { lfxRuntimeDirectory } from '../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { assertPackagedNativePnpm, pnpmPackageRoot, prepareNativePnpm } from './build/build-env.mts'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -19,6 +19,7 @@ import { copyPlatformRuntimeArchive, platformRuntimeArchive } from './runtime-im
 import { deploymentBuildEnvironment } from './release-config.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { preparePlatformBusinessBuilds } from './business-build.mts'
+import { allocateDshWork } from './dsh/scratch.mts'
 import { assertOfflineManagerProfileDependencies, assertOfflineProgramDependencies, managerProfileAssets, managerProfileProject,
   managerSkillAssets, managerSkillDependencySource, offlineManagerSkillModules, programDependencyContracts, programDependencyProjects,
   projectDependencyFiles } from './program-dependencies.mts'
@@ -96,7 +97,7 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id }, agentSource)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
-  const staging = createWorkspaceOperation(programRoot, 'runtime-archive', dirname(archive))
+  const staging = allocateDshWork(programRoot, 'program', 'runtime-archive', { destination: dirname(archive) })
   const partial = join(staging, 'runtime.tar')
   try {
     const reference = image.repoTags?.find(tag => tag === expected.tag) ?? image.repoTags?.[0] ?? image.id
@@ -144,7 +145,7 @@ export async function selectRuntimePython(programRoot: string, arch: Arch, selec
   const cache = workspaceLocalPath(programRoot, 'python-runtimes', arch, runtime.version), executable = join(cache, 'bin/python3')
   if (existsSync(executable) && probe(executable)) return executable
   mkdirSync(dirname(cache), { recursive: true })
-  const staging = createWorkspaceOperation(programRoot, 'runtime-python', dirname(cache))
+  const staging = allocateDshWork(programRoot, 'program', 'runtime-python', { destination: dirname(cache) })
   try {
     hooks.onProgress?.({ stage: 'resources', message: `正在打包机获取 Python ${runtime.version} 便携运行时` })
     const machine = arch === 'amd64' ? 'x86_64' : 'aarch64'
@@ -193,7 +194,7 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
   try { local = inspectImage(image.id) } catch { /* 归档尚未导入当前打包机。 */ }
   if (!local) image = loadImageArchive(archive, { id: image.id, arch: input.arch })
   mkdirSync(dirname(target), { recursive: true })
-  const staging = createWorkspaceOperation(input.programRoot, 'standard-node', dirname(target))
+  const staging = allocateDshWork(input.programRoot, 'program', 'standard-node', { destination: dirname(target) })
   try {
     hooks.onProgress?.({ stage: 'resources', message: '正在收集标准 Runtime 的精确 Node 依赖与类型' })
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
@@ -337,7 +338,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   if (existsSync(executable)) return reuse(executable)
   if (input.offline) throw new Error(`离线资源缺少与当前 requirements SHA ${digest} 对应的 LFX 环境：${executable}；请在准备机执行 ./packages/tooling/hep-deploy/platform-support/hep platform prepare 或重新生成完整安装包`)
   mkdirSync(dirname(target), { recursive: true })
-  const staging = createWorkspaceOperation(input.programRoot, 'lfx-runtime', dirname(target))
+  const staging = allocateDshWork(input.programRoot, 'program', 'lfx-runtime', { destination: dirname(target) })
   try {
     const cacheSource = input.target && !input.python && input.cachedAssetsDir ? join(input.cachedAssetsDir, 'python') : undefined
     const cached = cacheSource && copyPreparedPlatformLfx({ source: cacheSource, staging, arch: input.arch, requirements: digest, runtimeContract, validate: python => validate(python, true) })
@@ -433,7 +434,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     }
   }
   mkdirSync(dirname(assetsDir), { recursive: true })
-  const staging = createWorkspaceOperation(programRoot, 'platform-resources', dirname(assetsDir))
+  const staging = allocateDshWork(programRoot, 'program', 'platform-resources', { destination: dirname(assetsDir) })
   try {
     hooks.onProgress?.({ stage: 'resources', message: '正在收集 Node、pnpm 和 Python 离线运行时' })
     mkdirSync(join(staging, 'node/bin'), { recursive: true })

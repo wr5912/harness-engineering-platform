@@ -1,14 +1,23 @@
+import { existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { createWorkspaceOperation } from '../../../host/hep-context/contracts/paths.ts'
+import { contract, requireLayoutIdentity } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { createWorkspaceOperation, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { allocateCommandTemporaryDirectory } from '../layout/temporary-gc.mts'
 
-export function allocateDshWork(root: string, owner: 'program' | 'data', purpose: string) {
+export function allocateDshWork(root: string, owner: 'program' | 'data', purpose: string,
+  { destination, references }: { destination?: string; references?: string[] } = {}) {
   const repository = resolve(root)
   const workspace = owner === 'program' ? dirname(repository) : resolve(repository, '../..')
-  if (repository === join(workspace, contract.repositories[owner])) {
-    return allocateCommandTemporaryDirectory(workspace, repository, process.pid)
+  const hasWorkspace = existsSync(join(workspace, 'manager-workspace')) || existsSync(join(workspace, '.hep/sources.json'))
+    || existsSync(join(workspace, contract.repositories.program, '.hep/state/installation.json'))
+  if (hasWorkspace && repository === join(workspace, contract.repositories[owner])) {
+    if (destination) {
+      requireLayoutIdentity(workspace)
+      const temporaryRoot = workspaceScratchDirectory(repository, 'work')
+      if (statSync(temporaryRoot).dev !== statSync(destination).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+    }
+    return allocateCommandTemporaryDirectory(workspace, repository, process.pid, references)
   }
-  // 对显式指定的独立检查根，暂存仍归该根所有。
-  return createWorkspaceOperation(repository, purpose)
+  // 独立检出的工具与测试仍使用本仓的暂存，不写入其它工作区。
+  return createWorkspaceOperation(repository, purpose, destination)
 }

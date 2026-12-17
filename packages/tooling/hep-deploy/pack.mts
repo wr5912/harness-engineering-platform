@@ -1,7 +1,7 @@
 import { userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -36,6 +36,7 @@ import { COMPOSITION_SERVICE_ID } from '../../host/hep-mcp/contracts/connections
 import { decode } from '../../host/hep-mcp/contracts/configuration-codec.ts'
 import { nativePlugins, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { linkNativeManagementPackagePeers } from './profile/native-package-links.mts'
+import { allocateDshWork } from './dsh/scratch.mts'
 
 export interface PackOptions {
   programRoot: string
@@ -458,7 +459,9 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const dataCheck = inspectPackData(programRoot, dataRoot)
   const parent = workspaceScratchDirectory(programRoot, 'work')
   assertArchiveDestination(parent, out)
-  const temporary = mkdtempSync(join(parent, 'operation-platform-pack-'))
+  const temporary = allocateDshWork(programRoot, 'program', 'platform-pack', {
+    references: options.keepStaging ? ['pack:keep-staging'] : [],
+  })
   const staging = join(temporary, 'bundle')
   try {
     mkdirSync(staging, { mode: 0o700 })
@@ -473,6 +476,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     const manifest = platformArchiveManifest(options, { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings })
     return writePlatformArchive(out, staging, manifest)
   } finally {
-    if (!options.keepStaging) removeTree(temporary)
+    if (options.keepStaging) console.error('pack: 暂存目录保留于 ' + temporary)
+    else removeTree(temporary)
   }
 }
