@@ -1,6 +1,7 @@
 export const isolatedPtcFrameLimit = 1024 * 1024
 export const isolatedPtcOutputLimit = 32 * 1024
-export const isolatedPtcWorkerCwd = '/tmp/ptc-work'
+export const isolatedPtcTemporaryRoot = '/.tmp'
+export const isolatedPtcWorkerCwd = isolatedPtcTemporaryRoot + '/ptc-work'
 export const isolatedPtcWorkerDeadlineMs = 120_000
 
 export const isolatedPtcWorkerBootstrap = String.raw`

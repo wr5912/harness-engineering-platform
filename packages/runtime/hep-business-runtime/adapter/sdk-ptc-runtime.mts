@@ -22,7 +22,7 @@ type ApprovedResult = { value: unknown; content: ToolExecutionResult['content'] 
 type Lease = { exec: RootExecution; socket: Socket; actionId: string; program: string; signal: AbortSignal;
   live: boolean; spec?: PtcRunSpec; spawned?: boolean; reclaimed?: boolean; result?: unknown }
 
-const workerCwd = '/tmp/ptc-work'
+const workerCwd = '/.tmp/ptc-work'
 const node = '/usr/local/bin/node'
 const workerEntry = '/opt/dsh/packages/ptc-runtime/ptc-runtime-node/lib/process.js'
 const frameLimit = 1024 * 1024
