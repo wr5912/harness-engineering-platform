@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import {
@@ -10,6 +10,7 @@ import {
   result,
   saveCaseResult,
   saveEvidence,
+  writeEvaluationEvidence,
   turnsFromTrace,
   waitForSessionTree,
   withCaseTimeout,
@@ -295,7 +296,7 @@ async function main() {
         const reason = SAFETY_STOP_REASONS.has(error?.message) ? error.message : 'browser-case-error'
         const directory = join(payload.evidence_root, item.case_id)
         await mkdir(directory, { recursive: true })
-        try { await page.screenshot({ path: join(directory, 'failure.png'), fullPage: true }) } catch {}
+        try { await writeEvaluationEvidence(join(directory, 'failure.png'), await page.screenshot({ fullPage: true })) } catch {}
         await saveEvidence(payload.evidence_root, item,
           { inputs: item.inputs, assistant_texts: [] }, error?.archive ?? null,
           {
@@ -330,7 +331,7 @@ main().catch(async error => {
   if (evidenceRoot) {
     try {
       await mkdir(evidenceRoot, { recursive: true })
-      await writeFile(join(evidenceRoot, 'browser-startup-error.json'),
+      await writeEvaluationEvidence(join(evidenceRoot, 'browser-startup-error.json'),
         `${JSON.stringify({ stage: startupStage, failure_detail: detail })}\n`)
     } catch {}
   }

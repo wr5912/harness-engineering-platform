@@ -1,13 +1,81 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
+import { EvaluationRuntime } from './evaluation-execution-runtime.mts'
 
 isolateBusinessEnvironment(test)
+test.beforeEach(() => {
+  const plugin = join(process.env.HARNESS_PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support/plugin')
+  mkdirSync(plugin, { recursive: true })
+  const dependencies = fileURLToPath(new URL('../../../tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url))
+  symlinkSync(dependencies, join(plugin, 'node_modules'), 'dir')
+  const adapter = join(process.env.HARNESS_PROGRAM_ROOT, 'packages/runtime/hep-business-runtime/adapter')
+  mkdirSync(adapter, { recursive: true })
+  copyFileSync(new URL('./source.lock.json', import.meta.url), join(adapter, 'source.lock.json'))
+})
+
+test('评测从所属 .tmp 发布已完成用例和中断前的部分证据', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'evaluation-publication-'))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  const driver = join(repo, 'driver'), acknowledge = join(repo, 'published')
+  writeFileSync(driver, `#!${process.execPath}\n` + `
+    const assert = require('node:assert/strict');
+    const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+    const { join } = require('node:path');
+    const { setTimeout: delay } = require('node:timers/promises');
+    async function main() {
+      const { evidence_root: scratch, cases: [item] } = JSON.parse(readFileSync(0));
+      const root = join(${JSON.stringify(repo)}, '.tmp/work/');
+      assert.ok(scratch.startsWith(root));
+      assert.ok(process.env.TMPDIR.startsWith(root));
+      assert.equal(process.env.TEMP, process.env.TMPDIR);
+      const destination = join(scratch, item.case_id);
+      mkdirSync(destination, { recursive: true });
+      writeFileSync(join(destination, 'trace.jsonl'), '合成轨迹');
+      writeFileSync(join(destination, 'checks.json'), '{}');
+      writeFileSync(join(destination, 'extra.tmp'), '仅供执行器内部使用');
+      if (item.case_id === 'U-INTERRUPTED-001') {
+        process.exitCode = 3;
+        return;
+      }
+      const row = { case_id: item.case_id, execution_status: 'completed', verdict: 'passed',
+        observation: '已完结', evidence_ref: 'evidence/' + item.case_id };
+      writeFileSync(join(destination, 'case-result.json'), JSON.stringify(row));
+      for (let tries = 0; tries < 200 && !existsSync(${JSON.stringify(acknowledge)}); tries++) await delay(20);
+      assert.ok(existsSync(${JSON.stringify(acknowledge)}));
+      console.log(JSON.stringify({rows:[row]}));
+    }
+    main().catch(error => { console.error(error); process.exitCode = 1; });
+  `, { mode: 0o700 })
+  const previous = process.env.DSH_EVAL_API_DRIVER
+  process.env.DSH_EVAL_API_DRIVER = driver
+  t.after(() => { if (previous === undefined) delete process.env.DSH_EVAL_API_DRIVER; else process.env.DSH_EVAL_API_DRIVER = previous })
+  const evidence = join(repo, '.hep/state/evaluation-staging/run-00000000-0000-4000-8000-000000000000/evidence')
+  const checks = join(evidence, 'U-CASE-001', 'checks.json')
+  mkdirSync(join(evidence, 'U-CASE-001'), { recursive: true })
+  writeFileSync(checks, '上次状态', { mode: 0o444 })
+  const runtime = new EvaluationRuntime(repo, new AbortController().signal)
+  const run = (id, onCase) => runtime.runDriver('api', 'http://127.0.0.1:1/', [
+    { case_id: id, inputs: ['查询状态'], expected_behavior: '返回状态' },
+  ], { workspace_path: '/work/project', preset_id: 'fixture' }, evidence, 1, 'fixture-image', onCase)
+  const result = await run('U-CASE-001', async (id, row) => {
+    assert.equal(row.verdict, 'passed')
+    assert.equal(readFileSync(join(evidence, id, 'trace.jsonl'), 'utf8'), '合成轨迹')
+    assert.equal(readFileSync(checks, 'utf8'), '{}')
+    assert.equal(statSync(checks).mode & 0o777, 0o444)
+    assert.deepEqual(readdirSync(join(evidence, id)).sort(), ['case-result.json', 'checks.json', 'trace.jsonl'])
+    writeFileSync(acknowledge, '')
+  })
+  assert.equal(result.rows[0].case_id, 'U-CASE-001')
+  await assert.rejects(run('U-INTERRUPTED-001', () => assert.fail('部分证据不能登记为已完成用例')), /退出码 3/u)
+  assert.deepEqual(readdirSync(join(evidence, 'U-INTERRUPTED-001')).sort(), ['checks.json', 'trace.jsonl'])
+  assert.deepEqual(readdirSync(join(repo, '.tmp/work')), [])
+})
 
 test('评测预览通过 Node 入口读取当前用例并保留文档顺序', t => {
   const repo = mkdtempSync(join(tmpdir(), 'evaluation-ts-'))

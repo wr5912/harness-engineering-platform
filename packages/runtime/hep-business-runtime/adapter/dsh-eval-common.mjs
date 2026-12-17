@@ -1,5 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { mkdir, open, realpath, rename, rm } from 'node:fs/promises'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 export { validEvaluationToolNames, waitForSessionTools, waitForSessionTree } from './evaluation-wait.mts'
 
 export const SAFETY_STOP_REASONS = new Set([
@@ -141,13 +143,31 @@ function jsonl(rows) {
   return rows.length ? `${rows.map(row => JSON.stringify(row)).join('\n')}\n` : ''
 }
 
-/** 轮询会反复导出同一份轨迹；内容未变时不改写文件，避免制造无意义的失效事件。 */
-async function atomicWrite(path, content) {
+async function containsEvidence(path, bytes) {
+  let file
+  try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+  catch (error) { if (error?.code === 'ENOENT') return false; throw error }
   try {
-    if (await readFile(path, 'utf8') === content) return false
-  } catch { /* 首次写入或旧文件不可读时继续写。 */ }
-  await writeFile(`${path}.tmp`, content)
-  await rename(`${path}.tmp`, path)
+    const info = await file.stat()
+    if (!info.isFile() || info.nlink !== 1) throw new Error('invalid-evaluation-evidence-file')
+    return (await file.readFile()).equals(bytes)
+  } finally { await file.close() }
+}
+
+/** 轮询会反复导出同一份轨迹；内容未变时保留文件身份。 */
+export async function writeEvaluationEvidence(path, content) {
+  const scratch = process.env.TMPDIR, parent = dirname(path)
+  if (!scratch || !isAbsolute(scratch) || !scratch.split(sep).includes('.tmp') || !parent.split(sep).includes('.tmp')
+      || await realpath(scratch) !== scratch || await realpath(parent) !== parent) throw new Error('invalid-evaluation-scratch')
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content)
+  if (await containsEvidence(path, bytes)) return false
+  const temporary = join(scratch, randomUUID())
+  const file = await open(temporary, 'wx')
+  try {
+    try { await file.writeFile(bytes) } finally { await file.close() }
+    if (await realpath(scratch) !== scratch || await realpath(parent) !== parent) throw new Error('invalid-evaluation-scratch')
+    await rename(temporary, path)
+  } finally { await rm(temporary, { force: true }) }
   return true
 }
 
@@ -169,24 +189,24 @@ function commandToolReceipts(archive, turns) {
 export async function saveEvidence(root, item, response, archive, checks, judge = null) {
   const directory = join(root, item.case_id)
   await mkdir(directory, { recursive: true })
-  await atomicWrite(join(directory, 'response.json'), `${JSON.stringify(response, null, 2)}\n`)
+  await writeEvaluationEvidence(join(directory, 'response.json'), `${JSON.stringify(response, null, 2)}\n`)
   await saveSessionTrace(directory, archive, checks, response.turns)
   if (judge !== null) {
-    await atomicWrite(join(directory, 'judge.json'), `${JSON.stringify({
+    await writeEvaluationEvidence(join(directory, 'judge.json'), `${JSON.stringify({
       response: judge.response,
       checks: judge.checks,
     }, null, 2)}\n`)
-    await atomicWrite(join(directory, 'judge-trace.jsonl'), judge.archive ? jsonl(judge.archive.trace) : '')
+    await writeEvaluationEvidence(join(directory, 'judge-trace.jsonl'), judge.archive ? jsonl(judge.archive.trace) : '')
   }
 }
 
 export async function saveSessionTrace(directory, archive, checks, turns = []) {
   await mkdir(directory, { recursive: true })
-  await atomicWrite(join(directory, 'trace.jsonl'), archive ? jsonl(archive.trace) : '')
-  await atomicWrite(join(directory, 'tools.jsonl'), jsonl([...toolEvents(archive), ...commandToolReceipts(archive, turns)]))
+  await writeEvaluationEvidence(join(directory, 'trace.jsonl'), archive ? jsonl(archive.trace) : '')
+  await writeEvaluationEvidence(join(directory, 'tools.jsonl'), jsonl([...toolEvents(archive), ...commandToolReceipts(archive, turns)]))
   // 这里只声明已实际保存非空轨迹；是否完成仍由 completed、turn/step 与证据消费者核对。
   const persistedChecks = { ...checks, trace_available: Boolean(archive?.trace?.length) }
-  await atomicWrite(join(directory, 'checks.json'), `${JSON.stringify(persistedChecks, null, 2)}\n`)
+  await writeEvaluationEvidence(join(directory, 'checks.json'), `${JSON.stringify(persistedChecks, null, 2)}\n`)
 }
 
 export function result(item, executionStatus, verdict, observation, failureReason) {
@@ -205,7 +225,7 @@ export async function saveCaseResult(root, row) {
   const directory = join(root, row.case_id)
   await mkdir(directory, { recursive: true })
   const path = join(directory, 'case-result.json')
-  await atomicWrite(path, `${JSON.stringify(row, null, 2)}\n`)
+  await writeEvaluationEvidence(path, `${JSON.stringify(row, null, 2)}\n`)
 }
 
 export function assertSessionIdentity(session, presetId, workspace) {

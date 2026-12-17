@@ -13,7 +13,8 @@ import {
   EVALUATION_QUEUE_FLAGS, EVALUATION_STARTUP_QUEUE_SECONDS, EVALUATION_STARTUP_WORK_SECONDS, PROGRAM_ROOT, assetRoot,
 } from './evaluation-workspace.mts'
 import { evaluationInstanceCommand } from './evaluation-execution-runtime.mts'
-import { isObject as object, objectKeysAre as exact, pathInfo as stat, textValue as nonempty, type JsonMap as Fields } from './run-record-files.mts'
+import { evaluationDriverCommand, withEvaluationDriverEvidence } from './evaluation-driver-evidence.mts'
+import { isObject as object, objectKeysAre as exact, textValue as nonempty, type JsonMap as Fields } from './run-record-files.mts'
 import { lockedHarness, reviewRoute, targetRoute } from './scenario-analysis-source.mts'
 import { analysisInstanceId, instanceProvenAbsent } from './scenario-analysis-instance.mts'
 import { ProcessCleanupError, ProcessTimeoutError, instanceWorkspaceEnvironment, processErrorDetail,
@@ -23,17 +24,16 @@ export { instanceProvenAbsent } from './scenario-analysis-instance.mts'
 export { ProcessCleanupError, ProcessTimeoutError, instanceWorkspaceEnvironment, processErrorDetail,
   runCancellableProcess, startupTimeoutDetail } from './scenario-analysis-process.mts'
 
-const adapter = import.meta.dirname
 const errorMessage = (error: unknown) => error instanceof Error ? error.message || error.name : String(error)
 type Prompt = { scene_id: string, prompt: string, session_id?: string, prior_prompts?: string[] }
-type OperationOptions = { stage: string, timeout: number, inputText?: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal }
+type OperationOptions = { stage: string, timeout: number, inputText?: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal, onPoll?: () => void }
 type ReviewOptions = { timeoutSeconds?: number, modelPolicyPath?: string, repo?: string, signal?: AbortSignal, concurrency?: number }
 
 async function checkedProcess(command: string[], options: OperationOptions) {
-  const { stage, timeout, inputText, env, signal } = options
+  const { stage, timeout, inputText, env, signal, onPoll } = options
   const startupQueueSeconds = EVALUATION_QUEUE_FLAGS.some(flag => command.includes(flag)) ? EVALUATION_STARTUP_QUEUE_SECONDS : 0
   try {
-    const result = await runCancellableProcess(command, { timeout, inputText, env, signal, startupQueueSeconds })
+    const result = await runCancellableProcess(command, { timeout, inputText, env, signal, onPoll, startupQueueSeconds })
     if (result.returncode) throw new Error(`${stage}-exit-${result.returncode}: ${processErrorDetail(result.stderr, '子进程未提供错误说明')}`)
     return result.stdout.trim()
   } catch (error) {
@@ -47,28 +47,16 @@ async function checkedProcess(command: string[], options: OperationOptions) {
 
 async function reviewDriver(prompts: Prompt[], service: ReviewService, evidenceRoot: string, concurrency = 1) {
   const override = process.env.DSH_EVAL_API_DRIVER
-  const driver = join(adapter, 'dsh-eval-api.mjs')
-  const common = join(PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support/plugin/lib/dsh-eval-common.mjs')
-  if (!override && !stat(common)?.isFile()) {
-    throw new Error('评测公共制品尚未准备。请运行 packages/tooling/hep-deploy/platform-support/hep platform prepare，生成 packages/tooling/hep-deploy/platform-support/plugin/lib/dsh-eval-common.mjs')
-  }
-  const command = override ? [override] : [
-    'docker', 'run', '--rm', '-i', '--network', 'host', '--read-only',
-    '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=256m', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-    '--env', 'HOME=/tmp', '--entrypoint', 'node',
-    '--mount', `type=bind,src=${driver},dst=/opt/dsh/apps/web/dsh-eval-api.mjs,readonly`,
-    '--mount', `type=bind,src=${common},dst=/opt/dsh/apps/web/dsh-eval-common.mjs,readonly`,
-    '--mount', `type=bind,src=${join(adapter, 'evaluation-case-scheduler.mts')},dst=/opt/dsh/apps/web/evaluation-case-scheduler.mts,readonly`,
-    '--mount', `type=bind,src=${realpathSync(evidenceRoot)},dst=/evidence`,
-    service.image, '/opt/dsh/apps/web/dsh-eval-api.mjs',
-  ]
-  const payload = {
-    schema_version: '1.0', operation: 'review', concurrency, auth_url: service.auth, workspace: ANALYSIS_ROOT,
-    preset_id: 'scenario-analysis', judge_preset_id: 'scenario-analysis', evidence_root: override ? realpathSync(evidenceRoot) : '/evidence',
-    timeout_ms: service.timeout * 1000, cases: [], scenes: prompts, model_route: service.route,
-  }
-  const output = await checkedProcess(command, { stage: 'driver', inputText: JSON.stringify(payload),
-    timeout: service.timeout * prompts.length + 30, signal: service.signal })
+  const output = await withEvaluationDriverEvidence(service.repo, evidenceRoot, { scenes: prompts }, async scratch => {
+    const { command, evidence, env } = evaluationDriverCommand(PROGRAM_ROOT, 'api', service.image, scratch, override)
+    const payload = {
+      schema_version: '1.0', operation: 'review', concurrency, auth_url: service.auth, workspace: ANALYSIS_ROOT,
+      preset_id: 'scenario-analysis', judge_preset_id: 'scenario-analysis', evidence_root: evidence,
+      timeout_ms: service.timeout * 1000, cases: [], scenes: prompts, model_route: service.route,
+    }
+    return checkedProcess(command, { stage: 'driver', inputText: JSON.stringify(payload), env,
+      timeout: service.timeout * prompts.length + 30, signal: service.signal, onPoll: () => { scratch.publish() } })
+  })
   const value = JSON.parse(output)
   if (!object(value) || value.operation !== 'review' || !Array.isArray(value.results)) throw new Error('driver-output-invalid')
   return value.results as Fields[]
@@ -123,7 +111,7 @@ function repairPrompt(reason: string, ids: string[], effectOnly: boolean) {
       '不要输出 Markdown 围栏、解释或 JSON 之外的文本。'] })
 }
 
-type ReviewService = { auth: string, image: string, route: Fields, timeout: number, signal?: AbortSignal }
+type ReviewService = { repo: string, auth: string, image: string, route: Fields, timeout: number, signal?: AbortSignal }
 
 function preserveDiagnosisFailure(result: Fields, raw: Fields, required: Fields[], validId: boolean) {
   if (validId) {
@@ -418,7 +406,7 @@ async function executeReview(runDir: string, rows: Fields[], inputs: Fields, con
     }
     stage = 'authentication'
     const auth = confirmAuth(await checkedProcess([...dev, 'url', name, '--non-interactive'], { stage, timeout: 90, env, signal }))
-    service = { auth, image: report.image_ref, route: context.route, timeout: options.timeoutSeconds ?? 300, signal }
+    service = { repo, auth, image: report.image_ref, route: context.route, timeout: options.timeoutSeconds ?? 300, signal }
     stage = 'driver'
     const answers = await reviewDriver(context.prompts, service, join(runDir, 'evidence/analysis'),
       options.concurrency ?? inputs.case_schedule?.concurrency ?? 1)

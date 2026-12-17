@@ -1,19 +1,19 @@
 import { isAbsolute, join, posix } from 'node:path'
-import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { verifyImageInfo, inspectImage } from '@harness-engineering-platform/hep-deploy/image'
 import { EVALUATION_QUEUE_FLAGS, EVALUATION_STARTUP_QUEUE_SECONDS, EVALUATION_STARTUP_WORK_SECONDS, InstanceRegistry,
   instancesRoot, instanceBelongsToWorkspace, PROGRAM_ROOT, sitesConfig, workspaceId } from './evaluation-workspace.mts'
 import { EvaluationError, normalizeRuntimeRows, readJson, type EvaluationCase, type Executor, type RuntimeRow } from './evaluation-execution-evidence.mts'
+import { evaluationDriverCommand, withEvaluationDriverEvidence } from './evaluation-driver-evidence.mts'
 import { effectiveNode, strictJson } from './source-contract.mts'
 import { assertDirectModelAvailable, readModelPolicy, requiredEnvNames } from './run-record-policy.mts'
 import { instanceProvenAbsent } from './scenario-analysis-instance.mts'
-import { instanceWorkspaceEnvironment, processErrorDetail, ProcessTimeoutError, runCancellableProcess, startupTimeoutDetail } from './scenario-analysis-process.mts'
+import { instanceWorkspaceEnvironment, processErrorDetail, ProcessCleanupError, ProcessTimeoutError, runCancellableProcess, startupTimeoutDetail } from './scenario-analysis-process.mts'
 import { verifyRuntimeDshVersion } from './instance-execution.mts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 
 const adapter = import.meta.dirname
-const commonDriver = join(PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support/plugin/lib/dsh-eval-common.mjs')
 const imageIdentityPattern = /^sha256:[0-9a-f]{64}$/
 const instanceNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 type Json = Record<string, any>
@@ -79,6 +79,7 @@ export class EvaluationRuntime {
     let result
     try { result = await this.run(command, timeout, options) }
     catch (error) {
+      if (error instanceof ProcessCleanupError) throw error
       if (this.signal.aborted && !options?.critical) this.signal.throwIfAborted()
       const failure = error as Error & { code?: string; stderr?: string }
       const code = failure.code ?? ''
@@ -228,45 +229,34 @@ export class EvaluationRuntime {
     return runtime
   }
 
-  async driverCommand(executor: Executor, image: string, evidenceRoot: string): Promise<{ command: string[]; evidence: string }> {
-    const override = process.env[`DSH_EVAL_${executor.toUpperCase()}_DRIVER`]
-    if (override) return { command: [override], evidence: evidenceRoot }
-    if (!existsSync(commonDriver) || !statSync(commonDriver).isFile()) {
-      throw new EvaluationError('评测公共制品尚未准备；请运行 packages/tooling/hep-deploy/platform-support/hep platform prepare：packages/tooling/hep-deploy/platform-support/plugin/lib/dsh-eval-common.mjs')
-    }
-    if (executor === 'browser') image = await this.browserToolsImage(image)
-    const driver = `dsh-eval-${executor}.mjs`, container = `/opt/dsh/apps/web/${driver}`
-    return { command: ['docker', 'run', '--pull', 'never', '--rm', '-i', '--network', 'host', '--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m',
-      '--shm-size', '256m', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--env', 'HOME=/tmp',
-      '--user', `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, '--entrypoint', 'node',
-      '--mount', `type=bind,src=${join(adapter, driver)},dst=${container},readonly`,
-      '--mount', `type=bind,src=${commonDriver},dst=/opt/dsh/apps/web/dsh-eval-common.mjs,readonly`,
-      '--mount', `type=bind,src=${join(adapter, 'evaluation-case-scheduler.mts')},dst=/opt/dsh/apps/web/evaluation-case-scheduler.mts,readonly`,
-      '--mount', `type=bind,src=${evidenceRoot},dst=/work/evidence`, image, container], evidence: '/work/evidence' }
-  }
-
   async runDriver(executor: Executor, authUrl: string, cases: EvaluationCase[], contract: Json, evidenceRoot: string, timeout: number, image: string,
     onCase: (id: string, value: RuntimeRow) => Promise<void>, schedule?: Schedule) {
-    mkdirSync(evidenceRoot, { recursive: true })
-    const { command, evidence } = await this.driverCommand(executor, image, evidenceRoot)
-    const payload = { schema_version: '1.0', auth_url: authUrl, workspace: contract.workspace_path, preset_id: contract.preset_id,
-      timeout_ms: timeout * 1000, evidence_root: evidence, cases, declared_guard: contract.guard ?? null,
-      ...('business_entry' in contract ? { business_entry: contract.business_entry } : {}), ...schedule,
-      ...(executor === 'api' ? { judge_preset_id: 'evaluation-judge', judge_model_route: contract.judge_model_route,
-        ...(contract.required_mcp_tools?.length ? { required_mcp_tools: contract.required_mcp_tools } : {}) } : {}) }
-    const onPoll = async () => {
-      for (const item of cases) {
-        const path = join(evidenceRoot, item.case_id, 'case-result.json')
-        if (!existsSync(path) || !statSync(path).isFile()) continue
-        const { rows } = normalizeRuntimeRows({ rows: [readJson(path)] }, [item], executor)
-        await onCase(item.case_id, rows.get(item.case_id)!)
+    const override = process.env[`DSH_EVAL_${executor.toUpperCase()}_DRIVER`]
+    const selectedImage = !override && executor === 'browser' ? await this.browserToolsImage(image) : image
+    const byId = new Map(cases.map(item => [item.case_id, item]))
+    const recorded = new Set<string>()
+    return withEvaluationDriverEvidence(this.repo, evidenceRoot, { cases: [...byId.keys()] }, async scratch => {
+      const { command, evidence, env } = evaluationDriverCommand(PROGRAM_ROOT, executor, selectedImage, scratch, override)
+      const payload = { schema_version: '1.0', auth_url: authUrl, workspace: contract.workspace_path, preset_id: contract.preset_id,
+        timeout_ms: timeout * 1000, evidence_root: evidence, cases, declared_guard: contract.guard ?? null,
+        ...('business_entry' in contract ? { business_entry: contract.business_entry } : {}), ...schedule,
+        ...(executor === 'api' ? { judge_preset_id: 'evaluation-judge', judge_model_route: contract.judge_model_route,
+          ...(contract.required_mcp_tools?.length ? { required_mcp_tools: contract.required_mcp_tools } : {}) } : {}) }
+      const onPoll = async () => {
+        for (const id of scratch.publish()) {
+          if (recorded.has(id)) continue
+          const receipt = readJson(join(evidenceRoot, id, 'case-result.json'))
+          const { rows } = normalizeRuntimeRows({ rows: [receipt] }, [byId.get(id)!], executor)
+          await onCase(id, rows.get(id)!)
+          recorded.add(id)
+        }
       }
-    }
-    const outerTimeout = timeout * cases.reduce((count, item) => count + item.inputs.length + 2, 0) + 90
-    const observed = await this.checked(command, `${executor} 评测`, outerTimeout, { inputText: JSON.stringify(payload), onPoll })
-    let value
-    try { value = JSON.parse(observed.stdout) } catch { throw new EvaluationError(`${executor} 评测未返回 JSON`) }
-    if (!value || !Array.isArray(value.rows)) throw new EvaluationError(`${executor} 评测缺少 rows`)
-    return value
+      const outerTimeout = timeout * cases.reduce((count, item) => count + item.inputs.length + 2, 0) + 90
+      const observed = await this.checked(command, `${executor} 评测`, outerTimeout, { inputText: JSON.stringify(payload), env, onPoll })
+      let value
+      try { value = JSON.parse(observed.stdout) } catch { throw new EvaluationError(`${executor} 评测未返回 JSON`) }
+      if (!value || !Array.isArray(value.rows)) throw new EvaluationError(`${executor} 评测缺少 rows`)
+      return value
+    })
   }
 }
