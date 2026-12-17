@@ -130,6 +130,7 @@ test('CLI 冷入口布局核对当前声明和文件，旧程序根可按原件�
   writeFileSync(descriptor, '{}')
   const oldPaths = join(root, 'platform/paths-cli.mts')
   const oldEvaluation = join(root, 'packages/tooling/hep-deploy/platform-support/store/evaluation-io-cli.mts')
+  mkdirSync(dirname(oldPaths), { recursive: true })
   writeFileSync(oldPaths, 'export {}')
   writeFileSync(oldEvaluation, 'export {}')
   assert.equal(programCliLayout(root), 'apps-cli-v1')
