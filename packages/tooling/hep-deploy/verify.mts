@@ -16,12 +16,13 @@ import { checkRunningBusinessEntries } from './business-readiness.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { imageSourceWarnings } from './image.mts'
 import { bundlePaths } from './bundle-layout.mts'
-import { verifyFrozenLfxSources } from '../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
+import { verifyFrozenLfxDirectories } from '../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
 
 export interface DeploymentCheck {
   id: string
   status: 'ok' | 'missing' | 'mismatch'
   detail: string
+  paths?: string[]
 }
 
 export interface VerifyOptions {
@@ -198,8 +199,8 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
   verifyInstalledProgram(prefix, checks)
   const data = inspectDataRoot(dataRoot)
   try {
-    const count = verifyFrozenLfxSources(dataRoot)
-    if (count) checks.push({ id: 'frozen-lfx-sources', status: 'ok', detail: `已核对 ${count} 个冻结组合源制品` })
+    const paths = verifyFrozenLfxDirectories(dataRoot)
+    if (paths.length) checks.push({ id: 'frozen-lfx-sources', status: 'ok', paths, detail: `已核对 ${paths.length} 个冻结组合源制品` })
   } catch (error) {
     checks.push({ id: 'frozen-lfx-sources', status: 'mismatch', detail: error instanceof Error ? error.message : String(error) })
   }

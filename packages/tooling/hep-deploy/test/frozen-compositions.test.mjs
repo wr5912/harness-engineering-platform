@@ -13,7 +13,7 @@ import { collectEntries, sha256File } from '../manifest.mts'
 import { loadPackFrozenCompositions } from '../pack.mts'
 import { compositionContractDigest } from '../../../host/hep-mcp/contracts/composition-contract.ts'
 import { publishCompositionVersion, readCompositions, validatedLegacyContract, writeCompositions } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
-import { bindCurrentFrozenSource, loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
+import { bindCurrentFrozenSource, loadFrozenLfxBundle, verifyFrozenLfxDirectories, verifyFrozenLfxSources } from '../../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { nativeManagementPackages, pluginCatalogSourcePath, readProgramPluginCatalog } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 
@@ -104,6 +104,8 @@ test('离线包拒绝遗留旧制品，并核验及恢复当前大制品', t => 
   const restored = loadFrozenLfxBundle(installed, definition.workflow, current.flowDigest, catalog)
   assert.equal(lfxDigest(restored), current.flowDigest)
   assert.deepEqual(restored.contract, contract)
+  assert.deepEqual(verifyFrozenLfxDirectories(installed), [dirname(relative(data, current.file))])
+  assert.equal(verifyFrozenLfxSources(installed), 1)
   assert.throws(() => loadFrozenLfxBundle(installed, definition.workflow, old.flowDigest, catalog), { code: 'ENOENT' })
 })
 

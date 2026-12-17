@@ -24,7 +24,7 @@ export function loadFrozenLfxBundle(root: string, id: string, flowDigest: string
   return loadLockedLfxBundle(root, ref, catalog) ?? decodeFrozenLfxBundle(readFileSync(dataPath(root, frozenBundlePath(ref))), flowDigest)
 }
 
-export function verifyFrozenLfxSources(root: string): number {
+export function verifyFrozenLfxDirectories(root: string): string[] {
   const { catalog } = readCompositions(dataPath(root, compositionCatalogPath))
   const checked = new Set<string>()
   for (const { id, flowDigest } of frozenVersionRefs(catalog)) {
@@ -33,7 +33,11 @@ export function verifyFrozenLfxSources(root: string): number {
     loadFrozenLfxBundle(root, id, flowDigest, catalog)
     checked.add(file)
   }
-  return checked.size
+  return [...checked].map(file => dirname(file)).sort()
+}
+
+export function verifyFrozenLfxSources(root: string): number {
+  return verifyFrozenLfxDirectories(root).length
 }
 
 function unlinkRegular(path: string) {

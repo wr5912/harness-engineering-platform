@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -128,6 +128,7 @@ console.log(JSON.stringify({ tag: 'standard:expected', fingerprint: 'sha256:expe
 `)
   const source = join(prefix, 'source.mjs')
   writeFileSync(source, 'export const version = 1\n', { mode: 0o644 })
+  chmodSync(source, 0o644)
   const manifest = { files: [{ path: `${bundlePaths.program}/source.mjs`, type: 'file', sha256: sha256File(source), mode: 0o644 }],
     package: { arch: 'arm64', commit: 'fixture' }, image: { tag: 'standard:actual', fingerprint: 'sha256:actual' } }
   const check = async () => {
