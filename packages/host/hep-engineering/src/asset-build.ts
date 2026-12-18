@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { isBuiltin } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
 import { dump, load } from 'js-yaml'
 import { dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
@@ -46,11 +47,11 @@ function readRecordedBuildInput(program: string, path: string, sha256: string) {
 }
 
 export function inspectAssetBuild(assetRoot: string, experimentId: string, resolveDependencies: ResolveDependencies, entryPath?: string) {
-  return inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, entryPath, readCurrentBuildInput)
+  return inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, entryPath)
 }
 
 function inspectAssetBuildReceipts(assetRoot: string, experimentId: string, resolveDependencies: ResolveDependencies, entryPath: string | undefined,
-  readPlatformInput: typeof readRecordedBuildInput) {
+  readFrozen = false) {
   try {
     const source = sourceInfo(assetRoot, experimentId)
     const change = load(readFileSync(source.manifest, 'utf8')) as Body
@@ -58,7 +59,9 @@ function inspectAssetBuildReceipts(assetRoot: string, experimentId: string, reso
     const selected = entryPath ? receipts.filter(item => item.entry_path === entryPath) : receipts
     if (!selected.length) return { verified: false, reasons: ['尚未构建该 Managed TypeScript 入口'], receipts: [] }
     const program = programRoot()
-    const reasons: string[] = [], compiler = assetCompiler(program).receipt
+    const reasons: string[] = [], compilers = [assetCompiler(program).receipt]
+    if (readFrozen) compilers.push(historicalWorkflowSources.compiler)
+    const readPlatformInput = readFrozen ? readRecordedBuildInput : readCurrentBuildInput
     for (const receipt of selected) {
       const identityKeys = [...buildInputKeys, 'source_inputs_version']
       if (receipt.source_inputs_version !== 1) reasons.push('构建回执未完整记录实际输入，需要重新受控构建')
@@ -68,7 +71,7 @@ function inspectAssetBuildReceipts(assetRoot: string, experimentId: string, reso
         || receipt.source_inputs_version !== undefined && receipt.source_inputs_version !== 1
         || hash(JSON.stringify(Object.fromEntries(identityKeys.map(key => [key, receipt[key]])))) !== receipt.build_digest) reasons.push('受控构建输入身份不匹配')
       if (receipt.schema_version !== 1 || hash(JSON.stringify(receipt.source_files)) !== receipt.source_sha256) reasons.push('构建回执格式或源码清单摘要不匹配')
-      if (JSON.stringify(receipt.compiler) !== JSON.stringify(compiler)) reasons.push('编译器或平台依赖锁已变化')
+      if (!compilers.some(compiler => isDeepStrictEqual(receipt.compiler, compiler))) reasons.push('编译器或平台依赖锁已变化')
       if (!Array.isArray(receipt.source_files) || receipt.source_files.some((item: Body) => hash(readFileSync(dataPath(source.candidate, item.path))) !== item.sha256)) reasons.push('Managed 源码已变化')
       if (!Array.isArray(receipt.platform_sources) || !receipt.platform_sources.length || receipt.platform_sources.some((item: Body) => !recordedBuildSource(item.path))
         || hash(JSON.stringify(receipt.platform_sources)) !== receipt.platform_sources_sha256
@@ -101,7 +104,7 @@ export function assetBuildReviewEvidence(assetRoot: string, experimentId: string
     const change = load(changeText) as Body, generated: Body[] = [], sources = new Map<string, Body>()
     for (const candidate of Object.values(change.asset_builds ?? {}) as Body[]) {
       if (typeof candidate?.entry_path !== 'string') continue
-      const checked = inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, candidate.entry_path, readRecordedBuildInput)
+      const checked = inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, candidate.entry_path, true)
       if (!checked.verified || checked.receipts.length !== 1) continue
       const receipt = checked.receipts[0]
       if (receipt.source_inputs_version !== 1) continue

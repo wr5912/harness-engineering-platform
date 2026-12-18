@@ -349,8 +349,8 @@ test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码
   assert.equal(result.ok, true, JSON.stringify(result))
   const change = f.change()
   const { build_digest: _build, esm_sha256, runtime_imports, ...inputs } = change.asset_builds[entry]
-  const writeReceipt = platform_sources => {
-    const recorded = { ...inputs, platform_sources, platform_sources_sha256: digest(JSON.stringify(platform_sources)) }
+  const writeReceipt = (platform_sources, compiler = inputs.compiler) => {
+    const recorded = { ...inputs, compiler, platform_sources, platform_sources_sha256: digest(JSON.stringify(platform_sources)) }
     change.asset_builds[entry] = { ...recorded, runtime_imports, esm_sha256, build_digest: digest(JSON.stringify(recorded)) }
     write(f.root, `${base}/harness.yaml`, dump(change, { lineWidth: -1, noRefs: true }))
   }
@@ -367,6 +367,13 @@ test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码
   const currentPreview = await handler('preview', request)
   assert.equal(currentPreview.ok, true, JSON.stringify(currentPreview))
   assert.deepEqual(currentPreview.value.platform_sources, [row(resolver)])
+  writeReceipt(currentPreview.value.platform_sources, frozenSources.compiler)
+  assert.deepEqual(inspectAssetBuild(f.data, id, entry).reasons, ['编译器或平台依赖锁已变化'])
+  const frozenBuild = assetBuildReviewEvidence(f.data, id)
+  assert.equal(frozenBuild.generated.length, 1)
+  assert.deepEqual(frozenBuild.generated[0].build.compiler, frozenSources.compiler)
+  writeReceipt(currentPreview.value.platform_sources, { ...frozenSources.compiler, standard_lock_sha256: '0'.repeat(64) })
+  assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
   const [first, ...rest] = historical
   writeReceipt([{ ...first, sha256: '0'.repeat(64) }, ...rest])
   assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])

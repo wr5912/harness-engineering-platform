@@ -4,7 +4,7 @@
 
 业务工作流通过 `@harness-platform/workflow-runtime` 使用 H05 的私有 SDK 源码 `src/workflow-runtime.ts`。SDK 的模型角色校验位于同包 `src/workflow-model-roles.ts`，管理预览和构建回执记录实际编译来源和摘要。
 
-冷审读从 [历史工作流原件](resources/historical-workflow-sources.json) 按回执路径和 SHA-256 读取已核对的七份输入。原件所属工作树清单和旧编译器输入清单的摘要随资源保存。当前构建状态继续核对所选程序根、编译器、依赖锁和实际产物。
+冷审读从 [历史工作流原件](resources/historical-workflow-sources.json) 按回执路径和 SHA-256 读取已核对的七份输入，并核对原构建的编译器和依赖锁回执。原件所属工作树清单和旧编译器输入清单的摘要随资源保存。当前构建状态继续核对所选程序根、编译器、依赖锁和实际产物。
 
 H01 提供工作区与构建环境合同，H02 提供资产读取。工程操作使用 H14 的公开持久化出口，管理请求与通知遵循 H04 的公开合同。
 

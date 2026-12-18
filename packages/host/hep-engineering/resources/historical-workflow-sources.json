@@ -2,6 +2,12 @@
   "schemaVersion": 1,
   "worktreeInputsSha256": "e55699deed5b76cb8899a7faeeefced87fed1f5a8e2dbfbda480544797e8cb50",
   "platformSourcesSha256": "ab511c699cc9bb6aa3de0029454f10244416db198315c9e36e821b41d014dc81",
+  "compiler": {
+    "typescript": "5.9.3",
+    "esbuild": "0.25.12",
+    "platform_lock_sha256": "d74eb016b9094f194dee4edb4ea596460669e125d2a9ee3337782076ea7ca1c4",
+    "standard_lock_sha256": "bf88f4aa76aac5650135f376a89e0cdaba83f2dc997fa440209826bd2ac009af"
+  },
   "files": [
     {
       "path": "platform/plugin/src/evaluation/model-attempts.ts",
