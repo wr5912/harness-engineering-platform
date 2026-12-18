@@ -12,12 +12,13 @@ case "${1:-}" in
     done
     ;;
 esac
+if [ "$*" = 'start --foreground --recover' ]; then scope=--platform-recovery; fi
 load_hep_tools() {
   . "$root/tool-env.sh"
 }
 load_hep_tools "$scope"
 # systemd 恢复入口只发布服务登记，管理进程自行登记数据仓的运行暂存。
-if [ "$*" != 'start --foreground --recover' ] && command -v hep_command_storage >/dev/null 2>&1; then
+if [ "$scope" != --platform-recovery ] && command -v hep_command_storage >/dev/null 2>&1; then
   hep_command_storage "$HEP_ROOT"
 fi
 exec "$HEP_NODE" "$HEP_ROOT/apps/cli/platform.mts" "$@"

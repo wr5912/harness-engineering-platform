@@ -39,7 +39,7 @@ if [ -f "$hep_installed_environment" ]; then
   HEP_ENV_FILE="$hep_installed_environment"
   export HEP_ENV_FILE
   hep_installed_scope=$hep_tool_scope
-  case "$hep_tool_scope" in --platform-prepare|--platform-start) hep_installed_scope=--node-only ;; esac
+  case "$hep_tool_scope" in --platform-prepare|--platform-start|--platform-recovery) hep_installed_scope=--node-only ;; esac
   hep_installed_tool_scope="$hep_installed_scope" . "$HEP_ENV_FILE" --inherit || { return 2 2>/dev/null || exit 2; }
 fi
 if [ -z "${HEP_NODE:-}" ]; then HEP_NODE="${HARNESS_NODE:-}"; fi
@@ -59,7 +59,7 @@ if ! hep_interpreter_compatible node "$HEP_NODE"; then
   echo "hep: 需要可执行的 Node.js ^24.22.3 || >=26.13.1" >&2
   return 2 2>/dev/null || exit 2
 fi
-if [ "$hep_tool_scope" = --platform-start ]; then
+if [ "$hep_tool_scope" = --platform-start ] || [ "$hep_tool_scope" = --platform-recovery ]; then
   HEP_PYTHON=$(hep_select_optional_python || true)
   if [ -n "$HEP_PYTHON" ]; then
     export HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON"
@@ -97,7 +97,8 @@ if [ -n "${HEP_PNPM:-}" ]; then
     echo "hep: HEP_PNPM 指向的文件不可执行：$HEP_PNPM" >&2
     return 2 2>/dev/null || exit 2
   fi
-else
+elif [ "$hep_tool_scope" != --platform-recovery ]; then
+  # 恢复由 platform-lifecycle 核对一次锁定版本，Shell 不再提前运行 pnpm 探测。
   HEP_PNPM="$HEP_ROOT/.hep/toolchain/installed/pnpm/bin/pnpm"
   if { [ ! -x "$HEP_PNPM" ] || [ "$HEP_PNPM" -ef "$HEP_ROOT/packages/tooling/hep-deploy/platform-support/bin/pnpm" ]; } && [ -f "$HEP_ROOT/packages/tooling/hep-deploy/build/build-env.mts" ]; then
     HEP_PNPM=$(HEP_NODE="$HEP_NODE" PATH="$(dirname -- "$HEP_NODE"):$PATH" "$HEP_NODE" --input-type=module -e '
