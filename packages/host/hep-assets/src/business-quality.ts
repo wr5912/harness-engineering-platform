@@ -5,7 +5,7 @@ import { programFile } from '@harness-engineering-platform/hep-context/program-i
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { RpcError } from '@harness-engineering-platform/hep-assets/asset-rpc'
 
-type Finding = { path: string; line?: number; relatedPath?: string; relatedLine?: number; metric?: string; message: string }
+type Finding = { path: string; line?: number; relatedPath?: string; relatedLine?: number; metric?: string; message: string; exemptUntil?: string }
 type Source = { commit: string | null; dirty: boolean; worktreeSha256: string }
 type Options = { path?: string; offset: number; expectedWorktree?: string }
 type Inventory = { source: Source; status: 'pass' | 'fail'; findings: Finding[] }
@@ -37,12 +37,13 @@ async function qualityInventory(repository: string, signal: AbortSignal): Promis
 }
 
 function agentFindings(findings: Finding[], prefix: string) {
-  return findings.flatMap(({ path, line, relatedPath, relatedLine, metric, message }) => {
+  return findings.flatMap(({ path, line, relatedPath, relatedLine, metric, message, exemptUntil }) => {
     const primary = path.startsWith(prefix), related = relatedPath?.startsWith(prefix)
     if (!primary && !related) return []
     const current = primary ? path : relatedPath!
     const withinAgent = primary && related ? relatedPath!.slice(prefix.length) : undefined
     return [{ path: current.slice(prefix.length), line: primary ? line : relatedLine, metric,
+      ...(exemptUntil ? { exempt_until: exemptUntil } : {}),
       message: metric === 'duplicate-blocks' ? '代码与另一处源码重复' : message,
       ...(withinAgent ? { related_path: withinAgent, related_line: relatedLine } : {}) }]
   }).sort((left, right) => left.path.localeCompare(right.path) || (left.line ?? 0) - (right.line ?? 0))
@@ -63,7 +64,12 @@ export async function businessQuality(repository: string, id: string, options: O
     const metric = finding.metric ?? 'source'
     metrics.set(metric, (metrics.get(metric) ?? 0) + 1)
   }
-  const selected = options.path === undefined ? findings : findings.filter(finding => finding.path === options.path)
+  const selected = options.path === undefined ? findings : findings.flatMap(finding => {
+    if (finding.path === options.path) return [finding]
+    if (finding.related_path !== options.path) return []
+    return [{ ...finding, path: finding.related_path!, line: finding.related_line,
+      related_path: finding.path, related_line: finding.line }]
+  }).sort((a, b) => (a.line ?? 0) - (b.line ?? 0))
   const next = options.offset + pageSize
   return { agent_id: id, source_id: `business:${id}`, rule: 'C-REV-01', repository_check: report.status,
     source: { commit: report.source.commit, dirty: report.source.dirty, worktree_sha256: report.source.worktreeSha256 },

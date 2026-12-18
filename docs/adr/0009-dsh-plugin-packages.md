@@ -72,10 +72,10 @@
 - [角色模型绑定](../../packages/runtime/hep-business-runtime/adapter/model-binding-runtime.mts) 归托管与独立 Runtime 共用的容器适配器，使用 H02 的角色模型声明。容器内沿用 `model-binding-runtime.mjs`。当前 Run 冻结适配源码和 `model-binding-runtime.js`，部署工具将同一源码纳入更新输入。目录门禁阻止旧聚合源文件回流。
 - H08 [独立 Bootstrap](../../packages/runtime/hep-business-runtime/adapter/standalone/bootstrap.mts)及其同目录适配器维护独立 HOME、原生 Profile、连接和 SDK 入口。编译结果按原制品名进入标准独立 Runtime。源码更新快照纳入当前目录，`C-DOC-04` 拒绝恢复旧源码，`C-DEP-01` 按独立运行角色核对依赖。
 - H03 以[分组成员合同](../../packages/host/hep-mcp/contracts/connections.ts)区分含平台编排来源的发布分组与普通资源分组。HTTP 协议、工具绑定、托管挂载及本地分组使用同一判据。纯编排形状继续供签名逐叶授权判断。平台原生直连的[构建入口](../../packages/host/hep-mcp/src/native-gateway-entry.ts)归 H03，保持现行制品的具名出口。
-- H03 的 `./workflow-sequence` 提供固定顺序图。H05 只允许公开的业务工作流 SDK 通过受控编译入口使用该合同，构建回执记录 H03 文件及摘要。旧 SDK 源地址仍由现役 H05 编译器从磁盘读取。替换 H05 后先核验同一 SDK 的新编译回执，再清除 [旧图文件](../../packages/tooling/hep-deploy/platform-support/plugin/src/workflows/graph.ts)。
-- H06 的 [模型尝试观测](../../packages/host/hep-evaluation/contracts/model-attempts.ts)与 [工作流本地路由](../../packages/host/hep-evaluation/contracts/workflow-model-route.ts)供用量、模型运行时与工作流 SDK 共用。H05 的受控编译只从 SDK 及指定的合同依赖解析这两个源码入口，普通候选源码不能直接导入内部实现。现役旧编译器仍使用保留的历史路径。
-- H03 的 [固定组合客户端](../../packages/host/hep-mcp/contracts/fixed-composition.ts)负责工具登记和固定发布版本核验。工作流 SDK 的登记和执行共用该模块的异步上下文。混合工作流的 [模型角色校验](../../packages/host/hep-engineering/src/workflow-model-roles.ts)归 H05，业务资产依旧通过工作流 SDK 调用。H05 的新回执记录这两份源码，旧 H05 继续使用原文件至制品切换。
-- 工作流 SDK 的新源码根位于 [H05](../../packages/host/hep-engineering/src/workflow-runtime.ts)。受控 TypeScript 编译、esbuild 和 `hep dsh check` 从所选程序根解析该文件，业务入口仍为 `@harness-platform/workflow-runtime`。旧 H05 的磁盘读取继续使用逐字节固定的旧根。切换编译器后验证预览、执行和历史回执，再退役旧根。
+- H03 的 `./workflow-sequence` 提供固定顺序图。H05 只允许公开的业务工作流 SDK 通过受控编译入口使用该合同，构建回执记录 H03 文件及摘要。
+- H06 的 [模型尝试观测](../../packages/host/hep-evaluation/contracts/model-attempts.ts)与 [工作流本地路由](../../packages/host/hep-evaluation/contracts/workflow-model-route.ts)供用量、模型运行时与工作流 SDK 共用。H05 的受控编译只从 SDK 及指定的合同依赖解析这两个源码入口，普通候选源码不能直接导入内部实现。
+- H03 的 [固定组合客户端](../../packages/host/hep-mcp/contracts/fixed-composition.ts)负责工具登记和固定发布版本核验。工作流 SDK 的登记和执行共用该模块的异步上下文。混合工作流的 [模型角色校验](../../packages/host/hep-engineering/src/workflow-model-roles.ts)归 H05，业务资产依旧通过工作流 SDK 调用。H05 的构建回执记录这两份源码。
+- 工作流 SDK 的源码根位于 [H05](../../packages/host/hep-engineering/src/workflow-runtime.ts)。受控 TypeScript 编译、esbuild 和 `hep dsh check` 从所选程序根解析该文件，业务入口仍为 `@harness-platform/workflow-runtime`。
 - H05 的[受控编译](../../packages/host/hep-engineering/src/asset-compiler.ts)与[回执校验](../../packages/host/hep-engineering/src/asset-build.ts)分别使用现行源码闭包和精确的回执路径。冷审读通过原路径、原字节和 SHA-256 复核历史工作流输入，已验证的七份[历史原件](../../packages/host/hep-engineering/resources/historical-workflow-sources.json)由 H05 持有。当前构建状态按所选程序根核对源码、编译器和依赖锁。候选源码的运行、类型导入和 TypeScript 路径引用使用同一编译边界。
 
 ## 当前制品与固定历史包

@@ -212,7 +212,9 @@ test('打包终检用已准备的同批 H03 核对历史合同，冷源码无需
     mkdirSync(dirname(file), { recursive: true })
     copyFileSync(new URL(path, project), file)
   }
-  const contracts = plugin.sourceContracts.map(entry => entry.source)
+  const contracts = Object.keys(buildSync({ absWorkingDir: source, entryPoints: plugin.sourceContracts.map(entry => entry.source),
+    outdir: 'contracts', bundle: true, packages: 'external', platform: 'node', format: 'esm', write: false, metafile: true }).metafile.inputs)
+    .filter(path => path.startsWith(plugin.directory + '/contracts/'))
   for (const path of [`${plugin.directory}/package.json`, ...contracts, 'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/mcp-group-reference.ts',
     'packages/host/hep-assets/contracts/asset-files.ts', 'packages/host/hep-assets/contracts/asset-error.ts']) copy(sourceProgram, path)

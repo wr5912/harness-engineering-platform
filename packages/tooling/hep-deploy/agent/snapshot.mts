@@ -262,22 +262,36 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     dependencies, git }
 }
 
+export function assertAgentSnapshotSource(snapshot: AgentSourceSnapshot) {
+  if (agentCandidateDigest(snapshot.candidate, snapshot.artifacts, businessAssetRootExclusions(snapshot.source.variant_id)) !== snapshot.candidateSha256) {
+    throw new Error('导出期间来源快照变化，请重新导出')
+  }
+}
+
 export function copyAgentSnapshot(snapshot: AgentSourceSnapshot, staging: string, signal?: AbortSignal): void {
   for (const file of snapshot.files) {
     signal?.throwIfAborted()
     const artifact = snapshot.artifacts?.get(file.sourcePath)
     const source = artifact?.sourcePath ?? join(snapshot.candidate, file.sourcePath), target = join(staging, file.path)
+    const info = lstatSync(source)
+    if (!info.isFile() || (!artifact && (info.mode & 0o111 ? 0o755 : 0o644) !== file.mode)) {
+      throw new Error('导出期间来源类型或权限变化：' + file.sourcePath)
+    }
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(source, target)
     chmodSync(target, file.mode)
     const copiedDigest = sha256File(target)
     if (artifact && copiedDigest !== artifact.sha256) throw new Error(`业务制品摘要不符：${file.sourcePath}，期望 ${artifact.sha256}`)
-    if (copiedDigest !== file.sha256) console.error(`提醒：导出期间文件变化，已记录实际复制摘要：${file.sourcePath}`)
-    file.sha256 = copiedDigest
+    if (copiedDigest !== file.sha256) throw new Error('导出期间文件内容变化：' + file.sourcePath)
   }
-  if (agentCandidateDigest(snapshot.candidate, snapshot.artifacts, businessAssetRootExclusions(snapshot.source.variant_id)) !== snapshot.candidateSha256) {
-    snapshot.git.dirty = true
-    console.error('提醒：导出期间来源摘要变化；包内清单记录实际复制文件')
+  signal?.throwIfAborted()
+  assertAgentSnapshotSource(snapshot)
+  for (const file of snapshot.files) {
+    const target = join(staging, file.path)
+    const info = lstatSync(target)
+    if (!info.isFile() || (info.mode & 0o777) !== file.mode || sha256File(target) !== file.sha256) {
+      throw new Error('导出暂存文件不符合快照：' + file.sourcePath)
+    }
   }
 }
 

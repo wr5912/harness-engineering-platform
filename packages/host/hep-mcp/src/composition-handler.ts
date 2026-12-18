@@ -56,7 +56,7 @@ export function createMcpHandler(assetRoot: string, options: {
     listState: () => listState(registry, assetRoot, compositionsFile) }
   const connections = createCompositionConnections(registry, options.servers)
   const readLookup = createCompositionLookup(readCatalog, connections.list, connections.read)
-  const handler: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
+  const handler: ConnectionRpcHandler = async (endpoint, payload, signal = new AbortController().signal, peer) => {
     try {
       if (signed && !signedEndpoint(endpoint)) return failure('not_found', '未知的签发组合操作')
       if (controlHandler && endpoint.startsWith('control/')) return controlHandler(endpoint.slice('control/'.length), payload, signal, peer)

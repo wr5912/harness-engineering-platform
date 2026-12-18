@@ -22,6 +22,7 @@ import { workflowRuns } from '@harness-engineering-platform/hep-mcp/workflow-run
 import { background } from '@harness-engineering-platform/hep-context/background'
 import { mcpImplementationFiles } from '../contracts/implementation-files.ts'
 import { lfxDependencies } from './lfx-assets.ts'
+import { compositionGroup } from '../contracts/composition-context.ts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import type { McpContractStore } from '@harness-engineering-platform/hep-persistence-postgres/mcp-contracts'
 import { contractDigest, type ContractCatalog, type ContractStatus } from '../contracts/contract-catalog.ts'
@@ -280,10 +281,14 @@ export async function compositionVersion(assetRoot: string, config?: Composition
   const programCommit = await gitCommitOf(programRoot())
   const programDirty = await gitDirtyOf(programRoot())
   const gitDirty = await gitDirtyOf(assetRoot)
+  return { gitCommit, gitDirty, programCommit, programDirty, ...await implementationIdentity(config, extension, catalog, registry) }
+}
+
+export async function implementationIdentity(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry) {
   const contracts = config && registry?.contracts?.catalogs
     ? await registry.contracts.catalogs([...contractReferences(registry, dependencyDefinitions(config, catalog)).keys()])
     : undefined
-  return { gitCommit, gitDirty, programCommit, programDirty, ...compositionImplementation(config, extension, catalog, registry, contracts) }
+  return compositionImplementation(config, extension, catalog, registry, contracts)
 }
 
 function statusFor(registry: McpRegistry, id: string): ConnectionStatus {
@@ -642,7 +647,7 @@ async function admitWorkflow(invocation: Invocation, workflow: Workflow, signal:
     authority.scope.workspaceId, authority.scope.agentId, authority.scope.instanceId, authority.scope.sessionId, authority.subject.id,
   ])
   const preparationAuthority = owner && authorization ? { sessionScoped: true as const, callerModel: authority?.callerModel } : {}
-  const accepted = await runs.start({ config: frozenConfig, input: validated, catalog: frozenCatalog, version, executionId: runContext.execution_id, compositionId, owner }, workflow,
+  const accepted = await runs.start({ config: frozenConfig, input: validated, catalog: frozenCatalog, version, executionId: runContext.execution_id, compositionId, owner, groupId: compositionGroup.getStore() }, workflow,
     workflowContext => {
       bindWorkflowAuthority(invocation, workflowContext, runs, compositionId, authority, owner)
       return executeComposition(frozenRegistry, assetRoot, frozenConfig, validated, undefined, frozenCatalog, true, { ...runContext, workflowContext }, version)

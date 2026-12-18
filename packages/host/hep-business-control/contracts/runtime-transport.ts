@@ -17,7 +17,7 @@ export type ScheduleAdmission =
   | { kind: 'admit-batch'; messageId: string; occurrences: ScheduleOccurrence[] }
 export type NativeMcpBinding = { groupId: string; serverName: string; credential: string; expiresAt: number }
 export type CompositionResultRequest = { groupId: string; runId: string } & (
-  { kind: 'run' } | { kind: 'details'; nodeId: string; offset?: number; limit?: number } | { kind: 'artifact'; artifactId: string }
+  { kind: 'run' } | { kind: 'details'; nodeId: string; offset?: number; limit?: number } | { kind: 'artifact'; artifactId: string; offset?: number; limit?: number }
 )
 export type CompositionResultReply = {
   content: { type: 'text'; text: string }[]

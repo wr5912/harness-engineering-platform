@@ -16,7 +16,7 @@ const exemptionsPath = '.hep/check-exemptions.yaml'
 const ratchetPath = '.hep/ratchet.json'
 const allPoints = ['H', 'L', 'B', 'I', 'D', 'R'] as const
 
-type Exemption = { id: string, path: string, reason: string, expires: string, frozenCompatibility?: { sha256: string, currentPath: string } }
+type Exemption = { id: string, path: string, reason: string, expires: string, findings?: Record<string, string[]>, frozenCompatibility?: { sha256: string, currentPath: string } }
 type Counts = Record<string, number>
 type Baseline = Record<string, Counts>
 type RepositoryCheckOptions = {
@@ -103,6 +103,8 @@ async function exemptions(context: Context, ids: string[], now: Date): Promise<E
     if (seen.has(key)) throw Error(`${exemptionsPath} 同一个检查和路径不能重复登记`)
     seen.add(key)
     validateFrozenExemption(item)
+    if (item.id === 'C-REV-01' && !item.frozenCompatibility) validateQualityFindings(item)
+    else if (item.findings !== undefined) throw Error('只有普通 C-REV-01 豁免可登记 findings')
   }
   return value
 }
@@ -125,8 +127,23 @@ function verifyFrozenSources(context: Context, exemptions: Exemption[]) {
   }
 }
 
+function validateQualityFindings(item: Exemption) {
+  const entries = Object.entries(item.findings ?? {})
+  const metrics = rules.find(rule => rule.id === item.id)?.metrics
+  if (!repositoryPath(item.path) || !entries.length || entries.some(([metric, hashes]) =>
+    !metrics?.includes(metric) || !Array.isArray(hashes) || !hashes.length || hashes.length !== new Set(hashes).size
+    || hashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/u.test(hash)))) {
+    throw Error('C-REV-01 需要按规则登记盘点回执中的问题指纹 findings')
+  }
+}
+
 function acceptsFinding(item: Exemption, finding: Finding) {
-  if (!item.frozenCompatibility || finding.metric !== 'duplicate-blocks') return item.path === finding.path
+  if (item.id !== 'C-REV-01') return item.path === finding.path
+  if (!item.frozenCompatibility) {
+    return item.path === finding.path && !!finding.metric && !!finding.fingerprint
+      && item.findings?.[finding.metric]?.includes(finding.fingerprint) === true
+  }
+  if (finding.metric !== 'duplicate-blocks') return false
   const { currentPath } = item.frozenCompatibility
   return (finding.path === item.path && finding.relatedPath === currentPath)
     || (finding.path === currentPath && finding.relatedPath === item.path)
@@ -140,7 +157,8 @@ async function checkFindings(check: Check, context: Context, exemptions: Exempti
   verifyFrozenSources(scoped, applicable)
   const findings: Finding[] = [], accepted: Finding[] = []
   for (const finding of results) {
-    if (applicable.some(item => acceptsFinding(item, finding))) accepted.push(finding)
+    const match = applicable.find(item => acceptsFinding(item, finding))
+    if (match) accepted.push({ ...finding, exemptUntil: match.expires })
     else findings.push(finding)
   }
   return { findings, accepted }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { Context, Finding } from './types.mts'
 import { additionalMetrics, extraQuality, isQualitySource, pythonSource } from './quality-tools.mts'
@@ -51,9 +52,28 @@ export async function quality(context: Context): Promise<Finding[]> {
     for (const result of await eslint.lintText(data, { filePath: join(root, path) })) {
       for (const issue of result.messages) {
         if (issue.fatal) findings.push({ path, line: issue.line, message: '修复源文件语法或检查解析配置' })
-        else if (issue.ruleId) findings.push({ path, line: issue.line, metric: issue.ruleId, message: `降低复杂度或拆分超长代码（${issue.ruleId}）` })
+        else if (issue.ruleId) findings.push({ path, line: issue.line, metric: issue.ruleId, detail: [issue.column, issue.message].join(' '), message: `降低复杂度或拆分超长代码（${issue.ruleId}）` })
       }
     }
   }
-  return findings
+  return identifyFindings(findings, inputs)
+}
+
+function identifyFindings(findings: Finding[], inputs: ReadonlyMap<string, Buffer | undefined>) {
+  const lines = new Map<string, string[]>()
+  const occurrences = new Map<string, number>()
+  function anchor(path: string, line?: number) {
+    if (!lines.has(path)) lines.set(path, (inputs.get(path)?.toString('utf8') ?? '').split('\n'))
+    return lines.get(path)!.slice(Math.max(0, (line ?? 1) - 3), line ?? 1).map(row => row.trim())
+  }
+  return findings.map(({ detail, ...finding }) => {
+    if (!finding.metric) return finding
+    const { path, line, relatedPath, relatedLine, metric, message } = finding
+    const identity = JSON.stringify([path, metric, anchor(path, line), relatedPath,
+      relatedPath && anchor(relatedPath, relatedLine), detail ?? message])
+    const count = (occurrences.get(identity) ?? 0) + 1
+    occurrences.set(identity, count)
+    const fingerprint = createHash('sha256').update(JSON.stringify([identity, count])).digest('hex')
+    return { ...finding, fingerprint }
+  })
 }

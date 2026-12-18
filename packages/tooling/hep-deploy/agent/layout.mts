@@ -1,7 +1,7 @@
 import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { agentCandidateDigest, copyAgentSnapshot } from './snapshot.mts'
+import { copyAgentSnapshot } from './snapshot.mts'
 import { standalonePathsForSource } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import type { AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
 
@@ -27,9 +27,6 @@ export function standaloneManifestPaths(source: AgentSourceSnapshot['source']): 
 export function copyNativeHarness(snapshot: AgentSourceSnapshot, root: string, signal?: AbortSignal) {
   const files = snapshot.files.map(file => ({ ...file, path: `harness/${file.sourcePath}` }))
   copyAgentSnapshot({ ...snapshot, files }, root, signal)
-  const changed = snapshot.files.some((file, index) => file.sha256 !== files[index]!.sha256)
-  snapshot.files.forEach((file, index) => { file.sha256 = files[index]!.sha256 })
-  if (changed) snapshot.candidateSha256 = agentCandidateDigest(join(root, 'harness'))
 }
 
 /** 详细证据留在调用方指定目录或平台本地制品目录；包内 manifest 保持简短。 */

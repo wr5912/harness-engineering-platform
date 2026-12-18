@@ -7,7 +7,7 @@ import test from 'node:test'
 import { validateLfxFlow } from '@harness-engineering-platform/hep-mcp/lfx-bundle'
 import { freezeLfxBundle, loadDraftLfxBundle } from '../../../packages/host/hep-mcp/src/lfx-authoring.ts'
 import { lfxCanvas, lfxDependencies, loadLfxBundle, persistLfxBundle } from '../../../packages/host/hep-mcp/src/lfx-assets.ts'
-import { stageFrozenLfxRetirement, verifyFrozenLfxSources } from '@harness-engineering-platform/hep-mcp/lfx-frozen-assets'
+import { verifyFrozenLfxSources } from '@harness-engineering-platform/hep-mcp/lfx-frozen-assets'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { api, prepare } from '@harness-engineering-platform/hep-mcp/workflow-action'
 import { workflowImports } from '@harness-engineering-platform/hep-mcp/workflow-imports'
@@ -21,7 +21,7 @@ import { executableCatalog } from '../../../packages/host/hep-mcp/src/compositio
 import { graphLayout } from '../../../packages/client/hep-platform-client/src/mcp/graph-layout.ts'
 import { lfxWorkflow } from '../../../packages/host/hep-mcp/src/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ASSET_ALERTS_IMPORT, businessModule, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT } from '@harness-engineering-platform/hep-assets/business-module'
 import { exportFrozenCompositionSource } from '../../../packages/tooling/hep-deploy/frozen-compositions.mts'
@@ -376,14 +376,7 @@ test('候选目录写入失败时回收新冻结包，旧发布继续可读', as
   publishCompositionVersion(candidate.compositions[0], resolved.config)
   candidate.compositions.push({ id: 'blocked', draft: config('blocked') })
   mkdirSync(join(root, 'mcp/compositions/blocked/composition.json'), { recursive: true })
-  const prepare = () => {
-    const discard = prepareCompositionCandidate(root, resolved, catalog)
-    const retired = stageFrozenLfxRetirement(root, { id, flowDigest: oldDigest }, catalog, candidate)
-    return () => {
-      retired.restore()
-      discard()
-    }
-  }
+  const prepare = () => prepareCompositionCandidate(root, resolved, catalog)
   assert.throws(() => writeCompositions(file, candidate, revision, undefined, { prepare }), { code: 'EISDIR' })
   assert.equal(existsSync(join(root, 'mcp/compositions', id, 'versions', resolved.config.flowDigest)), false)
   assert.equal(readCompositions(file).catalog.compositions[0].published.flowDigest, oldDigest)
@@ -619,3 +612,55 @@ test('生产扩展校验固定报告与资产模块并保留已发布的工作�
     else process.env.HARNESS_ASSET_ROOT = previousData
   }
 })
+
+for (const boundary of ['prepare', 'entry', 'index', 'commit', 'retire']) {
+  test('编排下架被强制中止后从持久化记录恢复 ' + boundary, t => {
+    const root = workspace(t), id = 'kill-fixture', native = flow(), draft = config(id)
+    save(root, id, native)
+    const flowDigest = freezeLfxBundle(root, id, draft)
+    const entry = { id }
+    publishCompositionVersion(entry, { ...draft, flowDigest })
+    const file = join(root, 'mcp/compositions.json'), path = 'compositions/' + id + '/composition.json'
+    const bundle = join(root, 'mcp/compositions', id, 'versions', flowDigest, 'bundle.json')
+    writeFileSync(join(root, 'mcp', path), JSON.stringify(entry))
+    writeFileSync(file, JSON.stringify({ schema_version: '2.0', compositions: [{ id, path }] }))
+    const module = new URL('../../../packages/host/hep-mcp/contracts/composition-catalog.ts', import.meta.url).href
+    const worker = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      import assert from 'node:assert/strict'
+      const [file, boundary, bundle, module, draft] = process.argv.slice(1)
+      const { readCompositions, writeCompositions } = await import(module)
+      const { catalog, revision } = readCompositions(file)
+      const { workflow: id, flowDigest } = catalog.compositions[0].published
+      catalog.compositions = [{ id, draft: JSON.parse(draft) }]
+      function stop(stage) {
+        if (stage === boundary) process.kill(process.pid, 'SIGKILL')
+      }
+      const { renameSync, unlinkSync } = fs
+      fs.renameSync = (from, to) => {
+        renameSync(from, to)
+        if (to.endsWith('/composition.json')) stop('entry')
+        if (to === file) stop('index')
+        if (to === file + '.lock' && JSON.parse(JSON.parse(fs.readFileSync(to)).body).committed) stop('commit')
+      }
+      fs.unlinkSync = path => {
+        unlinkSync(path)
+        if (path === bundle) stop('retire')
+      }
+      syncBuiltinESMExports()
+      writeCompositions(file, catalog, revision, undefined, { retire: { id, flowDigest }, prepare() {
+        assert.throws(() => readCompositions(file), /正在保存/)
+        stop('prepare')
+      } })
+    `
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', worker, file, boundary, bundle, module, JSON.stringify(draft)], { encoding: 'utf8' })
+    assert.equal(child.signal, 'SIGKILL', child.stderr)
+    assert.equal(existsSync(file + '.lock'), true)
+    const after = readCompositions(file).catalog.compositions[0], committed = ['commit', 'retire'].includes(boundary)
+    assert.equal(Boolean(after.draft), committed)
+    assert.equal(existsSync(bundle), !committed)
+    assert.equal(verifyFrozenLfxSources(root), committed ? 0 : 1)
+    assert.equal(existsSync(file + '.lock'), false)
+  })
+}

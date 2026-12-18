@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { commitCatalog, recoverCatalog, type PublicationFiles } from './catalog-transaction.ts'
 import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { compositionConfig, type CompositionConfig } from './composition-config.ts'
 import { compositionQueries } from './composition-queries.ts'
@@ -17,7 +18,6 @@ export type CompositionVersion = {
 }
 export type CompositionEntry = { id: string; draft?: CompositionConfig; published?: CompositionConfig & { publishedAt?: string }; versions?: CompositionVersion[]; publishedVersionId?: string }
 export type Catalog = { schema_version: '1.0'; compositions: CompositionEntry[] }
-type PublicationFiles = { prepare?: () => (() => void) | undefined; retire?: () => void }
 
 export function currentCompositionVersion(entry: CompositionEntry | undefined, versionId?: string): CompositionVersion | undefined {
   if (!entry?.published) return
@@ -45,6 +45,7 @@ export function matchesPublishedReadBinding(value: unknown, expected: PublishedC
 export function publishedCompositionService(catalog: Catalog, available: Catalog = catalog) {
   const published = available.compositions.filter(entry => entry.published && !isReservedCompositionToolName(entry.published.toolName))
   const publishedTools = published.map(entry => entry.published!)
+  const publishedToolIds = Object.fromEntries(published.map(entry => [entry.published!.toolName, entry.id]))
   const publishedToolVersions = Object.fromEntries(published.flatMap(entry => entry.publishedVersionId
     ? [[entry.published!.toolName, entry.publishedVersionId]] : []))
   const publishedReadTools = Object.fromEntries(published.flatMap(entry => {
@@ -52,7 +53,7 @@ export function publishedCompositionService(catalog: Catalog, available: Catalog
     return binding ? [[entry.published!.toolName, binding]] : []
   }))
   return { id: COMPOSITION_SERVICE_ID, serverName: 'compositions', description: '工具组合编排',
-    enabled: true, platformComposition: true, publishedTools, publishedToolVersions, publishedReadTools, builtinTools: compositionQueries,
+    enabled: true, platformComposition: true, publishedTools, publishedToolIds, publishedToolVersions, publishedReadTools, builtinTools: compositionQueries,
     tools: { mode: 'all', names: [...publishedTools, ...compositionQueries].map(tool => tool.toolName) } }
 }
 
@@ -216,7 +217,7 @@ function catalogStamp(path: string) {
 }
 
 function checkCatalogLock(file: string, ownsLock = false) {
-  if (!ownsLock && existsSync(`${file}.lock`)) throw new Error('组合目录正在保存，请稍后重试')
+  if (!ownsLock) recoverCatalog(file)
 }
 
 export function readCompositions(file: string, ownsLock = false) {
@@ -279,34 +280,24 @@ function assertPublicationIntegrity(previous: Catalog, catalog: Catalog): void {
 }
 
 function writeIndexedCatalog(root: string, file: string, catalog: Catalog, previous: Catalog) {
-  const backups = new Map<string, string | undefined>()
   const contents: string[] = []
   const previousEntries = new Map(previous.compositions.map(entry => [entry.id, entry]))
-  try {
-    for (const entry of catalog.compositions) {
-      const path = `compositions/${entry.id}/composition.json`
-      const target = join(dirname(file), path)
-      const old = existsSync(target) ? readFileSync(target, 'utf8') : undefined
-      const value = old !== undefined && isDeepStrictEqual(previousEntries.get(entry.id), entry)
-        ? old : JSON.stringify(entry, null, 2) + '\n'
-      contents.push(path, value)
-      if (value === old) continue
-      mkdirSync(dirname(target), { recursive: true })
-      writeWorkspaceFile(root, target, value)
-      backups.set(target, old)
-    }
-    const index = { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) }
-    const text = JSON.stringify(index, null, 2) + '\n'
-    const revision = catalogRevision(text, contents)
-    writeWorkspaceFile(root, file, text)
-    return revision
-  } catch (error) {
-    for (const [target, value] of backups) {
-      if (value === undefined) rmSync(target, { force: true })
-      else writeWorkspaceFile(root, target, value)
-    }
-    throw error
+  for (const entry of catalog.compositions) {
+    const path = `compositions/${entry.id}/composition.json`
+    const target = join(dirname(file), path)
+    const old = existsSync(target) ? readFileSync(target, 'utf8') : undefined
+    const value = old !== undefined && isDeepStrictEqual(previousEntries.get(entry.id), entry)
+      ? old : JSON.stringify(entry, null, 2) + '\n'
+    contents.push(path, value)
+    if (value === old) continue
+    mkdirSync(dirname(target), { recursive: true })
+    writeWorkspaceFile(root, target, value)
   }
+  const index = { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) }
+  const text = JSON.stringify(index, null, 2) + '\n'
+  const revision = catalogRevision(text, contents)
+  writeWorkspaceFile(root, file, text)
+  return revision
 }
 
 function writeInlineCatalog(root: string, file: string, catalog: Catalog) {
@@ -316,19 +307,6 @@ function writeInlineCatalog(root: string, file: string, catalog: Catalog) {
   return revision
 }
 
-function writeCatalogFiles(file: string, catalog: Catalog, previous: Catalog, files?: PublicationFiles) {
-  const directory = dirname(resolve(file))
-  const root = basename(directory) === 'mcp' ? dirname(directory) : directory
-  const restore = files?.prepare?.()
-  try {
-    const indexed = existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).schema_version === '2.0'
-    return indexed ? writeIndexedCatalog(root, file, catalog, previous) : writeInlineCatalog(root, file, catalog)
-  } catch (error) {
-    restore?.()
-    throw error
-  }
-}
-
 export function writeCompositions(file: string, catalog: Catalog, expectedRevision: unknown, deletedId?: string, files?: PublicationFiles) {
   if (deletedId !== undefined && (!/^[a-z0-9-]{1,80}$/.test(deletedId) || catalog.compositions.some(entry => entry.id === deletedId))) throw new Error('待删除编排身份无效或仍在目录中')
   const previous = readCompositions(file)
@@ -336,21 +314,10 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
   validateCatalog(catalog)
   for (const entry of catalog.compositions) assertSingleCompositionState(entry)
   assertPublicationIntegrity(previous.catalog, catalog)
-  mkdirSync(dirname(file), { recursive: true })
-  const lock = `${file}.lock`, descriptor = openSync(lock, 'wx')
-  try {
-    if (readCompositions(file, true).revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试')
-    const revision = writeCatalogFiles(file, catalog, previous.catalog, files)
-    if (files?.retire) {
-      try { files.retire() }
-      catch (error) { return { revision, cleanupError: `当前编排记录已写入，旧制品回收失败：${(error as Error).message}` } }
-    }
-    if (deletedId) {
-      try { rmSync(join(dirname(file), 'compositions', deletedId), { recursive: true, force: true }) }
-      catch (error) { return { revision, cleanupError: `编排登记已移除，但资产目录清理失败（${(error as NodeJS.ErrnoException).code ?? '未知原因'}）；请核对目录后使用同一编排 ID 继续删除` } }
-    }
-    return { revision }
-  } finally { closeSync(descriptor); unlinkSync(lock) }
+  return commitCatalog(file, previous.catalog, catalog, previous.revision, root => {
+    const indexed = existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).schema_version === '2.0'
+    return indexed ? writeIndexedCatalog(root, file, catalog, previous.catalog) : writeInlineCatalog(root, file, catalog)
+  }, deletedId, files)
 }
 
 export function selectedComposition(catalog: Catalog, selection: any): CompositionConfig {

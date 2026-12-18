@@ -6,6 +6,7 @@ import test from 'node:test'
 import { fixture, write, command, catalog, exportRecord, writeLockedDshPeers, exportedCompose } from './agent-fixture.mjs'
 import { agentCandidateDigest, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { sha256File } from '../manifest.mts'
+import { harnessDigest } from '../agent/layout.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { zipExtract } from '../fsutil.mts'
 import { createOfflineKnowledgeProvider } from '../../../host/hep-delivery/src/offline-knowledge.ts'
@@ -158,7 +159,7 @@ test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项�
   assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), ['adapter', 'bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts', 'sdk-adapter'])
 })
 
-test('SDK运行资产缺失和未知Profile保留错误，来源变化导出实际复制字节', async t => {
+test('SDK 校验运行资产与 Profile，导出期间来源变化时拒绝出包，重新冻结后按新版本导出', async t => {
   const f = sdkFixture(t), harness = join(f.candidate, 'harness.yaml')
   const original = readFileSync(harness, 'utf8')
   write(harness, original.replace('profile: sdk', 'profile: other'))
@@ -171,14 +172,24 @@ test('SDK运行资产缺失和未知Profile保留错误，来源变化导出实�
   assert.throws(() => previewAgentPackage(f.input), /额外或不同的 bundle/)
   write(join(f.candidate, 'dsh/managed/sdk-profile.package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'] } } }))
   write(harness, original)
-  const changed = await packAgent(f.input, { onProgress(progress) {
+  await assert.rejects(packAgent(f.input, { onProgress(progress) {
     if (progress.stage === 'snapshot') write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '导出时变化')
-  } })
+  } }), /导出期间文件内容变化：dsh\/workspace\/AGENTS\.md/)
+  assert.deepEqual(readdirSync(f.out), [])
+  const frozen = inspectAgentSnapshot(f.input)
+  const changed = await packAgent({ ...f.input, expectedCandidateSha256: frozen.candidateSha256 })
   const copied = join(f.root, 'changed-during-export')
   zipExtract(changed.archive, copied)
   assert.equal(readFileSync(join(copied, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), '导出时变化')
-  assert.equal(exportRecord(f, changed).sourceFiles.find(file => file.sourcePath === 'dsh/workspace/AGENTS.md').sha256, sha256File(join(copied, 'harness/dsh/workspace/AGENTS.md')))
-  assert.equal(changed.manifest.source.candidateSha256, agentCandidateDigest(join(copied, 'harness')))
+  const source = changed.manifest.source
+  assert.equal(source.candidateSha256, frozen.candidateSha256)
+  assert.equal(source.harnessSha256, harnessDigest(join(copied, 'harness')))
+  const archived = exportRecord(f, changed).sourceFiles
+  assert.deepEqual(archived.map(item => item.sourcePath), frozen.files.map(item => item.sourcePath))
+  for (const item of frozen.files) {
+    assert.equal(archived.find(file => file.sourcePath === item.sourcePath).sha256, item.sha256)
+    assert.equal(sha256File(join(copied, 'harness', item.sourcePath)), item.sha256, item.sourcePath)
+  }
 })
 
 for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGENTS.md', 'dsh/presets/reference.md', 'dsh/managed/alpha.patch.yml']) {

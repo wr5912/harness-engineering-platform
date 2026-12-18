@@ -1,3 +1,4 @@
+import { compositionGroup } from '../contracts/composition-context.ts'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { BusinessOperation, SdkPublishedCompositionAccess, SdkPublishedRead, SdkPublishedTool,
@@ -567,7 +568,7 @@ export async function callBusinessGroupTool(target: GroupTarget, name: string, a
     assertCurrent()
   }
   await authorizeCall()
-  if (proof) return server.platformClient.callSignedReadTool(sourceName, args, proof, authorizeCall, signal)
+  if (proof) return compositionGroup.run(target.group.id, () => server.platformClient.callSignedReadTool(sourceName, args, proof, authorizeCall, signal))
   return callManagedTool({ ...server, platformSignal: signal ?? server.platformSignal }, sourceName, args,
     discoveredCompositionBinding(server, tool), tool, server.specUrl || server.platformLocalGroup ? undefined : authorizeCall)
 }
@@ -651,7 +652,8 @@ export async function callSelectedTool(target: Target, version: GroupVersion, na
   if (!owner) throw new Error('工具不属于当前 MCP 范围')
   if (fixed && target.kind === 'group' && !owner.server.platformComposition) throw new Error('固定组合工具不属于当前 MCP 来源')
   assertCurrent?.()
-  return callManagedTool({ ...owner.server, platformSignal: signal ?? owner.server.platformSignal }, owner.rawName, args, meta, expected)
+  const invoke = () => callManagedTool({ ...owner.server, platformSignal: signal ?? owner.server.platformSignal }, owner.rawName, args, meta, expected)
+  return owner.server.platformComposition && target.kind === 'group' ? compositionGroup.run(target.group.id, invoke) : invoke()
 }
 
 async function selectedV2Binding(target: GroupTarget, name: string, signal?: AbortSignal) {

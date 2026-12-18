@@ -1,10 +1,10 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { currentDraftInstance, type DraftInstance } from '../contracts/composition-context.ts'
+export { withDraftInstance } from '../contracts/composition-context.ts'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { compositionVersionId, readCompositions, type Catalog, type CompositionConfig } from '../contracts/composition-catalog.ts'
 import { writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 
-type DraftInstance = { instanceId: string; sourceDigest: string }
 type DraftReference = {
   id: string
   definitionId: string
@@ -14,8 +14,6 @@ type DraftReference = {
 type DraftBinding = DraftInstance & { compositions: DraftReference[] }
 type DraftSelection = DraftReference & { config: CompositionConfig }
 const digestPattern = /^[a-f0-9]{64}$/
-const current = new AsyncLocalStorage<DraftInstance>()
-export const withDraftInstance = <T>(binding: DraftInstance, run: () => T): T => current.run(binding, run)
 function location(root: string, instanceId: string) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)) throw new Error('草稿联调实例名称无效')
   return join(root, 'mcp', 'tests', 'bindings', `${instanceId}.json`)
@@ -33,7 +31,7 @@ function validReference(item: DraftReference) {
 }
 
 export function inspectDraftBinding(root: string, catalog?: Catalog): { compositions: DraftSelection[]; error?: string } {
-  const instance = current.getStore()
+  const instance = currentDraftInstance()
   if (!instance) return { compositions: [] }
   const file = location(root, instance.instanceId)
   if (!existsSync(file)) return { compositions: [] }

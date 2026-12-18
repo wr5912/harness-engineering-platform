@@ -1,7 +1,6 @@
-import { linkSync, lstatSync, readFileSync, renameSync, rmdirSync, unlinkSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { dataPath } from '../../hep-assets/contracts/asset-files.ts'
-import { allocatePublicationScratch } from '../../hep-context/contracts/migration-file.ts'
 import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { readCompositions, type Catalog, type CompositionConfig } from './composition-catalog.ts'
 import type { LfxBundle } from './composition-runtime.ts'
@@ -65,8 +64,9 @@ function retiredLfxFiles(root: string, ref: { id: string; flowDigest: string }, 
   if (frozenVersionRefs(current).some(item => frozenBundlePath(item) === bundle)) return []
   const lock = readFrozenSourceLock(root, ref, previous)
   const retained = lock && [...frozenSourceLocks(root, current).values()].some(item => item.asset.sha256 === lock.asset.sha256)
-  return [dataPath(root, bundle), dataPath(root, frozenSourceLockPath(ref)),
-    ...(lock && !retained ? [frozenStoredObject(frozenObjectStore(root), lock.asset)] : [])]
+  // 来源锁最后删除。发生中止后仍能从锁推导待回收的对象。
+  return [dataPath(root, bundle), ...(lock && !retained ? [frozenStoredObject(frozenObjectStore(root), lock.asset)] : []),
+    dataPath(root, frozenSourceLockPath(ref))]
 }
 
 function removeEmptyVersion(root: string, ref: { id: string; flowDigest: string }) {
@@ -82,35 +82,4 @@ export function retireFrozenLfxBundle(root: string, ref: { id: string; flowDiges
   if (!files.length) return
   for (const file of files) unlinkRegular(file)
   removeEmptyVersion(root, ref)
-}
-
-/** 随目录事务转移失效制品。目录写入失败时恢复同一份文件。 */
-export function stageFrozenLfxRetirement(root: string, ref: { id: string; flowDigest: string }, previous: Catalog, current: Catalog) {
-  const files = retiredLfxFiles(root, ref, previous, current).filter(path => lstatSync(path, { throwIfNoEntry: false }))
-  if (!files.length) return
-  const scratch = allocatePublicationScratch(root)
-  const moved: Array<{ file: string; staged: string }> = []
-  const restore = () => {
-    try {
-      for (const { file, staged } of moved.reverse()) {
-        linkSync(staged, file)
-        unlinkSync(staged)
-      }
-    } catch (error) {
-      scratch.setReferences(files.map(file => relative(root, file)))
-      throw error
-    } finally { scratch.close() }
-  }
-  try {
-    for (const [index, file] of files.entries()) {
-      if (!lstatSync(file).isFile()) throw new Error('旧组合制品须为普通文件：' + file)
-      const staged = join(scratch.path, String(index))
-      renameSync(file, staged)
-      moved.push({ file, staged })
-    }
-  } catch (error) {
-    restore()
-    throw error
-  }
-  return { restore, finish() { scratch.close(); removeEmptyVersion(root, ref) } }
 }

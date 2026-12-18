@@ -6,15 +6,15 @@ import { platformEntryUrl, platformGroupServer, platformGroupUrl, platformSource
 import { platformMcpConfigurationScope, readPlatformMcpSharedToken } from '../contracts/mcp-configuration-scope.ts'
 import { McpConfigStore } from '@harness-engineering-platform/hep-mcp/configuration-store'
 import * as manager from '@harness-engineering-platform/hep-mcp/client-core'
-import { withDraftInstance } from '@harness-engineering-platform/hep-mcp/draft-bindings'
+import { withDraftInstance } from '../contracts/composition-context.ts'
 import type { McpHttpDiagnostic, McpLocalTransport } from '@harness-engineering-platform/hep-mcp/client-http'
 import type { McpConfiguration, McpCredentialProjection } from '../contracts/configuration-shape.ts'
 import type { ManagerConfig } from '../contracts/manager-services.ts'
 import type { CompositionExtension, CompositionProviderRegistry } from '../contracts/composition-runtime.ts'
-import { readCompositionResult, type ReadCompositionResult } from '../contracts/composition-results.ts'
+import { compositionResultReader, type ReadCompositionResult } from '../contracts/composition-results.ts'
 import { assertConnectionReady } from '../contracts/connection-readiness.ts'
 import type { ContractStatus, PublishedCatalog, RetainedToolCatalog } from '../contracts/contract-catalog.ts'
-import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, hasGroupCompositionMember, isReservedCompositionToolName, mountMcpServers } from '../contracts/connections.ts'
+import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, hasGroupCompositionMember, mountMcpServers } from '../contracts/connections.ts'
 import { resolveGroupResourceAddress } from '../contracts/resource-address.ts'
 import type { createSdkPublishedRead, ReadGroup } from './sdk-published-read.ts'
 import { createSourcePublicationAccess } from './source-publication-access.ts'
@@ -139,19 +139,6 @@ function managerWorkspace(assetRoot: string, suppliedConfig: ManagerConfig, busi
   return { store, businessCatalog, config, readConfiguration, withPublishedService }
 }
 
-function compositionResultReader(compositionHandler: ConnectionRpcHandler | undefined, groups: ManagerConfig['groups']): ReadCompositionResult | undefined {
-  if (!compositionHandler) return
-  return (request, signal) => {
-    const allowsTool = (toolName: string) => {
-      if (isReservedCompositionToolName(toolName)) return false
-      const group = groups.get().find((item: { id: string }) => item.id === request.groupId)
-      return group?.members.some((member: { serverId: string; names: string[] }) => member.serverId === COMPOSITION_SERVICE_ID
-        && member.names.includes(toolName)) ?? false
-    }
-    return readCompositionResult(compositionHandler, request, allowsTool, signal)
-  }
-}
-
 function publicationForGroup(ctx: Context, id: string) {
   const group: ReturnType<NonNullable<ManagerConfig['currentGroup']>> = (ctx as any).mcpSessionManager?.currentGroup(id, 2)
   const { targetDigest, businessTargetDigest, endpointDigest, businessComposition } = group ?? {}
@@ -225,7 +212,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     },
     servers: { get: () => withPublishedService(config.servers.get()) },
   })
-  const readBusinessCompositionResult = compositionResultReader(compositionHandler, config.groups)
+  const readBusinessCompositionResult = compositionResultReader(compositionHandler, config.groups, publishedService)
   ctx.provide('platformMcp', { ...config, compositionHandler, compositionExtension, readBusinessCompositionResult,
     registerCompositionProvider: platform?.compositionProviders?.register,
     ...(!businessRuntime ? { configuration: () => ({ ...store.view(), publicUrl: platformEntryUrl(assetRoot) }),

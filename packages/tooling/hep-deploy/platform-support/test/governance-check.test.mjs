@@ -279,9 +279,13 @@ test('C-REV-01 盘点保留基线内的位置并且不更新基线', t => {
   git('commit', '-qm', '记录质量盘点测试基线', '-m', '保留两处嵌套便于验证通过时的命中位置。')
   const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+  const issues = check('C-REV-01', '--inventory').rule.inventory.unexemptedFindings
+  const forPath = path => Object.groupBy(issues.filter(row => row.path === path), row => row.metric)
+  const exemption = (path, reason, expires) => ({ id: 'C-REV-01', path, reason, expires,
+    findings: Object.fromEntries(Object.entries(forPath(path)).map(([metric, rows]) => [metric, rows.map(row => row.fingerprint)])) })
   write('.hep/check-exemptions.yaml', JSON.stringify([
-    { id: 'C-REV-01', path: 'platform/second.mts', reason: '有效豁免夹具', expires: tomorrow },
-    { id: 'C-REV-01', path: 'platform/first.mts', reason: '过期豁免夹具', expires: yesterday },
+    exemption('platform/second.mts', '有效豁免夹具', tomorrow),
+    exemption('platform/first.mts', '过期豁免夹具', yesterday),
     { id: 'C-DOC-02', path: 'README.md', reason: '其他规则的过期豁免夹具', expires: yesterday },
   ]))
   const { status, rule, report } = check('C-REV-01', '--inventory')
@@ -338,7 +342,7 @@ test('C-REV-01 核对同目录 TypeScript 编译字节后才避免重复计入�
 })
 
 test('管理助手的质量回执只报告所选智能体并保持业务检查基线', async t => {
-  const { root, write } = fixture(t)
+  const { root, write, check } = fixture(t)
   const baseline = '{}\n', signal = new AbortController().signal
   const source = `export function report(values: number[]) {
     const normalized = values.map(value => String(value).trim());
@@ -358,16 +362,44 @@ test('管理助手的质量回执只报告所选智能体并保持业务检查�
   assert.ok(report.findings[0].line)
   assert.doesNotMatch(JSON.stringify(report.findings), /bravo|other\.ts/)
   const expires = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
-  write('.hep/check-exemptions.yaml', JSON.stringify(['agents/alpha/report.ts', 'agents/bravo/other.ts']
-    .map(path => ({ id: 'C-REV-01', path, reason: '验收回执仍须报告限期豁免的重复源码', expires }))))
+  const [finding] = check('C-REV-01', '--inventory').rule.inventory.unexemptedFindings
+  write('.hep/check-exemptions.yaml', JSON.stringify([{ id: 'C-REV-01', path: finding.path,
+    findings: { [finding.metric]: [finding.fingerprint] }, reason: '限期处理重复源码', expires }]))
   const waived = await businessQuality(root, 'alpha', { offset: 0 }, signal)
-  assert.deepEqual(waived.findings, report.findings)
+  assert.deepEqual(waived.findings, [{ ...report.findings[0], exempt_until: expires }])
   assert.deepEqual(waived.counts, report.counts)
   assert.equal(readFileSync(join(root, '.hep/ratchet.json'), 'utf8'), baseline)
   write('agents/alpha/report.ts', source.replace('row.value.length', 'row.value.length + 1'))
   await assert.rejects(businessQuality(root, 'alpha', {
     offset: 24, expectedWorktree: waived.source.worktree_sha256,
   }, signal), /业务工作树已变化/)
+})
+
+test('C-REV-01 按指纹限制原文件新增发现，拒绝整路径豁免', t => {
+  const { write, check } = fixture(t)
+  const path = 'agents/a/depth.ts'
+  const source = 'function nested(a) { if(a) { if(a) { if(a) { if(a) return a } } } }\n'
+  write(path, source)
+  const [finding] = check('C-REV-01', '--inventory').rule.inventory.unexemptedFindings
+  const rule = { id: 'C-REV-01', path, reason: '限期拆分', expires: new Date(Date.now() + 86400000).toISOString().slice(0, 10) }
+  write('.hep/check-exemptions.yaml', JSON.stringify([rule]))
+  assert.throws(() => check('C-REV-01'), /问题指纹/)
+  write('.hep/check-exemptions.yaml', JSON.stringify([{ ...rule, findings: { [finding.metric]: [finding.fingerprint] } }]))
+  write(path, source + source.replace('nested', 'another'))
+  const result = check('C-REV-01', '--inventory').rule
+  assert.equal(result.accepted.length, 1)
+  assert.ok(result.inventory.unexemptedFindings.some(item => item.metric === finding.metric && item.line === 2))
+})
+
+test('管理助手按任一端检索同智能体重复块', async t => {
+  const { root, write } = fixture(t)
+  const source = 'export function convert(values) {\n' + Array.from({ length: 9 }, (_, i) =>
+    '  const value' + i + ' = values.map(value => String(value).trim()).slice(' + i + ')').join('\n') + '\n}\n'
+  for (const name of ['a.ts', 'b.ts']) write('agents/alpha/' + name, source)
+  for (const name of ['a.ts', 'b.ts']) {
+    const result = await businessQuality(root, 'alpha', { offset: 0, path: name }, new AbortController().signal)
+    assert.ok(result.findings.some(item => item.path === name && item.related_path === (name === 'a.ts' ? 'b.ts' : 'a.ts')))
+  }
 })
 
 test('C-REV-01 对三种 TypeScript 声明扩展名采用同一源码度量范围', t => {
@@ -442,7 +474,7 @@ test('C-REV-01 冻结源码仅豁免登记的重复文件对，并校验旧源�
     register(frozen, canonical, content)
     const { rule } = check('C-REV-01')
     assert.ok(rule.accepted.some(f => pair(f, old, current)))
-    assert.ok(rule.accepted.some(f => f.path === frozen && f.metric === 'max-depth'))
+    assert.ok(rule.findings.some(f => f.path === frozen && f.metric === 'max-depth'))
     assert.ok(rule.findings.some(f => f.path === canonical && f.metric === 'max-depth'))
     assert.ok(rule.findings.some(f => pair(f, old, other)))
   }

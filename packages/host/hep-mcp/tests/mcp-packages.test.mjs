@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { activateCompositionCatalog, readCompositions, writeCompositions, publishCompositionVersion, compositionReferences, assertPublishedDependencies, versionConfig } from '../contracts/composition-catalog.ts'
 import { compositionConfig } from '../contracts/composition-config.ts'
-import { retireFrozenLfxBundle, stageFrozenLfxRetirement } from '../contracts/lfx-frozen-assets.ts'
+import { retireFrozenLfxBundle } from '../contracts/lfx-frozen-assets.ts'
 
 test('下架只保留草稿，历史发布 ID 失效，删除时清理资产包', t => {
   const root = mkdtempSync(join(tmpdir(), 'mcp-packages-'))
@@ -133,12 +133,8 @@ test('回收旧发布和未登记候选，当前发布与原 Run 回执继续可
   assert.ok(existsSync(prior))
   publishCompositionVersion(entry, compositionConfig({ ...config, flowDigest: currentDigest }))
   const ref = { id: 'fixture', flowDigest: priorDigest }
-  const interrupted = stageFrozenLfxRetirement(root, ref, previous, current)
-  assert.equal(existsSync(prior), false)
-  interrupted.restore()
   assert.equal(readFileSync(prior, 'utf8'), priorDigest)
-  const committed = stageFrozenLfxRetirement(root, ref, previous, current)
-  committed.finish()
+  retireFrozenLfxBundle(root, ref, previous, current)
   retireFrozenLfxBundle(root, { id: 'fixture', flowDigest: discardedDigest }, previous, current)
   assert.equal(existsSync(discarded), false)
   assert.equal(existsSync(prior), false)

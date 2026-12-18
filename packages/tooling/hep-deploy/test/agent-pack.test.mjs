@@ -10,6 +10,8 @@ import { collectEntries, sha256File, sha256Text, verifyEntries } from '../manife
 import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
+import { assertStandaloneVersionSupported } from '../agent/standalone-source.mts'
+import { copyNativeHarness } from '../agent/layout.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
 import { harnessDigest } from '../agent/layout.mts'
@@ -262,6 +264,39 @@ test('单 Agent 快照读取实际未提交字节、保留来源身份，排除�
   assert.deepEqual(agentSeed(source, { mcp: { servers: [{ id: 'fixture' }], sharedToken: 'fixture-token' } }).mcp,
     { servers: [{ id: 'fixture' }], groups: [], sharedToken: 'fixture-token' })
   assert.equal(existsSync(join(staging, 'assets/workspace/.env')), false)
+})
+
+test('独立包与运行更新共用不可变快照，复制过程中变化不能改写摘要', t => {
+  const f = fixture(t)
+  const source = inspectAgentSnapshot(f.input)
+  const before = JSON.stringify(source)
+  let count = 0
+  const signal = { throwIfAborted() {
+    if (++count !== 2) return
+    for (const { sourcePath } of source.files.slice(0, 2)) write(join(f.candidate, sourcePath), 'new')
+  } }
+  assert.throws(() => copyNativeHarness(source, join(f.root, 'mixed'), signal), /文件内容变化/)
+  assert.equal(JSON.stringify(source), before)
+})
+
+test('独立包拒绝复制期间新增文件或暂存副本被替换', t => {
+  const f = fixture(t)
+  const source = inspectAgentSnapshot(f.input)
+  const target = join(f.root, 'staging')
+  let count = 0
+  assert.throws(() => copyAgentSnapshot(source, target, { throwIfAborted() {
+    if (++count === 2) write(join(target, source.files[0].path), 'changed')
+  } }), /暂存文件/)
+  write(join(f.candidate, 'new.txt'), 'new')
+  assert.throws(() => copyAgentSnapshot(source, target), /快照变化/)
+})
+
+test('Web 独立包单独判断角色投影支持范围', () => {
+  assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'web' }))
+  for (const harness_runtime of [{ model_bindings: { primary: 'llm' } }, { role_instructions: { main: 'hello' } }]) {
+    assert.throws(() => assertStandaloneVersionSupported({ profile: 'web', harness_runtime }), /平台实例/)
+    assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'sdk', harness_runtime }))
+  }
 })
 
 test('仅配置模型的独立包生成可初始化的空 MCP 配置，不要求调用方补齐可选字段', async t => {
@@ -670,20 +705,18 @@ test('插件研发文档随包归档，只有业务运行入口明确引用时�
   assert.equal(previewAgentPackage({ ...f.input, mode: 'offline' }).knowledge.references[0].url, url)
 })
 
-test('工作区环境随资产提前冻结，知识收集期间的源文件修改不混入已冻结种子', async t => {
+test('冻结后工作区环境变化终止整批导出，冻结前的本地变更可以进入新快照', async t => {
   const f = fixture(t), original = previewAgentPackage(f.input)
-  const result = await packAgent({ ...f.input, expectedCandidateSha256: original.candidateSha256 }, { onProgress(progress) {
+  await assert.rejects(packAgent({ ...f.input, expectedCandidateSha256: original.candidateSha256 }, { onProgress(progress) {
     if (progress.stage === 'knowledge') write(join(f.candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="later-fixture-value"\n')
-  } })
-  const extracted = join(f.root, 'frozen-environment')
-  zipExtract(result.archive, extracted)
-  assert.equal(result.manifest.source.candidateSha256, original.candidateSha256)
-  assert.equal(JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8')).TEST_MODEL_KEY, 'synthetic-fixture-value')
+  } }), /导出期间来源快照变化/)
   assert.notEqual(agentCandidateDigest(f.candidate), original.candidateSha256)
-  const changed = await packAgent(f.input, { onProgress(progress) {
-    if (progress.stage === 'snapshot') write(join(f.candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="changed-before-freeze"\n')
-  } })
-  assert.ok(existsSync(changed.archive))
+  write(join(f.candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="changed-before-freeze"\n')
+  const changed = await packAgent(f.input)
+  const extracted = join(f.root, 'frozen-environment')
+  zipExtract(changed.archive, extracted)
+  assert.equal(changed.manifest.source.candidateSha256, previewAgentPackage(f.input).candidateSha256)
+  assert.equal(JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8')).TEST_MODEL_KEY, 'changed-before-freeze')
 })
 
 test('命令取消会结束子进程而非仅忽略完成回执', async () => {

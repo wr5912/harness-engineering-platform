@@ -7,6 +7,7 @@ import { authoredHarnessFiles } from '../../../../host/hep-assets/contracts/inst
 import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/contracts/config-lock.ts'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { copyNativeHarness, harnessDigest, standaloneManifestPaths } from '../layout.mts'
+import { assertAgentSnapshotSource } from '../snapshot.mts'
 import { runtimeDependencies } from '../dependencies.mts'
 import type { AgentPackageManifest, AgentSourceSnapshot } from '../types.mts'
 import { withAgentPackageUpdate } from './update.mts'
@@ -84,6 +85,7 @@ function refreshNativeHarness(root: string, programRoot: string, snapshot: Agent
       manifest.files = [...manifest.files.filter(file => !file.path.startsWith('harness/')), ...assets]
         .sort((a, b) => a.path.localeCompare(b.path))
     }
+    assertAgentSnapshotSource(snapshot)
     writeFileSync(join(prepared, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
     if (metadataPaths.includes('SHA256SUMS')) writeChecksums(prepared, manifest.files)
     backup = mkdtempSync(join(backups, 'update-'))

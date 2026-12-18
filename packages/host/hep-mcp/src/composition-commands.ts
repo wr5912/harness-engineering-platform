@@ -7,7 +7,7 @@ import { workflowRuns } from '@harness-engineering-platform/hep-mcp/workflow-run
 import { compositionReferences, compositionVersionId, publishCompositionVersion, readCompositions, selectedComposition, writeCompositions, type Catalog, type CompositionEntry, type createCompositionReader } from '../contracts/composition-catalog.ts'
 import { compositionConfig, type CompositionConfig } from '../contracts/composition-config.ts'
 import { isReservedCompositionToolName } from '../contracts/connections.ts'
-import { bindCurrentFrozenSource, stageFrozenLfxRetirement } from '../contracts/lfx-frozen-assets.ts'
+import { bindCurrentFrozenSource } from '../contracts/lfx-frozen-assets.ts'
 import type { CompositionExecutionContext } from '../contracts/composition-runtime.ts'
 import { compositionContractDrift, compositionInput, dryRunComposition, executeComposition, type McpRegistry } from './executor.ts'
 import { candidateDigest, checkedReadProof, digestPattern, executionContext, failure, resolvedVersion, resolveInRegistry, success, type ReadProof } from './composition-resolution.ts'
@@ -93,27 +93,15 @@ function bundlePublicationFiles(state: CommandState, catalog: Catalog, entry: Co
   const next = candidate?.publicationConfig
   const unchanged = ref && next?.workflow === ref.id && next.flowDigest === ref.flowDigest
   const retiring = ref && !unchanged ? ref : undefined
-  let retired: ReturnType<typeof stageFrozenLfxRetirement>
   const prepare = () => {
+    if (retiring && compositionInUse(state, entry.id)) throw new Error('当前发布仍有在途调用，须等待结束')
     const discard = candidate && prepareCompositionCandidate(state.assetRoot, candidate.resolved, previous)
-    let restoreBinding: (() => void) | undefined
-    const restore = () => {
-      try { retired?.restore() }
-      finally {
-        try { restoreBinding?.() }
-        finally { discard?.() }
-      }
-    }
     try {
-      restoreBinding = ref && bindCurrentFrozenSource(state.assetRoot, ref, previous, catalog)
-      if (retiring) {
-        if (compositionInUse(state, entry.id)) throw new Error('当前发布仍有在途调用，须等待结束')
-        retired = stageFrozenLfxRetirement(state.assetRoot, retiring, previous, catalog)
-      }
-      return restore
-    } catch (error) { restore(); throw error }
+      const restore = ref && bindCurrentFrozenSource(state.assetRoot, ref, previous, catalog)
+      return () => { try { restore?.() } finally { discard?.() } }
+    } catch (error) { discard?.(); throw error }
   }
-  return { prepare, retire: retiring ? () => retired?.finish() : undefined }
+  return { prepare, retire: retiring }
 }
 
 async function deleteComposition(state: CommandState, { catalog, revision, request }: CatalogRequest, entry: CompositionEntry | undefined) {

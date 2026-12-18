@@ -1,5 +1,5 @@
 export type Point = 'H' | 'L' | 'B' | 'I' | 'D' | 'R'
-export type Finding = { path: string, relatedPath?: string, line?: number, relatedLine?: number, message: string, metric?: string }
+export type Finding = { path: string, relatedPath?: string, line?: number, relatedLine?: number, message: string, metric?: string, detail?: string, fingerprint?: string, exemptUntil?: string }
 export type Context = {
   root: string
   point: Point

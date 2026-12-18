@@ -374,11 +374,15 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       return { serverName, url, credential, expiresAt }
     })
   }
+  supportsCompositionResults(groupId: string) {
+    const { binding, compositionResultGroupIds } = this.businessConfig
+    return !this.control.isUnrestrictedInstance(binding) && compositionResultGroupIds?.includes(groupId) === true
+  }
   async readCompositionResult(request: CompositionResultRequest, execution: ToolExecution): Promise<CompositionResultReply> {
-    const { binding, coordinatorOrigin, sharedSecretFile, compositionResultGroupIds } = this.businessConfig
+    const { binding, coordinatorOrigin, sharedSecretFile } = this.businessConfig
     const { signal, callId } = execution, sessionId = execution.agent?.session.id
     const selected = compositionResultRequest(request)
-    if (!sessionId || !compositionResultGroupIds?.includes(selected.groupId) || this.control.isUnrestrictedInstance(binding)) {
+    if (!sessionId || !this.supportsCompositionResults(selected.groupId)) {
       throw new Error('组合结果需要受信业务 Session 和已声明的组合分组')
     }
     await this.refreshLatest(signal)
@@ -397,6 +401,8 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     const value = await response.json() as Record<string, unknown>
     const reply = verifyBusinessControlAssertion(secret, value, 'RESPONSE', url.pathname, binding, this.nonces)
     if (reply.requestDigest !== nonce || reply.compositionResult?.structuredContent.ok !== true) throw new Error('平台组合结果回执无效')
+    signal.throwIfAborted()
+    if (!this.supportsCompositionResults(selected.groupId)) throw new Error('组合结果分组已不可用')
     return reply.compositionResult
   }
   private peerTrustKey(context: BusinessContext): string {

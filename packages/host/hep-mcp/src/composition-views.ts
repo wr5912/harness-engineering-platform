@@ -1,3 +1,5 @@
+import { artifactPage } from '../contracts/composition-results.ts'
+import { compositionExecutionDigest } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { currentBusinessContext, getBusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { background } from '@harness-engineering-platform/hep-context/background'
 import { loadLfxBundle } from './lfx-assets.ts'
@@ -13,7 +15,7 @@ import { readCompositions, matchesPublishedReadBinding, publishedCompositionRead
 import { isReservedCompositionToolName } from '../contracts/connections.ts'
 import { createCatalogPager, entrySummary } from './catalog-page.ts'
 import { compositionCodeSource } from './composition-source.ts'
-import { compositionContractCatalogs, compositionContractDrift, compositionStructure, compositionVersion, type McpRegistry } from './executor.ts'
+import { compositionContractCatalogs, compositionContractDrift, compositionStructure, compositionVersion, implementationIdentity, type McpRegistry } from './executor.ts'
 import { checkedReadProof, failure, resolveInRegistry, success, versionDefinition, type ReadProof, type ResolvedView } from './composition-resolution.ts'
 import { publicConnection } from './openapi-connection.ts'
 
@@ -206,23 +208,50 @@ export async function compositionPreview({ assetRoot, registry, readCatalog }: V
   } catch (error) { return success({ nodes: [], edges: [], unavailable: error instanceof Error ? error.message : String(error) }) }
 }
 
-export async function workflowView({ assetRoot, registry }: ViewState, endpoint: 'compositionRun' | 'compositionArtifact' | 'compositionDetails', payload: unknown, signal: AbortSignal) {
+function assertRunOwner(record: ReturnType<ReturnType<typeof workflowRuns>['read']>, groupId: string, context: ReturnType<typeof currentBusinessContext>) {
+  if (!context?.scope.sessionId || !context.scope.instanceId || !record || record.groupId !== groupId
+    || record.owner !== compositionExecutionDigest([context.scope.workspaceId, context.scope.agentId, context.scope.instanceId,
+      context.scope.sessionId, context.subject.id])) throw new Error('组合结果不属于当前分组或业务会话')
+}
+
+// 发布版本绑定冻结配置，执行摘要还包含本机提供方、适配器及连接。两者分别与当前环境核对。
+async function assertRunVersion({ readCatalog, registry, assetRoot }: ViewState, record: any) {
+  const { catalog, byId } = readCatalog()
+  const entry = byId.get(record.composition_id)
+  if (!entry?.published || !entry.publishedVersionId || entry.publishedVersionId !== record.version?.versionId) {
+    throw new Error('原运行对应的发布已变化')
+  }
+  const current = await resolveInRegistry(registry, assetRoot, entry.published, catalog, { published: true })
+  const actual = await implementationIdentity(current.config, current.extension, catalog, current.registry)
+  if (actual.sourceDigest === 'unknown' || actual.versionId !== entry.publishedVersionId
+    || actual.implementationDigest !== record.version.implementationDigest) throw new Error('原运行的执行环境已变化')
+}
+
+export async function workflowView(state: ViewState, endpoint: 'compositionRun' | 'compositionArtifact' | 'compositionDetails', payload: unknown, signal: AbortSignal) {
   const request = payload as any
+  const { assetRoot, registry } = state
   if (typeof request?.run_id !== 'string') throw new Error('请选择运行 ID')
   const context = currentBusinessContext(), control = getBusinessControl(assetRoot)
   if (control.enabled()) {
     if (!context) throw new Error('缺少受信业务上下文')
     control.assert(context, 'read', [{ kind: 'run', id: request.run_id }])
-}
-const workflows = workflowRuns(assetRoot, background), run = workflows.inspect(request.run_id)
-if (!run && !registry.threat) throw new Error('运行不存在或对应运行器尚未装载')
-if (endpoint === 'compositionRun') return success(run ? workflows.summary(request.run_id) : await registry.threat!.inspect(request.run_id))
-if (endpoint === 'compositionDetails') return success(workflows.details(request.run_id, request.node_id, request.offset, request.limit))
-if (typeof request.artifactId !== 'string') throw new Error('请选择运行产物')
-const artifact = run ? await workflows.artifact(request.run_id, request.artifactId) : await registry.threat!.artifact(request.run_id, request.artifactId)
-if (context) {
-  await control.inspect(context, 'report', artifact.body, signal)
-  control.assert(context, 'read', [{ kind: 'run', id: request.run_id }])
-}
-return success(artifact)
+  }
+  const workflows = workflowRuns(assetRoot, background), run = workflows.inspect(request.run_id)
+  if (request.resultGroup !== undefined) {
+    const record = workflows.read(request.run_id)
+    assertRunOwner(record, request.resultGroup, context)
+    await assertRunVersion(state, record)
+    signal.throwIfAborted()
+  }
+  if (!run && !registry.threat) throw new Error('运行不存在或对应运行器尚未装载')
+  if (endpoint === 'compositionRun') return success(run ? workflows.summary(request.run_id) : await registry.threat!.inspect(request.run_id))
+  if (endpoint === 'compositionDetails') return success(workflows.details(request.run_id, request.node_id, request.offset, request.limit))
+  if (typeof request.artifactId !== 'string') throw new Error('请选择运行产物')
+  const artifact = run ? await workflows.artifact(request.run_id, request.artifactId) : await registry.threat!.artifact(request.run_id, request.artifactId)
+  if (context) {
+    await control.inspect(context, 'report', artifact.body, signal)
+    control.assert(context, 'read', [{ kind: 'run', id: request.run_id }])
+  }
+  signal.throwIfAborted()
+  return success(artifactPage(artifact, request))
 }

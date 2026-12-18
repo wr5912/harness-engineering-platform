@@ -39,10 +39,10 @@ function duplicates(snapshot: string, output: string, original: Map<string, stri
   const path = join(output, 'jscpd-report.json')
   if (!existsSync(path)) return []
   const report = JSON.parse(readFileSync(path, 'utf8'))
-  return (report.duplicates as Array<{ firstFile: { name: string, start: number }; secondFile: { name: string, start: number } }>).map(({ firstFile, secondFile }) => {
+  return (report.duplicates as Array<{ firstFile: { name: string, start: number }; secondFile: { name: string, start: number }, fragment: string }>).map(({ firstFile, secondFile, fragment }) => {
     const path = original.get(resolve(snapshot, firstFile.name)) ?? relative(snapshot, firstFile.name)
     const other = original.get(resolve(snapshot, secondFile.name)) ?? relative(snapshot, secondFile.name)
-    return { path, relatedPath: other, line: firstFile.start, relatedLine: secondFile.start, metric: 'duplicate-blocks',
+    return { path, relatedPath: other, line: firstFile.start, relatedLine: secondFile.start, metric: 'duplicate-blocks', detail: fragment,
       message: `复用 ${other}:${secondFile.start} 的现有代码` }
   })
 }
@@ -50,9 +50,9 @@ function duplicates(snapshot: string, output: string, original: Map<string, stri
 function pythonQuality(snapshot: string, files: string[], original: Map<string, string>): Finding[] {
   if (!files.length) return []
   const report = JSON.parse(tool(pythonTool('ruff'), ['check', '--no-cache', '--config', join(directory, 'quality-ruff.toml'), '--output-format', 'json', ...files], snapshot, [0, 1]))
-  const complexity: Finding[] = report.map((item: { filename: string, location: { row: number } }) => ({
+  const complexity: Finding[] = report.map((item: { filename: string, location: { row: number }, message: string }) => ({
     path: original.get(resolve(snapshot, item.filename)) ?? relative(snapshot, item.filename), line: item.location.row,
-    metric: 'ruff-complexity', message: '拆分超过 15 的 Python 函数复杂度',
+    metric: 'ruff-complexity', detail: item.message, message: '拆分超过 15 的 Python 函数复杂度',
   }))
   const unused = tool(pythonTool('vulture'), ['--min-confidence', '80', ...files], snapshot, [0, 3])
   for (const line of unused.trim().split('\n')) {
@@ -105,7 +105,7 @@ export function extraQuality(context: Context, sources: string[]): Finding[] {
       if (!isPython) continue
       python.push(target)
       const count = text.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('#')).length
-      if (count > 800) lengths.push({ path, line: 1, metric: 'python-file-lines', message: '拆分超过 800 行的 Python 文件' })
+      if (count > 800) lengths.push({ path, line: 1, metric: 'python-file-lines', detail: String(count), message: '拆分超过 800 行的 Python 文件' })
     }
     if (!original.size) return []
     return [...lengths, ...duplicates(snapshot, join(scratch.path, 'report'), original),

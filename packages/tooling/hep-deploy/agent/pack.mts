@@ -7,7 +7,7 @@ import { sha256File } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { assertArchiveDestination, publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
-import { inspectAgentSnapshot } from './snapshot.mts'
+import { assertAgentSnapshotSource, inspectAgentSnapshot } from './snapshot.mts'
 import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, saveAgentRuntimeImage, selectAgentRuntime } from './prepare.mts'
 import { inspectImage } from '../image.mts'
 import { agentSeed } from './seed.mts'
@@ -202,6 +202,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, actualImage.id, archiveSha256)
+    assertAgentSnapshotSource(snapshot)
     const checksumPath = join(temporary, 'agent.zip.sha256')
     writeFileSync(checksumPath, `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     for (const [pending, complete] of [[partial, archive], [checksumPath, archive + '.sha256']] as const) {

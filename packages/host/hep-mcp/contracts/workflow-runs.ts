@@ -19,6 +19,7 @@ type RunRequest = {
   executionId: string
   compositionId: string
   owner?: string
+  groupId?: string
 }
 type RunState = { active: Set<string>; queue: (() => Promise<void>)[]; running: number }
 type RunStore = {
@@ -253,7 +254,7 @@ async function admit(store: RunStore, schedule: WorkflowBackground, submission: 
   const record = {
     engine: 'workflow', run_id: runId, composition_id: request.compositionId, workflow: request.config.workflow,
     status: 'accepted', created_at: now(), input: request.input, version: request.version, plan: request.catalog,
-    scope: prepared?.scope, snapshot: prepared, owner: request.owner, progress: {}, nodes: {}, artifacts: [], metrics,
+    scope: prepared?.scope, snapshot: prepared, owner: request.owner, groupId: request.groupId, progress: {}, nodes: {}, artifacts: [], metrics,
   }
   const claim = claimExecution(store, submission, path, record)
   if (!claim.claimed) return inspect(store, claim.runId, workflow.responseMode === 'complete')

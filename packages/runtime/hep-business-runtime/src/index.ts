@@ -100,7 +100,8 @@ function provideBusinessRuntime(ctx: Context, config: BusinessRuntimeConfig, con
     const context = readableSession(base, sessionId)
     return withBusinessContext(context, () => handler(req, res, context))
   })
-  ctx.provide('businessCompositionResults', Object.freeze({ read: (request: CompositionResultRequest, execution: ToolExecution) =>
+  ctx.provide('businessCompositionResults', Object.freeze({ pageBytes: 65536, supports: (groupId: string) => connection.supportsCompositionResults(groupId),
+    read: (request: CompositionResultRequest, execution: ToolExecution) =>
     connection.readCompositionResult(request, execution) }))
   ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }), redactEvidence: redactText,
     requiresAuthentication: () => !control.isAnonymousInstance(config.binding),
