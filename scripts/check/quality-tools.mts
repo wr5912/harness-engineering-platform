@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { workspaceLocalPath, workspaceScratchDirectory } from '../../packages/host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
+import { allocatePublicationScratch } from '../../packages/host/hep-context/contracts/migration-file.ts'
 import { aggregateDependencyConsumers } from './quality-dependencies.mts'
 import type { Context, Finding } from './types.mts'
 
@@ -41,7 +42,8 @@ function duplicates(snapshot: string, output: string, original: Map<string, stri
   return (report.duplicates as Array<{ firstFile: { name: string, start: number }; secondFile: { name: string, start: number } }>).map(({ firstFile, secondFile }) => {
     const path = original.get(resolve(snapshot, firstFile.name)) ?? relative(snapshot, firstFile.name)
     const other = original.get(resolve(snapshot, secondFile.name)) ?? relative(snapshot, secondFile.name)
-    return { path, relatedPath: other, line: firstFile.start, metric: 'duplicate-blocks', message: `复用 ${other}:${secondFile.start} 的现有代码` }
+    return { path, relatedPath: other, line: firstFile.start, relatedLine: secondFile.start, metric: 'duplicate-blocks',
+      message: `复用 ${other}:${secondFile.start} 的现有代码` }
   })
 }
 
@@ -89,7 +91,7 @@ function unusedJavaScript(context: Context): Finding[] {
 
 export function extraQuality(context: Context, sources: string[]): Finding[] {
   if (!sources.length) return []
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(program, 'work'), 'operation-check-quality-')), snapshot = join(temporary, 'source')
+  const scratch = allocatePublicationScratch(program), snapshot = join(scratch.path, 'source')
   const original = new Map<string, string>(), python: string[] = [], lengths: Finding[] = []
   try {
     for (const path of sources) {
@@ -106,7 +108,7 @@ export function extraQuality(context: Context, sources: string[]): Finding[] {
       if (count > 800) lengths.push({ path, line: 1, metric: 'python-file-lines', message: '拆分超过 800 行的 Python 文件' })
     }
     if (!original.size) return []
-    return [...lengths, ...duplicates(snapshot, join(temporary, 'report'), original),
+    return [...lengths, ...duplicates(snapshot, join(scratch.path, 'report'), original),
       ...pythonQuality(snapshot, python, original), ...unusedJavaScript(context)]
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
+  } finally { scratch.close() }
 }

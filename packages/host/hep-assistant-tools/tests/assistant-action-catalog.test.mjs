@@ -16,7 +16,7 @@ test('管理助手仅提供可用的业务仓动作，不再引导调用停用�
     assert.equal(retiredResearchAction(action), false, action)
     assert.equal(assistantActionContract('agents', action).action, action)
   }
-  for (const action of ['business/list', 'business/detail', 'business/read', 'edit/read', 'edit/apply', 'eval/start', 'runs/report', 'documents/read']) {
+  for (const action of ['business/list', 'business/detail', 'business/read', 'business/quality', 'edit/read', 'edit/apply', 'eval/start', 'runs/report', 'documents/read']) {
     assert.equal(assistantActions.agents.includes(action), true, action)
   }
   for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
@@ -24,6 +24,14 @@ test('管理助手仅提供可用的业务仓动作，不再引导调用停用�
     assert.equal(assistantActions.instances.includes(action), true, action)
     assert.equal(assistantActionContract('instances', action).action, action)
   }
+})
+
+test('业务源码质量入口按当前工作树的智能体 ID 查询', () => {
+  const { input_schema, instructions } = assistantActionContract('agents', 'business/quality')
+  assert.deepEqual(input_schema.required, ['agent_id'])
+  assert.deepEqual(Object.keys(input_schema.properties), ['agent_id', 'path', 'offset', 'expected_worktree_sha256'])
+  assert.equal(input_schema.additionalProperties, false)
+  assert.match(instructions, /报告规则、数量和主要文件位置给该智能体的开发者/)
 })
 
 test('版本查询和编辑合同沿用业务 Harness 与 Git tag 的真实来源', () => {

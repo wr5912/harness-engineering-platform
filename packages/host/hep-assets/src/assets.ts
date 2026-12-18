@@ -1,6 +1,7 @@
 import { businessAsset, businessDetailAsync, businessEdit, businessListAsync, businessRead, businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { documentOperation } from './document-operations.ts'
 import { readResearchReference } from './knowledge.ts'
+import { businessQuality } from './business-quality.ts'
 
 export { assetText } from './asset-text.ts'
 export { validateAssetSyntax } from './asset-syntax.ts'
@@ -18,6 +19,10 @@ export function createAssetOperations(dataRoot: () => string, signal: AbortSigna
   return {
     listAgents: () => businessListAsync(root(), signal),
     readAgent: (source: string) => businessDetailAsync(root(), source, signal),
+    checkAgentQuality: (id: string, options: Parameters<typeof businessQuality>[2]) => {
+      const source = businessSource(root(), `business:${id}`)
+      return businessQuality(source.repository_root, id, options, signal)
+    },
     resolveSource: (source: string) => businessSource(root(), source),
     readFile: (source: string, path: string) => businessRead(root(), source, path),
     inspectFile: (source: string, path: string) => businessAsset(root(), source, path),

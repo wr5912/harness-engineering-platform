@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
@@ -9,7 +9,8 @@ import { docRules } from './doc-rules.mts'
 import { sourceAssertionsCheck } from './source-assertions.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
 import { pathsCheck } from './path-rules.mts'
-import { isHepLabLocalFile, workspaceLocalPath, workspaceScratchDirectory } from '../../packages/host/hep-context/contracts/paths.ts'
+import { isHepLabLocalFile, workspaceLocalPath } from '../../packages/host/hep-context/contracts/paths.ts'
+import { allocatePublicationScratch } from '../../packages/host/hep-context/contracts/migration-file.ts'
 import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
@@ -44,9 +45,9 @@ export function gitleaksCommand() {
 function scanRecords({ point, files, read }: Context): Finding[] {
   const paths = files.filter(path => records.test(path))
   if (!paths.length) return []
-  const temporary = mkdtempSync(join(workspaceScratchDirectory(resolve(here, '..', '..'), 'work'), 'operation-check-records-'))
+  const scratch = allocatePublicationScratch(resolve(here, '..', '..'))
   try {
-    const source = join(temporary, 'source')
+    const source = join(scratch.path, 'source')
     mkdirSync(source, { mode: 0o700 })
     for (const path of paths) {
       const data = read(path)
@@ -55,10 +56,10 @@ function scanRecords({ point, files, read }: Context): Finding[] {
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
       writeFileSync(target, data, { mode: 0o600 })
     }
-    const report = join(temporary, 'findings.json')
+    const report = join(scratch.path, 'findings.json')
     const result = spawnSync(gitleaksCommand(), ['dir', source, '--no-banner', '--redact=100', '--report-format', 'json',
       '--report-path', report, '--exit-code', '3', '--config', join(here, 'gitleaks.toml')], {
-      cwd: temporary, timeout: point === 'H' ? 6000 : 45_000, encoding: 'utf8',
+      cwd: scratch.path, timeout: point === 'H' ? 6000 : 45_000, encoding: 'utf8',
     })
     if (result.error || ![0, 3].includes(result.status ?? -1)) {
       throw Error('gitleaks 未能扫描记录。运行 scripts/check/bootstrap-gitleaks.sh 或设置 HEP_GITLEAKS')
@@ -71,7 +72,7 @@ function scanRecords({ point, files, read }: Context): Finding[] {
       message: `移除记录中的凭据并核对来源（${item.RuleID}）`,
     }))
   } finally {
-    rmSync(temporary, { recursive: true, force: true })
+    scratch.close()
   }
 }
 

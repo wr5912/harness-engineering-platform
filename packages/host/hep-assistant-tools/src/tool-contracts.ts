@@ -11,7 +11,7 @@ export type AssistantDomain = 'agents' | 'instances' | 'mcp' | 'browser'
 type MapValue = Record<string, any>
 const migrationActions = ['engineering/inspect-migration', 'engineering/read-migration', 'engineering/prepare-migration', 'engineering/apply-migration', 'engineering/prepare-fusion', 'engineering/apply-fusion', 'engineering/prepare-improvement', 'engineering/status', 'migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/apply', 'migrations/status', 'migrations/resolve', 'assets/build-preview', 'assets/build', 'assets/dependencies/prepare']
 export const assistantActions: Record<AssistantDomain, readonly string[]> = {
-  agents: ['business/list', 'business/detail', 'business/read', 'compute-variants/list', 'compute-variants/resolve', 'compute-variants/status', 'compute-variants/finalize', 'sdk/start', 'sdk/status', 'sdk/stop', 'sdk/list', 'sdk/guide', ...migrationActions, ...feedbackReadActions, 'feedback/draft-save', 'versions/migration-plan', 'versions/migration-apply', 'documents/read', 'documents/inspect', 'documents/prepare', 'documents/apply', 'documents/status', 'documents/recover', 'research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'list', 'detail', 'edit/read', 'edit/preview', 'edit/apply', 'cases/list', 'cases/read', 'cases/update', 'cases/delete', 'cases/renumber-preview', 'cases/renumber', 'cases/reorder-preview', 'cases/reorder', 'eval/preview', 'eval/start', 'eval/batch-start', 'eval/status', 'eval/cancel', 'runs/index', 'runs/delete', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'new', 'create', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'cases/create', 'datasets/source', 'datasets/preview', 'datasets/apply', 'datasets/list', 'datasets/read', 'datasets/review', 'datasets/export', 'decision/update', 'features/read-source', 'features/preview', 'features/proposal', 'features/apply', 'fusion/preview', 'fusion/prepare', 'fusion/resolve', 'fusion/recover', 'fusion/proposal', 'fusion/confirm', 'fusion/status', 'fusion/verify', 'fusion/finalize', 'tasks/capabilities', 'tasks/assembly-preview', 'tasks/assembly-apply'].filter(action => !retiredResearchAction(action)),
+  agents: ['business/list', 'business/detail', 'business/read', 'business/quality', 'compute-variants/list', 'compute-variants/resolve', 'compute-variants/status', 'compute-variants/finalize', 'sdk/start', 'sdk/status', 'sdk/stop', 'sdk/list', 'sdk/guide', ...migrationActions, ...feedbackReadActions, 'feedback/draft-save', 'versions/migration-plan', 'versions/migration-apply', 'documents/read', 'documents/inspect', 'documents/prepare', 'documents/apply', 'documents/status', 'documents/recover', 'research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'list', 'detail', 'edit/read', 'edit/preview', 'edit/apply', 'cases/list', 'cases/read', 'cases/update', 'cases/delete', 'cases/renumber-preview', 'cases/renumber', 'cases/reorder-preview', 'cases/reorder', 'eval/preview', 'eval/start', 'eval/batch-start', 'eval/status', 'eval/cancel', 'runs/index', 'runs/delete', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'new', 'create', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'cases/create', 'datasets/source', 'datasets/preview', 'datasets/apply', 'datasets/list', 'datasets/read', 'datasets/review', 'datasets/export', 'decision/update', 'features/read-source', 'features/preview', 'features/proposal', 'features/apply', 'fusion/preview', 'fusion/prepare', 'fusion/resolve', 'fusion/recover', 'fusion/proposal', 'fusion/confirm', 'fusion/status', 'fusion/verify', 'fusion/finalize', 'tasks/capabilities', 'tasks/assembly-preview', 'tasks/assembly-apply'].filter(action => !retiredResearchAction(action)),
   instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch',
     'runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
     'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune'],
@@ -143,6 +143,7 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['compute-variants/finalize', 'request_id expected_candidate_sha256', '仅限用户已从平台发起生成的当前请求。使用刚核对的 64 位变体资产摘要，校验依赖与构建，固定到本地业务 Git 并自动登记。同一请求可回读和续做。'],
     ['business/detail', 'agent_id source', '读取 business-agents 的 Harness 路径、提交、文件和 Git tags。agent_id 读取当前工作树。读取固定父版本时传 source=business:<agent-id>@<tag或commit>，核对返回的 source_id 与实际提交。'],
     ['business/read', 'agent_id source path', '按 business/detail 的 files 读取原生 Harness 文件。当前工作树使用 agent_id，固定版本使用与详情一致的 source=business:<agent-id>@<tag或commit>。'],
+    ['business/quality', 'agent_id path offset expected_worktree_sha256', '进入指定智能体的源码开发或审查时，读取当前业务工作树的静态检查。报告规则、数量和主要文件位置给该智能体的开发者。path 可限定为相对 Harness 根的单个文件；续读使用 next_offset 和 source.worktree_sha256。检查器不可用时明确说明。'],
     ['engineering/inspect-migration', 'source', '固定已选来源的快照，读取逐文件清单及摘要。'],
     ['engineering/read-migration', 'source_id fingerprint path', '按此前实际清点的来源标识与指纹读取文件。'],
     ['engineering/prepare-migration', 'operation_id target donor fingerprint files', 'donor、fingerprint 取原迁入检查回执，files 每项为 donor_path 和 path。'],
@@ -221,6 +222,7 @@ export function assistantActionContract(domain: AssistantDomain, action: string)
   if (!assistantActions[domain].includes(action)) throw new Error('未知或已停用的领域操作合同')
   const hint = hints[domain].find(([names]) => names.split(' ').includes(action))
   if (!hint) throw new Error('未知的领域操作合同')
+  const instructions = hint[2] ?? '使用先前实际返回的对象标识；缺少目标先查询目录。输入由原业务接口校验，错误时核对具体字段，不重放结果未知的写操作。'
   if (domain === 'browser' && action === 'inspect') return {
     domain, action,
     input_schema: {
@@ -319,7 +321,12 @@ export function assistantActionContract(domain: AssistantDomain, action: string)
     mapping_index: { type: 'integer', description: 'status.unresolved_items返回的原mapping索引，与uncovered_index二选一。' }, uncovered_index: { type: 'integer', description: 'status.unresolved_items返回的原uncovered索引，与mapping_index二选一。' },
     disposition: { type: 'string', enum: ['converted', 'native', 'outside-scope'], description: '省略为converted；outside-scope只说明当前明确范围，不表示实现，不允许提供target，仍须保留真实Case依据。' }, target: string, notes: string, case_ids: strings,
   } } }
+  if (action === 'business/quality') {
+    properties.offset = { type: 'integer', minimum: 0 }
+    properties.expected_worktree_sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' }
+    return { domain, action, input_schema: { type: 'object', properties, required: ['agent_id'], additionalProperties: false }, instructions }
+  }
   const feedbackEvidence = feedbackEvidenceActions.some(candidate => candidate === action)
   return { domain, action, input_schema: { type: 'object', properties, ...(action === 'eval/start' ? { required: ['source', 'run_id'] } : ['eval/status', 'eval/cancel'].includes(action) ? { required: ['run_id'] } : feedbackEvidence ? { required: ['feedback_id'] } : {}), additionalProperties: !feedbackEvidence },
-    instructions: hint[2] ?? '使用先前实际返回的对象标识；缺少目标先查询目录。输入由原业务接口校验，错误时核对具体字段，不重放结果未知的写操作。' }
+    instructions }
 }

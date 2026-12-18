@@ -147,6 +147,15 @@ export function createAssetRequest(root: string, views: AssetViews) {
         case 'business/list': return ok(await assets().listAgents())
         case 'business/detail': return ok(await assets().readAgent(optionalString(body, 'source') ?? agentIdField(body)))
         case 'business/read': return ok(assets().readFile(optionalString(body, 'source') ?? agentIdField(body), stringField(body, 'path')))
+        case 'business/quality': {
+          const offset = body.offset ?? 0
+          const expectedWorktree = optionalString(body, 'expected_worktree_sha256')
+          if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0
+            || (expectedWorktree !== undefined && !/^[a-f0-9]{64}$/u.test(expectedWorktree)) || (offset > 0 && !expectedWorktree)) {
+            throw new RpcError('invalid_request', '续读须使用回执的下一页偏移和工作树摘要')
+          }
+          return ok(await assets().checkAgentQuality(agentIdField(body), { path: optionalString(body, 'path'), offset, expectedWorktree }))
+        }
         case 'research/read-reference': return ok(assets().describeKnowledge(body.topic))
         case 'list': return await list(root, views.listVariants, signal)
         case 'identity':

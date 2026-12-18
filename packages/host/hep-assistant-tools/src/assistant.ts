@@ -53,6 +53,7 @@ for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-
 for (const action of ['control/status', 'compositionDetails', 'compositionGraph', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'connectionGet']) readActions.add(action)
 for (const action of ['documents/read', 'documents/inspect', 'documents/status']) readActions.add(action)
 for (const action of feedbackReadActions) readActions.add(action)
+readActions.add('business/quality')
 for (const action of ['compute-variants/list', 'compute-variants/resolve', 'compute-variants/status']) readActions.add(action)
 readActions.add('cases/renumber-preview')
 readActions.add('cases/reorder-preview')

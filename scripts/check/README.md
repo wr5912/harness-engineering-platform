@@ -36,6 +36,8 @@ packages/tooling/hep-deploy/platform-support/hep check --json
 
 各仓在 `.hep/checks.json` 选择适用规则。棘轮保存在 `.hep/ratchet.json`，全量检查会下调改善后的计数。首次增加度量时使用 `--init-ratchet` 建立基线，并把结果与规则一起提交。`C-REV-01` 使用 ESLint、Ruff、jscpd、Knip 和 Vulture 核对复杂度、超长源码、重复块、未使用声明与未处理 Promise。Knip 核对平台插件项目，Promise 检查使用平台插件的类型配置。现场预备的 Ruff 和 Vulture 可分别用 `HEP_RUFF`、`HEP_VULTURE` 指定。
 
+同目录的 `.ts` 和 `.mjs` 同时进入检查时，检查器用锁定的 TypeScript 编译器重新生成输出。字节完全一致时，源码复杂度和重复块只计入 `.ts`。产物发生手工修改、编译报错或找不到纳入检查的 `.ts` 时，`.mjs` 继续接受源码检查。
+
 聚合依赖的使用证据还包括原生插件链接计划、客户端入口的声明与实际导入、冷启动的物理引用，以及已选择 SDK 公开制品中的同根解析。检查按实际解析位置区分聚合供给与包私有副本。缺少消费者证据的依赖继续由 Knip 报告，包提供和安装锁由 `C-DEP-04` 核对。
 
 需要登记阶段性例外时，编辑对应仓库的 `.hep/check-exemptions.yaml`。每条记录包含检查 `id`、匹配 `path`、说明 `reason` 和 `expires` 日期，期限最多 30 天。扫描日志、证据与纠错记录时只报告路径、行号和规则类型。

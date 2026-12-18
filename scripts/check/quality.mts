@@ -5,13 +5,28 @@ import { floatingPromiseMetrics } from './isolation.mts'
 
 export const metrics = ['max-depth', 'max-lines', 'max-lines-per-function', 'sonarjs/cognitive-complexity', 'floating-promise', ...additionalMetrics]
 
+function isCompiledModule(path: string, inputs: ReadonlyMap<string, Buffer | undefined>, ts: typeof import('typescript')) {
+  if (!path.endsWith('.mjs')) return false
+  const source = inputs.get(path.slice(0, -4) + '.ts')
+  const output = inputs.get(path)
+  if (!source?.length || !output?.length) return false
+  const result = ts.transpileModule(source.toString('utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true },
+    reportDiagnostics: true,
+  })
+  return !result.diagnostics?.some(item => item.category === ts.DiagnosticCategory.Error)
+    && output.equals(Buffer.from(result.outputText))
+}
+
 export async function quality(context: Context): Promise<Finding[]> {
-  const { root, files, read, size } = context
-  const sources = files.filter(path => isQualitySource(path, size))
-  if (!sources.length) return []
-  const [{ ESLint }, { default: tseslint }, { default: sonarjs }] = await Promise.all([
-    import('eslint'), import('typescript-eslint'), import('eslint-plugin-sonarjs'),
+  const { root, files, size } = context
+  const candidates = files.filter(path => isQualitySource(path, size))
+  if (!candidates.length) return []
+  const [{ ESLint }, { default: tseslint }, { default: sonarjs }, { default: ts }] = await Promise.all([
+    import('eslint'), import('typescript-eslint'), import('eslint-plugin-sonarjs'), import('typescript'),
   ])
+  const inputs = new Map(candidates.map(path => [path, context.read(path)]))
+  const sources = candidates.filter(path => !isCompiledModule(path, inputs, ts))
   const eslint = new ESLint({
     cwd: root,
     overrideConfigFile: true,
@@ -28,9 +43,10 @@ export async function quality(context: Context): Promise<Finding[]> {
       },
     },
   })
-  const findings: Finding[] = [...extraQuality(context, sources), ...floatingPromiseMetrics(context)]
+  const snapshot = { ...context, read: (path: string) => inputs.has(path) ? inputs.get(path) : context.read(path) }
+  const findings: Finding[] = [...extraQuality(snapshot, sources), ...floatingPromiseMetrics(context)]
   for (const path of sources.filter(file => !pythonSource.test(file))) {
-    const data = read(path)?.toString('utf8')
+    const data = inputs.get(path)?.toString('utf8')
     if (!data) continue
     for (const result of await eslint.lintText(data, { filePath: join(root, path) })) {
       for (const issue of result.messages) {

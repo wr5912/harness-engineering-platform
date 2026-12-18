@@ -2,11 +2,13 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { gitleaksCommand } from '../../../../../scripts/check/rules.mts'
 import { temporaryDirectory } from '../../../../../tests/support/testkit.mts'
+import { businessQuality } from '../../../../host/hep-assets/src/business-quality.ts'
 
 const project = fileURLToPath(new URL('../../../../../', import.meta.url))
 const runner = join(project, 'scripts/check/runner.mts')
@@ -317,6 +319,51 @@ test('C-REV-01 用 jscpd 检测新增重复块', t => {
   assert.ok(result.rule.findings.some(item => item.metric === 'duplicate-blocks'))
 })
 
+test('C-REV-01 核对同目录 TypeScript 编译字节后才避免重复计入产物', t => {
+  const { write, check } = fixture(t)
+  const ts = createRequire(join(project, 'scripts/check/package.json'))('typescript')
+  const source = 'export function work(value: boolean) { if (value) { if (value) { if (value) { if (value) { return true } } } } }\n'
+  const output = ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true,
+  } }).outputText
+  write('platform/work.ts', source)
+  write('platform/work.mjs', output)
+  assert.equal(check('C-REV-01', '--init-ratchet').rule.counts['max-depth'], 1)
+  write('platform/work.mjs', output.replace('return true', 'return false'))
+  const result = check('C-REV-01', '--inventory')
+  assert.equal(result.status, 1)
+  assert.equal(result.rule.counts['max-depth'], 2)
+  assert.deepEqual(result.rule.findings.filter(item => item.metric === 'max-depth').map(item => item.path).sort(),
+    ['platform/work.mjs', 'platform/work.ts'])
+})
+
+test('管理助手的质量回执只报告所选智能体并保持业务检查基线', async t => {
+  const { root, write } = fixture(t)
+  const baseline = '{}\n', signal = new AbortController().signal
+  const source = `export function report(values: number[]) {
+    const normalized = values.map(value => String(value).trim());
+    const sorted = normalized.filter(value => value.length > 0).sort();
+    const rows = sorted.map((value, index) => ({ value, position: index + 1 }));
+    const total = rows.reduce((count, row) => count + row.value.length, 0);
+    return { rows, total, empty: rows.length === 0 };
+  }\n`
+  write('.hep/ratchet.json', baseline)
+  write('agents/alpha/report.ts', source)
+  write('agents/bravo/other.ts', source)
+  const report = await businessQuality(root, 'alpha', { offset: 0 }, signal)
+  assert.equal(report.agent_id, 'alpha')
+  assert.equal(report.repository_check, 'fail')
+  assert.equal(report.counts['duplicate-blocks'], 1)
+  assert.equal(report.findings[0].path, 'report.ts')
+  assert.ok(report.findings[0].line)
+  assert.doesNotMatch(JSON.stringify(report.findings), /bravo|other\.ts/)
+  assert.equal(readFileSync(join(root, '.hep/ratchet.json'), 'utf8'), baseline)
+  write('agents/alpha/report.ts', source.replace('row.value.length', 'row.value.length + 1'))
+  await assert.rejects(businessQuality(root, 'alpha', {
+    offset: 24, expectedWorktree: report.source.worktree_sha256,
+  }, signal), /业务工作树已变化/)
+})
+
 test('C-REV-01 对三种 TypeScript 声明扩展名采用同一源码度量范围', t => {
   const { write, check } = fixture(t)
   const declaration = `export interface Report {
@@ -380,7 +427,7 @@ test('C-REV-01 冻结源码仅豁免登记的重复文件对，并校验旧源�
   write(current, common)
   write(other, extra)
   const register = (path, currentPath, content) => write('.hep/check-exemptions.yaml', JSON.stringify([{
-    id: 'C-REV-01', path, reason: '旧编译器按摘要读取兼容源码', expires: new Date().toISOString().slice(0, 10),
+    id: 'C-REV-01', path, reason: '旧编译器按摘要读取兼容源码', expires: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
     frozenCompatibility: { currentPath, sha256: createHash('sha256').update(content).digest('hex') },
   }]))
   const pair = (finding, a, b) => finding.metric === 'duplicate-blocks'
