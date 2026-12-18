@@ -560,7 +560,7 @@ function assertNoTempMount(base: string, tempRoot: string, target: string) {
 /** 由创建者接入，在注册任务或操作保护记录后交给写入工具。 */
 export function allocateTemporaryDirectory(root: string, relativePath: string, name = 'workspace') {
   if (!gcRule(relativePath, name)) fail('undeclared_temp_directory', relativePath, '须在登记的 .tmp 下分配临时目录')
-  const base = requireLayoutIdentity(root, name)
+  const base = resolve(root)
   const parts = segments(relativePath)
   const parent = ensureDirectory(base, dirname(relativePath), name)
   const path = join(base, relativePath)

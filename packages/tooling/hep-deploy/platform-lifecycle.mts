@@ -215,7 +215,7 @@ export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetR
     `Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${dataRoot}`)}`, `Environment=${systemdQuote(`PATH=${runtimePath}`)}`,
     `Environment=${systemdQuote(`HARNESS_MANAGER_DSH_HOME=${managerHome(dataRoot)}`)}`,
     `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,
-    `ExecStart=${systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))} start --foreground --recover`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=1s',
+    `ExecStart=${systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))} start --foreground --recover`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=500ms',
     'TimeoutStartSec=10min', 'TimeoutStopSec=45s', 'KillMode=control-group', '', '[Install]', 'WantedBy=default.target', ''].join('\n')
 }
 export function systemdUserEnvironment(env = process.env, uid = process.getuid?.()) {

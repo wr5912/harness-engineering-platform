@@ -114,7 +114,8 @@ export function preparePlatformEntryProjection(assetRoot: string): string {
 
 export function writePlatformServiceRecord(assetRoot: string, path: string, value: unknown, mode = 0o600): void {
   ensurePublicationParent(path, assetRoot, 0o700)
-  writeMigrationFile(assetRoot, path, JSON.stringify(value, null, 2) + '\n', mode)
+  // 启停同步登记终态，由定期 GC 复核空的发布暂存，避免在故障恢复前扫描全部宿主资源。
+  writeMigrationFile(assetRoot, path, JSON.stringify(value, null, 2) + '\n', { mode, deferCollection: true })
 }
 
 export function publishPlatformEntry(assetRoot: string, publicUrl: string): void {

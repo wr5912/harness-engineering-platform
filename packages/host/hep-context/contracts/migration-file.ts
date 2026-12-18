@@ -8,6 +8,7 @@ import { createWorkspaceOperation, isHepLabRoot } from './paths.ts'
 import { allocateCommandScratch } from './temporary-gc.ts'
 
 type Owner = { uid: number; gid: number }
+type CollectionOptions = { deferCollection?: boolean }
 
 function preserveOwner(fd: number, owner?: Owner) {
   if (!owner) return
@@ -27,9 +28,9 @@ function workspaceForOwner(owner: string) {
 }
 
 /** 运行时使用标准命令租约。安装就位前和独立检出使用调用方拥有的同盘暂存。 */
-export function allocatePublicationScratch(owner: string) {
+export function allocatePublicationScratch(owner: string, options?: CollectionOptions) {
   const root = resolve(owner), workspace = workspaceForOwner(root)
-  if (workspace) return allocateCommandScratch(workspace, root)
+  if (workspace) return allocateCommandScratch(workspace, root, 'workspace', options)
   const path = createWorkspaceOperation(root, 'migration-file')
   let retained = false
   return {
@@ -39,8 +40,8 @@ export function allocatePublicationScratch(owner: string) {
   }
 }
 
-export function withPublicationScratch<T>(owner: string, use: (path: string) => T): T {
-  const scratch = allocatePublicationScratch(owner)
+export function withPublicationScratch<T>(owner: string, use: (path: string) => T, options?: CollectionOptions): T {
+  const scratch = allocatePublicationScratch(owner, options)
   try { return use(scratch.path) } finally { scratch.close() }
 }
 
@@ -143,8 +144,10 @@ export function publishStagedDirectory(owner: string, path: string, name: string
   })
 }
 
-export function writeMigrationFile(scratchRoot: string, path: string, payload: string | Uint8Array, mode = 0o600, create = false,
+export function writeMigrationFile(scratchRoot: string, path: string, payload: string | Uint8Array,
+  modeOrOptions: number | (CollectionOptions & { mode?: number }) = 0o600, create = false,
   beforePublish?: (target: string) => void, owner?: Owner) {
+  const { mode = 0o600, deferCollection = false } = typeof modeOrOptions === 'number' ? { mode: modeOrOptions } : modeOrOptions
   withPublicationScratch(scratchRoot, staging => publishStagedFile(staging, path, temporary => {
     const fd = openSync(temporary, 'wx', owner ? 0o600 : mode)
     try {
@@ -157,5 +160,5 @@ export function writeMigrationFile(scratchRoot: string, path: string, payload: s
     beforePublish?.(target)
     if (create) linkSync(temporary, target)
     else renameSync(temporary, target)
-  }))
+  }), { deferCollection })
 }

@@ -18,6 +18,7 @@ import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-file
 import { ensurePublicationParent, publishStagedDirectory, publishStagedFile, withPublicationScratch,
   writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
+import { writePlatformServiceRecord } from '@harness-engineering-platform/hep-context/platform-entry'
 import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 import { stageBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
 
@@ -122,6 +123,26 @@ test('原子写入和制品复制只在数据仓登记暂存，目标目录仅�
   assert.deepEqual([...paths].sort(), ['fixture.bin', 'fixture.json'])
   assert.equal(commands.size, 3)
   assert([...commands].every(name => name.startsWith('operation-command-')))
+})
+
+test('平台服务回执发布后，定期 GC 按登记回收空暂存', t => {
+  const root = workspace(t), data = join(root, contract.repositories.data)
+  const file = join(data, '.hep/state/platform-service/last-exit.json')
+  const receipt = { pid: 123, signal: 'SIGKILL' }
+  writePlatformServiceRecord(data, file, receipt)
+  const work = join(data, '.tmp/work')
+  const [name, ...other] = readdirSync(work)
+  assert.match(name, /^operation-command-/)
+  assert.deepEqual(other, [])
+  const temporary = join(work, name)
+  const key = relative(root, temporary)
+  assert.deepEqual(readdirSync(temporary), [])
+  assert.equal(inspectTemporaryRegistration(root, key).state, 'terminal')
+  const result = cleanTmp(root, {
+    now: Date.now() + 8 * 86_400_000, apply: true, automatic: true, inspectOccupancy: () => () => false,
+  })
+  assert.deepEqual(result.removed, [key])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), receipt)
 })
 
 test('同盘原子发布拒绝符号链接、跨盘及并发抢先占用', t => {

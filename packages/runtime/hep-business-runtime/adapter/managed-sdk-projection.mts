@@ -82,7 +82,7 @@ export function prepareManagedSdkProjection(program: string, root: string, direc
   const unavailable = optional.filter(plugin => plugin.reason).map(plugin => plugin.path)
   const patch = unavailable.length ? disableUnavailablePlugins(
     contract.native_home?.patch_host ?? join(contract.managed, contract.patch.slice('/opt/dsh-managed/'.length)), contract.patch,
-    join(managedRuntimeFileRoot(directory, contract.harness_schema_version, 'sdk'), 'profile-compat/managed-availability.patch.yml'), unavailable) : undefined
+    join(managedRuntimeFileRoot(directory, contract.harness_schema_version, 'sdk'), 'profile-compat/managed-availability.patch.yml'), unavailable, root) : undefined
   return { ...contract, asset_dependencies: dependencies, optional_managed_plugins: optional,
     ...(project ? { project_workspace_host: project, ...(nativeWorkspace ? { workspace_path: '/work/project' } : {}) } : {}),
     ...(presets ? { runtime_presets_host: presets } : {}),

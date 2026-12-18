@@ -75,6 +75,7 @@ export function managedPluginDependencies(contract: Json, image: string, { exter
   if (externalModules) throw new Error('实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules')
   const managed = contract.managed_source ?? contract.managed
   if (!existsSync(managed)) return []
+  const mountedPlugins = contract.native_home ? contract.native_home.bundle + '/plugins' : '/opt/dsh-managed'
   const selected = readdirSync(managed, { withFileTypes: true }).filter(item => item.isDirectory())
     .map(item => item.name).filter(id => !excluded.includes(id)).sort().flatMap(id => {
     const file = join(managed, id, 'package.json')
@@ -100,7 +101,7 @@ export function managedPluginDependencies(contract: Json, image: string, { exter
     const missing: unknown = requiredProbe ? (Object.hasOwn(problems, id) ? problems[id] : undefined) : []
     if (!Array.isArray(missing) || !missing.every(item => typeof item === 'string')) throw new Error('标准 Runtime 插件依赖回执无效')
     if (missing.length && required) throw new Error(`插件 ${file} 的运行依赖不满足：${missing.join('、')}；请为该业务选择兼容的标准 Runtime 镜像 ${image}`)
-    return required ? [] : [{ id, path: '/opt/dsh-managed/' + id, ...(missing.length ? { reason: '标准 Runtime 缺少依赖 ' + missing.join('、') } : {}) }]
+    return required ? [] : [{ id, path: mountedPlugins + '/' + id, ...(missing.length ? { reason: '标准 Runtime 缺少依赖 ' + missing.join('、') } : {}) }]
   })
 }
 

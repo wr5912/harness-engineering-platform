@@ -50,11 +50,11 @@ export function managedPatchSource(contract: JsonMap) {
   return join(contract.managed, path)
 }
 
-function optionalManagedPatch(contract: JsonMap, directory: string) {
+function optionalManagedPatch(contract: JsonMap, directory: string, repository: string) {
   const unavailable = (contract.optional_managed_plugins ?? []).filter((item: JsonMap) => item.reason).map((item: JsonMap) => item.path)
   if (!unavailable.length) return
   return disableUnavailablePlugins(contract.runtime_managed_patch ?? managedPatchSource(contract), contract.patch,
-    join(directory, 'profile-compat/managed-availability.patch.yml'), unavailable)
+    join(directory, 'profile-compat/managed-availability.patch.yml'), unavailable, repository)
 }
 
 export function normalizeHomeOwner(path: string) {
@@ -88,7 +88,7 @@ function homeOwner(home?: string | null) {
   return { uid, gid: process.geteuid?.() === 0 && !home ? 1000 : gid ?? 1000 }
 }
 
-function projectCompatibility(contract: JsonMap, original: string, runtime: string, directory: string) {
+function projectCompatibility(contract: JsonMap, original: string, runtime: string, directory: string, repository: string) {
   const compat = join(directory, 'profile-compat')
   let managed: string | undefined
   if (runtime !== original && !contract.native_home) {
@@ -96,7 +96,7 @@ function projectCompatibility(contract: JsonMap, original: string, runtime: stri
     const projected = projectManagedPatch(old, join(compat, 'managed.patch.yml'))
     if (projected !== old) managed = projected
   }
-  return optionalManagedPatch({ ...contract, ...(managed ? { runtime_managed_patch: managed } : {}) }, directory) ?? managed
+  return optionalManagedPatch({ ...contract, ...(managed ? { runtime_managed_patch: managed } : {}) }, directory, repository) ?? managed
 }
 
 export function prepareManagedWebProfile({ repository, directory, contract, home, analysis, preflight }: ProfileRequest) {
@@ -109,7 +109,7 @@ export function prepareManagedWebProfile({ repository, directory, contract, home
   const runtime = !analysis && regular(original) ? projectProfile(original, join(compat, 'web-profile.package.json')) : original
   const business = !analysis && contract.source_kind === 'business'
   const web = business ? projectProfile(runtime, join(compat, 'business-web.package.json'), true) : runtime
-  const managed = analysis ? undefined : projectCompatibility(contract, original, runtime, generated)
+  const managed = analysis ? undefined : projectCompatibility(contract, original, runtime, generated, repository)
   const paths: ProfilePaths = {
     runtime_profile_manifest: runtime,
     ...(business ? { business_web_profile_manifest: web } : {}),

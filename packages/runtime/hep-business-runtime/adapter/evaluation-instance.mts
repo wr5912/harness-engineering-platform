@@ -239,7 +239,7 @@ function nativeProfile(repo: string, contract: Json, directory: string, analysis
     ? projectManagedPatch(sourcePatch, join(generated, 'profile-compat/managed.patch.yml')) : undefined
   const unavailable = (contract.optional_managed_plugins ?? []).filter((item: Json) => item.reason).map((item: Json) => item.path)
   const managedPatch = unavailable.length && sourcePatch ? disableUnavailablePlugins(projectedPatch ?? sourcePatch, contract.patch,
-    join(generated, 'profile-compat/managed-availability.patch.yml'), unavailable) : projectedPatch === sourcePatch ? undefined : projectedPatch
+    join(generated, 'profile-compat/managed-availability.patch.yml'), unavailable, repo) : projectedPatch === sourcePatch ? undefined : projectedPatch
   const modules = analysis ? undefined : projectProfileBundles(webProfile, join(generated, 'profile-compat/modules'), contract.native_home?.bundle).directory
   const seed = evaluationProfileSeed(repo, profile, generated, analysis ? undefined : contract.native_home?.profile_seed,
     !analysis && !business && !contract.native_home)

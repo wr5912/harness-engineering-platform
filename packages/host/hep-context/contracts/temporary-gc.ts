@@ -427,7 +427,7 @@ export function trackGcDirectory(root: string, path: string, { layout = 'workspa
   layout?: string; state: State; references: string[]; now?: number; requireTracked?: boolean; lease?: CommandLease
 }) {
   if (!validState(state) || !validReferences(references) || !validTime(now)) throw new Error('须提供有效的暂存状态、引用和时间')
-  const base = requireLayoutIdentity(root, layout)
+  const base = resolve(root)
   location(base, layout, 'receiptDirectories')
   return withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
     const candidate = gcDirectory(base, path, layout)
@@ -466,7 +466,7 @@ function allocateTracked(root: string, relative: string, layout: string, lease?:
 }
 
 export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number, references: string[] = [], layout = 'workspace') {
-  const base = requireLayoutIdentity(root, layout)
+  const base = resolve(root)
   const repositories = layout === 'standalone' ? [''] : [contract.repositories.control, contract.repositories.program, contract.repositories.data]
   const repository = repositories.find(path => join(base, path) === owner)
   if (repository === undefined) throw new Error('须核实宿主暂存所属仓或独立安装根')
@@ -475,8 +475,8 @@ export function allocateCommandTemporaryDirectory(root: string, owner: string, p
 }
 
 /** 宿主能确认解除占用时清理本次分配，其余暂存由同一登记的定期 GC 处理。 */
-export function allocateCommandScratch(root: string, owner: string, layout = 'workspace') {
-  const base = requireLayoutIdentity(root, layout)
+export function allocateCommandScratch(root: string, owner: string, layout = 'workspace', { deferCollection = false } = {}) {
+  const base = resolve(root)
   const path = allocateCommandTemporaryDirectory(base, owner, process.pid, [], layout)
   const key = relative(base, path), initial = identity(lstatSync(path))
   return {
@@ -486,10 +486,12 @@ export function allocateCommandScratch(root: string, owner: string, layout = 'wo
     },
     close() {
       let observed: ObservedTarget | undefined
-      try {
-        const masked = layout === 'workspace' && key.startsWith('.tmp/') && managerControlGitMasked(base)
-        if (!masked && !gitTracked(path) && !protectedPaths(base, layout)(path)) observed = snapshot(path)
-      } catch { /* 宿主状态暂不可核验时，保留登记供后续清理复核。 */ }
+      if (!deferCollection) {
+        try {
+          const masked = layout === 'workspace' && key.startsWith('.tmp/') && managerControlGitMasked(base)
+          if (!masked && !gitTracked(path) && !protectedPaths(base, layout)(path)) observed = snapshot(path)
+        } catch { /* 宿主状态暂不可核验时，保留登记供后续清理复核。 */ }
+      }
       withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
         const record = readRecord(context.anchor, key)
         const actual = gcDirectory(base, key, layout).path

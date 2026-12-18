@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { standardImage } from '../../../../runtime/hep-business-runtime/adapter/image-identity.mts'
+import { nativeStandalonePaths } from '../../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
+import { inspectLayout } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
+import { assetContractPath, currentHarnessContractPath } from '../../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { linkNativeManagementPackagePeers } from '../../profile/native-package-links.mts'
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
@@ -28,7 +31,11 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-plugins-'))
   const { data, business, program, home, managerWorkspace } = resilienceWorkspacePaths(root)
   const agentId = 'zz-test-resilience', entry = join(program, 'apps/cli/hep')
-  const agent = join(business, 'agents', agentId), managed = join(agent, 'dsh/managed')
+  const agent = join(business, 'agents', agentId)
+  const nativePaths = nativeStandalonePaths('web', 'dsh-home')
+  const managed = join(agent, nativePaths.plugins)
+  const bundlePackage = '@hep-business/' + agentId
+  const mountedBundle = '/var/lib/dsh/' + nativePaths.bundle.slice(nativePaths.home.length + 1)
   const workspace = `workspace-resilience-plugins-${randomUUID()}`
   const name = 'resilience-plugins-' + randomUUID().slice(0, 8)
   const postgres = corePostgresPaths(data, workspace)
@@ -98,23 +105,34 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   json(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
   const defaults = yaml.load(readFileSync(join(adapter, 'runtime-model.patch.yml'), 'utf8')).find((row: { id: string }) => row.id === 'agent-default-model').config
   json(join(data, 'config/business-model-default.json'), { schema_version: '1.2', default: defaults })
+  const businessSource = resilienceWorkspacePaths(dirname(sourceProgram)).business
+  for (const path of [assetContractPath, currentHarnessContractPath]) {
+    const assetSchema = checked(run('git', ['-C', businessSource, 'show', 'HEAD:' + path]), '读取业务仓已提交的资产合同')
+    write(join(business, path), assetSchema + '\n')
+  }
   write(join(business, 'manifest.yaml'), yaml.dump({ schema_version: 1, agents: [
     { agent_id: agentId, path: `agents/${agentId}`, status: 'active', evaluation_path: `agents/${agentId}/evaluation.md` },
   ] }))
-  write(join(agent, 'harness.yaml'), yaml.dump({ schema_version: '1.0', agent: { id: agentId, name: '插件隔离验收' },
-    loadable_assets: { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed',
-      preset_id: agentId, preset_file: `${agentId}/agent.cordis.yml`, profile_patch: 'dsh/managed/main.patch.yml' }, credential_environment_keys: [] }))
+  write(join(agent, 'harness.yaml'), yaml.dump({ schema_version: '3.0', agent: { id: agentId, name: '插件隔离验收', retention: 'ephemeral' },
+    loadable_assets: { home: nativePaths.home, profile: 'web', preset_id: agentId }, credential_environment_keys: [] }))
   write(join(agent, 'evaluation.md'), '# 私有验收\n\n#### U-FIXTURE-001 状态\n**用户输入**\n> 读取插件状态。\n**预期**\n显示固定状态。\n')
-  write(join(agent, 'dsh/workspace/AGENTS.md'), '# 私有验收\n\n只读取本地固定数据。\n')
-  copyFileSync(join(adapter, 'verification-home-controls/locked-bootstrap.env'), join(agent, 'dsh/workspace/.env'))
-  write(join(agent, `dsh/presets/${agentId}/agent.cordis.yml`), yaml.dump([
+  write(join(agent, nativePaths.home, 'AGENTS.md'), '# 私有验收\n\n只读取本地固定数据。\n')
+  json(join(agent, nativePaths.profileManifest), {
+    name: 'dsh-profile-web', private: true, dependencies: { [bundlePackage]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', bundlePackage], patchReload: 'startup' } },
+  })
+  json(join(agent, nativePaths.bundleManifest), {
+    name: bundlePackage, private: true, type: 'module', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  write(join(agent, nativePaths.profilePatch), '[]\n')
+  write(join(agent, nativePaths.presets, agentId, 'agent.cordis.yml'), yaml.dump([
     { id: 'persona', name: '/opt/dsh/packages/preset/persona/lib/index.js', config: { prefix: '只读取本地固定数据。' } },
   ]))
-  const loaderPath = (plugin: string) => `/opt/dsh-managed/${plugin}/index.mjs`
-  write(join(managed, 'main.patch.yml'), yaml.dump([
+  const loaderPath = (plugin: string) => `${mountedBundle}/plugins/${plugin}/index.mjs`
+  write(join(agent, nativePaths.bundlePatch), yaml.dump([
     { id: 'agent-preset-registry', config: { default: agentId } },
     { insert: [{ id: 'fixture-preset', name: '@deepseek-ai/dsh-agent-preset', config: { id: agentId, plugins: [
-      { id: 'fixture-harness', name: 'cordis:include', config: { path: `/opt/dsh-presets/${agentId}/agent.cordis.yml` } },
+      { id: 'fixture-harness', name: 'cordis:include', config: { path: `${mountedBundle}/presets/${agentId}/agent.cordis.yml` } },
     ] } }, ...['available', 'no-dependency', 'apply-error'].map(id => ({ id, name: loaderPath(id) }))] },
   ]))
   write(join(managed, 'available/index.mjs'), `export const name = 'fixture-available'; export const inject = ['connection'];
@@ -149,6 +167,10 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const initial = JSON.parse(checked(instance(launchAt(initialSource), instanceStartupTimeoutMs), '启动含可选故障的实例'))
   assert.equal(initial.source_ref, `git:${initialSource}`)
   assert.equal(initial.dsh_running, true)
+  const instanceRoot = join(data, '.hep/state/instances')
+  assert.equal(initial.state_dir, join(instanceRoot, name))
+  assert.equal(initial.workspace_path, '/work/project')
+  assert.deepEqual(inspectLayout(root).issues, [])
   assert.equal(initial.asset_status.status, 'current')
   const pluginRows = initial.asset_status.loaded.unavailable_plugins
   assert.deepEqual(pluginRows.map((plugin: { id: string }) => plugin.id).sort(), ['apply-error', 'no-dependency'])
@@ -172,7 +194,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
     assert.equal(body.result.ok, true)
     return body.result.value
   }
-  const selected = await native('workspace/create', { request: { path: '/work/harness/workspace' } })
+  const selected = await native('workspace/create', { request: { path: initial.workspace_path } })
   const session = await native('session/create', { request: { workspaceId: selected.workspace.workspaceId, agentPreset: agentId } })
   assert.ok(session.sessionId, '原生会话可创建')
   t.diagnostic('两项可选插件故障均有实际装载回执，健康插件返回固定值，原生会话可创建')
