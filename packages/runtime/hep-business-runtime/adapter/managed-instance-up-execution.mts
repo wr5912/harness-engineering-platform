@@ -76,11 +76,11 @@ function reloadSourceDigest(dataRoot: string, launch: Up) {
   return source.digest
 }
 
-function sourceMcpSync(launch: Up, apply = false, expectedDigest?: string) {
+function sourceMcpSync(dataRoot: string, launch: Up, apply = false, expectedDigest?: string) {
   const manifest = launch.current?.manifest
   if (!manifest?.business_control) throw new Error('同步来源 MCP 连接仅适用于业务实例')
   const home = manifest.home_directory || join(launch.directory, 'dsh-home')
-  return syncSourceMcp(join(home, 'profiles/web/cordis.patch.yml'), join(launch.contract.managed, 'web-profile.seed.patch.yml'), apply, expectedDigest)
+  return syncSourceMcp(dataRoot, join(home, 'profiles/web/cordis.patch.yml'), join(launch.contract.managed, 'web-profile.seed.patch.yml'), apply, expectedDigest)
 }
 
 export function prepareConfiguration(dataRoot: string, launch: Up) {
@@ -152,7 +152,7 @@ async function validateUpPlan(program: string, dataRoot: string, launch: Up, sig
   if (launch.missing.length) console.error(JSON.stringify({
     warning: '缺少运行时环境变量，按显式降级启动（仅技术装载核验）', missing_env_names: launch.missing,
   }))
-  const mcpSync = options.apply_source_mcp ? sourceMcpSync(launch) : undefined
+  const mcpSync = options.apply_source_mcp ? sourceMcpSync(dataRoot, launch) : undefined
   const identity = await validateLaunchRuntimeImage(program, { action: 'verify', dataRoot, contract,
     current: registration, override, replace: options.replace })
   if ((await reservedManagedInstancePorts(authority, dataRoot, name)).has(port)) {
@@ -202,7 +202,7 @@ async function startManagedUp(program: string, dataRoot: string, launch: Up, des
   const transaction = edit ? prepareNativeMcpHomeTransaction(authority, edit.request, edit.receipt.digest, AbortSignal.timeout(1_500_000)) : undefined
   try {
     const replaced = await replaceContainer(dataRoot, launch, signal)
-    if (mcpSync) sourceMcpSync(launch, true, mcpSync.before_digest)
+    if (mcpSync) sourceMcpSync(dataRoot, launch, true, mcpSync.before_digest)
     await assertPortReady(dataRoot, launch, signal)
     signal.throwIfAborted()
     transaction?.apply()

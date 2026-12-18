@@ -1648,7 +1648,7 @@ test('已受理组合阻止更新，完成后可继续；只读核对不重新�
   mkdirSync(join(f.options.dataRoot, 'mcp'))
   writeFileSync(join(f.options.dataRoot, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [] }))
   const store = createCompositionExecutionStore({ workspaceId: workspaceIdentity(f.options.dataRoot).id,
-    directory: mcpLocalPath(f.options.dataRoot, 'executions') })
+    directory: mcpLocalPath(f.options.dataRoot, 'executions'), scratchRoot: f.options.dataRoot })
   let release, calls = 0, queries = 0
   const pending = store.execute('composition-pending', { composition_id: 'fixture', version: 'published', revision: 'fixture', input_sha256: 'fixture', config_sha256: 'fixture', implementation_sha256: 'fixture' }, async () => {
     calls++; await new Promise(resolve => { release = resolve }); return { completed: true }

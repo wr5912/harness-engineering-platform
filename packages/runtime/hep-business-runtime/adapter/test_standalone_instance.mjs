@@ -155,6 +155,13 @@ if (args[0] === 'ps') {
       Name: service.container_name,
       State: fs.existsSync(settings.controlledStillRunning) ? 'running' : 'exited', ExitCode: 0 }]));
   } else console.log(JSON.stringify(running ? [{ Name: 'fixture-container', State: 'running' }] : []));
+} else if (action === 'run' && args.includes('home-init') && fs.existsSync(settings.stagedConfig)) {
+  const init = JSON.parse(fs.readFileSync(args[configIndex + 1], 'utf8')).services['home-init'];
+  const scratch = init.volumes.find(mount => mount.target === init.environment.STANDALONE_CONFIG_STAGING);
+  assert.ok(scratch && !scratch.read_only);
+  assert.ok(scratch.source.startsWith(join(settings.root, 'state/.tmp/work') + '/'));
+  fs.copyFileSync(settings.stagedConfig, join(scratch.source, 'standalone-config.json'));
+  fs.chmodSync(join(scratch.source, 'standalone-config.json'), 0o600);
 } else if (action === 'run' && args.includes('sdk-prepare')) {
   if (fs.existsSync(settings.failPrepare)) {
     console.error('尚未配置 SDK 调用模型');
@@ -224,9 +231,10 @@ function fixture(t, profile = 'web', { legacySdk = false, sourceAuthority = fals
   writeFileSync(join(root, 'runtime/bootstrap-docker.sh'), 'exec docker compose version\n')
   const trace = join(parent, 'docker.jsonl'), runningPort = join(parent, 'running-port'), failStart = join(parent, 'fail-start')
   const failPrepare = join(parent, 'fail-prepare')
+  const stagedConfig = join(parent, 'staged-config.json')
   const controlledStillRunning = join(parent, 'controlled-still-running')
   if (profile === 'web') writeFileSync(runningPort, String(previous.port))
-  writeDocker(bin, { root, trace, runningPort, failStart, failPrepare, image, arch, version, owner, sdkText, defaultSdkExample,
+  writeDocker(bin, { root, trace, runningPort, failStart, failPrepare, stagedConfig, image, arch, version, owner, sdkText, defaultSdkExample,
     controlledFixtureRuntime, controlledResponse, controlledStillRunning })
   const invoke = (...args) => {
     const result = spawnSync(process.execPath, ['--experimental-transform-types', ...(sourceAuthority ? ['--import', sourceLoader] : []),
@@ -237,7 +245,7 @@ function fixture(t, profile = 'web', { legacySdk = false, sourceAuthority = fals
     assert.ifError(result.error)
     return result
   }
-  return { root, parent, bin, deployment, record, compose, deploy, invoke, runningPort, failStart, failPrepare, controlledStillRunning,
+  return { root, parent, bin, deployment, record, compose, deploy, invoke, runningPort, failStart, failPrepare, stagedConfig, controlledStillRunning,
     calls: () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) : [] }
 }
 
@@ -282,7 +290,14 @@ test('独立 Web 把可写 Profile 装载到单一 HOME，随包 Profile 保持�
   const installed = JSON.parse(readFileSync(recordPath, 'utf8'))
   installed.source.harnessSha256 = harnessDigest(harness)
   writeFileSync(recordPath, JSON.stringify(installed))
+  const config = { agentId: 'zz-test-instance', experimentId: 'fixture', presetId: 'zz-test-instance',
+    profilePatch: 'cordis.patch.yml', mcp: { servers: [], groups: [], sharedToken: 'fixture' } }
+  writeFileSync(f.stagedConfig, JSON.stringify(config), { mode: 0o600 })
   ok(f.invoke('up', '--replace'))
+  assert.deepEqual(JSON.parse(readFileSync(join(harness, 'dsh-home/standalone/config.json'), 'utf8')), config)
+  const work = join(f.root, 'state/.tmp/work')
+  assert.ok(readdirSync(work).every(operation => !existsSync(join(work, operation, 'container-tmp/standalone-config.json'))))
+  assert.ok(f.calls().some(args => args.includes('up') && args.includes('--no-deps')))
   const compose = JSON.parse(readFileSync(f.compose, 'utf8'))
   const applied = join(harness, 'dsh-home/standalone/profile')
   for (const service of [compose.services['home-init'], compose.services.dsh]) {

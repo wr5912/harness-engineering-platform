@@ -22,6 +22,29 @@ services:
 COMPOSE
 }
 if [ "${1:-}" = --check-compose ]; then compose_ready docker compose; exit; fi
+bootstrap_scratch=''
+allocate_bootstrap_scratch() {
+  if [ -n "$bootstrap_scratch" ]; then return; fi
+  local parent=${TMPDIR:-} account directory
+  if [[ "$parent/" != */.tmp/work/* ]]; then
+    account=$(getent passwd "$(id -u)" | cut -d : -f 6)
+    if [[ "$account" != /* || "$account" = / ]] || [ ! -O "$account" ] || [ "$(realpath -e -- "$account")" != "$account" ]; then
+      echo 'Docker 引导无法确认安装账户的实体主目录。' >&2; exit 2
+    fi
+    parent="$account/.tmp/work"
+    for directory in "$account/.tmp" "$parent"; do
+      if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+        mkdir -m 700 -- "$directory" 2>/dev/null || [ -d "$directory" ] || exit 2
+      fi
+      if [ ! -O "$directory" ] || [ "$(realpath -e -- "$directory")" != "$directory" ]; then exit 2; fi
+    done
+  fi
+  if [ ! -d "$parent" ] || [ ! -O "$parent" ] || [ "$(realpath -e -- "$parent")" != "$parent" ]; then
+    echo 'Docker 引导须使用当前账户拥有的实体 .tmp 目录。' >&2; exit 2
+  fi
+  bootstrap_scratch=$(mktemp -d -- "$parent/bootstrap-docker-XXXXXXXX")
+  trap 'rm -rf -- "$bootstrap_scratch"' EXIT
+}
 require_root() {
   if [ "$(id -u)" != 0 ]; then
     echo 'Docker Engine 离线引导需要 root；已有健康 Engine 时可直接准备当前用户的 Compose 插件。' >&2
@@ -57,8 +80,9 @@ if ! command -v docker >/dev/null; then
     exit 2
   fi
   verify_resources
-  temporary=$(mktemp -d)
-  trap 'rm -rf "$temporary"' EXIT
+  allocate_bootstrap_scratch
+  temporary="$bootstrap_scratch/engine"
+  mkdir -m 700 -- "$temporary"
   entries=$(tar -tzf "${archives[0]}")
   while IFS= read -r entry; do
     if [[ "$entry" != docker/ && ! "$entry" =~ ^docker/[a-z0-9-]+$ ]]; then
@@ -112,8 +136,11 @@ if ! compose_ready docker compose; then
   plugin_dir=$docker_config/cli-plugins
   target=$plugin_dir/docker-compose
   mkdir -p "$plugin_dir"
-  partial=$(mktemp "$plugin_dir/.docker-compose.XXXXXX")
-  trap 'rm -f "${partial:-}"; if [ -n "${temporary:-}" ]; then rm -rf "$temporary"; fi' EXIT
+  allocate_bootstrap_scratch
+  if [ "$(stat -c %d -- "$bootstrap_scratch")" != "$(stat -c %d -- "$plugin_dir")" ]; then
+    echo 'Compose 插件目录与 .tmp 必须位于同一文件系统。' >&2; exit 2
+  fi
+  partial="$bootstrap_scratch/docker-compose"
   backup=''
   if [ -e "$target" ] || [ -L "$target" ]; then
     mkdir -p "$docker_config/hep-backups"

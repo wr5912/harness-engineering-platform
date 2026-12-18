@@ -2,8 +2,28 @@
 set -eu
 MATERIALS=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$MATERIALS/.." && pwd)
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/hep-install.XXXXXX")
+umask 077
+temporary_parent=${TMPDIR:-}
+case "$temporary_parent/" in
+  */.tmp/work/*) ;;
+  *)
+    account=$(getent passwd "$(id -u)" | cut -d : -f 6)
+    case "$account" in ''|/|[^/]*) exit 2 ;; esac
+    temporary_parent="$account/.tmp/work"
+    for directory in "$account/.tmp" "$temporary_parent"; do
+      if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+        mkdir -m 700 -- "$directory" 2>/dev/null || [ -d "$directory" ] || exit 2
+      fi
+      if [ ! -O "$directory" ] || [ "$(realpath -e -- "$directory")" != "$directory" ]; then exit 2; fi
+    done
+    ;;
+esac
+if [ ! -d "$temporary_parent" ] || [ ! -O "$temporary_parent" ] || [ "$(realpath -e -- "$temporary_parent")" != "$temporary_parent" ]; then
+  echo '安装暂存须使用当前账户拥有的实体 .tmp 目录。' >&2; exit 2
+fi
+TMP=$(mktemp -d -- "$temporary_parent/hep-install.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+export TMPDIR="$TMP" TEMP="$TMP" TMP
 
 NODE=""
 TARBALL=$(find "$MATERIALS/offline/node" -maxdepth 1 -name 'node-*-linux-*.tar.xz' 2>/dev/null | sort | head -n 1 || true)

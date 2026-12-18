@@ -1,9 +1,8 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { businessSource, harnessSource } from '@harness-engineering-platform/hep-assets/source'
+import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { assertAssetPath, BOOTSTRAP_ENV, candidateDigest, containsLiteralLlmKey } from '../contracts/candidate-files.ts'
 import { dataPath, sha256 } from '../contracts/asset-files.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
@@ -142,22 +141,18 @@ export async function applyTaskAssembly(root: string, input: TaskAssemblyInput, 
   const written: typeof files = []
   try {
     for (const file of files) {
-      mkdirSync(dirname(file.to), { recursive: true })
-      const temporary = `${file.to}.${randomUUID()}.tmp`
-      try {
-        writeFileSync(temporary, file.content, { flag: 'wx', mode: file.mode })
+      ensurePublicationParent(file.to, root)
+      writeMigrationFile(root, file.to, file.content, { mode: file.mode, deferCollection: true }, file.before === null, () => {
         const current = existsSync(file.to) ? sha256(readFileSync(file.to)) : null
         if (current !== (file.before === null ? null : sha256(file.before))) throw new Error('装配期间目标已被修改，请重新预览')
-        renameSync(temporary, file.to)
-        written.push(file)
-        chmodSync(file.to, file.mode)
-      } finally { rmSync(temporary, { force: true }) }
+      })
+      written.push(file)
     }
   } catch (error) {
     for (const file of written.reverse()) {
       if (!existsSync(file.to) || sha256(readFileSync(file.to)) !== file.sha256 || (lstatSync(file.to).mode & 0o111 ? 0o755 : 0o644) !== file.mode) continue
       if (file.before === null) rmSync(file.to)
-      else { writeFileSync(file.to, file.before); chmodSync(file.to, file.previousMode!) }
+      else writeMigrationFile(root, file.to, file.before, { mode: file.previousMode!, deferCollection: true })
     }
     throw new AssetOperationError('assembly_apply_failed', '装配写入失败；已恢复未被并行修改的本次写入，请核对实际状态后继续', { stage: 'write', filesystem_code: (error as NodeJS.ErrnoException).code ?? null, next_action: 'tasks/assembly-preview' })
   }

@@ -269,7 +269,7 @@ export function writeRuntimeEnvironment(repository: string, directory: string, v
 function prepareBusinessHome(input: PublishRequest, previous?: Json) {
   if (!input.business || !input.runtimeHome || previous) return
   const owner = ownerOf(input.runtimeHome)
-  const payload = { ...owner, settings: join(input.runtimeHome, 'profiles/web/cordis.patch.yml'), profileManifest: input.profiles.original }
+  const payload = { ...owner, assetRoot: input.repository, settings: join(input.runtimeHome, 'profiles/web/cordis.patch.yml'), profileManifest: input.profiles.original }
   execute(process.execPath, [join(import.meta.dirname, 'business.ts'), '--initialize-web-profile'],
     { stage: '准备业务实例 Web Profile', input: JSON.stringify(payload), timeout: 30_000 })
 }

@@ -113,8 +113,8 @@ function taskMounts(options: StandaloneLaunch, home: string, baseMounts: ReturnT
   const mounts = [...baseMounts, ...harnessMounts]
   if (!taskTemporaryDirectory) return { mounts, environment: {} }
   const temporary = join(projectWorkspacePath, '.tmp', basename(taskTemporaryDirectory))
-  mounts.push(bind(taskTemporaryDirectory, temporary, false), bind(taskTemporaryDirectory, '/tmp', false))
-  return { mounts, environment: taskTemporaryEnvironment(temporary) }
+  const temporaryMounts = [bind(taskTemporaryDirectory, temporary, false), bind(taskTemporaryDirectory, '/tmp', false)]
+  return { mounts: [...mounts, ...temporaryMounts], environment: taskTemporaryEnvironment(temporary) }
 }
 
 function standaloneStartup(options: StandaloneLaunch, webUrl: URL | undefined, adapterDirectory: string, sdkInput: string) {

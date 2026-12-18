@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { tmpdir } from 'node:os'
 import test from 'node:test'
+import { createWorkspaceOperation } from '../../../host/hep-context/contracts/paths.ts'
 import { buildxResource, ensureBuildHost, prepareBuildxResources } from '../build-host.mts'
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-build-host-')), arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const root = createWorkspaceOperation(new URL('../../../..', import.meta.url).pathname, 'test-build-host')
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const previous = { config: process.env.DOCKER_CONFIG, hash: buildxResource.sha256[arch] }
   process.env.DOCKER_CONFIG = join(root, 'docker')
   const target = join(process.env.DOCKER_CONFIG, 'cli-plugins/docker-buildx')
@@ -39,7 +40,7 @@ test('全新打包机通过同一静态引导准备Engine/Compose，Buildx验证
       if (command === 'docker') {
         if (!engine || args[0] === 'buildx' && !existsSync(f.target)) throw Error('尚未准备')
       } else if (command === 'bash') {
-        assert.match(args[0], /platform\/deploy\/bootstrap-docker\.sh$/)
+        assert.equal(args[0], join(f.root, 'packages/tooling/hep-deploy/bootstrap-docker.sh'))
         if (args[1] === '--check-compose') { if (!engine) throw Error('Compose能力未准备') }
         else engine = true
       }
@@ -107,21 +108,22 @@ test('Buildx 固定资源可独立离线导入和缓存复用，错误摘要、�
   const source = join(f.root, 'source'), cache = join(f.root, 'cache')
   mkdirSync(source); writeFileSync(join(source, 'docker-buildx'), f.payload)
   const command = async () => { throw Error('离线资源准备不得启动命令或访问网络') }
-  const ready = await prepareBuildxResources(arch, cache, { sourceDirectory: source, offline: true, command })
+  const offline = { offline: true, command, programRoot: f.root }
+  const ready = await prepareBuildxResources(arch, cache, { ...offline, sourceDirectory: source })
   assert.equal(ready.sha256, buildxResource.sha256[arch])
   assert.deepEqual(readFileSync(ready.path), f.payload)
   rmSync(source, { recursive: true })
-  assert.deepEqual(await prepareBuildxResources(arch, cache, { offline: true, command }), ready)
+  assert.deepEqual(await prepareBuildxResources(arch, cache, offline), ready)
   assert.deepEqual(readdirSync(cache), ['docker-buildx'])
-  await assert.rejects(prepareBuildxResources(other, join(f.root, 'wrong-arch'), { sourceDirectory: cache, offline: true, command }), /SHA256 不匹配/)
+  await assert.rejects(prepareBuildxResources(other, join(f.root, 'wrong-arch'), { ...offline, sourceDirectory: cache }), /SHA256 不匹配/)
   assert.deepEqual(readdirSync(join(f.root, 'wrong-arch')), [])
   const missing = join(f.root, 'missing')
-  await assert.rejects(prepareBuildxResources(arch, missing, { offline: true, command }), /离线准备缺少/)
+  await assert.rejects(prepareBuildxResources(arch, missing, offline), /离线准备缺少/)
   assert.equal(existsSync(missing), false)
   const broken = join(f.root, 'broken'); mkdirSync(broken); writeFileSync(join(broken, 'docker-buildx'), '损坏缓存')
-  await assert.rejects(prepareBuildxResources(arch, broken, { sourceDirectory: broken, offline: true, command }), /SHA256 不匹配/)
+  await assert.rejects(prepareBuildxResources(arch, broken, { ...offline, sourceDirectory: broken }), /SHA256 不匹配/)
   assert.equal(readFileSync(join(broken, 'docker-buildx'), 'utf8'), '损坏缓存')
   assert.deepEqual(readdirSync(broken), ['docker-buildx'])
   const controller = new AbortController(); controller.abort()
-  await assert.rejects(prepareBuildxResources(arch, cache, { signal: controller.signal, offline: true, command }), error => error.name === 'AbortError')
+  await assert.rejects(prepareBuildxResources(arch, cache, { ...offline, signal: controller.signal }), error => error.name === 'AbortError')
 })

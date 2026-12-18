@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, unlinkSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, unlinkSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { createWorkspaceOperation } from '@harness-engineering-platform/hep-context/paths'
 import { McpConfigStore } from '../../../packages/host/hep-mcp/contracts/configuration-store.ts'
 import { mcpRuntimeCatalogPath } from '../../../packages/host/hep-mcp/contracts/runtime-catalog.ts'
 import { readPlatformMcpSharedToken as readMcpSharedToken, platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
 import { useFileMcpRegistries, writeConvertedMcpFixture, writeMcpFixture } from '../../support/mcp.mts'
 import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../../packages/tooling/hep-deploy/mcp-schema-migration.mts'
+import { migrateMcp } from '../../../packages/tooling/hep-deploy/mcp-migrate.mts'
+import migrationLayout from '../../../packages/tooling/hep-deploy/mcp-migration-layout.json' with { type: 'json' }
+import { initializeTestWorkspace, useInstallationFixtureIdentity } from '../../support/resilience-program.mts'
 import { spawnSync } from 'node:child_process'
 import { connectionIssue, assertConnectionReady } from '../../../packages/host/hep-mcp/contracts/connection-readiness.ts'
 
@@ -15,10 +19,10 @@ process.env.HARNESS_DSH_ENTRY ??= new URL('../../../packages/tooling/hep-deploy/
 const { validateConfiguration } = await import('../../../packages/host/hep-mcp/lib/index.js')
 test.beforeEach(useFileMcpRegistries)
 
-function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'mcp-store-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, 'config'))
+function fixture(t, dataRoot) {
+  const root = dataRoot ?? createWorkspaceOperation(new URL('../../..', import.meta.url).pathname, 'test-mcp-store')
+  if (!dataRoot) t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'config'), { recursive: true })
   mkdirSync(join(root, '.hep/state', 'credentials'), { recursive: true })
   const server = { id: 'first', enabled: true, url: 'http://127.0.0.1:18080/mcp',
     headers: [{ name: 'Authorization' }], tools: { mode: 'all', names: [] } }
@@ -179,10 +183,16 @@ test('Runtime Store 构造和读取不修改目录权限、凭据归属或其他
   assert.deepEqual(snapshot(), before)
 })
 
-test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并投影 v2', t => {
-  const { root, publicFile, secretFile, store } = fixture(t)
-  const canonicalSidecar = join(root, '.hep/state/mcp/credentials/credentials.json')
-  mkdirSync(join(root, '.hep/state/mcp/credentials'), { recursive: true })
+test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并投影 v2', async t => {
+  const workspace = createWorkspaceOperation(new URL('../../..', import.meta.url).pathname, 'test-mcp-migrate')
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+  const { program, data } = initializeTestWorkspace(workspace)
+  useInstallationFixtureIdentity(workspace)
+  const { root, publicFile, secretFile, store } = fixture(t, data)
+  const canonicalSidecar = join(root, migrationLayout.sidecars.previous)
+  const retiredSidecar = join(root, migrationLayout.sidecars.older)
+  for (const path of [canonicalSidecar, retiredSidecar]) mkdirSync(dirname(path), { recursive: true })
+  renameSync(secretFile, retiredSidecar)
   const before = store.view()
   const reader = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
   writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
@@ -191,23 +201,21 @@ test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并�
   assert.throws(() => readMcpSharedToken(root), /hep mcp migrate/)
   assert.throws(() => store.mutate([], before.revision), /hep mcp migrate/)
   assert.equal(existsSync(canonicalSidecar), true)
-  assert.equal(existsSync(secretFile), true)
-  const sources = [publicFile, secretFile, canonicalSidecar]
+  assert.equal(existsSync(retiredSidecar), true)
+  const sources = [publicFile, retiredSidecar, canonicalSidecar]
   const old = sources.map(path => readFileSync(path))
   const prepared = spawnSync(process.execPath, [new URL('../../../packages/tooling/hep-deploy/mcp-store-prepare.mts', import.meta.url).pathname, root], { encoding: 'utf8' })
   assert.notEqual(prepared.status, 0)
   assert.match(prepared.stderr, /hep mcp migrate/)
   assert.deepEqual(sources.map(path => readFileSync(path)), old)
-  const result = spawnSync(process.execPath, [new URL('../../../apps/cli/hep.mts', import.meta.url).pathname, 'mcp', 'migrate',
-    '--program-root', process.env.HEP_ROOT, '--data-root', root], { encoding: 'utf8' })
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(JSON.parse(result.stdout).status, 'applied')
-  assert.doesNotMatch(result.stdout + result.stderr, /fixture-active-token/)
+  const result = await migrateMcp({ programRoot: program, dataRoot: root })
+  assert.equal(result.status, 'applied')
+  assert.doesNotMatch(JSON.stringify(result), /fixture-active-token/)
   const value = reader.view().value
   assert.equal(value.sharedToken, 'fixture-active-token')
   assert.equal(readMcpSharedToken(root), value.sharedToken)
   assert.equal(existsSync(canonicalSidecar), false)
-  assert.equal(existsSync(secretFile), false)
+  assert.equal(existsSync(retiredSidecar), false)
   assert.equal(JSON.parse(readFileSync(mcpRuntimeCatalogPath(root), 'utf8')).publicationAuth.bearerToken, value.sharedToken)
 })
 
@@ -258,8 +266,8 @@ test('可装载未配置凭据的 v2 服务，GUI 保存时只写同一文件', 
 
 test('旧静态 Header 迁移去除令牌响应路径，换取令牌的服务保留显式路径', t => {
   const { root, publicFile } = fixture(t)
-  const secretFile = join(root, '.hep/state/mcp/credentials/credentials.json')
-  mkdirSync(join(root, '.hep/state/mcp/credentials'), { recursive: true })
+  const secretFile = join(root, migrationLayout.sidecars.previous)
+  mkdirSync(dirname(secretFile), { recursive: true })
   const openapi = { enabled: true, specUrl: 'https://service.example/spec', tools: { mode: 'all', names: [] } }
   writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, groups: [], servers: [
     { ...openapi, id: 'header', authType: 'credential', authHeader: 'X-API-Key', loginUrl: '', loginTokenPath: 'data.token' },

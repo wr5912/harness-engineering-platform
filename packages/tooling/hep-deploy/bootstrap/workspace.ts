@@ -4,7 +4,8 @@ import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { resolveWorkspaceExtensionEntry, type WorkspaceExtension } from '../extensions/entries.mts'
-import { defaultUserDataRoot, expandUserPath, workspaceLocalRelativePath, workspaceLocator } from '../../../host/hep-context/contracts/paths.ts'
+import { defaultUserDataRoot, expandUserPath, userHome, workspaceLocalRelativePath, workspaceLocator } from '../../../host/hep-context/contracts/paths.ts'
+import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { defaultBusinessAccess } from '../../../host/hep-business-control/contracts/configuration.ts'
 
 const execute = promisify(execFile)
@@ -212,7 +213,5 @@ export function rememberWorkspace(root: string) {
   const file = workspaceLocator()
   if (!existsSync(file) && root === defaultUserDataRoot()) return
   mkdirSync(dirname(file), { recursive: true })
-  const temporary = `${file}.${randomUUID()}.tmp`
-  writeFileSync(temporary, JSON.stringify({ assetRoot: root }, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
-  renameSync(temporary, file)
+  writeMigrationFile(userHome(), file, JSON.stringify({ assetRoot: root }, null, 2) + '\n')
 }

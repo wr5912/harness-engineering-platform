@@ -1,9 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
 import type { ExternalAccessBinding, LegacyInvocation } from '@harness-engineering-platform/hep-persistence-postgres/external-access-archive'
 import type { ExternalSessionBinding } from '@harness-engineering-platform/hep-persistence-postgres/external-invocations'
 import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { loadExternalPostgresAuthority, type ExternalPostgresAuthority } from './postgres-authority.ts'
 import { ExternalAccessError } from './registry.ts'
@@ -22,11 +21,16 @@ export function readExternalFileState(state: FilesystemState): FileData {
 }
 
 export function updateExternalFileState<T>(authority: FilesystemState, callback: (state: FileData) => T): T {
-  const path = statePath(authority.root); mkdirSync(dirname(path), { recursive: true, mode: 0o700 }); let fd: number
+  const path = statePath(authority.root)
+  ensurePublicationParent(path, authority.root, 0o700)
+  let fd: number
   try { fd = openSync(path + '.lock', 'wx', 0o600) } catch { throw new ExternalAccessError('conflict', '接入会话正在更新，请查询原请求结果', 409) }
-  const temporary = path + '.' + randomUUID() + '.tmp'
-  try { const state = readExternalFileState(authority), result = callback(state); writeFileSync(temporary, JSON.stringify(state) + '\n', { mode: 0o600, flag: 'wx' }); renameSync(temporary, path); return result }
-  finally { closeSync(fd); rmSync(path + '.lock', { force: true }); rmSync(temporary, { force: true }) }
+  try {
+    const state = readExternalFileState(authority)
+    const result = callback(state)
+    writeMigrationFile(authority.root, path, JSON.stringify(state) + '\n', { deferCollection: true })
+    return result
+  } finally { closeSync(fd); rmSync(path + '.lock', { force: true }) }
 }
 
 export async function externalPostgresOperation<T>(operation: () => Promise<T>): Promise<T> {

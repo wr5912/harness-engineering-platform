@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ensurePublicationParent, publishStagedFile, withPublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
 import { isRecord, type McpConfiguration, type McpConfigurationView, type McpCredentialProjection } from './configuration-shape.ts'
 import { decode, encode, sourceTokenDigests } from './configuration-codec.ts'
 import { readJson } from './configuration-json.ts'
@@ -22,19 +23,18 @@ export function mcpConfigurationSchemaVersion(configFile: string): unknown {
   return readJson(configFile).value?.schemaVersion
 }
 
-function atomicReplace(path: string, content: string, prepareFile: (file: string) => void, beforePublish?: () => void): void {
+function atomicReplace(root: string, path: string, content: string, prepareFile: (file: string) => void, beforePublish?: () => void): void {
   const mode = 0o600
-  mkdirSync(dirname(path), { recursive: true })
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
-  const file = openSync(temporary, 'wx', mode)
-  try {
+  ensurePublicationParent(path, root, 0o700)
+  withPublicationScratch(root, staging => publishStagedFile(staging, path, temporary => {
+    const file = openSync(temporary, 'wx', mode)
     try { writeFileSync(file, content); fchmodSync(file, mode); fsyncSync(file) }
     finally { closeSync(file) }
     prepareFile(temporary)
+  }, (temporary, target) => {
     beforePublish?.()
-    renameSync(temporary, path)
-  }
-  finally { if (existsSync(temporary)) unlinkSync(temporary) }
+    renameSync(temporary, target)
+  }), { deferCollection: true })
 }
 
 function mutationPath(path: unknown, editable: string[]): any[] {
@@ -137,7 +137,7 @@ export class McpConfigStore {
       publicationAuth: { bearerToken: value.sharedToken } }
     const revision = createHash('sha256').update(JSON.stringify(projected)).digest('hex')
     const content = JSON.stringify({ ...projected, revision }) + '\n'
-    if (!existsSync(path) || readFileSync(path, 'utf8') !== content) atomicReplace(path, content, this.scope.prepareFile, commit)
+    if (!existsSync(path) || readFileSync(path, 'utf8') !== content) atomicReplace(this.scope.assetRoot, path, content, this.scope.prepareFile, commit)
     else commit?.()
   }
   ensureGroupToken(): McpConfigurationView {
@@ -182,7 +182,7 @@ export class McpConfigStore {
   private writeChangedGroups(document: ReturnType<typeof readJson>, saved: McpConfiguration['groups'], next: McpConfiguration['groups']) {
     if (JSON.stringify(saved) === JSON.stringify(next)) return
     if (readFileSync(this.configFile, 'utf8') !== document.raw) throw new Error('MCP 分组定义已从 Git 变更')
-    atomicReplace(this.configFile, JSON.stringify({ ...document.value, groups: next }, null, 2) + '\n', this.scope.prepareFile)
+    atomicReplace(this.scope.assetRoot, this.configFile, JSON.stringify({ ...document.value, groups: next }, null, 2) + '\n', this.scope.prepareFile)
   }
   private acquireLock(lockFile = this.lockFile) {
     let lock: number
@@ -206,11 +206,11 @@ export class McpConfigStore {
     let committed = false
     try {
       this.writeRuntimeCatalog(value, () => {
-        atomicReplace(this.configFile, content, this.scope.prepareFile)
+        atomicReplace(this.scope.assetRoot, this.configFile, content, this.scope.prepareFile)
         committed = true
       })
     } catch (error) {
-      if (committed) atomicReplace(this.configFile, raw, this.scope.prepareFile)
+      if (committed) atomicReplace(this.scope.assetRoot, this.configFile, raw, this.scope.prepareFile)
       throw error
     }
     return this.view()

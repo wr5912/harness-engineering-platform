@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { compositionExecutionDigest } from './execution-receipts.ts'
 import type { CompositionConfig, Catalog } from './composition-catalog.ts'
 import type { CompositionWorkflow, WorkflowArtifact, WorkflowContext } from './composition-runtime.ts'
@@ -24,6 +25,7 @@ type RunStore = {
   state: RunState
   file(id: string): string
   read(id: string): any | undefined
+  write(path: string, value: unknown, create?: boolean): void
 }
 type Submission = {
   request: RunRequest
@@ -43,19 +45,12 @@ const transparentSegments = new Set(['summary', 'assess', 'children', 'observati
 const maxSummaryBytes = 24 * 1024
 const now = () => new Date().toISOString()
 
-function atomic(file: string, value: any) {
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
-    renameSync(temporary, file)
-  } finally {
-    try { rmSync(temporary, { force: true }) } catch {   }
-  }
-}
-
-function openRunStore(directory: string): RunStore {
+function openRunStore(root: string, directory: string): RunStore {
   const state = roots.get(directory) ?? { active: new Set<string>(), queue: [], running: 0 }
   roots.set(directory, state)
+  function write(path: string, value: unknown, create = false) {
+    writeMigrationFile(root, path, JSON.stringify(value, null, 2) + '\n', { deferCollection: true }, create)
+  }
   function file(id: string) {
     if (!/^run-[0-9a-f-]{36}$/.test(id)) throw new Error('运行 ID 无效')
     return join(directory, `${id}.json`)
@@ -69,11 +64,11 @@ function openRunStore(directory: string): RunStore {
       value.status = 'interrupted'
       value.finished_at = now()
       value.error = '平台运行已中断；保留已完成结果，不自动重放。'
-      atomic(path, value)
+      write(path, value)
     }
     return value
   }
-  return { state, file, read }
+  return { state, file, read, write }
 }
 
 function requestLimit() {
@@ -132,18 +127,18 @@ function readExecution(identityFile: string, binding: string, mismatch: string) 
   return previous.run_id
 }
 
-function claimExecution(submission: Submission, path: string, record: any): { claimed: true } | { claimed: false; runId: string } {
+function claimExecution(store: RunStore, submission: Submission, path: string, record: any): { claimed: true } | { claimed: false; runId: string } {
   const { identityFile, binding } = submission
-  atomic(path, record)
+  store.write(path, record)
   try {
-    writeFileSync(identityFile, JSON.stringify({ binding, run_id: record.run_id }), { flag: 'wx', mode: 0o600 })
+    store.write(identityFile, { binding, run_id: record.run_id }, true)
     return { claimed: true }
   } catch (error: any) {
     if (error.code !== 'EEXIST') throw error
     const runId = readExecution(identityFile, binding, '执行标识已用于不同输入')
     record.status = 'interrupted'
     record.error = '并发重复请求未执行'
-    atomic(path, record)
+    store.write(path, record)
     return { claimed: false, runId }
   }
 }
@@ -181,7 +176,7 @@ function runLifecycle(store: RunStore, schedule: WorkflowBackground, submission:
   const runId = record.run_id
   const persist = (changes?: Record<string, unknown>) => {
     const updated_at = now()
-    atomic(path, { ...record, ...changes, updated_at })
+    store.write(path, { ...record, ...changes, updated_at })
     record.updated_at = updated_at
   }
   const staged = new Map<string, WorkflowArtifact>()
@@ -260,7 +255,7 @@ async function admit(store: RunStore, schedule: WorkflowBackground, submission: 
     status: 'accepted', created_at: now(), input: request.input, version: request.version, plan: request.catalog,
     scope: prepared?.scope, snapshot: prepared, owner: request.owner, progress: {}, nodes: {}, artifacts: [], metrics,
   }
-  const claim = claimExecution(submission, path, record)
+  const claim = claimExecution(store, submission, path, record)
   if (!claim.claimed) return inspect(store, claim.runId, workflow.responseMode === 'complete')
   store.state.active.add(runId)
   const run = runLifecycle(store, schedule, submission, record, path, limited, workflow, execute)
@@ -507,12 +502,12 @@ function artifactValue(value: any) {
 
 export function workflowRuns(root: string, background?: WorkflowBackground) {
   const directory = join(root, '.hep/state/mcp/runs')
-  const store = openRunStore(directory)
+  const store = openRunStore(root, directory)
   async function start(request: RunRequest, workflow: CompositionWorkflow, execute: Execute, prepare: Prepare = async () => undefined) {
     if (!background) throw new Error('当前入口只读取工作流记录，尚未配置运行调度')
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
     const identity = compositionExecutionDigest({ execution: request.executionId })
     const identityFile = join(directory, `execution-${identity}.json`)
+    ensurePublicationParent(identityFile, root, 0o700)
     const binding = compositionExecutionDigest({ compositionId: request.compositionId, input: request.input, version: request.config.implementation ?? request.version.implementationDigest })
     const mismatch = '执行标识已用于不同的编排、实现或输入'
     const pending = admissions.get(identityFile)

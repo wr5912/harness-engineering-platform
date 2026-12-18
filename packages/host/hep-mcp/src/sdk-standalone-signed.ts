@@ -8,7 +8,7 @@ import { createPublishedCompositionClient } from './composition-protocol.ts'
 import type { McpRegistry } from './executor.ts'
 import { createManagedMcpHandler } from './managed-composition.ts'
 
-type StandaloneSignedComposition = SdkSignedCompositionHost & {
+type StandaloneSignedComposition = Omit<SdkSignedCompositionHost, 'scratchRoot'> & {
   assetRoot: string
   stateRoot: string
   servers(): unknown[]
@@ -44,7 +44,7 @@ export function createStandaloneSignedCompositionClient(options: StandaloneSigne
   assertPhysical(compositionsFile, 'file')
   assertPhysical(executionsDirectory, 'directory', true)
   configureBusinessControlStateRoot(assetRoot, stateRoot)
-  const handler = createManagedMcpHandler(assetRoot, servers, { contracts, sdkSignedOnly: { workspaceId, executionsDirectory, compositionsFile } })
+  const handler = createManagedMcpHandler(assetRoot, servers, { contracts, sdkSignedOnly: { workspaceId, executionsDirectory, compositionsFile, scratchRoot: stateRoot } })
   const client = createPublishedCompositionClient(assetRoot, handler)
   return {
     supportsSdkSignedRead: true as const,

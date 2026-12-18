@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
 import { compositionAssetInput, compositionBinding, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionRuntime, compositionStageInput, compositionWorkflow } from '../contracts/composition-definition.ts'
@@ -11,6 +11,7 @@ import type { ThreatRuntime, CompositionExtension, CompositionExecutionContext, 
 import type { ModelAttempt } from '@harness-engineering-platform/hep-evaluation/model-attempt'
 import { executeNested, nestedStructure, nestedWorkflowGraph, validateNested } from './nested.ts'
 import { programRoot, workspaceConfigPath, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
+import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { mcpLocalPath } from '../contracts/local-state-path.ts'
 import { callOpenApiOperation, loadOpenApi, type OpenApiConnection } from './openapi-connection.ts'
 import type { BusinessOperation, OperationRule } from '@harness-engineering-platform/hep-business-control/contract'
@@ -41,6 +42,7 @@ export type McpRegistry = {
   mcp: Map<string, any>
   status: Map<string, ConnectionStatus>
   stateFile?: string
+  assetRoot?: string
   runRoot?: string
   threat?: ThreatRuntime
   extension?: CompositionExtension
@@ -61,7 +63,7 @@ function defaultStateFile(assetRoot: string): string {
 }
 
 export function createRegistry(assetRoot?: string, stateFile = assetRoot ? defaultStateFile(assetRoot) : undefined): McpRegistry {
-  const registry: McpRegistry = { openapi: new Map(), mcp: new Map(), status: new Map(), stateFile }
+  const registry: McpRegistry = { openapi: new Map(), mcp: new Map(), status: new Map(), stateFile, assetRoot }
   if (!stateFile || !existsSync(stateFile)) return registry
   const state = JSON.parse(readFileSync(stateFile, 'utf8')) as PersistedState
   for (const connection of state.openapi ?? []) {
@@ -77,10 +79,10 @@ export function createRegistry(assetRoot?: string, stateFile = assetRoot ? defau
 
 export function saveRegistry(registry: McpRegistry) {
   if (!registry.stateFile) return
-  mkdirSync(dirname(registry.stateFile), { recursive: true })
-  const temp = `${registry.stateFile}.${process.pid}.${Date.now()}.tmp`
-  writeFileSync(temp, JSON.stringify({ openapi: [...registry.openapi.values()], mcp: [...registry.mcp.values()] }, null, 2))
-  renameSync(temp, registry.stateFile)
+  if (!registry.assetRoot) throw new Error('MCP 登记写入缺少数据仓根目录')
+  ensurePublicationParent(registry.stateFile, registry.assetRoot)
+  writeMigrationFile(registry.assetRoot, registry.stateFile,
+    JSON.stringify({ openapi: [...registry.openapi.values()], mcp: [...registry.mcp.values()] }, null, 2), { deferCollection: true })
 }
 
 const execFileAsync = promisify(execFile)
@@ -615,7 +617,7 @@ function bindWorkflowAuthority(invocation: Invocation, workflowContext: Workflow
   workflowContext.once = async (key, call) => {
     const digest = compositionExecutionDigest([compositionId, key])
     const store = createCompositionExecutionStore({ workspaceId: workspaceIdentity(assetRoot).id,
-      directory: mcpLocalPath(assetRoot, 'executions') })
+      directory: mcpLocalPath(assetRoot, 'executions'), scratchRoot: assetRoot })
     const receipt = await store.execute(`effect-${digest}`, {
       composition_id: compositionId, version: 'once', revision: 'once', input_sha256: digest,
       config_sha256: digest, implementation_sha256: digest,

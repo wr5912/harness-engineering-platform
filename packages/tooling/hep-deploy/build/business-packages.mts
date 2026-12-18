@@ -8,7 +8,7 @@ import { businessRuntimeV1PackageFiles } from '../../../runtime/hep-business-run
 const scope = '@harness-engineering-platform/'
 const inputs = (name: string, paths: string[]) => paths.map(path => scope + name + path)
 const nodeInputs = [
-  ...inputs('hep-context', ['/background', '/dsh-runtime', '/environment', '/mcp-group-reference', '/paths', '/platform-entry',
+  ...inputs('hep-context', ['/background', '/dsh-runtime', '/environment', '/mcp-group-reference', '/migration-file', '/paths', '/platform-entry',
     '/program-io', '/redaction', '/workspace']),
   ...inputs('hep-business-control', ['/authority-projection', '/contract', '/postgres-authority', '/provider-adapter',
     '/runtime-address', '/runtime-replica', '/runtime-transport', '/runtime-diagnostics', '/runtime-error', '/secret-file',

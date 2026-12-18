@@ -1,15 +1,15 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, symlinkSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deployToolDirectory, legacyDeployToolDirectory } from '../bundle-layout.mts'
+import { publishStagedFile, withPublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
 
 import {
   nativeManagementPackages, programToolPackages, readProgramPackageManifest as manifest,
   readProgramPluginCatalog as catalog, selectedNativePlugins,
 } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 
-function linkPeer(root: string, location: string, dependency: string, version: string, formerDependency?: string) {
+function linkPeer(program: string, root: string, location: string, dependency: string, version: string, formerDependency?: string) {
   const link = lstatSync(location, { throwIfNoEntry: false })
   const moved = formerDependency && link?.isSymbolicLink()
     && readlinkSync(location) === relative(dirname(location), formerDependency) ? link : undefined
@@ -24,13 +24,13 @@ function linkPeer(root: string, location: string, dependency: string, version: s
   }
   const expected = relative(dirname(location), dependency)
   if (moved) {
-    const staging = `${location}.${randomUUID()}`
-    symlinkSync(expected, staging, 'dir')
-    try {
-      const current = lstatSync(location)
+    withPublicationScratch(program, scratch => publishStagedFile(scratch, location, temporary => {
+      symlinkSync(expected, temporary, 'dir')
+    }, (temporary, destination) => {
+      const current = lstatSync(destination)
       if (current.ino !== moved.ino || current.dev !== moved.dev) throw new Error(`部署工具依赖链接已变化：${location}`)
-      renameSync(staging, location)
-    } finally { rmSync(staging, { force: true }) }
+      renameSync(temporary, destination)
+    }), { deferCollection: true })
     return
   }
   if (link?.isSymbolicLink()) {
@@ -63,7 +63,7 @@ export function linkNativeManagementPackagePeers(programRoot: string, developmen
     const dependency = internal ? join(programRoot, internal) : join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', peer)
     const version = internal && requirement === 'workspace:*' ? manifest(dependency).version : requirement
     const former = internal === deployToolDirectory ? join(programRoot, legacyDeployToolDirectory) : undefined
-    linkPeer(root, join(root, 'node_modules', peer), dependency, version, former)
+    linkPeer(programRoot, root, join(root, 'node_modules', peer), dependency, version, former)
   }
 }
 

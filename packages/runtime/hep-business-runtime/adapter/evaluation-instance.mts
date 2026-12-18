@@ -437,7 +437,7 @@ async function writeBusinessConfiguration({ repo, name, directory, businessFile,
   await preflightGatewayRegistration(repo, { agentId: contract.agent_id, instanceId: name, sourceId: contract.source_id,
     sourceDigest, accessMode: 'anonymous', identityMode: 'development' })
   const profileSeed = contract.native_home?.profile_seed
-  initializeBusinessWebProfile(runtimeSettings, originalProfile, user.uid, user.gid, profileSeed)
+  initializeBusinessWebProfile(repo, runtimeSettings, originalProfile, user.uid, user.gid, profileSeed)
   const business = renderBusinessInstance(config, { name, agentId: contract.agent_id, workspaceId: workspace, sourceDigest,
     runtimeGeneration: randomBytes(16).toString('hex'), accessMode: 'anonymous', identityMode: 'development',
     port, compose: rendered, profileManifest: originalProfile, profileSeed, harnessSchemaVersion: contract.harness_schema_version,

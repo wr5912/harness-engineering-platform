@@ -1,7 +1,7 @@
 import { httpProviderIds, type ControlAdapters, type ControlAdapterResolver } from '../contracts/provider-adapter.ts'
 import type { ProviderCheck, ProviderCheckResult } from '@harness-engineering-platform/hep-business-control/runtime-transport'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -281,14 +281,7 @@ export class BusinessControl extends RuntimeControlReplica {
       state: session.identity && future(session.identity.expiresAt) && future(session.identity.evidence.expiresAt) ? 'evidence-held' : 'expired' }))
   }
   private persistFile(path: string, value: unknown): void {
-    if (this.postgresAuthority) {
-      writePlatformServiceRecord(this.assetRoot, path, value)
-      return
-    }
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
-    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
-    renameSync(temporary, path)
+    writePlatformServiceRecord(this.isolatedState ? dirname(this.path) : this.assetRoot, path, value)
   }
   protected persist(): void {
     this.persistFile(this.path, this.postgresAuthority ? { ...this.state, sessions: {}, restrictions: {} } : this.state)

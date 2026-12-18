@@ -1,13 +1,16 @@
 import { allocateTemporaryDirectory, assertTemporaryFile, ensureDirectory, initStandaloneWorkspace, requireLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { inspectStandaloneWorkspace, migrateStandaloneWorkspace } from '../../../host/hep-context/contracts/standalone-workspace.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { chownSync, cpSync, existsSync, fchownSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, closeSync } from 'node:fs'
+import { chownSync, cpSync, existsSync, fchownSync, lchownSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, closeSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs, parseEnv } from 'node:util'
 import { DEFAULT_INSTANCE_START } from '../../../host/hep-context/contracts/environment-schema.ts'
 import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
+import { publishStagedFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { profileFileStat, readProfileFile, sameProfileFile } from '../../../host/hep-context/contracts/profile-files.ts'
 import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
+import { configPath, stagedConfigName, validateStandaloneConfig } from './standalone/config.mts'
 import { nativeStandaloneProfile, readNativeStandalonePaths, type NativeStandalonePaths } from './standalone/source.mts'
 import { parseHarnessRuntime } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
@@ -16,6 +19,7 @@ import sourceLock from './source.lock.json' with { type: 'json' }
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
 import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, verifyRuntimeDshVersion, type ComposeTarget } from './instance-execution.mts'
+import { taskTemporaryEnvironment } from './instance-compose.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
 import { verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
 import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneHostWorkspace, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
@@ -418,7 +422,7 @@ function resumeRunningWeb(desired: Launch, previous: SavedLaunch) {
     '--filter', 'label=com.docker.compose.service=dsh']).stdout.trim().split(/\s+/).filter(Boolean)
   if (ids.length && docker(previous, ['inspect', '--format', '{{.Image}}', ...ids]).stdout.trim().split('\n')
     .some(image => image !== desired.image)) throw new Error('现有容器镜像与已验证的镜像不同，请使用 ./dsh-dev up --replace')
-  startWeb(target(previous), { wait: true })
+  startWeb(target(previous), { wait: true, standalone: true })
   cleanStandaloneTemporary(previous)
   console.log(standaloneUrl(previous.host, previous.port))
   return 0
@@ -445,7 +449,8 @@ function up(root: string, args: Args) {
     }
     const launch = prepareLaunch(desired, previous)
     try {
-      startWeb(target(launch), { replace: true, wait: true })
+      runInit(launch)
+      startWeb(target(launch), { replace: true, wait: true, standalone: true })
       if (deployment !== undefined) writeOwned(launch, join(root, deploymentFile), deployment)
       saveLaunch(launch, 'ready')
     } catch (error) {
@@ -459,18 +464,72 @@ function up(root: string, args: Args) {
   })
 }
 
-function runInit(launch: Launch) {
-  compose(target(launch), ['run', '--rm', '-T', 'home-init'], { timeout: 360_000 })
+function bootstrapTarget(launch: Launch, service: 'home-init' | 'dsh', scratch: string, source = join(launch.root, composeFile)) {
+  const document = JSON.parse(readFileSync(source, 'utf8'))
+  const runtime = document.services[service]
+  const host = scratchFile(launch, scratch, 'container-tmp')
+  const container = '/opt/standalone/.tmp/work'
+  makeStateDirectory(host, launch)
+  runtime.volumes = [...runtime.volumes, { type: 'bind', source: host.replaceAll('$', '$$$$'), target: container, bind: { create_host_path: false } }]
+  runtime.environment = { ...taskTemporaryEnvironment(container), ...runtime.environment, STANDALONE_CONFIG_STAGING: container }
+  const file = scratchFile(launch, scratch, 'bootstrap-compose.yaml')
+  writeFileSync(file, JSON.stringify(document), { mode: 0o600, flag: 'wx' })
+  const destination = configPath(standaloneHostHome(launch))
+  const previous = profileFileStat(destination)
+  return {
+    descriptor: target(launch, file),
+    publish() {
+      // HOME 与暂存分别挂载到容器。由宿主同盘发布，避免跨挂载点重命名。
+      const path = join(host, stagedConfigName)
+      const info = profileFileStat(path)
+      if (!info) return
+      if (!info.isFile() || info.nlink !== 1n || (info.mode & 0o777n) !== 0o600n || info.size > 8n * 1024n * 1024n) {
+        throw new Error('独立运行设置暂存文件不符合发布条件')
+      }
+      const staged = readProfileFile(path)
+      if (!staged || !sameProfileFile(staged.info, info) || !sameProfileFile(profileFileStat(path), info)
+        || realpathSync(path) !== path) throw new Error('独立运行设置暂存文件已变化')
+      validateStandaloneConfig(JSON.parse(staged.bytes.toString('utf8')))
+      publishStagedFile(scratch, destination, temporary => {
+        writeFileSync(temporary, staged.bytes, { mode: 0o600, flag: 'wx', flush: true })
+        if (process.geteuid?.() === 0) chownSync(temporary, launch.uid, launch.gid)
+      }, (temporary, output) => {
+        if (previous) {
+          if (!previous.isFile() || !sameProfileFile(profileFileStat(output), previous)) throw new Error('独立运行设置已被更新')
+          renameSync(temporary, output)
+        } else linkSync(temporary, output)
+      })
+      if (sameProfileFile(profileFileStat(path), info)) rmSync(path)
+    },
+  }
 }
 
-function bootstrap(launch: Launch, args: string[], options: { input?: string; interactive?: boolean; quiet?: boolean; composeFile?: string } = {}) {
+function runInit(launch: Launch) {
+  const scratch = standaloneScratch(launch, true)
+  try {
+    const init = bootstrapTarget(launch, 'home-init', scratch.path)
+    compose(init.descriptor, ['run', '--rm', '-T', 'home-init'], { timeout: 360_000 })
+    init.publish()
+  }
+  finally { scratch.close() }
+}
+
+async function bootstrap(launch: Launch, args: string[], options: { input?: string; interactive?: boolean; quiet?: boolean; composeFile?: string } = {}) {
   const command = ['run', '--rm', '--no-deps', ...(!options.interactive ? ['-T'] : []),
     '--entrypoint', 'node', 'dsh', standaloneBootstrap(launch), ...args]
-  const descriptor = target(launch, options.composeFile)
-  if (options.interactive) return followCompose(descriptor, command, { interactive: true })
-  const result = compose(descriptor, command, { input: options.input, timeout: 360_000 })
-  if (!options.quiet) process.stdout.write(redactText(result.stdout))
-  return Promise.resolve(0)
+  const scratch = standaloneScratch(launch, true)
+  try {
+    const operation = bootstrapTarget(launch, 'dsh', scratch.path, options.composeFile)
+    if (options.interactive) {
+      const code = await followCompose(operation.descriptor, command, { interactive: true })
+      if (code === 0) operation.publish()
+      return code
+    }
+    const result = compose(operation.descriptor, command, { input: options.input, timeout: 360_000 })
+    operation.publish()
+    if (!options.quiet) process.stdout.write(redactText(result.stdout))
+    return 0
+  } finally { scratch.close() }
 }
 
 function installationTarget(root: string) {
@@ -634,7 +693,8 @@ async function configure(root: string, args: Args) {
     const current = previous ?? prepareLaunch(desired)
     if (previous && ensureDocker(previous) !== previous.image) throw new Error('已登记的 Runtime 未固定 Image ID，请先重新准备实例')
     ownedContainers(current)
-    if (!existsSync(join(standaloneHostHome(current), 'standalone/initialized.json'))) runInit(current)
+    const home = standaloneHostHome(current)
+    if (!existsSync(configPath(home)) || !existsSync(join(home, 'standalone/initialized.json'))) runInit(current)
     return current
   })
   const configFile = option(args, 'config-file')

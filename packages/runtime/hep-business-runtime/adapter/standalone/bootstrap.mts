@@ -204,12 +204,12 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
   } else if (!native) {
     writeProfileManifest(profileDir, join(nativeDsh(root, 'managed'), 'web-profile.package.json'), sdk)
   }
-  if (updateModel) write(modelPatchPath(root, home, readStandaloneConfig(home).profile), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
+  if (updateModel) write(modelPatchPath(root, home, config.profile), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
 }
 export function initializeStandalone({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh', installAnchor = '/opt/dsh/apps/cli/package.json' } = {}) {
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const seedFile = join(seedDirectory(root), 'standalone.json')
-  const initialized = existsSync(join(home, 'standalone/initialized.json'))
+  const initialized = existsSync(configPath(home)) && existsSync(join(home, 'standalone/initialized.json'))
   const value = JSON.parse(readFileSync(initialized ? configPath(home) : seedFile, 'utf8'))
   const validated = validateStandaloneConfig(value)
   const harness = join(nativeRoot(root), 'harness.yaml')
@@ -220,9 +220,10 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
     prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), validated.profile === 'sdk')
     const current = migrateStandaloneConnections(value, sourcePatches(validated.profilePatch), () =>
       existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, 'utf8')).mcp?.servers ?? [] : [])
-    if (current !== value || !current.mcp?.sharedToken) writeStandaloneConfig(validateStandaloneConfig(current), home)
+    const config = current !== value || !current.mcp?.sharedToken
+      ? writeStandaloneConfig(validateStandaloneConfig(current), home) : validated
     if (current.profile === 'sdk') prepareSdkExample(root, home)
-    generateProfile(readStandaloneConfig(home), home, root, false)
+    generateProfile(config, home, root, false)
     return { initialized: false }
   }
   const initial = validateStandaloneConfig(migrateStandaloneConnections(value, sourcePatches(validated.profilePatch), () => value.mcp?.servers ?? []))

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { strFromU8, unzipSync } from 'fflate'
 import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
+import { allocatePublicationScratch, publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
 import { transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
 import { dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
 import { assetText } from '@harness-engineering-platform/hep-assets/assets'
@@ -16,12 +17,6 @@ export type MigrationMap = Record<string, any>
 export class MigrationError extends Error { constructor(readonly code: string, message: string) { super(message) } }
 export function migrationFail(message: string, code = 'invalid_request'): never { throw new MigrationError(code, message) }
 export const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
-export function migrationWrite(file: string, value: unknown) {
-  mkdirSync(dirname(file), { recursive: true })
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try { writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); renameSync(temporary, file) }
-  finally { rmSync(temporary, { force: true }) }
-}
 const execute = promisify(execFile)
 const MAX_FILES = 5000, MAX_FILE = 8 * 1024 * 1024, MAX_TOTAL = 64 * 1024 * 1024
 const SKIP = new Set(['.git', '.local', '.hep', '.tmp', '.DS_Store', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.cache', 'cache', 'caches', 'sessions', 'session', 'RuntimeHOME', 'attachments', '.dsh', '.codex', '.claude', '.ssh'])
@@ -351,25 +346,23 @@ async function readGitFiles(repository: string, commit: string, { add }: SourceF
   }
 }
 
-async function readGitSource(root: string, directory: string, input: MigrationMap, provenance: MigrationMap, files: SourceFiles, signal?: AbortSignal) {
+async function readGitSource(root: string, input: MigrationMap, provenance: MigrationMap, files: SourceFiles, signal?: AbortSignal) {
   const url = input.url ?? input.path
   if (typeof url !== 'string' || !url.trim() || url.startsWith('-') || /[\r\n]/.test(url) || /https?:\/\/[^/]*@|[?&](?:token|key|password)=/i.test(url)) migrationFail('Git 来源无效或包含凭据，请使用不带凭据的仓库引用')
   const ref = typeof input.ref === 'string' && input.ref.trim() ? input.ref.trim() : 'HEAD'
   if (ref.startsWith('-') || /[\r\n\0]/.test(ref)) migrationFail('Git ref 无效')
   const local = isAbsolute(url) && existsSync(url)
-  const repository = local ? realSourcePath(url) : join(directory, 'repository.git')
-  if (!local) {
-    if (!/^(?:https?:\/\/|ssh:\/\/|git@)/.test(url)) migrationFail('远程 Git 仅接受 HTTP/HTTPS/SSH 仓库')
-    await cloneSourceRepository(root, url, repository, provenance, signal)
-  }
-
+  if (!local && !/^(?:https?:\/\/|ssh:\/\/|git@)/.test(url)) migrationFail('远程 Git 仅接受 HTTP/HTTPS/SSH 仓库')
+  const scratch = local ? undefined : allocatePublicationScratch(root)
   try {
+    const repository = scratch ? join(scratch.path, 'repository.git') : realSourcePath(url)
+    if (scratch) await cloneSourceRepository(root, url, repository, provenance, signal)
     const commit = (await git(repository, ['rev-parse', '--verify', ref + '^{commit}'], signal)).toString().trim()
     if (!/^[a-f0-9]{40}$/.test(commit)) migrationFail('Git 来源无法固定到提交')
     Object.assign(provenance, { url, requested_ref: ref, commit })
     await readGitFiles(repository, commit, files, signal)
   } finally {
-    if (!local) rmSync(repository, { recursive: true, force: true })
+    scratch?.close()
   }
 }
 
@@ -410,7 +403,7 @@ function writeMigrationSnapshot(directory: string, source: MigrationSource, file
     writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 })
   }
   assertInspectionActive(signal)
-  migrationWrite(join(directory, 'manifest.json'), source)
+  writeFileSync(join(directory, 'manifest.json'), JSON.stringify(source, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
 }
 
 export async function inspectMigrationSource(root: string, body: MigrationMap, signal?: AbortSignal): Promise<MigrationSource> {
@@ -427,7 +420,7 @@ export async function inspectMigrationSource(root: string, body: MigrationMap, s
       case 'text': readTextSource(input, provenance, inventory); break
       case 'local': await readLocalSource(input, provenance, inventory, signal); break
       case 'archive': readArchiveSource(input, provenance, inventory); break
-      case 'git': await readGitSource(root, directory, input, provenance, inventory, signal); break
+      case 'git': await readGitSource(root, input, provenance, inventory, signal); break
     }
     assertInspectionActive(signal)
     const entries = [...inventory.entries.values()].sort((a, b) => a.path.localeCompare(b.path, 'en'))
@@ -435,10 +428,14 @@ export async function inspectMigrationSource(root: string, body: MigrationMap, s
     const identity = { provenance, entries, frameworks, versions }
     const source: MigrationSource = { schema_version: 1, source_id: sourceId, inspected_at: new Date().toISOString(),
       fingerprint: sha256(canonical(identity)), ...identity, warnings }
-    writeMigrationSnapshot(directory, source, inventory.files, signal)
+    const manifest = JSON.stringify(source, null, 2) + '\n'
+    publishStagedDirectory(root, directory, 'source', staged => {
+      writeMigrationSnapshot(staged, source, inventory.files, signal)
+    }, published => {
+      if (readFileSync(join(published, 'manifest.json'), 'utf8') !== manifest) migrationFail('来源快照写入结果不一致', 'conflict')
+    })
     return source
   } catch (error) {
-    rmSync(directory, { recursive: true, force: true })
     assertInspectionActive(signal)
     throw error
   }

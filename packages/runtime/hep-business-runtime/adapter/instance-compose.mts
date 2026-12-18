@@ -78,11 +78,11 @@ export function sdkComposeArgs({ standalone = false } = {}) {
     '--abort-on-container-exit', '--exit-code-from', 'dsh', '--no-log-prefix', '--no-color', 'dsh']
 }
 
-export function webComposeArgs({ replace = false, wait = false, recreateDependencies = replace }: {
-  replace?: boolean; wait?: boolean; recreateDependencies?: boolean
+export function webComposeArgs({ replace = false, wait = false, recreateDependencies = replace, standalone = false }: {
+  replace?: boolean; wait?: boolean; recreateDependencies?: boolean; standalone?: boolean
 } = {}) {
   return ['up', '-d', '--no-build',
-    ...(replace ? ['--force-recreate'] : []), ...(recreateDependencies ? ['--always-recreate-deps'] : []),
+    ...(replace ? ['--force-recreate'] : []), ...(standalone ? ['--no-deps'] : recreateDependencies ? ['--always-recreate-deps'] : []),
     ...(wait ? ['--wait'] : []), 'dsh']
 }
 

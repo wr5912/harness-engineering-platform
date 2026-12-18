@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -13,6 +13,7 @@ import { resolveBusinessInstance } from '../../../host/hep-instances/contracts/b
 import { preflightGatewayRegistration, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
 import { defaultProgramRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, isPlatformGroupReference, isPublishedCompositionGroup, isReservedCompositionToolName } from '../../../host/hep-mcp/contracts/connections.ts'
 import { createCompositionReader, publishedCompositionReadBinding } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
 import { workspaceConfigPath } from '../../../host/hep-context/contracts/workspace.ts'
@@ -42,7 +43,7 @@ const containerPatch = '/opt/harness-business/business.patch.yml'
 const businessHeartbeatIntervalMs = 5000
 
 /** 创建实例时更新原生 Web Profile，保留已有 HOME 或来源种子中的其他设置。 */
-export function initializeBusinessWebProfile(settings: string, profileManifest: string, uid: number, gid: number,
+export function initializeBusinessWebProfile(assetRoot: string, settings: string, profileManifest: string, uid: number, gid: number,
   seed = join(dirname(profileManifest), 'web-profile.seed.patch.yml')) {
   const previous = lstatSync(settings, { throwIfNoEntry: false })
   const source = previous ? settings : existsSync(seed) ? seed : join(import.meta.dirname, 'verification-home-controls/locked-user.patch.yml')
@@ -73,20 +74,14 @@ export function initializeBusinessWebProfile(settings: string, profileManifest: 
   }
   const content = yaml.dump(rows, { schema: patchSchema, lineWidth: -1 })
   if (Buffer.byteLength(content) > 64 * 1024) throw new Error('业务实例 Web Profile 超出 DSH HOME 文件大小限制')
-  const temporary = `${settings}.${randomUUID()}.tmp`
-  try {
-    const mode = previous ? previous.mode & 0o777 : 0o600
-    writeFileSync(temporary, content, { flag: 'wx', mode })
-    chmodSync(temporary, mode)
-    if (process.geteuid?.() === 0) chownSync(temporary, previous?.uid ?? uid, previous?.gid ?? gid)
-    const current = lstatSync(settings, { throwIfNoEntry: false })
-    if (previous ? !current || current.nlink !== 1 || !readBoundedExisting(settings, previous).equals(original) : current) {
+  const mode = previous ? previous.mode & 0o777 : 0o600
+  const owner = process.geteuid?.() === 0 ? { uid: previous?.uid ?? uid, gid: previous?.gid ?? gid } : undefined
+  writeMigrationFile(assetRoot, settings, content, { mode, deferCollection: true }, !previous, target => {
+    const current = lstatSync(target, { throwIfNoEntry: false })
+    if (previous ? !current || current.nlink !== 1 || !readBoundedExisting(target, previous).equals(original) : current) {
       throw new Error('业务实例 Web Profile 在创建期间发生变化，请重试')
     }
-    renameSync(temporary, settings)
-  } finally {
-    if (existsSync(temporary)) unlinkSync(temporary)
-  }
+  }, owner)
 }
 
 /** 实际启动时准备私有挂载；只处理 Runtime 直接读取的配置，不改动 Harness 或其他数据。 */
@@ -110,7 +105,7 @@ export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string
 }
 
 /** 显式重载时只同步来源的连接列表，不覆盖其他原生运行设置。 */
-export function syncSourceMcp(settings: string, seed: string, apply = false, expectedDigest?: string) {
+export function syncSourceMcp(assetRoot: string, settings: string, seed: string, apply = false, expectedDigest?: string) {
   for (const file of [settings, seed]) {
     const state = lstatSync(file)
     if (!state.isFile() || state.isSymbolicLink()) throw new Error('MCP 设置必须是普通文件')
@@ -135,14 +130,14 @@ export function syncSourceMcp(settings: string, seed: string, apply = false, exp
   current.manager.config.servers = desired.manager.config.servers
   const content = changed ? yaml.dump(current.rows, { schema: patchSchema, lineWidth: -1 }) : original
   if (apply && changed) {
-    if (readFileSync(settings, 'utf8') !== original) throw new Error('MCP 运行设置已变化，请重新预览重载')
-    const temporary = `${settings}.${randomUUID()}.tmp`
-    try {
-      const state = statSync(settings)
-      writeFileSync(temporary, content, { flag: 'wx', mode: state.mode & 0o777 })
-      if (process.getuid?.() === 0) chownSync(temporary, state.uid, state.gid)
-      renameSync(temporary, settings)
-    } finally { if (existsSync(temporary)) unlinkSync(temporary) }
+    const state = lstatSync(settings)
+    const owner = process.geteuid?.() === 0 ? { uid: state.uid, gid: state.gid } : undefined
+    writeMigrationFile(assetRoot, settings, content, { mode: state.mode & 0o777, deferCollection: true }, false, target => {
+      const current = lstatSync(target)
+      if (!current.isFile() || current.dev !== state.dev || current.ino !== state.ino || readFileSync(target, 'utf8') !== original) {
+        throw new Error('MCP 运行设置已变化，请重新预览重载')
+      }
+    }, owner)
   }
   return { changed, applied: apply, before_digest: beforeDigest, after_digest: digest(content), previous_server_ids: previousIds,
     server_ids: desired.manager.config.servers.map((server: any) => server.id) }
@@ -681,13 +676,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (process.argv[2] === '--initialize-web-profile') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
-      initializeBusinessWebProfile(input.settings, input.profileManifest, input.uid, input.gid, input.seed)
+      initializeBusinessWebProfile(input.assetRoot, input.settings, input.profileManifest, input.uid, input.gid, input.seed)
       console.log('{}')
       process.exit(0)
     }
     if (process.argv[2] === '--sync-source-mcp') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
-      console.log(JSON.stringify(syncSourceMcp(input.settings, input.seed, input.apply === true, input.expected_digest)))
+      console.log(JSON.stringify(syncSourceMcp(input.assetRoot, input.settings, input.seed, input.apply === true, input.expected_digest)))
       process.exit(0)
     }
     if (process.argv[2] === '--capabilities') {

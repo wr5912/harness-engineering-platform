@@ -56,7 +56,7 @@ function managerSourceResolver(bundleMcp: boolean): Plugin {
         const source = publicSources[path]?.[0]
         return source ? { path: source } : { errors: [{ text: `缺少业务实例公开入口：${path}` }] }
       })
-      build.onResolve({ filter: /^@harness-engineering-platform\/hep-context\/(background|config-lock|dsh-runtime|environment|http-response|mcp-group-reference|model-credential|paths|program-io|workspace)$/ }, ({ path }) => {
+      build.onResolve({ filter: /^@harness-engineering-platform\/hep-context\/(background|config-lock|dsh-runtime|environment|http-response|mcp-group-reference|migration-file|model-credential|paths|program-io|workspace)$/ }, ({ path }) => {
         const source = publicSources[path]?.[0]
         return source ? { path: source } : { errors: [{ text: `缺少平台上下文公开入口：${path}` }] }
       })

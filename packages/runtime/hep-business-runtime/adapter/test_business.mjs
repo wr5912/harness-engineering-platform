@@ -110,22 +110,22 @@ test('显式同步来源 MCP 只替换服务连接，预览不写入，过期设
   const rows = [{ id: 'native-model', config: { model: 'retained' } }, { insert: [{ id: 'mcp-session-manager',
     name: 'file:///opt/dsh-managed/mcp-manager/index.mjs', config: { servers: [{ id: 'old', url: 'http://old.invalid' }], groups: ['retained'], timeout: 321 } }] }]
   writeFileSync(settings, yaml.dump(rows))
-  const original = readFileSync(settings, 'utf8'), preview = syncSourceMcp(settings, seed)
+  const original = readFileSync(settings, 'utf8'), preview = syncSourceMcp(f.root, settings, seed)
   assert.deepEqual(preview.previous_server_ids, ['old'])
   assert.deepEqual(preview.server_ids, ['soc'])
   assert.equal(readFileSync(settings, 'utf8'), original)
   writeFileSync(settings, original + '\n')
-  assert.throws(() => syncSourceMcp(settings, seed, true, preview.before_digest), /已变化/)
+  assert.throws(() => syncSourceMcp(f.root, settings, seed, true, preview.before_digest), /已变化/)
   assert.equal(readFileSync(settings, 'utf8'), original + '\n')
-  const applied = syncSourceMcp(settings, seed, true)
+  const applied = syncSourceMcp(f.root, settings, seed, true)
   assert.equal(applied.applied, true)
   const saved = yaml.load(readFileSync(settings, 'utf8'))
   rows[1].insert[0].config.servers = [{ id: 'soc', url: 'http://host.docker.internal:53101/mcp' }]
   assert.deepEqual(saved, rows)
-  assert.equal(syncSourceMcp(settings, seed).changed, false)
+  assert.equal(syncSourceMcp(f.root, settings, seed).changed, false)
   writeFileSync(seed, yaml.dump([{ insert: [{ ...rows[1].insert[0], config: { servers: [{ id: 'soc' }, { id: 'soc' }] } }] }]))
   const beforeFailure = readFileSync(settings, 'utf8')
-  assert.throws(() => syncSourceMcp(settings, seed, true), /重复/)
+  assert.throws(() => syncSourceMcp(f.root, settings, seed, true), /重复/)
   assert.equal(readFileSync(settings, 'utf8'), beforeFailure)
 })
 

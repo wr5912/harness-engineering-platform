@@ -1,5 +1,6 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { managedRuntimeFileRoot, appliedFiles, assetStatus, evaluationInstance, sourceAssets, type AssetFileCache } from './instance-assets.ts'
 import { managedSourceOverlay } from './managed-artifacts.mts'
 
@@ -18,11 +19,9 @@ export function inspectAssets(input: any, operation: string) {
     : operation === 'applied' ? appliedFiles(input.contract, input.manifest, input.directory)
     : operation === 'source' ? sourceAssets(input.contract, input.manifest, input.directory, undefined, input.includeRuntimeConfiguration !== false)
     : assetStatus(input.contract, input.manifest, input.generation, input.state, input.directory, cachePath ? cache : undefined)
-  if (operation === 'status' && cachePath) {
+  if (operation === 'status' && cachePath && dataRoot) {
     try {
-      const temporary = `${cachePath}.${process.pid}.tmp`
-      writeFileSync(temporary, JSON.stringify(cache), { mode: 0o600 })
-      renameSync(temporary, cachePath)
+      writeMigrationFile(dataRoot, cachePath, JSON.stringify(cache), { deferCollection: true })
     } catch { /* 派生缓存不可写时不影响状态核对。 */ }
   }
   return value

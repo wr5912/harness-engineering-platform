@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { dirname, resolve } from 'node:path'
 import { workspaceLocalPath } from '../../hep-context/contracts/paths.ts'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import { workspaceConfigPath } from '../../hep-context/contracts/workspace.ts'
+import { writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
 
 export type TrainingServer = {
   id: string; name: string; host: string; port: number; user: string
@@ -202,12 +203,9 @@ export function createTrainingServersHandler(root: string): ConnectionRpcHandler
         next.id = `train-${randomUUID()}`
         const servers = [...current.directory.servers, next]
         const text = JSON.stringify({ schemaVersion: 1, servers }, null, 2) + '\n'
-        const temporary = `${current.file}.${randomUUID()}.tmp`
-        try {
-          writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 })
-          if (readDirectory(assetRoot, true).revision !== current.revision) return failure('conflict', '训练连接列表已变化，请刷新后重试')
-          renameSync(temporary, current.file)
-        } finally { rmSync(temporary, { force: true }) }
+        writeMigrationFile(assetRoot, current.file, text, { deferCollection: true }, false, () => {
+          if (readDirectory(assetRoot, true).revision !== current.revision) throw new DirectoryError('conflict', '训练连接列表已变化，请刷新后重试')
+        })
         return result({ revision: digest(text), servers })
       } finally { closeSync(lock); rmSync(lockFile, { force: true }) }
     } catch (error) {

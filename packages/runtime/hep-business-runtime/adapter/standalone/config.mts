@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import { writeMigrationFile } from '../../../../host/hep-context/contracts/migration-file.ts'
 
 export interface StandaloneConfig {
   agentId: string
@@ -19,6 +20,7 @@ export interface StandaloneConfig {
 export function configuredServers(config: StandaloneConfig) { return config.mcp.servers }
 
 export const configPath = (home = process.env.DSH_HOME || '/var/lib/dsh') => join(home, 'standalone/config.json')
+export const stagedConfigName = 'standalone-config.json'
 export function readStandaloneConfig(home?: string): StandaloneConfig {
   return validateStandaloneConfig(JSON.parse(readFileSync(configPath(home), 'utf8')))
 }
@@ -38,13 +40,20 @@ export function validateStandaloneConfig(value: any): StandaloneConfig {
 export function writeStandaloneConfig(value: StandaloneConfig, home?: string) {
   const path = configPath(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const next = `${path}.${process.pid}.tmp`
   const normalized = validateStandaloneConfig(value)
   const sharedToken = normalized.mcp.sharedToken || (existsSync(path) ? readStandaloneConfig(home).mcp.sharedToken : '') || randomBytes(32).toString('hex')
   const config = { ...normalized, mcp: { ...normalized.mcp, sharedToken } }
   const { modelPatch: _modelPatch, defaultModel: _defaultModel, ...current } = config
-  writeFileSync(next, JSON.stringify(current, null, 2) + '\n', { mode: 0o600 })
-  renameSync(next, path)
+  const content = JSON.stringify(current, null, 2) + '\n'
+  const scratch = process.env.STANDALONE_CONFIG_STAGING
+  if (scratch) {
+    if (!resolve(scratch).split(sep).includes('.tmp')) throw new Error('独立运行设置须通过已分配的 .tmp 提交')
+    const staged = join(scratch, stagedConfigName)
+    writeFileSync(staged, content, { mode: 0o600, flag: 'wx' })
+    if (process.geteuid?.() === 0) chownSync(staged, Number(process.env.STANDALONE_UID), Number(process.env.STANDALONE_GID))
+  } else {
+    writeMigrationFile(dirname(dirname(path)), path, content)
+  }
   return config
 }
 export function readEnvironment(path: string): Record<string, string> {

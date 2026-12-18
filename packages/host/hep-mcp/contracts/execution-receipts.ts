@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 
 export type CompositionExecutionBinding = {
   composition_id: string
@@ -28,15 +29,13 @@ const canonical = (value: any): any => Array.isArray(value) ? value.map(canonica
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value
 export const compositionExecutionDigest = (value: unknown) => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
 
-export function createCompositionExecutionStore({ workspaceId, directory }: { workspaceId: string; directory: string }) {
+export function createCompositionExecutionStore({ workspaceId, directory, scratchRoot }: { workspaceId: string; directory: string; scratchRoot: string }) {
   function file(id: string) {
     if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(id)) throw new Error('组合执行标识无效')
     return join(directory, `${id}.json`)
   }
-  function save(path: string, value: CompositionExecutionReceipt) {
-    const temporary = `${path}.${randomUUID()}.tmp`
-    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
-    renameSync(temporary, path)
+  function save(path: string, value: CompositionExecutionReceipt, create = false) {
+    writeMigrationFile(scratchRoot, path, JSON.stringify(value, null, 2) + '\n', { deferCollection: true }, create)
   }
   function read(id: string): CompositionExecutionReceipt | undefined {
     const path = file(id)
@@ -52,10 +51,10 @@ export function createCompositionExecutionStore({ workspaceId, directory }: { wo
   async function execute(id: string, binding: CompositionExecutionBinding, run: (onRun: (runId: string) => Promise<void>) => Promise<any>) {
     const existing = read(id)
     if (existing) { assertRequest(existing, binding); return existing }
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
     const path = file(id), now = new Date().toISOString()
+    ensurePublicationParent(path, scratchRoot, 0o700)
     let receipt: CompositionExecutionReceipt = { execution_id: id, workspace_id: workspaceId, binding, state: 'running', created_at: now, updated_at: now, run_ids: [] }
-    try { writeFileSync(path, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 }) }
+    try { save(path, receipt, true) }
     catch (error: any) { if (error.code !== 'EEXIST') throw error; const current = read(id)!; assertRequest(current, binding); return current }
     active.add(path)
     try {

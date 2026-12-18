@@ -92,7 +92,7 @@ function mcpConnectionPreview(target: SwitchTarget, contract: Json) {
   const { manifest, directory } = target
   if (!hasBusinessControl(manifest.business_control)) throw new Error('同步来源 MCP 连接仅适用于业务实例')
   const home = manifest.home_directory || join(directory, 'dsh-home')
-  const input = { settings: join(home, 'profiles/web/cordis.patch.yml'), seed: join(contract.managed, 'web-profile.seed.patch.yml'), apply: false }
+  const input = { assetRoot: contract.asset_root, settings: join(home, 'profiles/web/cordis.patch.yml'), seed: join(contract.managed, 'web-profile.seed.patch.yml'), apply: false }
   const result = execute(process.execPath, [join(import.meta.dirname, 'business.ts'), '--sync-source-mcp'],
     { input: JSON.stringify(input), unchecked: true, timeout: 30_000 })
   if (result.code) {

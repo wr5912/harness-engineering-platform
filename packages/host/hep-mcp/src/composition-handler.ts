@@ -15,7 +15,7 @@ import { compositionPreview, compositionReceipt, compositionTools, createComposi
 import { bindCompositionDrafts, callBoundDraftComposition } from './composition-drafts.ts'
 import { currentSdkSignedRead, currentSignedReadSelection } from '@harness-engineering-platform/hep-mcp/signed-read'
 
-export type SdkSignedCompositionHost = Readonly<{ workspaceId: string; executionsDirectory: string; compositionsFile: string }>
+export type SdkSignedCompositionHost = Readonly<{ workspaceId: string; executionsDirectory: string; compositionsFile: string; scratchRoot: string }>
 
 function signedEndpoint(endpoint: string) {
   const access = currentSdkSignedRead()
@@ -51,7 +51,7 @@ export function createMcpHandler(assetRoot: string, options: {
   registry.extension = options.extension
   const controlHandler = signed ? undefined : createBusinessControlHandler(assetRoot)
   const executions = createCompositionExecutionStore({ workspaceId: signed?.workspaceId ?? workspaceIdentity(assetRoot).id,
-    directory: signed?.executionsDirectory ?? mcpLocalPath(assetRoot, 'executions') })
+    directory: signed?.executionsDirectory ?? mcpLocalPath(assetRoot, 'executions'), scratchRoot: signed?.scratchRoot ?? assetRoot })
   const commandState = { assetRoot, registry, compositionsFile, readCatalog, executions, control, readProof,
     listState: () => listState(registry, assetRoot, compositionsFile) }
   const connections = createCompositionConnections(registry, options.servers)

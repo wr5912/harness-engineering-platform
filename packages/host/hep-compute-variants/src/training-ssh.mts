@@ -1,7 +1,8 @@
 import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { allocatePublicationScratch, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { chmodSync, closeSync, createReadStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer, isIP } from 'node:net'
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -60,14 +61,17 @@ function transport(assetRoot: string, selected: TrainingServer): Transport {
   const root = realpathSync(assetRoot), state = workspaceLocalPath(root, 'training-ssh')
   mkdirSync(state, { recursive: true, mode: 0o700 })
   const options = ['-o', 'StrictHostKeyChecking=accept-new', '-o', `UserKnownHostsFile=${join(state, 'known_hosts')}`, '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR']
-  const env = { ...process.env, LC_ALL: 'C' }, cleanup: string[] = []
+  const env = { ...process.env, LC_ALL: 'C' }
+  let scratch: ReturnType<typeof allocatePublicationScratch> | undefined
   const credential = selected.credentialRef ? readSshCredential(root, selected.credentialRef) : undefined
   if (selected.auth === 'password') {
     requireValue(credential?.kind === 'ssh_password', 'SSH_PASSWORD_REFERENCE_REQUIRED')
-    const helper = join(state, `askpass-${process.pid}-${randomUUID()}.sh`)
     const cli = fileURLToPath(new URL('../contracts/training-ssh.ts', import.meta.url))
-    writeFileSync(helper, `#!/bin/sh\nexec ${shellQuote(process.execPath)} --experimental-strip-types ${shellQuote(cli)} askpass --asset-root ${shellQuote(root)} --credential-ref ${shellQuote(selected.credentialRef)} --prompt "$1"\n`, { mode: 0o700, flag: 'wx' })
-    cleanup.push(helper)
+    scratch = allocatePublicationScratch(root)
+    const helper = join(scratch.path, 'askpass.sh')
+    try {
+      writeFileSync(helper, `#!/bin/sh\nexec ${shellQuote(process.execPath)} --experimental-strip-types ${shellQuote(cli)} askpass --asset-root ${shellQuote(root)} --credential-ref ${shellQuote(selected.credentialRef)} --prompt "$1"\n`, { mode: 0o700, flag: 'wx' })
+    } catch (error) { scratch.close(); throw error }
     Object.assign(env, { SSH_ASKPASS: helper, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'hep-training-ssh' })
     options.push('-o', 'NumberOfPasswordPrompts=1', '-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'PubkeyAuthentication=no')
   } else {
@@ -75,7 +79,11 @@ function transport(assetRoot: string, selected: TrainingServer): Transport {
     options.push('-o', 'BatchMode=yes')
     if (credential?.kind === 'ssh_key' && credential.identity_file) options.push('-i', credential.identity_file)
   }
-  return { server: selected, env, options, cleanup() { for (const file of cleanup) rmSync(file, { force: true }) } }
+  return { server: selected, env, options, cleanup() {
+    const temporary = scratch
+    scratch = undefined
+    temporary?.close()
+  } }
 }
 function sshError(child: ReturnType<typeof spawn>): () => string | undefined {
   let stderr = ''
@@ -108,16 +116,10 @@ function command(connection: Transport, script: string, follow = false): Promise
     child.stdin.end(script)
   })
 }
-function save(file: string, receipt: Receipt, first = false) {
+function save(root: string, file: string, receipt: Receipt, first = false) {
   mkdirSync(dirname(resolve(file)), { recursive: true })
   receipt.updated_at = now()
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    const fd = openSync(temporary, 'wx', 0o600)
-    try { writeFileSync(fd, JSON.stringify(receipt, null, 2) + '\n'); fsyncSync(fd) } finally { closeSync(fd) }
-    if (first) linkSync(temporary, file)
-    else renameSync(temporary, file)
-  } finally { rmSync(temporary, { force: true }) }
+  writeMigrationFile(root, file, JSON.stringify(receipt, null, 2) + '\n', { deferCollection: true }, first)
 }
 function loadReceipt(root: string, file: string): Receipt {
   const receipt = json(file) as Receipt, current = server(root, receipt.server_id)
@@ -199,14 +201,14 @@ export async function executeCard(root: string, serverId: string, cardFile: stri
     card_sha256: cardDigest, card_path: resolve(cardFile), status: 'preparing', created_at: stamp, updated_at: stamp,
     remote: posix.join(selected.server.workDir, '.harness-training-ssh', id) }
   const connection = transport(root, selected.server)
-  try { save(receiptFile, receipt, true) } catch (error) { connection.cleanup(); throw error }
+  try { save(root, receiptFile, receipt, true) } catch (error) { connection.cleanup(); throw error }
   let interrupted = false, admitted = false, cancelling: Promise<unknown> | undefined
   const stop = () => { interrupted = true; if (admitted && !cancelling) cancelling = observe(connection, receipt, true).catch(() => { receipt.status = 'unknown' }) }
   process.on('SIGTERM', stop); process.on('SIGINT', stop)
   try {
     const launched = await command(connection, launchScript(card, receipt.remote, receipt.card_sha256!, options.outputDirectory))
     requireValue(launched.code === 0, launched.error ?? 'SSH_LAUNCH_TRANSPORT_FAILED_CHECK_STATUS')
-    await observe(connection, receipt); save(receiptFile, receipt)
+    await observe(connection, receipt); save(root, receiptFile, receipt)
     admitted = true
     if (options.detached) return receipt
     process.stdout.write(JSON.stringify({ receipt: resolve(receiptFile), id, status: receipt.status, pid: receipt.pid ?? null }) + '\n')
@@ -222,7 +224,7 @@ export async function executeCard(root: string, serverId: string, cardFile: stri
   } catch (error) {
     receipt.status = 'unknown'; receipt.error = error instanceof Error ? error.message : 'SSH_EXECUTION_UNKNOWN'; throw error
   } finally {
-    save(receiptFile, receipt); connection.cleanup(); process.off('SIGTERM', stop); process.off('SIGINT', stop)
+    save(root, receiptFile, receipt); connection.cleanup(); process.off('SIGTERM', stop); process.off('SIGINT', stop)
   }
 }
 
@@ -342,7 +344,7 @@ export async function forwardPorts(root: string, serverId: string, mappingsFile:
   const stop = () => { interrupted = true; receipt.status = 'stopping'; child?.kill('SIGTERM') }
   process.on('SIGTERM', stop); process.on('SIGINT', stop)
   try {
-    save(receiptFile, receipt, true)
+    save(root, receiptFile, receipt, true)
     child = spawn('ssh', args, { env: connection.env, stdio: ['ignore', 'ignore', 'pipe'] })
     const diagnostic = sshError(child)
     const finished = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done, fail) => {
@@ -381,7 +383,7 @@ export async function forwardPorts(root: string, serverId: string, mappingsFile:
           if (!ended) {
             observeForward(receipt)
             if (request.action === 'cancel') receipt.status = 'stopping'
-            save(receiptFile, receipt)
+            save(root, receiptFile, receipt)
           }
           socket.end(JSON.stringify({ ok: true, receipt }))
         })().catch(() => socket.end(JSON.stringify({ ok: false, error: 'FORWARD_CONTROL_BINDING_MISMATCH' })))
@@ -391,11 +393,11 @@ export async function forwardPorts(root: string, serverId: string, mappingsFile:
     await new Promise<void>((done, fail) => { control!.once('error', fail); control!.listen(controlAddress!.path, done) })
     chmodSync(receipt.control_socket, 0o600)
     if (interrupted) stop()
-    save(receiptFile, receipt)
+    save(root, receiptFile, receipt)
     const deadline = Date.now() + 15000
     while (!ended) {
       observeForward(receipt)
-      if (receipt.status === 'running') { save(receiptFile, receipt); process.stdout.write(JSON.stringify({ receipt: resolve(receiptFile), id: receipt.id, status: receipt.status, pid: receipt.pid, mappings }) + '\n'); break }
+      if (receipt.status === 'running') { save(root, receiptFile, receipt); process.stdout.write(JSON.stringify({ receipt: resolve(receiptFile), id: receipt.id, status: receipt.status, pid: receipt.pid, mappings }) + '\n'); break }
       if (Date.now() >= deadline) { stop(); throw new Error('SSH_FORWARD_LISTEN_TIMEOUT') }
       await new Promise(done => setTimeout(done, 50))
     }
@@ -407,7 +409,7 @@ export async function forwardPorts(root: string, serverId: string, mappingsFile:
     requireValue(receipt.status !== 'failed', diagnostic() ?? 'SSH_FORWARD_EXIT_FAILED')
     return receipt
   } catch (error) { receipt.status = 'failed'; receipt.error = error instanceof Error ? error.message : 'SSH_FORWARD_FAILED'; throw error }
-  finally { save(receiptFile, receipt); if (control) control.close(() => controlAddress?.close()); rmSync(receipt.control_socket!, { force: true }); connection.cleanup(); process.off('SIGTERM', stop); process.off('SIGINT', stop) }
+  finally { save(root, receiptFile, receipt); if (control) control.close(() => controlAddress?.close()); rmSync(receipt.control_socket!, { force: true }); connection.cleanup(); process.off('SIGTERM', stop); process.off('SIGINT', stop) }
 }
 async function inspectForward(root: string, receiptFile: string, cancel: boolean) {
   const receipt = loadForwardReceipt(root, receiptFile)
@@ -417,7 +419,7 @@ async function inspectForward(root: string, receiptFile: string, cancel: boolean
 export async function inspectExecution(root: string, receiptFile: string, cancel = false) {
   if (json(receiptFile).operation === 'forward') return inspectForward(root, receiptFile, cancel)
   const receipt = loadReceipt(root, receiptFile), connection = transport(root, receipt.server)
-  try { await observe(connection, receipt, cancel); save(receiptFile, receipt); return receipt }
+  try { await observe(connection, receipt, cancel); save(root, receiptFile, receipt); return receipt }
   finally { connection.cleanup() }
 }
 /** 提供方从受信的内部探针读取执行环境及产物事实，公共入口只接受领域参数。 */
@@ -448,7 +450,7 @@ export async function transferFile(root: string, serverId: string, direction: st
   const selected = server(root, serverId), destination = remotePath(selected.server.workDir, remote), connection = transport(root, selected.server)
   const stamp = now(), receipt: Receipt = { schema_version: 1, operation: 'transfer', id: randomUUID(), server_id: serverId, server: selected.server,
     directory_revision: selected.revision, status: 'preparing', created_at: stamp, updated_at: stamp, direction, local: resolve(local), remote: destination }
-  save(receiptFile, receipt, true)
+  save(root, receiptFile, receipt, true)
   try {
     if (direction === 'upload') requireValue(lstatSync(local).isFile() && !lstatSync(local).isSymbolicLink(), 'TRANSFER_REGULAR_FILE_REQUIRED')
     else { requireValue(!existsSync(local), 'DOWNLOAD_TARGET_ALREADY_EXISTS'); mkdirSync(dirname(resolve(local)), { recursive: true }) }
@@ -465,7 +467,7 @@ export async function transferFile(root: string, serverId: string, direction: st
     requireValue(before === after && await remoteDigest(connection, destination) === before, 'TRANSFER_CONTENT_DIGEST_MISMATCH')
     receipt.status = 'completed'; receipt.sha256 = after; return receipt
   } catch (error) { receipt.status = 'failed'; receipt.error = error instanceof Error ? error.message : 'TRANSFER_FAILED'; throw error }
-  finally { save(receiptFile, receipt); connection.cleanup() }
+  finally { save(root, receiptFile, receipt); connection.cleanup() }
 }
 function argumentsOf(args: string[]) {
   const [action, ...rest] = args, values: Record<string, string> = {}

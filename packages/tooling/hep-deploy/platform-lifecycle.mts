@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,6 +12,7 @@ import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from '../../host/hep-context/c
 import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from '../../host/hep-context/contracts/model-credential.ts'
 import { isListenIPv4, routeSourceIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
 import { defaultAssetRoot, defaultProgramRoot, userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 
 import { httpPhase, remainingReadyTime, startupDiagnostic, stripLauncherPrefix, waitForPlatformModules } from './platform-readiness.mts'
 
@@ -305,10 +306,8 @@ export function autostartRelocation(root: string, from: string, to: string) {
     .replace(setting('HARNESS_MANAGER_DSH_HOME', home), setting('HARNESS_MANAGER_DSH_HOME', destination))
   const reload = () => systemctl(['daemon-reload'])
   return { path, reload, update() {
-    const temporary = path + `.${process.pid}.tmp`
-    writeFileSync(temporary, next, { mode: 0o600, flag: 'wx' })
-    try { renameSync(temporary, path); reload() }
-    finally { rmSync(temporary, { force: true }) }
+    writeMigrationFile(userHome(), path, next)
+    reload()
   } }
 }
 function ensureLinger() {
@@ -354,11 +353,9 @@ function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) 
   }
   ensurePlatformEnvironment(programRoot)
   ensureLinger(); systemctl(['show-environment']); mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const temporary = `${unitPath}.${process.pid}.tmp`
-  writeFileSync(temporary, renderAutostartUnit(programRoot, dataRoot), { mode: 0o600 })
-  try { renameSync(temporary, unitPath); systemctl(['daemon-reload']); systemctl(['enable', autostartService]) }
+  writeMigrationFile(userHome(), unitPath, renderAutostartUnit(programRoot, dataRoot))
+  try { systemctl(['daemon-reload']); systemctl(['enable', autostartService]) }
   catch (error) {
-    rmSync(temporary, { force: true })
     restoreAutostartUnit(unitPath, existing)
     throw error
   }

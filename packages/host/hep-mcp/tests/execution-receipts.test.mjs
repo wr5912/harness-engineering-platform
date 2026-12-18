@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createWorkspaceOperation } from '@harness-engineering-platform/hep-context/paths'
 import { compositionExecutionDigest, createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { mcpLocalPath } from '@harness-engineering-platform/hep-mcp/local-state-path'
 import { createCompositionExecutionStore as sourceStore } from '../contracts/execution-receipts.ts'
@@ -13,17 +13,17 @@ const binding = { composition_id: 'inventory', version: 'published', revision: '
   input_sha256: 'fixed-input', config_sha256: 'fixed-config', implementation_sha256: 'fixed-implementation' }
 
 function fixture(t, legacy = false) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-execution-receipts-'))
+  const root = createWorkspaceOperation(new URL('../../../..', import.meta.url).pathname, 'test-execution-receipts')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   if (!legacy) {
     mkdirSync(join(root, 'mcp'))
     writeFileSync(join(root, 'mcp/manager.json'), '{}')
   }
   const directory = mcpLocalPath(root, 'executions')
-  assert.equal(directory, join(root, legacy ? '.local/mcp-composition-executions' : 'mcp/.local/executions'))
+  assert.equal(directory, join(root, legacy ? '.hep/state/mcp-composition-executions' : '.hep/state/mcp/executions'))
   assert.equal(mcpLocalPath(root, 'state', 'mcp-connections.json'),
-    join(root, legacy ? '.local/state/mcp-connections.json' : 'mcp/.local/state/mcp-connections.json'))
-  const scope = { workspaceId: 'workspace-receipts-test', directory }
+    join(root, legacy ? '.hep/state/state/mcp-connections.json' : '.hep/state/mcp/state/mcp-connections.json'))
+  const scope = { workspaceId: 'workspace-receipts-test', directory, scratchRoot: root }
   return { scope, store: createCompositionExecutionStore(scope) }
 }
 

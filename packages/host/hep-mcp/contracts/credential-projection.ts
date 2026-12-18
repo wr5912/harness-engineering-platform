@@ -1,10 +1,10 @@
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, unlinkSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import { loadEnvironment } from '@harness-engineering-platform/hep-context/environment'
 import { defaultProgramRoot, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
+import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import type { McpCredentialProjection } from './configuration-shape.ts'
 
 export function mcpRegistryEnabled(program = defaultProgramRoot()) {
@@ -43,20 +43,9 @@ export function readMcpAuthorityProjection(root: string): McpCredentialProjectio
 export function writeMcpAuthorityProjection(root: string, data: McpCredentialProjection) {
   const path = mcpAuthorityProjectionPath(root)
   const directory = dirname(path)
-  mkdirSync(directory, { mode: 0o700, recursive: true })
+  ensurePublicationParent(path, root, 0o700)
   if (![workspaceLocalPath(root), directory].every(part => lstatSync(part).isDirectory())) throw new Error('MCP 登记投影目录必须为当前工作区内的实体目录')
-  const temporary = path + '.' + randomUUID()
-  const descriptor = openSync(temporary, 'wx', 0o600)
-  try {
-    try {
-      const workspace = workspaceIdentity(root)
-      const value = { schemaVersion: 2, workspaceId: workspace.id, root: workspace.root, host: hostname(), ...data }
-      writeFileSync(descriptor, JSON.stringify(value) + '\n')
-      fsyncSync(descriptor)
-    } finally { closeSync(descriptor) }
-    renameSync(temporary, path)
-  } catch (error) {
-    try { unlinkSync(temporary) } catch (cleanup) { if ((cleanup as NodeJS.ErrnoException).code !== 'ENOENT') throw cleanup }
-    throw error
-  }
+  const workspace = workspaceIdentity(root)
+  const value = { schemaVersion: 2, workspaceId: workspace.id, root: workspace.root, host: hostname(), ...data }
+  writeMigrationFile(root, path, JSON.stringify(value) + '\n', { deferCollection: true })
 }
