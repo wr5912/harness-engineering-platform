@@ -37,6 +37,7 @@ const compositionId = 'policy-change'
 const toolName = 'policy_change'
 const groupId = 'policy-response-acceptance'
 const contractMetaKey = 'io.harness-platform/composition-contract'
+const fixtureSource = path => JSON.stringify(join(program, 'packages', path))
 const fingerprint = 'fixture-preview-v2'
 const draft = { kind: 'workflow', engine: 'lfx', workflow: compositionId, toolName, title: '策略确认测试', description: '固定本地样例' }
 
@@ -198,6 +199,7 @@ test('官方 LFX Worker 经过原 Run 授权、固定子组合、一次性回执
     return { result: { sourceReady: true } }
   })
   const catalog = { schema_version: '1.0', compositions: [] }
+  await mkdir(join(root, 'mcp'), { recursive: true })
   await writeFile(join(root, 'mcp', 'manager.json'), '{}')
   const child = await writePythonRunFixture(t, root, childId, `from hep_lfx import checkpoint
 ${prepareDiagnostic}
@@ -342,12 +344,12 @@ async function sdkSignedFixture(t) {
   const hash = createHash('sha256')
   for (const path of mcpImplementationFiles(program)) hash.update(path).update('\0').update(readFileSync(join(program, path)))
   const fixture = await import(await buildMcpFixture(root, [
-    "export { createManagedMcpHandler } from '../../packages/host/hep-mcp/src/managed-composition.ts'",
-    "export { createPublishedCompositionClient } from '../../packages/host/hep-mcp/src/composition-protocol.ts'",
+    `export { createManagedMcpHandler } from ${fixtureSource('host/hep-mcp/src/managed-composition.ts')}`,
+    `export { createPublishedCompositionClient } from ${fixtureSource('host/hep-mcp/src/composition-protocol.ts')}`,
     "export { createSdkPublishedReadFromConfiguration } from '@harness-engineering-platform/hep-mcp/sdk-published-read'",
-    "export { createStandaloneSignedCompositionClient } from '../../packages/host/hep-mcp/src/sdk-standalone-signed.ts'",
-    "export { openStandaloneSdkPublication } from '../../packages/runtime/hep-business-runtime/adapter/standalone-sdk-publication.mts'",
-    "export { probeMcpContract } from '../../packages/host/hep-mcp/src/contract-probe.ts'",
+    `export { createStandaloneSignedCompositionClient } from ${fixtureSource('host/hep-mcp/src/sdk-standalone-signed.ts')}`,
+    `export { openStandaloneSdkPublication } from ${fixtureSource('runtime/hep-business-runtime/adapter/standalone-sdk-publication.mts')}`,
+    `export { probeMcpContract } from ${fixtureSource('host/hep-mcp/src/contract-probe.ts')}`,
     "export { configureBusinessControlStateRoot, managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'",
   ].join('\n'), { define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify(hash.digest('hex')) } }))
   let server = { id: 'sample-openapi', enabled: true, specUrl: origin + '/spec' }
@@ -562,7 +564,7 @@ async function openGroup(t, root, adapter, names) {
   const hash = createHash('sha256')
   for (const file of mcpImplementationFiles(program)) hash.update(file).update('\0').update(readFileSync(join(program, file)))
   const module = await buildMcpHostFixture(root,
-    "export * from '../../packages/host/hep-mcp/src/index.ts'; export { managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'",
+    `export * from ${fixtureSource('host/hep-mcp/src/index.ts')}; export { managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'`,
     { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify(hash.digest('hex')) })
   const manager = await import(module)
 
@@ -779,25 +781,17 @@ test('真实 MCP 分组等待在途 Run 后更换当前发布，旧请求拒绝�
   const oldBundle = join(root, 'mcp/compositions', compositionId, 'versions', original.flowDigest, 'bundle.json')
   const inFlight = call(client, { oldLabel: '等待受理的旧请求' }, first)
   inFlight.catch(() => {})
-  let request
+  const revision = (await management.success('list')).revision
+  const withdraw = { compositionId, revision }
   try {
     await Promise.race([mock.preparing, inFlight.then(value => assert.fail(JSON.stringify(value)))])
-    await writePythonPolicy(t, source)
-    const selection = await save(compositionId, pythonDraft)
-    const oldExample = await handler('publishComposition', { ...selection, input: { oldLabel: '旧例子' } })
-    assert.equal(oldExample.ok, false)
-    assert.equal(publishedVersion(catalog), first._meta.harness.versionId)
-    const stale = await preview(selection, { policyLabel: '新版示例' })
-    await writePythonPolicy(t, source, { description: '已更新的测试输入' })
-    const conflict = await handler('publishComposition', stale)
-    assert.equal(conflict.error.code, 'conflict')
-    assert.equal(publishedVersion(catalog), first._meta.harness.versionId)
-    request = await preview(selection, { policyLabel: '新版示例' })
-    const preparing = await handler('publishComposition', request)
+    const parallelDraft = await handler('saveCompositionDraft', { ...withdraw, draft: pythonDraft })
+    assert.equal(parallelDraft.error.code, 'composition_published')
+    const preparing = await handler('withdrawComposition', withdraw)
     assert.equal(preparing.error.code, 'composition_running')
     mock.finishPreparation()
     await Promise.race([mock.started, inFlight.then(value => assert.fail(JSON.stringify(value)))])
-    const running = await handler('publishComposition', request)
+    const running = await handler('withdrawComposition', withdraw)
     assert.equal(running.ok, false)
     assert.equal(running.error.code, 'composition_running')
     assert.ok(existsSync(oldBundle))
@@ -805,6 +799,21 @@ test('真实 MCP 分组等待在途 Run 后更换当前发布，旧请求拒绝�
   } finally { mock.finishPreparation(); mock.resume() }
   const originalRun = successfulReply(await inFlight, first)
   assert.equal(originalRun.oldResult, '等待发布的旧请求')
+  await management.success('withdrawComposition', withdraw)
+  const withdrawn = readCompositions(catalog).catalog.compositions[0]
+  assert.ok(withdrawn.draft)
+  assert.equal(withdrawn.published, undefined)
+  assert.equal(withdrawn.versions, undefined)
+  assert.equal(existsSync(oldBundle), false)
+  await writePythonPolicy(t, source)
+  const selection = await save(compositionId, pythonDraft)
+  const oldExample = await handler('publishComposition', { ...selection, input: { oldLabel: '旧例子' } })
+  assert.equal(oldExample.ok, false)
+  const stale = await preview(selection, { policyLabel: '新版示例' })
+  await writePythonPolicy(t, source, { description: '已更新的测试输入' })
+  const conflict = await handler('publishComposition', stale)
+  assert.equal(conflict.error.code, 'conflict')
+  const request = await preview(selection, { policyLabel: '新版示例' })
   const publishing = await Promise.all([handler('publishComposition', request), handler('publishComposition', request)])
   assert.equal(publishing.filter(result => result.ok).length, 1)
   assert.equal(publishing.find(result => result.ok).value.publication.versionId, request.expectedVersionId)

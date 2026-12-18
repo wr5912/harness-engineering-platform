@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { currentBusinessContext, type getBusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { background } from '@harness-engineering-platform/hep-context/background'
-import { lfxDependencies } from './lfx-assets.ts'
+import { lfxDependencies, loadDraftLfxBundle } from './lfx-assets.ts'
 import { compositionExecutionDigest, type createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { workflowRuns } from '@harness-engineering-platform/hep-mcp/workflow-runs'
 import { compositionReferences, compositionVersionId, publishCompositionVersion, readCompositions, selectedComposition, writeCompositions, type Catalog, type CompositionEntry, type createCompositionReader } from '../contracts/composition-catalog.ts'
 import { compositionConfig, type CompositionConfig } from '../contracts/composition-config.ts'
 import { isReservedCompositionToolName } from '../contracts/connections.ts'
-import { bindCurrentFrozenSource, retireFrozenLfxBundle } from '../contracts/lfx-frozen-assets.ts'
+import { bindCurrentFrozenSource, stageFrozenLfxRetirement } from '../contracts/lfx-frozen-assets.ts'
 import type { CompositionExecutionContext } from '../contracts/composition-runtime.ts'
 import { compositionContractDrift, compositionInput, dryRunComposition, executeComposition, type McpRegistry } from './executor.ts'
 import { candidateDigest, checkedReadProof, digestPattern, executionContext, failure, resolvedVersion, resolveInRegistry, success, type ReadProof } from './composition-resolution.ts'
@@ -92,28 +92,34 @@ function bundlePublicationFiles(state: CommandState, catalog: Catalog, entry: Co
   const previous = structuredClone(catalog)
   const next = candidate?.publicationConfig
   const unchanged = ref && next?.workflow === ref.id && next.flowDigest === ref.flowDigest
-  const retire = ref && !unchanged ? () => {
-    if (compositionInUse(state, entry.id)) throw new Error(`等待在途 Run 后回收 ${workflow}/${flowDigest}`)
-    retireFrozenLfxBundle(state.assetRoot, ref, previous, catalog)
-  } : undefined
+  const retiring = ref && !unchanged ? ref : undefined
+  let retired: ReturnType<typeof stageFrozenLfxRetirement>
   const prepare = () => {
     const discard = candidate && prepareCompositionCandidate(state.assetRoot, candidate.resolved, previous)
-    try {
-      const restore = ref && bindCurrentFrozenSource(state.assetRoot, ref, previous, catalog)
-      return () => {
-        try { restore?.() }
+    let restoreBinding: (() => void) | undefined
+    const restore = () => {
+      try { retired?.restore() }
+      finally {
+        try { restoreBinding?.() }
         finally { discard?.() }
       }
-    } catch (error) { discard?.(); throw error }
+    }
+    try {
+      restoreBinding = ref && bindCurrentFrozenSource(state.assetRoot, ref, previous, catalog)
+      if (retiring) {
+        if (compositionInUse(state, entry.id)) throw new Error('当前发布仍有在途调用，须等待结束')
+        retired = stageFrozenLfxRetirement(state.assetRoot, retiring, previous, catalog)
+      }
+      return restore
+    } catch (error) { restore(); throw error }
   }
-  return { prepare, retire }
+  return { prepare, retire: retiring ? () => retired?.finish() : undefined }
 }
 
 async function deleteComposition(state: CommandState, { catalog, revision, request }: CatalogRequest, entry: CompositionEntry | undefined) {
   const { assetRoot, compositionsFile } = state
   const id = request.compositionId
   if (entry?.published) return failure('composition_published', '请先下架组合，再删除')
-  if (entry?.versions?.length) return failure('composition_history_retained', '此编排保留固定发布版本，允许下架并保留历史')
   const references = compositionReferences(catalog, id, false, config => lfxDependencies(assetRoot, config))
   if (references.length) return failure('composition_referenced', '仍有组合引用，请先调整依赖', { references })
   if (compositionInUse(state, id)) {
@@ -129,14 +135,20 @@ async function changeRetention(state: CommandState, endpoint: 'withdrawCompositi
   const entry = catalog.compositions.find(item => item.id === request.compositionId)
   if (endpoint === 'deleteComposition') return deleteComposition(state, selection, entry)
   if (!entry) throw new Error('所选编排不存在')
+  if (!entry.published) return failure('composition_not_published', '当前编排已经是草稿')
   const references = compositionReferences(catalog, entry.id, true, config => lfxDependencies(state.assetRoot, config))
   if (references.length) return failure('composition_referenced', '仍有已发布组合引用，请先调整依赖或下架父组合', { references })
   const files = bundlePublicationFiles(state, catalog, entry)
-  if (entry.published && compositionInUse(state, entry.id)) return failure('composition_running', '当前发布仍有在途调用，完成后可下架')
-  entry.draft ??= entry.published ? compositionConfig(entry.published) : undefined
-  if (entry.draft?.engine === 'lfx') delete entry.draft.flowDigest
+  if (compositionInUse(state, entry.id)) return failure('composition_running', '当前发布仍有在途调用，完成后可下架')
+  const draft = entry.draft ?? compositionConfig(entry.published)
+  if (draft.engine === 'lfx') {
+    delete draft.flowDigest
+    loadDraftLfxBundle(state.assetRoot, draft.workflow!, draft, catalog)
+  }
+  entry.draft = draft
   delete entry.published
   delete entry.publishedVersionId
+  delete entry.versions
   return savedComposition(state, request, entry.id, writeCompositions(state.compositionsFile, catalog, revision, undefined, files), entry)
 }
 
@@ -146,6 +158,7 @@ async function updateDraft(state: CommandState, { catalog, revision, request }: 
   if (draft.engine === 'lfx') delete draft.flowDigest
   const entry = request.compositionId ? catalog.compositions.find(item => item.id === request.compositionId) : undefined
   if (request.compositionId && !entry) throw new Error('所选编排不存在')
+  if (entry?.published) return failure('composition_published', '请先下架当前发布，再保存该编排的草稿')
   let target = entry
   if (target) target.draft = draft
   else {

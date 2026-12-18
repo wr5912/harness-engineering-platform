@@ -43,7 +43,7 @@ function saveBundle(data, entry, definition, value) {
   return { file, flowDigest, config: entry.published, versionId: entry.publishedVersionId }
 }
 
-test('打包只筛除与固定 Git 来源完全一致的历史编排副本', t => {
+test('源检查和打包均拒绝带留存清单的历史编排制品', t => {
   const { data, catalogFile } = workspace(t)
   const source = mkdtempSync(join(tmpdir(), 'hep-frozen-composition-history-'))
   t.after(() => rmSync(source, { recursive: true, force: true }))
@@ -63,12 +63,13 @@ test('打包只筛除与固定 Git 来源完全一致的历史编排副本', t =
   const receiptPath = 'mcp/frozen-retention.json'
   writeFileSync(join(source, receiptPath), JSON.stringify(receipt))
   writeFileSync(join(data, receiptPath), JSON.stringify(receipt))
-  verifyFrozenCompositionSources(source)
+  assert.throws(() => verifyFrozenCompositionSources(source), /禁止保留历史制品清单/)
   const original = readFileSync(old.file)
-  writeFileSync(old.file, '已变化')
-  assert.throws(() => materializeFrozenCompositionSources(data, source), /历史留存制品与固定来源不一致/)
+  assert.throws(() => materializeFrozenCompositionSources(data, source), /禁止保留历史制品清单/)
   assert.ok(existsSync(old.file) && existsSync(join(data, receiptPath)))
-  writeFileSync(old.file, original)
+  rmSync(join(data, receiptPath))
+  assert.throws(() => materializeFrozenCompositionSources(data, source), /发现已退役编排制品/)
+  rmSync(old.file)
   materializeFrozenCompositionSources(data, source)
   assert.equal(existsSync(old.file), false)
   assert.equal(existsSync(join(data, receiptPath)), false)
@@ -109,7 +110,7 @@ test('离线包拒绝遗留旧制品，并核验及恢复当前大制品', t => 
   assert.throws(() => loadFrozenLfxBundle(installed, definition.workflow, old.flowDigest, catalog), { code: 'ENOENT' })
 })
 
-test('共用大制品的版本切换保留历史来源锁，写入失败时恢复原目录', t => {
+test('共用大制品的来源锁跟随当前版本，写入失败时恢复原目录', t => {
   const { data, catalogFile } = workspace(t)
   const entry = { id: 'same-artifact' }, definition = config(entry.id)
   const frozen = saveBundle(data, entry, definition, bundle('same', 1024 * 1024))
@@ -135,8 +136,8 @@ test('共用大制品的版本切换保留历史来源锁，写入失败时恢�
   const { catalog } = readCompositions(catalogFile)
   const current = catalog.compositions[0].publishedVersionId
   assert.notEqual(current, frozen.versionId)
-  assert.equal(catalog.compositions[0].versions[0].versionId, frozen.versionId)
-  assert.deepEqual(readFileSync(exported.lock), oldLock)
+  assert.deepEqual(catalog.compositions[0].versions.map(version => version.versionId), [current])
+  assert.equal(JSON.parse(readFileSync(exported.lock)).asset.publishedVersionId, current)
   assert.deepEqual(readFileSync(exported.object), oldObject)
   assert.equal(lfxDigest(loadFrozenLfxBundle(data, entry.id, frozen.flowDigest, catalog)), frozen.flowDigest)
 })
@@ -215,16 +216,28 @@ test('打包终检用已准备的同批 H03 核对历史合同，冷源码无需
   for (const path of [`${plugin.directory}/package.json`, ...contracts, 'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/mcp-group-reference.ts',
     'packages/host/hep-assets/contracts/asset-files.ts', 'packages/host/hep-assets/contracts/asset-error.ts']) copy(sourceProgram, path)
+  const context = 'packages/host/hep-context'
+  cpSync(join(source, context), join(sourceProgram, context), {
+    recursive: true, filter: path => !path.slice(join(source, context).length).split('/').includes('node_modules'),
+  })
+  const linkContext = program => {
+    const namespace = join(program, 'packages/host/hep-assets/node_modules/@harness-engineering-platform')
+    mkdirSync(namespace, { recursive: true })
+    symlinkSync(join(program, context), join(namespace, 'hep-context'), 'dir')
+  }
+  linkContext(sourceProgram)
   const deploySource = join(source, deployToolDirectory)
   cpSync(deploySource, join(preparedProgram, deployToolDirectory), {
     recursive: true, filter: path => !path.slice(deploySource.length).split('/').includes('node_modules'),
   })
   const contextContracts = 'packages/host/hep-context/contracts'
   cpSync(join(source, contextContracts), join(preparedProgram, contextContracts), { recursive: true })
+  copy(preparedProgram, 'packages/host/hep-context/resources/directory-layout.json')
   for (const path of new Set(['package.json', pluginCatalogSourcePath, ...Object.values(packages).map(directory => directory + '/package.json'),
     ...contracts, ...Object.keys(frozenSources)])) {
     if (existsSync(new URL(path, project))) copy(preparedProgram, path)
   }
+  linkContext(preparedProgram)
   const sourcePackage = join(sourceProgram, plugin.directory)
   const coldRequire = createRequire(join(sourcePackage, 'package.json'))
   const { readCompositions: coldRead } = coldRequire(plugin.package + '/composition-catalog')

@@ -7,7 +7,7 @@ import test from 'node:test'
 import { validateLfxFlow } from '@harness-engineering-platform/hep-mcp/lfx-bundle'
 import { freezeLfxBundle, loadDraftLfxBundle } from '../../../packages/host/hep-mcp/src/lfx-authoring.ts'
 import { lfxCanvas, lfxDependencies, loadLfxBundle, persistLfxBundle } from '../../../packages/host/hep-mcp/src/lfx-assets.ts'
-import { verifyFrozenLfxSources } from '@harness-engineering-platform/hep-mcp/lfx-frozen-assets'
+import { stageFrozenLfxRetirement, verifyFrozenLfxSources } from '@harness-engineering-platform/hep-mcp/lfx-frozen-assets'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { api, prepare } from '@harness-engineering-platform/hep-mcp/workflow-action'
 import { workflowImports } from '@harness-engineering-platform/hep-mcp/workflow-imports'
@@ -365,15 +365,26 @@ test('候选目录写入失败时回收新冻结包，旧发布继续可读', as
   const oldDigest = freezeLfxBundle(root, id, draft)
   const entry = { id }; publishCompositionVersion(entry, { ...draft, flowDigest: oldDigest })
   const file = join(root, 'mcp/compositions.json')
-  writeFileSync(file, JSON.stringify({ schema_version: '1.0', compositions: [entry] }))
+  const entryPath = `compositions/${id}/composition.json`
+  writeFileSync(join(root, 'mcp', entryPath), JSON.stringify(entry))
+  writeFileSync(file, JSON.stringify({ schema_version: '2.0', compositions: [{ id, path: entryPath }] }))
   const { catalog, revision } = readCompositions(file)
   native.data.nodes[0].position.x += 50
   save(root, id, native)
   const resolved = await resolveComposition(root, draft, catalog, { lfxAdapter: async () => assert.fail('发布准备只读取当前定义') }, { candidate: true })
   const candidate = structuredClone(catalog)
   publishCompositionVersion(candidate.compositions[0], resolved.config)
-  mkdirSync(`${file}.${process.pid}.tmp`)
-  assert.throws(() => writeCompositions(file, candidate, revision, undefined, { prepare: () => prepareCompositionCandidate(root, resolved, catalog) }), /EISDIR/)
+  candidate.compositions.push({ id: 'blocked', draft: config('blocked') })
+  mkdirSync(join(root, 'mcp/compositions/blocked/composition.json'), { recursive: true })
+  const prepare = () => {
+    const discard = prepareCompositionCandidate(root, resolved, catalog)
+    const retired = stageFrozenLfxRetirement(root, { id, flowDigest: oldDigest }, catalog, candidate)
+    return () => {
+      retired.restore()
+      discard()
+    }
+  }
+  assert.throws(() => writeCompositions(file, candidate, revision, undefined, { prepare }), { code: 'EISDIR' })
   assert.equal(existsSync(join(root, 'mcp/compositions', id, 'versions', resolved.config.flowDigest)), false)
   assert.equal(readCompositions(file).catalog.compositions[0].published.flowDigest, oldDigest)
   assert.equal(verifyFrozenLfxSources(root), 1)

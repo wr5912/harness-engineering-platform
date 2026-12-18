@@ -1,6 +1,7 @@
-import { lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { linkSync, lstatSync, readFileSync, renameSync, rmdirSync, unlinkSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import { dataPath } from '../../hep-assets/contracts/asset-files.ts'
+import { allocatePublicationScratch } from '../../hep-context/contracts/migration-file.ts'
 import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { readCompositions, type Catalog, type CompositionConfig } from './composition-catalog.ts'
 import type { LfxBundle } from './composition-runtime.ts'
@@ -59,18 +60,57 @@ export function bindCurrentFrozenSource(root: string, ref: { id: string; flowDig
   return () => writeWorkspaceFile(root, path, original)
 }
 
-/** 回收已经被替换的发布文件。Run 自身持有的快照和产物由运行存储管理。 */
-export function retireFrozenLfxBundle(root: string, ref: { id: string; flowDigest: string }, previous: Catalog, current: Catalog) {
+function retiredLfxFiles(root: string, ref: { id: string; flowDigest: string }, previous: Catalog, current: Catalog) {
   const bundle = frozenBundlePath(ref)
-  if (frozenVersionRefs(current).some(item => frozenBundlePath(item) === bundle)) return
+  if (frozenVersionRefs(current).some(item => frozenBundlePath(item) === bundle)) return []
   const lock = readFrozenSourceLock(root, ref, previous)
   const retained = lock && [...frozenSourceLocks(root, current).values()].some(item => item.asset.sha256 === lock.asset.sha256)
-  const path = dataPath(root, bundle)
-  unlinkRegular(path)
-  if (lock && !retained) unlinkRegular(frozenStoredObject(frozenObjectStore(root), lock.asset))
-  unlinkRegular(dataPath(root, frozenSourceLockPath(ref)))
-  try { rmdirSync(dirname(path)) }
+  return [dataPath(root, bundle), dataPath(root, frozenSourceLockPath(ref)),
+    ...(lock && !retained ? [frozenStoredObject(frozenObjectStore(root), lock.asset)] : [])]
+}
+
+function removeEmptyVersion(root: string, ref: { id: string; flowDigest: string }) {
+  try { rmdirSync(dirname(dataPath(root, frozenBundlePath(ref)))) }
   catch (error) {
     if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
   }
+}
+
+/** 回收未登记的候选制品。运行快照与产物由运行存储管理。 */
+export function retireFrozenLfxBundle(root: string, ref: { id: string; flowDigest: string }, previous: Catalog, current: Catalog) {
+  const files = retiredLfxFiles(root, ref, previous, current)
+  if (!files.length) return
+  for (const file of files) unlinkRegular(file)
+  removeEmptyVersion(root, ref)
+}
+
+/** 随目录事务转移失效制品。目录写入失败时恢复同一份文件。 */
+export function stageFrozenLfxRetirement(root: string, ref: { id: string; flowDigest: string }, previous: Catalog, current: Catalog) {
+  const files = retiredLfxFiles(root, ref, previous, current).filter(path => lstatSync(path, { throwIfNoEntry: false }))
+  if (!files.length) return
+  const scratch = allocatePublicationScratch(root)
+  const moved: Array<{ file: string; staged: string }> = []
+  const restore = () => {
+    try {
+      for (const { file, staged } of moved.reverse()) {
+        linkSync(staged, file)
+        unlinkSync(staged)
+      }
+    } catch (error) {
+      scratch.setReferences(files.map(file => relative(root, file)))
+      throw error
+    } finally { scratch.close() }
+  }
+  try {
+    for (const [index, file] of files.entries()) {
+      if (!lstatSync(file).isFile()) throw new Error('旧组合制品须为普通文件：' + file)
+      const staged = join(scratch.path, String(index))
+      renameSync(file, staged)
+      moved.push({ file, staged })
+    }
+  } catch (error) {
+    restore()
+    throw error
+  }
+  return { restore, finish() { scratch.close(); removeEmptyVersion(root, ref) } }
 }

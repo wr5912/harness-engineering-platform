@@ -518,8 +518,12 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         const saved = editor?.id ? value.compositions.find((item: CompositionEntry) => item.id === editor.id) : value.compositions.at(-1)
         accept(value); setEditor(null); setRecoveryDraft(null); setConflictDetected(false); select(saved, 'draft', undefined, false)
       } else if (['withdrawComposition', 'deleteComposition'].includes(endpoint)) {
-        accept(value); setSelection(null)
-        setNotice(endpoint === 'withdrawComposition' ? '已下架，新调用已停止；已有记录保留。' : '已删除编排及其源码、文档和发布包；历史运行记录保留。')
+        accept(value)
+        const draft = endpoint === 'withdrawComposition'
+          ? value.compositions.find((item: CompositionEntry) => item.id === payload.compositionId && item.draft) : undefined
+        if (draft) select(draft, 'draft', undefined, false)
+        else setSelection(null)
+        setNotice(endpoint === 'withdrawComposition' ? '已下架并转为当前草稿。' : '已删除编排及其源码、文档和发布包；历史运行记录保留。')
       } else setResult(endpoint === 'dryRunComposition' ? { ...value, previewRevision: payload.revision } : value)
       if (['saveCompositionDraft', 'withdrawComposition', 'deleteComposition'].includes(endpoint)) updates?.invalidate(['mcp'])
     } catch (error) { if (id === actionId.current) setError(`组合操作未完成：${transportDetail(error)}`) }
@@ -660,9 +664,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     ...(entry.published ? [{ value: entry.publishedVersionId ?? 'published', label: '当前发布版本', description: entry.publishedVersionId, group: '已发布' }] : []),
   ] : []
   const viewingDraft = selection?.version === 'draft'
-  const versionStatus = viewingDraft
-    ? entry?.published ? '正在查看草稿 · 已有发布版本' : '草稿尚未发布'
-    : '当前版本已发布'
+  const versionStatus = viewingDraft ? '草稿尚未发布' : '当前版本已发布'
   const published = entry?.published
   const service = data?.publishedService
   const serviceHasTool = published && service?.tools?.names?.includes(published.toolName)
@@ -709,11 +711,11 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         <h2>{editor ? (editor.id ? '编辑草稿' : '新建编排') : config?.title ?? '工具组合编排'}</h2>
         {!editor && config && <>
           <SearchSelect className="harness-composition-version" label="编排版本" value={selection?.version === 'draft' ? 'draft' : selection?.versionId ?? entry?.publishedVersionId ?? 'published'} options={versionOptions} disabled={busy} onChange={value => select(entry!, value === 'draft' ? 'draft' : 'published', value === 'draft' || value === 'published' ? undefined : value, false)}/>
-          {entry && (entry.draft || entry.published) && <button type="button" disabled={busy || hiddenEditor} onClick={() => { setEditor({ id: entry.id, revision: data.revision, value: { ...(entry.draft ?? config) } }); setResult(null); setError('') }}>{entry.draft ? '继续编辑草稿' : '编辑'}</button>}
+          {entry?.draft && viewingDraft && <button type="button" disabled={busy || hiddenEditor} onClick={() => { setEditor({ id: entry.id, revision: data.revision, value: { ...config } }); setResult(null); setError('') }}>继续编辑草稿</button>}
           <Menu open={moreOpen} onClose={() => setMoreOpen(false)} portal align="end" anchor={<button ref={moreRef} type="button" aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>更多</button>}>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('config') }}>查看配置</MenuItemButton>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('source') }}>查看编排代码</MenuItemButton>
-            {entry?.published && <MenuItemButton disabled={busy} separatorBefore onSelect={() => { setMoreOpen(false); background('mcp/client/action', () => action('withdrawComposition', { compositionId: entry.id, revision: data.revision })) }}>下架工具</MenuItemButton>}
+            {entry?.published && <MenuItemButton disabled={busy} separatorBefore onSelect={() => { setMoreOpen(false); background('mcp/client/action', () => action('withdrawComposition', { compositionId: entry.id, revision: data.revision })) }}>下架并转为草稿</MenuItemButton>}
             <MenuItemButton disabled={busy} danger onSelect={() => { setMoreOpen(false); if (window.confirm(`删除编排“${config.title}”（${entry?.id}）及其源码、文档和发布包？历史运行记录保留。`)) background('mcp/client/action', () => action('deleteComposition', { compositionId: entry?.id, revision: data.revision })) }}>删除编排</MenuItemButton>
           </Menu>
         </>}
@@ -762,7 +764,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
           </select></label>}</>}
           {missingConnection && <p role="status">请选择所需的 OpenAPI 服务器后保存草稿。</p>}
           <div className="harness-mcp-actions"><button className="harness-primary" disabled={busy || conflict || !mappingValid || missingConnection} type="submit">保存草稿</button><button disabled={busy || !mappingValid} type="button" onClick={() => { setRecoveryDraft(editor); setEditor(null); setNotice('草稿已暂存于当前页面。刷新或关闭前请复制或下载，继续编辑时请手工核对最新目录。') }}>暂存并返回详情</button></div>
-          <p>草稿保存到仓库编排目录；已发布版本继续供 MCP 调用。</p>
+          <p>草稿保存到仓库编排目录，发布后供 MCP 调用。</p>
         </form> : <div className="harness-composition-summary">
           {(dependencyNotice || groupNotice) && <div className="harness-composition-notices">
             {dependencyNotice && <span>{dependencyNotice}</span>}

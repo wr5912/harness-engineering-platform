@@ -1,13 +1,13 @@
-import { chmodSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { createWorkspaceOperation } from '@harness-engineering-platform/hep-context/paths'
-import { assertCurrentPublicationSet, currentCompositionVersion, readCompositions, validatedLegacyContract, type Catalog } from '../../host/hep-mcp/contracts/composition-catalog.ts'
+import { assertCurrentPublicationSet, assertSingleCompositionState, currentCompositionVersion, readCompositions, validatedLegacyContract, type Catalog } from '../../host/hep-mcp/contracts/composition-catalog.ts'
 import { decodeFrozenLfxBundle, flowChildren } from '@harness-engineering-platform/hep-mcp/lfx-bundle'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import type { LfxBundle } from '../../host/hep-mcp/contracts/composition-runtime.ts'
 import { assertFrozenAsset, compositionCatalogPath as catalogPath, frozenBundlePath as assetPath, frozenCompositionSourceDirectory,
   frozenObjectStore as objectStore, frozenSourceLockPath as lockPath, frozenSourceLocks as sourceLocks, frozenStoredObject as storedObject,
-  frozenRetentionPath, frozenVersionRefs, maxTrackedCompositionBytes as maxTrackedBytes, readFrozenObject, readFrozenSourceLock, retainedFrozenFiles,
+  frozenRetentionPath, frozenVersionRefs, maxTrackedCompositionBytes as maxTrackedBytes, obsoleteFrozenCompositionObjects, readFrozenObject, readFrozenSourceLock,
   type FrozenVersionRef, type SourceLock } from '../../host/hep-mcp/contracts/lfx-source-lock.ts'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -99,10 +99,14 @@ function currentFiles(catalog: Catalog) {
   return new Set(frozenVersionRefs(catalog).flatMap(ref => [assetPath(ref), lockPath(ref)]))
 }
 
-function verifyCurrentFiles(files: string[], catalog: Catalog, retained: ReadonlySet<string> = new Set()) {
+function verifyCurrentFiles(data: string, files: string[], catalog: Catalog) {
+  for (const entry of catalog.compositions) assertSingleCompositionState(entry)
+  if (lstatSync(dataPath(data, frozenRetentionPath), { throwIfNoEntry: false })) throw new Error('MCP 编排禁止保留历史制品清单')
   const allowed = currentFiles(catalog)
-  const obsolete = files.find(path => archiveBundlePattern.test(path) && !allowed.has(path) && !retained.has(path))
+  const obsolete = files.find(path => archiveBundlePattern.test(path) && !allowed.has(path))
   if (obsolete) throw new Error(`离线包仅携带当前发布，发现已退役编排制品：${obsolete}`)
+  const [orphan] = obsoleteFrozenCompositionObjects(data, catalog)
+  if (orphan) throw new Error(`外置编排制品已无当前发布引用：${orphan}`)
 }
 
 function stagedCompositionFiles(data: string) {
@@ -114,14 +118,6 @@ function stagedCompositionFiles(data: string) {
   }
   return folders(base).flatMap(id => folders(`${base}/${id}/versions`).flatMap(digest =>
     ['bundle.json', 'bundle.asset.json', 'source.lock.json'].map(file => `${base}/${id}/versions/${digest}/${file}`).filter(path => lstatSync(dataPath(data, path), { throwIfNoEntry: false }))))
-}
-
-function retainedIn(data: string, repository: string, files: ReadonlySet<string>, base?: string) {
-  const read = (path: string) => {
-    const file = dataPath(data, path)
-    return lstatSync(file, { throwIfNoEntry: false })?.isFile() && realpathSync(file) === file ? readFileSync(file) : undefined
-  }
-  return retainedFrozenFiles(files, read, args => run('git', ['-C', repository, ...args]), base)
 }
 
 type FrozenDependencies = Map<string, ReturnType<typeof flowChildren>>
@@ -162,30 +158,15 @@ function* frozenCompositionInputs(data: string, originalDataRoot: string, artifa
 export function verifyFrozenCompositionSources(data: string): void {
   const included = new Set(run('git', ['-C', data, 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(Boolean))
   const files = [...included].filter(path => archiveBundlePattern.test(path) && lstatSync(dataPath(data, path), { throwIfNoEntry: false }))
-  verifyCurrentFiles(files, readCompositions(dataPath(data, catalogPath)).catalog, retainedIn(data, data, included))
+  verifyCurrentFiles(data, files, readCompositions(dataPath(data, catalogPath)).catalog)
   for (const _source of frozenCompositionInputs(data, data, undefined, included)) {
     // 早于准备阶段核对源制品，不改写工作树。
   }
 }
 
 /** 使用冻结快照中的锁，在编译扩展前物化源制品，清洁检出保留原样。 */
-export function materializeFrozenCompositionSources(data: string, originalDataRoot: string, artifacts?: string, base?: string): void {
-  const receipt = dataPath(data, frozenRetentionPath)
-  if (lstatSync(receipt, { throwIfNoEntry: false })) {
-    if (realpathSync(data) === realpathSync(originalDataRoot)) throw new Error('历史编排只在独立打包副本中筛除')
-    const files = stagedCompositionFiles(data)
-    const catalog = readCompositions(dataPath(data, catalogPath)).catalog
-    const retained = retainedIn(data, originalDataRoot, new Set([...files, frozenRetentionPath]), base)
-    verifyCurrentFiles(files, catalog, retained)
-    const current = currentFiles(catalog)
-    for (const path of retained) {
-      if (current.has(path)) continue
-      const file = dataPath(data, path), directory = dirname(file)
-      unlinkSync(file)
-      if (!readdirSync(directory).length) rmdirSync(directory)
-    }
-    unlinkSync(receipt)
-  }
+export function materializeFrozenCompositionSources(data: string, originalDataRoot: string, artifacts?: string): void {
+  verifyCurrentFiles(data, stagedCompositionFiles(data), readCompositions(dataPath(data, catalogPath)).catalog)
   const stagedStore = objectStore(data)
   for (const { target, source, asset, mode } of frozenCompositionInputs(data, originalDataRoot, artifacts)) {
     if (source !== target) {
@@ -212,7 +193,7 @@ function archiveLargeAsset(staging: string, source: string, asset: FrozenComposi
 export function publishFrozenCompositions(staging: string): FrozenCompositionAsset[] {
   const data = join(staging, bundlePaths.data)
   const { catalog } = readCompositions(dataPath(data, catalogPath))
-  verifyCurrentFiles(stagedCompositionFiles(data), catalog)
+  verifyCurrentFiles(data, stagedCompositionFiles(data), catalog)
   const locks = sourceLocks(data, catalog)
   verifyLegacyContracts(catalog)
   const targets = new Map<string, FrozenVersionRef>()
@@ -273,7 +254,7 @@ export function inspectFrozenCompositions(bundleRoot: string, manifest: Manifest
   if (!manifest.data) return []
   const data = join(bundleRoot, bundlePaths.data)
   const { catalog } = readCompositions(dataPath(data, catalogPath))
-  verifyCurrentFiles(manifest.files.filter(file => file.path.startsWith(bundlePaths.data + '/')).map(file => file.path.slice(bundlePaths.data.length + 1)), catalog)
+  verifyCurrentFiles(data, manifest.files.filter(file => file.path.startsWith(bundlePaths.data + '/')).map(file => file.path.slice(bundlePaths.data.length + 1)), catalog)
   const locks = sourceLocks(data, catalog)
   verifyLegacyContracts(catalog)
   verifySourceLocks(bundleRoot, manifest.files, locks)

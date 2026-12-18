@@ -1,13 +1,14 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { validateLfxFlow } from '../../packages/host/hep-mcp/contracts/lfx-bundle.ts'
-import { readCompositions, type Catalog, type CompositionConfig, type CompositionEntry } from '../../packages/host/hep-mcp/contracts/composition-catalog.ts'
+import { assertSingleCompositionState, readCompositions, type Catalog, type CompositionConfig, type CompositionEntry } from '../../packages/host/hep-mcp/contracts/composition-catalog.ts'
 import { validateCompositionContract } from '../../packages/host/hep-mcp/contracts/composition-contract.ts'
 import { lfxBundleDependencies, loadFrozenLfxBundle } from '../../packages/host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { lfxDigest } from '../../packages/host/hep-mcp/contracts/lfx-bundle-digest.ts'
 import type { LfxBundle } from '../../packages/host/hep-mcp/contracts/composition-runtime.ts'
-import { compositionCatalogPath, frozenBundlePath, frozenSourceLockPath, frozenVersionRefs, retainedFrozenFiles } from '../../packages/host/hep-mcp/contracts/lfx-source-lock.ts'
+import { compositionCatalogPath, frozenBundlePath, frozenRetentionPath, frozenSourceLockPath, frozenVersionRefs, obsoleteFrozenCompositionObjects } from '../../packages/host/hep-mcp/contracts/lfx-source-lock.ts'
 import { lfxDraftFlowPath } from '../../packages/host/hep-mcp/contracts/lfx-python-path.ts'
 import { readLfxPythonSources, validateLfxPythonBundle } from '../../packages/host/hep-mcp/contracts/lfx-python-assets.ts'
 import type { Check, Context, Finding } from './types.mts'
@@ -23,9 +24,23 @@ function assertFrozenDependencies(bundle: LfxBundle, config: CompositionConfig, 
   }
 }
 
-function checkPublishedEntry(root: string, entry: CompositionEntry, catalog: Catalog, python: string | undefined): Finding[] {
+function assertMatchingPublishedSource(bundle: LfxBundle, workflow: string, read: Context['read']) {
+  const directory = `mcp/compositions/${workflow}`
+  const source = read(`${directory}/flow.json`)
+  if (!source) return
+  const flow = validateLfxFlow(JSON.parse(source.toString('utf8')))
+  const { modules, resources } = readLfxPythonSources(flow, directory, read)
+  if (!isDeepStrictEqual(flow, bundle.flow) || !isDeepStrictEqual(modules, bundle.modules)
+    || !isDeepStrictEqual(resources ?? {}, bundle.resources ?? {})) {
+    throw new Error('已发布编排的工作树源码与当前冻结包不一致，编辑前须下架转为草稿')
+  }
+}
+
+function checkPublishedEntry(root: string, entry: CompositionEntry, catalog: Catalog, read: Context['read'], python: string | undefined): Finding[] {
   const path = `mcp/compositions/${entry.id}/composition.json`
   const findings: Finding[] = []
+  try { assertSingleCompositionState(entry) }
+  catch (error) { findings.push({ path, message: (error as Error).message }) }
   try {
     const config = entry.published
     if (config?.engine !== 'lfx') return findings
@@ -34,23 +49,30 @@ function checkPublishedEntry(root: string, entry: CompositionEntry, catalog: Cat
     if (bundle.schemaVersion !== 2) throw new Error('当前发布制品必须冻结 Python 源码及输入输出合同')
     validateLfxPythonBundle(bundle, program, python)
     assertFrozenDependencies(bundle, config, catalog)
+    assertMatchingPublishedSource(bundle, config.workflow!, read)
   } catch (error) {
     findings.push({ path, message: error instanceof Error ? error.message : String(error) })
   }
   return findings
 }
 
-function checkPublished(root: string, files: Set<string>, read: Context['read'], git: Context['git'], python: string | undefined): Finding[] {
+function checkPublished(root: string, files: Set<string>, read: Context['read'], python: string | undefined): Finding[] {
   if (!files.has(compositionCatalogPath)) return []
   try {
     const { catalog } = readCompositions(join(root, compositionCatalogPath))
     const versions = frozenVersionRefs(catalog)
     const allowed = new Set(versions.flatMap(ref => [frozenBundlePath(ref), frozenSourceLockPath(ref)]))
-    for (const path of retainedFrozenFiles(files, read, git)) allowed.add(path)
+    const currentFlows = new Set(catalog.compositions.flatMap(entry => [entry.draft, entry.published].flatMap(config =>
+      config?.engine === 'lfx' && config.workflow ? [`mcp/compositions/${config.workflow}/flow.json`] : [])))
     const findings: Finding[] = [...files].filter(path => /^mcp\/compositions\/[^/]+\/versions\//.test(path) && !allowed.has(path)
       && lstatSync(join(root, path), { throwIfNoEntry: false }))
-      .map(path => ({ path, message: 'LFX 制品缺少固定版本来源登记，须核对历史引用' }))
-    return [...findings, ...catalog.compositions.flatMap(entry => checkPublishedEntry(root, entry, catalog, python))]
+      .map(path => ({ path, message: '编排仅保留当前发布制品，须清理历史包和来源锁' }))
+    for (const path of files) {
+      if (lfxDraftFlowPath.test(path) && !currentFlows.has(path) && read(path)) findings.push({ path, message: '流程源码须归属已登记的当前草稿或当前发布' })
+    }
+    if (files.has(frozenRetentionPath)) findings.push({ path: frozenRetentionPath, message: '编排禁止保留历史制品留存清单' })
+    for (const path of obsoleteFrozenCompositionObjects(root, catalog)) findings.push({ path, message: '外置编排制品已无当前发布引用' })
+    return [...findings, ...catalog.compositions.flatMap(entry => checkPublishedEntry(root, entry, catalog, read, python))]
   } catch (error) {
     return [{ path: compositionCatalogPath, message: error instanceof Error ? error.message : String(error) }]
   }
@@ -72,7 +94,7 @@ function checkDraftBinding(path: string, read: Context['read']): Finding[] {
 
 export const lfxPythonCheck: Check = {
   id: 'C-LFX-01', scope: 'files', mode: 'block', points: ['L'],
-  run({ root, allFiles, read, git }) {
+  run({ root, allFiles, read }) {
     const files = new Set(allFiles)
     const readSource = (path: string) => files.has(path) ? read(path) : undefined
     const python = process.env.HEP_LFX_PYTHON ?? process.env.HEP_PYTHON
@@ -93,6 +115,6 @@ export const lfxPythonCheck: Check = {
       }
     })
     const bindings = allFiles.filter(path => /^mcp\/tests\/bindings\/[^/]+\.json$/.test(path)).flatMap(path => checkDraftBinding(path, readSource))
-    return [...drafts, ...bindings, ...checkPublished(root, files, read, git, python)]
+    return [...drafts, ...bindings, ...checkPublished(root, files, readSource, python)]
   },
 }

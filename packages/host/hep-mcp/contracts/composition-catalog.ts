@@ -62,8 +62,8 @@ export function compositionVersionId(config: CompositionConfig) {
 
 function compositionVersionRecord(catalog: Catalog, compositionId: string, versionId: string): CompositionVersion {
   if (typeof versionId !== 'string' || !/^[a-f0-9]{64}$/.test(versionId)) throw new Error('固定发布版本 ID 无效')
-  const version = catalog.compositions.find(entry => entry.id === compositionId)?.versions?.find(item => item.versionId === versionId)
-  if (!version) throw new Error(`编排 ${compositionId} 不存在所选固定发布版本`)
+  const version = currentCompositionVersion(catalog.compositions.find(entry => entry.id === compositionId), versionId)
+  if (!version) throw new Error(`编排 ${compositionId} 未发布所选版本，请重新读取当前发布`)
   return version
 }
 
@@ -73,9 +73,7 @@ export function versionConfig(catalog: Catalog, compositionId: string, versionId
 
 export function findCompositionVersion(catalog: Catalog, config: CompositionConfig): CompositionVersion | undefined {
   const versionId = compositionVersionId(config)
-  const entry = catalog.compositions.find(item => item.published === config || item.versions?.some(version => version.config === config))
-  if (entry) return entry.versions?.find(version => version.versionId === versionId)
-  const matches = catalog.compositions.flatMap(item => item.versions?.filter(version => version.versionId === versionId) ?? [])
+  const matches = catalog.compositions.map(item => currentCompositionVersion(item, versionId)).filter(item => item !== undefined)
   return matches.length === 1 ? matches[0] : undefined
 }
 
@@ -104,7 +102,7 @@ export function publishCompositionVersion(entry: CompositionEntry, config: Compo
   if (isReservedCompositionToolName(config.toolName)) throw new Error('编排工具名为平台保留名称，请修改后发布')
   const versionId = compositionVersionId(config)
   const publishedAt = new Date().toISOString()
-  const previous = entry.versions?.find(item => item.versionId === versionId)
+  const previous = currentCompositionVersion(entry, versionId)
   const version: CompositionVersion = previous ?? { versionId, publishedAt, config: compositionConfig(config) }
   if (version.implementationDigest && implementationDigest && version.implementationDigest !== implementationDigest) throw new Error('固定版本实现不可替换，请重新发布新版本')
   if (legacyContract) {
@@ -117,8 +115,7 @@ export function publishCompositionVersion(entry: CompositionEntry, config: Compo
     assertVersionReadProof(version, readProof)
     if (!previous) version.readProof = readProof
   }
-  entry.versions ??= []
-  if (!previous) entry.versions.push(version)
+  entry.versions = [version]
   entry.published = { ...version.config, publishedAt: version.publishedAt }
   entry.publishedVersionId = versionId
   delete entry.draft
@@ -151,6 +148,20 @@ function validateCatalog(catalog: Catalog) {
     if (!entry || typeof entry.id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(entry.id) || ids.has(entry.id) || (!entry.draft && !entry.published && !entry.versions?.length)) throw new Error('编排 ID 无效、重复或缺少配置')
     ids.add(entry.id)
     validateEntry(entry, names)
+  }
+}
+
+const compositionFields = new Set(['id', 'draft', 'published', 'publishedVersionId', 'versions'])
+
+export function assertSingleCompositionState(entry: CompositionEntry): void {
+  if (Object.keys(entry).some(key => !compositionFields.has(key))) {
+    throw new Error(`编排 ${entry.id} 的登记只允许当前状态字段`)
+  }
+  if (Boolean(entry.draft) === Boolean(entry.published)) {
+    throw new Error(`编排 ${entry.id} 必须只保存当前草稿或当前发布`)
+  }
+  if ((entry.versions?.length ?? 0) !== Number(Boolean(entry.published)) || (entry.draft && entry.draft.flowDigest !== undefined)) {
+    throw new Error(`编排 ${entry.id} 只能登记当前发布版本，须清理历史版本记录`)
   }
 }
 
@@ -256,22 +267,14 @@ function assertRetainedVersion(version: CompositionVersion, retained: Compositio
     || JSON.stringify(retained.readProof) !== JSON.stringify(version.readProof)) throw new Error('当前发布的实现和合同不可就地修改')
 }
 
-function assertVersionHistory(previous: Catalog, catalog: Catalog): void {
+function assertPublicationIntegrity(previous: Catalog, catalog: Catalog): void {
   const previousById = new Map(previous.compositions.map(entry => [entry.id, entry]))
-  const currentById = new Map(catalog.compositions.map(entry => [entry.id, entry]))
-  for (const entry of previous.compositions) {
-    const retained = currentById.get(entry.id)?.versions ?? []
-    for (const version of entry.versions ?? []) {
-      const record = retained.find(item => item.versionId === version.versionId)
-      if (!record) throw new Error('已发布组合版本不可移除')
-      assertRetainedVersion(version, record)
-    }
-  }
   for (const entry of catalog.compositions) {
-    for (const version of entry.versions ?? []) {
-      const existing = previousById.get(entry.id)?.versions?.find(item => item.versionId === version.versionId)
-      if (existing?.legacyContract === undefined) validatedLegacyContract(version)
-    }
+    const version = currentCompositionVersion(entry)
+    if (!version) continue
+    const existing = currentCompositionVersion(previousById.get(entry.id), version.versionId)
+    if (existing) assertRetainedVersion(existing, version)
+    if (existing?.legacyContract === undefined) validatedLegacyContract(version)
   }
 }
 
@@ -331,7 +334,8 @@ export function writeCompositions(file: string, catalog: Catalog, expectedRevisi
   const previous = readCompositions(file)
   if (previous.revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试；当前草稿未覆盖')
   validateCatalog(catalog)
-  assertVersionHistory(previous.catalog, catalog)
+  for (const entry of catalog.compositions) assertSingleCompositionState(entry)
+  assertPublicationIntegrity(previous.catalog, catalog)
   mkdirSync(dirname(file), { recursive: true })
   const lock = `${file}.lock`, descriptor = openSync(lock, 'wx')
   try {
@@ -373,6 +377,7 @@ export function assertPublishedDependencies(catalog: Catalog, config: Compositio
 export function assertCurrentPublicationSet(catalog: Catalog, dependencies: Dependencies) {
   validateCatalog(catalog)
   for (const entry of catalog.compositions) {
+    assertSingleCompositionState(entry)
     if (entry.published) assertPublishedDependencies(catalog, entry.published, new Set([`${entry.id}:${entry.publishedVersionId}`]), dependencies)
   }
 }

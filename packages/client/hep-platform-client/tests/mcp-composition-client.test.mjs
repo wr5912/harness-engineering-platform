@@ -10,13 +10,15 @@ const compiled = (await build({ entryPoints: [new URL('../src/mcp/client.tsx', i
 const oldId = 'a'.repeat(64), currentId = 'b'.repeat(64)
 const oldConfig = { toolName: 'find_asset', title: '旧发布标题', description: '旧版说明', connectionId: 'source-one' }
 const currentConfig = { ...oldConfig, title: '当前发布标题', description: '当前说明' }
+const primaryDraft = { id: 'composition-one', draft: { ...currentConfig, title: '当前草稿标题' }, graphs: { draft: { nodes: [], edges: [] } } }
+const primaryDraftRoute = { page: 'mcp', tab: 'composition', composition_id: primaryDraft.id, version: 'draft' }
 
-function workbench(initialTarget = { page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: oldId }, { execute, action, readCatalog, source, queryExecution, readRun, confirm = () => true, storage = new Map(), extraCompositions = [], publishedService, narrow = false } = {}) {
+function workbench(initialTarget = { page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: oldId }, { execute, action, readCatalog, source, queryExecution, readRun, confirm = () => true, storage = new Map(), extraCompositions = [], primary, publishedService, narrow = false } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], navigations = [], copied = []
   let cursor, effects, changed, tree, listener
   let catalog = { revision: 'r1', connections: [{ kind: 'openapi', id: 'source-one' }], extension: null, publishedService,
-    compositions: [{ id: 'composition-one', published: { ...currentConfig, publishedAt: '2026-10-20T00:00:00Z' }, publishedVersionId: currentId,
-      versions: [{ versionId: oldId, config: oldConfig, publishedAt: '2026-10-19T00:00:00Z' }, { versionId: currentId, config: currentConfig, publishedAt: '2026-10-20T00:00:00Z' }],
+    compositions: [primary ?? { id: 'composition-one', published: { ...currentConfig, publishedAt: '2026-10-20T00:00:00Z' }, publishedVersionId: currentId,
+      versions: [{ versionId: currentId, config: currentConfig, publishedAt: '2026-10-20T00:00:00Z' }],
       graphs: { published: { nodes: [], edges: [] } } }, ...extraCompositions] }
   const react = { ...require('react'),
     useState(initial) { const at = cursor++; if (!(at in states)) states[at] = typeof initial === 'function' ? initial() : initial
@@ -45,7 +47,7 @@ function workbench(initialTarget = { page: 'mcp', tab: 'composition', compositio
       if (endpoint === 'mcp/compositionSource' && source) return source(payload)
       if (endpoint === 'mcp/compositionExecution') return queryExecution ? queryExecution(payload) : { ok: false, error: { code: 'not_found', message: '未找到原执行回执' } }
       if (endpoint === 'mcp/compositionRun' && readRun) return readRun(payload)
-      if (action && ['mcp/dryRunComposition', 'mcp/publishComposition', 'mcp/executeComposition', 'mcp/deleteComposition'].includes(endpoint)) return action(endpoint, payload)
+      if (action && ['mcp/dryRunComposition', 'mcp/publishComposition', 'mcp/executeComposition', 'mcp/withdrawComposition', 'mcp/deleteComposition'].includes(endpoint)) return action(endpoint, payload)
       if (endpoint === 'mcp/saveCompositionDraft') {
         if (payload.revision !== catalog.revision) return { ok: false, error: { message: '编排目录已变化，请刷新后重试' } }
         catalog = { ...catalog, revision: 'r3', compositions: catalog.compositions.map(entry => entry.id === payload.compositionId ? { ...entry, draft: payload.draft } : entry) }
@@ -177,36 +179,24 @@ test('只有旧发布记录的编排退出桌面和移动列表', async () => {
   }
 })
 
-test('草稿深链显示当前发布状态和版本 ID，并可切换到发布版本', async () => {
-  const draftRoute = id => ({ page: 'mcp', tab: 'composition', composition_id: id, version: 'draft' })
-  const draft = { ...currentConfig, title: '待编辑草稿', toolName: 'find_asset_draft' }
-  const ui = workbench(draftRoute('with-release'), {
-    extraCompositions: [
-      { id: 'with-release', draft, published: currentConfig, publishedVersionId: currentId, versions: [{ versionId: currentId, config: currentConfig }] },
-      { id: 'draft-only', draft: { ...draft, connectionId: 'not-registered' } },
-    ],
+test('下架成功后进入唯一草稿，草稿状态没有发布版本选项', async () => {
+  const ui = workbench({ ...primaryDraftRoute, version: 'published', version_id: currentId }, {
+    action(endpoint, payload) {
+      assert.equal(endpoint, 'mcp/withdrawComposition')
+      assert.equal(payload.compositionId, primaryDraft.id)
+      return { ok: true, value: { revision: 'r2', compositions: [primaryDraft], connections: [], extension: null } }
+    },
   })
   await ui.settle()
-  assert.match(ui.text(), /正在查看草稿 · 已有发布版本/)
-  assert.doesNotMatch(ui.text(), /草稿尚未发布/)
-  const drawer = ui.nodes().find(node => node.props?.title === '编排资料')
-  assert.match(ui.text(drawer), new RegExp(`当前发布版本 ID${currentId}`))
-  const versions = ui.nodes().find(node => node.props?.label === '编排版本')
-  assert.equal(versions.props.value, 'draft')
-  assert.equal(versions.props.options.find(option => option.value === 'draft').label, '草稿')
-  versions.props.onChange(currentId)
-  await ui.settle()
-  assert.equal(ui.navigations.at(-1).version_id, currentId)
   assert.match(ui.text(), /当前版本已发布/)
-
-  ui.setTarget(draftRoute('draft-only'))
+  assert.equal(ui.button('继续编辑草稿'), undefined)
+  ui.menuItem('下架并转为草稿').props.onSelect()
   await ui.settle()
+  assert.deepEqual({ ...ui.navigations.at(-1) }, primaryDraftRoute)
   assert.match(ui.text(), /草稿尚未发布/)
-  assert.match(ui.text(), /发布后可加入分组/)
-  assert.doesNotMatch(ui.text(), /当前发布版本 ID/)
-  const notices = ui.nodes().find(node => node.props?.className === 'harness-composition-notices')
-  assert.equal(ui.text(notices), '依赖连接未接入')
-  assert.equal(ui.button('实际执行组合工具').props.disabled, true)
+  assert.ok(ui.button('继续编辑草稿'))
+  const versions = ui.nodes().find(node => node.props?.label === '编排版本')
+  assert.deepEqual(Array.from(versions.props.options, item => item.value), ['draft'])
 })
 
 test('工作流测试填入当前版本的完整参数模板，dry 只提交已填写的内容', async () => {
@@ -301,14 +291,13 @@ test('编排资料用当前发布工具和已保存分组展示运行查询绑�
 })
 
 test('组合目录冲突后保留草稿，读取最新并手工重应用再保存', async () => {
-  const ui = workbench({ page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: currentId })
+  const ui = workbench(primaryDraftRoute, { primary: primaryDraft })
   await ui.settle()
-  ui.button('编辑').props.onClick(); ui.render()
+  ui.button('继续编辑草稿').props.onClick(); ui.render()
   const title = () => ui.nodes().find(node => node.type === 'input' && node.props.value?.includes('标题'))
   title().props.onChange({ target: { value: '我的草稿标题' } }); ui.render()
   const latest = { revision: 'r2', connections: [{ kind: 'openapi', id: 'source-one' }], extension: null,
-    compositions: [{ id: 'composition-one', draft: { ...currentConfig, title: '另一会话标题' }, published: currentConfig,
-      publishedVersionId: currentId, versions: [{ versionId: oldId, config: oldConfig }, { versionId: currentId, config: currentConfig }], graphs: { draft: { nodes: [], edges: [] }, published: { nodes: [], edges: [] } } }] }
+    compositions: [{ ...primaryDraft, draft: { ...currentConfig, title: '另一会话标题' } }] }
   ui.externalUpdate(latest); await ui.settle()
   assert.match(ui.text(), /编排目录版本冲突/)
   ui.button('复制本地草稿').props.onClick(); await new Promise(setImmediate)
@@ -323,14 +312,13 @@ test('组合目录冲突后保留草稿，读取最新并手工重应用再保�
   assert.match(ui.text(), /手工合并后的标题/)
 })
 
-test('编排下架并移除草稿时仍能取回正在编辑的内容', async () => {
-  const id = 'composition-one'
-  const ui = workbench({ page: 'mcp', tab: 'composition', composition_id: id, version: 'published', version_id: currentId })
+test('编排草稿被另一会话移除时仍能取回正在编辑的内容', async () => {
+  const ui = workbench(primaryDraftRoute, { primary: primaryDraft })
   await ui.settle()
-  ui.button('编辑').props.onClick(); ui.render()
+  ui.button('继续编辑草稿').props.onClick(); ui.render()
   ui.nodes().find(node => node.type === 'input' && node.props.value?.includes('标题')).props.onChange({ target: { value: '待保存标题' } }); ui.render()
   ui.externalUpdate({ revision: 'r2', connections: [], extension: null,
-    compositions: [{ id, versions: [{ versionId: currentId, config: currentConfig }] }] })
+    compositions: [] })
   await ui.settle()
   ui.button('以最新版本继续编辑').props.onClick(); ui.render()
   assert.match(ui.text(), /原编排已不存在/)
@@ -412,7 +400,9 @@ test('节点与测试面板默认收起，布局及全屏切换保留选择和�
   assert.equal(panel('编排节点详情').props.open, false)
   ui.setActive(true)
   assert.equal(input().props.value, 'retained-host')
-  ui.button('编辑').props.onClick(); ui.render()
+  ui.externalUpdate({ revision: 'r2', connections: [{ kind: 'openapi', id: 'source-one' }], extension: null, compositions: [primaryDraft] })
+  ui.setTarget(primaryDraftRoute); await ui.settle()
+  ui.button('继续编辑草稿').props.onClick(); ui.render()
   const title = () => ui.nodes().find(node => node.type === 'input' && node.props.value?.includes('标题'))
   title().props.onChange({ target: { value: '保留的草稿标题' } }); ui.render()
   ui.button('全屏').props.onClick(); ui.render()

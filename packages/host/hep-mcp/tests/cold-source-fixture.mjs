@@ -22,7 +22,7 @@ export function coldMcpPackage(t, contracts) {
   const mcp = join(root, 'packages/host/hep-mcp')
   const context = join(root, 'packages/host/hep-context')
   stageContracts(new URL('../package.json', import.meta.url), mcp, contracts)
-  stageContracts(new URL('../../hep-context/package.json', import.meta.url), context, ['mcp-group-reference'])
+  stageContracts(new URL('../../hep-context/package.json', import.meta.url), context, ['mcp-group-reference', 'paths'])
   assert.equal(existsSync(join(root, 'node_modules')), false)
   return mcp
 }

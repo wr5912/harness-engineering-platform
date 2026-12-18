@@ -6,7 +6,7 @@ function coldCatalogPackage(t) {
   return coldMcpPackage(t, ['composition-catalog', 'composition-config', 'composition-contract', 'composition-queries', 'connections', 'json-canonical'])
 }
 
-test('H03 冷目录读取 v1 及固定版本，v2 保留原索引路径与摘要输入字节', t => {
+test('H03 冷目录读取已有编排，写入时只接受一份当前状态', t => {
   const root = coldCatalogPackage(t)
   execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict'
@@ -14,7 +14,7 @@ test('H03 冷目录读取 v1 及固定版本，v2 保留原索引路径与摘要
     import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
     import * as catalog from '@harness-engineering-platform/hep-mcp/composition-catalog'
     assert.equal(catalog, await import('./contracts/composition-catalog.ts'))
-    const { compositionVersionId, createCompositionReader, readCompositions, versionConfig, writeCompositions } = catalog
+    const { compositionVersionId, createCompositionReader, publishCompositionVersion, readCompositions, versionConfig, writeCompositions } = catalog
     const digest = (...parts) => createHash('sha256').update(parts.join(String.fromCharCode(0))).digest('hex')
     const config = { toolName: 'read_fixture', title: '只读样例', description: '', connectionId: 'fixture' }
     const original = { id: 'fixture', published: { ...config, publishedAt: '2026-01-01T00:00:00.000Z' } }
@@ -45,19 +45,29 @@ test('H03 冷目录读取 v1 及固定版本，v2 保留原索引路径与摘要
     assert.equal(read(), before)
     assert.equal(before.revision, digest(text, path, oldAsset))
     assert.equal(before.byName.get(config.toolName), before.byId.get('fixture'))
-    assert.deepEqual(before.byId.get('fixture').versions.map(version => version.versionId), [versionId])
     assert.throws(() => versionConfig(before.catalog, 'fixture', retiredId), /重新读取当前发布/)
     assert.equal(readFileSync(path, 'utf8'), oldAsset)
     const changed = structuredClone(before.catalog)
-    changed.compositions[0].draft = { ...config, description: '新草稿' }
+    const entry = changed.compositions[0]
+    assert.throws(() => writeCompositions('catalog-v2.json', changed, before.revision), /清理历史版本记录/)
+    entry.draft = { ...config, description: '新草稿' }
+    assert.throws(() => writeCompositions('catalog-v2.json', changed, before.revision), /只保存当前草稿或当前发布/)
+    delete entry.published
+    delete entry.publishedVersionId
+    delete entry.versions
     const { revision: updated } = writeCompositions('catalog-v2.json', changed, before.revision)
     const newAsset = JSON.stringify(changed.compositions[0], null, 2) + '\\n'
     assert.equal(readFileSync('catalog-v2.json', 'utf8'), text)
     assert.equal(readFileSync(path, 'utf8'), newAsset)
     assert.equal(updated, digest(text, path, newAsset))
     assert.equal(read().revision, updated)
-    assert.deepEqual(versionConfig(read().catalog, 'fixture', versionId), config)
+    assert.throws(() => versionConfig(read().catalog, 'fixture', versionId), /重新读取当前发布/)
     assert.throws(() => writeCompositions('catalog-v2.json', before.catalog, before.revision), /当前草稿未覆盖/)
+    publishCompositionVersion(entry, entry.draft)
+    writeCompositions('catalog-v2.json', changed, updated)
+    const released = read().byId.get('fixture')
+    assert.equal(released.draft, undefined)
+    assert.deepEqual(released.versions.map(record => record.versionId), [released.publishedVersionId])
   `], { cwd: root })
 })
 
@@ -72,7 +82,7 @@ test('新增 v2 资产写入失败时恢复已替换的原版，保留真正的�
     const index = JSON.stringify({ schema_version: '2.0', compositions: [{ id: 'first', path }] })
     const bytes = JSON.stringify({ id: 'first', draft: config })
     mkdirSync('compositions/first', { recursive: true })
-    mkdirSync('compositions/second/composition.json.tmp', { recursive: true })
+    mkdirSync('compositions/second/composition.json', { recursive: true })
     writeFileSync('catalog.json', index)
     writeFileSync(path, bytes)
     const { catalog, revision } = readCompositions('catalog.json')
@@ -82,6 +92,6 @@ test('新增 v2 资产写入失败时恢复已替换的原版，保留真正的�
     assert.equal(readFileSync('catalog.json', 'utf8'), index)
     assert.equal(readFileSync(path, 'utf8'), bytes)
     assert.equal(existsSync('catalog.json.lock'), false)
-    assert.equal(existsSync('compositions/second/composition.json'), false)
+    assert.equal(existsSync('compositions/second/composition.json'), true)
   `], { cwd: root })
 })
