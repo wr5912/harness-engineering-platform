@@ -28,11 +28,12 @@ async function qualityInventory(repository: string, signal: AbortSignal): Promis
   const repo = report?.repositories?.[0], check = repo?.checks?.[0], source = repo?.source
   if (report?.schema_version !== 1 || report.repositories.length !== 1 || repo?.root !== repository
     || check?.id !== 'C-REV-01' || !['pass', 'fail'].includes(check.status)
-    || !Array.isArray(check.inventory?.unexemptedFindings) || typeof source?.dirty !== 'boolean'
+    || !Array.isArray(check.inventory?.unexemptedFindings) || !Array.isArray(check.accepted) || typeof source?.dirty !== 'boolean'
     || !/^[a-f0-9]{64}$/u.test(source.worktreeSha256 ?? '') || repo.changedBaseline !== false) {
     throw new RpcError('quality_unavailable', '当前业务工作树未完成源码盘点，请核对 Git 状态及检查工具依赖')
   }
-  return { source, status: check.status, findings: check.inventory.unexemptedFindings }
+  const findings = [...check.inventory.unexemptedFindings, ...check.accepted]
+  return { source, status: check.status, findings }
 }
 
 function agentFindings(findings: Finding[], prefix: string) {

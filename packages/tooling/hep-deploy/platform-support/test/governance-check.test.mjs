@@ -357,10 +357,16 @@ test('管理助手的质量回执只报告所选智能体并保持业务检查�
   assert.equal(report.findings[0].path, 'report.ts')
   assert.ok(report.findings[0].line)
   assert.doesNotMatch(JSON.stringify(report.findings), /bravo|other\.ts/)
+  const expires = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+  write('.hep/check-exemptions.yaml', JSON.stringify(['agents/alpha/report.ts', 'agents/bravo/other.ts']
+    .map(path => ({ id: 'C-REV-01', path, reason: '验收回执仍须报告限期豁免的重复源码', expires }))))
+  const waived = await businessQuality(root, 'alpha', { offset: 0 }, signal)
+  assert.deepEqual(waived.findings, report.findings)
+  assert.deepEqual(waived.counts, report.counts)
   assert.equal(readFileSync(join(root, '.hep/ratchet.json'), 'utf8'), baseline)
   write('agents/alpha/report.ts', source.replace('row.value.length', 'row.value.length + 1'))
   await assert.rejects(businessQuality(root, 'alpha', {
-    offset: 24, expectedWorktree: report.source.worktree_sha256,
+    offset: 24, expectedWorktree: waived.source.worktree_sha256,
   }, signal), /业务工作树已变化/)
 })
 
