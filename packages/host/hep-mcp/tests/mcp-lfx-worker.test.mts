@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { lfxWorkflow } from '../src/lfx-runtime.ts'
@@ -36,7 +36,7 @@ if (!skip) {
   for (const file of ['server.py', 'hep_lfx.py']) copyFileSync(join(directory, file), join(resources, file))
   legacyServer = join(selected, lfxHistoricalRuntimePath, 'server.py')
   mkdirSync(dirname(legacyServer), { recursive: true })
-  symlinkSync('../../../' + lfxRuntimeResourcePath + '/server.py', legacyServer)
+  symlinkSync(relative(dirname(legacyServer), join(resources, 'server.py')), legacyServer)
   process.env.HEP_ROOT = selected
 }
 
