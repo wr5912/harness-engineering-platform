@@ -95,44 +95,54 @@ function recordPluginResources(root: string, native: NativeStandalonePaths, file
 }
 
 function verifyModules(root: string, native: NativeStandalonePaths, pending: string[]) {
-  const visited = new Set<string>(), ids = new Set<string>(), files = new Set<string>()
+  const visited = new Set<string>(), ids = new Set<string>(), files = new Set<string>(), names = new Set<string>()
   while (pending.length) {
     const file = pending.pop()!
     if (visited.has(file)) continue
     visited.add(file)
     files.add(file)
     for (const entry of enabledEntries(readPatch(root, file))) {
+      if (typeof entry.name === 'string') names.add(entry.name)
       recordPreset(entry, file, ids)
       verifyEntryFiles(root, native, file, entry, pending, files)
       recordPluginResources(root, native, file, entry, files)
     }
   }
-  return { ids, files }
+  return { ids, files, names }
 }
 
 function verifyExternalBundles(root: string, native: NativeStandalonePaths, names: string[], dependencies: Entry, local: string) {
   if (new Set(names).size !== names.length || names.some(name => typeof name !== 'string' || !name)) {
     throw Error('原生 Profile Bundle 不得重复注册或缺少有效名称')
   }
+  const patches: string[] = []
   for (const name of names) {
     if (bundlesFromDsh.has(name) || name === local) continue
     if (!pinnedGitHub.test(dependencies[name] ?? '')) throw Error('外部 Bundle 须固定 Git 提交：' + name)
-    assertCandidatePath(root, join(native.plugins, name, 'package.json'))
+    const directory = join(native.plugins, name)
+    const manifest = JSON.parse(readFileSync(assertCandidatePath(root, join(directory, 'package.json')), 'utf8'))
+    const entry = manifest.dsh?.bundle?.patch
+    if (typeof entry === 'string') {
+      const patch = entry.replace(/^\.\//u, '')
+      assertCandidatePath(join(root, directory), patch)
+      patches.push(join(directory, patch))
+    }
   }
+  return patches
 }
 
 export function validateNativeWiring(root: string, native: NativeStandalonePaths, names: string[], dependencies: Entry, local: string) {
   if (native.home !== 'dsh-home') return
-  verifyExternalBundles(root, native, names, dependencies, local)
+  const externalPatches = verifyExternalBundles(root, native, names, dependencies, local)
   const harness = readHarnessDeclaration(readFileSync(assertCandidatePath(root, 'harness.yaml'), 'utf8'))
   const main = harness.loadable_assets?.preset_id
   const roles = [...Object.keys(harness.model_bindings?.presets ?? {}), ...Object.keys(harness.role_instructions ?? {})]
   const preset = join(native.presets, harness.loadable_assets?.preset_file ?? `${main}/agent.cordis.yml`)
-  const { ids, files } = verifyModules(root, native, [native.profilePatch, native.bundlePatch, preset])
+  const wired = verifyModules(root, native, [native.profilePatch, native.bundlePatch, preset, ...externalPatches])
   for (const id of new Set([main, ...roles])) {
-    if (!ids.has(id)) throw Error('Profile 未启用 Preset：' + id)
+    if (!wired.ids.has(id)) throw Error('Profile 未启用 Preset：' + id)
     if (id !== main) readPatch(root, join(native.presets, id, 'agent.cordis.yml'))
   }
   for (const instruction of Object.values(harness.role_instructions ?? {})) assertCandidatePath(root, String(instruction))
-  return files
+  return { files: wired.files, names: new Set([...names, ...wired.names]) }
 }

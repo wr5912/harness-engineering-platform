@@ -55,6 +55,6 @@ export function nativeStandaloneProfile(root: string, native: NativeStandalonePa
     throw new Error('原生 Profile 必须装载 DSH Base、对应 App 和唯一的本地 Harness Bundle')
   }
   for (const dependency of managedProfileBundles(manifest)) assertCandidatePath(root, `${native.plugins}/${dependency}/package.json`)
-  const runtimeFiles = validateNativeWiring(root, native, names, manifest.dependencies ?? {}, name)
-  return { manifest, name, runtimeFiles }
+  const runtimeReferences = validateNativeWiring(root, native, names, manifest.dependencies ?? {}, name)
+  return { manifest, name, runtimeReferences, runtimeFiles: runtimeReferences?.files }
 }

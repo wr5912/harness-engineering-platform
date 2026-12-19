@@ -2,14 +2,15 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, posix } from 'node:path'
 import type { NativeStandalonePaths } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
-import { fileImportSpecifiers } from '../build/business-boundary.mts'
+import { fileImportSpecifiers, modulePackage } from '../build/business-boundary.mts'
 import type { BusinessArtifact } from './artifact-groups.mts'
 
 const require = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))
 const runtimeModule = /\.(?:[cm]?[jt]s|[jt]sx)$/u
 const typeDeclaration = /\.d\.[cm]?ts$/u
 const moduleSuffixes = ['', '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json', '.node']
-type PackagePolicy = { patterns?: string[]; tests: Set<string>; entrypoints: string[] }
+type PackagePolicy = { name?: string; bundle: boolean; dependencies: string[]; patterns?: string[]; tests: Set<string>; entrypoints: string[] }
+type RuntimeReferences = { files: ReadonlySet<string>; names: ReadonlySet<string> }
 
 function* strings(value: unknown): Generator<string> {
   if (typeof value === 'string') { yield value; return }
@@ -56,7 +57,9 @@ function packagePolicies(paths: string[], plugins: string, sourcePath: (path: st
       (file: unknown) => typeof file === 'string' && relativePattern(file))
     const patterns = declared ? [...(manifest.files as string[]).map(file => relativePattern(file)!), ...entrypoints] : undefined
     const tests = testEntrypoints(manifest.scripts?.test)
-    if (patterns || tests.size) result.set(root, { patterns, tests, entrypoints })
+    result.set(root, { name: typeof manifest.name === 'string' ? manifest.name : undefined,
+      bundle: typeof manifest.dsh?.bundle?.patch === 'string', patterns, tests, entrypoints,
+      dependencies: Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies }) })
   }
   return result
 }
@@ -78,7 +81,7 @@ function inPackageProjection(path: string, policies: Map<string, PackagePolicy>)
 }
 
 function localModulePaths(inventory: Set<string>, file: string, specifier: string, native: NativeStandalonePaths) {
-  const location = specifier.split(/[?#]/u, 1)[0]
+  const location = specifier.split(/[?#]/u, 1)[0].replace(/^file:\/\/\/var\/lib\/dsh\//u, '/var/lib/dsh/')
   const target = location.startsWith('/var/lib/dsh/') ? native.home + location.slice('/var/lib/dsh'.length)
     : location.startsWith('./') || location.startsWith('../') ? posix.normalize(posix.join(posix.dirname(file), location))
     : undefined
@@ -86,29 +89,70 @@ function localModulePaths(inventory: Set<string>, file: string, specifier: strin
   return moduleSuffixes.flatMap(suffix => [target + suffix, target + '/index' + suffix]).filter(path => inventory.has(path))
 }
 
-function includeLocalModules(selected: Set<string>, inventory: Set<string>, sourcePath: (path: string) => string, native: NativeStandalonePaths) {
+function includeLocalModules(files: Set<string>, inventory: Set<string>, sourcePath: (path: string) => string, native: NativeStandalonePaths,
+  retainPath: (path: string) => void, retainName: (name: string) => void) {
   const { buildSync } = require('esbuild')
   // Set 的迭代会继续访问新发现的相对依赖，循环引用只处理一次。
-  for (const file of selected) {
+  for (const file of files) {
     if (!runtimeModule.test(file) || typeDeclaration.test(file)) continue
     const imports = fileImportSpecifiers(buildSync, sourcePath(file))
     for (const specifier of imports) {
-      for (const path of localModulePaths(inventory, file, specifier, native)) selected.add(path)
+      for (const path of localModulePaths(inventory, file, specifier, native)) retainPath(path)
+      if (!specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.includes(':')) retainName(modulePackage(specifier))
     }
   }
 }
 
 /** 以随包文件声明、原生装配及已锁定制品为根，保留可解析的本地模块闭包。 */
 export function standalonePluginFiles(candidate: string, native: NativeStandalonePaths, paths: string[],
-  artifacts: ReadonlyMap<string, BusinessArtifact>, references: ReadonlySet<string> = new Set()) {
+  artifacts: ReadonlyMap<string, BusinessArtifact>, declaredArtifacts: ReadonlySet<string>, references?: RuntimeReferences) {
   const prefix = native.plugins + '/'
   const pluginPaths = paths.filter(path => path.startsWith(prefix))
   const sourcePath = (path: string) => artifacts.get(path)?.sourcePath ?? join(candidate, path)
   const policies = packagePolicies(pluginPaths, native.plugins, sourcePath)
   if (!policies.size) return
-  const directories = [...references].filter(path => path.startsWith(prefix))
-  const selected = new Set(pluginPaths.filter(path => references.has(path) || artifacts.has(path)
-    || inPackageProjection(path.slice(prefix.length), policies) || directories.some(dir => path.startsWith(dir + '/'))))
-  includeLocalModules(selected, new Set(pluginPaths), sourcePath, native)
+  const packages = new Map<string, string[]>(), names = new Map<string, string[]>()
+  const rootOf = (path: string) => pluginPackageRoot(path.slice(prefix.length))
+  for (const path of pluginPaths) {
+    const root = rootOf(path)
+    const files = packages.get(root) ?? []
+    files.push(path)
+    packages.set(root, files)
+  }
+  for (const [root, policy] of policies) if (policy.name) {
+    const roots = names.get(policy.name) ?? []
+    roots.push(root)
+    names.set(policy.name, roots)
+  }
+  const selected = new Set<string>(), included = new Set<string>()
+  const modules = new Set(paths.filter(path => !path.startsWith(prefix) && (path.startsWith(native.profileDirectory + '/')
+    || path.startsWith(`${native.home}/skills/`) || path.startsWith('sdk/')) && runtimeModule.test(path)))
+  function retain(path: string) {
+    selected.add(path)
+    modules.add(path)
+  }
+  function retainPackage(root: string) {
+    if (included.has(root)) return
+    included.add(root)
+    for (const path of packages.get(root) ?? []) {
+      if (artifacts.has(path) || inPackageProjection(path.slice(prefix.length), policies)) retain(path)
+    }
+    for (const name of policies.get(root)?.dependencies ?? []) retainName(name)
+  }
+  function retainName(name: string) {
+    for (const root of names.get(name) ?? []) retainPackage(root)
+  }
+  const referenced = [...references?.files ?? []].filter(path => path.startsWith(prefix))
+  // 原生 Bundle 由 Profile、装配条目、依赖或显式制品选入。脚本和普通资源包沿用目录装载。
+  for (const root of packages.keys()) if (!references || !policies.get(root)?.bundle) retainPackage(root)
+  for (const name of references?.names ?? []) retainName(modulePackage(name))
+  for (const path of pluginPaths) if (declaredArtifacts.has(path) || referenced.some(file => path === file || path.startsWith(file + '/'))) {
+    retainPackage(rootOf(path))
+    retain(path)
+  }
+  includeLocalModules(modules, new Set(pluginPaths), sourcePath, native, path => {
+    retainPackage(rootOf(path))
+    retain(path)
+  }, retainName)
   return selected
 }

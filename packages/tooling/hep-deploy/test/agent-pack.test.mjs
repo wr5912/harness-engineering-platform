@@ -552,7 +552,8 @@ test('原生独立 ZIP 保留插件声明、装配及传递文件，排除未参
   }]))
   const modulePath = file => '/var/lib/dsh/' + plugin.slice('dsh-home/'.length) + '/' + file
   write(join(f.candidate, bundle, 'cordis.patch.yml'), JSON.stringify([{ name: modulePath('lib/patch.mjs'),
-    config: { source: modulePath('data/source.json'), defaults: 'file://' + modulePath('settings/default.json') } }]))
+    config: { source: modulePath('data/source.json'), defaults: 'file://' + modulePath('settings/default.json') } },
+  { name: 'named-bundle' }, { name: 'inactive-bundle', disabled: true }]))
   write(join(f.candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), JSON.stringify([{
     name: '@deepseek-ai/dsh-agent-preset', config: { id: 'alpha-main' },
   }]))
@@ -562,24 +563,35 @@ test('原生独立 ZIP 保留插件声明、装配及传递文件，排除未参
   write(join(f.candidate, legacyPlugin, 'package.json'), JSON.stringify({ name: 'overview', type: 'module',
     exports: './index.mjs', scripts: { test: 'node --test test-standalone.mjs runtime-example.mjs' } }))
   const wheel = `${bundle}/plugins/attachment-reader/vendor/xlrd-2.0.1-py2.py3-none-any.whl`
+  const linkedBundle = `${bundle}/plugins/linked-bundle`, namedBundle = `${bundle}/plugins/named-bundle`
+  const inactiveBundle = `${bundle}/plugins/inactive-bundle`
+  const manifestFor = name => JSON.stringify({ name, type: 'module', files: ['lib', 'assets'],
+    exports: './lib/index.mjs', dsh: { bundle: { patch: './cordis.patch.yml' } } })
   const retained = { [`${plugin}/lib/index.mjs`]: "export { value } from './internal.mjs'\n",
     [`${plugin}/lib/internal.mjs`]: "export { value } from './value.mjs'\n",
     [`${plugin}/lib/value.mjs`]: 'export const value = 42\n', [`${plugin}/lib/client.mjs`]: 'export {}\n',
-    [`${plugin}/lib/patch.mjs`]: 'export function apply() {}\n', [`${plugin}/data/source.json`]: '{}\n',
+    [`${plugin}/lib/patch.mjs`]: "import '../../linked-bundle/lib/index.mjs'\nexport function apply() {}\n",
+    [`${plugin}/data/source.json`]: '{}\n',
     [`${plugin}/settings/default.json`]: '{}\n',
     [`${plugin}/data/table/seed.json`]: '[]\n', [wheel]: 'fixture wheel bytes',
+    [`${linkedBundle}/package.json`]: manifestFor('linked-bundle'), [`${linkedBundle}/cordis.patch.yml`]: '[]\n',
+    [`${linkedBundle}/lib/index.mjs`]: 'export {}\n', [`${linkedBundle}/assets/default.json`]: '{}\n',
+    [`${namedBundle}/package.json`]: manifestFor('named-bundle'), [`${namedBundle}/cordis.patch.yml`]: '[]\n',
+    [`${namedBundle}/lib/index.mjs`]: 'export {}\n',
     [`${legacyPlugin}/index.mjs`]: "export { version } from './runtime-example.mjs'\n",
     [`${legacyPlugin}/runtime-example.mjs`]: 'export const version = 1\n' }
-  const omitted = [`${plugin}/test/index.test.mjs`, `${plugin}/docs/development.md`, `${plugin}/test/package-lock.json`,
-    `${legacyPlugin}/test-standalone.mjs`]
+  const omitted = { [`${plugin}/test/index.test.mjs`]: 'export {}\n', [`${plugin}/docs/development.md`]: '研发资产\n',
+    [`${plugin}/test/package-lock.json`]: '{}\n', [`${legacyPlugin}/test-standalone.mjs`]: 'export {}\n',
+    [`${inactiveBundle}/package.json`]: manifestFor('inactive-bundle'), [`${inactiveBundle}/cordis.patch.yml`]: '[]\n',
+    [`${inactiveBundle}/lib/index.mjs`]: 'export {}\n' }
   for (const [path, bytes] of Object.entries(retained)) write(join(f.candidate, path), bytes)
-  for (const path of omitted) write(join(f.candidate, path), '研发资产\n')
+  for (const [path, bytes] of Object.entries(omitted)) write(join(f.candidate, path), bytes)
   const preview = previewAgentPackage(f.input)
   const packed = await packAgent({ ...f.input, expectedCandidateSha256: preview.candidateSha256 })
   const extracted = join(f.root, 'projected-native')
   zipExtract(packed.archive, extracted)
   for (const [path, bytes] of Object.entries(retained)) assert.equal(readFileSync(join(extracted, 'harness', path), 'utf8'), bytes)
-  for (const path of omitted) {
+  for (const path of Object.keys(omitted)) {
     assert.ok(preview.omitted.includes(path), path)
     assert.equal(existsSync(join(extracted, 'harness', path)), false, path)
     assert.ok(existsSync(join(f.candidate, path)), path)

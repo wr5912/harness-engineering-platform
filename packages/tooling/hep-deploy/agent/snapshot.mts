@@ -235,7 +235,7 @@ type RuntimeSource = ReturnType<typeof runtimeSource>
 type NativePaths = ReturnType<typeof standalonePathsForSource>
 
 function verifyStandaloneProfile(candidate: string, source: RuntimeSource, native: NativePaths) {
-  if (native) return nativeStandaloneProfile(candidate, native).runtimeFiles
+  if (native) return nativeStandaloneProfile(candidate, native).runtimeReferences
   if (source.profile !== 'sdk' || !source.profile_manifest) return
   const profile = JSON.parse(readFileSync(join(source.repository_root, source.profile_manifest), 'utf8'))
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app']
@@ -324,6 +324,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const git = source.source_commit ? { commit: source.source_commit, dirty: false }
     : gitState(source.business_repository, businessGitPathspec(businessIdentity(source.source_id)))
   const artifacts = new Map(businessArtifacts(candidate, input.assetRoot))
+  const declaredArtifacts = new Set(artifacts.keys())
   for (const [path, file] of preparedBusinessOutputs(candidate, input.assetRoot, git.commit, !source.source_commit,
     source.source_commit ? source.business_repository : undefined, source.source_path)) {
     if (artifacts.has(path)) throw new Error(`业务插件构建输出不能同时是锁定制品：${path}`)
@@ -334,7 +335,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const digest = entriesDigest(entries)
   verifyPreviewDigest(input.expectedCandidateSha256, digest, source.source_commit)
   const pluginFiles = native?.home === 'dsh-home'
-    ? standalonePluginFiles(candidate, native, entries.map(file => file.path), artifacts, references) : undefined
+    ? standalonePluginFiles(candidate, native, entries.map(file => file.path), artifacts, declaredArtifacts, references) : undefined
   const { files, omitted } = snapshotAssetFiles(candidate, source, native, entries, pluginFiles)
   const dependencies = snapshotDependencies(candidate, source, input, rootExclusions, files, targetImage)
   return { agentId: input.agentId, experimentId: input.experimentId, candidate, candidateSha256: digest, source, files, omitted, artifacts,
