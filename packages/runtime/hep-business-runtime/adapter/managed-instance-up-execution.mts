@@ -24,6 +24,7 @@ import type { PreparedManagedUp, UpOptions } from './managed-instance-up.mts'
 import { materializeManagedInstance, preflightManagedInstance, type ManagedLaunchAssemblyInput } from './managed-launch-assembly.mts'
 import { launchAssetDependencies } from './managed-launch-dependencies.mts'
 import { retireManagedLaunchTemporary } from './managed-launch-workspace.mts'
+import { ManagedPluginRecoveryError, recoverManagedPluginLaunch, retainManagedPluginLaunch } from './managed-plugin-recovery.mts'
 import { prepareNativeMcpHomeTransaction } from './native-mcp-home.mts'
 import type { JsonMap } from './run-record-files.mts'
 import { assertModelPolicyCurrent } from './run-record-policy.mts'
@@ -189,45 +190,57 @@ async function preflightUp(program: string, dataRoot: string, launch: Up, signal
   if (options.reload_manifest) {
     await assertManagedReloadCas(authority, dataRoot, options, signal)
     digest = reloadSourceDigest(dataRoot, launch)
-    noteReload(launch, 'running', '正在重载；连接中断后请核对实际回执，不自动重试')
   }
   return { identity, assembly, business, previousDigest, mcpSync, digest }
 }
 
-async function startManagedUp(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal) {
+async function launchManagedCandidate(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal,
+  preflight: Awaited<ReturnType<typeof preflightUp>>, replaced: Awaited<ReturnType<typeof replaceContainer>>,
+  transaction?: ReturnType<typeof prepareNativeMcpHomeTransaction>) {
   const { authority, options, contract, name, port, project } = launch
-  const { identity, assembly, business, previousDigest, mcpSync, digest } = await preflightUp(program, dataRoot, launch, signal)
+  const { identity, assembly, business, previousDigest, mcpSync, digest } = preflight
+  if (mcpSync) sourceMcpSync(dataRoot, launch, true, mcpSync.before_digest)
+  await assertPortReady(dataRoot, launch, signal)
+  signal.throwIfAborted()
+  transaction?.apply()
+  const { directory, contract: materialized } = materializeManagedInstance(program, assembly)
+  if (contract.model_policy) assertModelPolicyCurrent(contract.model_policy, dataRoot, contract)
+  if (digest !== undefined && reloadSourceDigest(dataRoot, launch) !== digest) {
+    throw new Error('重载期间来源已变化，加载结果尚未核验；请重新预览')
+  }
   const analysis = options.analysis_workspace
+  const { report, workspace } = await startRegisteredManagedInstance(authority, { name, dataRoot, directory, project, port, descriptor,
+    compose: { analysis: analysis ?? undefined, contract: { ...materialized, image: materialized.image },
+      mode: options.mode, pluginModules: assembly.pluginNodeModules, resolvedEnvironment: true },
+    ...(!analysis ? { assetContract: assetContract(materialized) } : {}),
+    business, previousDigest, identity, launchDigest: contract.launch_digest, replaced, nativeMcpHome: options.native_mcp_home_edit?.receipt,
+    progress: Boolean(options.startup_progress),
+  }, signal)
+  if (replaced) {
+    try { retireManagedLaunchTemporary(program, dataRoot, directory, launch.current?.manifest.runtime_temporary_directory) }
+    catch (error) { console.error('旧实例暂存仍保留：' + redactInstanceText((error as Error).message)) }
+  }
+  console.error(JSON.stringify(workspace))
+  return report
+}
+
+async function startManagedUp(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal) {
+  const { authority, options, contract, name } = launch
+  const preflight = await preflightUp(program, dataRoot, launch, signal)
   const edit = options.native_mcp_home_edit
   const transaction = edit ? prepareNativeMcpHomeTransaction(authority, edit.request, edit.receipt.digest, AbortSignal.timeout(1_500_000)) : undefined
+  const backup = launch.current && options.replace && options.plugin_release !== undefined
+    ? await retainManagedPluginLaunch(authority, dataRoot, name, contract.harness_schema_version, preflight.mcpSync, signal) : undefined
+  let replaced: Awaited<ReturnType<typeof replaceContainer>>
   try {
-    const replaced = await replaceContainer(dataRoot, launch, signal)
-    if (mcpSync) sourceMcpSync(dataRoot, launch, true, mcpSync.before_digest)
-    await assertPortReady(dataRoot, launch, signal)
-    signal.throwIfAborted()
-    transaction?.apply()
-    const { directory, contract: materialized } = materializeManagedInstance(program, assembly)
-    if (contract.model_policy) assertModelPolicyCurrent(contract.model_policy, dataRoot, contract)
-    if (digest !== undefined && reloadSourceDigest(dataRoot, launch) !== digest) {
-      throw new Error('重载期间来源已变化，加载结果尚未核验；请重新预览')
-    }
-    const { report, workspace } = await startRegisteredManagedInstance(authority, { name, dataRoot, directory, project, port, descriptor,
-      compose: { analysis: analysis ?? undefined, contract: { ...materialized, image: materialized.image },
-        mode: options.mode, pluginModules: assembly.pluginNodeModules, resolvedEnvironment: true },
-      ...(!analysis ? { assetContract: assetContract(materialized) } : {}),
-      business, previousDigest, identity, launchDigest: contract.launch_digest, replaced, nativeMcpHome: edit?.receipt,
-      progress: Boolean(options.startup_progress),
-    }, signal)
-    if (replaced) {
-      try { retireManagedLaunchTemporary(program, dataRoot, directory, launch.current?.manifest.runtime_temporary_directory) }
-      catch (error) { console.error('旧实例暂存仍保留：' + redactInstanceText((error as Error).message)) }
-    }
-    console.error(JSON.stringify(workspace))
-    return report
+    if (preflight.digest !== undefined) noteReload(launch, 'running', '正在重载；连接中断后请核对实际回执，不自动重试')
+    replaced = await replaceContainer(dataRoot, launch, signal)
+    return await launchManagedCandidate(program, dataRoot, launch, descriptor, signal, preflight, replaced, transaction)
   } catch (error) {
     if (await transaction?.rollback()) console.error('dsh-dev: 原生 MCP 切换未完成，已恢复原有 HOME 配置与启动登记。')
+    if (replaced && backup) return await recoverManagedPluginLaunch(authority, backup, contract, error)
     throw error
-  }
+  } finally { backup?.close() }
 }
 
 async function recoverFailedUp(dataRoot: string, launch: Up, error: unknown) {
@@ -275,6 +288,10 @@ export async function executeManagedUp(program: string, dataRoot: string, launch
   } catch (error) {
     if (error instanceof UnconfirmedManagedUnload) console.error(redactInstanceText(JSON.stringify(error.report)))
     maintain = !(error instanceof LaunchConfirmationError && !attempted.length)
+    if (error instanceof ManagedPluginRecoveryError) {
+      if (error.restored) throw error
+      throw new UncertainManagedReplacement(error.message, { cause: error })
+    }
     if (maintain) await recoverFailedUp(dataRoot, launch, error)
     throw error
   } finally {

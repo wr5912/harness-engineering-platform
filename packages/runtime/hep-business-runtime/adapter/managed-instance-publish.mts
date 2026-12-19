@@ -34,6 +34,10 @@ type PublishedFile = StagedFile & { after: Stats }
 const require = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 export const runtimeSecret = 'runtime-environment.secret.json'
 const instanceOverride = 'hep-instance.env'
+export const managedLaunchFiles = {
+  model: 'model.patch.yml', fixture: 'mcp.fixture.patch.yml', environment: runtimeSecret, overrides: instanceOverride,
+  business: 'business.patch.yml', compose: 'compose.yaml',
+}
 const compareFields = ['name', 'instance_id', 'asset_root', 'workspace_id', 'project', 'source_id', 'source_ref', 'agent_id', 'profile', 'plugin_release']
 
 function versionIdentity(registration: Json) {
@@ -235,19 +239,19 @@ function labelledCompose(compose: string, input: PublishRequest, workspace: stri
 function launchFiles(input: PublishRequest): PublicationFile[] {
   const { directory, runtimeHome, business, fixturePatch, runtimeEnvironment, source } = input
   const owner = ownerOf(runtimeHome)
-  const fixture = join(directory, 'mcp.fixture.patch.yml')
+  const fixture = join(directory, managedLaunchFiles.fixture)
   const compose = source.mcp_fixture ? renderMcpFixtureCompose(input.compose, fixture) : input.compose
   labelledCompose(compose, input, workspaceId(input.repository))
   if (source.mcp_fixture && typeof fixturePatch !== 'string') throw new Error('本次 MCP Mock 缺少受控配置，未启动实例')
   return [
-    { name: 'model.patch.yml', body: modelPolicyPatch(input.policy, input.localRoutes, { business: Boolean(business) }), mode: 0o644 },
-    ...(fixturePatch !== undefined ? [{ name: 'mcp.fixture.patch.yml', body: fixturePatch, mode: 0o644 }] : []),
+    { name: managedLaunchFiles.model, body: modelPolicyPatch(input.policy, input.localRoutes, { business: Boolean(business) }), mode: 0o644 },
+    ...(fixturePatch !== undefined ? [{ name: managedLaunchFiles.fixture, body: fixturePatch, mode: 0o644 }] : []),
     ...(runtimeEnvironment !== undefined ? [
       secretFile(runtimeEnvironment, owner),
       { name: instanceOverride, body: '# 此文件用于保存实例覆盖项\n', initialize: true },
     ] : []),
-    ...(business ? [{ name: 'business.patch.yml', body: business.patch, mode: 0o600, owner }] : []),
-    { name: 'compose.yaml', body: compose },
+    ...(business ? [{ name: managedLaunchFiles.business, body: business.patch, mode: 0o600, owner }] : []),
+    { name: managedLaunchFiles.compose, body: compose },
   ]
 }
 

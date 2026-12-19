@@ -30,7 +30,7 @@ const adapter = join(sourceProgram, 'packages/runtime/hep-business-runtime/adapt
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
 const instanceStartupTimeoutMs = 300_000
 
-function retainFixturePlugin(data: string, agent: string, version: string, entryId = 'fixture-released') {
+function retainFixturePlugin(data: string, agent: string, version: string, { entryId = 'fixture-released', failsApply = false } = {}) {
   const scratch = allocatePublicationScratch(data)
   const work = scratch.path, packageRoot = join(work, 'package'), offline = join(work, 'install/offline')
   const name = '@hep-business/fixture-released'
@@ -40,9 +40,11 @@ function retainFixturePlugin(data: string, agent: string, version: string, entry
     writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.mjs',
       dsh: { bundle: { patch: './cordis.patch.yml' } } }))
     writeFileSync(join(packageRoot, 'cordis.patch.yml'), yaml.dump([{ insert: [{ id: entryId, name }] }]))
+    const apply = failsApply ? "throw new Error('fixture published plugin apply failed')" :
+      `ctx.connection.fetch.register({ path: '/api/hep-release-fixture/status', methods: ['GET'],
+        requestBody: 'buffered', fetch: async () => Response.json({version: ${JSON.stringify(version)}}) });`
     writeFileSync(join(packageRoot, 'index.mjs'), `export const name = 'fixture-released'; export const inject = ['connection'];
-      export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-release-fixture/status', methods: ['GET'],
-        requestBody: 'buffered', fetch: async () => Response.json({version: ${JSON.stringify(version)}}) }); }\n`)
+      export function apply(ctx) { ${apply} }\n`)
     const staged = join(work, 'fixture.tgz')
     execFileSync('tar', ['--create', '--gzip', '--file', staged, '--directory', work, 'package'])
     const archive = readFileSync(staged), hash = createHash('sha256').update(archive).digest('hex')
@@ -276,13 +278,31 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const updatedRelease = switchRelease(third)
   assert.notEqual(updatedRelease, originalRelease)
   assertPackageVersion('3.0.0')
-  const duplicate = retainFixturePlugin(data, agentId, '4.0.0', 'fixture-preset')
+  const duplicate = retainFixturePlugin(data, agentId, '4.0.0', { entryId: 'fixture-preset' })
   const running = scopedContainers()
   const refused = instance(releaseCommand(duplicate), instanceStartupTimeoutMs)
   assert.notEqual(refused.status, 0)
   assert.match(refused.stderr, /重复登记 Cordis 条目/u)
   assert.equal(scopedContainers(), running)
   assertPackageVersion('3.0.0')
+  const taskFile = join(initial.state_dir, 'project-workspace/rollback-fixture.txt')
+  writeFileSync(taskFile, '已完成的任务输出\n')
+  const failing = retainFixturePlugin(data, agentId, '5.0.0', { failsApply: true })
+  const restored = instance(releaseCommand(failing), instanceStartupTimeoutMs)
+  assert.notEqual(restored.status, 0)
+  assert.match(restored.stderr, /必要发布插件条目未成功启动：fixture-released/u)
+  assert.match(restored.stderr, /上一发布批次已恢复并核对/u)
+  assert.notEqual(scopedContainers(), running)
+  assert.equal(scopedContainers(shadow), shadowContainer)
+  assertPackageVersion('3.0.0')
+  assertPackageVersion('2.0.0', shadowBase)
+  const afterRecovery = await readInstanceRegistration(program, data, name)
+  assert.equal(afterRecovery?.asset_reload_attempt?.recovery, 'verified')
+  assert.equal(afterRecovery?.published_plugin_profile?.release, third)
+  assert.equal(afterRecovery?.asset_load?.plugin_generation, updatedRelease)
+  assert.equal(afterRecovery?.home_directory, initial.home_directory ?? join(initial.state_dir, 'dsh-home'))
+  assert.equal(readFileSync(taskFile, 'utf8'), '已完成的任务输出\n')
+  t.diagnostic('候选插件启动失败后，原发布批次、HOME、选装代次和未选实例均已读回')
   assert.equal(switchRelease(first), originalRelease)
   assertPackageVersion('1.0.0')
   assert.equal(switchRelease(third), updatedRelease)

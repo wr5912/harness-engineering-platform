@@ -15,7 +15,7 @@ const adapterSources = ['dsh-eval.mts', 'dsh-dev.mts', 'evaluation-workspace.mts
   'managed-instance-target.mts', 'managed-instance-host-lock.mts', 'managed-instance-environment.mts', 'managed-instance-ports.mts',
   'managed-instance-launch-confirmation.mts', 'managed-instance-confirmation-json.mts', 'managed-instance-launch-image.mts',
   'managed-instance-launch-report.mts', 'managed-instance-start.mts', 'managed-instance-unload.mts', 'managed-instance-listener.mts',
-  'managed-instance-switch-input.mts', 'managed-instance-switch-runtime.mts', 'managed-instance-publish.mts', 'native-mcp-home.mts',
+  'managed-instance-switch-input.mts', 'managed-instance-switch-runtime.mts', 'managed-instance-publish.mts', 'managed-plugin-recovery.mts', 'native-mcp-home.mts',
   'managed-launch-prepare.mts', 'managed-launch-source.mts', 'managed-launch-business.mts', 'managed-launch-environment.mts',
   'managed-launch-assembly.mts', 'managed-project-projection.mts',
   'evaluation-registry.patch.yml', 'evaluation-wait.mts', 'evaluation-judge-guard.mjs',
