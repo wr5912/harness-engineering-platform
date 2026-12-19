@@ -45,7 +45,7 @@ function verifyNewAssetPath(root: string, path: string, previous: Set<string>) {
   }
 }
 
-function refreshNativeHarness(root: string, programRoot: string, snapshot: AgentSourceSnapshot, manifest: AgentPackageManifest) {
+function installedAssets(root: string, programRoot: string, snapshot: AgentSourceSnapshot, manifest: AgentPackageManifest) {
   const layout = standaloneManifestPaths(snapshot.source)
   if (Object.keys({ ...layout, ...manifest.source.paths }).some(key => layout[key as keyof typeof layout] !== manifest.source.paths[key as keyof typeof layout])) {
     throw new Error('运行入口变化，请重新导出安装包')
@@ -58,7 +58,52 @@ function refreshNativeHarness(root: string, programRoot: string, snapshot: Agent
   if (harnessDigest(harnessRoot, authored) !== manifest.source.harnessSha256) throw new Error('安装 Harness 有现场修改或冲突，未覆盖')
   if ((manifest.knowledge as any)?.local) throw new Error('包含收集的本地知识，请重新导出以同步知识索引')
   if (runtimeDependencies({ programRoot } as any, snapshot).some(item => !item.ready)) throw new Error('标准镜像缺少新资产的依赖，请更新镜像后重新导出')
-  if (manifest.source.candidateSha256 === snapshot.candidateSha256) return { assetsUpdated: root, changed: 0, restartRequired: false }
+  const files = nativeHome ? (authored.length ? authored : authoredHarnessFiles(harnessRoot)) : undefined
+  return { harnessRoot, files }
+}
+
+function sameAuthoredPaths(snapshot: AgentSourceSnapshot, files?: { sourcePath: string }[]) {
+  if (!files) return true
+  const expected = new Set(snapshot.files.map(file => file.sourcePath))
+  return files.length === expected.size && files.every(file => expected.has(file.sourcePath))
+}
+
+function prepareHarnessReplacement(root: string, harnessRoot: string, prepared: string, snapshot: AgentSourceSnapshot,
+  manifest: AgentPackageManifest, existingFiles?: { sourcePath: string }[]) {
+  const stagedHarness = join(prepared, 'harness')
+  copyNativeHarness(snapshot, prepared)
+  const files = existingFiles ? authoredHarnessFiles(stagedHarness) : undefined
+  const previous = existingFiles ? new Set(existingFiles.map(file => {
+    assertCandidateFile(harnessRoot, file.sourcePath)
+    return 'harness/' + file.sourcePath
+  })) : new Set(['harness'])
+  const next = files ? files.map(file => file.path) : ['harness']
+  if (files) for (const path of next) verifyNewAssetPath(root, path, previous)
+  manifest.source = { ...manifest.source, candidateSha256: snapshot.candidateSha256,
+    harnessSha256: harnessDigest(stagedHarness), ...(files ? { files } : {}), commit: snapshot.git.commit, dirty: snapshot.git.dirty }
+  if (manifest.files.length) {
+    const assets = collectEntries(stagedHarness).map(file => ({ ...file, path: 'harness/' + file.path }))
+    manifest.files = [...manifest.files.filter(file => !file.path.startsWith('harness/')), ...assets]
+      .sort((a, b) => a.path.localeCompare(b.path))
+  }
+  assertAgentSnapshotSource(snapshot)
+  return { previous, next }
+}
+
+function moveAssetFiles(source: string, target: string, files: string[], moved: string[]) {
+  for (const name of files) {
+    mkdirSync(dirname(join(target, name)), { recursive: true, mode: 0o700 })
+    renameSync(join(source, name), join(target, name))
+    moved.push(name)
+  }
+}
+
+function refreshNativeHarness(root: string, programRoot: string, snapshot: AgentSourceSnapshot, manifest: AgentPackageManifest) {
+  const { harnessRoot, files: existingFiles } = installedAssets(root, programRoot, snapshot, manifest)
+  if (manifest.source.candidateSha256 === snapshot.candidateSha256 && sameAuthoredPaths(snapshot, existingFiles)) {
+    return { assetsUpdated: root, changed: 0, restartRequired: false }
+  }
+  const nativeHome = existingFiles !== undefined
   const backups = nativeHome ? ensureDirectory(root, 'state/asset-updates', 'standalone') : join(root, 'state/asset-updates')
   mkdirSync(backups, { recursive: true, mode: 0o700 })
   const temporary = nativeHome ? ensureDirectory(root, 'state/.tmp/work', 'standalone') : join(root, 'state/.tmp/work')
@@ -69,36 +114,12 @@ function refreshNativeHarness(root: string, programRoot: string, snapshot: Agent
   if (existsSync(join(root, 'SHA256SUMS'))) metadataPaths.push('SHA256SUMS')
   const replaced: string[] = [], installed: string[] = []
   try {
-    const stagedHarness = join(prepared, 'harness')
-    copyNativeHarness(snapshot, prepared)
-    const files = nativeHome ? authoredHarnessFiles(stagedHarness) : []
-    const previous = nativeHome ? new Set((authored.length ? authored : authoredHarnessFiles(harnessRoot)).map(file => {
-      assertCandidateFile(harnessRoot, file.sourcePath)
-      return 'harness/' + file.sourcePath
-    })) : new Set(['harness'])
-    const next = nativeHome ? files.map(file => file.path) : ['harness']
-    if (nativeHome) for (const path of next) verifyNewAssetPath(root, path, previous)
-    manifest.source = { ...manifest.source, candidateSha256: snapshot.candidateSha256,
-      harnessSha256: harnessDigest(stagedHarness), ...(nativeHome ? { files } : {}), commit: snapshot.git.commit, dirty: snapshot.git.dirty }
-    if (manifest.files.length) {
-      const assets = collectEntries(stagedHarness).map(file => ({ ...file, path: 'harness/' + file.path }))
-      manifest.files = [...manifest.files.filter(file => !file.path.startsWith('harness/')), ...assets]
-        .sort((a, b) => a.path.localeCompare(b.path))
-    }
-    assertAgentSnapshotSource(snapshot)
+    const { previous, next } = prepareHarnessReplacement(root, harnessRoot, prepared, snapshot, manifest, existingFiles)
     writeFileSync(join(prepared, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
     if (metadataPaths.includes('SHA256SUMS')) writeChecksums(prepared, manifest.files)
     backup = mkdtempSync(join(backups, 'update-'))
-    for (const name of [...previous, ...metadataPaths]) {
-      mkdirSync(dirname(join(backup, name)), { recursive: true, mode: 0o700 })
-      renameSync(join(root, name), join(backup, name))
-      replaced.push(name)
-    }
-    for (const name of [...next, ...metadataPaths]) {
-      mkdirSync(dirname(join(root, name)), { recursive: true, mode: 0o700 })
-      renameSync(join(prepared, name), join(root, name))
-      installed.push(name)
-    }
+    moveAssetFiles(root, backup, [...previous, ...metadataPaths], replaced)
+    moveAssetFiles(prepared, root, [...next, ...metadataPaths], installed)
   } catch (error) {
     for (const name of installed.reverse()) rmSync(join(root, name), { recursive: true, force: true })
     if (backup) {

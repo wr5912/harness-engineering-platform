@@ -30,7 +30,7 @@ function localReference(value: unknown, root: string, home: string, parent: stri
   if (typeof value !== 'string') return undefined
   const path = value.startsWith('file:') ? fileURLToPath(value) : value
   if (path.startsWith(nativeHome)) return join(home, path.slice(nativeHome.length))
-  if (path.startsWith('./')) return relative(root, resolve(root, parent, path))
+  if (path.startsWith('./') || path.startsWith('../')) return relative(root, resolve(root, parent, path))
 }
 
 function checkBuildInput(root: string, packageRoot: string, input: unknown) {
@@ -72,10 +72,13 @@ function recordPreset(entry: Entry, path: string, ids: Set<string>) {
   ids.add(id)
 }
 
-function verifyEntryFiles(root: string, native: NativeStandalonePaths, file: string, entry: Entry, pending: string[]) {
+function verifyEntryFiles(root: string, native: NativeStandalonePaths, file: string, entry: Entry, pending: string[], files: Set<string>) {
   const name = localReference(entry.name, root, native.home, dirname(file))
-  if (name && (lstatSync(join(root, name), { throwIfNoEntry: false }) || !declaredOutput(root, native.plugins, name))) {
-    assertCandidatePath(root, name)
+  if (name) {
+    if (lstatSync(join(root, name), { throwIfNoEntry: false }) || !declaredOutput(root, native.plugins, name)) {
+      assertCandidatePath(root, name)
+    }
+    files.add(name)
   }
   if (entry.name === 'cordis:include') {
     const include = localReference(entry.config?.path, root, native.home, dirname(file))
@@ -83,18 +86,28 @@ function verifyEntryFiles(root: string, native: NativeStandalonePaths, file: str
   }
 }
 
+function recordPluginResources(root: string, native: NativeStandalonePaths, file: string, entry: Entry, files: Set<string>) {
+  for (const value of Object.values(entry).flat()) {
+    if (typeof value === 'string' && value.startsWith('file:') && !value.startsWith(`file://${nativeHome}`)) continue
+    const path = localReference(value, root, native.home, dirname(file))
+    if (path?.startsWith(native.plugins + sep) && lstatSync(join(root, path), { throwIfNoEntry: false })) files.add(path)
+  }
+}
+
 function verifyModules(root: string, native: NativeStandalonePaths, pending: string[]) {
-  const visited = new Set<string>(), ids = new Set<string>()
+  const visited = new Set<string>(), ids = new Set<string>(), files = new Set<string>()
   while (pending.length) {
     const file = pending.pop()!
     if (visited.has(file)) continue
     visited.add(file)
+    files.add(file)
     for (const entry of enabledEntries(readPatch(root, file))) {
       recordPreset(entry, file, ids)
-      verifyEntryFiles(root, native, file, entry, pending)
+      verifyEntryFiles(root, native, file, entry, pending, files)
+      recordPluginResources(root, native, file, entry, files)
     }
   }
-  return ids
+  return { ids, files }
 }
 
 function verifyExternalBundles(root: string, native: NativeStandalonePaths, names: string[], dependencies: Entry, local: string) {
@@ -115,10 +128,11 @@ export function validateNativeWiring(root: string, native: NativeStandalonePaths
   const main = harness.loadable_assets?.preset_id
   const roles = [...Object.keys(harness.model_bindings?.presets ?? {}), ...Object.keys(harness.role_instructions ?? {})]
   const preset = join(native.presets, harness.loadable_assets?.preset_file ?? `${main}/agent.cordis.yml`)
-  const ids = verifyModules(root, native, [native.profilePatch, native.bundlePatch, preset])
+  const { ids, files } = verifyModules(root, native, [native.profilePatch, native.bundlePatch, preset])
   for (const id of new Set([main, ...roles])) {
     if (!ids.has(id)) throw Error('Profile 未启用 Preset：' + id)
     if (id !== main) readPatch(root, join(native.presets, id, 'agent.cordis.yml'))
   }
   for (const instruction of Object.values(harness.role_instructions ?? {})) assertCandidatePath(root, String(instruction))
+  return files
 }

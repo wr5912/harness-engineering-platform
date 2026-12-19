@@ -8,6 +8,9 @@ type BuildGraph = { metafile: {
   inputs: Readonly<Record<string, unknown>>
   outputs: Readonly<Record<string, { imports: readonly { path: string; external?: boolean }[] }>>
 } }
+type MetadataBuilder = (options: {
+  entryPoints: string[]; bundle: false; platform: 'node'; format: 'esm'; write: false; metafile: true; logLevel: 'silent'
+}) => BuildGraph
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const sharedInputs = [
@@ -181,6 +184,12 @@ function fileIdentity(input: string, cwd: string) {
 export function runtimeImports(result: BuildGraph): string[] {
   return [...new Set(Object.values(result.metafile.outputs).flatMap(output => output.imports
     .filter(item => item.external && !isBuiltin(item.path)).map(item => item.path)))].sort()
+}
+
+export function fileImportSpecifiers(build: MetadataBuilder, path: string): string[] {
+  const { metafile } = build({ entryPoints: [path], bundle: false, platform: 'node', format: 'esm',
+    write: false, metafile: true, logLevel: 'silent' })
+  return [...new Set(Object.values(metafile.outputs).flatMap(output => output.imports.map(item => item.path)))]
 }
 
 export function assertBusinessMcpBoundary<T extends BuildGraph>(result: T,

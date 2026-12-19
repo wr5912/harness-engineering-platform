@@ -24,7 +24,7 @@ import { validateStandaloneConfig } from '../../../runtime/hep-business-runtime/
 import { agentCommand } from '../agent/process.mts'
 import { preparedBuildNpm } from '../build/build-npm.mts'
 import { candidateDigest, candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
-import { nativeHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
+import { currentHarnessContractPath, nativeHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { standaloneAdapterFiles } from '../../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { standaloneRuntimeAdapterPath } from '../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
@@ -532,6 +532,59 @@ project_workspace: {path: project}
   assert.ok(runtime.volumes.some(mount => mount.target === '/var/lib/dsh/skills' && mount.read_only))
   assert.ok(!runtime.volumes.some(mount => mount.target === '/work/harness/workspace'))
   assert.ok(runtime.volumes.some(mount => mount.target === '/work/project' && !mount.read_only))
+})
+
+test('原生独立 ZIP 保留插件声明、装配及传递文件，排除未参与运行的研发资产', async t => {
+  const f = fixture(t), profile = 'dsh-home/profiles/web', bundle = `${profile}/harness-bundle`
+  const plugin = `${bundle}/plugins/widget`, name = '@hep-business/alpha'
+  const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
+  rmSync(join(f.candidate, 'dsh'), { recursive: true })
+  write(join(f.business, currentHarnessContractPath), readFileSync(join(provider, currentHarnessContractPath)))
+  write(join(f.candidate, 'harness.yaml'), JSON.stringify({ schema_version: '3.0', agent: { id: 'alpha' },
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'alpha-main' } }))
+  write(join(f.candidate, 'dsh-home/AGENTS.md'), '# 测试助手\n')
+  write(join(f.candidate, profile, 'package.json'), JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } }))
+  write(join(f.candidate, bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  write(join(f.candidate, profile, 'cordis.patch.yml'), JSON.stringify([{
+    name: 'cordis:include', config: { path: './harness-bundle/presets/alpha-main/agent.cordis.yml' },
+  }]))
+  const modulePath = file => '/var/lib/dsh/' + plugin.slice('dsh-home/'.length) + '/' + file
+  write(join(f.candidate, bundle, 'cordis.patch.yml'), JSON.stringify([{ name: modulePath('lib/patch.mjs'),
+    config: { source: modulePath('data/source.json'), defaults: 'file://' + modulePath('settings/default.json') } }]))
+  write(join(f.candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), JSON.stringify([{
+    name: '@deepseek-ai/dsh-agent-preset', config: { id: 'alpha-main' },
+  }]))
+  write(join(f.candidate, plugin, 'package.json'), JSON.stringify({ name: 'widget', type: 'module',
+    files: ['lib/index.mjs', 'data/*'], exports: { '.': './lib/index.mjs', './client': './lib/client.mjs' } }))
+  const legacyPlugin = `${bundle}/plugins/overview`
+  write(join(f.candidate, legacyPlugin, 'package.json'), JSON.stringify({ name: 'overview', type: 'module',
+    exports: './index.mjs', scripts: { test: 'node --test test-standalone.mjs runtime-example.mjs' } }))
+  const wheel = `${bundle}/plugins/attachment-reader/vendor/xlrd-2.0.1-py2.py3-none-any.whl`
+  const retained = { [`${plugin}/lib/index.mjs`]: "export { value } from './internal.mjs'\n",
+    [`${plugin}/lib/internal.mjs`]: "export { value } from './value.mjs'\n",
+    [`${plugin}/lib/value.mjs`]: 'export const value = 42\n', [`${plugin}/lib/client.mjs`]: 'export {}\n',
+    [`${plugin}/lib/patch.mjs`]: 'export function apply() {}\n', [`${plugin}/data/source.json`]: '{}\n',
+    [`${plugin}/settings/default.json`]: '{}\n',
+    [`${plugin}/data/table/seed.json`]: '[]\n', [wheel]: 'fixture wheel bytes',
+    [`${legacyPlugin}/index.mjs`]: "export { version } from './runtime-example.mjs'\n",
+    [`${legacyPlugin}/runtime-example.mjs`]: 'export const version = 1\n' }
+  const omitted = [`${plugin}/test/index.test.mjs`, `${plugin}/docs/development.md`, `${plugin}/test/package-lock.json`,
+    `${legacyPlugin}/test-standalone.mjs`]
+  for (const [path, bytes] of Object.entries(retained)) write(join(f.candidate, path), bytes)
+  for (const path of omitted) write(join(f.candidate, path), '研发资产\n')
+  const preview = previewAgentPackage(f.input)
+  const packed = await packAgent({ ...f.input, expectedCandidateSha256: preview.candidateSha256 })
+  const extracted = join(f.root, 'projected-native')
+  zipExtract(packed.archive, extracted)
+  for (const [path, bytes] of Object.entries(retained)) assert.equal(readFileSync(join(extracted, 'harness', path), 'utf8'), bytes)
+  for (const path of omitted) {
+    assert.ok(preview.omitted.includes(path), path)
+    assert.equal(existsSync(join(extracted, 'harness', path)), false, path)
+    assert.ok(existsSync(join(f.candidate, path)), path)
+  }
+  assert.equal(packed.manifest.source.candidateSha256, agentCandidateDigest(f.candidate))
 })
 
 test('资源清单缺少镜像 ID 时使用已核验归档中的实际身份', async t => {

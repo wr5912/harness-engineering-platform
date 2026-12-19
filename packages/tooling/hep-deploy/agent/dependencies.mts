@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { standardDependencies } from '../../../runtime/hep-business-runtime/adapter/standard-dependencies.mts'
 import { runtimePeerDependencyFindings } from './peer-dependencies.mts'
-import { modulePackage } from '../build/business-boundary.mts'
+import { fileImportSpecifiers, modulePackage } from '../build/business-boundary.mts'
 import { runtimeBusinessOutputs } from '../business-build.mts'
 import { businessRuntimeArtifacts } from '../business-runtime-projection.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
@@ -121,12 +121,9 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
   const candidates = runtimeCandidates(programRoot, assetRoot, scope)
   const require = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
   const { buildSync } = require('esbuild')
-  const specifiers = (path: string): string[] => {
-    const result = buildSync({ entryPoints: [path], bundle: false, platform: 'node', format: 'esm', write: false, metafile: true, logLevel: 'silent' })
-    return [...new Set(Object.values(result.metafile.outputs).flatMap((output: any) => output.imports.map((item: any) => item.path)) as string[])]
-      // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
-      .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
-  }
+  // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
+  const specifiers = (path: string) => fileImportSpecifiers(buildSync, path)
+    .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
   const problems = lockedNode ? runtimePeerDependencyFindings(programRoot, candidates, lockedNode).map(finding => `${finding.path}: ${finding.message}`) : []
   const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
   const imports = new Set<string>()

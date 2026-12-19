@@ -13,6 +13,7 @@ import { collectEntries, sha256File } from '../manifest.mts'
 import { isGlibcLibrary } from '../fsutil.mts'
 import { businessArtifacts, type BusinessArtifact } from './artifact-groups.mts'
 import { preparedBusinessOutputs } from '../business-build.mts'
+import { standalonePluginFiles } from './runtime-plugin-files.mts'
 import type { AgentPackageInput, AgentSourceSnapshot, DependencyPackage } from './types.mts'
 
 const allowedRoots = new Map([['dsh/workspace', 'workspace'], ['dsh/presets', 'presets'], ['dsh/managed', 'managed']])
@@ -96,99 +97,133 @@ export function runtimeDependencyRoots(schemaVersion: unknown, profile: unknown,
   return roots
 }
 
-export function pythonPackages(candidate: string, input: AgentPackageInput, roots: string[], rootExclusions: string[] = []): DependencyPackage[] {
-  const result: DependencyPackage[] = []
-  let preparedPackages: Array<{ path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }> = []
-  try { preparedPackages = JSON.parse(readFileSync(join(input.resourcesDir!, 'resources.json'), 'utf8')).dependencies ?? [] } catch { /* 未准备的资源保持明确缺口。 */ }
-  for (const declaration of candidateFiles(candidate, ['.venv', 'venv'], rootExclusions)) {
-    if (!roots.some(root => declaration.startsWith(root + '/')) || declaration.split('/').some(name => omittedPart.has(name))) continue
-    const filename = declaration.split('/').at(-1)!
-    if (!/^(?:requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(filename)) continue
-    const path = `python/${portableDependencyPath(candidate, dirname(join(candidate, declaration)))}`
-    // 同一目录只保留一个环境声明事实，pyproject 优先于附带的requirements投影。
-    if (result.some(item => item.path === path)) continue
-    const directory = dirname(join(candidate, declaration))
-    const declarations = readdirSync(directory).filter(name => /^(?:requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(name)).sort()
-    const lockSha256 = createHash('sha256').update(JSON.stringify(declarations.map(name => [name, sha256File(join(directory, name))]))).digest('hex')
-    const text = readFileSync(join(candidate, declaration), 'utf8')
-    const requirementLines = filename.endsWith('.txt') ? text.split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith('#')) : []
-    let project = '', section = ''
-    if (filename.endsWith('.toml')) for (const line of text.split(/\r?\n/)) {
-      if (/^\s*\[/.test(line)) section = line.trim()
-      else if (section === '[project]') project += line + '\n'
-    }
-    const declared = staticPythonDependencyArray(project)
-    const entries = filename.endsWith('.txt') ? requirementLines : declared !== undefined ? [...declared.matchAll(/"([^"\r\n]*)"|'([^'\r\n]*)'/g)].map(match => match[1] ?? match[2]) : []
-    const names = entries.map(line => /^\s*([A-Za-z0-9][A-Za-z0-9_.-]*)/.exec(line)?.[1]).filter((name): name is string => Boolean(name))
-    const unresolved = filename.endsWith('.txt') ? entries.some(line => !/^\s*[A-Za-z0-9][A-Za-z0-9_.-]*/.test(line)) : declared === undefined
-    const prepared = input.resourcesDir ? join(input.resourcesDir, 'dependencies', path, 'site-packages') : ''
-    const preparedPackage = preparedPackages.find(item => item.path === path && item.lockSha256 === lockSha256)
-    const preparedMatches = Boolean(preparedPackage)
-    const vendor = ['vendor/site-packages', 'site-packages'].map(name => join(directory, name)).find(existsSync)
-    let native = false
-    if (vendor) {
-      const inspect = (folder: string) => {
-        for (const entry of readdirSync(folder, { withFileTypes: true })) {
-          const file = join(folder, entry.name)
-          if (entry.isDirectory()) inspect(file)
-          else if (entry.isSymbolicLink() || /\.(?:so(?:\.\d+)*|pyd|dll)$/.test(entry.name)) native = true
-        }
-      }
-      inspect(vendor)
-    }
-    const modulesPath = prepared && preparedMatches && existsSync(prepared) ? prepared : vendor && !native ? vendor : undefined
-    let ready = Boolean(modulesPath) && !unresolved
-    if (ready && names.length) {
-      const entries = readdirSync(modulesPath!)
-      ready = names.every(name => {
-        const normalized = name.toLowerCase().replace(/[-_.]+/g, '_')
-        return entries.some(entry => {
-          const value = entry.toLowerCase().replace(/[-_.]+/g, '_')
-          return value === normalized || value === normalized + '_py' || value.startsWith(normalized + '_') && value.endsWith('_dist_info')
-        })
-      })
-    }
-    if (ready) { try { assertDependencyArchitecture(modulesPath!, input.arch) } catch { ready = false } }
-    result.push({ kind: 'python', path, name: `Python 环境（${relative(join(candidate, 'dsh'), directory).split(sep).join('/')}）`,
-      sourceFile: declaration, requirements: entries, unresolved, dependencies: names.length ? names : ['Python 项目声明'], lockSha256,
-      ...(modulesPath ? { modulesPath } : {}), ...(modulesPath === prepared && preparedPackage?.preparedTarget ? { preparedTarget: preparedPackage.preparedTarget } : {}), ready,
-      ...(!ready ? { reason: unresolved ? 'Python 声明含未解析的环境/引用，需先准备明确的便携依赖，不能按零依赖出包'
-        : native ? '含原生 Python 扩展，需要与目标 DSH 镜像兼容的已准备依赖；不会复制宿主 venv 或执行安装 Hook'
-        : modulesPath ? '已有 Python 库目录未包含全部声明包，或目标架构不匹配，请补齐后重试'
-          : '缺少可移植的 vendor/site-packages 或目标架构 site-packages；不会在目标机联网 pip install' } : {}) })
-  }
-  return result
+type PreparedDependency = { path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }
+
+function preparedDependencies(input: AgentPackageInput): PreparedDependency[] {
+  if (!input.resourcesDir) return []
+  try { return JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).dependencies ?? [] }
+  catch { return [] }
 }
 
-export function dependencyPackages(candidate: string, input: AgentPackageInput, roots: string[]): DependencyPackage[] {
-  const result: DependencyPackage[] = []
-  let preparedPackages: Array<{ path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }> = []
-  if (input.resourcesDir) {
-    try { preparedPackages = JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).dependencies ?? [] }
-    catch { /* 未生成清单的目录不能冒充已核对的依赖缓存。 */ }
+function preparedModules(input: AgentPackageInput, cache: PreparedDependency[], path: string, lockSha256: string, name: string) {
+  if (!input.resourcesDir) return
+  const cached = cache.find(item => item.path === path && item.lockSha256 === lockSha256)
+  const directory = join(input.resourcesDir, 'dependencies', path, name)
+  if (cached && existsSync(directory)) return { directory, target: cached.preparedTarget }
+}
+
+function suitableDependencyArchitecture(path: string, arch: string) {
+  try { assertDependencyArchitecture(path, arch); return true }
+  catch { return false }
+}
+
+const pythonDeclaration = /(?:^|\/)(?:requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/
+const pythonName = /^\s*([A-Za-z0-9][A-Za-z0-9_.-]*)/
+
+function readPythonRequirements(file: string) {
+  const lines = readFileSync(file, 'utf8').split(/\r?\n/)
+  if (file.endsWith('.txt')) {
+    const requirements = lines.filter(line => line.trim() && !line.trim().startsWith('#'))
+    return { requirements, unresolved: requirements.some(line => !pythonName.test(line)) }
   }
+  let project = '', section = ''
+  for (const line of lines) {
+    if (/^\s*\[/.test(line)) section = line.trim()
+    else if (section === '[project]') project += line + '\n'
+  }
+  const declared = staticPythonDependencyArray(project)
+  const requirements = declared === undefined ? [] : [...declared.matchAll(/"([^"\r\n]*)"|'([^'\r\n]*)'/g)].map(match => match[1] ?? match[2])
+  return { requirements, unresolved: declared === undefined }
+}
+
+function requiresTargetPythonVendor(directory: string): boolean {
+  return readdirSync(directory, { withFileTypes: true }).some(entry => entry.isDirectory()
+    ? requiresTargetPythonVendor(join(directory, entry.name))
+    : entry.isSymbolicLink() || /\.(?:so(?:\.\d+)*|pyd|dll)$/.test(entry.name))
+}
+
+function containsPythonModules(directory: string, names: string[]) {
+  if (!names.length) return true
+  const normalize = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '_')
+  const entries = readdirSync(directory).map(normalize)
+  return names.map(normalize).every(name => entries.some(entry => entry === name || entry === name + '_py'
+    || entry.startsWith(name + '_') && entry.endsWith('_dist_info')))
+}
+
+function pythonDependencyFailure(unresolved: boolean, native: boolean, modulesPath?: string) {
+  if (unresolved) return 'Python 声明含未解析的环境/引用，需先准备明确的便携依赖，不能按零依赖出包'
+  if (native) return '含原生 Python 扩展，需要与目标 DSH 镜像兼容的已准备依赖；不会复制宿主 venv 或执行安装 Hook'
+  if (modulesPath) return '已有 Python 库目录未包含全部声明包，或目标架构不匹配，请补齐后重试'
+  return '缺少可移植的 vendor/site-packages 或目标架构 site-packages；不会在目标机联网 pip install'
+}
+
+function includedDependencyPath(selected: ReadonlySet<string> | undefined, path: string) {
+  return !selected || selected.has(path)
+}
+
+function readPythonDependency(candidate: string, input: AgentPackageInput, cache: PreparedDependency[],
+  path: string, sourceFile: string, selected?: ReadonlySet<string>): DependencyPackage {
+  const file = join(candidate, sourceFile), directory = dirname(file)
+  const declarations = readdirSync(directory).filter(name => pythonDeclaration.test(name)
+    && includedDependencyPath(selected, relative(candidate, join(directory, name)))).sort()
+  const lockSha256 = createHash('sha256').update(JSON.stringify(declarations.map(name => [name, sha256File(join(directory, name))]))).digest('hex')
+  const { requirements, unresolved } = readPythonRequirements(file)
+  const names = requirements.map(line => pythonName.exec(line)?.[1]).filter((name): name is string => Boolean(name))
+  const prepared = preparedModules(input, cache, path, lockSha256, 'site-packages')
+  const vendor = ['vendor/site-packages', 'site-packages'].map(name => join(directory, name)).find(existsSync)
+  const native = vendor !== undefined && requiresTargetPythonVendor(vendor)
+  const modulesPath = prepared?.directory ?? (native ? undefined : vendor)
+  const ready = !!modulesPath && !unresolved && containsPythonModules(modulesPath, names) && suitableDependencyArchitecture(modulesPath, input.arch)
+  return { kind: 'python', path, name: `Python 环境（${relative(join(candidate, 'dsh'), directory).split(sep).join('/')}）`,
+    sourceFile, requirements, unresolved, dependencies: names.length ? names : ['Python 项目声明'], lockSha256,
+    ...(modulesPath ? { modulesPath } : {}), ...(prepared?.target ? { preparedTarget: prepared.target } : {}), ready,
+    ...(!ready ? { reason: pythonDependencyFailure(unresolved, native, modulesPath) } : {}) }
+}
+
+export function pythonPackages(candidate: string, input: AgentPackageInput, roots: string[], rootExclusions: string[] = [],
+  selected?: ReadonlySet<string>): DependencyPackage[] {
+  const packages = new Map<string, DependencyPackage>()
+  const cache = preparedDependencies(input)
+  for (const declaration of candidateFiles(candidate, ['.venv', 'venv'], rootExclusions)) {
+    if (!pythonDeclaration.test(declaration) || !includedDependencyPath(selected, declaration)) continue
+    if (!roots.some(root => declaration.startsWith(root + '/')) || declaration.split('/').some(name => omittedPart.has(name))) continue
+    const path = `python/${portableDependencyPath(candidate, dirname(join(candidate, declaration)))}`
+    // 同一目录的环境以 pyproject 优先，仍用选中的声明核对依赖缓存摘要。
+    if (!packages.has(path)) packages.set(path, readPythonDependency(candidate, input, cache, path, declaration, selected))
+  }
+  return [...packages.values()]
+}
+
+function nodeDependencyNames(pkg: Record<string, any>) {
+  // Web 客户端的 React 由原生 ModuleLoader 提供。
+  const peers = Object.keys(pkg.peerDependencies ?? {}).filter(name => !pkg.peerDependenciesMeta?.[name]?.optional
+    && !(name === 'react' && pkg.dsh?.client?.platform === 'web') && !name.startsWith('@deepseek-ai/'))
+  return [...new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...peers])]
+}
+
+function readNodeDependency(candidate: string, input: AgentPackageInput, cache: PreparedDependency[], manifest: string) {
+  const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
+  const dependencies = nodeDependencyNames(pkg)
+  if (!dependencies.length) return
+  const directory = dirname(manifest), path = portableDependencyPath(candidate, directory)
+  const lock = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].map(name => join(directory, name)).find(existsSync)
+  const lockSha256 = sha256File(lock ?? manifest)
+  const prepared = preparedModules(input, cache, path, lockSha256, 'node_modules')
+  const local = join(directory, 'node_modules')
+  const modulesPath = prepared?.directory ?? (localArch() === input.arch && existsSync(local) ? local : undefined)
+  const ready = !!modulesPath && dependencies.every(name => existsSync(join(modulesPath, name))) && suitableDependencyArchitecture(modulesPath, input.arch)
+  return { path, name: pkg.name ?? path, dependencies, lockSha256, ...(modulesPath ? { modulesPath } : {}),
+    ...(prepared?.target ? { preparedTarget: prepared.target } : {}), ready }
+}
+
+export function dependencyPackages(candidate: string, input: AgentPackageInput, roots: string[], selected?: ReadonlySet<string>): DependencyPackage[] {
+  const result: DependencyPackage[] = []
+  const cache = preparedDependencies(input)
   const walk = (path: string) => {
     const manifest = join(path, 'package.json')
-    if (existsSync(manifest)) {
-      const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
-      // Web 客户端的 React 由原生 ModuleLoader 提供，不是容器内的 Node 依赖。
-      const dependencies = [...new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...Object.keys(pkg.peerDependencies ?? {}).filter(name => !pkg.peerDependenciesMeta?.[name]?.optional
-        && !(name === 'react' && pkg.dsh?.client?.platform === 'web')
-        && !name.startsWith('@deepseek-ai/'))])]
-      if (dependencies.length) {
-        const relativePath = portableDependencyPath(candidate, path)
-        const lock = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].map(name => join(path, name)).find(existsSync)
-        const lockSha256 = lock ? sha256File(lock) : createHash('sha256').update(readFileSync(manifest)).digest('hex')
-        const prepared = input.resourcesDir ? join(input.resourcesDir, 'dependencies', relativePath, 'node_modules') : ''
-        const local = join(path, 'node_modules')
-        const preparedPackage = preparedPackages.find(item => item.path === relativePath && item.lockSha256 === lockSha256)
-        const preparedMatches = Boolean(preparedPackage)
-        const modules = prepared && preparedMatches && existsSync(prepared) ? prepared : localArch() === input.arch && existsSync(local) ? local : undefined
-        let ready = Boolean(modules && dependencies.every(name => existsSync(join(modules, name))))
-        if (ready) { try { assertDependencyArchitecture(modules!, input.arch) } catch { ready = false } }
-        result.push({ path: relativePath, name: pkg.name ?? relativePath, dependencies, lockSha256, ...(modules ? { modulesPath: modules } : {}),
-          ...(modules === prepared && preparedPackage?.preparedTarget ? { preparedTarget: preparedPackage.preparedTarget } : {}), ready })
-      }
+    if (includedDependencyPath(selected, relative(candidate, manifest)) && existsSync(manifest)) {
+      const dependency = readNodeDependency(candidate, input, cache, manifest)
+      if (dependency) result.push(dependency)
     }
     for (const entry of readdirSync(path, { withFileTypes: true })) if (entry.isDirectory() && !omittedPart.has(entry.name)) walk(join(path, entry.name))
   }
@@ -200,7 +235,7 @@ type RuntimeSource = ReturnType<typeof runtimeSource>
 type NativePaths = ReturnType<typeof standalonePathsForSource>
 
 function verifyStandaloneProfile(candidate: string, source: RuntimeSource, native: NativePaths) {
-  if (native) { nativeStandaloneProfile(candidate, native); return }
+  if (native) return nativeStandaloneProfile(candidate, native).runtimeFiles
   if (source.profile !== 'sdk' || !source.profile_manifest) return
   const profile = JSON.parse(readFileSync(join(source.repository_root, source.profile_manifest), 'utf8'))
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app']
@@ -222,7 +257,8 @@ function snapshotTargetPath(path: string, source: RuntimeSource, native: NativeP
   if (extraRoots.some(root => path === root || path.startsWith(root + '/'))) return `assets/candidate/${path}`
 }
 
-function snapshotAssetFiles(candidate: string, source: RuntimeSource, native: NativePaths, entries: ReturnType<typeof candidateEntries>) {
+function snapshotAssetFiles(candidate: string, source: RuntimeSource, native: NativePaths, entries: ReturnType<typeof candidateEntries>,
+  pluginFiles?: ReadonlySet<string>) {
   const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
   const runtime = source.harness_runtime
   const projectDirectories = runtime?.project_workspace ? [runtime.project_workspace.path] : []
@@ -232,7 +268,9 @@ function snapshotAssetFiles(candidate: string, source: RuntimeSource, native: Na
     : [...allowedRoots]
   for (const { path, mode, sha256 } of entries) {
     const target = snapshotTargetPath(path, source, native, roots, extraRoots)
-    if (!target) { omitted.push(path); continue }
+    if (!target || pluginFiles && native && path.startsWith(native.plugins + '/') && !pluginFiles.has(path)) {
+      omitted.push(path); continue
+    }
     files.push({ path: target, sourcePath: path, sha256, mode })
   }
   verifySnapshotAssets(candidate, source, native, files, extraRoots)
@@ -255,9 +293,11 @@ function verifySnapshotAssets(candidate: string, source: RuntimeSource, native: 
   if (missingExtraRoot) throw new Error(`Harness 运行资产未包含在快照中：${missingExtraRoot}`)
 }
 
-function snapshotDependencies(candidate: string, source: RuntimeSource, input: AgentPackageInput, rootExclusions: string[], targetImage?: { tag: string; id: string }) {
+function snapshotDependencies(candidate: string, source: RuntimeSource, input: AgentPackageInput, rootExclusions: string[],
+  files: AgentSourceSnapshot['files'], targetImage?: { tag: string; id: string }) {
   const roots = runtimeDependencyRoots(source.harness_schema_version, source.profile, source.harness_runtime?.project_workspace?.path)
-  const dependencies = [...dependencyPackages(candidate, input, roots), ...pythonPackages(candidate, input, roots, rootExclusions)]
+  const selected = source.harness_schema_version === '3.0' ? new Set(files.map(file => file.sourcePath)) : undefined
+  const dependencies = [...dependencyPackages(candidate, input, roots, selected), ...pythonPackages(candidate, input, roots, rootExclusions, selected)]
   let image: { tag?: string; id?: string } = targetImage ?? {}
   if (!targetImage && input.resourcesDir) {
     try { image = JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).image ?? {} }
@@ -280,7 +320,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   if (!source.preset_id) throw new Error('独立运行包需要 Harness 的 preset_id')
   const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const native = standalonePathsForSource(source)
-  verifyStandaloneProfile(candidate, source, native)
+  const references = verifyStandaloneProfile(candidate, source, native)
   const git = source.source_commit ? { commit: source.source_commit, dirty: false }
     : gitState(source.business_repository, businessGitPathspec(businessIdentity(source.source_id)))
   const artifacts = new Map(businessArtifacts(candidate, input.assetRoot))
@@ -293,8 +333,10 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const entries = candidateEntries(candidate, artifacts, rootExclusions)
   const digest = entriesDigest(entries)
   verifyPreviewDigest(input.expectedCandidateSha256, digest, source.source_commit)
-  const { files, omitted } = snapshotAssetFiles(candidate, source, native, entries)
-  const dependencies = snapshotDependencies(candidate, source, input, rootExclusions, targetImage)
+  const pluginFiles = native?.home === 'dsh-home'
+    ? standalonePluginFiles(candidate, native, entries.map(file => file.path), artifacts, references) : undefined
+  const { files, omitted } = snapshotAssetFiles(candidate, source, native, entries, pluginFiles)
+  const dependencies = snapshotDependencies(candidate, source, input, rootExclusions, files, targetImage)
   return { agentId: input.agentId, experimentId: input.experimentId, candidate, candidateSha256: digest, source, files, omitted, artifacts,
     dependencies, git }
 }

@@ -17,6 +17,7 @@ import { writeRuntimeBundle } from './runtime/index.mts'
 import { nodeForTarget } from './runtime/compact.mts'
 import { copyNativeHarness, harnessDigest, standaloneManifestPaths, writeExportRecord } from './layout.mts'
 import { authoredHarnessFiles } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
+import { nativeStandaloneProfile, standalonePathsForSource } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
 import { deploymentRuntimeEnvironment } from '../deployment-environment.mts'
 import { verifyDockerResourceFiles } from '../docker-resources.mts'
@@ -114,6 +115,8 @@ async function stageAgentAssets(input: AgentPackageInput, snapshot: AgentSourceS
   // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
   const { supplied, runtimeEnvironment, environment } = deploymentSeed(input, snapshot)
   copyNativeHarness(snapshot, staging, hooks.signal)
+  const native = standalonePathsForSource(snapshot.source)
+  if (native?.home === 'dsh-home') nativeStandaloneProfile(join(staging, 'harness'), native)
   hooks.onProgress?.({ stage: 'knowledge', message: input.mode === 'offline' ? '正在收集离线知识引用' : '正在核对已有本地知识' })
   const localSources = (input.knowledgeSources ?? []).map(item => {
     const file = snapshot.files.find(file => file.sourcePath === item.path || `harness/${file.sourcePath}` === item.path || file.path === item.path)
