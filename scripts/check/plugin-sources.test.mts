@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { externalChecks } from './external-checks.mts'
+import { repositoryContext } from './git-files.mts'
 import { temporaryDirectory } from '../../tests/support/testkit.mts'
 import { verifyPluginSources, type PluginSourcesLock } from './plugin-sources.mts'
 
@@ -92,6 +94,34 @@ test('拒绝反向依赖、未声明依赖、私有入口和空包登记', t => 
   git(f.business, 'add', '-A'); git(f.business, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '空包负例')
   f.lock.business.commit = git(f.business, 'rev-parse', 'HEAD')
   assert.throws(() => verifyPluginSources(f.root, f.lock), /没有可核对的包/)
+})
+
+test('两插件仓的源码门禁覆盖标准包目录并报告 DSH 私有模块', async t => {
+  const f = fixture(t)
+  const check = externalChecks.find(item => item.id === 'C-EXT-01')!
+  const source = "import '@deepseek-ai/dsh-system-prompt/lib/index.js'\n"
+  f.writePlatform({}, source)
+  f.writeBusiness({}, source)
+  for (const root of [f.platform, f.business]) {
+    const findings = await check.run(repositoryContext(root, 'L', false, false))
+    assert.equal(findings.length, 1)
+    assert.match(findings[0].path, /^packages\/.+\/index\.mjs$/u)
+    assert.equal(findings[0].line, 1)
+  }
+})
+
+test('锁定插件源码与原生 Bundle 均使用 DSH 公开入口', t => {
+  const f = fixture(t), native = '@deepseek-ai/dsh-system-prompt'
+  const dependencies = { [native]: '1.0.0' }
+  const patch = (entry: string) => `- insert: [{ id: prompt, name: '${entry}' }]\n`
+  f.writeBusiness(dependencies, `import '${native}'\n`)
+  f.bundle('business', patch(native))
+  assert.doesNotThrow(() => verifyPluginSources(f.root, f.lock))
+  f.writeBusiness(dependencies, `import '${native}/lib/index.js'\n`)
+  assert.throws(() => verifyPluginSources(f.root, f.lock), /公开入口|私有模块/u)
+  f.writeBusiness(dependencies, `import '${native}'\n`)
+  f.bundle('business', patch(`${native}/internal`))
+  assert.throws(() => verifyPluginSources(f.root, f.lock), /公开入口|私有模块/u)
 })
 
 test('冻结提交中的登记依赖须与 pnpm 锁的制品和来源一致', t => {

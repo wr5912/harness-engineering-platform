@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util'
 import ts from 'typescript'
 import { parse } from 'yaml'
 import { sameRepositorySource } from '../../packages/host/hep-context/contracts/repository-remotes.ts'
+import { isPrivateDshImport } from '../../packages/tooling/hep-deploy/dsh/boundary.mts'
 import { moduleReferences } from './module-references.mts'
 
 type Domain = 'platform' | 'business'
@@ -138,7 +139,8 @@ function packageName(specifier: string) {
   return specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/')
 }
 
-function validateReference(pkg: Package, source: string, specifier: string, packages: Map<string, Package>) {
+function validateReference(pkg: Package, source: string, specifier: string, packages: Map<string, Package>, allowNativeBundleEntry = false) {
+  if (isPrivateDshImport(specifier)) throw new Error(`插件须使用 DSH 公开入口：${source} ${specifier}`)
   if (specifier.startsWith('.')) {
     const target = posix.normalize(posix.join(dirname(source), specifier))
     if (!target.startsWith(pkg.directory + '/')) throw new Error(`插件源文件不能相对引用包外资产：${source}`)
@@ -146,8 +148,10 @@ function validateReference(pkg: Package, source: string, specifier: string, pack
   }
   if (isBuiltin(specifier)) return
   const dependency = packageName(specifier)
-  if (!Object.hasOwn(pkg.dependencies, dependency) && pkg.name !== dependency) throw new Error(`插件引用未声明的运行依赖：${source} ${dependency}`)
   const target = packages.get(dependency)
+  // Bundle 的原生 DSH 条目由锁定的 Runtime 提供。
+  if (allowNativeBundleEntry && !target && dependency.startsWith('@deepseek-ai/')) return
+  if (!Object.hasOwn(pkg.dependencies, dependency) && pkg.name !== dependency) throw new Error(`插件引用未声明的运行依赖：${source} ${dependency}`)
   if (target && specifier !== dependency && (!target.exports || !Object.hasOwn(target.exports, '.' + specifier.slice(dependency.length)))) {
     throw new Error(`插件引用未公开的包路径：${source} ${specifier}`)
   }
@@ -243,8 +247,7 @@ function verifyBundleEntry(pkg: Package, packages: Map<string, Package>, file: s
     throw new Error(`组合包插件入口须为可锁定的包名或包内模块：${file}`)
   }
   if (name.startsWith('.')) { bundleFile(pkg, file, name); return }
-  // DSH 内置包由锁定 Runtime 提供，两个插件源仓的包仍按清单核对。
-  if (!name.startsWith('@deepseek-ai/') || packages.has(packageName(name))) validateReference(pkg, file, name, packages)
+  validateReference(pkg, file, name, packages, true)
 }
 
 function verifyLockedDependency(pkg: Package, name: string, target?: Package) {

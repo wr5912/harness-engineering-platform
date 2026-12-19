@@ -43,6 +43,8 @@
   },
   "layouts": {
     "pluginSource": {
+      "strictFiles": [".hep"],
+      "files": [".hep/checks.json", ".hep/check-exemptions.yaml", ".hep/ratchet.json"],
       "owned": {
         ".git": "Git",
         "packages": "插件包源码",

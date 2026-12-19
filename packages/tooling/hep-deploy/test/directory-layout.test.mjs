@@ -117,7 +117,15 @@ test('声明两类插件来源后严格检查七个实体仓，单仓声明与�
     execFileSync('git', ['-C', source, '-c', 'init.templateDir=', 'init', '-q'])
   }
   assert.equal(inspectLayout(root).ok, true)
-  mkdirSync(join(root, contract.splitWorkspace.pluginRepositories.platformPlugins, 'bundles'))
+  const platformPlugins = contract.splitWorkspace.pluginRepositories.platformPlugins
+  const checkConfig = ensureDirectory(root, `${platformPlugins}/.hep`)
+  writeFileSync(join(checkConfig, 'checks.json'), '{}\n')
+  writeFileSync(join(checkConfig, 'check-exemptions.yaml'), '[]\n')
+  writeFileSync(join(checkConfig, 'ratchet.json'), '{}\n')
+  assert.equal(inspectLayout(root).ok, true)
+  writeFileSync(join(checkConfig, 'extra.json'), '{}\n')
+  assert.ok(inspectLayout(root).issues.some(issue => issue.path === `${platformPlugins}/.hep/extra.json`))
+  mkdirSync(join(root, platformPlugins, 'bundles'))
   assert.ok(inspectLayout(root).issues.some(issue => issue.code === 'forbidden_path'))
 })
 

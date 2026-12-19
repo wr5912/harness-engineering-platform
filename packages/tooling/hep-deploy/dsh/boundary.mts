@@ -1,8 +1,14 @@
 export type DshApiFinding = { path: string; message: string; line?: number }
 
-const deepImport = /["']@deepseek-ai\/[^/"']+\/(?:src|lib|dist|internal)(?:\/|["'])/
+const privateDshPath = String.raw`@deepseek-ai/[^/"']+/(?:src|lib|dist|internal)`
+const deepImport = new RegExp(`["']${privateDshPath}(?:/|["'])`, 'u')
+const privateDshSpecifier = new RegExp(`^${privateDshPath}(?:/|$)`, 'u')
 const transitiveClosure = /\bcreateRequire\s*\(\s*(?:resolveRuntimeRequire|runtimeRequire)\s*\(/
 const hashedSelector = /\.(?=[A-Za-z0-9]{0,5}[A-Z0-9])[A-Za-z0-9]{6}_[A-Za-z][A-Za-z0-9_-]*[\s,{>+~]|["']_heroWorkspaceRow["']/
+
+export function isPrivateDshImport(specifier: string) {
+  return privateDshSpecifier.test(specifier)
+}
 
 export function inspectDshInternals(path: string, source: string): DshApiFinding[] {
   const findings: DshApiFinding[] = []

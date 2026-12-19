@@ -2,13 +2,18 @@ import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { inspectDshInternals } from '../../packages/tooling/hep-deploy/dsh/boundary.mts'
 import { businessAgentsRoot } from '../../packages/host/hep-context/contracts/workspace.ts'
+import { checkRole } from './repository-checks.mts'
 import type { Check, Context, Finding } from './types.mts'
 
 const sourceLocation = /^(?:packages\/tooling\/hep-deploy\/platform-support\/plugin\/src|packages\/(?:host|provider|client|runtime)\/[^/]+\/src|apps\/web\/dsh-adapter\/src|packages\/runtime\/hep-business-runtime\/adapter|plugins|agents\/[^/]+\/(?:dsh\/managed|dsh-home\/profiles\/(?:web|sdk)\/harness-bundle\/plugins))\//
+const pluginPackageLocation = /^packages\/[a-z0-9-]+\/[a-z0-9-]+\//u
 const sourceFile = /\.(?:[cm]?[tj]s|tsx|jsx|css)$/
 const generated = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence)(?:\/|$)|\.test\.[cm]?[tj]sx?$|(?:^|\/)test_[^/]+\.[cm]?[tj]sx?$/
 function sourceBoundary(context: Context): Finding[] {
-  const eligible = context.files.filter(path => sourceLocation.test(path) && sourceFile.test(path) && !generated.test(path)
+  const role = checkRole(context.root)
+  const pluginRepository = role === 'platformPlugins' || role === 'businessPlugins'
+  const eligible = context.files.filter(path => (sourceLocation.test(path) || pluginRepository && pluginPackageLocation.test(path))
+    && sourceFile.test(path) && !generated.test(path)
     && context.size(path) <= 1_000_000)
   return eligible.flatMap(path => inspectDshInternals(path, context.read(path)?.toString('utf8') ?? ''))
 }
