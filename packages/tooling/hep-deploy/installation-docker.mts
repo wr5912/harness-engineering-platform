@@ -214,14 +214,21 @@ export function recreateRegisteredDocker(location: InstallationLocation, state: 
   }
 }
 
+function mountsInstallation(container: Container, root: string) {
+  return container.binds?.filter(mount => mount.Type === 'bind'
+    && (containedBy(root, mount.Source) || containedBy(mount.Source, root))) ?? []
+}
+
 export function assertRelocationMountOwnership(location: InstallationLocation, state: DockerState) {
   const root = location.roots[0].path
   const ids = new Set(state.containers.map(item => item.id))
   const containers = inspect<Container>('container', lines(docker(['ps', '-aq', '--no-trunc'])),
     '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Config.Labels}},"binds":{{json .Mounts}}}')
   for (const container of containers) {
-    const mounts = container.binds?.filter(mount => mount.Type === 'bind' && containedBy(root, mount.Source)) ?? []
+    const mounts = mountsInstallation(container, root)
     if (!mounts.length) continue
+    const parent = mounts.find(mount => !containedBy(root, mount.Source))
+    if (parent) throw new Error(`容器 ${container.name} 挂载了旧安装的上级目录 ${parent.Source}；先解除该挂载再迁移`)
     const postgres = container.labels?.[owner] === location.workspaceId && container.labels?.[component] === 'postgres'
       && mounts.every(mount => mount.Source === workspaceLocalPath(location.dataRoot, 'postgres/admin.secret'))
     if (!ids.has(container.id) && !postgres) throw new Error(`容器 ${container.name} 使用旧安装目录，但未登记为本安装资源`)
@@ -239,7 +246,7 @@ export async function verifyRelocatedDocker(source: InstallationLocation, target
     }
   }
   if (before.volumes.some(item => !after.volumes.some(volume => volume.name === item.name))) throw new Error('迁移后缺少安装所属的命名卷')
-  if (after.containers.some(container => container.binds?.some(mount => mount.Type === 'bind' && containedBy(source.roots[0].path, mount.Source)))) {
+  if (after.containers.some(container => mountsInstallation(container, source.roots[0].path).length)) {
     throw new Error('迁移后仍有业务容器绑定旧安装目录')
   }
 }

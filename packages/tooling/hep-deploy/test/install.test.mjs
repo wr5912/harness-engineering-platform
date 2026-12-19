@@ -29,6 +29,7 @@ import { preparePlatformUpdate, readPlatformUpdatePlan } from '../platform-updat
 import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
+import { assertRelocationMountOwnership } from '../installation-docker.mts'
 import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
 import { verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
@@ -56,6 +57,30 @@ const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 test.after(() => {
   if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfigHome
   rmSync(root, { recursive: true, force: true })
+})
+
+test('数据根迁移拒绝上级 Docker 挂载并允许无关路径与已登记子目录', () => {
+  const parent = join(root, 'migration-mounts'), old = join(parent, 'hep-lab')
+  const prefix = join(old, 'program'), dataRoot = join(old, 'data')
+  const location = { prefix, dataRoot, home: join(old, 'home'), workspaceId: 'workspace-test-mounts', roots: [{ id: 'workspace', path: old }] }
+  const reports = join(parent, 'docker.json')
+  write(join(parent, 'bin/docker'), `#!${process.execPath}\nconst fs = require('node:fs'); const [group, command] = process.argv.slice(2);\nif (group === 'ps') console.log('fixture-id');\nelse if (group === 'container' && command === 'inspect') console.log(fs.readFileSync(${JSON.stringify(reports)}, 'utf8'));\nelse process.exit(12);\n`, true)
+  const state = { containers: [{ id: 'fixture-id' }], instances: [], volumes: [], networks: [] }
+  function useMount(source) {
+    write(reports, JSON.stringify({ id: 'fixture-id', name: '/fixture-mount', binds: [{ Type: 'bind', Source: source, Destination: '/fixture' }] }))
+  }
+  const previousPath = process.env.PATH
+  process.env.PATH = join(parent, 'bin') + ':' + previousPath
+  try {
+    useMount(old + '-other')
+    assert.doesNotThrow(() => assertRelocationMountOwnership(location, { ...state, containers: [] }))
+    useMount(dataRoot)
+    assert.doesNotThrow(() => assertRelocationMountOwnership(location, state))
+    useMount(parent)
+    for (const containers of [[], state.containers]) {
+      assert.throws(() => assertRelocationMountOwnership(location, { ...state, containers }), /上级目录/u)
+    }
+  } finally { process.env.PATH = previousPath }
 })
 const write = (path, value, executable = false) => {
   mkdirSync(join(path, '..'), { recursive: true })

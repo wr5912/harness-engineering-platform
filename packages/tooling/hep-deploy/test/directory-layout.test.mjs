@@ -129,6 +129,43 @@ test('声明两类插件来源后严格检查七个实体仓，单仓声明与�
   assert.ok(inspectLayout(root).issues.some(issue => issue.code === 'forbidden_path'))
 })
 
+test('分离布局从当前仓库角色分配命令暂存、缓存与 GC 租约', t => {
+  const root = workspace(t)
+  const data = contract.splitWorkspace.data
+  renameSync(join(root, contract.repositories.data), join(root, data))
+  mkdirSync(join(root, '.hep'))
+  writeFileSync(join(root, '.hep/sources.json'), JSON.stringify({ directory_layout_version: contract.splitWorkspace.version,
+    repositories: { platform_plugins: { url: 'https://example.invalid/platform.git' }, business_plugins: { url: 'https://example.invalid/business.git' } } }))
+  const { platformPlugins, businessPlugins } = contract.splitWorkspace.pluginRepositories
+  for (const name of [platformPlugins, businessPlugins]) {
+    const directory = join(root, name)
+    mkdirSync(directory)
+    execFileSync('git', ['-C', directory, '-c', 'init.templateDir=', 'init', '-q'])
+  }
+  const allocator = join(program, 'packages/tooling/hep-deploy/layout/allocate-command-temporary.mts')
+  const allocate = name => spawnSync(process.execPath, [allocator, root, join(root, name), String(process.pid)], { encoding: 'utf8' })
+  for (const [source, owner] of [[contract.repositories.business, data], [businessPlugins, data],
+    [platformPlugins, contract.repositories.program], [contract.repositories.managerHome, contract.repositories.program]]) {
+    const result = allocate(source)
+    assert.equal(result.status, 0, result.stderr)
+    const [temporary, cache] = result.stdout.split('\0')
+    assert.equal(dirname(temporary), join(root, owner, '.tmp/work'))
+    assert.equal(cache, join(root, owner, '.tmp/cache/dependencies'))
+    assert.ok(lstatSync(join(cache, 'pnpm')).isDirectory())
+    assert.equal(inspectTemporaryRegistration(root, relative(root, temporary)).command.running, true)
+    assert.equal(existsSync(join(root, source, '.tmp')), false)
+  }
+  assert.equal(existsSync(join(root, contract.repositories.data)), false)
+  assert.equal(inspectLayout(root).ok, true)
+  const xdg = join(root, data, '.tmp/cache/dependencies/xdg')
+  rmdirSync(xdg)
+  symlinkSync(join(root, data), xdg)
+  const rejected = allocate(businessPlugins)
+  assert.equal(rejected.status, 1, rejected.stderr)
+  assert.match(rejected.stderr, /实体目录/u)
+  assert.equal(rejected.stdout, '')
+})
+
 test('严格目录核对允许登记的暂存完成回收，仍拒绝清单外目录与暂存链接', t => {
   const root = workspace(t)
   const work = ensureDirectory(root, contract.repositories.program + '/.tmp/work')

@@ -49,6 +49,14 @@ async function inspectRelocationSource(source: InstallationLocation, target: Ins
   return { host, docker, postgres, databaseInUse, targetHost }
 }
 
+async function relocatePostgresBinding(source: InstallationLocation, target: InstallationLocation) {
+  const connection = loadEnvironment({ root: target.prefix }).HEP_DATABASE_URL_FILE.value
+  if (typeof connection !== 'string' || !connection) throw new Error('新安装缺少 PostgreSQL 连接文件')
+  const { refreshPostgresProjections } = await loadPostgresProjections(target.prefix, true)
+  await relocatePostgresWorkspace(connection, source.workspaceId, source.dataRoot, target.dataRoot, true)
+  return { connection, refreshPostgresProjections }
+}
+
 export async function prepareInstallationRelocation(source: InstallationLocation, target: InstallationLocation) {
   const { host, docker, postgres, databaseInUse, targetHost } = await inspectRelocationSource(source, target)
   let detached = false
@@ -63,6 +71,7 @@ export async function prepareInstallationRelocation(source: InstallationLocation
   return {
     unitEnabled: Boolean(targetHost.unit?.enabled),
     async detach() {
+      assertRelocationMountOwnership(source, docker)
       // 在停写后备份本工作区的 PostgreSQL；命名卷由同一个 Docker 项目继续使用。
       detached = true
       stopDocker(docker)
@@ -72,6 +81,7 @@ export async function prepareInstallationRelocation(source: InstallationLocation
         stopCorePostgres(corePostgresPaths(source.dataRoot))
       }
       detachInstallationHostPaths(source, host)
+      assertRelocationMountOwnership(source, docker)
     },
     sourceDirectoryMoved(path: string) {
       if (databaseScratch) databaseScratch = join(path, relative(sourceDirectory, databaseScratch))
@@ -83,10 +93,7 @@ export async function prepareInstallationRelocation(source: InstallationLocation
         startCorePostgres(corePostgresPaths(target.dataRoot))
       }
       if (databaseInUse) {
-        const connection = loadEnvironment({ root: target.prefix }).HEP_DATABASE_URL_FILE.value
-        if (typeof connection !== 'string' || !connection) throw new Error('新安装缺少 PostgreSQL 连接文件')
-        const { refreshPostgresProjections } = await loadPostgresProjections(target.prefix, true)
-        await relocatePostgresWorkspace(connection, source.workspaceId, source.dataRoot, target.dataRoot, true)
+        const { connection, refreshPostgresProjections } = await relocatePostgresBinding(source, target)
         databaseMoved = true
         await refreshPostgresProjections(target.prefix, target.dataRoot, connection)
       }

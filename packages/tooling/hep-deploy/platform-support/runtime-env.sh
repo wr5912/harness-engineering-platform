@@ -184,31 +184,35 @@ hep_command_storage() {
   program=${HEP_ROOT:-$HARNESS_PROGRAM_ROOT}
   owner="$(CDPATH= cd -- "$1" && pwd -P)" || return 2
   lab_root="$(dirname -- "$program")"
-  case "$owner" in
-    "$lab_root/manager-workspace/business-agents")
-      owner="$lab_root/manager-workspace/harness-engineering-platform-data"
-      ;;
-    */manager-workspace/business-agents|*/platform-manager-dsh-home)
-      if [ -d "$program/packages/host/hep-context" ]; then owner="$program"; fi
-      ;;
-  esac
-  cache="$owner/.tmp/cache/dependencies"
-  for path in "$owner/.tmp" "$owner/.tmp/work" "$owner/.tmp/cache" "$cache" "$cache/xdg" "$cache/npm" "$cache/pnpm" "$cache/uv" "$cache/pip"; do
-    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
-      echo "hep: 存储路径须为实体目录：$path" >&2
-      return 2
-    fi
-  done
   command_pid=${BASHPID:-$$}
   if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$program/.hep/state/installation.json" ] \
     || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
-    TMPDIR="$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/allocate-command-temporary.mts" \
-      "$lab_root" "$owner" "$command_pid")" || return 2
+    local -a storage_paths=()
+    mapfile -d '' -t storage_paths < <("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/allocate-command-temporary.mts" \
+      "$lab_root" "$owner" "$command_pid")
+    [ "${#storage_paths[@]}" -eq 2 ] || return 2
+    TMPDIR=${storage_paths[0]}
+    cache=${storage_paths[1]}
   else
-    (umask 077; mkdir -p -- "$owner/.tmp/work") || return 2
+    case "$owner" in
+      "$lab_root/manager-workspace/business-agents")
+        [ -n "${HARNESS_ASSET_ROOT:-}" ] && [ -d "$HARNESS_ASSET_ROOT" ] || return 2
+        owner="$HARNESS_ASSET_ROOT"
+        ;;
+      */manager-workspace/business-agents|*/platform-manager-dsh-home)
+        if [ -d "$program/packages/host/hep-context" ]; then owner="$program"; fi
+        ;;
+    esac
+    cache="$owner/.tmp/cache/dependencies"
+    for path in "$owner/.tmp" "$owner/.tmp/work" "$owner/.tmp/cache" "$cache" "$cache/xdg" "$cache/npm" "$cache/pnpm" "$cache/uv" "$cache/pip"; do
+      if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
+        echo "hep: 存储路径须为实体目录：$path" >&2
+        return 2
+      fi
+    done
+    (umask 077; mkdir -p -- "$owner/.tmp/work" "$cache/xdg" "$cache/npm" "$cache/pnpm" "$cache/uv" "$cache/pip") || return 2
     TMPDIR="$(mktemp -d "$owner/.tmp/work/operation-command-XXXXXXXX")" || return 2
   fi
-  (umask 077; mkdir -p -- "$cache/xdg" "$cache/npm" "$cache/pnpm" "$cache/uv" "$cache/pip") || return 2
   export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
   export XDG_CACHE_HOME="$cache/xdg" npm_config_cache="$cache/npm"
   export pnpm_config_store_dir="$cache/pnpm"

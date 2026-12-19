@@ -121,10 +121,11 @@ function dockerMountSources(docker: DockerCommand) {
   }))
 }
 
-function recordProcessPaths(processRoot: string, occupied: string[]) {
+function recordProcessPaths(processRoot: string, occupied: string[], includeExecutable: boolean) {
   const status = readFileSync(join(processRoot, 'status'), 'utf8')
   if (/^State:\s+[ZXx]\b/mu.test(status)) return
-  const handles = ['cwd', 'exe', ...readdirSync(join(processRoot, 'fd')).map(fd => 'fd/' + fd)]
+  const handles = ['cwd', ...readdirSync(join(processRoot, 'fd')).map(fd => 'fd/' + fd)]
+  if (includeExecutable) handles.push('exe')
   for (const handle of handles) {
     try {
       const path = readlinkSync(join(processRoot, handle))
@@ -137,33 +138,42 @@ function recordProcessPaths(processRoot: string, occupied: string[]) {
   if (temporary && isAbsolute(temporary.slice(7))) occupied.push(temporary.slice(7))
 }
 
-function protectedPaths(root: string, layout: string): Occupancy {
-  const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
-    .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
+function occupiedProcessPaths(root: string, platformPid: number | undefined, omittedExecutablePid: string | undefined) {
   const occupied: string[] = []
   const uid = process.getuid?.()
-  const platform = layout === 'workspace'
-    ? readJson<{ pid?: number }>(join(root, workspaceDirectoryLayout(root).repositories.data, '.hep/state/platform-service/state.json')) : undefined
   for (const pid of readdirSync('/proc').filter(name => /^\d+$/u.test(name))) {
     const processRoot = join('/proc', pid)
     const info = stat(processRoot)
     if (!info || (uid !== 0 && info.uid !== uid)) continue
     try {
-      recordProcessPaths(processRoot, occupied)
+      recordProcessPaths(processRoot, occupied, pid !== omittedExecutablePid)
     } catch (error) {
-      if (['EACCES', 'EPERM'].includes(errorCode(error)) && isExternalProtectedProcess(processRoot, root, uid, platform?.pid)) continue
+      if (['EACCES', 'EPERM'].includes(errorCode(error)) && isExternalProtectedProcess(processRoot, root, uid, platformPid)) continue
       if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
     }
   }
-  // 已停止容器的挂载声明也可能用于重启。数据磁盘本身可挂载在候选上层。
+  return occupied
+}
+
+function checkedDockerMounts(allowMissingDocker: boolean) {
   const docker = (...args: string[]) => execFileSync('docker', args, {
     encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
-  let dockerMounts: string[]
-  try { dockerMounts = dockerMountSources(docker) }
+  try { return dockerMountSources(docker) }
   catch (error) {
-    throw new Error('无法核实 Docker 挂载，保留暂存文件', { cause: error })
+    if (allowMissingDocker && errorCode(error) === 'ENOENT') return []
+    throw new Error('无法核实 Docker 挂载', { cause: error })
   }
+}
+
+export function inspectStorageOccupancy(root: string, layout: string, { skipOwnExecutable = false, allowMissingDocker = false } = {}): Occupancy {
+  const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
+    .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
+  const platform = layout === 'workspace'
+    ? readJson<{ pid?: number }>(join(root, workspaceDirectoryLayout(root).repositories.data, '.hep/state/platform-service/state.json')) : undefined
+  const occupied = occupiedProcessPaths(root, platform?.pid, skipOwnExecutable ? String(process.pid) : undefined)
+  // 已停止容器的挂载声明也可能用于重启。数据磁盘本身可挂载在候选上层。
+  const dockerMounts = checkedDockerMounts(allowMissingDocker)
   return path => mounted.some(source => inside(source, path))
     || occupied.some(handle => inside(handle, path))
     || dockerMounts.some(source => inside(source, path) || inside(path, source))
@@ -497,7 +507,7 @@ export function allocateCommandScratch(root: string, owner: string, layout = 'wo
       if (!deferCollection) {
         try {
           const masked = layout === 'workspace' && key.startsWith('.tmp/') && managerControlGitMasked(base)
-          if (!masked && !gitTracked(path) && !protectedPaths(base, layout)(path)) observed = snapshot(path)
+          if (!masked && !gitTracked(path) && !inspectStorageOccupancy(base, layout)(path)) observed = snapshot(path)
         } catch { /* 宿主状态暂不可核验时，保留登记供后续清理复核。 */ }
       }
       withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
@@ -537,7 +547,7 @@ export function releaseCommandScratchReference(root: string, path: string, refer
     let observed: ObservedTarget | undefined
     try {
       const masked = path.startsWith('.tmp/') && managerControlGitMasked(base)
-      const available = !references.length && !masked && !gitTracked(candidate.path) && !protectedPaths(base, layout)(candidate.path)
+      const available = !references.length && !masked && !gitTracked(candidate.path) && !inspectStorageOccupancy(base, layout)(candidate.path)
       // 交接给维护事务的制品可能包含原生包链接。只删除链接本身。
       if (available) observed = snapshot(candidate.path, true)
     } catch { /* 身份已核对，释放事务引用并保留目录供 GC 复核。 */ }
@@ -679,7 +689,7 @@ export function cleanTmp(root: string, {
   if (repository && !Object.hasOwn(contract.repositories, repository)) throw new Error('未知仓库清理范围')
   if (!validTime(now)) throw new Error('清理时间无效')
   const base = requireLayout(root, layout)
-  const readOccupancy = inspectOccupancy ?? (() => protectedPaths(base, layout))
+  const readOccupancy = inspectOccupancy ?? (() => inspectStorageOccupancy(base, layout))
   const registry = location(base, layout, 'receiptDirectories')
   if (!apply) {
     if (stat(registry)) privateDirectory(registry)
