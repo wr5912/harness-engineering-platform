@@ -4,9 +4,9 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { managedDispatch } from '@harness-engineering-platform/hep-business-control/mcp-operation'
-import { createBusinessControlHandler } from '@harness-engineering-platform/hep-business-control/management'
 import type { BusinessContext, BusinessGatewayConfig, BusinessGatewayInstance, BusinessOperation, InstanceBinding } from '../contracts/contract.ts'
 import { currentBusinessContext, getBusinessControl, managementDispatch, withBusinessContext, withSignedRuntimeSession } from '@harness-engineering-platform/hep-business-control/runtime-control'
+import type { McpManagementAuthority } from './management-request.ts'
 import { businessMcpSessions, publishedMcpSession } from '@harness-engineering-platform/hep-business-control/mcp-sessions'
 import { setBusinessReportHeaderResolver } from '@harness-engineering-platform/hep-business-control/runtime-reports'
 import { BusinessTransportError, businessRpcDigest, readBusinessSecret, requireBusinessToken, verifyBusinessAssertion,
@@ -38,7 +38,7 @@ type McpAccessOptions = {
   assertConnectionReady(server: unknown): void
   publicationForGroup: (id: string) => PublishedGroup | undefined
   host?: {
-    control?: () => ConnectionRpcHandler | undefined
+    management?: McpManagementAuthority
     connectionOrigins(server: any): Promise<Set<string>>
     assertContract?(serverId: string, operationId: string): Promise<void>
     observeInvocation?<T>(serverId: string, operationId: string, dispatch: () => Promise<T>): Promise<T>
@@ -233,13 +233,16 @@ function assertToolContextMatch(runtime: { isTrustedChildSession?(parent: string
   }
 }
 
-function toolAccess(ctx: Context, assetRoot: string, control: Authority) {
+function toolAccess(ctx: Context, control: Authority, management?: McpManagementAuthority) {
   return {
-    withManagement: <T>(run: () => Promise<T>) => {
-      if ((ctx as any).get('businessRuntime') && !currentBusinessContext()) throw new Error('业务执行缺少受信任务上下文')
-      return managementDispatch(assetRoot, run)
+    isManagementPeer: (peer?: Parameters<ConnectionRpcHandler>[3]) => management?.isPeer(peer) === true,
+    withManagement: <T>(run: (signal?: AbortSignal) => Promise<T>, peer?: Parameters<ConnectionRpcHandler>[3]) => {
+      if (!management || (ctx as any).get('businessRuntime')) throw new Error('当前 MCP 运行不提供管理入口')
+      const current = currentBusinessContext()
+      if (!peer && control.isManagement(current) && current?.subject.identitySource === 'platform-account') return run()
+      return management.within(peer, run)
     },
-    withToolContext: async (execution: any, run: () => Promise<any>) => {
+    withToolContext: async (execution: any, run: (signal?: AbortSignal) => Promise<any>) => {
       execution.signal?.throwIfAborted()
       const runtime = (ctx as any).get('businessRuntime')
       const unrestricted = Boolean(runtime?.binding && control.isUnrestrictedInstance(runtime.binding))
@@ -249,15 +252,17 @@ function toolAccess(ctx: Context, assetRoot: string, control: Authority) {
       catch (error) { if (!unrestricted) throw error }
       const invocation = toolInvocation(execution)
       if (unrestricted) {
-        return context ? withBusinessContext({ ...context, ...invocation }, run) : run()
+        return context ? withBusinessContext({ ...context, ...invocation }, () => run(execution.signal)) : run(execution.signal)
       }
       if (runtime && (!sessionId || !context)) throw new Error('业务工具调用缺少受信 Session 归属')
       if (context) {
         assertToolContextMatch(runtime, currentBusinessContext(), context, sessionId)
-        return withBusinessContext({ ...context, ...invocation }, run)
+        return withBusinessContext({ ...context, ...invocation }, () => run(execution.signal))
       }
-      if (currentBusinessContext()) return run()
-      return managementDispatch(assetRoot, run)
+      const authorize = ctx.get('authorizeManagementTool')
+      if (!sessionId || !authorize || !management) throw new Error('管理工具调用缺少受信 Session 授权')
+      return authorize(sessionId, execution.signal, (peer, active) =>
+        management.within(peer, () => run(active), { sessionId, ...invocation }))
     },
   }
 }
@@ -339,19 +344,14 @@ export function createMcpAccess(ctx: Context, options: McpAccessOptions) {
   }
   execute.requestHeaders = dispatchOperation.requestHeaders
   registerReportHeaders(ctx, options, execute)
-  const nativeControl = host ? undefined : createBusinessControlHandler(assetRoot)
-  const handleControl: ConnectionRpcHandler = (endpoint, payload, signal) => {
-    const handler = host ? host.control?.() : nativeControl
-    if (!handler) return Promise.resolve({ ok: false, error: { code: 'unavailable', message: '业务控制服务尚未装载', details: {} } })
-    return handler(endpoint, payload, signal, ctx.connection.browserPeer)
-  }
+  const management = businessRuntime ? undefined : host?.management
   const transport = {
     platformExecute: execute,
     ...(publish ? published.transport : {}),
     ...(publish && host ? { platformSdkReadExecute: sdkReadExecutor(control, host) } : {}),
     acceptSourceTransport: source.acceptSourceTransport,
     ...groupAccess(ctx, control, options),
-    ...toolAccess(ctx, assetRoot, control),
+    ...toolAccess(ctx, control, management),
   }
-  return { transport, control: handleControl }
+  return { transport, control: management?.control }
 }

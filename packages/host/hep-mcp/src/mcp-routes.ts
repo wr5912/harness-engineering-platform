@@ -1,7 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { managedRpc } from '@harness-engineering-platform/hep-business-control/managed-rpc'
-import { managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { failure } from '@harness-engineering-platform/hep-context/rpc-result'
 import { createManagedMcpHandler } from './managed-composition.ts'
 import { McpContractConflict } from '@harness-engineering-platform/hep-persistence-postgres/mcp-contracts'
@@ -51,5 +50,5 @@ export function registerMcpRoutes(ctx: Context) {
   }
   modules.register(ctx, 'mcp', managedRpc(assetRoot, modules.notify, 'mcp', mcpManagement))
   ctx.on('settings/document-updated' as any, (() => modules.notify(['mcp', 'catalog'])) as any)
-  applyMcpGateway(ctx.extend({ webServer: ctx.webServer }), assetRoot, mcp, dispatch => managementDispatch(assetRoot, dispatch))
+  applyMcpGateway(ctx, assetRoot, mcp)
 }

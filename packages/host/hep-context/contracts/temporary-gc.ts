@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
   readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
-  gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRules } from './directory-layout.ts'
+  gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, workspaceDirectoryLayout } from './directory-layout.ts'
 
 type DirectoryIdentity = { device: number; inode: number; createdAt: number }
 type StorageTree = { name: string; key: string; children?: StorageTree[] }
@@ -143,7 +143,7 @@ function protectedPaths(root: string, layout: string): Occupancy {
   const occupied: string[] = []
   const uid = process.getuid?.()
   const platform = layout === 'workspace'
-    ? readJson<{ pid?: number }>(join(root, contract.repositories.data, '.hep/state/platform-service/state.json')) : undefined
+    ? readJson<{ pid?: number }>(join(root, workspaceDirectoryLayout(root).repositories.data, '.hep/state/platform-service/state.json')) : undefined
   for (const pid of readdirSync('/proc').filter(name => /^\d+$/u.test(name))) {
     const processRoot = join('/proc', pid)
     const info = stat(processRoot)
@@ -193,11 +193,11 @@ function managedSdkSocket(root: string, child: string, entry: Stats) {
 function managedRuntimeBundleLink(root: string, child: string, path: string, entry: Stats) {
   const { directory, name, target } = contract.gc.runtimeBundleLink
   return entry.isSymbolicLink() && child === join(directory, name) && commandName.test(basename(root))
-    && dirname(root).endsWith('/' + contract.repositories.data + '/.tmp/work') && readlinkSync(path) === target
+    && dirname(root).endsWith('/' + basename(contract.repositories.data) + '/.tmp/work') && readlinkSync(path) === target
 }
 
 /** 逐层以目录句柄检查，不跟随用户工作区内的链接。 */
-function snapshot(path: string): ObservedTarget | undefined {
+function snapshot(path: string, allowCommandLinks = false): ObservedTarget | undefined {
   const top = stat(path)
   if (!top?.isDirectory()) return undefined
   const device = top.dev
@@ -207,7 +207,8 @@ function snapshot(path: string): ObservedTarget | undefined {
   function visit(child: string, current: string, entry?: Stats): StorageTree | undefined {
     const name = basename(child || path)
     if (!entry || name === '.git' || entry.dev !== device) return undefined
-    const terminal = entry.isFile() || managedSdkSocket(path, child, entry) || managedRuntimeBundleLink(path, child, current, entry)
+    const terminal = entry.isFile() || allowCommandLinks && entry.isSymbolicLink()
+      || managedSdkSocket(path, child, entry) || managedRuntimeBundleLink(path, child, current, entry)
     if (terminal ? entry.nlink !== 1 : !entry.isDirectory()) return undefined
     modifiedAt = Math.max(modifiedAt, entry.mtimeMs)
     const key = fingerprint(entry)
@@ -274,7 +275,7 @@ function removeTemporaryDirectory(path: string, tree: StorageTree) {
 }
 
 function location(root: string, layout: string, name: 'receiptDirectories' | 'stagingDirectories') {
-  const path = contract.gc[name][layout]
+  const path = gcLayout(root, layout)[name][layout]
   if (!path) throw new Error('该目录布局不支持定期 GC')
   return join(root, path)
 }
@@ -302,7 +303,8 @@ function readJson<T>(path: string): T | undefined {
 }
 
 function writeAtomic(context: GcContext, name: string, value: unknown) {
-  const stagedRelative = contract.gc.stagingDirectories[context.layout] + '/' + randomUUID() + '.json'
+  const gc = gcLayout(context.root, context.layout)
+  const stagedRelative = gc.stagingDirectories[context.layout] + '/' + randomUUID() + '.json'
   const staged = assertTemporaryFile(context.root, stagedRelative, context.layout)
   const fd = openSync(staged, 'wx', 0o600)
   try {
@@ -316,9 +318,14 @@ function writeAtomic(context: GcContext, name: string, value: unknown) {
   }
 }
 
+function gcLayout(root: string, layout: string) {
+  return layout === 'workspace' ? workspaceDirectoryLayout(root).gc : contract.gc
+}
+
 /** Linux flock 绑定打开的目录。子进程退出后由父进程持有，父进程退出即释放。 */
 function withState<T, U>(root: string, layout: string, busy: () => U, action: (context: GcContext) => T, wait = false): T | U {
-  const directory = ensureDirectory(root, contract.gc.receiptDirectories[layout], layout)
+  const gc = gcLayout(root, layout)
+  const directory = ensureDirectory(root, gc.receiptDirectories[layout], layout)
   const initial = privateDirectory(directory)
   const fd = openSync(directory, directoryFlags)
   try {
@@ -329,7 +336,7 @@ function withState<T, U>(root: string, layout: string, busy: () => U, action: (c
     if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(fdPath(fd)) !== directory) {
       throw new Error('GC 状态目录已变化')
     }
-    const stage = ensureDirectory(root, contract.gc.stagingDirectories[layout], layout)
+    const stage = ensureDirectory(root, gc.stagingDirectories[layout], layout)
     if (privateDirectory(stage).dev !== initial.dev) throw new Error('GC 暂存与回执目录须位于同一文件系统')
     for (const name of readdirSync(stage)) {
       const file = join(stage, name)
@@ -467,8 +474,9 @@ function allocateTracked(root: string, relative: string, layout: string, lease?:
 
 export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number, references: string[] = [], layout = 'workspace') {
   const base = resolve(root)
-  const repositories = layout === 'standalone' ? [''] : [contract.repositories.control, contract.repositories.program, contract.repositories.data]
-  const repository = repositories.find(path => join(base, path) === owner)
+  const { control, program, data } = layout === 'workspace' ? workspaceDirectoryLayout(base).repositories : contract.repositories
+  const ownedPaths = layout === 'standalone' ? [''] : [control, program, data]
+  const repository = ownedPaths.find(path => join(base, path) === owner)
   if (repository === undefined) throw new Error('须核实宿主暂存所属仓或独立安装根')
   const path = join(layout === 'standalone' ? 'state' : repository, '.tmp/work', 'operation-command-' + randomUUID())
   return allocateTracked(base, path, layout, commandLease(pid), references)
@@ -508,6 +516,38 @@ export function allocateCommandScratch(root: string, owner: string, layout = 'wo
       }, true)
     },
   }
+}
+
+/** 由接管暂存的维护事务解除自己的引用，仍核对目录身份、Git、进程和挂载。 */
+export function releaseCommandScratchReference(root: string, path: string, reference: string) {
+  const layout = 'workspace'
+  const base = requireLayoutIdentity(root, layout)
+  if (!commandName.test(basename(path)) || !reference) throw new Error('须指定受管命令暂存和事务引用')
+  const pending = gcDirectory(base, path, layout)
+  if (!pending.path) return
+  if (pending.kind !== 'private') throw new Error('仅支持宿主命令暂存')
+  return withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
+    const candidate = gcDirectory(base, path, layout)
+    if (!candidate.path) return
+    const record = readRecord(context.anchor, path)
+    if (!record || !sameIdentity(record.identity, identity(privateDirectory(candidate.path)))) throw new Error('宿主暂存身份已变化：' + path)
+    if (!record.references.includes(reference)) return
+    if (record.state === 'active' && record.lease && commandRunning(record.lease)) throw new Error('原暂存命令仍在运行')
+    const references = record.references.filter(value => value !== reference)
+    let observed: ObservedTarget | undefined
+    try {
+      const masked = path.startsWith('.tmp/') && managerControlGitMasked(base)
+      const available = !references.length && !masked && !gitTracked(candidate.path) && !protectedPaths(base, layout)(candidate.path)
+      // 交接给维护事务的制品可能包含原生包链接。只删除链接本身。
+      if (available) observed = snapshot(candidate.path, true)
+    } catch { /* 身份已核对，释放事务引用并保留目录供 GC 复核。 */ }
+    if (observed && sameIdentity(record.identity, observed.observation)) {
+      removeTemporaryDirectory(candidate.path, observed.tree)
+      unlinkSync(join(context.anchor, recordName(path)))
+    } else {
+      writeAtomic(context, recordName(path), { ...record, references, lease: undefined, state: 'terminal', changedAt: Math.max(Date.now(), record.changedAt) })
+    }
+  }, true)
 }
 
 export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace', pid?: number) {
@@ -555,14 +595,14 @@ function skip(result: Plan, path: string, reason: string) {
   result.skipReasons[path] = reason
 }
 
-function belongsToRepository(path: string, repository?: GcOptions['repository']) {
+function belongsToRepository(root: string, path: string, repository?: GcOptions['repository']) {
   if (!repository) return true
   if (repository === 'control') return path.startsWith('.tmp/')
-  return path.startsWith(contract.repositories[repository] + '/')
+  return path.startsWith(workspaceDirectoryLayout(root).repositories[repository] + '/')
 }
 
 function* candidatePaths(root: string, layout: string) {
-  for (const rule of temporaryGcRules.filter(rule => rule.layout === layout)) {
+  for (const rule of temporaryGcRulesFor(root, layout)) {
     for (const parent of gcCandidateParents(root, rule)) {
       const paths = readdirSync(parent).map(name => relative(root, join(parent, name)))
       yield* paths.filter(path => rule.matches(path))
@@ -575,7 +615,7 @@ function plan(root: string, layout: string, registry: string, now: number, inspe
   const result = newResult()
   let occupied: Occupancy | undefined
   for (const path of candidatePaths(root, layout)) {
-    if (!belongsToRepository(path, repository)) continue
+    if (!belongsToRepository(root, path, repository)) continue
     try {
       const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target),
         context && (record => writeAtomic(context, recordName(path), {

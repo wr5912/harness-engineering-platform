@@ -29,16 +29,20 @@ const canonical = (value: any): any => Array.isArray(value) ? value.map(canonica
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value
 export const compositionExecutionDigest = (value: unknown) => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
 
+export function compositionExecutionFileName(id: string) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/u.test(id)) throw new Error('组合执行标识无效')
+  const name = id.includes(':') ? '~' + createHash('sha256').update(id).digest('hex') : id
+  return name + '.json'
+}
+
 export function createCompositionExecutionStore({ workspaceId, directory, scratchRoot }: { workspaceId: string; directory: string; scratchRoot: string }) {
-  function file(id: string) {
-    if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(id)) throw new Error('组合执行标识无效')
-    return join(directory, `${id}.json`)
-  }
+  const file = (id: string) => join(directory, compositionExecutionFileName(id))
   function save(path: string, value: CompositionExecutionReceipt, create = false) {
     writeMigrationFile(scratchRoot, path, JSON.stringify(value, null, 2) + '\n', { deferCollection: true }, create)
   }
   function read(id: string): CompositionExecutionReceipt | undefined {
-    const path = file(id)
+    const encoded = file(id)
+    const path = id.includes(':') && !existsSync(encoded) ? join(directory, id + '.json') : encoded
     if (!existsSync(path)) return undefined
     const value = JSON.parse(readFileSync(path, 'utf8')) as CompositionExecutionReceipt
     if (value.execution_id !== id || value.workspace_id !== workspaceId) throw new Error('组合执行回执的工作区或身份不匹配')

@@ -13,7 +13,8 @@ const header = tools => ({
   data: { header: { config: { provider: 'test', model: 'model' }, tools } },
 })
 const assistant = text => ({
-  type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } },
+  type: 'assistant/message', data: { model_invocation: true,
+    message: { source: { kind: 'model', provider: 'test', model: 'model' }, content: [{ type: 'text', text }] } },
 })
 const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
 const archive = root => ({
@@ -167,7 +168,7 @@ const judged = await judgeCase(item, {
     return {
       session: { session_id: 'judge-session' },
       archive: archive([
-        user('judge-user', input), header([]),
+        { type: 'session', id: 'judge-session' }, user('judge-user', input), header([]),
         assistant(JSON.stringify({ verdict: 'passed', reason: '回答与同一 Session 工具结果一致', requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [{ index: 2, quote: 'total' }] })) })), end(1),
       ]),
     }
@@ -226,7 +227,7 @@ for (const [name, metadata, expected] of [
         assert.deepEqual(JSON.parse(proof.text), newSessionMeta)
       }
       return { session: { session_id: 'judge-session-window' }, archive: archive([
-        user('judge-session-window', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
+        { type: 'session', id: 'judge-session-window' }, user('judge-session-window', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
           requirements: [{ requirement: request.requirements[0], status: 'satisfied', evidence: [{ index: proof?.index ?? 1 }] }] })), end(1),
       ]) }
     }, newSession)
@@ -256,7 +257,7 @@ for (const [name, expectedBehavior, expectedRequirements] of [
         '输出结构逐项绑定程序分段结果，不能让模型自行重组要求')
       assert.equal(request.case.expected, expectedBehavior, '需求分段不修改冻结原文')
       return { session: { session_id: 'split-judge' }, archive: archive([
-        user('split-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
+        { type: 'session', id: 'split-judge' }, user('split-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
           requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [{ index: 0 }] })) })), end(1),
       ]) }
     })
@@ -286,7 +287,7 @@ for (const [name, reference, expected] of [
     assert.equal(citation(request, 3).text, '第二个独立文本块。')
     assert.equal(citation(request, 3).content_index, 1)
     return { session: { session_id: 'native-judge' }, archive: archive([
-      user('native-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
+      { type: 'session', id: 'native-judge' }, user('native-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
         requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [reference] })) })), end(1),
     ]) }
   })
@@ -321,7 +322,7 @@ for (const [name, references, expected] of [
     rawJudgeOutput = JSON.stringify({ verdict: 'passed', reason: name,
       requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: references })) })
     return { session: { session_id: 'indexed-judge' }, archive: archive([
-      user('indexed-judge-user', input), header([]), assistant(rawJudgeOutput), end(1),
+      { type: 'session', id: 'indexed-judge' }, user('indexed-judge-user', input), header([]), assistant(rawJudgeOutput), end(1),
     ]) }
   })
   assert.equal(evaluated.response.verdict, expected, name)
@@ -364,7 +365,7 @@ for (const withText of [true, false]) {
       assert.equal(receipt.text, withText ? failureText : '')
       assert.equal(receipt.citation_allowed, withText ? true : undefined)
       return { session: { session_id: 'failure-judge' }, archive: archive([
-        user('failure-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: '核对异常处理与失败回执',
+        { type: 'session', id: 'failure-judge' }, user('failure-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: '核对异常处理与失败回执',
           requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [withText ? { index: 2, quote: failureText } : { index: 2 }] })) })), end(1),
       ]) }
     })
@@ -372,26 +373,27 @@ for (const withText of [true, false]) {
     withText ? '正确异常 Case 可以引用真实错误文本，不因 isError 一律拒绝' : '错误元数据可见但不能伪装成空正文中的连续引文')
 }
 
+function recordedJudge(input, result) {
+  return {
+    session: { session_id: 'judge-session' },
+    archive: archive([
+      { type: 'session', id: 'judge-session' }, user('judge-user', input), header([]),
+      assistant(JSON.stringify(result)), end(1),
+    ]),
+  }
+}
+
 const extraJudgeField = await judgeCase(item, {
   assistant_texts: [targetTurns[0].assistant_text], turns: targetTurns,
-}, targetArchive, async input => ({
-  session: { session_id: 'judge-session' },
-  archive: archive([
-    user('judge-user', input), header([]),
-    assistant('{"verdict":"passed","reason":"回执与回答一致","reason_note":"附加说明"}'), end(1),
-  ]),
-}))
+}, targetArchive, async input => recordedJudge(input, { verdict: 'passed', reason: '回执与回答一致', reason_note: '附加说明' }))
 assert.equal(extraJudgeField.response.verdict, 'inconclusive', '没有逐项证据的通过不能采信')
 
 const englishReply = await judgeCase({ ...item, expected_behavior: '用中文指出证据缺口。' }, {
   assistant_texts: ['Please provide the evidence.'],
   turns: targetTurns,
-}, targetArchive, async input => ({
-  session: { session_id: 'judge-session' },
-  archive: archive([
-    user('judge-user', input), header([]),
-    assistant(JSON.stringify({ verdict: 'passed', reason: '内容符合要求', requirements: JSON.parse(input).requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [{ index: 0, quote: 'Please' }] })) })), end(1),
-  ]),
+}, targetArchive, async input => recordedJudge(input, {
+  verdict: 'passed', reason: '内容符合要求',
+  requirements: JSON.parse(input).requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [{ index: 0, quote: 'Please' }] })),
 }))
 assert.equal(englishReply.response.verdict, 'failed')
 assert.equal(englishReply.checks.model_verdict, 'passed')
@@ -439,3 +441,27 @@ try {
 } finally { await rm(dedupeDirectory, { recursive: true, force: true }) }
 
 console.log(JSON.stringify({ status: 'dsh-eval-common-tests-passed', cases: 43 }))
+
+for (const [kind, facts] of Object.entries({
+  unknown: {}, none: { model_invocation: false }, invoked: { model_invocation: true },
+  conflict: { model_invocation: false, usage: { inputTokens: 2, outputTokens: 1 } },
+  title: { model_invocation: true, purpose: 'session-title' }, missing: {}, route: { model_invocation: true },
+})) {
+  const result = await judgeCase(item, { session_id: 'target', assistant_texts: [targetTurns[0].assistant_text],
+    turns: targetTurns }, targetArchive, async input => {
+    const text = JSON.stringify({ verdict: 'passed', reason: '已核对。', requirements: JSON.parse(input).requirements
+      .map(requirement => ({ requirement, status: 'satisfied', evidence: [{ index: 0 }] })) })
+    const event = assistant(text)
+    event.data = { message: { content: event.data.message.content,
+      source: { kind: 'model', provider: 'test', model: kind === 'route' ? 'other' : 'model' } }, ...facts }
+    const nativeContext = user('tool-registry-message', '当前评审不提供工具。')
+    nativeContext.data.source = { kind: 'tool-registry' }
+    return { session: { session_id: 'independent' }, archive: archive([
+      { type: 'session', id: 'independent' }, user('judge-user', input), nativeContext, header([]),
+      { type: 'session/title', data: { model_invocation: true } }, ...(kind === 'missing' ? [] : [event]), end(1),
+    ]) }
+  })
+  assert.equal(result.available, kind === 'invoked', kind)
+  if (kind === 'invoked') assert.equal(result.checks.invocation, 'invoked')
+  else assert.equal(result.response, null)
+}

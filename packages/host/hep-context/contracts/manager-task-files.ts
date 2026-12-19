@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { dirname, join, relative } from 'node:path'
 import { assistantWorkspaceScope } from './workspace.ts'
 import { tryConfigLock } from './config-lock.ts'
-import { assertTemporaryFile, contract, directoryAt, ensureDirectory, requireLayoutIdentity } from './directory-layout.ts'
+import { assertTemporaryFile, directoryAt, ensureDirectory, requireLayoutIdentity, workspaceDirectoryLayout } from './directory-layout.ts'
 
 export const managerTasksRelativePath = '.tmp'
 const taskLayout = 'manager-workspace/.tmp'
@@ -75,7 +75,9 @@ export function managerTasksRoot(dataRoot: string, create = false) {
     throw new Error('任务文件需要独立的管理工作区，请核对当前工作区和会话')
   }
   const workspace = requireLayoutIdentity(dirname(root))
-  if (scope.roots.data !== join(workspace, contract.repositories.data)) throw new Error('任务文件数据根与五仓布局不一致')
+  if (scope.roots.data !== join(workspace, workspaceDirectoryLayout(workspace).repositories.data)) {
+    throw new Error('任务文件数据根与五仓布局不一致')
+  }
   return create ? ensureDirectory(workspace, taskLayout) : directoryAt(workspace, taskLayout)
 }
 

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { snapshot } from '@harness-engineering-platform/hep-mcp/client-configuration'
 import { validateUrl } from '@harness-engineering-platform/hep-mcp/client-http'
 import { assertConnectionReady, connectionIssue } from '../contracts/connection-readiness.ts'
@@ -203,17 +204,18 @@ function managementStatus(current: ReturnType<typeof snapshot>, publicPath: (pat
 export function registerManagement(ctx: any, config: any, publicPath: (path: string) => string,
   hasTransport: boolean, handlers: ManagementHandlers): void {
   const errorResponse = config.errorResponse ?? ((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
-  const platformDispatch = (request: any, signal?: AbortSignal) => {
-    const run = () => dispatchManagementRequest(config, request, signal, errorResponse, handlers)
-    return config.withManagement ? config.withManagement(run) : run()
+  const platformDispatch = (request: any, signal?: AbortSignal, peer?: Parameters<ConnectionRpcHandler>[3]) => {
+    const run = (lifetime?: AbortSignal) => dispatchManagementRequest(config, request,
+      signal && lifetime ? AbortSignal.any([signal, lifetime]) : lifetime ?? signal, errorResponse, handlers)
+    return config.withManagement ? config.withManagement(run, peer) : run()
   }
   config.platformDispatch?.(platformDispatch)
   if (!hasTransport || config.exposeManagementRoutes === false) return
 
-  async function handler(req: IncomingMessage, res: ServerResponse) {
-    const admission = ctx.connection.admit(req)
+  async function handler(req: IncomingMessage, res: ServerResponse, peer?: Parameters<ConnectionRpcHandler>[3]) {
+    const admission = peer ? { peer } : ctx.connection.admit(req)
     if ('rejection' in admission) return send(res, admission.rejection, { error: 'unauthorized' })
-    if (config.withManagement && admission.peer.principal.kind !== 'owner') return send(res, 403, { error: 'management owner required' })
+    if (config.withManagement && !config.isManagementPeer?.(admission.peer)) return send(res, 403, { error: 'management owner required' })
     const controller = new AbortController()
     const abort = () => { if (!res.writableFinished) controller.abort() }
     req.once('aborted', abort)
@@ -224,7 +226,7 @@ export function registerManagement(ctx: any, config: any, publicPath: (path: str
       if (req.method === 'GET') return send(res, 200, managementStatus(current, publicPath))
       if (req.method !== 'POST') return send(res, 405, { error: 'method not allowed' })
       const request = await readManagementBody(req)
-      const outcome = await platformDispatch(request, controller.signal)
+      const outcome = await platformDispatch(request, controller.signal, admission.peer)
       if (!controller.signal.aborted && !res.destroyed) send(res, outcome.status, outcome.value)
     } catch (error) {
       if (!controller.signal.aborted && !res.destroyed) send(res, 400, errorResponse(error))
@@ -233,5 +235,5 @@ export function registerManagement(ctx: any, config: any, publicPath: (path: str
       res.removeListener('close', abort)
     }
   }
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler }), 'mcp-manager.admin')
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', auth: 'required', handler }), 'mcp-manager.admin')
 }

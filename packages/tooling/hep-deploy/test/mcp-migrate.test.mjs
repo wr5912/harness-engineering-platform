@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import fs, { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, rmSync, symlinkSync, readlinkSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { join, dirname } from 'node:path'
+import { basename, join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { planMcpMigration, applyMcpMigration, migrateMcpForUpgrade, planIncrementalMcpUpgrade, applyIncrementalMcpUpgrade } from '../mcp-migrate.mts'
 import { initializeTestWorkspace } from '../../../../tests/support/resilience-program.mts'
@@ -121,7 +121,8 @@ test('增量升级回滚从数据仓暂存发布管理 Patch 与原有链接', a
   t.after(() => { Object.assign(fs, original); syncBuiltinESMExports() })
   for (const method of Object.keys(original)) {
     fs[method] = (from, to) => {
-      if (to === patch || to === link) destinations.set(to, from)
+      const target = join(fs.realpathSync(dirname(to)), basename(to))
+      if (target === patch || target === link) destinations.set(target, join(fs.realpathSync(dirname(from)), basename(from)))
       return original[method](from, to)
     }
   }

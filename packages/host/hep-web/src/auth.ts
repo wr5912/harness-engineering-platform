@@ -1,32 +1,12 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
-import { credentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
-import type {} from '@deepseek-ai/dsh-api-settings-controller'
-import type {} from '@deepseek-ai/dsh-host-webserver'
 import { DEFAULT_BRANDING, type Branding } from '@harness-engineering-platform/hep-branding/defaults'
-import { accountAt } from './account.ts'
+import { createBrowserSessions, hash, LEGACY_COOKIE, MAX_AGE } from './browser-sessions.ts'
 import { loginBrandingScriptHash, loginCarouselScriptHash, loginThemeScriptHash, loginPage } from './login.tsx'
 
-const KEY = credentialKey('harness-platform', 'browser-sessions')
-const LEGACY_COOKIE = 'harness_platform_session'
-const MAX_AGE = 30 * 24 * 60 * 60
-const hash = (value: string) => createHash('sha256').update(value).digest('hex')
-interface Session { digest: string; authority: string; expires: number }
-interface Sessions { version: 1; account: string; sessions: Session[] }
-
-function stored(record: CredentialRecord | undefined, account: string): Sessions {
-  if (!record) return { version: 1, account, sessions: [] }
-  const value = record.kind === 'grant' ? record.payload as Sessions : undefined
-  if (!value || value.version !== 1 || typeof value.account !== 'string' || !Array.isArray(value.sessions)
-    || !value.sessions.every(session => session && /^[a-f0-9]{64}$/.test(session.digest)
-      && typeof session.authority === 'string' && Number.isSafeInteger(session.expires))) {
-    throw new Error('平台会话记录无效，认证未启用。')
-  }
-  return { version: 1, account, sessions: value.account === account
-    ? value.sessions.filter(session => session.expires > Date.now()) : [] }
-}
+type Authentication = Awaited<ReturnType<typeof createBrowserSessions>>
 
 function formBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -43,39 +23,14 @@ function formBody(req: IncomingMessage): Promise<string> {
   })
 }
 
-export async function applyAuthentication(ctx: Context, assetRoot: string, branding: () => Branding = () => DEFAULT_BRANDING) {
-  const connection = ctx.connection
-  let active = false
-  let sessions = new Map<string, Session>()
-  const header = (req: ConnectionTrustRequest, name: string) => {
-    const value = req.headers instanceof Headers ? req.headers.get(name) : req.headers[name]
-    return typeof value === 'string' ? value : undefined
-  }
-  const authority = (req: ConnectionTrustRequest) => `${ctx.webServer.protocol}//${header(req, 'host')?.toLowerCase()}`
-  const cookieName = (req: ConnectionTrustRequest) => `dsh-auth-${createHash('sha256').update(new URL(authority(req)).host).digest('base64url')}`
-  const sessionValue = (req: ConnectionTrustRequest) => {
-    const cookies = (header(req, 'cookie') ?? '').split(';').map(value => value.trim())
-    const name = cookies.some(value => value.startsWith(`${cookieName(req)}=`)) ? cookieName(req) : LEGACY_COOKIE
-    const values = cookies.filter(value => value.startsWith(`${name}=`)).map(value => value.slice(name.length + 1))
-    if (values.length !== 1 || !/^[A-Za-z0-9_-]{43}$/.test(values[0])) return undefined
-    return values[0]
-  }
-  const sessionOf = (req: ConnectionTrustRequest) => {
-    const value = sessionValue(req), session = value ? sessions.get(hash(value)) : undefined
-    return session && session.expires > Date.now() && session.authority === authority(req) ? session : undefined
-  }
-  const fence = (req: ConnectionTrustRequest) => {
-    const admission = connection.admit(req)
-    return 'rejection' in admission && admission.rejection === 403
-  }
-  const redirect = (res: ServerResponse, location: string, cookie?: string | string[]) => {
-    res.writeHead(303, { 'cache-control': 'no-store', 'referrer-policy': 'same-origin', location,
-      ...(cookie ? { 'set-cookie': cookie } : {}) })
-    res.end()
-  }
-  ctx['connection.authentication'].register({
-    authenticate: req => active && sessionOf(req) ? connection.browserPeer : undefined,
-  })
+function redirect(res: ServerResponse, location: string, cookie?: string | string[]) {
+  res.writeHead(303, { 'cache-control': 'no-store', 'referrer-policy': 'same-origin', location,
+    ...(cookie ? { 'set-cookie': cookie } : {}) })
+  res.end()
+}
+
+function registerEntryRoutes(ctx: Context, auth: Authentication) {
+  const { cookieHeader, cookieName, fence, header, sessionOf, sessionValue } = auth
   ctx.on('webserver/entry-url', (base, entries) => {
     entries.push({ label: 'Harness 工程平台', url: base, open: true })
   })
@@ -83,7 +38,7 @@ export async function applyAuthentication(ctx: Context, assetRoot: string, brand
     const target = new URL(req.url ?? '/', 'http://platform.invalid')
     if (![ctx.webServer.publicPath('/'), ctx.webServer.publicPath('/index.html')].includes(target.pathname)) return next()
     if (fence(req)) { res.writeHead(403); res.end(); return }
-    if (!active || !sessionOf(req)) { redirect(res, ctx.webServer.publicPath('/login')); return }
+    if (!auth.ready() || !sessionOf(req)) { redirect(res, ctx.webServer.publicPath('/login')); return }
     if (target.searchParams.has('token')) { redirect(res, ctx.webServer.publicPath('/')); return }
     const session = sessionOf(req)
     if (session && !(header(req, 'cookie') ?? '').includes(`${cookieName(req)}=`)) {
@@ -97,94 +52,99 @@ export async function applyAuthentication(ctx: Context, assetRoot: string, brand
     kind: 'exact', path: '/connect', auth: 'anonymous',
     handler(req, res) { res.writeHead(fence(req) ? 403 : 401); res.end() },
   }))
-  ctx.effect(() => () => { active = false; sessions.clear() })
-  const account = accountAt(assetRoot)
-  const accountDigest = hash(JSON.stringify([account.username, account.password]))
-  const update = async (mutate: (sessions: Session[]) => Session[]) => {
-    const record = await ctx.credentials.modifyRecord(KEY, async current => {
-      const value = stored(current, accountDigest)
-      return { kind: 'grant', payload: { ...value, sessions: mutate(value.sessions) } }
-    })
-    if (!record) throw new Error('平台会话记录无法保存。')
-    sessions = new Map(stored(record, accountDigest).sessions.map(session => [session.digest, session]))
+}
+
+function migrateCookie(auth: Authentication, req: ConnectionTrustRequest, res: ServerResponse) {
+  const { cookieHeader, cookieName, header, sessionOf, sessionValue } = auth
+  const session = sessionOf(req)
+  if (session && !(header(req, 'cookie') ?? '').split(';').some(value => value.trim().startsWith(`${cookieName(req)}=`))) {
+    res.setHeader('set-cookie', [cookieHeader(req, sessionValue(req)!, Math.max(0, Math.floor((session.expires - Date.now()) / 1000))), cookieHeader(req, '', 0, LEGACY_COOKIE)])
+    return true
   }
-  await update(value => value)
-  const cookieHeader = (req: ConnectionTrustRequest, value: string, age: number, name = cookieName(req)) =>
-    `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${ctx.webServer.protocol === 'https:' ? '; Secure' : ''}`
-  const migrateCookie = (req: ConnectionTrustRequest, res: ServerResponse) => {
-    const session = sessionOf(req)
-    if (session && !(header(req, 'cookie') ?? '').split(';').some(value => value.trim().startsWith(`${cookieName(req)}=`))) {
-      res.setHeader('set-cookie', [cookieHeader(req, sessionValue(req)!, Math.max(0, Math.floor((session.expires - Date.now()) / 1000))), cookieHeader(req, '', 0, LEGACY_COOKIE)])
-      return true
-    }
-  }
-  const html = (res: ServerResponse, status = 200, error = '') => {
-    let preference: 'light' | 'dark' | 'system' = 'system'
-    try {
-      const value = ctx.settingsController.describe().namespaces.find(item => item.ns === 'ui-theme')?.value
-      const selected = value && typeof value === 'object' && !Array.isArray(value) ? value.preference : undefined
-      if (selected === 'light' || selected === 'dark') preference = selected
-    } catch {}
-    res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'referrer-policy': 'same-origin', 'x-content-type-options': 'nosniff',
-      'content-security-policy': `default-src 'none'; script-src 'sha256-${loginThemeScriptHash}' 'sha256-${loginCarouselScriptHash}' 'sha256-${loginBrandingScriptHash}'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` })
-    res.end(loginPage(ctx.webServer.publicPath('/login'), error, preference, branding(), ctx.webServer.publicPath('/api/harness-platform/branding')))
-  }
+}
+
+function showLoginPage(ctx: Context, branding: () => Branding, res: ServerResponse, status = 200, error = '') {
+  let preference: 'light' | 'dark' | 'system' = 'system'
+  try {
+    const value = ctx.settingsController.describe().namespaces.find(item => item.ns === 'ui-theme')?.value
+    const selected = value && typeof value === 'object' && !Array.isArray(value) ? value.preference : undefined
+    if (selected === 'light' || selected === 'dark') preference = selected
+  } catch {}
+  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+    'referrer-policy': 'same-origin', 'x-content-type-options': 'nosniff',
+    'content-security-policy': `default-src 'none'; script-src 'sha256-${loginThemeScriptHash}' 'sha256-${loginCarouselScriptHash}' 'sha256-${loginBrandingScriptHash}'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` })
+  res.end(loginPage(ctx.webServer.publicPath('/login'), error, preference, branding(), ctx.webServer.publicPath('/api/harness-platform/branding')))
+}
+
+function registerBranding(ctx: Context, auth: Authentication, branding: () => Branding) {
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/harness-platform/branding', auth: 'anonymous', handler(req, res) {
-    if (!active) { res.writeHead(503); res.end(); return }
-    if (fence(req)) { res.writeHead(403); res.end(); return }
+    if (!auth.ready()) { res.writeHead(503); res.end(); return }
+    if (auth.fence(req)) { res.writeHead(403); res.end(); return }
     if (req.method !== 'GET') { res.writeHead(405, { allow: 'GET' }); res.end(); return }
     const { name, subtitle } = branding()
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     res.end(JSON.stringify({ name, subtitle }))
   } }))
+}
+
+async function submitLogout(ctx: Context, auth: Authentication, req: IncomingMessage, res: ServerResponse) {
+  const session = auth.sessionOf(req)
+  if (!session) { res.writeHead(401); res.end(); return }
+  try { await auth.logout(session.digest) }
+  catch { res.writeHead(503); res.end(); return }
+  redirect(res, ctx.webServer.publicPath('/login'), [auth.cookieHeader(req, '', 0), auth.cookieHeader(req, '', 0, LEGACY_COOKIE)])
+}
+
+async function submitLogin(ctx: Context, auth: Authentication, branding: () => Branding, req: IncomingMessage, res: ServerResponse) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') {
+    res.writeHead(415); res.end(); return
+  }
+  let body: string
+  try { body = await formBody(req) }
+  catch { showLoginPage(ctx, branding, res, 413, '登录信息过长或请求未完成。'); return }
+  const fields = new URLSearchParams(body)
+  const theme = fields.get('theme')
+  if (fields.getAll('theme').length > 1 || theme && theme !== 'light' && theme !== 'dark') {
+    showLoginPage(ctx, branding, res, 400, '主题选择无效，请刷新后重试。'); return
+  }
+  const account = fields.getAll('username').length === 1 && fields.getAll('password').length === 1
+    ? auth.authenticate(fields.get('username'), fields.get('password')) : undefined
+  if (!account) { showLoginPage(ctx, branding, res, 401, '用户名或密码错误。'); return }
+  if (theme) {
+    try { await ctx.settingsController.update('ui-theme', { preference: theme }, undefined) }
+    catch { showLoginPage(ctx, branding, res, 503, '暂时无法保存主题设置，请重试。'); return }
+  }
+  const value = randomBytes(32).toString('base64url')
+  const session = { digest: hash(value), authority: auth.authority(req), expires: Date.now() + MAX_AGE * 1000 }
+  try { await auth.add(session, account) }
+  catch { showLoginPage(ctx, branding, res, 503, '暂时无法保存登录状态，请重试。'); return }
+  redirect(res, ctx.webServer.publicPath('/'), [auth.cookieHeader(req, value, MAX_AGE), auth.cookieHeader(req, '', 0, LEGACY_COOKIE)])
+}
+
+function registerLoginRoutes(ctx: Context, auth: Authentication, branding: () => Branding) {
   for (const path of ['/login', '/logout']) {
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', async handler(req, res) {
-      if (!active) { res.writeHead(503); res.end(); return }
-      if (fence(req)) { res.writeHead(403); res.end(); return }
+      if (!auth.ready()) { res.writeHead(503); res.end(); return }
+      if (auth.fence(req)) { res.writeHead(403); res.end(); return }
       if (path === '/login' && req.method === 'GET') {
-        if (sessionOf(req)) { migrateCookie(req, res); redirect(res, ctx.webServer.publicPath('/')) }
-        else html(res)
+        if (auth.sessionOf(req)) { migrateCookie(auth, req, res); redirect(res, ctx.webServer.publicPath('/')) }
+        else showLoginPage(ctx, branding, res)
         return
       }
       if (req.method !== 'POST') { res.writeHead(405, { allow: path === '/login' ? 'GET, POST' : 'POST' }); res.end(); return }
-      if (req.headers.origin?.toLowerCase() !== authority(req)) { res.writeHead(403); res.end(); return }
-      if (path === '/logout') {
-        const session = sessionOf(req)
-        if (!session) { res.writeHead(401); res.end(); return }
-        sessions.delete(session.digest)
-        try { await update(value => value.filter(item => item.digest !== session.digest)) }
-        catch { res.writeHead(503); res.end(); return }
-        redirect(res, ctx.webServer.publicPath('/login'), [cookieHeader(req, '', 0), cookieHeader(req, '', 0, LEGACY_COOKIE)])
-        return
-      }
-      if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') {
-        res.writeHead(415); res.end(); return
-      }
-      let body: string
-      try { body = await formBody(req) }
-      catch { html(res, 413, '登录信息过长或请求未完成。'); return }
-      const fields = new URLSearchParams(body)
-      const theme = fields.get('theme')
-      if (fields.getAll('theme').length > 1 || theme && theme !== 'light' && theme !== 'dark') {
-        html(res, 400, '主题选择无效，请刷新后重试。'); return
-      }
-      const matches = fields.getAll('username').length === 1 && fields.getAll('password').length === 1
-        && timingSafeEqual(Buffer.from(hash(JSON.stringify([fields.get('username'), fields.get('password')]))), Buffer.from(accountDigest))
-      if (!matches) { html(res, 401, '用户名或密码错误。'); return }
-      if (theme) {
-        try { await ctx.settingsController.update('ui-theme', { preference: theme }, undefined) }
-        catch { html(res, 503, '暂时无法保存主题设置，请重试。'); return }
-      }
-      const value = randomBytes(32).toString('base64url')
-      const session = { digest: hash(value), authority: authority(req), expires: Date.now() + MAX_AGE * 1000 }
-      try { await update(items => [...items, session]) }
-      catch { html(res, 503, '暂时无法保存登录状态，请重试。'); return }
-      redirect(res, ctx.webServer.publicPath('/'), [cookieHeader(req, value, MAX_AGE), cookieHeader(req, '', 0, LEGACY_COOKIE)])
+      if (req.headers.origin?.toLowerCase() !== auth.authority(req)) { res.writeHead(403); res.end(); return }
+      return path === '/logout' ? submitLogout(ctx, auth, req, res) : submitLogin(ctx, auth, branding, req, res)
     } }))
   }
+}
+
+export async function applyAuthentication(ctx: Context, assetRoot: string, branding: () => Branding = () => DEFAULT_BRANDING) {
+  const auth = await createBrowserSessions(ctx, assetRoot)
+  registerEntryRoutes(ctx, auth)
+  registerBranding(ctx, auth, branding)
+  registerLoginRoutes(ctx, auth, branding)
   ctx.on('webserver/index-inject', table => {
     table.push({ kind: 'global', name: '__DSH_TRANSPORT__', value: { ownsHost: true } })
   })
-  active = true
+  auth.activate()
 }

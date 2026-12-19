@@ -4,8 +4,9 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { isSubpath, run } from './fsutil.mts'
 import { readManifest, sha256File } from './manifest.mts'
-import { workspaceTargets } from './workspace.mts'
+import { workspaceInstallDataPath, workspaceTargets } from './workspace.mts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
+import { managerWorkspaceRoot } from './manager-workspace-state.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
@@ -58,7 +59,7 @@ export function repositoryState(location: InstallationLocation) {
 
 function archiveExclusions(id: string): string[] {
   if (id !== 'workspace') return []
-  return [managerTasksRelativePath].map(path => `./${dirname(bundlePaths.data)}/${path}`)
+  return [`./${managerWorkspaceRoot}/${managerTasksRelativePath}`]
 }
 
 export function pathBytes(root: string, excluded = new Set<string>()): number {
@@ -146,15 +147,23 @@ function restorePlan(location: InstallationLocation, directory: string, archives
 
 function verifyStagedRoots(location: InstallationLocation, pending: RestoreRoot[]) {
   const workspace = pending.find(item => item.id === 'workspace')?.staged
-  const data = workspace ? join(workspace, bundlePaths.data) : pending.find(item => item.id === 'data')!.staged
   const prefix = workspace ? join(workspace, bundlePaths.program) : pending.find(item => item.id === 'program')!.staged
   const record = workspaceLocalPath(prefix, 'installation.json')
-  for (const file of [record, join(data, 'workspace.json')]) {
-    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || realpathSync(file) !== file) {
-      throw new Error(`备份缺少实体安装或工作区记录：${file}`)
-    }
+  if (!lstatSync(record, { throwIfNoEntry: false })?.isFile() || realpathSync(record) !== record) {
+    throw new Error(`备份缺少实体安装记录：${record}`)
   }
-  const declared = workspaceTargets(readManifest(record), prefix, data)
+  const manifest = readManifest(record)
+  const dataPath = workspaceInstallDataPath(manifest.workspace?.directoryLayoutVersion)
+  if (workspace && join(location.roots[0].path, dataPath) !== location.dataRoot) {
+    throw new Error('备份登记的数据根与归档内目录合同不符')
+  }
+  const data = workspace ? join(workspace, dataPath)
+    : pending.find(item => item.id === 'data')!.staged
+  const descriptor = join(data, 'workspace.json')
+  if (!lstatSync(descriptor, { throwIfNoEntry: false })?.isFile() || realpathSync(descriptor) !== descriptor) {
+    throw new Error(`备份缺少实体工作区记录：${descriptor}`)
+  }
+  const declared = workspaceTargets(manifest, prefix, data)
   if (declared?.root !== workspace) throw new Error('备份归档的安装根与安装清单不符')
   if (workspace) {
     requireLayoutIdentity(workspace)

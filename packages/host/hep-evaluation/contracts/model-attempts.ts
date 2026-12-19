@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isCodeOnlyModelRoute, isHybridWorkflowRoute } from './workflow-model-route.ts'
 import type { AttemptRecorder, ModelAttempt, ModelAttemptContext } from './model-attempt.ts'
 
@@ -104,4 +104,36 @@ export function isLocalModelRoute(route: any): boolean {
     || route?.provider === 'threat-analysis-automation' && route?.model === 'scheduled-batch'
     || isCodeOnlyModelRoute(route)
     || isHybridWorkflowRoute(route)
+}
+
+export function messageInvocation(target: any, route: any) {
+  const source = target?.message?.source
+  if (!route || source?.kind !== 'model' || source.model !== route.model || source.provider !== route.provider
+    || target.interrupted || target.purpose && target.purpose !== 'agent-loop') return 'unknown'
+  const stream = Array.isArray(target.stream) ? target.stream : []
+  return modelInvocationEvidence(route, [target, ...stream.filter((x: any) => x?.chunk?.type === 'usage').map((x: any) => x.chunk)])
+}
+
+
+type JudgeEvent = { type: string; data?: any; id?: string; seq?: number }
+
+export function judgeInvocationEvidence(events: readonly JudgeEvent[], sessionId: string, route: any) {
+  const session = events.filter(event => event.type === 'session')
+  const users = events.filter(event => event.type === 'user/message' && event.data?.source?.kind === 'user')
+  const end = events.filter(event => event.type === 'turn/end')
+  if (!sessionId || session.length !== 1 || session[0].id !== sessionId || users.length !== 1
+    || end.length !== 1 || end[0].data?.reason?.kind !== 'completed') return null
+  const answer = events.findLast(event => event.type === 'assistant/message')
+  const header = events.findLast(event => event.type === 'request/header')
+  if (!answer || !header || events.indexOf(users[0]) >= events.indexOf(header)
+    || events.indexOf(header) >= events.indexOf(answer) || events.indexOf(answer) >= events.indexOf(end[0])) return null
+  const request = header.data?.header
+  if (!route?.provider || !route.model || request?.config?.provider !== route.provider || request.config.model !== route.model
+    || request.config.reasoningEffort !== route.reasoningEffort || (request.tools ?? []).length !== 0) return null
+  const content = answer.data?.message?.content
+  if (!Array.isArray(content)) return null
+  const text = content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('')
+  if (!text.trim()) return null
+  return { invocation: messageInvocation(answer.data, route), text,
+    answer_sha256: createHash('sha256').update(text).digest('hex') }
 }

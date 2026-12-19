@@ -9,6 +9,15 @@
     "data": "manager-workspace/harness-engineering-platform-data",
     "business": "manager-workspace/business-agents"
   },
+  "splitWorkspace": {
+    "version": 3,
+    "data": "harness-engineering-platform-data",
+    "manager": "manager-workspace",
+    "pluginRepositories": {
+      "platformPlugins": "dsh-platform-plugins",
+      "businessPlugins": "manager-workspace/dsh-business-plugins"
+    }
+  },
   "segments": {
     "agent-id": "[a-z0-9]+(?:-[a-z0-9]+)*",
     "skill-id": "[a-z0-9]+(?:-[a-z0-9]+)*",
@@ -17,9 +26,13 @@
     "release-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
     "flow-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
     "digest": "(?:sha256-)?[a-f0-9]{64}",
+    "plugin-profile-id": "[a-f0-9]{64}",
+    "plugin-release-archive": "plugin-[a-f0-9]{64}\\.tgz",
     "UUID": "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
     "run-id": "run-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
     "run-job-file": "(?:run-)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json",
+    "composition-run-file": "(?:run-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}|execution-[a-f0-9]{64})\\.json",
+    "composition-execution-file": "(?:[A-Za-z0-9_.:-]{1,160}|~[a-f0-9]{64})\\.json",
     "instance-operation-file": "[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json",
     "sdk-operation-id": "[a-zA-Z0-9][a-zA-Z0-9-]{0,99}",
     "scratch-id": "(?:test|bootstrap|clone|operation)-[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
@@ -29,6 +42,20 @@
     "gc-stage-file": "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json"
   },
   "layouts": {
+    "pluginSource": {
+      "owned": {
+        ".git": "Git",
+        "packages": "插件包源码",
+        "scripts": "插件仓工具",
+        "docs": "插件仓维护文档",
+        "tests": "插件仓跨包验证",
+        ".github": "代码审查与制品发布配置",
+        "node_modules": "可重建的插件仓依赖"
+      },
+      "forbiddenChildren": {
+        ".": [".local", "bundles"]
+      }
+    },
     "control": {
       "include": {
         ".agents": "development",
@@ -166,6 +193,8 @@
         ".tmp/gc",
         ".hep/state/mcp-migration.lock",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
+        ".hep/state/mcp/runs",
+        ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
         ".hep/state/platform-service/operation.lock"
@@ -182,6 +211,8 @@
         ".hep/state/mcp/runtime",
         ".hep/state/mcp/runtime/<instance-id>",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>",
+        ".hep/state/mcp/runs",
+        ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
         ".hep/state/platform-service/operation.lock"
@@ -196,6 +227,8 @@
         ".hep/state/instance-operations/sdk/<sdk-operation-id>/control-ack.json",
         ".hep/state/instance-operations/sdk/<sdk-operation-id>/worker.log",
         ".hep/state/mcp/runtime/<instance-id>/<config-revision>/manager.json",
+        ".hep/state/mcp/runs/<composition-run-file>",
+        ".hep/state/mcp/executions/<composition-execution-file>",
         ".hep/state/platform-service/state.json",
         ".hep/state/platform-service/last-exit.json",
         ".hep/state/platform-service/explicit-stop",
@@ -297,12 +330,27 @@
         "images": "离线镜像介质",
         "host-resources": "主机安装资源",
         "state/sdk-control": "独立受控 SDK 本机登记",
+        "state/plugin-profiles/<plugin-profile-id>/node_modules": "独立 Profile 按摘要安装的依赖",
         "state/asset-updates": "独立 Harness 更新回退资料",
         "state/runtime-updates": "独立运行器更新回退资料"
       },
       "directories": [
         "state",
-        "state/gc-runs"
+        "state/gc-runs",
+        "state/plugin-profiles/<plugin-profile-id>/archives"
+      ],
+      "requiredChildren": {
+        "state/plugin-profiles/<plugin-profile-id>": ["archives", "node_modules"]
+      },
+      "strictFiles": [
+        "state/plugin-profiles",
+        "state/plugin-profiles/<plugin-profile-id>",
+        "state/plugin-profiles/<plugin-profile-id>/archives"
+      ],
+      "files": [
+        "state/plugin-profiles/<plugin-profile-id>/package.json",
+        "state/plugin-profiles/<plugin-profile-id>/release.json",
+        "state/plugin-profiles/<plugin-profile-id>/archives/<plugin-release-archive>"
       ],
       "forbiddenChildren": {
         "harness/project": [

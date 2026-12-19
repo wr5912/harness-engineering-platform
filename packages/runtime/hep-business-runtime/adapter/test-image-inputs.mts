@@ -14,12 +14,13 @@ function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'hep-standard-runtime-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const adapter = join(root, 'packages/runtime/hep-business-runtime/adapter')
-  const names = ['build-image.sh', lockName, ...Object.keys(imageInputDigests(source))]
+  const names = ['build-image.sh', 'image-identity.mts', lockName, ...Object.keys(imageInputDigests(source))]
   for (const name of names) {
     mkdirSync(dirname(join(adapter, name)), { recursive: true })
     copyFileSync(join(source, name), join(adapter, name))
   }
-  for (const path of ['packages/runtime/hep-business-runtime/adapter/standard-dependencies.mts', 'packages/tooling/hep-deploy/agent/dependencies.mts']) {
+  for (const path of ['packages/runtime/hep-business-runtime/adapter/standard-dependencies.mts', 'packages/tooling/hep-deploy/agent/dependencies.mts',
+    'scripts/check/standard-runtime-inputs.json']) {
     put(root, path, readFileSync(join(source, '../../../..', path), 'utf8'))
   }
   const lock = JSON.parse(readFileSync(join(adapter, lockName), 'utf8'))
@@ -35,10 +36,16 @@ function put(root: string, path: string, data: string) {
 test('宿主路径、业务代码、Web 输出、运行方式和标签保持同一标准镜像指纹', t => {
   const { root, adapter, lock, fingerprint } = fixture(t)
   const original = fingerprint()
-  for (const file of ['.hep/workspace.lock.yaml', 'config/deployment.yaml', 'manager-workspace/business-agents/agents/alpha/index.py',
+  for (const file of [
+    'platform-manager-dsh-home/skills/example/SKILL.md',
+    'manager-workspace/dsh-business-plugins/packages/report/summary/index.mjs',
+    'manager-workspace/harness-engineering-platform-data/mcp/compositions/local-report/src/report_tools.py',
+    'packages/host/hep-mcp/src/manager-assembly.ts',
+    '.hep/workspace.lock.yaml', 'config/deployment.yaml', 'manager-workspace/business-agents/agents/alpha/index.py',
     'packages/host/hep-context/contracts/paths.ts', 'apps/web/dsh-adapter/lib/build.outputs.json',
     'packages/tooling/hep-deploy/platform-support/plugin/lib/standalone-plugin.js', 'packages/runtime/hep-business-runtime/adapter/runtime-environment.mts']) {
     put(root, file, '变更挂载文件')
+    assert.equal(fingerprint(), original, file)
   }
   assert.equal(fingerprint('linux/amd64', { ...lock, local_image_tag: 'another:tag', repository: 'another-source', runtime_role: 'standalone' }), original)
   put(adapter, lockName, JSON.stringify({ ...lock, runtime_role: 'managed' }))
@@ -92,22 +99,23 @@ test('C-DEP-07 阻断镜像角色分叉、配方新增业务文件和部署双�
   const check = () => standardRuntimeCheck.run({ root, read: path => {
     try { return readFileSync(join(root, path)) } catch { return undefined }
   } } as Parameters<typeof standardRuntimeCheck.run>[0])
+  const messages = () => (check() as {message: string}[]).map(finding => finding.message).join('\n')
   assert.deepEqual(check(), [])
   const dockerfile = readFileSync(join(adapter, 'Dockerfile'), 'utf8')
   put(adapter, 'Dockerfile', dockerfile + '\nFROM runtime AS standalone\n')
-  assert.match((check() as {message: string}[])[0].message, /一个最终目标/)
+  assert.match(messages(), /一个最终目标/)
   put(adapter, 'Dockerfile', dockerfile + '\nCOPY business.ts /opt/business.ts\n')
-  assert.match((check() as {message: string}[])[0].message, /构建输入一致/)
+  assert.match(messages(), /构建输入一致/)
   put(adapter, 'Dockerfile', dockerfile + '\nRUN --mount=type=bind,target=/opt/business,from=business_bundle,ro true\n')
-  assert.match((check() as {message: string}[])[0].message, /锁定的 DSH 和本地依赖配方/)
+  assert.match(messages(), /锁定的 DSH 和本地依赖配方/)
   put(adapter, 'Dockerfile', dockerfile.replace(' --require-hashes', ''))
-  assert.match((check() as {message: string}[])[0].message, /按锁定的 pnpm、npm 与 Python 依赖安装/)
+  assert.match(messages(), /按锁定的 pnpm、npm 与 Python 依赖安装/)
   put(adapter, 'Dockerfile', dockerfile)
   put(adapter, 'standard-dependencies.mts', 'export const catalog = (role: RuntimeRole) => role;')
-  assert.match((check() as {message: string}[])[0].message, /依赖锁和依赖校验须由托管与独立入口共用/)
-  rmSync(join(root, 'runtime'), { recursive: true })
+  assert.match(messages(), /依赖锁和依赖校验须由托管与独立入口共用/)
+  rmSync(adapter, { recursive: true })
   put(root, 'config/deployment.yaml', 'environments:\n  lab:\n    platform: {runtimeRole: managed}\n    agent: {imageArchive: program:standalone.tar}\n')
-  const findings = check() as {message: string}[]
-  assert.match(findings[0].message, /platform.runtimeRole/)
-  assert.match(findings[1].message, /agent.imageArchive/)
+  const report = messages()
+  assert.match(report, /platform.runtimeRole/)
+  assert.match(report, /agent.imageArchive/)
 })

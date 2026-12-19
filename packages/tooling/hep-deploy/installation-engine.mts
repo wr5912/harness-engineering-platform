@@ -13,7 +13,8 @@ import { archiveDirectory, backupCapacity, containedBy, installedLocation, repos
 import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, verifyDockerEmpty, type DockerState } from './installation-docker.mts'
 import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostState } from './installation-host.mts'
 import { managedState, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
-import { assertFullOfflineManifest, resolveFullInstallationTargets, workspaceTargets } from './workspace.mts'
+import { assertFullOfflineManifest, resolveFullInstallationTargets, workspaceInstallDataPath, workspaceTargets } from './workspace.mts'
+import { contract } from '../../host/hep-context/contracts/directory-layout.ts'
 import { acquireInstallationGuard } from './installation-lock.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
@@ -208,9 +209,12 @@ function readBackup(directory: string): BackupManifest {
     || containedBy(location.prefix, location.dataRoot) || containedBy(location.dataRoot, location.prefix)) throw new Error('备份程序根或数据根无效')
   const expected = location.roots.length === 1 && location.roots[0].id === 'workspace'
     ? [{ id: 'workspace', path: dirname(location.prefix) }] : [{ id: 'program', path: location.prefix }, { id: 'data', path: location.dataRoot }]
+  const workspace = expected.length === 1 ? expected[0].path : undefined
+  const allowedDataRoots = workspace ? [contract.schemaVersion, contract.splitWorkspace.version]
+    .map(version => join(workspace, workspaceInstallDataPath(version))) : []
   if (JSON.stringify(location.roots) !== JSON.stringify(expected)
     || expected.some(root => root.path === dirname(root.path) || containedBy(root.path, homedir()))
-    || (expected.length === 1 && (join(expected[0].path, bundlePaths.program) !== location.prefix || join(expected[0].path, bundlePaths.data) !== location.dataRoot))) {
+    || (workspace && (join(workspace, bundlePaths.program) !== location.prefix || !allowedDataRoots.includes(location.dataRoot)))) {
     throw new Error('备份文件根与安装归属不一致')
   }
   return value
@@ -471,7 +475,7 @@ export async function installDeployment(options: EngineOptions) {
   const manifestPath = join(options.bundleRoot, bundlePaths.manifest)
   const incoming = readManifest(manifestPath)
   if (options.canonical) {
-    resolveFullInstallationTargets(options)
+    resolveFullInstallationTargets({ ...options, directoryLayoutVersion: incoming.workspace?.directoryLayoutVersion })
     assertFullOfflineManifest(incoming)
   }
   if (options.update) {

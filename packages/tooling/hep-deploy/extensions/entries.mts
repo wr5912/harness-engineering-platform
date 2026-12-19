@@ -75,7 +75,7 @@ function declaration(value: unknown, seen: Set<string>): WorkspaceExtension & { 
   return value as WorkspaceExtension & { path: string }
 }
 
-function sourceEntries(programRoot: string, dataRoot: string, declared: unknown): WorkspaceExtensionPaths[] {
+function sourceEntries(programRoot: string | undefined, dataRoot: string, declared: unknown): WorkspaceExtensionPaths[] {
   if (!Array.isArray(declared)) throw new Error('workspace.json extensions 必须是列表。')
   const seen = new Set<string>()
   return declared.map(value => {
@@ -122,7 +122,7 @@ function recordedOutput(dataRoot: string, id: string, records: unknown[]): strin
   return artifact.path
 }
 
-export function workspaceExtensionPaths(programRoot: string, dataRoot: string, declared: unknown, outputs?: OutputRecords) {
+export function workspaceExtensionPaths(programRoot: string | undefined, dataRoot: string, declared: unknown, outputs?: OutputRecords) {
   const root = canonicalPath(dataRoot)
   const entries = sourceEntries(programRoot, root, declared)
   if (!outputs || !entries.length) return entries

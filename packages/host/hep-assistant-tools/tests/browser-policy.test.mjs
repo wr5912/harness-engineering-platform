@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 import { parseBrowserInput } from '../src/browser-input.ts'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { platformAuthCookie } from '../src/browser.ts'
 import { assistantActionContract } from '../src/tool-contracts.ts'
 
@@ -25,26 +23,19 @@ test('页面核验输入只允许登记目标和受限定位器', () => {
   assert.equal(contract.input_schema.$defs.locator.properties.kind.enum.includes('test_id'), true)
 })
 
-test('平台页面登录使用现有账号，只返回有效的原生会话 Cookie，HTTP 失败保留状态码', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'browser-auth-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  await mkdir(join(root, '.hep/state/credentials'), { recursive: true })
-  const account = { username: 'test-owner', password: 'fixture-password' }
-  await writeFile(join(root, '.hep/state/credentials/admin.json'), JSON.stringify(account))
-  let status = 303, cookies = ['harness_platform_session=; Max-Age=0', 'dsh-auth-fixture=fixture-session; HttpOnly; Max-Age=60']
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url.href, 'http://platform.test/hep/login')
-    assert.equal(options.headers.origin, 'http://platform.test')
-    assert.equal(options.redirect, 'manual')
-    assert.deepEqual(Object.fromEntries(options.body), account)
-    return new Response('private response body', { status, headers: cookies.map(value => ['set-cookie', value]) })
-  })
+test('平台页面核验只取得调用者在目标源签发的临时登录授权', t => {
+  const lifetime = new AbortController()
+  const peer = { signal: lifetime.signal }
+  const grant = { name: 'dsh-auth-fixture', value: 'fixture-session', url: 'http://platform.test', async revoke() {} }
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('不得重新登录'))
+  registerAuthenticatedUser(peer, () => 'fixture-owner', { issueBrowserGrant: target => target.origin === grant.url ? grant : undefined })
   const target = 'http://platform.test/hep/#/home', signal = new AbortController().signal
-  assert.deepEqual(await platformAuthCookie(root, target, signal), { name: 'dsh-auth-fixture', value: 'fixture-session', url: 'http://platform.test' })
-  cookies = ['harness_platform_session=; Max-Age=0']
-  await assert.rejects(platformAuthCookie(root, target, signal), /未返回有效会话 Cookie/)
-  status = 401
-  await assert.rejects(platformAuthCookie(root, target, signal), error => /HTTP 401/.test(error.message) && !error.message.includes(account.password) && !error.message.includes('private response'))
+  assert.equal(platformAuthCookie(peer, target, signal), grant)
+  assert.throws(() => platformAuthCookie(peer, 'https://other.invalid/', signal), /同源/)
+  assert.throws(() => platformAuthCookie({ ...peer }, target, signal), /有效登录会话/)
+  lifetime.abort()
+  assert.throws(() => platformAuthCookie(peer, target, signal), /有效登录会话/)
+  assert.equal(fetch.mock.callCount(), 0)
 })
 
 test('iframe 输入与公开合同仅开放精确标题和显式有界索引', () => {

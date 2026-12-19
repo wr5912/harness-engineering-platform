@@ -158,3 +158,8 @@ export function modelToolValue(domain: AssistantDomain, action: string, value: a
     : instanceModelReceipt(result.value)
   return { ...value, result: { ...result, value: projected } }
 }
+
+export function receiptFailed(receipt: any) {
+  return receipt.ok === false || receipt.value?.ok === false || receipt.value?.isError === true
+    || (receipt.value?.results ?? receipt.value?.receipts ?? []).some((item: any) => item.ok === false || item.isError === true)
+}

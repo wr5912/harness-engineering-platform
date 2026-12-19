@@ -158,12 +158,19 @@ function verifyVariantLoadPaths(detail: ReturnType<typeof businessDetail>) {
   }
 }
 
-export function variantRecoveryStatus(root: string, input: Fields) {
-  return output(recoveryRecord(root, input.request_id, input.agent_id))
+export type AuthorizeRecoverySession = (sessionId: string, writable: boolean) => Promise<void>
+
+export async function variantRecoveryStatus(root: string, input: Fields, authorize: AuthorizeRecoverySession, signal?: AbortSignal) {
+  const value = recoveryRecord(root, input.request_id, input.agent_id)
+  await authorize(value.session_id, false)
+  signal?.throwIfAborted()
+  return output(value)
 }
 
-export function recoverVariantRegistration(root: string, input: Fields, signal?: AbortSignal) {
+export async function recoverVariantRegistration(root: string, input: Fields, authorize: AuthorizeRecoverySession, signal?: AbortSignal) {
   const value = recoveryRecord(root, input.request_id, input.agent_id)
+  await authorize(value.session_id, true)
+  signal?.throwIfAborted()
   if (!value.asset_commit || !fixed.test(value.asset_commit) || !value.built_sha256 || !hex.test(value.built_sha256)) {
     fail('conflict', '生成请求的资产尚未固定，请回到原生成任务')
   }

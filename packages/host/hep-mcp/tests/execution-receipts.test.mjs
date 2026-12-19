@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createWorkspaceOperation } from '@harness-engineering-platform/hep-context/paths'
-import { compositionExecutionDigest, createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
+import { compositionExecutionDigest, compositionExecutionFileName, createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { mcpLocalPath } from '@harness-engineering-platform/hep-mcp/local-state-path'
 import { createCompositionExecutionStore as sourceStore } from '../contracts/execution-receipts.ts'
 
@@ -58,7 +58,8 @@ test('包公开入口和实际源码共享同一执行登记，重复请求只�
   assert.deepEqual(final.result, { status: 'completed' })
   assert.deepEqual(final.run_ids, ['run-fixture-one'])
   assert.deepEqual(await reader.execute(id, binding, () => assert.fail('完成后不应重发')), final)
-  assert.equal(statSync(join(scope.directory, id + '.json')).mode & 0o777, 0o600)
+  assert.equal(statSync(join(scope.directory, compositionExecutionFileName(id))).mode & 0o777, 0o600)
+  assert.equal(existsSync(join(scope.directory, id + '.json')), false)
 })
 
 test('取消保留原运行关联和未知回执，核对和重试均不重新派发', async t => {
@@ -89,7 +90,7 @@ test('取消保留原运行关联和未知回执，核对和重试均不重新�
 test('读取历史 running 文件返回待核对状态，保留原始字节并核验工作区身份', async t => {
   const { scope, store } = fixture(t, true)
   mkdirSync(scope.directory, { recursive: true })
-  const id = 'historical-running'
+  const id = 'historical:running'
   const path = join(scope.directory, id + '.json')
   const historic = JSON.stringify({ execution_id: id, workspace_id: scope.workspaceId, binding, state: 'running',
     created_at: '2026-10-14T00:00:00Z', updated_at: '2026-10-14T00:00:00Z', run_ids: ['run-historical'] })
@@ -99,6 +100,7 @@ test('读取历史 running 文件返回待核对状态，保留原始字节并�
   assert.deepEqual(saved.run_ids, ['run-historical'])
   assert.deepEqual(await store.execute(id, binding, () => assert.fail('历史文件不应导致重发')), saved)
   assert.equal(readFileSync(path, 'utf8'), historic)
+  assert.equal(existsSync(join(scope.directory, compositionExecutionFileName(id))), false)
   assert.throws(() => sourceStore({ ...scope, workspaceId: 'workspace-other' }).read(id), /工作区或身份不匹配/)
 })
 

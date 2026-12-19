@@ -4,14 +4,17 @@ import { dirname, join } from 'node:path'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 import { writeWorkspaceFile } from '../../host/hep-context/contracts/paths.ts'
 import { bundlePaths } from './bundle-layout.mts'
+import { assertNoPendingPlatformSwitch } from './platform-update-receipt.mts'
+import { workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 
 export function installationLockRoot(prefix: string, dataRoot: string) {
   const workspace = dirname(prefix)
-  return prefix === join(workspace, bundlePaths.program) && dataRoot === join(workspace, bundlePaths.data) ? workspace : prefix
+  if (prefix !== join(workspace, bundlePaths.program)) return prefix
+  return dataRoot === join(workspace, workspaceDirectoryLayout(workspace).repositories.data) ? workspace : prefix
 }
 
 /** 锁文件放在可替换的安装根之外。所有维护入口使用同一把系统锁。 */
-export function acquireInstallationGuard(root: string, operation: string, resume = false): () => void {
+export function acquireInstallationLease(root: string, operation: string, resume = false) {
   const directory = root + '.update-lock'
   const owner = join(directory, 'installation-process.json')
   const guard = openSync(root + '.installation-guard', constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600)
@@ -38,8 +41,21 @@ export function acquireInstallationGuard(root: string, operation: string, resume
     closeSync(guard)
     throw error
   }
-  return () => {
+  const release = () => {
     try { rmSync(directory, { recursive: true, force: true }) }
     finally { closeSync(guard) }
+  }
+  return { fd: guard, release }
+}
+
+export function acquireInstallationGuard(root: string, operation: string, resume = false) {
+  const lease = acquireInstallationLease(root, operation, resume)
+  try {
+    assertNoPendingPlatformSwitch(root)
+    assertNoPendingPlatformSwitch(join(root, bundlePaths.program))
+    return lease.release
+  } catch (error) {
+    lease.release()
+    throw error
   }
 }

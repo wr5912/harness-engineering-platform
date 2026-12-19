@@ -48,7 +48,7 @@ function managerSourceResolver(bundleMcp: boolean): Plugin {
         return { path: join(program, source) }
       })
       const publicSources = platformPluginTypeSources(program)
-      build.onResolve({ filter: /^@harness-engineering-platform\/hep-business-control\/(authority-projection|configuration|management|mcp-access|mcp-operation|mcp-sessions|postgres-authority|runtime-address|runtime-control|runtime-diagnostics|runtime-error|runtime-providers|runtime-reports|runtime-transport|secret-file)$/ }, ({ path }) => {
+      build.onResolve({ filter: /^@harness-engineering-platform\/hep-business-control\/(authority-projection|configuration|mcp-access|mcp-operation|mcp-sessions|postgres-authority|runtime-address|runtime-control|runtime-diagnostics|runtime-error|runtime-providers|runtime-reports|runtime-transport|secret-file)$/ }, ({ path }) => {
         const source = publicSources[path]?.[0]
         return source ? { path: source } : { errors: [{ text: `缺少业务运行的 H04 公开入口：${path}` }] }
       })

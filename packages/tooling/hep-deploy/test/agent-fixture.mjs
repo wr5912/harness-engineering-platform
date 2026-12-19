@@ -106,7 +106,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role, tagles
   mkdirSync(join(program, 'packages/tooling/hep-deploy/agent/runtime'), { recursive: true })
   for (const name of ['config.README.md']) copyFileSync(new URL(`../agent/runtime/${name}`, import.meta.url), join(program, 'packages/tooling/hep-deploy/agent/runtime', name))
   const labels = { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint, ...(role ? { 'io.hep.runtime-role': role } : {}) }
-  const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: labels } })
+  const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', rootfs: { type: 'layers', diff_ids: [] }, config: { Labels: labels } })
   const imageId = hash(config)
   write(join(image, imageId + '.json'), config)
   write(join(image, 'manifest.json'), JSON.stringify([{ Config: imageId + '.json', RepoTags: taglessArchive ? [] : [tag], Layers: [] }]))

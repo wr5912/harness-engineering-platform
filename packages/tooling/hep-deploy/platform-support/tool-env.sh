@@ -19,13 +19,8 @@ if [ "$hep_tool_scope" = --platform-prepare ]; then unset HEP_PYTHON HARNESS_PYT
 HEP_ROOT=$(CDPATH= cd -- "$(dirname -- "$HEP_ENV_SOURCE")/../../../.." && pwd -P)
 export HEP_ROOT
 # 源码工作区中程序根和数据根是同一套上下文；入口脚本不应要求调用方重复导出。
-# 安装包没有父级 manager-workspace 时保留安装器/定位文件的既有解析路径。
+# 安装包的环境文件优先提供安装时已核对的绑定。
 if [ -z "${HARNESS_PROGRAM_ROOT:-}" ]; then HARNESS_PROGRAM_ROOT="$HEP_ROOT"; fi
-if [ -z "${HARNESS_ASSET_ROOT:-}" ]; then
-  HEP_WORKSPACE_ROOT=$(CDPATH= cd -- "$HEP_ROOT/.." && pwd -P)
-  HEP_SOURCE_DATA_ROOT="$HEP_WORKSPACE_ROOT/manager-workspace/harness-engineering-platform-data"
-  if [ -d "$HEP_SOURCE_DATA_ROOT" ]; then HARNESS_ASSET_ROOT="$HEP_SOURCE_DATA_ROOT"; fi
-fi
 if [ -z "${HARNESS_MANAGER_DSH_HOME:-}" ]; then
   HEP_SOURCE_MANAGER_HOME=$(CDPATH= cd -- "$HEP_ROOT/.." && pwd -P)/platform-manager-dsh-home
   if [ -d "$HEP_SOURCE_MANAGER_HOME" ]; then HARNESS_MANAGER_DSH_HOME="$HEP_SOURCE_MANAGER_HOME"; fi
@@ -58,6 +53,18 @@ HEP_NODE=$(hep_env_absolute "$HEP_NODE")
 if ! hep_interpreter_compatible node "$HEP_NODE"; then
   echo "hep: 需要可执行的 Node.js ^24.22.3 || >=26.13.1" >&2
   return 2 2>/dev/null || exit 2
+fi
+if [ -z "${HARNESS_ASSET_ROOT:-}" ]; then
+  hep_source_workspace=$(CDPATH= cd -- "$HEP_ROOT/.." && pwd -P)
+  hep_source_data=$("$HEP_NODE" --disable-warning=ExperimentalWarning --experimental-transform-types --input-type=module -e '
+    import { join } from "node:path"
+    import { pathToFileURL } from "node:url"
+    const [modulePath, root] = process.argv.slice(1)
+    const { workspaceDirectoryLayout } = await import(pathToFileURL(modulePath))
+    process.stdout.write(join(root, workspaceDirectoryLayout(root).repositories.data))
+  ' "$HEP_ROOT/packages/host/hep-context/contracts/directory-layout.ts" "$hep_source_workspace") || { return 2 2>/dev/null || exit 2; }
+  if [ -d "$hep_source_data" ]; then export HARNESS_ASSET_ROOT="$hep_source_data" HEP_ASSET_ROOT="$hep_source_data"; fi
+  unset hep_source_workspace hep_source_data
 fi
 if [ "$hep_tool_scope" = --platform-start ] || [ "$hep_tool_scope" = --platform-recovery ]; then
   HEP_PYTHON=$(hep_select_optional_python || true)

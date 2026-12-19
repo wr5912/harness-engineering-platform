@@ -21,6 +21,18 @@ function archiveDirectory(dataRoot: string, id: string) {
   return workspaceLocalPath(resolve(dataRoot), 'artifacts/runtime-images/archives', id.slice(7))
 }
 
+export function withStagedRuntimeArchive<T>(owner: string, archive: string, use: (staged: string) => T) {
+  const source = resolve(archive)
+  if (!lstatSync(source, { throwIfNoEntry: false })?.isFile() || realpathSync(source) !== source) {
+    throw new Error('要导入的镜像归档须为实体文件')
+  }
+  return withPublicationScratch(owner, directory => {
+    const staged = join(directory, 'runtime.tar')
+    copyFileSync(source, staged, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
+    return use(staged)
+  })
+}
+
 function assertArchiveFile(path: string, expected: string) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() || realpathSync(path) !== path || sha256File(path) !== expected) {
     throw new Error('镜像归档须为平台保留的原始文件，且 SHA-256 完全一致')
@@ -66,7 +78,10 @@ export function retainPlatformRuntimeArchive(dataRoot: string, expected: Archive
     if (!present || !registered) withPublicationScratch(dataRoot, staging => {
       if (!present) publishStagedFile(staging, target, file => {
         copyFileSync(source, file, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
-        assertArchiveFile(join(staging, basename(file)), sha256)
+        const copied = join(staging, basename(file))
+        assertArchiveFile(copied, sha256)
+        const mismatch = verifyImageInfo(inspectImageArchive(copied, '', expected.arch), expected)
+        if (mismatch.length) throw new Error('镜像归档在原件校验后发生变化：' + mismatch.join('；'))
       }, publishArchive)
       if (!registered) publishStagedFile(staging, receipt, file => {
         writeFileSync(file, JSON.stringify(proof) + '\n', { mode: 0o600, flag: 'wx' })

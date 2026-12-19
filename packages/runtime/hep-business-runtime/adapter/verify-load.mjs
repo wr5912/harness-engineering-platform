@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readlinkSync, readdirSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { decodeMountPath, fileSnapshot } from './tree-digest.mjs'
 import { runtimeInstallationClosure, validateFallback } from './prepare-verification-home.mjs'
@@ -259,6 +259,7 @@ if (managedBundles.length) {
   const parent = pathToFileURL(manifestPath).href
   const resolved = verifyManagedProfileBundles(manifestPath, managedBundles, {
     resolveEntry: name => nativeBoot.resolvePluginResource(name, parent),
+    resolveBundle: name => nativeBoot.resolveBundleDir('dsh', name, installAnchor, dirname(manifestPath)),
   })
   moduleEvidence[webModulePath].managed_bundle_entries = resolved.map(({ name, entry }) => ({ name, entry }))
 }

@@ -11,9 +11,11 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-compose-bootstrap-')), bin = join(root, 'bin'), resources = join(root, 'resources')
   const log = join(root, 'commands'), config = join(root, 'docker'), target = join(config, 'cli-plugins/docker-compose')
   mkdirSync(bin); mkdirSync(resources)
+  const tmp = join(root, '.tmp/work')
+  mkdirSync(tmp, { recursive: true })
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const shell = (path, value) => writeFileSync(path, '#!/bin/bash\n' + value, { mode: 0o755 })
-  for (const name of ['mkdir', 'mktemp', 'install', 'cp', 'mv', 'rm', 'sha256sum', 'cat']) symlinkSync('/usr/bin/' + name, join(bin, name))
+  for (const name of ['mkdir', 'mktemp', 'realpath', 'install', 'cp', 'mv', 'rm', 'sha256sum', 'cat']) symlinkSync('/usr/bin/' + name, join(bin, name))
   shell(join(bin, 'id'), 'echo "${HEP_TEST_UID:-0}"\n')
   shell(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$HEP_TEST_LOG"\nif [ "$1" = start ]; then : > "$HEP_TEST_STARTED"; fi\n')
   const compose = `echo "compose-resource $*" >> "$HEP_TEST_LOG"
@@ -33,7 +35,8 @@ if [ "$1" = compose ]; then
 fi
 `
   shell(join(bin, 'docker'), docker)
-  const env = { ...process.env, PATH: bin, HOME: root, DOCKER_CONFIG: config, HEP_TEST_LOG: log, HEP_TEST_INPUT: join(root, 'probe.yaml'), HEP_TEST_STARTED: join(root, 'started') }
+  const env = { ...process.env, PATH: bin, HOME: root, TMPDIR: tmp, DOCKER_CONFIG: config, HEP_TEST_LOG: log,
+    HEP_TEST_INPUT: join(root, 'probe.yaml'), HEP_TEST_STARTED: join(root, 'started') }
   const run = (extra = {}, args = [resources]) => spawnSync('/bin/bash', [script, ...args], { env: { ...env, ...extra }, encoding: 'utf8' })
   const provide = () => {
     shell(join(resources, 'docker-compose'), compose)

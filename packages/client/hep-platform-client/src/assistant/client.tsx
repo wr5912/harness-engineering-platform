@@ -5,6 +5,7 @@ import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client
 import { CHANNEL } from '@harness-engineering-platform/hep-context/platform-rpc'
 import type { RepositoryChoice, RepositorySnapshot } from '@harness-engineering-platform/hep-assistant-tools/repositories'
 import { background } from '@harness-engineering-platform/hep-context/background'
+import type { CompositionDevelopmentView } from './composition-development.tsx'
 
 type SessionId = Parameters<ISessions['binding']>[0]
 export type AssistantContext = Record<string, unknown>
@@ -35,7 +36,7 @@ interface AssistantSnapshot {
   repositoriesLoading?: boolean
   pendingSubmission?: { sessionId: SessionId; requestId: string }
   statusError?: string
-  status?: { repository?: RepositorySnapshot; task_context?: Record<string, any>; running?: boolean; proposals?: { id: string; state: 'awaiting_confirmation' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'; domain: string; action: string; input?: Record<string, any>; error?: string; continuation?: string }[] }
+  status?: { repository?: RepositorySnapshot; task_context?: Record<string, any>; running?: boolean; composition_development?: CompositionDevelopmentView; proposals?: { id: string; state: 'awaiting_confirmation' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'; domain: string; action: string; input?: Record<string, any>; error?: string; continuation?: string }[] }
 }
 
 export function createAssistant(ctx: Pick<Context, 'uiSession' | 'uiWorkspace'> & { sessions: ISessions }, rpc: ClientConnectionRpc, getRoot: () => string | undefined, getLegacyRoots: () => string[] = () => []) {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { commitCatalog, recoverCatalog, type PublicationFiles } from './catalog-transaction.ts'
+import { commitCatalog, withCatalogRead, type PublicationFiles } from './catalog-transaction.ts'
 import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { compositionConfig, type CompositionConfig } from './composition-config.ts'
 import { compositionQueries } from './composition-queries.ts'
@@ -216,18 +216,14 @@ function catalogStamp(path: string) {
   return stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
 }
 
-function checkCatalogLock(file: string, ownsLock = false) {
-  if (!ownsLock) recoverCatalog(file)
-}
-
-export function readCompositions(file: string, ownsLock = false) {
-  checkCatalogLock(file, ownsLock)
-  const stamp = catalogStamp(file)
-  const text = stamp ? readFileSync(file, 'utf8') : emptyCatalog
-  const value = decodeCatalog(text, path => readFileSync(join(dirname(file), path), 'utf8'))
-  checkCatalogLock(file, ownsLock)
-  if (catalogStamp(file) !== stamp) throw new Error('编排目录在读取时发生变化，请稍后重读')
-  return value
+export function readCompositions(file: string, token?: symbol) {
+  return withCatalogRead(file, () => {
+    const stamp = catalogStamp(file)
+    const text = stamp ? readFileSync(file, 'utf8') : emptyCatalog
+    const value = decodeCatalog(text, path => readFileSync(join(dirname(file), path), 'utf8'))
+    if (catalogStamp(file) !== stamp) throw new Error('编排目录在读取时发生变化，请稍后重读')
+    return value
+  }, token)
 }
 
 export function createCompositionReader(file: string) {
@@ -238,11 +234,9 @@ export function createCompositionReader(file: string) {
     index: ReturnType<typeof catalogStamp>; paths: string[]; stamps: ReturnType<typeof versions>
     byId: Map<string, CompositionEntry>; byName: Map<string, CompositionEntry>
   }) | undefined
-  return () => {
-    checkCatalogLock(file)
+  return () => withCatalogRead(file, () => {
     const index = catalogStamp(file)
     if (cached && cached.index === index && versions(cached.paths).every((value, i) => value === cached!.stamps[i])) {
-      checkCatalogLock(file)
       return cached
     }
     const text = index ? readFileSync(file, 'utf8') : emptyCatalog
@@ -250,7 +244,6 @@ export function createCompositionReader(file: string) {
     const paths = document.schema_version === '2.0' ? compositionPaths(document).map(item => join(dirname(file), item.path)) : []
     const stamps = versions(paths)
     const value = decodeCatalog(text, path => readFileSync(join(dirname(file), path), 'utf8'))
-    checkCatalogLock(file)
     if (catalogStamp(file) !== index || versions(paths).some((value, i) => value !== stamps[i])) throw new Error('编排目录在读取时发生变化，请稍后重读')
     const byName = new Map<string, CompositionEntry>()
     for (const entry of value.catalog.compositions) {
@@ -258,7 +251,7 @@ export function createCompositionReader(file: string) {
     }
     cached = { ...value, index, paths, stamps, byId: new Map(value.catalog.compositions.map(entry => [entry.id, entry])), byName }
     return cached
-  }
+  })
 }
 
 function assertRetainedVersion(version: CompositionVersion, retained: CompositionVersion) {

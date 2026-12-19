@@ -11,9 +11,17 @@ export function repositoryOrigin(source: string): string {
   return run('git', ['-C', source, 'remote', 'get-url', name]).trim()
 }
 
+function currentBranch(source: string): string | null {
+  const ref = run('git', ['-C', source, 'rev-parse', '--symbolic-full-name', 'HEAD']).trim()
+  if (ref === 'HEAD') return null
+  if (!ref.startsWith('refs/heads/')) throw new Error('源仓 HEAD 未指向本地分支或固定提交')
+  return ref.slice('refs/heads/'.length)
+}
+
 export function snapshotRepository(source: string, target: string, bundle: string, workingTree = false,
-  runtimeFile?: (path: string) => boolean, includeWorkingFile?: (path: string) => boolean): { commit: string; dirty: boolean; origin: string } {
+  runtimeFile?: (path: string) => boolean, includeWorkingFile?: (path: string) => boolean) {
   const commit = run('git', ['-C', source, 'rev-parse', 'HEAD']).trim()
+  const branch = currentBranch(source)
   const dirty = Boolean(run('git', ['-C', source, 'status', '--porcelain']).trim())
   const origin = repositoryOrigin(source)
   if (/^https?:/.test(origin)) {
@@ -26,11 +34,12 @@ export function snapshotRepository(source: string, target: string, bundle: strin
     mkdirSync(target, { recursive: true })
     mkdirSync(join(bundle, '..'), { recursive: true })
     // bundle 保留原始历史；工作树快照不会生成提交或带入被忽略的缓存和 HOME。
-    run('git', ['-C', source, 'bundle', 'create', bundle, 'HEAD', '--tags'])
+    const refs = branch === null ? ['HEAD'] : ['HEAD', 'refs/heads/' + branch]
+    run('git', ['-C', source, 'bundle', 'create', bundle, ...refs, '--tags'])
     // bundle 不携带浅克隆边界；离线恢复必须同时保留原始 shallow 信息。
     const shallow = resolve(source, run('git', ['-C', source, 'rev-parse', '--git-path', 'shallow']).trim())
     if (existsSync(shallow)) writeFileSync(`${bundle}.shallow`, readFileSync(shallow))
-    restoreRepository(target, bundle, commit, origin, !workingTree)
+    restoreRepository(target, bundle, commit, origin, !workingTree, branch)
     if (workingTree) {
       const files = new Set(run('git', ['-C', source, 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean))
       for (const file of files) {
@@ -51,19 +60,37 @@ export function snapshotRepository(source: string, target: string, bundle: strin
           if (runtimeFile?.(relative)) chmodSync(to, (stat.mode & 0o777) | 0o444 | ((stat.mode & 0o100) ? 0o111 : 0))
         }
       }
-      if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== commit) throw new Error('仓库 HEAD 在打包时变化，请重新打包')
+    }
+    if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== commit || currentBranch(source) !== branch) {
+      throw new Error('仓库分支或 HEAD 在打包时变化，请重新打包')
     }
   } finally { process.umask(previousMask) }
-  return { commit, dirty, origin }
+  return { commit, branch, dirty, origin }
 }
 
-export function restoreRepository(target: string, bundle: string, commit: string, origin: string, checkout = false): void {
+export function validateBundledBranch(target: string, bundle: string, commit: string, branch: string | null | undefined) {
+  if (branch === undefined) return
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) throw new Error('仓库快照须提供完整提交')
+  const head = run('git', ['-C', target, 'bundle', 'list-heads', bundle, 'HEAD']).trim()
+  if (head !== commit + ' HEAD') throw new Error('Git Bundle 的 HEAD 与快照提交不符')
+  if (branch === null) return
+  if (typeof branch !== 'string' || !branch) throw new Error('Git Bundle 分支声明无效')
+  const ref = 'refs/heads/' + branch
+  run('git', ['check-ref-format', ref])
+  const declared = run('git', ['-C', target, 'bundle', 'list-heads', bundle, ref]).trim()
+  if (declared !== commit + ' ' + ref) throw new Error('Git Bundle 的分支与打包时提交不符')
+}
+
+export function restoreRepository(target: string, bundle: string, commit: string, origin: string, checkout = false,
+  branch?: string | null): void {
   if (existsSync(join(target, '.git'))) throw new Error(`目标已有 Git 元数据：${target}`)
+  validateBundledBranch(target, bundle, commit, branch)
   const git = (args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-C', target, ...args])
   git(['init', '--quiet'])
-  git(['symbolic-ref', 'HEAD', 'refs/heads/main'])
   if (existsSync(`${bundle}.shallow`)) writeFileSync(join(target, '.git/shallow'), readFileSync(`${bundle}.shallow`))
   git(['fetch', '--quiet', bundle, 'HEAD', 'refs/tags/*:refs/tags/*'])
+  if (branch === null) git(['update-ref', '--no-deref', 'HEAD', commit])
+  else git(['symbolic-ref', 'HEAD', 'refs/heads/' + (branch ?? 'main')])
   git(['reset', checkout ? '--hard' : '--mixed', commit])
   git(['remote', 'add', 'origin', origin])
 }

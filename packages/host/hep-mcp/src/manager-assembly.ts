@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { createMcpAccess } from '@harness-engineering-platform/hep-business-control/mcp-access'
+import type { McpManagementAuthority } from '@harness-engineering-platform/hep-business-control/management-request'
 import { resolveGatewayInstance } from '@harness-engineering-platform/hep-instances/business-instance'
 import { platformEntryUrl, platformGroupServer, platformGroupUrl, platformSourceServer, platformSourceUrl } from '../contracts/platform-links.ts'
 import { platformMcpConfigurationScope, readPlatformMcpSharedToken } from '../contracts/mcp-configuration-scope.ts'
@@ -73,7 +74,7 @@ function businessServers(assetRoot: string, candidateServers: any[], platformSer
 
 export interface PlatformMcpServices {
   assetRoot?: string
-  control?: () => ConnectionRpcHandler | undefined
+  management?: McpManagementAuthority
   manager: typeof manager
   compositionProviders?: CompositionProviderRegistry
   mcpLocalTransport?: McpLocalTransport
@@ -136,7 +137,11 @@ function managerWorkspace(assetRoot: string, suppliedConfig: ManagerConfig, busi
     const service = publishedService()
     return service ? [...servers, service] : servers
   }
-  return { store, businessCatalog, config, readConfiguration, withPublishedService }
+  const readPublishedConfiguration = () => {
+    const current = readConfiguration()
+    return { ...current, servers: withPublishedService(current.servers) }
+  }
+  return { store, businessCatalog, config, readPublishedConfiguration }
 }
 
 function publicationForGroup(ctx: Context, id: string) {
@@ -146,6 +151,12 @@ function publicationForGroup(ctx: Context, id: string) {
   return { targetDigest: businessTargetDigest ?? targetDigest, endpointDigest, requiresSelectedGroup: businessComposition === 'proved' }
 }
 
+function updateRuntimeRegistration(ctx: Context, kind: 'resourceServers' | 'managedTools', name: string, registered: boolean) {
+  const entries: Set<string> | undefined = (ctx as any).get('businessRuntime')?.[kind]
+  if (registered) entries?.add(name)
+  else entries?.delete(name)
+}
+
 export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platform?: PlatformMcpServices) {
   const assetRoot = platform?.assetRoot ?? process.env.HARNESS_ASSET_ROOT
   if (!assetRoot) throw new Error('未设置 HARNESS_ASSET_ROOT')
@@ -153,7 +164,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   const mcpManager = platform?.manager ?? manager
   const compositionExtension: CompositionExtension = { providerSnapshot: platform?.compositionProviders?.snapshot }
   const publishedService = () => platform?.publishedService(assetRoot, compositionExtension)
-  const { store, businessCatalog, config, readConfiguration, withPublishedService } = managerWorkspace(
+  const { store, businessCatalog, config, readPublishedConfiguration } = managerWorkspace(
     assetRoot, suppliedConfig, Boolean(businessRuntime), mcpManager, publishedService,
   )
   let dispatch: ManagerConfig['dispatch']
@@ -167,6 +178,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     publicationForGroup: id => publicationForGroup(ctx, id), host: platform })
   mcpManager.apply(ctx, { ...config, platformClient, autoMountServers: Boolean(businessRuntime),
     hidePlatformCompositionTools: Boolean(businessRuntime),
+    exposeManagementRoutes: Boolean(platform && !businessRuntime),
     registerSdkPublishedRead: createSdkPublication
       ? (readGroup: ReadGroup, lifetime: AbortSignal) => ctx.provide('platformMcpSdkRead', createSdkPublication(readGroup, lifetime))
       : undefined,
@@ -195,22 +207,13 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       if (platformSourceServer(assetRoot, server)) return { fetch: runtime.sourceFetch(server.id) }
       return platformGroupServer(assetRoot, server) ? { fetch: runtime.groupFetch(server.id) } : undefined
     },
-    onManagedResourceServer: (serverId: string, registered: boolean) => {
-      const runtime = (ctx as any).get('businessRuntime')
-      if (runtime?.resourceServers) { if (registered) runtime.resourceServers.add(serverId); else runtime.resourceServers.delete(serverId) }
-    },
-    onManagedTool: (name: string, registered: boolean) => {
-      const runtime = (ctx as any).get('businessRuntime')
-      if (runtime?.managedTools) { if (registered) runtime.managedTools.add(name); else runtime.managedTools.delete(name) }
-    },
+    onManagedResourceServer: (id: string, registered: boolean) => updateRuntimeRegistration(ctx, 'resourceServers', id, registered),
+    onManagedTool: (name: string, registered: boolean) => updateRuntimeRegistration(ctx, 'managedTools', name, registered),
     workspaceId: assetRoot,
     groupUrl: (id: string) => platformGroupUrl(assetRoot, id),
     platformDispatch: (handler: NonNullable<ManagerConfig['dispatch']>) => { dispatch = handler },
-    readConfiguration: () => {
-      const current = readConfiguration()
-      return { ...current, servers: withPublishedService(current.servers) }
-    },
-    servers: { get: () => withPublishedService(config.servers.get()) },
+    readConfiguration: readPublishedConfiguration,
+    servers: { get: () => readPublishedConfiguration().servers },
   })
   const readBusinessCompositionResult = compositionResultReader(compositionHandler, config.groups, publishedService)
   ctx.provide('platformMcp', { ...config, compositionHandler, compositionExtension, readBusinessCompositionResult,
@@ -225,9 +228,9 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
         return { ...saved, publicUrl }
       } } : {}),
     control: access.control,
-    currentGroup: (id, version) => (ctx as any).mcpSessionManager.currentGroup(id, version), dispatch: (request, signal) => {
+    currentGroup: (id, version) => (ctx as any).mcpSessionManager.currentGroup(id, version), dispatch: (request, signal, peer) => {
     if (!dispatch) throw new Error('MCP 管理服务尚未就绪')
-    return dispatch(request, signal)
+      return dispatch(request, signal, peer)
   } })
   return () => store.probeServers()
 }

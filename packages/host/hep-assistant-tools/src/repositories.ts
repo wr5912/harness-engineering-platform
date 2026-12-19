@@ -99,7 +99,9 @@ export function currentRepositorySource(root: string, requestedId = 'business-ag
 export function listRepositories(root: string): { repositories: RepositoryChoice[]; default_repository_id: string } {
   const defaultRepository = resolveRepository(root)
   const repositories: RepositoryChoice[] = [{ ...defaultRepository, available: true }]
-  if (defaultRepository.id !== 'data') repositories.push({ ...resolveRepository(root, 'data'), available: true })
+  if (defaultRepository.id !== 'data' && assistantWorkspaceScope(root).allowed_repository_ids.includes('data')) {
+    repositories.push({ ...resolveRepository(root, 'data'), available: true })
+  }
   for (const entry of declarations(root)) {
     try { repositories.push({ ...resolveRepository(root, entry.id), available: true }) }
     catch (error) { repositories.push({ id: entry.id, workspace: resolve(root, entry.path), ...sourceFields(entry.url), available: false, error: error instanceof Error ? error.message : '目标仓库不可用' }) }

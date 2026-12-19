@@ -23,6 +23,7 @@
     "./local-provider-settings": "./contracts/local-provider-settings.ts",
     "./managed-rpc": "./lib/managed-rpc.js",
     "./management": "./lib/management.js",
+    "./management-request": "./lib/management-request.js",
     "./mcp-access": "./lib/mcp-access.js",
     "./mcp-operation": "./lib/mcp-operation.js",
     "./mcp-sessions": "./lib/mcp-sessions.js",

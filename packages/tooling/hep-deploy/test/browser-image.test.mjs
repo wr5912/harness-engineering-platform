@@ -22,7 +22,7 @@ function browserToolsFixture(t) {
   }
   const { tag, fingerprint } = browserToolsReference('amd64', program)
   const labels = { [browserToolsLabel]: fingerprint }
-  const config = JSON.stringify({ architecture: 'amd64', os: 'linux', config: { Labels: labels } })
+  const config = JSON.stringify({ architecture: 'amd64', os: 'linux', rootfs: { type: 'layers', diff_ids: [] }, config: { Labels: labels } })
   const digest = createHash('sha256').update(config).digest('hex'), id = `sha256:${digest}`
   const archive = join(root, 'source.tar'), imageRoot = join(root, 'fixture-image')
   write(join(imageRoot, 'manifest.json'), JSON.stringify([{ Config: digest + '.json', RepoTags: [tag], Layers: [] }]))
@@ -37,7 +37,10 @@ const state = JSON.parse(fs.readFileSync(stateFile));
 const args = process.argv.slice(2);
 if (args[0] === 'image' && args[1] === 'inspect' && state.available) console.log(JSON.stringify([state.image]));
 else if (args[0] === 'info' || args[0] === 'buildx' && args[1] === 'version') process.exitCode = 0;
-else if (args[0] === 'save') fs.copyFileSync(state.archive, args[2]);
+else if (args[0] === 'save') {
+  if (args.at(-1) !== state.image.Id) throw Error('docker save expected the full Image ID');
+  fs.copyFileSync(state.archive, args[2]);
+}
 else if (args[0] === 'load') {
   state.available = true; fs.writeFileSync(stateFile, JSON.stringify(state));
   console.log('Loaded image: ' + state.image.RepoTags[0]);
@@ -72,6 +75,7 @@ test('完整打包复用匹配的浏览器工具镜像，冷缓存只在线构�
   write(join(program, 'packages/tooling/hep-deploy/bootstrap-docker.sh'), 'exit 0\n')
   write(join(program, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts'), `
 import { readFileSync, writeFileSync } from 'node:fs'
+if (process.argv[2] !== 'build-tools') process.exit(0)
 const path = process.env.HEP_BROWSER_TEST_IMAGE
 const state = JSON.parse(readFileSync(path, 'utf8'))
 writeFileSync(path, JSON.stringify({ ...state, available: true }))

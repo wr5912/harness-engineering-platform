@@ -44,6 +44,12 @@ export function agentCandidateDigest(candidate: string, artifacts?: ReadonlyMap<
   return entriesDigest(candidateEntries(candidate, artifacts, rootExclusions))
 }
 
+function verifyPreviewDigest(expected: string | undefined, actual: string, sourceCommit: string | undefined) {
+  if (!expected || expected === actual) return
+  if (sourceCommit) throw new Error('固定版本的资产与已核对预览摘要不同')
+  console.error('提醒：资产与预览摘要不同；继续导出当前已保存文件')
+}
+
 function gitState(root: string, pathspec: string[]) {
   const invoke = (args: string[]) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024 })
   const head = invoke(['rev-parse', 'HEAD']), status = invoke(['status', '--porcelain', '--', ...pathspec])
@@ -190,24 +196,91 @@ export function dependencyPackages(candidate: string, input: AgentPackageInput, 
   return result
 }
 
+type RuntimeSource = ReturnType<typeof runtimeSource>
+type NativePaths = ReturnType<typeof standalonePathsForSource>
+
+function verifyStandaloneProfile(candidate: string, source: RuntimeSource, native: NativePaths) {
+  if (native) { nativeStandaloneProfile(candidate, native); return }
+  if (source.profile !== 'sdk' || !source.profile_manifest) return
+  const profile = JSON.parse(readFileSync(join(source.repository_root, source.profile_manifest), 'utf8'))
+  const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app']
+  if (JSON.stringify(profile.dsh?.profile?.bundles) !== JSON.stringify(bundles)) {
+    throw new Error('当前 SDK 独立运行包只支持原生 dsh-base 与 dsh-sdk-app Profile；额外或不同的 bundle 尚未承接，请使用平台实例运行')
+  }
+  if (Object.keys(profile.dependencies ?? {}).some(name => !bundles.includes(name))) {
+    throw new Error('当前 SDK 独立运行包尚未承接额外的 Profile 插件依赖，请使用平台实例运行')
+  }
+}
+
+function snapshotTargetPath(path: string, source: RuntimeSource, native: NativePaths,
+  roots: ReadonlyArray<readonly [string, string]>, extraRoots: string[]) {
+  if (path.split('/').some(part => omittedPart.has(part)) || path.endsWith('.llm-api-key')) return
+  if (path === 'harness.yaml' || native && [`${native.home}/AGENTS.md`, 'deployment.env.example'].includes(path)) return `assets/${path}`
+  if (source.profile === 'sdk' && path.startsWith('sdk/')) return path
+  const root = roots.find(([prefix]) => path.startsWith(prefix + '/'))
+  if (root) return `assets/${root[1]}/${path.slice(root[0].length + 1)}`
+  if (extraRoots.some(root => path === root || path.startsWith(root + '/'))) return `assets/candidate/${path}`
+}
+
+function snapshotAssetFiles(candidate: string, source: RuntimeSource, native: NativePaths, entries: ReturnType<typeof candidateEntries>) {
+  const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
+  const runtime = source.harness_runtime
+  const projectDirectories = runtime?.project_workspace ? [runtime.project_workspace.path] : []
+  const extraRoots = [...projectDirectories, ...Object.values(runtime?.role_instructions ?? {})]
+  const roots = native
+    ? [native.profileDirectory, `${native.home}/skills`, `${native.home}/references`].map(path => [path, path] as const)
+    : [...allowedRoots]
+  for (const { path, mode, sha256 } of entries) {
+    const target = snapshotTargetPath(path, source, native, roots, extraRoots)
+    if (!target) { omitted.push(path); continue }
+    files.push({ path: target, sourcePath: path, sha256, mode })
+  }
+  verifySnapshotAssets(candidate, source, native, files, extraRoots)
+  return { files, omitted }
+}
+
+function verifySnapshotAssets(candidate: string, source: RuntimeSource, native: NativePaths, files: AgentSourceSnapshot['files'], extraRoots: string[]) {
+  const missingDirectory = native ? undefined : [...allowedRoots.keys()].find(prefix =>
+    !lstatSync(join(candidate, prefix), { throwIfNoEntry: false })?.isDirectory())
+  if (missingDirectory) throw new Error(`来源缺少装载目录：${missingDirectory}`)
+  const sourcePaths = new Set(files.map(file => file.sourcePath))
+  const required = [native?.bundlePatch ?? `dsh/managed/${source.patch}`, `${native?.presets ?? 'dsh/presets'}/${source.preset}`]
+  if (native) required.push(`${native.home}/AGENTS.md`, native.profileManifest, native.profilePatch, native.bundleManifest)
+  if (native && source.guard) required.push(`${native.plugins}/${source.guard}`)
+  const missingAsset = required.find(path => !sourcePaths.has(path))
+  if (missingAsset) throw new Error('来源缺少独立包运行资产：' + missingAsset)
+  const missingSdkAsset = source.profile === 'sdk' ? ['sdk/README.md', 'sdk/example.ts'].find(path => !sourcePaths.has(path)) : undefined
+  if (missingSdkAsset) throw new Error(`SDK 版本缺少接入资产：${missingSdkAsset}`)
+  const missingExtraRoot = extraRoots.find(path => !sourcePaths.has(path) && !files.some(file => file.sourcePath.startsWith(path + '/')))
+  if (missingExtraRoot) throw new Error(`Harness 运行资产未包含在快照中：${missingExtraRoot}`)
+}
+
+function snapshotDependencies(candidate: string, source: RuntimeSource, input: AgentPackageInput, rootExclusions: string[], targetImage?: { tag: string; id: string }) {
+  const roots = runtimeDependencyRoots(source.harness_schema_version, source.profile, source.harness_runtime?.project_workspace?.path)
+  const dependencies = [...dependencyPackages(candidate, input, roots), ...pythonPackages(candidate, input, roots, rootExclusions)]
+  let image: { tag?: string; id?: string } = targetImage ?? {}
+  if (!targetImage && input.resourcesDir) {
+    try { image = JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).image ?? {} }
+    catch { /* 运行资源缺失由调用方报告。 */ }
+  }
+  const matchesTarget = (dependency: DependencyPackage) => !dependency.preparedTarget || !image.id || dependency.preparedTarget.imageId === image.id && dependency.preparedTarget.image === image.tag
+  for (const dependency of dependencies) if (!matchesTarget(dependency)) {
+    dependency.ready = false; dependency.reason = '已准备业务依赖对应另一标准镜像，需要针对当前运行资源重新准备'
+  }
+  return dependencies
+}
+
 export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { tag: string; id: string }): AgentSourceSnapshot {
   if (!['amd64', 'arm64'].includes(input.arch) || !['online', 'offline'].includes(input.mode)) throw new Error('部署架构或模式无效')
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.agentId)) throw new Error('智能体身份无效')
   const source = runtimeSource(input.assetRoot, input.experimentId)
-  const repository = source.repository_root
   assertStandaloneVersionSupported(source)
   if (source.agent_id !== input.agentId) throw new Error('所选版本不属于当前智能体')
   if (source.variant_id && !source.source_commit) throw new Error('导出算力变体须选择固定 Git 提交')
   if (!source.preset_id) throw new Error('独立运行包需要 Harness 的 preset_id')
-  const candidate = resolve(repository, source.candidate_root, '..')
+  const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const native = standalonePathsForSource(source)
-  if (native) nativeStandaloneProfile(candidate, native)
-  if (!native && source.profile === 'sdk' && source.profile_manifest) {
-    const profile = JSON.parse(readFileSync(join(repository, source.profile_manifest), 'utf8'))
-    const bundles = profile.dsh?.profile?.bundles
-    if (!Array.isArray(bundles) || JSON.stringify(bundles) !== JSON.stringify(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'])) throw new Error('当前 SDK 独立运行包只支持原生 dsh-base 与 dsh-sdk-app Profile；额外或不同的 bundle 尚未承接，请使用平台实例运行')
-    if (Object.keys(profile.dependencies ?? {}).some(name => !['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'].includes(name))) throw new Error('当前 SDK 独立运行包尚未承接额外的 Profile 插件依赖，请使用平台实例运行')
-  }
+  verifyStandaloneProfile(candidate, source, native)
   const git = source.source_commit ? { commit: source.source_commit, dirty: false }
     : gitState(source.business_repository, businessGitPathspec(businessIdentity(source.source_id)))
   const artifacts = new Map(businessArtifacts(candidate, input.assetRoot))
@@ -219,45 +292,9 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const rootExclusions = businessAssetRootExclusions(source.variant_id)
   const entries = candidateEntries(candidate, artifacts, rootExclusions)
   const digest = entriesDigest(entries)
-  if (input.expectedCandidateSha256 && digest !== input.expectedCandidateSha256) console.error('提醒：资产与预览摘要不同；继续导出当前已保存文件')
-  const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
-  const runtime = source.harness_runtime
-  const projectDirectories = runtime?.project_workspace ? [runtime.project_workspace.path] : []
-  const extraRoots = [...projectDirectories, ...Object.values(runtime?.role_instructions ?? {})]
-  const roots = native
-    ? [native.profileDirectory, `${native.home}/skills`, `${native.home}/references`].map(path => [path, path] as const)
-    : [...allowedRoots]
-  for (const { path, mode, sha256 } of entries) {
-    if (path.split('/').some(part => omittedPart.has(part)) || path.endsWith('.llm-api-key')) { omitted.push(path); continue }
-    let target: string | undefined
-    if (path === 'harness.yaml' || native && [`${native.home}/AGENTS.md`, 'deployment.env.example'].includes(path)) target = `assets/${path}`
-    if (source.profile === 'sdk' && path.startsWith('sdk/')) target = path
-    const root = roots.find(([prefix]) => path.startsWith(prefix + '/'))
-    if (root) target = `assets/${root[1]}/${path.slice(root[0].length + 1)}`
-    if (!target && extraRoots.some(root => path === root || path.startsWith(root + '/'))) target = `assets/candidate/${path}`
-    if (!target) { omitted.push(path); continue }
-    files.push({ path: target, sourcePath: path, sha256, mode })
-  }
-  for (const prefix of native ? [] : allowedRoots.keys()) {
-    if (!lstatSync(join(candidate, prefix), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`来源缺少装载目录：${prefix}`)
-  }
-  const required = [native?.bundlePatch ?? `dsh/managed/${source.patch}`, `${native?.presets ?? 'dsh/presets'}/${source.preset}`]
-  if (native) required.push(`${native.home}/AGENTS.md`, native.profileManifest, native.profilePatch, native.bundleManifest)
-  if (native && source.guard) required.push(`${native.plugins}/${source.guard}`)
-  const missingAsset = required.find(path => !files.some(file => file.sourcePath === path))
-  if (missingAsset) throw new Error('来源缺少独立包运行资产：' + missingAsset)
-  if (source.profile === 'sdk') for (const path of ['sdk/README.md', 'sdk/example.ts']) {
-    if (!files.some(file => file.sourcePath === path)) throw new Error(`SDK 版本缺少接入资产：${path}`)
-  }
-  for (const path of extraRoots) if (!files.some(file => file.sourcePath === path || file.sourcePath.startsWith(path + '/'))) throw new Error(`Harness 运行资产未包含在快照中：${path}`)
-  const dependencyRoots = runtimeDependencyRoots(source.harness_schema_version, source.profile, runtime?.project_workspace?.path)
-  const dependencies = [...dependencyPackages(candidate, input, dependencyRoots), ...pythonPackages(candidate, input, dependencyRoots, rootExclusions)]
-  let image: { tag?: string; id?: string } = targetImage ?? {}
-  if (!targetImage && input.resourcesDir) try { image = JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).image ?? {} } catch { /* 运行资源缺失由调用方报告。 */ }
-  const matchesTarget = (dependency: DependencyPackage) => !dependency.preparedTarget || !image.id || dependency.preparedTarget.imageId === image.id && dependency.preparedTarget.image === image.tag
-  for (const dependency of dependencies) if (!matchesTarget(dependency)) {
-    dependency.ready = false; dependency.reason = '已准备业务依赖对应另一标准镜像，需要针对当前运行资源重新准备'
-  }
+  verifyPreviewDigest(input.expectedCandidateSha256, digest, source.source_commit)
+  const { files, omitted } = snapshotAssetFiles(candidate, source, native, entries)
+  const dependencies = snapshotDependencies(candidate, source, input, rootExclusions, targetImage)
   return { agentId: input.agentId, experimentId: input.experimentId, candidate, candidateSha256: digest, source, files, omitted, artifacts,
     dependencies, git }
 }

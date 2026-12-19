@@ -16,6 +16,12 @@ export interface PlatformModules {
   degraded(id: PlatformModuleId, reason: string): void
 }
 
+export type AuthorizeManagementTool = <T>(sessionId: string, signal: AbortSignal | undefined,
+  run: (peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) => Promise<T>) => Promise<T>
+
 declare module '@deepseek-ai/cordis' {
-  interface Context { platformWeb: PlatformModules }
+  interface Context {
+    platformWeb: PlatformModules
+    authorizeManagementTool: AuthorizeManagementTool
+  }
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { runtimeArchiveFixture } from './base-image-fixture.mjs'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -682,13 +683,23 @@ process.stdout.write(execFileSync(${JSON.stringify(process.execPath)},args));
 
 test('显式构建证据固定旧标准版本，选择不受当前源码指纹变化影响', t => {
   const old = metadata('b', 'hep_standard_image:old')
+  old.Id = runtimeArchiveFixture(undefined, old.Config)
   const f = fixture(t, [old], { load: old.RepoTags })
+  const upload = join(f.root, 'runtime.tar')
+  assert.equal(runtimeArchiveFixture(upload, old.Config, old.RepoTags), old.Id)
   const evidence = join(f.root, 'build.json')
   writeFileSync(evidence, JSON.stringify({ build_status: 'pass', local_image_id: old.Id, platform: 'linux/amd64', image_build_fingerprint: id('b'),
     source_commit: '1'.repeat(40), source_tree: '2'.repeat(40), image_input_digests: { Dockerfile: id('c') } }))
   const imported = f.call('runtime-image-import', ['--archive', join(f.root, 'runtime.tar'), '--evidence', evidence, '--arch', 'amd64'])
   assert.equal(imported.imported.id, old.Id)
   assert.equal(imported.imported.source.kind, 'build-evidence')
+  const repeated = f.call('runtime-image-import', ['--archive', upload, '--evidence', evidence, '--arch', 'amd64'])
+  assert.equal(repeated.imported.id, old.Id)
+  const dir = join(f.root, '.hep/state/artifacts/runtime-images/archives', old.Id.slice(7))
+  const proof = JSON.parse(readFileSync(join(dir, 'archive.json'), 'utf8'))
+  const retained = join(dir, proof.sha256 + '.tar')
+  assert.deepEqual(readFileSync(retained), readFileSync(upload))
+  unlinkSync(upload)
   const selected = f.call('runtime-image-select', ['--image', old.Id, '--arch', 'amd64'])
   assert.equal(selected.selected.id, old.Id)
   const report = f.call('runtime-image-list', ['--arch', 'amd64'])
@@ -697,6 +708,10 @@ test('显式构建证据固定旧标准版本，选择不受当前源码指纹�
   assert.equal(report.items[0].exportable, true)
   assert.equal(report.items[0].source.commit, '1'.repeat(40))
   assert.equal(JSON.parse(readFileSync(f.registry)).selected.id, old.Id)
+  writeFileSync(retained, 'broken')
+  assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).selected.exportable, false)
+  unlinkSync(retained)
+  assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).items[0].exportable, false)
 })
 
 test('错误架构、历史用途镜像和缺少基础物件都拒绝替换既有默认值', t => {

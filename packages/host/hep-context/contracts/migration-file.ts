@@ -3,7 +3,7 @@ import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lsta
   renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, managerControlGitMasked, requireLayoutIdentity,
-  withPhysicalDirectory } from './directory-layout.ts'
+  withPhysicalDirectory, workspaceDirectoryLayout } from './directory-layout.ts'
 import { createWorkspaceOperation, isHepLabRoot } from './paths.ts'
 import { allocateCommandScratch } from './temporary-gc.ts'
 
@@ -18,12 +18,13 @@ function preserveOwner(fd: number, owner?: Owner) {
 
 function workspaceForOwner(owner: string) {
   const { program, data } = contract.repositories
-  const root = owner.endsWith(sep + data) ? resolve(owner, '../..') : owner.endsWith(sep + program) ? dirname(owner) : owner
+  const root = owner.endsWith(sep + data) ? resolve(owner, '../..')
+    : [basename(data), program].includes(basename(owner)) ? dirname(owner) : owner
   const marked = lstatSync(join(root, 'manager-workspace/.manager-workspace'), { throwIfNoEntry: false })
   const installed = lstatSync(join(root, program, '.hep/state/installation.json'), { throwIfNoEntry: false })
   const git = lstatSync(join(root, '.git'), { throwIfNoEntry: false })
   if ((git && isHepLabRoot(root)) || marked && (installed || git || managerControlGitMasked(root))) {
-    return root
+    if (owner === root || Object.values(workspaceDirectoryLayout(root).repositories).some(path => join(root, path) === owner)) return root
   }
 }
 
@@ -64,13 +65,13 @@ export function ensurePublicationParent(file: string, owner?: string, mode?: num
   const workspace = owner && workspaceForOwner(resolve(owner))
   if (workspace && workspace !== parent) {
     let path = relative(workspace, parent)
-    if (path === '..' || path.startsWith('..' + sep) || !isCoveredByLayout(path)) {
+    if (path === '..' || path.startsWith('..' + sep) || !isCoveredByLayout(path, 'workspace', workspace)) {
       throw new Error('发布目标的目录未在工作区合同登记：' + parent)
     }
     if (lstatSync(parent, { throwIfNoEntry: false })) requireLayoutIdentity(workspace)
     else {
       // 调用方核对所属组件的相对路径。先用合同校验并建立其边界。
-      while (!isDeclaredDirectory(path)) path = dirname(path)
+      while (!isDeclaredDirectory(path, 'workspace', workspace)) path = dirname(path)
       if (ensureDirectory(workspace, path) === parent) return
     }
   }
@@ -124,7 +125,7 @@ export function publishStagedDirectory(owner: string, path: string, name: string
   if (!/^[a-z][a-z0-9-]*$/u.test(name)) throw new Error('目录发布暂存名称无效')
   const target = resolve(path), parent = dirname(target), filename = basename(target)
   const workspace = workspaceForOwner(resolve(owner))
-  if (workspace && !isCoveredByLayout(relative(workspace, target))) throw new Error('发布目标的目录未在工作区合同登记：' + target)
+  if (workspace && !isCoveredByLayout(relative(workspace, target), 'workspace', workspace)) throw new Error('发布目标的目录未在工作区合同登记：' + target)
   ensurePublicationParent(target, owner)
   if (verifyPublishedDirectory(target, verify)) return
   withPublicationScratch(owner, stage => {

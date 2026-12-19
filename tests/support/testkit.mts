@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { contract } from '../../packages/host/hep-context/contracts/directory-layout.ts'
+import { cleanTmp, inspectTemporaryRegistration } from '../../packages/host/hep-context/contracts/temporary-gc.ts'
 
 type Cleanup = { after(callback: () => void | Promise<void>): unknown }
 
@@ -25,6 +27,24 @@ export function temporaryDirectory(test: Cleanup, prefix: string) {
   const path = mkdtempSync(join(tmpdir(), prefix))
   test.after(() => rmSync(path, { recursive: true, force: true }))
   return path
+}
+
+export function assertFixtureScratchCollected(root: string, work: string, allocated?: ReadonlySet<string>) {
+  const remaining = readdirSync(work).map(path => relative(root, join(work, path)))
+  for (const path of remaining) {
+    if (allocated) assert.ok(allocated.has(path))
+    assert.equal(inspectTemporaryRegistration(root, path)?.state, 'terminal')
+  }
+  if (remaining.length) {
+    const rule = contract.gc.temporary.find(rule => rule.layout === 'workspace' && rule.directory === relative(root, work) + '/<scratch-id>')
+    assert.ok(rule)
+    const now = Date.now() + (rule.retentionDays + 1) * 86_400_000
+    // 宿主暂时无法确认占用时，发布结束后保留回执，由定期 GC 复核。
+    const reclaimed = cleanTmp(root, { apply: true, now, inspectOccupancy: () => () => false })
+    assert.ok('removed' in reclaimed)
+    assert.deepEqual(reclaimed.removed.sort(), remaining.sort())
+  }
+  assert.deepEqual(readdirSync(work), [])
 }
 
 export function createGitWorkspaceFixture(root: string) {

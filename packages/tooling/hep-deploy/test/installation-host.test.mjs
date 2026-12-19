@@ -35,7 +35,8 @@ test('真实 systemd 归属配合 XDG 定位和 CLI 链接可精确清除并恢�
     }
     rmSync(root, { recursive: true, force: true })
   })
-  for (const path of [join(prefix, '.hep/state'), join(prefix, 'packages/tooling/hep-deploy/platform-support'), dataRoot, bin, dirname(unit)]) mkdirSync(path, { recursive: true })
+  for (const path of [join(prefix, '.hep/state'), join(prefix, 'platform'), join(prefix, 'packages/tooling/hep-deploy/platform-support'),
+    dataRoot, bin, dirname(unit)]) mkdirSync(path, { recursive: true })
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   process.env.PATH = bin + ':' + previous.PATH

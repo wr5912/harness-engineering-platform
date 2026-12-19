@@ -209,15 +209,14 @@ test('管理更新的实际 Node 支持制品可在当前安装的依赖布局�
     unlinkSync(link)
     symlinkSync(owner, link, 'dir')
   }
-  const stagedCatalog = join(stage, pluginCatalogSourcePath)
-  mkdirSync(dirname(stagedCatalog), { recursive: true })
-  copyFileSync(join(program, pluginCatalogSourcePath), stagedCatalog)
   for (const node of nodes) {
     const owner = owners.get(node.package), modules = join(owner, 'node_modules')
     const installed = join(program, node.directory)
     copyFileSync(join(installed, 'package.json'), join(owner, 'package.json'))
-    const contracts = join(installed, 'contracts')
-    if (existsSync(contracts)) cpSync(contracts, join(owner, 'contracts'), { recursive: true })
+    for (const directory of ['contracts', 'resources']) {
+      const source = join(installed, directory)
+      if (existsSync(source)) cpSync(source, join(owner, directory), { recursive: true })
+    }
     const manifest = JSON.parse(readFileSync(join(owner, 'package.json'), 'utf8'))
     for (const peer of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
       const link = join(modules, peer)

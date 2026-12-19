@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -28,6 +28,9 @@ import { nativeHarnessContractPath } from '../../../host/hep-assets/contracts/bu
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { standaloneAdapterFiles } from '../../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { standaloneRuntimeAdapterPath } from '../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
+import { pluginArchiveName } from '../../../host/hep-context/contracts/plugin-release-media.ts'
+import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
+import { retainPluginReleaseMedia, verifyPluginReleaseArchive } from '../plugin-release-media.mts'
 
 import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
 
@@ -400,6 +403,22 @@ test('独立包复用平台原始归档，导出过程无需 Docker save', async
   assert.ok(!calls.some(args => ['save', 'pull', 'build'].includes(args[0])))
 })
 
+test('普通独立出包继承已安装的插件原件及选装范围', async t => {
+  const f = fixture(t), platform = join(f.root, 'installed-plugin-source')
+  const bytes = Buffer.from('fixture runtime plugin bytes\n'), sha256 = sha256Text(bytes)
+  const name = '@hep-business/fixture', plugin = { name, domain: 'business', version: '1.0.0', sha256, bytes: bytes.length, commit: 'a'.repeat(40) }
+  const empty = { roots: [], packages: [] }, business = { roots: [name], packages: [name] }
+  const pluginMedia = { schemaVersion: 1, indexSha256: 'c'.repeat(64), packages: [plugin],
+    consumers: { platform: empty, management: empty, 'business:alpha': business } }
+  write(join(platform, bundlePaths.offline, pluginArchiveName(sha256)), bytes)
+  retainPluginReleaseMedia(platform, f.data, pluginMedia)
+  write(workspaceLocalPath(f.program, 'installation.json'), JSON.stringify({ pluginMedia }))
+  const result = await packAgent({ ...f.input, mode: 'offline' })
+  const embedded = await verifyPluginReleaseArchive(result.archive, pluginMedia, 'alpha')
+  assert.deepEqual(embedded.consumers, { 'business:alpha': business })
+  assert.equal(result.manifest.image.archiveSha256, f.platformArchive.sha256)
+})
+
 test('拒绝非平台默认归档和带历史用途标签的归档', async t => {
   const f = fixture(t)
   const managed = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
@@ -620,6 +639,14 @@ test('版本变化使用当前字节，真实归档损坏与取消不留下半�
   await assert.rejects(packAgent(f.input), /tar|镜像|归档/)
 })
 
+test('固定 Git 版本拒绝变化的预览摘要', async t => {
+  const fixed = fixture(t, 'amd64', 'business:alpha@release-test')
+  const preview = previewAgentPackage(fixed.input)
+  const obsolete = preview.candidateSha256 === 'a'.repeat(64) ? 'b'.repeat(64) : 'a'.repeat(64)
+  await assert.rejects(packAgent({ ...fixed.input, expectedCandidateSha256: obsolete }), /固定版本的资产与已核对预览摘要不同/)
+  assert.equal(existsSync(fixed.out) && readdirSync(fixed.out).some(path => path.endsWith('.zip')), false)
+})
+
 test('离线安装在触碰 Docker 前拒绝损坏或替换的归档', async t => {
   const f = fixture(t)
   const result = await packAgent({ ...f.input, mode: 'offline' })
@@ -634,7 +661,7 @@ test('离线安装在触碰 Docker 前拒绝损坏或替换的归档', async t =
   assert.match(corrupted.stderr, /平台标准 Runtime 原始 SHA-256 不符/)
 
   const alternative = join(f.root, 'different-image')
-  const configuration = JSON.stringify({ architecture: f.input.arch, os: 'linux', config: { Labels: {} } })
+  const configuration = JSON.stringify({ architecture: f.input.arch, os: 'linux', rootfs: { type: 'layers', diff_ids: [] }, config: { Labels: {} } })
   const configurationFile = sha256Text(configuration) + '.json'
   write(join(alternative, configurationFile), configuration)
   write(join(alternative, 'manifest.json'), JSON.stringify([{ Config: configurationFile, Layers: [] }]))
@@ -778,3 +805,44 @@ test('pyproject 的包 extras 不截断依赖名，动态环境声明不伪装�
   assert.equal(preview.resourceReady, true)
   assert.ok(preview.issues.some(item => /未解析/.test(item.message)))
 })
+
+test('低算力独立交付仅允许 Web 固定变体的单一本机主路由，不能被调用方覆盖', t => {
+  const f = fixture(t)
+  const main = { provider: 'harness-code-only', model: 'workflow-v1', reasoningEffort: 'off' }
+  const snapshot = inspectAgentSnapshot(f.input)
+  const runtime = { model_bindings: { main, presets: {} }, role_instructions: {} }
+  const source = { ...snapshot.source, variant_id: 'VAR-code', profile: 'web', harness_runtime: runtime }
+  const selected = { ...snapshot, source }
+  const seed = agentSeed(selected)
+  assert.deepEqual(seed.defaultModel, main)
+  assert.deepEqual(seed.modelPatch.find(row => row.id === 'agent-default-model').config, main)
+  assert.ok(seed.modelPatch.filter(row => row.id.startsWith('llm-')).every(row => row.disabled))
+  assert.throws(() => agentSeed(selected, { defaultModel: { ...main, model: 'other' } }), /低算力/)
+  for (const override of [{ profile: 'sdk' }, { variant_id: undefined },
+    { harness_runtime: { ...runtime, role_instructions: { worker: 'prompt' } } },
+    { harness_runtime: { model_bindings: { main, presets: { worker: main } } } },
+    { harness_runtime: { model_bindings: { main: { ...main, reasoningEffort: 'high' } } } }]) {
+    assert.throws(() => assertStandaloneVersionSupported({ ...source, ...override }), /平台实例/)
+  }
+  assert.throws(() => agentSeed(snapshot, { defaultModel: main }), /低算力/)
+  assert.throws(() => agentSeed(snapshot, { modelPatch: [{ id: 'agent-default-model', config: main }] }), /低算力/)
+})
+
+for (const change of ['content', 'addition', 'mode', 'staged']) {
+  test('复制途中拒绝混版 ' + change, t => {
+    const f = fixture(t)
+    const original = join(f.candidate, 'harness.yaml')
+    write(original, readFileSync(original, 'utf8') + '\n# 预检前已稳定\n')
+    const snapshot = inspectAgentSnapshot(f.input)
+    copyAgentSnapshot(snapshot, join(f.root, 'stable'))
+    const target = join(f.root, 'changing')
+    let calls = 0
+    assert.throws(() => copyAgentSnapshot(snapshot, target, { throwIfAborted() {
+      if (++calls !== 2) return
+      if (change === 'content') write(original, 'changed')
+      if (change === 'addition') write(join(f.candidate, 'new.txt'), 'changed')
+      if (change === 'mode') chmodSync(original, 0o755)
+      if (change === 'staged') write(join(target, snapshot.files[0].path), 'changed')
+    } }), /快照变化|暂存文件|期间/)
+  })
+}

@@ -15,8 +15,10 @@ import { createNativeMcpSessions, loadNativeMcpClient } from '../../../../../run
 
 const require = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-session-controller'))
 const sdk = name => import(pathToFileURL(require.resolve(name)).href)
-const [{Context},{ToolRuntime},{ToolExecutionPipeline},{apply: native},{SystemPrompt},{createScope}] = await Promise.all(
-  ['@deepseek-ai/cordis','@deepseek-ai/dsh-tools','@deepseek-ai/dsh-tools/pipeline','@deepseek-ai/dsh-tool-registry-native','@deepseek-ai/dsh-system-prompt','@deepseek-ai/dsh-scope'].map(sdk))
+const [{ Context }, { ToolRuntime }, { ToolExecutionPipeline }, { apply: native }, { SystemPrompt }, { createScope }] = await Promise.all([
+  sdk('@deepseek-ai/cordis'), sdk('@deepseek-ai/dsh-tools'), sdk('@deepseek-ai/dsh-tools/pipeline'),
+  import('@deepseek-ai/dsh-tool-registry-native'), sdk('@deepseek-ai/dsh-system-prompt'), sdk('@deepseek-ai/dsh-scope'),
+])
 const identity = {workspaceId:'workspace-a',instanceId:'instance-a',agentId:'notes',runtimeGeneration:'run-1',sourceDigest:'sha256:'+'1'.repeat(64)}
 const binding = managedBinding(identity,'rev-1',{},true)
 async function fixture(t) {
@@ -47,7 +49,7 @@ async function fixture(t) {
     inspect:async(_exec,signal)=>signal.throwIfAborted()})
   const releaseHost = install()
   t.after(releaseHost)
-  const pipeline = new ToolExecutionPipeline(ctx.tools.ctx)
+  const pipeline = new ToolExecutionPipeline(ctx.tools.ctx, { get: (name, scope) => ctx.tools.get(name, scope) })
   const input = (signal = new AbortController().signal) => ({name:'note_count',callId:'same-visible-id',arguments:{rows:[1]},agent,signal})
   return {ctx,agent,calls,state,releaseTool,tool,mount,id,pipeline,input,rejectedPrechecks,
     block(handler) { clockBarrier = handler },
@@ -146,16 +148,20 @@ test('独立核心拒绝篡改配置、不可无损参数和过期检查，能�
 })
 
 test('两个 Session 通过原生 MCP 客户端各自使用宿主绑定的身份', async t => {
-  const dshEntry = process.env.HARNESS_DSH_ENTRY ?? new URL('../dsh', pathToFileURL(process.execPath + '/')).pathname
+  const dshEntry = process.env.HEP_DSH ?? process.env.HARNESS_DSH_ENTRY
+  assert.ok(dshEntry, '通过统一环境选择锁定的 DSH Runtime')
   const requireHost = createRequire(realpathSync(dshEntry))
   const requireClient = createRequire(requireHost.resolve('@deepseek-ai/dsh-mcp-client'))
   const [{ Context: HostContext }, { SystemPrompt: HostPrompt }, { ToolRuntime: HostTools }, { createScope: hostScope },
-    { default: HostResources }, { apply: hostExecutor }] = await Promise.all([
+    { default: HostResources }, { ToolStep }, { apply: hostExecutor }] = await Promise.all([
     ...['@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-mcp-resources']
       .map(name => import(pathToFileURL(requireClient.resolve(name)).href)),
+    import(pathToFileURL(requireClient.resolve('@deepseek-ai/dsh-tools/pipeline')).href),
     import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-tool-registry-native')).href),
   ])
   const ctx = new HostContext()
+  let ambientLookups = 0
+  ctx.provide('credentials', { async resolve() { ambientLookups++; return undefined } })
   new HostPrompt(ctx, {})
   new HostTools(ctx)
   hostExecutor(ctx)
@@ -185,7 +191,7 @@ test('两个 Session 通过原生 MCP 客户端各自使用宿主绑定的身份
   await once(server, 'listening')
   t.after(async () => { await ctx.fiber.dispose(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   let now = Date.now()
-  const client = createNativeMcpSessions(ctx.tools, () => loadNativeMcpClient(dshEntry), () => now)
+  const client = createNativeMcpSessions(() => loadNativeMcpClient(dshEntry), () => now)
   const scoped = id => {
     const agent = { session: { id } }
     const scope = hostScope(ctx, agent)
@@ -212,9 +218,8 @@ test('两个 Session 通过原生 MCP 客户端各自使用宿主绑定的身份
     assert.equal(run.results[0].result.isError, false)
   }
   assert.deepEqual(seen, ['member-a', 'member-b'])
-  const activation = { agent: a.agent, modelSelection: { provider: 'fixture', model: 'fixture' }, signal }
-  const originalStep = await ctx.tools.resolve(activation)
-  assert.equal(ctx.tools.executable(name, a.agent, originalStep), definitionA)
+  const originalStep = ToolStep.capture(ctx.tools, a.agent)
+  assert.equal(originalStep.declares(definitionA), true)
   let issues = 0
   const renew = async () => {
     issues++
@@ -229,13 +234,14 @@ test('两个 Session 通过原生 MCP 客户端各自使用宿主绑定的身份
   assert.equal(issues, 1, '同一会话并发换发只签发一次')
   const renewed = ctx.tools.get(name, a.agent)
   assert.ok(renewed && renewed !== definitionA && client.owns(a.agent, name, renewed))
-  assert.equal(ctx.tools.executable(name, a.agent, originalStep), undefined, '已有步骤的旧准入不能执行新连接')
-  const newStep = await ctx.tools.resolve(activation)
-  assert.equal(ctx.tools.executable(name, a.agent, newStep), renewed)
-  originalStep.dispose()
-  newStep.dispose()
+  const stale = await ctx.tools.execute({ agent: a.agent, signal, toolStep: originalStep,
+    calls: [{ id: 'fixture-stale-step', name, arguments: '{}' }] })
+  assert.equal(stale.results[0].result.isError, true, '已有步骤的旧准入不能执行新连接')
+  const newStep = ToolStep.capture(ctx.tools, a.agent)
+  assert.equal(newStep.declares(renewed), true)
   assert.equal(client.owns(b.agent, name, definitionB), true)
-  const refreshedCall = await ctx.tools.execute({ agent: a.agent, signal, calls: [{ id: 'fixture-renewed', name, arguments: '{}' }] })
+  const refreshedCall = await ctx.tools.execute({ agent: a.agent, signal, toolStep: newStep,
+    calls: [{ id: 'fixture-renewed', name, arguments: '{}' }] })
   assert.equal(refreshedCall.results[0].result.isError, false)
   assert.deepEqual(seen, ['member-a', 'member-b', 'member-a-renewed'])
   await client.refresh(a.agent, undefined, signal)
@@ -265,6 +271,7 @@ test('两个 Session 通过原生 MCP 客户端各自使用宿主绑定的身份
   const recoveredCall = await ctx.tools.execute({ agent: delayed.agent, signal, calls: [{ id: 'fixture-recovered', name, arguments: '{}' }] })
   assert.equal(recoveredCall.results[0].result.isError, false)
   assert.deepEqual(seen, ['member-a', 'member-b', 'member-a-renewed', 'member-c'])
+  assert.equal(ambientLookups, 0)
   await client.dispose()
   assert.equal(ctx.tools.get(name, a.agent), undefined)
   assert.equal(ctx.tools.get(name, b.agent), undefined)

@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { registerAuthenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
+import { bindNativeSessionDownloads } from '../../../packages/host/hep-assistant-tools/src/native-session-download.ts'
+import { currentBusinessContext } from '../../../packages/host/hep-business-control/src/runtime-control.ts'
+import { createLiveSession, mountNativeSessionStorage } from '../../support/native-session-storage.mjs'
+import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
+
+const programSources = registerProgramPluginSources(new URL('../../../', import.meta.url))
+test.after(() => programSources.deregister())
+const [{ apply: installAssistant, inject: assistantServices }, { createComputeVariants },
+  { createMcpManagementAuthority, managementRequest }, { createMcpAccess }] = await Promise.all([
+  import('@harness-engineering-platform/hep-assistant-tools'),
+  import('@harness-engineering-platform/hep-compute-variants'),
+  import('@harness-engineering-platform/hep-business-control/management-request'),
+  import('@harness-engineering-platform/hep-business-control/mcp-access'),
+])
+
+test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人', async t => {
+  const [{ Context, Service }, { default: Registry }, { default: RemoteAccess }, { default: Gateway },
+    { default: SessionController }, { createUserMessage }] = await Promise.all([
+    'cordis', 'dsh-typert-registry', 'dsh-api-remote-access', 'dsh-api-gateway',
+    'dsh-api-session-controller', 'dsh-llm',
+  ].map(name => runtimeModule(`@deepseek-ai/${name}`)))
+  const root = mkdtempSync(join(tmpdir(), 'assistant-native-session-'))
+  const assetRoot = join(root, 'harness-engineering-platform-data')
+  mkdirSync(assetRoot)
+  writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-native-session-authority', extensions: [] }))
+  const host = new Context()
+  t.after(async () => {
+    await host.fiber.dispose()
+    rmSync(root, { recursive: true, force: true })
+  })
+  await host.plugin(Registry)
+  await host.plugin(RemoteAccess)
+  await host.plugin(Gateway)
+  await mountNativeSessionStorage(host, root)
+  const agents = new Map(), inputs = [], dispatched = []
+  const list = () => [...agents.keys()].map(sessionId => ({ sessionId }))
+
+  class TestSessionController extends SessionController {
+    static inject = ['typert', 'sessions', 'remoteAccess']
+    async [Service.init]() {
+      this.commands = {
+        create: async () => {
+          const id = `native-session-${agents.size + 1}`
+          const session = await createLiveSession(host, id, assetRoot)
+          agents.set(id, { id, session })
+          return { sessionId: id }
+        },
+        prompt: async (request, source) => {
+          if (inputs.some(item => item.sessionId === request.sessionId && item.source.rpcId === source.rpcId)) return { accepted: true }
+          const { session } = agents.get(request.sessionId)
+          const message = createUserMessage({ content: request.content, source })
+          session.append('user/message', message, { surfaceOp: 'append' })
+          inputs.push({ sessionId: request.sessionId, source })
+          return { accepted: true }
+        },
+      }
+      this.listState = { list, search: () => ({ items: list(), hasMore: false }) }
+      this.historyController = { events: request => ({ owner: request.address.sessionId }) }
+      this.webController = { async *follow(request) {
+        yield { owner: request.address.sessionId, ...(request.activate !== undefined && { activate: request.activate }) }
+      } }
+      this.controlState = { async *control() {
+        yield { type: 'baseline', value: { projections: Object.fromEntries(list().map(item => [item.sessionId, {}])) } }
+        for (const item of list()) yield { type: 'projection', ...item }
+      } }
+    }
+    async resolveAgent(id) { return { agent: agents.get(id) } }
+  }
+  await host.plugin(TestSessionController, {})
+  const tools = new Map(), domains = new Map()
+  const entered = Promise.withResolvers(), continueDispatch = Promise.withResolvers()
+  let writes = 0
+  host.provide('platformComputeVariants', {
+    forManagement: (_peer, signal, authorizeRecovery) => createComputeVariants(assetRoot, { signal, authorizeRecovery }),
+  })
+  assert.ok(assistantServices.includes('webServer'))
+  const adapter = await host.plugin({ name: 'native-identity-test', inject: ['sessionController', 'sessionProjections'], apply(ctx) {
+    const scoped = ctx.extend({
+      webServer: { publicPath: path => '/hep' + path },
+      platformContext: { dataRoot: assetRoot },
+      platformWeb: {
+        register(_ctx, name, handler) { domains.set(name, handler) },
+        notify() {}, degraded() {},
+        dispatch: (endpoint, input, signal, peer) => managementRequest(assetRoot, peer, async () => {
+          if (endpoint === 'agents/eval/start' && input.agent_id === 'zz-test-task-revocation') {
+            entered.resolve(signal)
+            await continueDispatch.promise
+            signal.throwIfAborted()
+            writes++
+          }
+          dispatched.push({ endpoint, peer, subject: currentBusinessContext().subject })
+          return { ok: true, value: [] }
+        }),
+      },
+      tools: { register: tool => tools.set(tool.name, tool) },
+      skills: {}, attachments: {},
+      agents,
+      sessionQuery: {
+        observeSession(id) {
+          const { session } = agents.get(id)
+          return { header: session.header, inheritedEventCount: 0, events: session.snapshotEvents(), [Symbol.dispose]() {} }
+        },
+      },
+    })
+    return installAssistant(scoped)
+  } })
+  function login(user, readExistingManagementHistory = false) {
+    const lifetime = new AbortController()
+    const peer = { id: user, ctx: host, principal: { kind: 'owner' }, signal: lifetime.signal, interactions: 'answer', async dispose() {} }
+    registerAuthenticatedUser(peer, () => user, { readExistingManagementHistory })
+    return { peer, lifetime }
+  }
+  const author = login('author', true), other = login('other')
+  const call = (peer, method, request) => host.typertGateway.invoke({
+    peer, namespace: 'session', method, args: method === 'list' ? { _request: request } : { request },
+  })
+  const stream = async (peer, method, request) => {
+    const source = await host.typertGateway.stream({ peer, namespace: 'session', method, args: request ? { request } : {} })
+    return Array.fromAsync(source)
+  }
+  const created = await call(author.peer, 'create', {})
+  const sessionId = created.sessionId
+  const secondId = (await call(other.peer, 'create', {})).sessionId
+  const variantDirectory = join(assetRoot, '.hep/state/artifacts/variant-generations')
+  mkdirSync(variantDirectory, { recursive: true })
+  const variantRequest = { request_id: 'fixture-variant', agent_id: 'fixture-agent', expected_candidate_sha256: 'b'.repeat(64) }
+  writeFileSync(join(variantDirectory, 'fixture-variant.json'), JSON.stringify({ ...variantRequest, session_id: sessionId,
+    variant_id: 'VAR-fixture', asset_commit: 'a'.repeat(40), built_sha256: variantRequest.expected_candidate_sha256,
+    variant: { id: 'VAR-fixture' } }))
+  const recover = (peer, method) => domains.get('assistant')(`variant-generation/${method}`, variantRequest, AbortSignal.timeout(5000), peer)
+  assert.equal((await recover(author.peer, 'status')).value.status, 'registered')
+  assert.equal((await recover(author.peer, 'recover')).value.status, 'registered')
+  for (const endpoint of ['status', 'recover']) {
+    const refused = await recover(other.peer, endpoint)
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error.code, 'forbidden')
+    assert.equal(refused.value, undefined)
+  }
+  await assert.rejects(createComputeVariants(assetRoot).recoveryStatus(variantRequest), { code: 'forbidden' })
+  const request = { sessionId, requestId: 'browser-first', mode: 'queue', content: [{ type: 'text', text: '查看实例' }] }
+  const denied = { code: 'remote-access/denied' }
+  const address = { kind: 'session', sessionId }
+  assert.deepEqual((await call(author.peer, 'list', {})).items, [{ sessionId }])
+  assert.deepEqual((await call(other.peer, 'search', { query: 'test' })).items, [{ sessionId: secondId }])
+  await assert.rejects(call(other.peer, 'events', { address }), denied)
+  await assert.rejects(stream(other.peer, 'follow', { address }), denied)
+  assert.deepEqual(await call(author.peer, 'events', { address }), { owner: sessionId })
+  assert.deepEqual(await stream(author.peer, 'follow', { address }), [{ owner: sessionId }])
+  assert.deepEqual(await stream(author.peer, 'control'), [
+    { type: 'baseline', value: { projections: { [sessionId]: {} } } },
+    { type: 'projection', sessionId },
+  ])
+  const history = await createLiveSession(host, 'existing-management-session', assetRoot)
+  agents.set(history.id, { id: history.id, session: history })
+  const historyAddress = { kind: 'session', sessionId: history.id }
+  assert.deepEqual(await call(author.peer, 'events', { address: historyAddress }), { owner: history.id })
+  assert.deepEqual(await stream(author.peer, 'follow', { address: historyAddress, activate: true }), [{ owner: history.id, activate: false }])
+  await assert.rejects(call(other.peer, 'events', { address: historyAddress }), denied)
+  await assert.rejects(call(author.peer, 'prompt', { ...request, sessionId: history.id }), denied)
+  await assert.rejects(call(other.peer, 'prompt', request), denied)
+  assert.equal(inputs.length, 0)
+  assert.deepEqual(await call(author.peer, 'prompt', request), { accepted: true })
+  assert.deepEqual(await call(author.peer, 'prompt', request), { accepted: true })
+  assert.equal(inputs.length, 1)
+  await tools.get('platform_instances').execute({ action: 'list', input: {} }, { agent: agents.get(sessionId), signal: author.peer.signal })
+  assert.deepEqual(dispatched, [{ endpoint: 'instances/list', peer: author.peer,
+    subject: { id: 'author', kind: 'human', identitySource: 'platform-account' } }])
+
+  // 宿主调用已开始但尚未执行，切换任务后旧调用必须立即失去授权。
+  const pending = tools.get('platform_agents').execute({ action: 'eval/start', input: { agent_id: 'zz-test-task-revocation' } },
+    { agent: agents.get(sessionId), signal: AbortSignal.timeout(5000) })
+  void pending.catch(() => {})
+  const active = await entered.promise
+  try {
+    const switched = await domains.get('assistant')('session', { session_id: sessionId, request_id: 'next-task', task: '查看新任务' },
+      AbortSignal.timeout(5000), author.peer)
+    assert.equal(switched.ok, true, JSON.stringify(switched.error))
+    assert.equal(active.aborted, true)
+    assert.equal(author.peer.signal.aborted, false)
+  } finally { continueDispatch.resolve() }
+  assert.equal((await pending).state, 'unknown')
+  assert.equal(writes, 0)
+  await tools.get('platform_instances').execute({ action: 'list', input: {} }, { agent: agents.get(sessionId), signal: author.peer.signal })
+  assert.equal(dispatched.length, 2)
+  author.lifetime.abort()
+  await assert.rejects(call(author.peer, 'prompt', { ...request, requestId: 'browser-next' }))
+  assert.throws(() => managementRequest(assetRoot, author.peer, () => assert.fail('撤销身份不进入业务请求处理')))
+  assert.equal(inputs.length, 2)
+  await adapter.dispose()
+  assert.equal(Object.hasOwn(host.sessionController, 'prompt'), false)
+})
+
+test('MCP 管理授权仅由宿主注入，业务实例拒绝相同 Peer', async t => {
+  const { Context } = await runtimeModule('@deepseek-ai/cordis')
+  const assetRoot = mkdtempSync(join(tmpdir(), 'host-mcp-authority-'))
+  const ctx = new Context(), business = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    await business.fiber.dispose()
+    rmSync(assetRoot, { recursive: true, force: true })
+  })
+  let calls = 0
+  const management = createMcpManagementAuthority(assetRoot, () => async () => {
+    calls++
+    return { ok: true, value: currentBusinessContext().subject.id }
+  })
+  const options = { assetRoot, servers: () => [],
+    source: { acceptSourceTransport: () => false, withSourceRequest: () => undefined, allowsSourceOperation: () => undefined },
+    readSharedToken: () => '', resolveGatewayInstance: () => assert.fail('无需业务实例'),
+    publicationForGroup: () => undefined, withDraftInstance: (_binding, run) => run(), assertConnectionReady() {},
+    host: { management, connectionOrigins: async () => new Set() } }
+  const hostAccess = createMcpAccess(ctx, { ...options, businessRuntime: false })
+  const businessAccess = createMcpAccess(business, { ...options, businessRuntime: true })
+  const lifetime = new AbortController(), signal = lifetime.signal
+  const peer = { principal: { kind: 'owner' }, signal }
+  assert.equal(hostAccess.transport.isManagementPeer(peer), false)
+  assert.equal((await hostAccess.control('status', {}, signal, peer)).error.code, 'forbidden')
+  registerAuthenticatedUser(peer, () => 'author')
+  assert.equal(hostAccess.transport.isManagementPeer(peer), true)
+  assert.deepEqual(await hostAccess.control('status', {}, signal, peer), { ok: true, value: 'author' })
+  assert.equal(businessAccess.transport.isManagementPeer(peer), false)
+  assert.equal(businessAccess.control, undefined)
+  assert.throws(() => businessAccess.transport.withManagement(() => assert.fail('业务运行不能进入管理入口'), peer), /不提供管理入口/)
+  lifetime.abort()
+  assert.equal(hostAccess.transport.isManagementPeer(peer), false)
+  assert.equal((await hostAccess.control('status', {}, signal, peer)).error.code, 'forbidden')
+  assert.equal(calls, 1)
+})
+
+test('原生 ZIP 和 Markdown 下载使用与会话查询相同的主体边界', async t => {
+  const owners = new Map([['session-one', 'alice'], ['session-two', 'bob']])
+  let middleware, calls = 0
+  const ctx = {
+    webServer: { publicPath: path => '/hep' + path },
+    on: (_event, listener) => { middleware = listener },
+    bail: (_service, _event, request) => request.headers['x-fixture-actor']
+      ? { kind: 'allow', peer: { actor: request.headers['x-fixture-actor'] } } : { kind: 'deny', status: 401 },
+  }
+  bindNativeSessionDownloads(ctx, (peer, signal) => ({ signal,
+    async access(sessionId) { return owners.get(sessionId) === peer.actor ? 'owner' : undefined },
+  }))
+  const server = createServer((req, res) => {
+    void middleware(req, res, () => { calls++; res.end('native fixture') })
+  })
+  server.listen(0, '127.0.0.1')
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
+  await once(server, 'listening')
+  const base = `http://127.0.0.1:${server.address().port}`
+  const download = (route, query, actor) => fetch(base + route + query, { headers: actor ? { 'x-fixture-actor': actor } : {} })
+  const own = await download('/hep/api/session.export', '?sessionId=session-one', 'alice')
+  assert.equal(await own.text(), 'native fixture')
+  assert.equal(await (await download('/hep/login', '')).text(), 'native fixture')
+  assert.equal((await download('/hep/api/session.markdown', '?sessionId=session-two', 'alice')).status, 403)
+  assert.equal((await download('/api/session.export', '?sessionId=session-two')).status, 401)
+  assert.equal((await download('/hep/api/session.export', '?sessionId=session-one&sessionId=session-two', 'alice')).status, 400)
+  assert.equal(calls, 2)
+})

@@ -7,6 +7,7 @@ function redactValue(value: unknown): unknown {
 }
 function redactPatterns(text: string): string {
   return text
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu, '[REDACTED]')
     .replace(/Bearer\s+[^\s"'&\\]+/gi, 'Bearer [REDACTED]')
     .replace(/\b(sk-[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
     .replace(/((?:api[_-]?key|password|passwd|secret|authorization|cookie|(?:access[_-]?|refresh[_-]?)?token)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,"'&}]+)/gi, '$1"[REDACTED]"')
@@ -22,6 +23,14 @@ export function redactText(text: string): string {
       }
       return redactPatterns(line)
     }).join('\n')
+  }
+}
+
+export function redactJsonLines(text: string): string {
+  try {
+    return text.split('\n').map(line => line.trim() ? JSON.stringify(redactValue(JSON.parse(line))) : line).join('\n')
+  } catch {
+    throw new Error('JSONL 证据包含无效记录，请核对封存原件')
   }
 }
 

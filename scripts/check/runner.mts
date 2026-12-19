@@ -4,6 +4,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { repositoryContext } from './git-files.mts'
 import { isQualitySource } from './quality-tools.mts'
+import { compareQualityFindings, fingerprintChanges, qualityFingerprintKey } from './quality-baseline.mts'
+import { checkRole, verifyRegistry } from './repository-checks.mts'
 import { registryIds, rules } from './rules.mts'
 import type { Check, Context, Finding, Point } from './types.mts'
 import { isHepLabRoot } from '../../packages/host/hep-context/contracts/paths.ts'
@@ -186,8 +188,9 @@ function verifyStagedBaseline(context: Context): Finding[] {
   const prior = persistedBaseline(context)
   if (!Object.keys(prior).length) return []
   const staged = baseline(context.read(ratchetPath)?.toString('utf8') ?? '{}')
-  const findings: Finding[] = []
+  const findings = fingerprintChanges(staged[qualityFingerprintKey], prior[qualityFingerprintKey])
   for (const [id, counters] of Object.entries(prior)) {
+    if (id === qualityFingerprintKey) continue
     for (const [name, value] of Object.entries(counters)) {
       const next = staged[id]?.[name]
       if (next === undefined || next > value) findings.push({
@@ -243,20 +246,78 @@ function verifyRatchet({ id, metrics }: Check, findings: Finding[], current?: Co
   return { scores, failures }
 }
 
-export async function checkRepository(root: string, options: RepositoryCheckOptions = {}) {
-  const now = new Date()
-  const point = options.point ?? 'L'
-  if (options.inventory && (point !== 'L' || options.initialize)) throw Error('--inventory 只在 L 执行点盘点，不能初始化基线')
-  const context = repositoryContext(root, point, !!options.changed, !!options.messagePath)
-  const source = options.recordSource ? checkSource(context) : undefined
-  const observedSource = options.inventory ? inventorySource(context) : undefined
-  if (options.messagePath) {
-    let comment = '#'
-    try { comment = context.git(['config', '--get', 'core.commentChar']).trim() || '#' } catch { /* 默认注释字符 */ }
-    context.commitMessage = readFileSync(resolve(options.messagePath), 'utf8').replace(/\r/g, '').split('\n')
-      .filter(line => !line.startsWith(comment === 'auto' ? '#' : comment)).join('\n').trim()
+type RatchetState = { current: Baseline; persisted: Baseline; next: Baseline }
+type CheckPolicy = { grace: boolean; options: RepositoryCheckOptions; activeExemptions: Exemption[]; expiredExemptions: Exemption[] }
+
+function applyRatchet(check: Check, findings: Finding[], { current, persisted, next }: RatchetState, initialize = false) {
+  const { id } = check
+  const result = verifyRatchet(check, findings, current[id], persisted[id], initialize)
+  if (id === 'C-REV-01') {
+    const comparison = compareQualityFindings(findings, current[qualityFingerprintKey], persisted[qualityFingerprintKey])
+    result.failures.push(...comparison.failures)
+    if (!result.failures.length && current[qualityFingerprintKey]) next[qualityFingerprintKey] = comparison.counts
   }
+  if (!result.failures.length) next[id] = result.scores
+  return result
+}
+
+async function inspectCheck(check: Check, context: Context, policy: CheckPolicy, ratchets: RatchetState) {
+  const { findings, accepted } = await checkFindings(check, context, policy.activeExemptions)
+  const inventory = policy.options.inventory ? findingInventory(findings, accepted,
+    policy.expiredExemptions.filter(item => item.id === check.id).length, ratchets.current[check.id]) : undefined
+  const ratchet = check.mode === 'ratchet' ? applyRatchet(check, findings, ratchets, policy.options.initialize) : undefined
+  const failures = ratchet?.failures ?? findings
+  const status = failures.length ? (check.mode === 'warn' || policy.grace ? 'warn' : 'fail') : 'pass'
+  return { status, findings: failures, accepted, inventory, counts: ratchet?.scores }
+}
+
+async function runCheck(check: Check, context: Context, policy: CheckPolicy, ratchets: RatchetState) {
+  const started = Date.now()
+  try {
+    const result = await inspectCheck(check, context, policy, ratchets)
+    return { id: check.id, mode: check.mode, ...result, durationMs: Date.now() - started }
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException)?.code === 'ERR_MODULE_NOT_FOUND'
+    const findings: Finding[] = [{ path: '.hep/checks.json', message: missing
+      ? '缺少离线开发依赖。运行 pnpm --dir scripts/check install --frozen-lockfile'
+      : (error as Error).message }]
+    return { id: check.id, mode: check.mode, status: 'error', findings, accepted: [], durationMs: Date.now() - started }
+  }
+}
+
+function readCommitMessage(context: Context, message: string) {
+  let comment = '#'
+  try { comment = context.git(['config', '--get', 'core.commentChar']).trim() || '#' } catch { /* 默认注释字符 */ }
+  return readFileSync(resolve(message), 'utf8').replace(/\r/g, '').split('\n')
+    .filter(line => !line.startsWith(comment === 'auto' ? '#' : comment)).join('\n').trim()
+}
+
+async function runChecks(checks: Check[], context: Context, policy: CheckPolicy, ratchets: RatchetState) {
+  const results = []
+  let nextProgress = 0
+  for (const [index, check] of checks.entries()) {
+    const started = Date.now()
+    const phase = `[${index + 1}/${checks.length}] ${check.id}`
+    const { onProgress } = policy.options
+    if (onProgress && started >= nextProgress) {
+      onProgress(`正在检查 ${phase}`)
+      nextProgress = started + 15_000
+    }
+    const heartbeat = onProgress && setInterval(() => {
+      onProgress(`正在检查 ${phase}，已用时 ${Math.floor((Date.now() - started) / 1000)} 秒`)
+      nextProgress = Date.now() + 15_000
+    }, 20_000)
+    heartbeat?.unref()
+    try { results.push(await runCheck(check, context, policy, ratchets)) }
+    finally { if (heartbeat) clearInterval(heartbeat) }
+  }
+  return results
+}
+
+async function applicableChecks(root: string, context: Context, point: Point, options: RepositoryCheckOptions, now: Date) {
   const ids = registryIds(context.read('.hep/checks.json'))
+  const role = checkRole(root)
+  if (role) verifyRegistry(role, ids)
   if (options.id && !ids.includes(options.id)) throw Error(`当前仓库没有登记 ${options.id}`)
   const configured = await exemptions(context, ids, now)
   const limit = now.toISOString().slice(0, 10)
@@ -267,64 +328,44 @@ export async function checkRepository(root: string, options: RepositoryCheckOpti
   if (options.id && !checks.length) throw Error(`${options.id} 在当前执行点不适用`)
   const expiredExemptions = configured.filter(item => item.expires < limit
     && (!options.inventory || checks.some(check => check.id === item.id)))
-  const ratchets = checks.some(check => check.mode === 'ratchet')
-  const original = ratchets ? context.read(ratchetPath)?.toString('utf8') ?? '' : ''
-  if (ratchets && !original) throw Error(`缺少 ${ratchetPath}`)
-  const current = ratchets ? baseline(original) : {}
-  const persisted = ratchets ? persistedBaseline(context) : {}
-  const next = { ...current }
+  return { checks, activeExemptions, expiredExemptions, limit }
+}
+
+function readRatchetState(context: Context, checks: Check[]) {
+  const enabled = checks.some(check => check.mode === 'ratchet')
+  if (!enabled) return { enabled, original: '', current: {}, persisted: {}, next: {} }
+  const original = context.read(ratchetPath)?.toString('utf8') ?? ''
+  if (!original) throw Error(`缺少 ${ratchetPath}`)
+  const current = baseline(original), persisted = persistedBaseline(context)
+  return { enabled, original, current, persisted, next: { ...current } }
+}
+
+function recordRatchet(root: string, cleanInventory: boolean, ratchet: ReturnType<typeof readRatchetState>,
+  results: Awaited<ReturnType<typeof runChecks>>) {
+  if (!cleanInventory || !ratchet.enabled || results.some(item => item.mode === 'ratchet' && item.status !== 'pass')
+    || JSON.stringify(ratchet.current) === JSON.stringify(ratchet.next)) return false
+  updateBaseline(join(root, ratchetPath), ratchet.original, ratchet.next)
+  return true
+}
+
+export async function checkRepository(root: string, options: RepositoryCheckOptions = {}) {
+  const now = new Date()
+  const point = options.point ?? 'L'
+  if (options.inventory && (point !== 'L' || options.initialize)) throw Error('--inventory 只在 L 执行点盘点，不能初始化基线')
+  const context = repositoryContext(root, point, !!options.changed, !!options.messagePath)
+  const source = options.recordSource ? checkSource(context) : undefined
+  const observedSource = options.inventory ? inventorySource(context) : undefined
+  if (options.messagePath) context.commitMessage = readCommitMessage(context, options.messagePath)
+  const { checks, activeExemptions, expiredExemptions, limit } = await applicableChecks(root, context, point, options, now)
+  const ratchet = readRatchetState(context, checks)
   const grace = point === 'L' && !options.strict && limit < graceEnds
-  const results = []
+  const results = await runChecks(checks, context, { options, grace, activeExemptions, expiredExemptions }, ratchet)
   if (point === 'H' && !options.id && !options.messagePath) {
     const findings = verifyStagedBaseline(context)
-    if (findings.length) results.push({ id: 'C-REV-01', mode: 'ratchet', status: 'fail', findings, accepted: [], durationMs: 0 })
-  }
-  let nextProgress = 0
-  for (const [index, check] of checks.entries()) {
-    const started = Date.now()
-    const phase = `[${index + 1}/${checks.length}] ${check.id}`
-    if (options.onProgress && started >= nextProgress) {
-      options.onProgress(`正在检查 ${phase}`)
-      nextProgress = started + 15_000
-    }
-    const heartbeat = options.onProgress && setInterval(() => {
-      options.onProgress?.(`正在检查 ${phase}，已用时 ${Math.floor((Date.now() - started) / 1000)} 秒`)
-      nextProgress = Date.now() + 15_000
-    }, 20_000)
-    heartbeat?.unref()
-    let findings: Finding[] = []
-    let accepted: Finding[] = []
-    let counts: Counts | undefined
-    let inventory: ReturnType<typeof findingInventory> | undefined
-    let error = false
-    try {
-      ({ findings, accepted } = await checkFindings(check, context, activeExemptions))
-      if (options.inventory) {
-        const expired = expiredExemptions.filter(item => item.id === check.id).length
-        inventory = findingInventory(findings, accepted, expired, current[check.id])
-      }
-      if (check.mode === 'ratchet') {
-        const result = verifyRatchet(check, findings, current[check.id], persisted[check.id], options.initialize)
-        counts = result.scores
-        findings = result.failures
-        if (!findings.length) next[check.id] = counts
-      }
-    } catch (failure) {
-      error = true
-      const missing = (failure as NodeJS.ErrnoException)?.code === 'ERR_MODULE_NOT_FOUND'
-      findings = [{ path: '.hep/checks.json', message: missing
-        ? '缺少离线开发依赖。运行 pnpm --dir scripts/check install --frozen-lockfile'
-        : (failure as Error).message }]
-    } finally { if (heartbeat) clearInterval(heartbeat) }
-    const status = error ? 'error' : !findings.length ? 'pass' : check.mode === 'warn' || grace ? 'warn' : 'fail'
-    results.push({ id: check.id, mode: check.mode, status, findings, accepted, counts, inventory: error ? undefined : inventory,
-      durationMs: Date.now() - started })
+    if (findings.length) results.unshift({ id: 'C-REV-01', mode: 'ratchet', status: 'fail', findings, accepted: [], durationMs: 0 })
   }
   const ok = !results.some(item => item.status === 'fail' || item.status === 'error')
-  const changedBaseline = point === 'L' && ratchets && !options.changed && !options.inventory
-    && !results.some(item => item.mode === 'ratchet' && item.status !== 'pass')
-    && JSON.stringify(current) !== JSON.stringify(next)
-  if (changedBaseline) updateBaseline(join(root, ratchetPath), original, next)
+  const changedBaseline = recordRatchet(root, point === 'L' && !options.changed && !options.inventory, ratchet, results)
   return { root, point, ok, graceEnds, grace, changedBaseline, expiredExemptions, checks: results,
     ...sourceEvidence(context, source, now, Boolean(options.changed)),
     ...inventoryEvidence(context, observedSource, now, Boolean(options.changed)) }

@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { execFile, spawnSync } from 'node:child_process'
-import { closeSync, constants, openSync, existsSync, readFileSync, mkdirSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
+import { readdirSync, fstatSync, renameSync, realpathSync, closeSync, constants, openSync, existsSync, readFileSync, mkdirSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
@@ -14,7 +15,7 @@ import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset,
 import { assetText } from './asset-text.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
-import { publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
+import { withPublicationScratch, publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
 import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 export { businessIdentity }
@@ -131,23 +132,88 @@ function parseBusinessHarness(id: string, text: string, repository: string, comm
   return harness
 }
 
+type FileIdentity = { mode: number; blob: string }
+
+function fixedFiles(origin: string, identity: BusinessIdentity, commit: string) {
+  const listing = git(origin, ['--no-replace-objects', 'ls-tree', '-rz', commit + ':' + businessIdentityPath(identity)])
+  const files = new Map<string, FileIdentity>()
+  const excluded = businessAssetRootExclusions(identity.variantId)
+  for (const record of listing.split('\0').filter(Boolean)) {
+    const match = /^(100644|100755) blob ([0-9a-f]{40})\t(.+)$/u.exec(record)
+    if (excluded.includes(record.slice(record.indexOf('\t') + 1).split('/')[0]!)) continue
+    if (!match) throw Error('固定业务来源包含未支持的文件类型或路径')
+    const path = 'agents/' + identity.id + '/' + match[3]
+    files.set(path, { mode: match[1] === '100755' ? 0o755 : 0o644, blob: match[2] })
+  }
+  if (!files.has('agents/' + identity.id + '/harness.yaml')) throw Error('固定 Git 来源中没有所选 Harness')
+  return files
+}
+
+function matchesGitTree(directory: string, expected: Map<string, FileIdentity>) {
+  const remaining = new Map(expected)
+  function visit(prefix: string): boolean {
+    for (const name of readdirSync(join(directory, prefix))) {
+      const path = prefix ? prefix + '/' + name : name
+      const file = join(directory, path)
+      const info = lstatSync(file)
+      if (info.isDirectory()) {
+        if (![...remaining.keys()].some(key => key.startsWith(path + '/')) || !visit(path)) return false
+        continue
+      }
+      const entry = remaining.get(path)
+      if (!entry || !info.isFile() || (info.mode & 0o7777) !== entry.mode) return false
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+      try {
+        const content = readFileSync(fd)
+        const blob = createHash('sha1').update('blob ' + content.length + '\0').update(content).digest('hex')
+        if (entry.blob !== blob) return false
+      } finally { closeSync(fd) }
+      remaining.delete(path)
+    }
+    return true
+  }
+  return visit('') && remaining.size === 0
+}
+
+function reuseSnapshot(owner: string, path: string, expected: Map<string, FileIdentity>) {
+  const info = lstatSync(path, { throwIfNoEntry: false })
+  if (!info) return
+  if (!info.isDirectory() || realpathSync(path) !== resolve(path)) throw Error('固定 Git 缓存必须是实体目录')
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    if (!tryConfigLock(fd, true)) throw Error('固定 Git 缓存正在校验，请重试')
+    const locked = fstatSync(fd)
+    if (matchesGitTree(path, expected)) return true
+    if (!tryConfigLock(fd)) throw Error('固定 Git 缓存正在恢复，请重试')
+    withPublicationScratch(owner, scratch => {
+      const current = lstatSync(path)
+      if (current.ino !== locked.ino || current.dev !== locked.dev || realpathSync(path) !== resolve(path)) {
+        throw Error('固定 Git 缓存在恢复期间发生变化，请重试')
+      }
+      renameSync(path, join(scratch, 'invalid-source'))
+    })
+  } finally { closeSync(fd) }
+}
+
 function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessIdentity, commit: string) {
   const { id, variantId } = identity
   const cacheRoot = dataPath(root, workspaceLocalRelativePath('artifacts', 'business-sources'))
   const location = variantId ? `${commit}/_variants/${id}/${variantId}` : `${commit}/${id}`
   const repository = dataPath(cacheRoot, location)
-  const base = `agents/${id}`, manifest = `${base}/harness.yaml`
+  const base = `agents/${id}`
+  const expected = fixedFiles(origin, identity, commit)
+  if (reuseSnapshot(root, repository, expected)) return repository
   publishStagedDirectory(root, repository, 'business-source', temporary => {
-    const archive = spawnSync('git', ['--no-replace-objects', 'archive', commit, '--', ...businessGitPathspec(identity)], {
+    const archive = spawnSync('git', ['--no-replace-objects', '-c', 'tar.umask=0022', 'archive', commit, '--', ...businessGitPathspec(identity)], {
       cwd: origin, maxBuffer: 256 * 1024 * 1024,
     })
     if (archive.status !== 0) throw new Error('固定 Git 来源中没有所选 Harness')
     const destination = variantId ? join(temporary, base) : temporary
     if (variantId) mkdirSync(destination, { recursive: true })
-    const unpack = spawnSync('tar', ['-xf', '-', '-C', destination, ...(variantId ? ['--strip-components=4'] : [])], { input: archive.stdout })
+    const unpack = spawnSync('tar', ['-xf', '-', '--same-permissions', '-C', destination, ...(variantId ? ['--strip-components=4'] : [])], { input: archive.stdout })
     if (unpack.status !== 0) throw new Error('业务 Harness 缓存展开失败')
   }, directory => {
-    if (!lstatSync(dataPath(directory, manifest), { throwIfNoEntry: false })?.isFile()) throw new Error('固定 Git 来源中没有所选 Harness')
+    if (!matchesGitTree(directory, expected)) throw Error('固定 Git 缓存与已锁定的文件、内容或权限不符')
   })
   return repository
 }

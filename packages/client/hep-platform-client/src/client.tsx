@@ -34,6 +34,7 @@ import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type BrandingSettings } from '@ha
 import { DatabasePage } from './database/client.tsx'
 import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } from './database/settings.tsx'
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
+import { AssistantRepositoryPicker } from './assistant/repository-sync.tsx'
 import { DeploymentNotifications } from './deployment/notifications.tsx'
 import type { GatewayAssistantBridge } from './business-control/window.tsx'
 
@@ -232,7 +233,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
     }).catch(() => { if (active) setAccount({ username: '', error: '账号读取失败' }) })
     return () => { active = false }
   }, [rpc])
-  useEffect(() => { background('刷新管理助手工作区', () => assistant.refreshRepositories?.()) }, [assistant])
+  useEffect(() => { if (assets?.root) background('刷新管理助手工作区', () => assistant.refreshRepositories()) }, [assistant, assets?.root])
   useEffect(() => { assistant.restore() }, [assistant, assets?.root])
   const status = useSessionStatus(value => assistantState.sessionId ? value.get(assistantState.sessionId) : undefined)
   const navigate = useCallback((next: PageId | PlatformNavigation) => {
@@ -425,10 +426,10 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
             <button ref={closeAssistant} title="收起助手" onClick={() => { setOpen(false); requestAnimationFrame(() => toggleAssistant.current?.focus()) }}>收起</button>
           </div></header>
           <div className="harness-assistant-context">
-            <label className="harness-assistant-context-row" htmlFor="harness-assistant-repository"><span>目标仓库</span><select id="harness-assistant-repository" value={assistantState.repositoryId} disabled={assistantState.busy || Boolean(assistantState.sessionId)} onChange={event => { try { assistant.selectRepository(event.currentTarget.value) } catch (error) { window.alert(error instanceof Error ? error.message : '目标仓库选择失败') } }}>
-              {(assistantState.repositories ?? []).filter(item => item.available).map(item => <option key={item.id} value={item.id}>{item.id === 'data' ? '平台数据仓库' : item.id}</option>)}
-            </select>
-            </label>
+            <AssistantRepositoryPicker rpc={rpc} repositories={assistantState.repositories} repositoryId={assistantState.repositoryId}
+              busy={assistantState.busy} sessionId={assistantState.sessionId} development={assistantState.status?.composition_development}
+              disabled={assistantState.busy || Boolean(assistantState.sessionId)}
+              onSelect={assistant.selectRepository} onApplied={assistant.refreshRepositories} refresh={assistant.refresh}/>
             <div className="harness-assistant-context-row"><span>{sameObject ? '当前查看与任务对象' : '当前查看'}：<strong>{viewedObject}</strong></span><a href={navigationHash(target)} onClick={event => { event.preventDefault(); setOpen(false); navigate(target) }}>定位当前对象</a></div>
             {fixedObject && !sameObject && <div className="harness-assistant-context-row"><span>原任务固定对象：<strong>{fixedObject}</strong></span>{fixedTarget && <a href={navigationHash(fixedTarget)} onClick={event => { event.preventDefault(); setOpen(false); navigate(fixedTarget) }}>查看任务对象</a>}</div>}
             {fixedObject && !sameObject && hasViewedObject && <button type="button" disabled={assistantState.busy} onClick={() => newAssistantTask({ ...target, page })}>以当前对象新建任务</button>}

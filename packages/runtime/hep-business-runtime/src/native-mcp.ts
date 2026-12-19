@@ -35,21 +35,24 @@ async function mountOne(agent: Agent, slot: Slot, binding: NativeMcpBinding, nat
   const { serverName, url, credential } = binding
   const fiber = slot.fiber = agent.ctx.isolate('credentials').isolate('mcpResources').isolate('mcpClientHost').plugin({
     name: 'hep-native-mcp-session-binding',
-    async apply(ctx: Context) {
+    apply(ctx: Context) {
       ctx.provide('credentials', { async resolve(ref: string) {
         return ref === credentialRef ? { value: credential } : undefined
       } } as Context['credentials'])
-      const host = new native.McpClientHost(ctx)
-      const server = host.mount(host.validate({
-        transport: 'streamable-http', serverName, url,
-        headers: { Authorization: `Bearer \${credential:${credentialRef}}` },
-        expandTemplates: true, failOnStartupError: false, startupTimeoutMs: 2000,
-      }, [serverName]))
-      ctx.effect(() => async () => { await server.dispose() })
-      slot.status = await server.ready
     },
   })
+  // Cordis 在提供方激活后才向原生客户端公开该会话的凭据服务。
   await fiber.await()
+  signal.throwIfAborted()
+  if (slot.fiber !== fiber) throw new Error('业务 Session MCP 授权已撤销')
+  const host = new native.McpClientHost(fiber.ctx)
+  const server = host.mount(host.validate({
+    transport: 'streamable-http', serverName, url,
+    headers: { Authorization: `Bearer \${credential:${credentialRef}}` },
+    expandTemplates: true, failOnStartupError: false, startupTimeoutMs: 2000,
+  }, [serverName]))
+  fiber.ctx.effect(() => async () => { await server.dispose() })
+  slot.status = await server.ready
   signal.throwIfAborted()
   const status = slot.status?.current()
   if (status?.state === 'connected') return true

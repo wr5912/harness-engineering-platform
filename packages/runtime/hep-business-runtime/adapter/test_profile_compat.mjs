@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { projectProfile, projectProfileBundles } from './profile-compat.mts'
 import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mts'
-import { verifyManagedProfileBundles } from './profile-bundle-load.mts'
+import { verifyManagedProfileBundles, verifyStartedProfileBundles } from './profile-bundle-load.mts'
 import { ensureTarget, migrateVerificationMcpClient } from './prepare-verification-home.mjs'
 import { clockForAgent } from './schedule-compat/root-scope.ts'
 import { describeStandaloneSdkAdapter, standaloneSdkAdapterFiles, standaloneSdkAdapterPath, standaloneSdkControlPackage,
@@ -175,6 +175,8 @@ test('受管 Profile Bundle 必须实际解析到声明的包入口', () => {
     assert.throws(verify, /入口无法从 Profile 解析/)
     writeFileSync(entry, 'export const name = "fixture"')
     assert.deepEqual(verify(), [{ name, directory: target, entry }])
+    assert.throws(() => verifyManagedProfileBundles(manifest, [name], { managedDirectory, resolveBundle: () => profile }),
+      /实际 Patch 装配未使用声明的受管包目录/)
     rmSync(entry)
     const foreign = join(dir, 'foreign.js')
     writeFileSync(foreign, 'export const name = "foreign"')
@@ -186,6 +188,13 @@ test('受管 Profile Bundle 必须实际解析到声明的包入口', () => {
     symlinkSync(dir, projection, 'dir')
     assert.throws(verify, /投影未指向受管包目录/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('必需 Bundle 必须在原生启动层实际出现一次', () => {
+  const required = '@fixture/vendored'
+  assert.doesNotThrow(() => verifyStartedProfileBundles([required], ['@deepseek-ai/dsh-base', required]))
+  assert.throws(() => verifyStartedProfileBundles([required], ['@deepseek-ai/dsh-base']), /应为 1，当前为 0/)
+  assert.throws(() => verifyStartedProfileBundles([required], [required, required]), /应为 1，当前为 2/)
 })
 
 test('Schedule compatibility never loads reminder plugins for children or other presets', async () => {

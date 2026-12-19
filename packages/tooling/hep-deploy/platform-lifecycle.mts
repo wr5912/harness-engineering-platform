@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -16,6 +16,9 @@ import { writeMigrationFile } from '../../host/hep-context/contracts/migration-f
 
 import { httpPhase, remainingReadyTime, startupDiagnostic, stripLauncherPrefix, waitForPlatformModules } from './platform-readiness.mts'
 
+import { managedState, ownsPort, type PlatformServiceState as State } from './platform-service-state.mts'
+
+export { managedState, ownsPort, waitForPlatformModuleReadiness } from './platform-service-state.mts'
 export { platformHealthEndpointsMissing, waitForPlatformModules } from './platform-readiness.mts'
 
 const programRoot = defaultProgramRoot()
@@ -23,7 +26,6 @@ const execute = promisify(execFile)
 const legacyAutostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
 const defaultReadyTimeoutMs = 60_000
-type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 
 type RuntimeImageReadiness = import('./runtime-image.mts').RuntimeImageReadiness
@@ -118,51 +120,8 @@ function recordPlatformReadiness(state: State, phase: 'running' | 'initializing'
   writePlatformServiceRecord(state.dataRoot, workspaceLocalPath(state.dataRoot, 'platform-service', 'state.json'), state)
 }
 
-export function managedState(dataRoot: string, expectedProgram = programRoot): State | undefined {
-  const path = workspaceLocalPath(dataRoot, 'platform-service', 'state.json')
-  if (!existsSync(path)) return undefined
-  const state = json(path) as State
-  if (state.pid === 0 && state.phase === 'stopped') return undefined
-  if (!Number.isInteger(state.pid) || state.pid <= 1 || !state.birth) throw new Error('平台进程记录无效；请检查 state.json')
-  if (processBirth(state.pid) !== state.birth) return undefined
-  if (state.dataRoot !== resolve(dataRoot) || state.programRoot !== resolve(expectedProgram)) {
-    throw new Error('该数据根绑定了另一程序目录；请使用原启动入口停止后再切换')
-  }
-  return state
-}
-
-/** 核对监听 socket 归属；初始化服务器是受管进程的子进程。 */
-export function ownsPort(pid: number, host: string, port: number): boolean {
-  try {
-    const address = host.split('.').reverse().map(n => Number(n).toString(16).padStart(2, '0')).join('').toUpperCase()
-    const sockets = new Set(readFileSync('/proc/net/tcp', 'utf8').trim().split('\n').slice(1).map(line => line.trim().split(/\s+/))
-      .filter(row => row[1] === `${address}:${port.toString(16).padStart(4, '0').toUpperCase()}` && row[3] === '0A').map(row => `socket:[${row[9]}]`))
-    const pids = [pid]
-    for (let index = 0; index < pids.length; index++) {
-      const current = pids[index]
-      const directory = `/proc/${current}/fd`
-      const listening = readdirSync(directory).some(fd => {
-        try { return sockets.has(readlinkSync(join(directory, fd))) }
-        catch { return false }
-      })
-      if (listening) return true
-      const children = readFileSync(`/proc/${current}/task/${current}/children`, 'utf8').trim()
-      if (children) pids.push(...children.split(' ').map(Number))
-    }
-  } catch { /* 进程退出或尚未监听。 */ }
-  return false
-}
-
 function validateReadyTimeout(timeoutMs: number) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('--ready-timeout-ms 必须是正整数，单位毫秒')
-}
-
-export function waitForPlatformModuleReadiness(state: State, timeoutMs?: number): Promise<void> {
-  return waitForPlatformModules(state.url, () => {
-    const current = managedState(state.dataRoot, state.programRoot)
-    if (current?.pid !== state.pid || current.birth !== state.birth || current.url !== state.url
-      || !ownsPort(state.pid, state.host, state.port)) throw new Error('核对模块就绪时受管平台进程或监听地址已变化')
-  }, timeoutMs)
 }
 
 function localRouteSourceIPv4(): string | undefined {

@@ -5,6 +5,7 @@ import {
 } from '../../../host/hep-context/contracts/applied-platform.ts'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { isSitePath } from '../../../host/hep-context/contracts/paths.ts'
+import { splitWorkspaceForData } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 type PrepareBinding = {
   managerRoot: string
@@ -56,14 +57,16 @@ export function writeAppliedPlatform(programRoot: string, dataRoot: string, { ma
   const workspace = readWorkspace(root)
   const sites = readConfiguration(join(root, 'config/sites.json'))
   const scope = readConfiguration(join(root, 'config/assistant-workspace.json'))
+  const split = splitWorkspaceForData(root)
   if (!installedWorkspaceBinding(root, managerRoot, businessRoot)
-    || scope?.workspaceRoot !== '..' || scope.defaultRepositoryId !== 'manager-workspace') {
+    || scope?.workspaceRoot !== (split ? '../manager-workspace' : '..') || scope.defaultRepositoryId !== 'manager-workspace') {
     throw new Error('已安装平台的管理工作区和业务仓路径不符合五仓布局。')
   }
   if (!isSitePath(sites?.platform)) throw new Error('工作区 config/sites.json 的 platform 基址无效。')
   if (!isSitePath(sites.assistant)) throw new Error('工作区 config/sites.json 的 assistant 基址无效。')
   const binding: AppliedPlatformBinding = {
     schemaVersion: 1, dataRoot: root, managerWorkspaceRoot: managerRoot, businessRoot,
+    ...(split && { directoryLayoutVersion: 3 }),
     platform: sites.platform, assistant: sites.assistant, workspace, assistantWorkspace: scope,
     extensions: extensions.map(({ id, output }) => ({ id, name: join(output, 'plugin.js'), disabled: false })),
     ...(generation == null ? {} : { dataExtensionGeneration: generation }),

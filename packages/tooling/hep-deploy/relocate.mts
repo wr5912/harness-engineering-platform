@@ -328,7 +328,7 @@ export async function relocate(options: RelocateOptions) {
 /** 远端执行的仍是本工具源码；只上传工具本身，不复制业务或程序仓库。 */
 export function relocationSource(): string {
   return readFileSync(fileURLToPath(import.meta.url), 'utf8')
-    .replace("import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'", () => managerHome.toString())
+    .replace("import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'", () => `const managerHome = (${managerHome.toString()})`)
     .replace("import { userHome, workspaceLocator, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'",
       () => "import { homedir } from 'node:os'\n" + [userHome, workspaceLocator, workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString()).join('\n'))
     .replace("import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'", platformAddressArgs.toString())

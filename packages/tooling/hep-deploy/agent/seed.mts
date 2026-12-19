@@ -5,6 +5,9 @@ import { withoutPlatformInjectedModelCredential } from '../../../host/hep-contex
 import { bindPlatformGroupConnection, isPlatformGroupReference } from '../../../host/hep-mcp/contracts/connections.ts'
 import { mcpConnectionsFromPatches, harnessProfileRowsFromFiles, harnessProfileSchema } from '@harness-engineering-platform/hep-mcp/harness-connections'
 import { standalonePathsForSource, standaloneSourcePatches } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
+import { isDeepStrictEqual } from 'node:util'
+import { assertStandaloneVersionSupported, codeOnlyPatch } from './standalone-source.mts'
+import { isCodeOnlyModelRoute } from '../../../host/hep-evaluation/contracts/workflow-model-route.ts'
 import type { AgentSeed, AgentSourceSnapshot } from './types.mts'
 
 const modelSchema = harnessProfileSchema(value => ({ __dshExpression: value }))
@@ -30,9 +33,31 @@ function harnessModelPatch(paths: readonly string[]): any[] {
   return [...models.values()]
 }
 
+function projectSeedModel(patches: readonly string[], supplied: AgentSeed, code: ReturnType<typeof assertStandaloneVersionSupported>) {
+  if (code) return codeOnlyPatch(code)
+  const patch = harnessModelPatch(patches)
+  const model = supplied.defaultModel
+  const overrides = [...(supplied.modelPatch ?? []), ...(model ? [{ id: 'agent-default-model', config: model }] : [])]
+  for (const row of overrides) {
+    const id = (row as { id?: unknown } | null)?.id
+    const index = patch.findIndex(current => current.id && current.id === id)
+    if (index >= 0) patch[index] = row
+    else patch.push(row)
+  }
+  if (patch.some(row => row.id === 'agent-default-model' && !row.disabled && isCodeOnlyModelRoute(row.config))) {
+    throw Error('低算力独立包需要选择声明本机 main 绑定的 Web 变体')
+  }
+  return patch
+}
+
 /** 只读取所选业务工作区的声明环境，不求值 .env，不转发整个开发进程环境。 */
 export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {}, runtimeEnvironment: Record<string, string> = {},
   groupUrl?: (id: string) => string): AgentSeed {
+  const code = assertStandaloneVersionSupported(snapshot.source)
+  const selected = supplied.defaultModel
+  if (code && selected && !isDeepStrictEqual(code, selected) || !code && isCodeOnlyModelRoute(selected)) {
+    throw Error('低算力独立包的模型必须与所选变体的 main 绑定一致')
+  }
   const native = standalonePathsForSource(snapshot.source)
   const local = readWorkspaceEnvironment(snapshot.candidate, Boolean(native))
   const ambient = withoutPlatformInjectedModelCredential()
@@ -44,18 +69,8 @@ export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {
   const managed = join(snapshot.candidate, 'dsh/managed')
   const patches = standaloneSourcePatches(snapshot.candidate, managed, snapshot.source.patch, native)
   const connections = mcpConnectionsFromPatches(patches)
-  const modelPatch = harnessModelPatch(patches)
-  for (const row of supplied.modelPatch ?? []) {
-    const index = modelPatch.findIndex(current => current.id && current.id === (row as any)?.id)
-    if (index >= 0) modelPatch[index] = row
-    else modelPatch.push(row)
-  }
-  if (supplied.defaultModel) {
-    const index = modelPatch.findIndex(row => row.id === 'agent-default-model')
-    const row = { id: 'agent-default-model', config: supplied.defaultModel }
-    if (index >= 0) modelPatch[index] = row
-    else modelPatch.push(row)
-  }
+  const modelPatch = projectSeedModel(patches, supplied, code)
+  if (code) client.defaultModel = code
   const explicit = supplied.mcp?.servers
   const nativeServers = explicit ? connections.servers.filter(server => isPlatformGroupReference(server) && !explicit.some(current => current.id === server.id)) : connections.servers
   // --seed-file 的地址属于调用方；只从 Harness 补齐尚未指定的分组引用。

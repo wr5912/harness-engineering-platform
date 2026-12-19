@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative } from 'node:path'
-import { copyTree, run } from './fsutil.mts'
+import { dirname, join, relative } from 'node:path'
+import { copyTree } from './fsutil.mts'
 import { localBusinessPaths, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
@@ -219,11 +219,4 @@ export function copyDataState(source: string, target: string, excluded: readonly
   migrateBusinessState(target)
   migrateSiteRuntimeFiles(source, target)
   if (!isExcluded(legacySdkOperationsRelative) && !isExcluded(sdkOperationsRelative)) migrateSdkOperationHistory(target, { sourceRoot: source })
-  if (!excludeStandaloneDeployments && [source, target].every(root => basename(dirname(root)) === 'manager-workspace')) {
-    const tasks = join(dirname(source), managerTasksRelativePath)
-    if (existsSync(tasks)) {
-      const destination = join(dirname(target), managerTasksRelativePath)
-      run('/bin/cp', ['-aT', '--preserve=ownership', '--', tasks, destination], { timeout: 0 })
-    }
-  }
 }

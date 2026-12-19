@@ -145,24 +145,32 @@ export function restoreHost(location: InstallationLocation, host: HostState) {
   if (host.locator) {
     if (host.locator.path !== workspaceLocator() || JSON.parse(host.locator.content).assetRoot !== location.dataRoot) throw new Error('备份定位文件与恢复目标不一致')
     if (existsSync(host.locator.path) && readFileSync(host.locator.path, 'utf8') !== host.locator.content) throw new Error('当前定位文件指向另一个安装，恢复未覆盖')
-    atomicWrite(userHome(), host.locator.path, host.locator.content, 0o600)
+    atomicWrite(dirname(host.locator.path), host.locator.path, host.locator.content, 0o600)
   }
   for (const link of host.links) restoreLink(location, link)
 }
 
 /** 迁移只切换已核对归属的入口。定位及防火墙由安装事务统一处理。 */
 export function relocatedInstallationHostPaths(source: InstallationLocation, target: InstallationLocation, state: HostState): HostState {
-  const from = source.roots[0].path, to = target.roots[0].path
-  const linkTarget = (link: GlobalLink) => to + resolve(dirname(link.path), link.target).slice(from.length)
+  const paths = new Map([[source.dataRoot, target.dataRoot], [source.roots[0].path, target.roots[0].path]])
+  const linkTarget = (link: GlobalLink) => {
+    const absolute = resolve(dirname(link.path), link.target)
+    const from = [...paths.keys()].find(path => containedBy(path, absolute))
+    return from ? paths.get(from)! + absolute.slice(from.length) : link.target
+  }
   let unit: UnitState | undefined
   if (state.unit) {
-    const replacements = new Map([[systemdQuoted(from), systemdQuoted(to)], [systemdPath(from), systemdPath(to)]])
-    let content = state.unit.content
-    for (const [oldPath, newPath] of replacements) {
-      const pattern = new RegExp(oldPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=/|["\\s:]|$)', 'g')
-      content = content.replace(pattern, () => newPath)
-    }
-    unit = { ...state.unit, content }
+    unit = { ...state.unit, content: rewriteUnitPaths(state.unit.content, paths) }
   }
   return { unit, links: state.links.map(link => ({ ...link, target: linkTarget(link) })), firewall: [] }
+}
+
+function rewriteUnitPaths(content: string, paths: Map<string, string>) {
+  const replacements = new Map([...paths].flatMap(([from, to]) => [
+    [systemdQuoted(from), systemdQuoted(to)], [systemdPath(from), systemdPath(to)],
+  ]))
+  const choices = [...replacements.keys()].sort((a, b) => b.length - a.length)
+    .map(path => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  const pattern = new RegExp(`(?<=[="\\s:^]|^)(?:${choices})(?=/|["\\s:]|$)`, 'g')
+  return content.replace(pattern, path => replacements.get(path)!)
 }

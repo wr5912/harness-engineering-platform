@@ -1,0 +1,80 @@
+import { constants, copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.ts'
+import { assertSafeArchive, isSubpath, run, tarExtract } from './fsutil.mts'
+import { sha256File, verifyEntries, type FileEntry } from './manifest.mts'
+import { platformLayoutResource, type verifyPlatformUpdate } from './platform-update-manifest.mts'
+import { inventoryName, planPlatformAssets } from './platform-update-preview.mts'
+import { validateBundledBranch } from './repository.mts'
+
+const migrationRoots = ['packages/host/hep-persistence-postgres/resources/migrations', 'platform/store/migrations']
+export const programMigrationPath = (path: string) => migrationRoots.some(prefix => path === prefix || path.startsWith(prefix + '/'))
+
+export function availableUpdateBytes(root: string) {
+  const info = statfsSync(root)
+  return info.bavail * info.bsize
+}
+
+function archiveFootprint(archive: string) {
+  assertSafeArchive(archive)
+  const entries = run('tar', ['-tvzf', archive, '--numeric-owner'], { timeout: 0, env: { ...process.env, LC_ALL: 'C' } }).trimEnd().split('\n')
+  let bytes = 0
+  for (const entry of entries) {
+    const size = /^[-dl]\S+\s+\d+\/\d+\s+(\d+)\s/.exec(entry)?.[1]
+    if (size === undefined) throw new Error('平台升级归档包含不受支持的条目')
+    bytes += Number(size) + 4096
+  }
+  if (!Number.isSafeInteger(bytes)) throw new Error('平台升级归档展开体积无效')
+  return bytes
+}
+
+function verifyPayload(root: string, files: FileEntry[], ignore: string[] = []) {
+  if (!lstatSync(root).isDirectory() || realpathSync(root) !== root) throw new Error('升级制品目录须为实体目录')
+  const problems = verifyEntries(root, files, ignore)
+  if (problems.length) throw new Error('平台升级文件核对失败：' + problems.slice(0, 6).join('、'))
+  for (const entry of files.filter(file => file.type === 'symlink')) {
+    if (!isSubpath(root, realpathSync(join(root, entry.path)))) throw new Error(`升级制品链接指向组件外部：${entry.path}`)
+  }
+}
+
+function combineProgram(program: string, plugins: string, files: FileEntry[]) {
+  for (const entry of files) {
+    if (entry.type !== 'file') throw new Error('平台插件制品须为普通文件')
+    const destination = join(program, entry.path)
+    mkdirSync(dirname(destination), { recursive: true })
+    if (realpathSync(dirname(destination)) !== dirname(destination)) throw new Error(`平台插件制品的目标父目录为链接：${entry.path}`)
+    copyFileSync(join(plugins, entry.path), destination, constants.COPYFILE_EXCL)
+  }
+}
+
+export function stagePlatformUpdate(media: string, verified: ReturnType<typeof verifyPlatformUpdate>, scratch: string,
+  programRoot: string, dataRoot: string) {
+  const plan = planPlatformAssets(media, verified, programRoot, dataRoot)
+  if (plan.preview.status === 'conflict') throw new Error('平台程序有现场冲突，请先处理预览列出的路径')
+  if (plan.changes.some(({ scope, path }) => scope === 'program' && programMigrationPath(path))) {
+    throw new Error('平台独立升级修改了 PostgreSQL 迁移输入，须使用已验收的数据迁移计划')
+  }
+  const archives = Object.values(verified.components).map(item => join(media, item.archive))
+  const expanded = archives.reduce((total, archive) => total + archiveFootprint(archive), 0)
+  if (expanded > availableUpdateBytes(scratch)) throw new Error('平台升级制品展开空间不足')
+  const program = join(scratch, 'program'), managerHome = join(scratch, 'manager-home'), plugins = join(scratch, 'platform-plugins')
+  for (const [name, root] of Object.entries({ program, managerHome, platformPlugins: plugins })) {
+    tarExtract(join(media, verified.components[name].archive), root)
+  }
+  const expected = new Set(['checkout', inventoryName, 'program.bundle', 'program.bundle.shallow'])
+  if (readdirSync(program).some(path => !expected.has(path))) throw new Error('程序归档包含清单外的入口')
+  const bundle = join(program, 'program.bundle'), checkout = join(program, 'checkout')
+  if (!lstatSync(bundle, { throwIfNoEntry: false })?.isFile()) throw new Error('程序归档缺少 Git 制品')
+  const shallow = lstatSync(bundle + '.shallow', { throwIfNoEntry: false })
+  if (shallow && !shallow.isFile()) throw new Error('程序 Git shallow 记录须为普通文件')
+  validateBundledBranch(programRoot, bundle, verified.components.program.commit, null)
+  verifyPayload(checkout, plan.inventories.program)
+  verifyPayload(managerHome, plan.inventories.managerHome, [inventoryName])
+  verifyPayload(plugins, plan.inventories.platformPlugins, [inventoryName])
+  combineProgram(checkout, plugins, plan.inventories.platformPlugins)
+  if (sha256File(dshSourceLockPath(checkout)) !== verified.compatibility.dshLockSha256
+    || sha256File(join(checkout, platformLayoutResource)) !== verified.compatibility.dataLayoutSha256) {
+    throw new Error('平台升级制品的 DSH 锁或目录合同与目标不一致')
+  }
+  return { ...plan, bundle }
+}

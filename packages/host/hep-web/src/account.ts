@@ -1,17 +1,24 @@
 import { readFileSync } from 'node:fs'
+import { authenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { parsePlatformAdministrators } from '@harness-engineering-platform/hep-context/platform-accounts'
 
-export function accountAt(assetRoot: string): { username: string; password: string } {
+const subjectPrefix = 'platform-account:'
+
+export function administratorsAt(assetRoot: string) {
   try {
-    const account = JSON.parse(readFileSync(workspaceLocalPath(assetRoot, 'credentials', 'admin.json'), 'utf8'))
-    if (typeof account.username !== 'string' || !account.username.trim() || account.username.length > 256
-      || typeof account.password !== 'string' || !account.password || account.password.length > 1024) throw new Error()
-    return account
+    return parsePlatformAdministrators(JSON.parse(readFileSync(workspaceLocalPath(assetRoot, 'credentials', 'admin.json'), 'utf8')))
   } catch {
     throw new Error('无法读取平台账号配置，请检查数据工作区 .hep/state/credentials/admin.json。')
   }
 }
 
-export function currentAccount(assetRoot: string) {
-  return { username: accountAt(assetRoot).username }
+export function administratorSubject(username: string) {
+  return subjectPrefix + username
+}
+
+export function currentAccount(peer: Parameters<typeof authenticatedUser>[0]) {
+  const subject = authenticatedUser(peer)
+  const username = subject?.startsWith(subjectPrefix) ? subject.slice(subjectPrefix.length) : undefined
+  return username ? { username } : undefined
 }

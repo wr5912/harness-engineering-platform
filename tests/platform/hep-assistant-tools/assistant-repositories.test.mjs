@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
+import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { createLiveSession, mountNativeSessionStorage } from '../../support/native-session-storage.mjs'
+import { authenticatedUser, registerAuthenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
 
 isolateBusinessEnvironment(test)
 
@@ -26,9 +29,10 @@ test.after(() => {
   nativeDependencies.deregister()
 })
 
-const { Context } = await import('@deepseek-ai/cordis')
-const { SessionStore, appendPluginRecord } = await import('@deepseek-ai/dsh-session')
-const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
+const runtime = process.env.HEP_DSH || process.env.HARNESS_DSH_ENTRY
+const { Context } = await runtimeModule('@deepseek-ai/cordis', runtime)
+const { appendPluginRecord } = await runtimeModule('@deepseek-ai/dsh-session-store', runtime)
+const { createUserMessage } = await runtimeModule('@deepseek-ai/dsh-llm', runtime)
 const { assistantWorkspaceScope } = await import('@harness-engineering-platform/hep-context/workspace')
 const { transportCandidates } = await import('@harness-engineering-platform/hep-context/repository-remotes')
 const { currentRepositorySource, resolveRepository, listRepositories } = await import('../../../packages/host/hep-assistant-tools/src/repositories.ts')
@@ -152,20 +156,26 @@ test('管理工作区要求真实业务目录，目录链接不能代替迁移',
 
 test('目标仓库预备会话只创建不投递，续接固定来源且冷恢复不随当前选择漂移', async t => {
   const f = fixture(t), ctx = new Context()
-  new MemorySessionDataService(ctx)
-  new SessionStore(ctx); new SessionProjectionRegistry(ctx)
+  await mountNativeSessionStorage(ctx, f.lab)
   const sessions = new Map(), prompts = []; let count = 0
   const services = {
     controller: {
-      async create({ cwd }) { const id = `session-${++count}`; sessions.set(id, await createLiveSession(ctx, { id, meta: { cwd } })); return { sessionId: id } },
+      async create({ cwd }) { const id = `session-${++count}`; sessions.set(id, await createLiveSession(ctx, id, cwd)); return { sessionId: id } },
       async resolveAgent(id) { return { agent: { id, session: sessions.get(id) } } },
-      async prompt(request) { prompts.push(request) }, cancel() {},
+      async prompt(request) {
+        const session = sessions.get(request.sessionId)
+        const message = createUserMessage({ content: request.content, source: { kind: 'user', rpcId: request.requestId } })
+        session.append('user/message', message, { surfaceOp: 'append' })
+        prompts.push(request)
+      }, cancel() {},
     },
-    skills: {}, projections: ctx.sessionProjections, record: appendPluginRecord, notify() {},
+    authenticatedUser, skills: {}, projections: ctx.sessionProjections, record: appendPluginRecord, notify() {},
   }
   let assistant = createAssistant(f.root, async () => ({ ok: true, value: {} }), services)
   t.after(async () => { await assistant.dispose(); await ctx.fiber.dispose() })
-  const call = (action, body = {}) => assistant.handler(action, body, new AbortController().signal)
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  registerAuthenticatedUser(peer, () => 'repository-test-account')
+  const call = (action, body = {}) => assistant.handler(action, body, peer.signal, peer)
   const defaultSession = await call('prepare-session')
   assert.equal(defaultSession.ok, true, JSON.stringify(defaultSession))
   assert.equal(defaultSession.value.repository.id, 'manager-workspace')
@@ -184,7 +194,8 @@ test('目标仓库预备会话只创建不投递，续接固定来源且冷恢�
   assert.equal(status.ok, true, JSON.stringify(status)); assert.deepEqual(status.value.business_workspace.allowed_repository_ids, ['data', 'business-agents'])
   assert.deepEqual(status.value.business_workspace.excluded_repository_ids, ['harness-engineering-platform', 'platform-manager-dsh-home'])
   const task = { session_id: id, request_id: 'fixed-request', task: '读取仓库项目规则' }
-  assert.equal((await call('session', task)).ok, true)
+  const first = await call('session', task)
+  assert.equal(first.ok, true, JSON.stringify(first))
   assert.match(prompts[0].content[1].text, /当前来源事实/)
   assert.match(prompts[0].content[1].text, /github\.com:fixture\/business/)
   assert.equal((await call('session', task)).ok, true); assert.equal(prompts.length, 1)
@@ -199,7 +210,9 @@ test('目标仓库预备会话只创建不投递，续接固定来源且冷恢�
   assert.equal(prompts.length, 2)
   const oldData = join(f.lab, 'old-data')
   writeFileSync(join(f.root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [oldData] }))
-  sessions.set('legacy-session', await createLiveSession(ctx, { id: 'legacy-session', meta: { cwd: oldData } }))
+  const legacy = await createLiveSession(ctx, 'legacy-session', oldData)
+  appendPluginRecord(legacy, 'plugin:harness-platform/assistant', { kind: 'actor-binding', owner_session_id: legacy.id, actor_id: 'repository-test-account' })
+  sessions.set(legacy.id, legacy)
   const resumed = await call('session', { session_id: 'legacy-session', task: '继续旧任务' })
   assert.equal(resumed.ok, true, JSON.stringify(resumed))
   assert.equal(sessions.get('legacy-session').header.cwd, oldData, '历史会话 cwd 不被改写')

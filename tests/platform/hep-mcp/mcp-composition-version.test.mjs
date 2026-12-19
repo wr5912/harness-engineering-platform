@@ -102,7 +102,8 @@ test('Python MCP 按冻结指纹、显式操作和独立预算读取，漂移时
 
 test('Python 回调取消沿用原一次性回执且禁止重复派发', async t => {
   const root = temporaryDirectory(t, 'hep-lfx-effects-')
-  const store = createCompositionExecutionStore({ workspaceId: workspaceIdentity(root).id, directory: mcpLocalPath(root, 'executions') })
+  const store = createCompositionExecutionStore({ workspaceId: workspaceIdentity(root).id,
+    directory: mcpLocalPath(root, 'executions'), scratchRoot: root })
   const abort = new AbortController(), runId = 'run-effect-fixture'
   const context = { nodeId: 'root', runId, signal: abort.signal, async once(key, execute) {
     const binding = { composition_id: 'fixture', revision: 'once', version: 'once', input_sha256: key, config_sha256: key, implementation_sha256: key }

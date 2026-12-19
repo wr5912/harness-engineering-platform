@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpat
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { agentCommand } from './agent/process.mts'
 import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
-import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifySharedRuntimeImage, verifyImageInfo, type ImageInfo } from './image.mts'
+import { verifySavedImage, expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifySharedRuntimeImage, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
 import { managerHomeSource } from '../../host/hep-context/contracts/manager-home.ts'
 import type { AgentPackageHooks } from './agent/types.mts'
@@ -100,8 +100,9 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   const staging = allocateDshWork(programRoot, 'program', 'runtime-archive', { destination: dirname(archive) })
   const partial = join(staging, 'runtime.tar')
   try {
-    const reference = image.repoTags?.find(tag => tag === expected.tag) ?? image.repoTags?.[0] ?? image.id
-    await agentCommand('docker', ['save', '-o', partial, reference], { signal: hooks.signal })
+    await agentCommand('docker', ['save', '-o', partial, image.id], { signal: hooks.signal })
+    verifySavedImage(partial, image)
+    hooks.signal?.throwIfAborted()
     renameSync(partial, archive)
   } finally { rmSync(staging, { recursive: true, force: true }) }
   return image

@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { isSubpath } from './fsutil.mts'
 import { expectedImage, findAvailableImage, inspectImageArchive, verifySharedRuntimeImage, type ImageInfo } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
+import { defaultAgentResourcesDir, registeredAgentRuntime } from './agent/prepare.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
 import { validatePlatformEntryUrl } from '../../host/hep-context/contracts/platform-entry.ts'
 import { deploymentEnvironment, sharedRuntimeDeploymentErrors } from './deployment-environment.mts'
@@ -67,9 +68,35 @@ function agentSettings(dataRoot: string, config: { resourcesDir: string; mode?: 
   return { resourcesDir, mode, platformUrl }
 }
 
+function sharedReleaseImages(programRoot: string, dataRoot: string, environment: string, arch: Arch, platformArchive: string,
+  resourcesDir: string, strictImage: boolean, strictAgentImage: boolean, warnings: string[]) {
+  const expected = expectedImage(programRoot, arch)
+  const archived = readArchive(platformArchive, arch, expected.tag, strictImage, warnings)
+  const local = () => {
+    const registered = selectedRuntimeImage(dataRoot, environment)
+    const selectedImage = registered?.arch === arch ? findAvailableImage({ ...registered, arch }) : undefined
+    return selectedImage && !verifySharedRuntimeImage(selectedImage, { arch, fingerprint: expected.fingerprint }).length
+      ? selectedImage : findAvailableImage({ ...expected, arch })
+  }
+  const shared = archived ?? local()
+  const image = planImage(arch, expected, shared)
+  if (strictImage) assertCandidateImage(arch, expected, shared)
+  else if (shared) warnings.push(...verifySharedRuntimeImage(shared, { arch, fingerprint: expected.fingerprint }))
+  else warnings.push('共享标准 Runtime 尚未准备：' + expected.tag)
+
+  const agentArchive = join(resourcesDir, 'images/dsh-runtime.tar')
+  const agentCopy = readArchive(agentArchive, arch, expected.tag, strictAgentImage, warnings)
+  if (strictAgentImage) assertCandidateImage(arch, expected, agentCopy, shared?.id)
+  const copyProblems = agentCopy ? verifySharedRuntimeImage(agentCopy, { arch, id: shared?.id, fingerprint: expected.fingerprint }) : []
+  warnings.push(...copyProblems.map(message => '独立交付归档：' + message))
+  return { image, agentArchive, agentImage: planImage(arch, expected, copyProblems.length || !shared ? undefined : (agentCopy ?? shared)) }
+
+}
+
 /** 部署控制面只保存引用；沿用原生模型、接入和 HOME 配置，不复制连接值。 */
 export function releasePlan(programRoot: string, dataRoot: string, environment: string,
-  { strictImage = false, strictAgentImage = false }: { strictImage?: boolean; strictAgentImage?: boolean } = {}) {
+  { strictImage = false, strictAgentImage = false, registeredAgent = false }:
+    { strictImage?: boolean; strictAgentImage?: boolean; registeredAgent?: boolean } = {}) {
   const yaml = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml')
   const configPath = join(dataRoot, 'config/deployment.yaml')
   const config = yaml.load(readFileSync(configPath, 'utf8'))
@@ -93,37 +120,24 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   const platform = { assetsDir: locate(selected.platform.assetsDir), imageArchive: locate(selected.platform.imageArchive),
     ...(selected.platform.python ? { python: selected.platform.python as string } : {}) }
   const { resourcesDir, mode, platformUrl } = agentSettings(dataRoot, selected.agent, locate)
-  const arch = selected.arch as Arch
-  const expected = expectedImage(programRoot, arch)
-  const archived = readArchive(platform.imageArchive, arch, expected.tag, strictImage || strictAgentImage, warnings)
-  const local = () => {
-    const registered = selectedRuntimeImage(dataRoot, environment)
-    const selectedImage = registered?.arch === arch ? findAvailableImage({ ...registered, arch }) : undefined
-    return selectedImage && !verifySharedRuntimeImage(selectedImage, { arch, fingerprint: expected.fingerprint }).length
-      ? selectedImage : findAvailableImage({ ...expected, arch })
-  }
-  const shared = archived ?? local()
-  const image = planImage(arch, expected, shared)
-  if (strictImage || strictAgentImage) assertCandidateImage(arch, expected, shared)
-  else if (shared) warnings.push(...verifySharedRuntimeImage(shared, { arch, fingerprint: expected.fingerprint }))
-  else warnings.push('共享标准 Runtime 尚未准备：' + expected.tag)
-
-  const agentArchive = join(resourcesDir, 'images/dsh-runtime.tar')
-  const agentCopy = readArchive(agentArchive, arch, expected.tag, strictAgentImage, warnings)
-  if (strictAgentImage) assertCandidateImage(arch, expected, agentCopy, shared?.id)
-  const copyProblems = agentCopy ? verifySharedRuntimeImage(agentCopy, { arch, id: shared?.id, fingerprint: expected.fingerprint }) : []
-  warnings.push(...copyProblems.map(message => '独立交付归档：' + message))
-  const agent = { mode, resourcesDir, imageArchive: agentArchive, ...(platformUrl === undefined ? {} : { platformUrl }) }
   let runtimeSha256: string | undefined
   try { runtimeSha256 = sha256File(dshSourceLockPath(programRoot)) }
   catch (error) { warnings.push(`Runtime 来源摘要无法读取：${error instanceof Error ? error.message : error}`) }
-  return {
-    environment, arch, platform, agent, warnings,
-    image,
-    agentImage: planImage(arch, expected, copyProblems.length || !shared ? undefined : (agentCopy ?? shared)),
-    runtime: { ref: 'program:packages/runtime/hep-business-runtime/adapter/source.lock.json', sha256: runtimeSha256 },
-    config: { path: relative(join(programRoot, '..'), configPath), sha256: sha256File(configPath), references },
+  const runtime = { ref: 'program:packages/runtime/hep-business-runtime/adapter/source.lock.json', sha256: runtimeSha256 }
+  const deployment = { path: relative(join(programRoot, '..'), configPath), sha256: sha256File(configPath), references }
+  if (registeredAgent) {
+    const { selected: registered, original } = registeredAgentRuntime(dataRoot)
+    const image = { id: registered.id, tag: registered.tag, arch: registered.arch, fingerprint: registered.fingerprint, archiveSha256: original.sha256 }
+    return { environment, arch: image.arch, platform,
+      agent: { mode, resourcesDir: defaultAgentResourcesDir({ programRoot, arch: image.arch }), platformUrl, imageArchive: original.path },
+      warnings, image, agentImage: image, runtime, config: deployment }
   }
+  const arch = selected.arch as Arch
+  const { image, agentImage, agentArchive } = sharedReleaseImages(programRoot, dataRoot, environment, arch, platform.imageArchive,
+    resourcesDir, strictImage || strictAgentImage, strictAgentImage, warnings)
+  const agent = { mode, resourcesDir, imageArchive: agentArchive, ...(platformUrl === undefined ? {} : { platformUrl }) }
+  return { environment, arch, platform, agent, warnings, image, agentImage, runtime, config: deployment }
+
 }
 
 /** 构建子进程只获得当前数据根指定的下载源。 */

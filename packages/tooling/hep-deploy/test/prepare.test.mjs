@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -68,6 +69,7 @@ test('按输入编址的业务插件可跨无关提交复用，开发准备使�
   write(join(plugin, 'package-lock.json'), JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { '': pkg } }))
   write(join(plugin, 'build.mjs'), `
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 assert.match(process.env.HEP_BUSINESS_BUILD_INPUT_SHA256, /^[a-f0-9]{64}$/)
 assert.equal(process.env.HEP_BUSINESS_BUILD_COMMIT, undefined)
@@ -120,6 +122,7 @@ test('五仓业务构建使用数据仓的命令租约，成功与失败后均�
   const build = join(plugin, 'build.mjs')
   write(build, `
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 assert.equal(process.env.TMPDIR, process.env.TMP)
 assert.equal(process.env.TMPDIR, process.env.TEMP)
@@ -290,7 +293,7 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(inspectDoc
   assert.equal(existsSync(store), false)
 
   const installedProfileLock = join(assetsDir, managerProfileAssets, 'node_modules/.pnpm/lock.yaml')
-  write(installedProfileLock, 'lockfileVersion: 9.0\n# stale\n')
+  write(installedProfileLock, 'lockfileVersion: 8.0\n')
   const refreshed = prepare()
   assert.equal(refreshed.status, 0, refreshed.stderr)
   assert.match(refreshed.stderr, /管理助手 Profile 离线依赖.*node_modules\/\.pnpm\/lock.yaml 与 pnpm-lock.yaml 不同/)
@@ -343,7 +346,7 @@ test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行�
   const installedLock = join(preparedProfile, 'node_modules/.pnpm/lock.yaml')
   const packageManifest = join(preparedProfile, 'node_modules/weather-fixture/package.json')
   write(packageManifest, '{"name":"weather-fixture","version":"1.0.0"}')
-  write(installedLock, 'lockfileVersion: 9.0\n# stale\n')
+  write(installedLock, 'lockfileVersion: 8.0\n')
   const callsBeforeProfileCheck = readFileSync(f.trace, 'utf8')
   await assert.rejects(preparePlatformResources(input), /管理助手 Profile 离线依赖.*node_modules\/\.pnpm\/lock.yaml 与 pnpm-lock.yaml 不同/)
   assert.equal(readFileSync(f.trace, 'utf8'), callsBeforeProfileCheck)
@@ -529,20 +532,44 @@ test('合并准备拒绝使用部署角色或第二个镜像来源', t => {
   assert.equal(existsSync(f.buildTrace), false)
 })
 
-test('独立准备复用同一归档与 Image ID，原位刷新资源清单', t => {
+test('普通独立准备使用已登记原包，不构建或覆盖联合候选归档', t => {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const f = releaseFixture(t, arch), archive = join(f.resources, 'images/dsh-runtime.tar'), digest = sha256File(archive)
+  const f = releaseFixture(t, arch), archive = join(f.resources, 'images/dsh-runtime.tar')
+  const original = f.platformArchive
+  const image = JSON.parse(command('tar', ['-xOf', archive, original.id.slice(7) + '.json']))
+  image.created = '2026-12-19T00:00:00Z'
+  const alternate = JSON.stringify(image)
+  const name = createHash('sha256').update(alternate).digest('hex') + '.json'
+  const candidate = join(f.root, 'candidate-image')
+  write(join(candidate, name), alternate)
+  write(join(candidate, 'manifest.json'), JSON.stringify([{ Config: name, Layers: [] }]))
+  command('tar', ['-C', candidate, '-cf', archive, name, 'manifest.json'])
+  const digest = sha256File(archive)
   rmSync(join(f.resources, 'resources.json'))
   const plan = f.run('release-plan')
+  const ordinary = f.run('release-plan', '--kind', 'agent')
   assert.deepEqual(plan.agent, { mode: 'offline', resourcesDir: f.resources, imageArchive: archive })
-  assert.equal(plan.agentImage.id, plan.image.id)
-  assert.equal(existsSync(f.buildTrace), false)
+  assert.equal(plan.agentImage.id, 'sha256:' + name.slice(0, -5))
   assert.equal(releasePlan(f.program, f.data, 'test', { strictImage: true, strictAgentImage: true }).agentImage.id, plan.image.id)
-  assert.equal(f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha').agent.resourcesDir, f.resources)
+  assert.equal(ordinary.image.id, original.id)
+  assert.equal(ordinary.image.archiveSha256, original.sha256)
+  assert.equal(ordinary.agent.imageArchive, original.path)
+  assert.equal(ordinary.agent.resourcesDir, join(f.program, '.hep/state/deploy-assets', arch))
+  assert.notEqual(ordinary.image.id, plan.image.id)
+  assert.equal(existsSync(f.buildTrace), false)
+  assert.deepEqual(f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha').agentImage, ordinary.agentImage)
   assert.equal(sha256File(archive), digest)
-  const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
-  assert.equal(manifest.image.id, plan.image.id)
-  assert.ok(readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).every(args => args[0] !== 'save'))
+  assert.equal(sha256File(original.path), original.sha256)
+  assert.equal(existsSync(join(f.resources, 'resources.json')), false)
+  assert.ok(readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
+    .every(args => !['build', 'buildx', 'pull', 'save'].includes(args[0])))
+  const changed = f.invoke('release-prepare', '--kind', 'agent', '--agent-id', 'alpha', '--expected-image-id', plan.image.id)
+  assert.equal(changed.status, 1)
+  assert.match(changed.stderr, /默认标准 Runtime 镜像已更换/u)
+  rmSync(original.path)
+  const missing = f.invoke('release-plan', '--kind', 'agent')
+  assert.equal(missing.status, 1)
+  assert.equal(sha256File(archive), digest)
   const external = join(f.root, 'legacy-shared.tar'), config = join(f.data, 'config/deployment.yaml')
   renameSync(archive, external)
   write(config, readFileSync(config, 'utf8').replace('program:../resources/images/dsh-runtime.tar', 'program:../legacy-shared.tar'))

@@ -51,13 +51,19 @@ test('镜像打包入口可读取没有 Docker 兼容清单的 OCI 归档', t =>
   assert.equal(image.os, 'linux')
 })
 
-test('基础镜像的架构、摘要和来源登记差异只提醒，回执使用实际归档身份', async t => {
+test('基础镜像拒绝缺失或损坏的内容，来源标签差异保留真实身份', async t => {
   const f = fixture(t), command = async () => { throw Error('提供资源不能回退联网') }
   const warnings = []
   t.mock.method(console, 'warn', message => warnings.push(message))
-  for (const [name, options] of [['arch', { available: ['amd64'] }], ['config', { corruptConfig: 'arm64' }], ['legacy', { legacy: true }]]) {
+  for (const [name, options] of [['dangling', { dangling: true }], ['arch', { available: ['amd64'] }], ['config', { corruptConfig: 'arm64' }], ['legacy', { legacy: true }]]) {
     const input = baseArchiveFixture(join(f.root, name), options), output = join(f.root, name + '-output')
     write(join(output, 'node-base.tar'), '保留原缓存')
+    if (!options.legacy) {
+      await assert.rejects(prepareBaseImageResources(f.program, 'arm64', output, {
+        sourceDirectory: dirname(input.archive), offline: true, command }), /镜像归档/)
+      assert.equal(readFileSync(join(output, 'node-base.tar'), 'utf8'), '保留原缓存')
+      continue
+    }
     const result = await prepareBaseImageResources(f.program, 'arm64', output, { sourceDirectory: dirname(input.archive), offline: true, command })
     const actual = inspectImageArchive(input.archive, input.reference, 'arm64')
     assert.equal(result.id, actual.id)
@@ -91,17 +97,14 @@ test('正式资源准备使用旧 Docker save 参数，仅原生 save 失败时�
   assert.equal(existsSync(missing), false)
 })
 
-test('OCI 索引摘要差异只提醒，仍返回归档实际可读的镜像', t => {
+test('OCI 索引内容变化后拒绝交付', t => {
   const f = fixture(t), input = baseArchiveFixture(join(f.root, 'index.json-path'))
   const manifest = JSON.parse(readFileSync(join(input.directory, 'manifest.json'), 'utf8')).map(entry => ({ ...entry, RepoTags: ['node:fixture'] }))
   writeFileSync(join(input.directory, 'manifest.json'), JSON.stringify(manifest))
   const rootBlob = join(input.directory, 'blobs/sha256', input.digest.slice(7))
   writeFileSync(rootBlob, readFileSync(rootBlob, 'utf8') + ' ')
   execFileSync('tar', ['-cf', input.archive, '-C', input.directory, ...readdirSync(input.directory)])
-  const warnings = []
-  t.mock.method(console, 'warn', message => warnings.push(message))
-  assert.equal(inspectImageArchive(input.archive, 'node:fixture', 'arm64').arch, 'arm64')
-  assert.ok(warnings.some(message => message.includes('摘要不同')))
+  assert.throws(() => inspectImageArchive(input.archive, 'node:fixture', 'arm64'), /镜像归档.*长度不符/)
 })
 
 test('Runtime 冷构建沿用固定基础镜像并只传递部署配置中的下载源', async t => {
@@ -127,7 +130,7 @@ runtimeEnvironment:
   writeRuntimeProjection(f.program)
   catalog(f)
   const fingerprint = 'sha256:' + 'a'.repeat(64), tag = 'fixture/runtime:fixed'
-  const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
+  const config = JSON.stringify({ architecture: 'arm64', os: 'linux', rootfs: { type: 'layers', diff_ids: [] }, config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
   const digest = createHash('sha256').update(config).digest('hex'), runtimeFiles = join(f.root, 'runtime-files'), runtimeArchive = join(f.root, 'runtime.tar')
   write(join(runtimeFiles, digest + '.json'), config)
   write(join(runtimeFiles, 'manifest.json'), JSON.stringify([{ Config: digest + '.json', RepoTags: [tag], Layers: [] }]))

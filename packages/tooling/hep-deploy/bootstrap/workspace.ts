@@ -3,9 +3,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { resolveWorkspaceExtensionEntry, type WorkspaceExtension } from '../extensions/entries.mts'
+import { resolveWorkspaceExtensionEntry, workspaceExtensionPaths, type WorkspaceExtension } from '../extensions/entries.mts'
 import { defaultUserDataRoot, expandUserPath, userHome, workspaceLocalRelativePath, workspaceLocator } from '../../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { parsePlatformAdministrators } from '../../../host/hep-context/contracts/platform-accounts.ts'
 import { defaultBusinessAccess } from '../../../host/hep-business-control/contracts/configuration.ts'
 
 const execute = promisify(execFile)
@@ -20,7 +21,32 @@ function configurations(root: string): Record<string, { label: string; value: ()
 } }
 const accountFile = workspaceLocalRelativePath('credentials', 'admin.json')
 const mcpManagerFile = 'mcp/manager.json'
-const accountValid = (v: any) => typeof v?.username === 'string' && Boolean(v.username.trim()) && v.username.length <= 256 && typeof v.password === 'string' && Boolean(v.password) && v.password.length <= 1024
+
+function checkAccount(path: string, root: string) {
+  readable(path, root)
+  return parsePlatformAdministrators(JSON.parse(readFileSync(path, 'utf8')))
+}
+
+function inspectAccountStatus(root: string): Check['status'] {
+  const path = join(root, accountFile)
+  if (!existsSync(path)) return 'missing'
+  try { checkAccount(path, root); return 'ok' } catch { return 'invalid' }
+}
+
+function inspectConfigurations(root: string): Check[] {
+  return Object.entries(configurations(root)).map(([relative, spec]) => {
+    const path = join(root, relative)
+    let status: Check['status'] = 'missing'
+    if (existsSync(path)) {
+      try {
+        readable(path, root)
+        status = spec.valid(JSON.parse(readFileSync(path, 'utf8'))) ? 'ok' : 'invalid'
+      } catch { status = 'invalid' }
+    }
+    return { id: relative, label: spec.label, status, detail: status === 'invalid' ? `${relative} 无效；保留原文件，请先修复` : relative }
+  })
+}
+
 export function selectedRoot(value: string) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('请填写数据工作区目录')
   const path = expandUserPath(value)
@@ -39,51 +65,45 @@ async function git(args: string[], cwd?: string) {
   return execute('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }, timeout: 120_000, maxBuffer: 1024 * 1024 })
 }
 
-export async function inspectWorkspace(rootValue: string) {
-  const root = selectedRoot(rootValue)
-  const checks: Check[] = []
-  for (const command of ['dsh', 'pnpm']) {
-    const available = (process.env.PATH || '').split(':').some(directory => { try { accessSync(join(directory, command), constants.X_OK); return true } catch { return false } })
-    checks.push({ id: command, label: `${command} 命令`, status: available ? 'ok' : 'missing', detail: available ? '可从 PATH 读取' : `请安装 ${command} 并加入启动器 PATH` })
+function inspectExtensions(root: string): { check: Check; extensions: WorkspaceExtension[] } {
+  const identity = { id: 'extensions', label: '声明的工作区扩展' }
+  try {
+    const declared: WorkspaceExtension[] = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8')).extensions ?? []
+    workspaceExtensionPaths(process.env.HARNESS_PROGRAM_ROOT, root, declared)
+    const extensions = declared.map(({ id, path, entry }) => ({ id, path, ...(entry === undefined ? {} : { entry }) }))
+    return { check: { ...identity, status: 'ok', detail: '仅在明确执行初始化后构建装载已声明扩展' }, extensions }
+  } catch {
+    return { check: { ...identity, status: 'invalid', detail: '扩展声明或构建入口无效；请先修复' }, extensions: [] }
   }
+}
+
+async function inspectCommands(): Promise<Check[]> {
+  const checks = ['dsh', 'pnpm'].map((command): Check => {
+    const available = (process.env.PATH || '').split(':').some(directory => { try { accessSync(join(directory, command), constants.X_OK); return true } catch { return false } })
+    return { id: command, label: `${command} 命令`, status: available ? 'ok' : 'missing', detail: available ? '可从 PATH 读取' : `请安装 ${command} 并加入启动器 PATH` }
+  })
   let gitAvailable = true
   try { await git(['--version']) } catch { gitAvailable = false }
   checks.push({ id: 'git', label: 'Git 命令', status: gitAvailable ? 'ok' : 'missing', detail: gitAvailable ? '已安装' : '请先安装 Git 并加入 PATH' })
+  return checks
+}
+
+export async function inspectWorkspace(rootValue: string) {
+  const root = selectedRoot(rootValue)
+  const checks = await inspectCommands()
   let repository = false
-  if (existsSync(root) && gitAvailable) {
+  if (existsSync(root) && checks.some(check => check.id === 'git' && check.status === 'ok')) {
     try { repository = resolve((await git(['rev-parse', '--show-toplevel'], root)).stdout.trim()) === root } catch { /* 非 Git 目录可在明确初始化操作中创建。 */ }
   }
   checks.push({ id: 'repository', label: '独立 Git 工作区', status: repository ? 'ok' : 'missing', detail: repository ? root : '目录尚未建立独立 Git 仓库' })
-  for (const [relative, spec] of Object.entries(configurations(root))) {
-    const path = join(root, relative)
-    let status: Check['status'] = 'missing'
-    if (existsSync(path)) {
-      try { readable(path, root); status = spec.valid(JSON.parse(readFileSync(path, 'utf8'))) ? 'ok' : 'invalid' } catch { status = 'invalid' }
-    }
-    checks.push({ id: relative, label: spec.label, status, detail: status === 'invalid' ? `${relative} 无效；保留原文件，请先修复` : relative })
-  }
-  let accountStatus: Check['status'] = 'missing'
-  if (existsSync(join(root, accountFile))) {
-    try { readable(join(root, accountFile), root); accountStatus = accountValid(JSON.parse(readFileSync(join(root, accountFile), 'utf8'))) ? 'ok' : 'invalid' } catch { accountStatus = 'invalid' }
-  }
+  checks.push(...inspectConfigurations(root))
+  const accountStatus = inspectAccountStatus(root)
   checks.push({ id: 'account', label: '本地平台账号', status: accountStatus, detail: accountStatus === 'ok' ? '已配置，将复用现有账号' : accountStatus === 'invalid' ? '账号文件无效，请先修复；不会覆盖' : '首次初始化使用平台默认账号和密码' })
-  let extensions: WorkspaceExtension[] = []
-  if (checks.find(c => c.id === 'workspace.json')?.status === 'ok') {
-    const declared = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8')).extensions ?? []
-    const valid = Array.isArray(declared) && new Set(declared.map(e => e?.id)).size === declared.length && declared.every(e => {
-      if (!e || typeof e.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(e.id) || typeof e.path !== 'string' || !(e.path === 'mcp' || e.path.startsWith('extensions/')) || e.path.split('/').includes('..')) return false
-      try { return existsSync(resolveWorkspaceExtensionEntry(process.env.HARNESS_PROGRAM_ROOT, root, e)) } catch { return false }
-    })
-    checks.push({ id: 'extensions', label: '声明的工作区扩展', status: valid ? 'ok' : 'invalid', detail: valid ? '仅在明确执行初始化后构建装载已声明扩展' : '扩展声明或构建入口无效；请先修复' })
-    if (valid) extensions = declared.map(e => ({
-      id: e.id,
-      path: e.path,
-      ...(e.entry === undefined ? {} : { entry: e.entry }),
-    }))
-  }
+  const observed = checks.find(c => c.id === 'workspace.json')?.status === 'ok' ? inspectExtensions(root) : undefined
+  if (observed) checks.push(observed.check)
   const normalUrl = checks.find(c => c.id === 'config/sites.json')?.status === 'ok'
     ? JSON.parse(readFileSync(join(root, 'config/sites.json'), 'utf8')).platform : '/hep/'
-  return { root, checks, extensions, normalUrl, needsAccount: accountStatus === 'missing', ready: checks.every(c => c.status === 'ok') }
+  return { root, checks, extensions: observed?.extensions ?? [], normalUrl, needsAccount: accountStatus === 'missing', ready: checks.every(c => c.status === 'ok') }
 }
 
 export function extensionDigest(root: string, extensions: WorkspaceExtension[]) {
@@ -165,9 +185,7 @@ export function initializeLocalAccount(root: string) {
   const file = join(root, accountFile)
   readable(file, root)
   if (existsSync(file)) {
-    let valid = false
-    try { valid = accountValid(JSON.parse(readFileSync(file, 'utf8'))) } catch { /* 保留现场无效文件。 */ }
-    if (!valid) throw new Error('本地平台账号文件无效，请先修复；不会覆盖')
+    try { checkAccount(file, root) } catch { throw new Error('本地平台账号文件无效，请先修复；不会覆盖') }
     return
   }
   writeMissing(root, accountFile, defaultAccount)

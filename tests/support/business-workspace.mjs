@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { prepareResilienceProgram } from './resilience-program.mts'
 import { candidateDigest } from '../../packages/host/hep-assets/contracts/candidate-files.ts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
@@ -23,7 +24,7 @@ export function isolateBusinessEnvironment(test) {
     // 运行源码与本次测试共用，安装配置和 PostgreSQL 登记只能来自测试私有根。
     const privateProgram = join(home, 'program')
     mkdirSync(privateProgram)
-    for (const entry of ['platform', 'runtime']) symlinkSync(join(program, entry), join(privateProgram, entry), 'dir')
+    prepareResilienceProgram(privateProgram, program)
     process.env.HARNESS_PROGRAM_ROOT = privateProgram
   })
   test.afterEach(t => {
@@ -62,7 +63,8 @@ export function createBusinessRepository(root, { id = 'alpha', tag, dirty = fals
   write(join(root, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, repositories: [{ id: 'business-agents', path: business }] }))
   process.env.HARNESS_ASSET_ROOT = root
   process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
-  process.env.HARNESS_MANAGER_DSH_HOME = join(root, '.hep/state/platform-home')
+  if (!existsSync(join(root, 'workspace.json'))) write(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-zz-test' }))
+  process.env.HARNESS_MANAGER_DSH_HOME = join(root, 'platform-manager-dsh-home')
   mkdirSync(process.env.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   return { root, business, agent, source, commit, git,
     sourceVersion: { candidate_sha256: candidateDigest(agent), git_version: { commit, dirty: Boolean(git(['status', '--porcelain'])) } } }

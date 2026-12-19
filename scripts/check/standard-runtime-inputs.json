@@ -1,0 +1,12 @@
+{
+  "Dockerfile": "sha256:e62e4be2311ea37a713a591edb82ea9b98246cee9039cc14bda2ad924d08a88a",
+  "dsh-cli.sh": "sha256:27eabdd8633c89a32b700235464e9d88007d39a98759f5ba563589eb7b5726cf",
+  "omit-dsh-mcp-test-deps.mts": "sha256:92ecc41e8d9185d3b44e0425a0ab70601a3367b485c1b11a4d0c0136cf9b7bea",
+  "apt-snapshot.sources": "sha256:7bde8bae616f31b3abcf46ea33ede833218c42a71388642b04329a0fd3b4fd81",
+  "apt-snapshot.sha256": "sha256:639c1a2821b5da9eb08fe709bc95920da1351d9e25c71f2951145742808a1a97",
+  "standalone-deps/package.json": "sha256:87af13a55617259d64cdf799f3bfc566862673b08af15336ccb08fae547f78a3",
+  "standalone-deps/package-lock.json": "sha256:675930a9f3ff7c1e9b45b62c3f19009fd4d4733b70e95be9fa8ba162b5b310f6",
+  "standalone-deps/requirements.txt": "sha256:a00f933e87f072bf26e880dce84cde64e6644fa273def55f54f47d3846212212",
+  "build-image.sh": "sha256:ad84f195a6b02d925693950e60bd6689f17a21cfee2d571735cb8a9c65304720",
+  "image-identity.mts": "sha256:cc34a75f50d7f8c3bec102414ba057ee15580653e14b2206b52f9736a6f59a57"
+}

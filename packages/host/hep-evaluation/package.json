@@ -25,6 +25,7 @@
     "./workflow-model-route": "./contracts/workflow-model-route.ts",
     "./postgres-maintenance": "./contracts/postgres-maintenance.ts",
     "./run-evidence-files": "./contracts/run-evidence-files.ts",
+    "./research-evidence": "./contracts/research-evidence.ts",
     "./run-owner": "./lib/run-owner.js",
     "./run-report": "./lib/run-report.js",
     "./runs": "./lib/runs.js",

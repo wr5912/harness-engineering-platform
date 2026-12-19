@@ -11,11 +11,11 @@ export type AssistantDomain = 'agents' | 'instances' | 'mcp' | 'browser'
 type MapValue = Record<string, any>
 const migrationActions = ['engineering/inspect-migration', 'engineering/read-migration', 'engineering/prepare-migration', 'engineering/apply-migration', 'engineering/prepare-fusion', 'engineering/apply-fusion', 'engineering/prepare-improvement', 'engineering/status', 'migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/apply', 'migrations/status', 'migrations/resolve', 'assets/build-preview', 'assets/build', 'assets/dependencies/prepare']
 export const assistantActions: Record<AssistantDomain, readonly string[]> = {
-  agents: ['business/list', 'business/detail', 'business/read', 'business/quality', 'compute-variants/list', 'compute-variants/resolve', 'compute-variants/status', 'compute-variants/finalize', 'sdk/start', 'sdk/status', 'sdk/stop', 'sdk/list', 'sdk/guide', ...migrationActions, ...feedbackReadActions, 'feedback/draft-save', 'versions/migration-plan', 'versions/migration-apply', 'documents/read', 'documents/inspect', 'documents/prepare', 'documents/apply', 'documents/status', 'documents/recover', 'research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'list', 'detail', 'edit/read', 'edit/preview', 'edit/apply', 'cases/list', 'cases/read', 'cases/update', 'cases/delete', 'cases/renumber-preview', 'cases/renumber', 'cases/reorder-preview', 'cases/reorder', 'eval/preview', 'eval/start', 'eval/batch-start', 'eval/status', 'eval/cancel', 'runs/index', 'runs/delete', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'new', 'create', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'cases/create', 'datasets/source', 'datasets/preview', 'datasets/apply', 'datasets/list', 'datasets/read', 'datasets/review', 'datasets/export', 'decision/update', 'features/read-source', 'features/preview', 'features/proposal', 'features/apply', 'fusion/preview', 'fusion/prepare', 'fusion/resolve', 'fusion/recover', 'fusion/proposal', 'fusion/confirm', 'fusion/status', 'fusion/verify', 'fusion/finalize', 'tasks/capabilities', 'tasks/assembly-preview', 'tasks/assembly-apply'].filter(action => !retiredResearchAction(action)),
+  agents: ['repositories/sync-preview', 'evidence/export', 'business/list', 'business/detail', 'business/read', 'business/quality', 'compute-variants/list', 'compute-variants/resolve', 'compute-variants/status', 'compute-variants/finalize', 'sdk/start', 'sdk/status', 'sdk/stop', 'sdk/list', 'sdk/guide', ...migrationActions, ...feedbackReadActions, 'feedback/draft-save', 'versions/migration-plan', 'versions/migration-apply', 'documents/read', 'documents/inspect', 'documents/prepare', 'documents/apply', 'documents/status', 'documents/recover', 'research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'list', 'detail', 'edit/read', 'edit/preview', 'edit/apply', 'cases/list', 'cases/read', 'cases/update', 'cases/delete', 'cases/renumber-preview', 'cases/renumber', 'cases/reorder-preview', 'cases/reorder', 'eval/preview', 'eval/start', 'eval/batch-start', 'eval/status', 'eval/cancel', 'runs/index', 'runs/delete', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'new', 'create', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'cases/create', 'datasets/source', 'datasets/preview', 'datasets/apply', 'datasets/list', 'datasets/read', 'datasets/review', 'datasets/export', 'decision/update', 'features/read-source', 'features/preview', 'features/proposal', 'features/apply', 'fusion/preview', 'fusion/prepare', 'fusion/resolve', 'fusion/recover', 'fusion/proposal', 'fusion/confirm', 'fusion/status', 'fusion/verify', 'fusion/finalize', 'tasks/capabilities', 'tasks/assembly-preview', 'tasks/assembly-apply'].filter(action => !retiredResearchAction(action)),
   instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch',
     'runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
     'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune'],
-  mcp: ['list', 'connectionGet', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
+  mcp: ['development/prepare', 'development/verify', 'list', 'connectionGet', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
   browser: ['inspect'],
 }
 
@@ -36,7 +36,7 @@ const fields: MapValue = {
     } },
   }, description: '显式 Mock 连接映射，只投影本次评测 Runtime。原地址必须精确匹配所选来源；保留工具公开名，禁止凭据字段。两侧比较使用相同映射字节。' },
   target: object, mapping: { type: 'array', items: object }, uncovered: strings, offset: { type: 'integer' }, model_bindings: object, project_workspace: object, role_instructions: object,
-  resolutions: { type: 'array', items: object },
+  resolutions: { type: 'array', items: object }, test_files: strings,
   renames: { type: 'array', minItems: 1, items: { type: 'object', required: ['from', 'to'], additionalProperties: false, properties: { from: string, to: string } } },
   declaration_paths: strings, target_platform: string, target_image: string, fingerprint: { type: 'string', description: '来源或 Runtime 构建指纹。' },
   model_selection: { type: 'object', required: ['provider', 'model'], properties: { provider: string, model: string, reasoningEffort: string }, description: '原生模型选择，覆盖本次主角色选择；未传时使用指定版本绑定，再回落业务默认。' },
@@ -87,6 +87,7 @@ const fields: MapValue = {
   environment: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$', description: '本地 Runtime 选择环境，默认 lab。' },
   dry_run: { type: 'boolean', description: 'Runtime 镜像清理默认仅预览候选及保护原因；显式 false 执行未被引用镜像的清理。' },
   agents: { type: 'array', items: object }, scope: object, deniedActions: strings,
+  runs: { type: 'array', items: { type: 'object', required: ['run_id', 'artifacts'], properties: { run_id: string, artifacts: { type: 'array', items: { type: 'object', required: ['path'], properties: { path: string, source_sha256: string } } } } } },
   sessionId: string, restrictionId: string, reason: string, action: string, instanceName: string, instance_name: string, compositionIds: strings,
 }
 type Hint = [actions: string, input: string, note?: string]
@@ -106,6 +107,8 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['runtime-images/prune', 'environment dry_run image_ids', '默认预览清理候选及保护原因；dry_run=false 使用原生 Docker 删除候选。默认镜像、实例和容器引用、回退及进行中切换引用均保留，不强制删除。'],
   ],
   mcp: [
+    ['development/prepare', '', '把当前任务选中的 LFX 源码准备到任务暂存。编辑回执中的 flow.json 和 Python 模块，固定依赖按返回的版本核对。'],
+    ['development/verify', 'test_files', '复核当前草稿或发布与准备时的版本、源码和依赖，校验 Python 语法，并生成可审查的任务候选。可选 test_files 为任务暂存中的 test_*.py 文件名，使用无外部网络的 Python unittest 执行。'],
     ['list', 'section idPrefix cursor limit', '用于发现或盘点，默认每页 20 项。section 取 compositions 或 connections。可按 ID 前缀筛选，续页原样传 nextCursor，全部范围核对时读至无游标。游标过期按原筛选重新开始。已知对象直接读取 compositionGet 或 connectionGet。'],
     ['connectionGet', 'serverId', '读取单个连接的登记及最近观测状态。要主动验证发现或实际 Schema 时使用 test。'],
     ['compositionGet', 'compositionId toolName', '按编排 ID 或工具名读取草稿、发布状态、当前发布版本和字符串 revision。流程、源码、配置分别按 compositionGraph、compositionSource、compositionDefinition 阅读。'],
@@ -136,6 +139,8 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['control/release', 'restrictionId sessionId action', '重新评估后仅解除所选限制，其他约束保留；未知副作用先查实际结果，不能以恢复操作补发业务。'],
   ],
   agents: [
+    ['evidence/export', 'runs feedback_id', '导出当前任务授权的已封存 Run 文本制品和已选反馈轮次。先用 runs/files 核对制品路径，回执包含暂存路径和摘要。用原生 Shell 或 Python 读取该路径分析，把交付结果保存到返回的 output_directory。'],
+    ['repositories/sync-preview', '', '预览当前任务所选业务仓库的分支、远端提交和变更文件；由操作者在目标仓库旁核对并确认快进。'],
     ['business/list', '', '读取业务仓当前主线 Harness 清单及 Git 提交、资产摘要。'],
     ['compute-variants/list', '', '读取已登记算力变体的名称、编号、固定业务 Git 来源和父版。'],
     ['compute-variants/resolve', 'source_id', '核对选中的变体真实业务仓路径、只读状态和 64 位资产摘要。业务来源 business:<agent>/variants/<VAR>，固定版本加 @<40位提交>。'],

@@ -6,6 +6,8 @@ import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, 
 import type { NativeStandalonePaths } from './standalone/source.mts'
 import type { projectSdkControl } from './sdk-control-profile.mts'
 import { standaloneSdkAdapterMount, standaloneSdkBootstrapFile, standaloneSdkProfileFiles } from './standalone-sdk-adapter.mts'
+import { installedPluginProfilePath } from './standalone/plugin-profile.mts'
+import { pluginReleaseEnvironment, type PluginObservation } from './standalone/plugin-observation.mts'
 
 export const standaloneRuntime = '/opt/dsh-standalone'
 const adapterMountPath = standaloneRuntime + '/adapter'
@@ -37,6 +39,8 @@ export interface StandaloneLaunch {
   sdkAdapterPath?: string
   sdkAdapterIncludesProfile?: boolean
   sdkAdapterIncludesBootstrap?: boolean
+  pluginProfile?: string
+  pluginObservation?: PluginObservation
 }
 
 export function standaloneHostHome({ root, nativeHome }: StandaloneLaunch) {
@@ -110,11 +114,22 @@ function taskMounts(options: StandaloneLaunch, home: string, baseMounts: ReturnT
     bind(join(home, 'standalone/native-bundle'), standaloneHome + '/' + nativeHome.bundle.slice(nativeHome.home.length + 1)),
   ] : [bind(join(home, 'standalone/managed'), '/opt/dsh-managed'),
     bind(join(home, 'standalone/presets'), '/opt/dsh-presets')]
-  const mounts = [...baseMounts, ...harnessMounts]
+  const mounts = [...baseMounts, ...harnessMounts, ...releasedProfileMounts(options)]
   if (!taskTemporaryDirectory) return { mounts, environment: {} }
   const temporary = join(projectWorkspacePath, '.tmp', basename(taskTemporaryDirectory))
   const temporaryMounts = [bind(taskTemporaryDirectory, temporary, false), bind(taskTemporaryDirectory, '/tmp', false)]
   return { mounts: [...mounts, ...temporaryMounts], environment: taskTemporaryEnvironment(temporary) }
+}
+
+function releasedProfileMounts({ root, profile, pluginProfile }: StandaloneLaunch) {
+  if (!pluginProfile) return []
+  const installation = installedPluginProfilePath(root, pluginProfile)
+  const destination = join(standaloneHome, 'profiles', profile)
+  return ['package.json', 'node_modules'].map(path => bind(join(installation, path), join(destination, path)))
+}
+
+function releasedProfileEnvironment({ profile, pluginObservation }: StandaloneLaunch) {
+  return profile === 'web' && pluginObservation ? { [pluginReleaseEnvironment]: JSON.stringify(pluginObservation) } : {}
 }
 
 function standaloneStartup(options: StandaloneLaunch, webUrl: URL | undefined, adapterDirectory: string, sdkInput: string) {
@@ -167,7 +182,7 @@ export function standaloneCompose(options: StandaloneLaunch, controlled?: Contro
         ...common, ...startup, user: uid + ':' + gid,
         volumes: [...task.mounts, bind(join(home, 'profiles/node_modules'), '/opt/node_modules'), ...adapterVolumes,
           ...(options.sdkInputFile ? [bind(options.sdkInputFile, sdkInput)] : [])],
-        environment: { ...common.environment, NODE_USE_ENV_PROXY: '1', HEP_RUNTIME_ENVIRONMENT_FILE: homeState + '/environment.llm-api-key',
+        environment: { ...common.environment, ...releasedProfileEnvironment(options), NODE_USE_ENV_PROXY: '1', HEP_RUNTIME_ENVIRONMENT_FILE: homeState + '/environment.llm-api-key',
           ...(sdk ? { HARNESS_SDK_OPTIONS: homeState + '/sdk-options.json',
             ...(options.offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) }
             : { HEP_RUNTIME_BIND_BRIDGE: '1' }) },

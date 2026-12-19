@@ -13,6 +13,7 @@ import { expectedImage } from '@harness-engineering-platform/hep-deploy/image'
 import { inspectRuntimeImage, listRuntimeImages } from '@harness-engineering-platform/hep-deploy/runtime-image'
 import { availableBrowserTools, browserToolsLabel, browserToolsReference } from '../../../packages/runtime/hep-business-runtime/adapter/browser-tools.mts'
 import { createBrowserInspector } from '../../../packages/host/hep-assistant-tools/src/browser.ts'
+import { registerAuthenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
 import { bindPlatformEntry } from '@harness-engineering-platform/hep-context/platform-entry'
 
 const requireFromPlatform = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
@@ -22,6 +23,7 @@ const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const selectedId = 'sha256:cba3d76d31dbeb0243f1e56d07293c94d7adc7d66269d03d10612b73add7039a'
 const { tag: selectedTag, fingerprint: selectedFingerprint } = expectedImage(program, arch)
 const imageEnvironmentSecret = 'fixture-private-image-environment'
+const fixturePeer = signal => ({ id: 'browser-test', principal: { kind: 'owner' }, signal })
 
 function runtimePlatform(root, calls = []) {
   return async (action, input, _signal, peer) => {
@@ -117,7 +119,12 @@ async function browserFixture(t, options = {}) {
   t.after(() => { childProcess.spawnSync = originalSync; childProcess.spawn = originalSpawn; syncBuiltinESMExports() })
   const inspect = createBrowserInspector(root, runtimePlatform(root, platformCalls))
   return { root, expected, image, images, commands, platformCalls, inspect, setDriver(value) { driver = value },
-    run: input => inspect({ target: { kind: 'instance', name: 'browser-test' }, ...input }, new AbortController().signal) }
+    run: input => {
+      const signal = new AbortController().signal
+      const peer = fixturePeer(signal)
+      if (options.browserGrant) registerAuthenticatedUser(peer, () => 'test-owner', { issueBrowserGrant: options.browserGrant })
+      return inspect({ target: { kind: 'instance', name: 'browser-test' }, ...input }, signal, peer)
+    } }
 }
 
 async function failureEvidence(result, code, stage) {
@@ -173,12 +180,15 @@ test('浏览器容器先触发截止时，回执定位到驱动最后报告的�
   assert.ok(Number.isInteger(result.timings_ms.browser_driver))
 })
 
-test('平台登录沿用页面核验总时限并在超时后阻止启动容器', async t => {
-  const f = await browserFixture(t)
-  await mkdir(join(f.root, '.hep/state/credentials'), { recursive: true })
+test('平台登录授权沿用页面核验总时限，超时后不启动容器', async t => {
+  let clockOffset = 0
+  const timestamp = Date.now
+  t.mock.method(Date, 'now', () => timestamp() + clockOffset)
+  const f = await browserFixture(t, { browserGrant: target => {
+    clockOffset = 1100
+    return { name: 'dsh-auth-fixture', value: 'fixture-browser-grant', url: target.origin, async revoke() {} }
+  } })
   bindPlatformEntry(f.root, 'http://platform.test/hep/')
-  await writeFile(join(f.root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
-  t.mock.method(globalThis, 'fetch', (_url, options) => delay(1600, null, { signal: options.signal }))
   const result = await f.run({ target: { kind: 'platform', page: 'home' }, timeout_ms: 1000 })
   await failureEvidence(result, 'browser_deadline', 'authentication')
   assert.equal(f.commands.filter(args => args[0] === 'run').length, 0)
@@ -191,7 +201,7 @@ test('用户取消正在执行的页面检查时停止本次容器，不再执�
     setImmediate(() => controller.abort(new Error('user-cancelled')))
     return delay(300, { code: 1 })
   })
-  await assert.rejects(f.inspect({ target: { kind: 'instance', name: 'browser-test' } }, controller.signal), /user-cancelled/)
+  await assert.rejects(f.inspect({ target: { kind: 'instance', name: 'browser-test' } }, controller.signal, fixturePeer(controller.signal)), /user-cancelled/)
   assert.equal(f.commands.filter(args => args[0] === 'run').length, 1)
   assert.equal(f.commands.filter(args => args[0] === 'rm').length, 1)
 })
@@ -295,12 +305,9 @@ test('驱动输出成功但进程失败时不能认定检查成功', async t => 
 })
 
 test('失败证据不保存 auth cookie、填写原值、镜像 Env 或请求 payload', async t => {
-  const f = await browserFixture(t)
-  await mkdir(join(f.root, '.hep/state/credentials'), { recursive: true })
-  bindPlatformEntry(f.root, 'http://platform.test/hep/')
-  await writeFile(join(f.root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
   const cookie = 'private-browser-cookie', fill = 'private-browser-fill'
-  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 303, headers: { 'set-cookie': `dsh-auth-fixture=${cookie}; HttpOnly` } }))
+  const f = await browserFixture(t, { browserGrant: target => ({ name: 'dsh-auth-fixture', value: cookie, url: target.origin, async revoke() {} }) })
+  bindPlatformEntry(f.root, 'http://platform.test/hep/')
   f.setDriver(async (_args, payload) => {
     assert.equal(JSON.parse(payload).auth_cookie.value, cookie)
     return { code: 125, stderr: `fixture error ${cookie} ${fill}` }
@@ -309,7 +316,7 @@ test('失败证据不保存 auth cookie、填写原值、镜像 Env 或请求 pa
   await failureEvidence(result, 'browser_startup', 'browser_startup')
   for (const name of ['host-result.json', 'process.json']) {
     const evidence = await readFile(join(result.evidence.path, name), 'utf8')
-    for (const secret of [cookie, fill, imageEnvironmentSecret, 'fixture-password', 'auth_cookie']) assert.ok(!evidence.includes(secret))
+    for (const secret of [cookie, fill, imageEnvironmentSecret, 'auth_cookie']) assert.ok(!evidence.includes(secret))
   }
 })
 
@@ -495,22 +502,16 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
   const root = await mkdtemp(join(tmpdir(), 'browser-driver-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const cookie = 'fixture-cookie-browser-not-for-evidence'
-  const server = createServer(async (req, res) => {
-    if (req.url === '/hep/login' && req.method === 'POST') {
-      let body = ''; for await (const chunk of req) body += chunk
-      const form = new URLSearchParams(body)
-      if (form.get('password') !== 'fixture-password') { res.writeHead(401); res.end(); return }
-      res.writeHead(303, { 'set-cookie': `dsh-auth-fixture=${cookie}; Path=/; HttpOnly; SameSite=Strict`, location: '/hep/' }); res.end(); return
-    }
+  let revocations = 0
+  const server = createServer((req, res) => {
     if (!req.headers.cookie?.includes(`dsh-auth-fixture=${cookie}`)) { res.writeHead(401); res.end('登录态缺失'); return }
     res.setHeader('content-type', 'text/html; charset=utf-8')
     res.end('<main class="harness-platform"><h1>浏览器验收</h1><input aria-label="测试输入"><button onclick="document.querySelector(\'p\').textContent=\'操作完成\'">核对</button><p>待执行</p><h2 style="width:50px;height:50px;margin:0">中</h2><h2 style="width:50px;height:50px;margin:0">文</h2></main>')
   })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   t.after(() => { server.closeAllConnections(); server.close() })
-  await mkdir(join(root, '.hep/state/credentials'), { recursive: true })
-  bindPlatformEntry(root, `http://127.0.0.1:${server.address().port}/hep/`)
-  await writeFile(join(root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
+  const origin = `http://127.0.0.1:${server.address().port}`
+  bindPlatformEntry(root, `${origin}/hep/`)
   const previous = { DSH_IMAGE_TAG: process.env.DSH_IMAGE_TAG, HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT }
   process.env.DSH_IMAGE_TAG = 'fixture-runtime-without-browser:offline'
   process.env.HARNESS_PROGRAM_ROOT = program
@@ -525,12 +526,16 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
   }
   const inspect = createBrowserInspector(root, runtimePlatform(root))
   const target = { kind: 'platform', page: 'home' }, signal = new AbortController().signal
-  const result = await inspect({ target, actions: [
+  const peer = fixturePeer(signal)
+  registerAuthenticatedUser(peer, () => 'test-owner', { issueBrowserGrant: destination => destination.origin === origin
+    ? { name: 'dsh-auth-fixture', value: cookie, url: origin, async revoke() { revocations++ } } : undefined })
+  const inspectPlatform = options => inspect({ target, ...options }, signal, peer)
+  const result = await inspectPlatform({ actions: [
     { action: 'fill', locator: { kind: 'label', value: '测试输入' }, value: 'fixture-input-value' },
     { action: 'press', locator: { kind: 'label', value: '测试输入' }, key: 'Tab' },
     { action: 'click', locator: { kind: 'role', value: 'button', name: '核对' } },
     { action: 'wait_for', text: '操作完成' },
-  ], screenshot: { scope: 'full_page' } }, signal)
+  ], screenshot: { scope: 'full_page' } })
   assert.equal(result.ok, true, result.error?.message)
   assert.ok(result._screenshot.bytes.length > 100)
   assert.match(await readFile(join(result.evidence.path, 'snapshot.txt'), 'utf8'), /操作完成/)
@@ -539,21 +544,22 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
   const trace = unzipSync(await readFile(join(result.evidence.path, 'trace.zip')))
   const metadata = Object.entries(trace).filter(([name]) => /\.(?:trace|network)$/.test(name)).map(([, bytes]) => strFromU8(bytes)).join('\n')
   assert.ok(!metadata.includes(cookie))
-  const element = await inspect({ target, screenshot: { scope: 'element', locator: { kind: 'role', value: 'heading', name: '浏览器验收' } } }, signal)
+  const element = await inspectPlatform({ screenshot: { scope: 'element', locator: { kind: 'role', value: 'heading', name: '浏览器验收' } } })
   assert.equal(element.ok, true)
   const glyphs = []
   for (const name of ['中', '文']) {
-    const glyph = await inspect({ target, screenshot: { scope: 'element', locator: { kind: 'role', value: 'heading', name, exact: true } } }, signal)
+    const glyph = await inspectPlatform({ screenshot: { scope: 'element', locator: { kind: 'role', value: 'heading', name, exact: true } } })
     assert.equal(glyph.ok, true)
     glyphs.push(glyph._screenshot.bytes)
   }
   assert.notDeepEqual(glyphs[0], glyphs[1], '中文应渲染不同字形，不能全部显示为缺字方框')
-  const failure = await inspect({ target, actions: [{ action: 'wait_for', text: '不存在的测试文本' }], timeout_ms: 8000 }, signal)
+  const failure = await inspectPlatform({ actions: [{ action: 'wait_for', text: '不存在的测试文本' }], timeout_ms: 8000 })
   await failureEvidence(failure, 'browser_deadline', 'action')
   assert.ok(['removed', 'already_removed'].includes(failure.cleanup_status))
   const name = `hep-browser-${failure.evidence.path.split('/').at(-1)}`
   const remaining = childProcess.spawnSync('docker', ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8' })
   assert.equal(remaining.status, 0, remaining.stderr)
   assert.equal(remaining.stdout.trim(), '', '本次超时容器已停止并清理')
+  assert.equal(revocations, 5)
   t.diagnostic(`真实浏览器成功调用分段（毫秒）${JSON.stringify(result.timings_ms)}；8 秒超时分段 ${JSON.stringify(failure.timings_ms)}；清理 ${failure.cleanup_status}`)
 })

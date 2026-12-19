@@ -10,10 +10,17 @@ import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { copyWorkspaceBusinessOutputs } from './business-build.mts'
 import { assertManagerWorkspaceHistory, isControlWorkingFile, managerWorkspaceMarker, managerWorkspaceRoot } from './manager-workspace-state.mts'
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
+import { contract, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 
-export function resolveFullInstallationTargets(options: { prefix?: string; dataRoot?: string } = {}, accountHome = installationHome()) {
+export function workspaceInstallDataPath(layoutVersion?: number) {
+  if (layoutVersion === undefined || layoutVersion === contract.schemaVersion) return bundlePaths.data
+  if (layoutVersion === contract.splitWorkspace.version) return contract.splitWorkspace.data
+  throw new Error('安装介质声明了不受支持的工作区目录合同')
+}
+
+export function resolveFullInstallationTargets(options: { prefix?: string; dataRoot?: string; directoryLayoutVersion?: number } = {}, accountHome = installationHome()) {
   const root = join(accountHome, 'hep-lab')
-  const prefix = join(root, bundlePaths.program), dataRoot = join(root, bundlePaths.data)
+  const prefix = join(root, bundlePaths.program), dataRoot = join(root, workspaceInstallDataPath(options.directoryLayoutVersion))
   for (const [option, actual, expected] of [['--prefix', options.prefix, prefix], ['--data-root', options.dataRoot, dataRoot]] as const) {
     if (actual !== undefined && (!isAbsolute(actual) || resolve(actual) !== expected)) throw new Error(`${option} 须为当前账户的规范安装路径：${expected}`)
   }
@@ -51,28 +58,45 @@ export function copyManagerState(source: string, target: string, purpose: 'packa
   restrictManagerCredentialPermissions(target)
 }
 
+function verifyPackagedControlWorkspace(target: string) {
+  assertManagerWorkspaceHistory(target)
+  const marker = lstatSync(join(target, managerWorkspaceRoot, managerWorkspaceMarker), { throwIfNoEntry: false })
+  if (marker && !marker.isFile()) throw new Error('manager-workspace/.manager-workspace 须为普通文件')
+}
+
+function workspacePackagingRoots(root: string, data: string) {
+  const binding = workspaceDirectoryLayout(root)
+  if (binding.version !== 3) return { business: join(dirname(data), 'business-agents') }
+  if (data !== join(root, binding.repositories.data)) throw new Error('数据快照来源与工作区目录合同不一致')
+  return { business: join(root, binding.repositories.business), directoryLayoutVersion: 3 as const }
+}
+
+type WorkspaceRepository = NonNullable<Manifest['workspace']>['repositories'][number]
+
+function workspaceSnapshotFilter(name: WorkspaceRepository['name'], root: string) {
+  if (name === 'business') return (file: string) => /^agents\/[^/]+\/(?:variants\/VAR-[A-Za-z0-9][A-Za-z0-9_-]{0,90}\/)?dsh\/(?:managed|presets|workspace)\//.test(file)
+  if (name === 'control') {
+    const legacy = !existsSync(join(root, '.hep/sources.json'))
+    return (file: string) => isControlWorkingFile(file) && (!isHepLabLocalFile(file)
+      || legacy && /^\.hep-lab\/(?:sources\.json|workspace\.lock\.yaml|(?:PLAN|VALIDATION|history)\.md|plans\/[^/].+)$/.test(file))
+  }
+}
+
 /** 在标准 hep-lab 工作区打包时，四个独立资产仓与控制仓一起交付。 */
 export function packWorkspace(program: string, data: string, staging: string, workingTree = false): Manifest['workspace'] {
   const root = dirname(program)
   if (!isHepLabRoot(root)) return undefined
-  const legacyLayout = !existsSync(join(root, '.hep/sources.json'))
-  const controlFile = (file: string) => isControlWorkingFile(file) &&
-    (!isHepLabLocalFile(file) || legacyLayout && /^\.hep-lab\/(?:sources\.json|workspace\.lock\.yaml|(?:PLAN|VALIDATION|history)\.md|plans\/[^/].+)$/.test(file))
-  const repositories: NonNullable<Manifest['workspace']>['repositories'] = []
+  const { business: businessRoot, directoryLayoutVersion } = workspacePackagingRoots(root, data)
+  const repositories: WorkspaceRepository[] = []
   for (const [name, source, path] of [
     ['control', root, '.'],
     ['manager-home', managerHomeSource(data), bundlePaths.managerHome],
-    ['business', join(dirname(data), 'business-agents'), bundlePaths.business],
+    ['business', businessRoot, bundlePaths.business],
   ] as const) {
     const target = join(staging, path)
     const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree,
-      name === 'business' ? file => /^agents\/[^/]+\/(?:variants\/VAR-[A-Za-z0-9][A-Za-z0-9_-]{0,90}\/)?dsh\/(?:managed|presets|workspace)\//.test(file) : undefined,
-      name === 'control' ? controlFile : undefined)
-    if (name === 'control') {
-      assertManagerWorkspaceHistory(target)
-      const marker = lstatSync(join(target, managerWorkspaceRoot, managerWorkspaceMarker), { throwIfNoEntry: false })
-      if (marker && !marker.isFile()) throw new Error('manager-workspace/.manager-workspace 须为普通文件')
-    }
+      workspaceSnapshotFilter(name, root))
+    if (name === 'control') verifyPackagedControlWorkspace(target)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') {
       copyManagerState(source, target, 'package')
@@ -81,27 +105,41 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     if (name === 'business') copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging)
     repositories.push({ name, source, path, ...repository })
   }
-  packWorkspaceBusinessArtifacts(staging, data, join(dirname(data), 'business-agents'))
-  return { sourceRoot: root, repositories }
+  packWorkspaceBusinessArtifacts(staging, data, businessRoot)
+  return { sourceRoot: root, repositories, ...(directoryLayoutVersion && { directoryLayoutVersion }) }
 }
 
 export function workspaceTargets(manifest: Manifest, prefix: string, dataRoot: string): { root: string; managerHome: string; business: string } | undefined {
   if (!manifest.workspace) return undefined
   const root = dirname(resolve(prefix))
   if (basename(resolve(prefix)) !== bundlePaths.program) throw new Error(`五仓包的程序目录须为 ${bundlePaths.program}`)
-  if (resolve(dataRoot) !== join(root, bundlePaths.data)) {
-    throw new Error('五仓包的数据目录须为程序同级的 manager-workspace/harness-engineering-platform-data')
+  const dataPath = workspaceInstallDataPath(manifest.workspace.directoryLayoutVersion)
+  if (resolve(dataRoot) !== join(root, dataPath)) {
+    throw new Error(`五仓包的数据目录须符合安装介质声明的 ${dataPath}`)
   }
   return { root, managerHome: join(root, bundlePaths.managerHome), business: join(root, bundlePaths.business) }
 }
 
 export function assertFullOfflineManifest(manifest: Manifest) {
+  workspaceInstallDataPath(manifest.workspace?.directoryLayoutVersion)
   const declared = manifest.workspace?.repositories
   const names = [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]] as const
   if (!manifest.data || !manifest.source?.programOrigin || !manifest.source?.dataOrigin || !Array.isArray(declared)
     || declared.length !== names.length || !names.every(([name, path]) => declared.some(item => item.name === name && item.path === path && typeof item.origin === 'string' && item.origin))) {
     throw new Error('完整离线安装介质必须按工作区路径声明五个独立仓及完整数据快照')
   }
+}
+
+function alignSplitAssistantScope(dataRoot: string) {
+  const scopePath = join(dataRoot, 'config/assistant-workspace.json')
+  const scope = JSON.parse(readFileSync(scopePath, 'utf8'))
+  if (scope?.schemaVersion !== 1 || scope.defaultRepositoryId !== 'manager-workspace' || !Array.isArray(scope.excludedRepositoryIds)) {
+    throw new Error('分离数据根需要有效的管理助手工作区合同')
+  }
+  scope.workspaceRoot = '../manager-workspace'
+  scope.allowedRepositoryIds = ['business-agents']
+  scope.excludedRepositoryIds = [...new Set([...scope.excludedRepositoryIds, 'data'])]
+  writeFileSync(scopePath, JSON.stringify(scope, null, 2) + '\n')
 }
 
 /** 保留现场配置，并对齐随包恢复的业务仓路径与本地分支。 */
@@ -114,8 +152,10 @@ export function alignBusinessRepository(manifest: Manifest, prefix: string, data
   if (!Array.isArray(config.repositories)) throw new Error(`${file} 的 repositories 必须为数组`)
   let entry = config.repositories.find((item: { id: string }) => item.id === 'business-agents')
   if (!entry) config.repositories.push(entry = { id: 'business-agents', url: business.origin })
-  Object.assign(entry, { path: relative(dataRoot, workspace.business), ref: 'main' })
+  const ref = business.branch === null ? business.commit : business.branch ?? 'main'
+  Object.assign(entry, { path: relative(dataRoot, workspace.business), ref })
   delete entry.commit
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
+  if (manifest.workspace?.directoryLayoutVersion === 3) alignSplitAssistantScope(dataRoot)
 }

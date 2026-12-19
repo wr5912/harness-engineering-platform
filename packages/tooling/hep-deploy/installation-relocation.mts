@@ -1,5 +1,5 @@
-import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, renameSync, rmSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { relocatePostgresWorkspace } from '@harness-engineering-platform/hep-persistence-postgres/workspace-relocation'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { workspaceLocator } from '../../host/hep-context/contracts/paths.ts'
@@ -9,6 +9,23 @@ import { loadPostgresProjections } from './postgres-projection-entry.mts'
 import { assertRelocationMountOwnership, discoverDocker, recreateRegisteredDocker, stopDocker, verifyRelocatedDocker } from './installation-docker.mts'
 import type { InstallationLocation } from './installation-files.mts'
 import { detachInstallationHostPaths, discoverHost, relocatedInstallationHostPaths, restoreHost } from './installation-host.mts'
+import { createWorkspaceOperation } from '../../host/hep-context/contracts/paths.ts'
+
+type PostgresState = NonNullable<ReturnType<typeof postgresInstallationProvider.discover>>
+type PostgresBackup = Awaited<ReturnType<typeof postgresInstallationProvider.backup>>
+
+async function restoreSourcePostgres(source: InstallationLocation, postgres: PostgresState | undefined,
+  checkpoint: { backup: PostgresBackup; directory: string } | undefined) {
+  if (!postgres) return
+  if (!checkpoint) return postgresInstallationProvider.start(source, postgres)
+  const local = corePostgresPaths(source.dataRoot)
+  postgresInstallationProvider.verify?.(source, postgres, checkpoint.backup, checkpoint.directory)
+  const { restoreAuthoritativePostgres } = await loadPostgresProjections(source.prefix, true)
+  startCorePostgres(local)
+  await restoreAuthoritativePostgres(source.prefix, source.dataRoot, local.adminUrlFile,
+    join(checkpoint.directory, checkpoint.backup.file), corePostgresImage(local), true)
+  if (!postgres.running) stopCorePostgres(local)
+}
 
 async function inspectRelocationSource(source: InstallationLocation, target: InstallationLocation) {
   const host = discoverHost(source)
@@ -40,7 +57,8 @@ export async function prepareInstallationRelocation(source: InstallationLocation
   let databaseMoved = false
   let databaseStartAttempted = false
   let databaseScratch: string | undefined
-  let databaseBackup: Awaited<ReturnType<typeof postgresInstallationProvider.backup>> | undefined
+  let sourceDirectory = source.roots[0].path
+  let databaseBackup: PostgresBackup | undefined
 
   return {
     unitEnabled: Boolean(targetHost.unit?.enabled),
@@ -49,11 +67,15 @@ export async function prepareInstallationRelocation(source: InstallationLocation
       detached = true
       stopDocker(docker)
       if (postgres) {
-        databaseScratch = mkdtempSync(join(dirname(source.roots[0].path), '.hep-db-relocation-'))
+        databaseScratch = createWorkspaceOperation(sourceDirectory, 'postgres-relocation')
         databaseBackup = await postgresInstallationProvider.backup(source, postgres, databaseScratch)
         stopCorePostgres(corePostgresPaths(source.dataRoot))
       }
       detachInstallationHostPaths(source, host)
+    },
+    sourceDirectoryMoved(path: string) {
+      if (databaseScratch) databaseScratch = join(path, relative(sourceDirectory, databaseScratch))
+      sourceDirectory = path
     },
     async attach() {
       if (postgres) {
@@ -89,15 +111,9 @@ export async function prepareInstallationRelocation(source: InstallationLocation
     },
     async restoreSource(installationStarted: boolean) {
       if (!detached) return
-      if (postgres && databaseBackup && databaseScratch && installationStarted) {
-        const local = corePostgresPaths(source.dataRoot)
-        postgresInstallationProvider.verify?.(source, postgres, databaseBackup, databaseScratch)
-        const { restoreAuthoritativePostgres } = await loadPostgresProjections(source.prefix, true)
-        startCorePostgres(local)
-        await restoreAuthoritativePostgres(source.prefix, source.dataRoot, local.adminUrlFile,
-          join(databaseScratch, databaseBackup.file), corePostgresImage(local), true)
-        if (!postgres.running) stopCorePostgres(local)
-      } else if (postgres) await postgresInstallationProvider.start(source, postgres)
+      const database = installationStarted && databaseBackup && databaseScratch
+        ? { backup: databaseBackup, directory: databaseScratch } : undefined
+      await restoreSourcePostgres(source, postgres, database)
       restoreHost(source, { unit: host.unit, links: host.links, firewall: [] })
       recreateRegisteredDocker(source, docker)
     },

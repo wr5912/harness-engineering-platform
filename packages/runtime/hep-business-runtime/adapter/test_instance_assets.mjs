@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { createWorkspaceOperation } from '../../../host/hep-context/contracts/paths.ts'
 import { appliedFiles, assetStatus, digest, evaluationInstance, generationDigest, sourceAssets, verifyFiles } from './instance-assets.ts'
 import { businessSourceDigest } from './business.ts'
 import { managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-instance-assets-'))
+  const root = createWorkspaceOperation(resolve(import.meta.dirname, '../../../..'), 'test-instance-assets')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (name, content = name) => {
     const file = join(root, name)
@@ -462,6 +462,7 @@ test('大型依赖清单只参与差异核对，不放大实例状态响应', t 
 
 test('跨进程状态检查复用派生缓存，CAS 与 source 绕过缓存，缓存损坏可重建', t => {
   const { root, put, contract, manifest, source } = fixture(t)
+  contract.asset_root = root
   const inspect = (operation = 'status', extra = {}) => {
     const result = spawnSync(process.execPath, [new URL('./instance-assets.mts', import.meta.url).pathname, operation], {
       input: JSON.stringify({ contract, manifest, directory: root, state: 'running', ...extra }), encoding: 'utf8',

@@ -110,7 +110,7 @@ async function disposeMountedServers(servers: MountedServers) {
 type CurrentGroup = Parameters<GroupTransportRegistration>[2]
 type PublicPath = (path: string) => string
 type Warn = (message: string, error: unknown) => void
-type WithToolContext = (execution: any, task: () => Promise<any>) => Promise<any>
+type WithToolContext = (execution: any, task: (signal?: AbortSignal) => Promise<any>) => Promise<any>
 
 function warnFor(ctx: any): Warn {
   return (message, error) => {
@@ -223,12 +223,12 @@ function sessionManager(config: any, { currentGroup, groupConnection }: GroupBin
         ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } }
     },
     async callGroupTool(id: string, version: GroupVersion, name: string, args: any, meta: Record<string, unknown> | undefined, exec: any) {
-      return withToolContext(exec, async () => {
+      return withToolContext(exec, async signal => {
         const target = currentGroup(id)
-        if (!target) return callManagedTool({ ...groupConnection(id), platformSignal: exec?.signal }, name, args, meta)
+        if (!target) return callManagedTool({ ...groupConnection(id), platformSignal: signal }, name, args, meta)
         const request = { params: { _meta: meta } }
         assertGroupTarget(target, () => currentGroup(id), version, request)
-        const response = await callSelectedTool(target, version, name, args, meta, exec?.signal,
+        const response = await callSelectedTool(target, version, name, args, meta, signal,
           () => assertGroupTarget(target, () => currentGroup(id), version, request))
         assertGroupTarget(target, () => currentGroup(id), version, request)
         return response
@@ -265,8 +265,8 @@ function trackRegistration(counts: RegistrationCounts, id: string, notify: (pres
 function registerScopeResources(mount: ServerMount, scope: any, id: string, currentServer: () => any) {
   const { config, registeredResourceServers, withToolContext } = mount
   scope.ctx.inject(['mcpResources'], (inner: any) => {
-    inner.mcpResources.register(id, { request: (request: any, execution: any) => withToolContext(execution, async () => {
-      const active = { ...currentServer(), platformSignal: execution.signal }
+    inner.mcpResources.register(id, { request: (request: any, execution: any) => withToolContext(execution, async signal => {
+      const active = { ...currentServer(), platformSignal: signal }
       active.platformAssertCurrent?.()
       if (config.resourceServerEnabled?.(active) === false) throw new Error('当前 MCP 连接只发布工具')
       let result: any
@@ -285,8 +285,8 @@ function registerScopeTool(mount: ServerMount, scope: any, server: any, tool: an
   const { config, registeredTools, withToolContext } = mount
   const publicName = publicToolName(serverName(server), tool.name)
   let fixed = discoveredCompositionBinding(server, tool)
-  const call = (args: any, execution: any) => withToolContext(execution, async () => {
-    const active = { ...currentServer(), platformSignal: execution.signal }
+  const call = (args: any, execution: any) => withToolContext(execution, async authorized => {
+    const active = { ...currentServer(), platformSignal: authorized }
     const binding = fixed?.harness
     const reply = await callManagedTool(active, tool.name, args, fixed)
     if (!binding?.contractDigest || binding.draft || !reply.isError
@@ -485,7 +485,7 @@ function registerSdkPublishedRead(ctx: any, currentGroup: CurrentGroup,
 
 export function apply(ctx: any, config: any, registerTransport?: GroupTransportRegistration): void {
   const publicPath: PublicPath = path => ctx.webServer.publicPath?.(path) ?? path
-  const withToolContext: WithToolContext = (execution, task) => config.withToolContext ? config.withToolContext(execution, task) : task()
+  const withToolContext: WithToolContext = (execution, task) => config.withToolContext ? config.withToolContext(execution, task) : task(execution?.signal)
   const warn = warnFor(ctx)
   const registeredTools: RegistrationCounts = new Map()
   const bindings = createGroupBindings(ctx, config, publicPath, Boolean(registerTransport))

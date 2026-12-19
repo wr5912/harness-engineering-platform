@@ -22,6 +22,4 @@ export function managerHomeSource(dataRoot: string, environment = process.env): 
   return path
 }
 
-export function managerHome(dataRoot: string, environment = process.env): string {
-  return managerHomeSource(dataRoot, environment)
-}
+export { managerHomeSource as managerHome }

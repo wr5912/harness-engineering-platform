@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { appliedPlatformPath, readAppliedPlatform } from './applied-platform.ts'
 import { defaultProgramRoot, expandUserPath, sourceCatalogPath } from './paths.ts'
 import { readStrictJson } from './strict-json.ts'
+import { splitWorkspaceForData } from './directory-layout.ts'
 
 const workspacePattern = /^workspace-[a-zA-Z0-9-]+$/
 
@@ -69,6 +70,8 @@ export function workspaceConfigPath(assetRoot: string, name: string): string {
 }
 
 export function declaredBusinessAgentsRoot(assetRoot: string): string | undefined {
+  const split = splitWorkspaceForData(assetRoot)
+  if (split) return split.business
   const explicit = process.env.HARNESS_BUSINESS_AGENTS_ROOT
   if (explicit) return resolve(expandUserPath(explicit))
   const applied = appliedPlatform(assetRoot)
@@ -104,6 +107,8 @@ export interface AssistantWorkspaceScope {
 
 export function managerWorkspaceRoot(assetRoot: string): string {
   const root = resolve(assetRoot)
+  const split = splitWorkspaceForData(root)
+  if (split) return split.manager
   const applied = appliedPlatform(root)
   if (applied) return applied.managerRoot
   const explicit = process.env.HARNESS_MANAGER_WORKSPACE_ROOT
@@ -121,9 +126,10 @@ function repositoryIds(value: unknown): value is string[] {
     && value.every(id => typeof id === 'string' && /^[a-z][a-z0-9-]*$/.test(id))
 }
 
-function validRepositorySelection(allowed: unknown, excluded: unknown): boolean {
+function validRepositorySelection(allowed: unknown, excluded: unknown, split: boolean): boolean {
   return repositoryIds(allowed) && repositoryIds(excluded)
-    && allowed.length === 2 && allowed.includes('data') && allowed.includes('business-agents')
+    && allowed.includes('business-agents') && (split ? allowed.length === 1 && excluded.includes('data')
+      : allowed.length === 2 && allowed.includes('data'))
     && excluded.includes('harness-engineering-platform') && excluded.includes('platform-manager-dsh-home')
     && !excluded.some(id => allowed.includes(id))
 }
@@ -146,42 +152,56 @@ function assertManagerDirectories(dataRoot: string, managerRoot: string, busines
   if (dirname(businessRoot) !== managerRoot) throw new Error('业务仓库必须直接位于管理助手工作区中')
 }
 
-export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceScope {
-  const root = resolve(assetRoot)
-  const path = join(root, 'config/assistant-workspace.json')
-  const fallback = {
+function defaultWorkspaceScope(root: string, split: boolean) {
+  const nested = basename(dirname(root)) === 'manager-workspace'
+  return {
     schemaVersion: 1,
     kind: 'platform-assistant-business-workspace',
-    defaultRepositoryId: basename(dirname(root)) === 'manager-workspace' ? 'manager-workspace' : 'data',
-    allowedRepositoryIds: ['data', 'business-agents'],
+    defaultRepositoryId: split || nested ? 'manager-workspace' : 'data',
+    allowedRepositoryIds: split ? ['business-agents'] : ['data', 'business-agents'],
     businessRepositoryId: 'business-agents',
-    excludedRepositoryIds: ['harness-engineering-platform', 'platform-manager-dsh-home'],
+    excludedRepositoryIds: [...(split ? ['data'] : []), 'harness-engineering-platform', 'platform-manager-dsh-home'],
     roles: {
       data: 'business-runtime-and-history',
       'business-agents': 'business-definition-acceptance-and-harness',
       'harness-engineering-platform': 'tool-source-only',
       'platform-manager-dsh-home': 'runtime-identity-only',
     },
-    workspaceRoot: basename(dirname(root)) === 'manager-workspace' ? '..' : '.',
+    workspaceRoot: split ? '../manager-workspace' : nested ? '..' : '.',
   }
+}
+
+function readWorkspaceScope(root: string, path: string, fallback: ReturnType<typeof defaultWorkspaceScope>) {
   const applied = appliedPlatform(root)
-  let value: any = applied ? applied.assistantWorkspace : fallback
-  if (!applied && existsSync(path)) {
-    try { value = JSON.parse(readFileSync(path, 'utf8')) }
-    catch { throw new Error(`管理助手业务工作区契约不是有效 JSON：${path}`) }
-  }
+  if (applied) return applied.assistantWorkspace
+  if (!existsSync(path)) return fallback
+  try { return JSON.parse(readFileSync(path, 'utf8')) }
+  catch { throw new Error(`管理助手业务工作区契约不是有效 JSON：${path}`) }
+}
+
+function validManagerLocation(value: any, root: string, managerRoot: string, split: boolean) {
   const managerMode = value?.defaultRepositoryId === 'manager-workspace'
   const configuredWorkspaceRoot = value?.workspaceRoot ?? (managerMode ? '..' : '.')
+  if (typeof configuredWorkspaceRoot !== 'string' || isAbsolute(configuredWorkspaceRoot)) return false
+  if (split) return managerMode && configuredWorkspaceRoot === '../manager-workspace'
+  return !managerMode || configuredWorkspaceRoot === '..' && basename(managerRoot) === 'manager-workspace' && dirname(root) === managerRoot
+}
+
+export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceScope {
+  const root = resolve(assetRoot)
+  const split = Boolean(splitWorkspaceForData(root))
+  const path = join(root, 'config/assistant-workspace.json')
+  const fallback = defaultWorkspaceScope(root, split)
+  const value = readWorkspaceScope(root, path, fallback)
   const managerRoot = managerWorkspaceRoot(root)
   if (value?.schemaVersion !== 1 || value.kind !== fallback.kind || !['manager-workspace', 'data'].includes(value.defaultRepositoryId)
-    || value.businessRepositoryId !== 'business-agents' || !validRepositorySelection(value.allowedRepositoryIds, value.excludedRepositoryIds)
-    || typeof configuredWorkspaceRoot !== 'string' || isAbsolute(configuredWorkspaceRoot)
-    || managerMode && (configuredWorkspaceRoot !== '..' || basename(managerRoot) !== 'manager-workspace' || dirname(root) !== managerRoot)
+    || value.businessRepositoryId !== 'business-agents' || !validRepositorySelection(value.allowedRepositoryIds, value.excludedRepositoryIds, split)
+    || !validManagerLocation(value, root, managerRoot, split)
     || !validRepositoryRoles(value.roles)) {
     throw new Error(`管理助手业务工作区契约无效：${path}`)
   }
   const businessRoot = businessAgentsRoot(root)
-  if (managerMode) assertManagerDirectories(root, managerRoot, businessRoot)
+  if (value.defaultRepositoryId === 'manager-workspace') assertManagerDirectories(root, managerRoot, businessRoot)
   return {
     schema_version: 1,
     kind: value.kind,
@@ -192,6 +212,17 @@ export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceSc
     roles: { ...value.roles },
     manager_workspace_root: managerRoot,
     roots: { data: root, business_agents: businessRoot },
+  }
+}
+
+export function managementCwdCanWrite(assetRoot: string, cwd: string | undefined): boolean {
+  const split = splitWorkspaceForData(assetRoot)
+  return !split || cwd === split.manager || cwd === split.business
+}
+
+export function requireWritableManagementCwd(assetRoot: string, cwd: string | undefined) {
+  if (!managementCwdCanWrite(assetRoot, cwd)) {
+    throw Object.assign(new Error('该工作目录下的管理会话仅供读取，请在当前管理工作区创建会话'), { code: 'forbidden' })
   }
 }
 

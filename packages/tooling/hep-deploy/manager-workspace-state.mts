@@ -4,13 +4,14 @@ import { basename, dirname, join } from 'node:path'
 import { digestManagerTaskFile, isManagerTaskId, managerTaskActivityFile, managerTaskDirectory, managerTasksRelativePath,
   readManagerTaskActivity, withManagerTaskLock } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { run } from './fsutil.mts'
 
-export const managerWorkspaceRoot = dirname(bundlePaths.data)
+export const managerWorkspaceRoot = dirname(bundlePaths.business)
 export const managerWorkspaceMarker = '.manager-workspace'
 const markerPath = `${managerWorkspaceRoot}/${managerWorkspaceMarker}`
-const repositoryNames = new Set([basename(bundlePaths.data), basename(bundlePaths.business)])
+const archiveRepositories = new Set([basename(bundlePaths.data), basename(bundlePaths.business)])
 type ManagerTaskState = { count: number; sha256: string }
 
 export function isControlWorkingFile(path: string): boolean {
@@ -46,14 +47,20 @@ export function assertManagerWorkspaceHistory(root: string): void {
 /** 随包仅携带项目标记及两个独立仓。现场本地状态仅允许原生任务目录。 */
 function assertContainer(root: string, live: boolean): void {
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error('manager-workspace 须为真实目录')
+  const repositories = live ? liveRepositoryNames(root) : archiveRepositories
   for (const name of readdirSync(root)) {
     const stat = lstatSync(join(root, name))
     if (name === managerWorkspaceMarker && stat.isFile()) continue
-    if (repositoryNames.has(name) && stat.isDirectory()) continue
+    if (repositories.has(name) && stat.isDirectory()) continue
     if (live && name === managerTasksRelativePath && stat.isDirectory()) continue
     const message = live ? '现场存在无法自动保留的管理工作区条目，未更新' : '安装包管理工作区含有越界条目'
     throw new Error(`${message}：${JSON.stringify(`${managerWorkspaceRoot}/${name}`)}`)
   }
+}
+
+function liveRepositoryNames(root: string) {
+  const layout = workspaceDirectoryLayout(dirname(root))
+  return new Set(Object.values(layout.repositories).filter(path => dirname(path) === managerWorkspaceRoot).map(path => basename(path)))
 }
 
 export function assertBundledManagerWorkspace(root: string): void {

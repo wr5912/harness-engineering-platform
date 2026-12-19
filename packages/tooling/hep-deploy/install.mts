@@ -9,7 +9,7 @@ import { copyTree, run, safeRelative } from './fsutil.mts'
 import { readManifest } from './manifest.mts'
 import { rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
-import { dockerAvailable, findAvailableImage, loadImageArchive } from './image.mts'
+import { dockerAvailable, installImageArchive } from './image.mts'
 import { retainBundledPlatformArchive } from './runtime-image-archive.mts'
 import { inspectDataRoot } from './data.mts'
 import { restoreRepository } from './repository.mts'
@@ -32,6 +32,8 @@ import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from 
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
 import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './manager-workspace-state.mts'
 import type { FreshDatabaseReport } from './fresh-database.mts'
+import { verifyPluginReleaseMedia } from '../../host/hep-context/contracts/plugin-release-media.ts'
+import { retainPluginReleaseMedia } from './plugin-release-media.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -73,6 +75,7 @@ export interface InstallReport {
   sensitive: boolean
   backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string; database?: string }
   repositories?: Array<{ path: string; declared?: string; actual: string }>
+  pluginRelease?: string
 }
 
 function instanceNames(dataRoot: string): string[] {
@@ -101,6 +104,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const prefix = resolve(options.prefix)
   const dataRoot = resolve(options.dataRoot)
   const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
+  verifyPluginReleaseMedia(join(bundleRoot, bundlePaths.offline), manifest.pluginMedia)
   const deployLayout = programDeployLayout(join(bundleRoot, bundlePaths.program), true)
   const deployDirectory = deployLayout ? deployToolDirectory : legacyDeployToolDirectory
   if (manifest.package.deployLayout !== deployLayout
@@ -153,249 +157,406 @@ export function inspectBundle(options: InstallOptions, updating = false) {
 
 export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {
   const locator = workspaceLocator()
-  atomicWrite(userHome(), locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome }, null, 2) + '\n', 0o600)
+  atomicWrite(dirname(locator), locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome }, null, 2) + '\n', 0o600)
+}
+
+function ensureInstallDocker(bundleRoot: string, deployPath: string) {
+  let composeAvailable = false
+  const bootstrap = join(deployPath, 'bootstrap-docker.sh')
+  try {
+    run('bash', [bootstrap, '--check-compose'])
+    composeAvailable = true
+  } catch { /* 由随包宿主资源补齐。 */ }
+  const resources = join(bundleRoot, bundlePaths.hostResources)
+  if ((!dockerAvailable() || !composeAvailable) && existsSync(resources)) {
+    console.error('install: 正在使用随包资源准备 Docker 与 Compose')
+    const result = spawnSync('bash', [bootstrap, resources], { stdio: 'inherit' })
+    if (result.status !== 0) throw Error(`Docker 离线准备失败（退出码 ${result.status}），请核对包内 host-resources 和目标系统`)
+  }
+  if (!dockerAvailable()) throw Error('Docker 不可用。请启动 Docker 后重试，或显式使用 --skip-image')
+}
+
+type BundleInspection = ReturnType<typeof inspectBundle>
+type InstallWorkspace = ReturnType<typeof workspaceTargets>
+type PathMapping = { from: string; to: string }
+type InstallContext = BundleInspection & {
+  options: InstallOptions
+  bundleRoot: string
+  workspace: InstallWorkspace
+  previousMappings: PathMapping[]
+}
+
+function installBundledRuntime({ bundleRoot, manifest, report, deployDirectory }: InstallContext,
+  runtime: ReturnType<typeof installRuntime>, entry: NonNullable<BundleInspection['manifest']['image']>, selectDefault: boolean) {
+  const { prefix, dataRoot, warnings } = report
+  console.error('install: 正在导入或复用随包标准 Runtime 镜像')
+  ensureInstallDocker(bundleRoot, join(prefix, deployDirectory))
+  const archive = join(bundleRoot, safeRelative(entry.archive))
+  const { info, existing } = installImageArchive(archive, entry)
+  retainBundledPlatformArchive(dataRoot, archive, entry, manifest.files)
+  const tag = info.repoTags?.find(tag => tag === entry.tag) ?? info.repoTags?.[0] ?? info.id
+  if (entry.tag && tag !== entry.tag) warnings.push(`清单镜像标签 ${entry.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
+  report.image = { tag, id: info.id, loaded: !existing, ...(existing ? { reused: true } : {}) }
+  if (existing) warnings.push('复用主机上现有的所选 Runtime 镜像；未重复导入归档')
+  if (selectDefault) {
+    console.error('install: 正在将随包实际镜像设为新部署的默认 Runtime')
+    const selection = JSON.parse(run(runtime.node, [join(prefix, deployDirectory, 'cli.mts'), 'runtime-image-select',
+      '--program-root', prefix, '--data-root', dataRoot, '--image', info.id,
+      ...(['amd64', 'arm64'].includes(info.arch ?? '') ? ['--arch', info.arch!] : []), '--json'], { env: runtime.env }))
+    warnings.push(...(selection.warnings ?? []))
+    report.image.selected = true
+  }
+}
+
+function installBundleImages(context: InstallContext, runtime: ReturnType<typeof installRuntime>) {
+  const { bundleRoot, manifest, report, options } = context
+  const { prefix, warnings } = report
+  const skipImage = options.skipImage
+  let postgresImage: string | undefined
+  if (manifest.image && !skipImage) {
+    installBundledRuntime(context, runtime, manifest.image, !options.preserveFrom)
+  } else if (manifest.image && skipImage) {
+    warnings.push('按要求跳过镜像导入')
+  }
+  if (manifest.browserTools && !skipImage) {
+    report.browserTools = installBrowserTools(bundleRoot, prefix, manifest.package.arch, manifest.browserTools)
+  }
+  if (manifest.postgres && !skipImage) {
+    const entry = manifest.postgres
+    if (!entry.id || entry.arch !== manifest.package.arch || !/^sha256:[a-f0-9]{64}$/.test(entry.id)) {
+      throw new Error('PostgreSQL 镜像清单缺少与安装包架构一致的身份')
+    }
+    const archive = join(bundleRoot, safeRelative(entry.archive))
+    const { info: image } = installImageArchive(archive, entry)
+    if (image.id !== entry.id || image.arch !== entry.arch) throw new Error('PostgreSQL 离线镜像身份与清单不符')
+    postgresImage = image.id
+  }
+  return postgresImage
+}
+
+function copyDeploymentSources({ workspace, bundleRoot, manifest, report }: InstallContext) {
+  const { prefix, dataRoot } = report
+  console.error('install: 正在安装程序、工作区和配置')
+  if (workspace) {
+    const sourceData = join(bundleRoot, bundlePaths.data)
+    const split = dataRoot !== join(workspace.root, bundlePaths.data)
+    copyTree(bundleRoot, workspace.root, source => source !== join(bundleRoot, bundlePaths.install) && !(split && source === sourceData))
+    if (split) copyTree(sourceData, dataRoot)
+    for (const path of [prefix, dataRoot, workspace.managerHome, workspace.business]) {
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`完整工作区缺少真实仓目录：${path}`)
+      assertRealInstallationDirectory(path)
+    }
+  } else {
+    copyTree(join(bundleRoot, bundlePaths.program), prefix)
+    if (manifest.data) copyTree(join(bundleRoot, bundlePaths.data), dataRoot)
+  }
+}
+
+function rewriteBundledPaths({ manifest, report, workspace }: InstallContext) {
+  const { prefix, dataRoot, warnings } = report
+  const source = manifest.source
+  if (source.programRoot === prefix && source.dataRoot === dataRoot && source.home === userHome() && !source.managerDshHome) return
+  const mappings = [{ from: source.home, to: userHome() }]
+  if (source.programRoot) mappings.push({ from: source.programRoot, to: prefix })
+  if (source.dataRoot) mappings.push({ from: source.dataRoot, to: dataRoot })
+  if (source.managerDshHome) mappings.push({ from: source.managerDshHome, to: workspace?.managerHome ?? managerHome(dataRoot) })
+  if (workspace && manifest.workspace) mappings.push({ from: manifest.workspace.sourceRoot, to: workspace.root })
+  const changedMappings = mappings.filter(mapping => mapping.from !== mapping.to)
+  const rewritten = rewriteKnownPaths(dataRoot, mappings)
+  report.rewritten = rewritten.changed
+  report.oldReferences = rewritten.oldReferences
+  const remaining = scanKnownOldPaths(dataRoot, changedMappings.map(mapping => mapping.from), mappings.map(mapping => mapping.to))
+  if (remaining.length) warnings.push(`数据根保留 ${remaining.length} 处旧来源路径；使用当前配置继续安装`)
+  report.oldReferences.push(...remaining)
+}
+
+function prepareBundledData({ options, manifest, report, managedRuntimeBundles, frozenCompositions }: InstallContext) {
+  const { prefix, dataRoot, warnings } = report
+  let dataCheck: ReturnType<typeof inspectDataRoot> | undefined
+  if (manifest.data) {
+    restoreManagedRuntimeLinks(dataRoot, managedRuntimeBundles)
+    restoreFrozenCompositions(dataRoot, frozenCompositions)
+    initializeDeploymentInstanceState(dataRoot)
+    dataCheck = inspectDataRoot(dataRoot)
+    if (dataCheck.workspaceId && !options.preserveFrom) {
+      const workspacePath = join(dataRoot, 'workspace.json')
+      const descriptor = JSON.parse(readFileSync(workspacePath, 'utf8'))
+      descriptor.id = dataCheck.workspaceId = `workspace-${randomUUID()}`
+      descriptor.legacyRoots = []
+      const mode = statSync(workspacePath).mode & 0o777
+      atomicWrite(dataRoot, workspacePath, JSON.stringify(descriptor, null, 2) + '\n', mode)
+    }
+    if (dataCheck.missing.length) warnings.push(`数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
+  }
+  return dataCheck
+}
+
+function restorePreservedState({ options, manifest, report, bundleRoot, previousMappings }: InstallContext) {
+  const { prefix, dataRoot } = report
+  const source = options.preserveFrom
+  if (!source) return
+  // 现场运行数据随目标安装恢复，业务资产采用包内快照。
+  const previousState = workspaceLocalPath(source.prefix)
+  if (existsSync(previousState)) {
+    const targetState = workspaceLocalPath(prefix)
+    rmSync(targetState, { recursive: true, force: true })
+    const generated = new Set(['installation.json', 'applied-platform.json', 'applied-components.json', 'component-updates', 'sdk-control']
+      .map(name => join(previousState, name)))
+    copyTree(previousState, targetState, path => !generated.has(path))
+  }
+  copyDataState(source.dataRoot, dataRoot)
+  if (manifest.runtime.knowledge?.path === `${bundlePaths.data}/${platformKnowledgeDirectory}/index.json`) {
+    const destination = join(dataRoot, platformKnowledgeDirectory)
+    rmSync(destination, { recursive: true, force: true })
+    copyTree(join(bundleRoot, bundlePaths.data, platformKnowledgeDirectory), destination)
+  }
+  report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings).changed)
+  const workspacePath = join(dataRoot, 'workspace.json')
+  const workspaceIdentity = JSON.parse(readFileSync(workspacePath, 'utf8'))
+  const previous = JSON.parse(readFileSync(join(source.dataRoot, 'workspace.json'), 'utf8'))
+  workspaceIdentity.id = previous.id
+  workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? []),
+    ...(options.previousPaths ? [options.previousPaths.dataRoot] : [])])].filter(path => path !== dataRoot)
+  writeFileSync(workspacePath, JSON.stringify(workspaceIdentity, null, 2) + '\n')
+}
+
+function initializeInstallData({ bundleRoot, manifest, frozenCompositions, report, options }: InstallContext) {
+  const { dataRoot } = report
+  retainFrozenCompositionSources(dataRoot, frozenCompositions)
+  const pluginRelease = retainPluginReleaseMedia(bundleRoot, dataRoot, manifest.pluginMedia)
+  if (pluginRelease) report.pluginRelease = pluginRelease
+  for (const extension of manifest.extensions ?? []) {
+    const output = safeRelative(extension.output)
+    if (!['.hep/state/build-cache/', '.hep/state/mcp/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
+    // 现场状态恢复会排除旧缓存，随后放回本包携带的扩展制品。
+    copyTree(join(bundleRoot, bundlePaths.data, output), join(dataRoot, output))
+  }
+  if ((manifest.data || options.gatewayPort !== undefined) && initializeBusinessAccess(dataRoot, options.gatewayPort)) {
+    report.rewritten.push(join(dataRoot, 'config', 'business-access.json'))
+  }
+  // 包内不含打包机的本地凭据；在现场状态恢复后补齐首次登录账号。
+  initializeLocalAccount(dataRoot)
+  report.pendingInstances = instanceNames(dataRoot)
+}
+
+function installRuntimeTools({ bundleRoot, manifest, report, workspace }: InstallContext) {
+  const { prefix, dataRoot, warnings } = report
+  console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
+  const runtime = installRuntime(bundleRoot, prefix, dataRoot)
+  mkdirSync(workspaceLocalPath(prefix), { recursive: true })
+  atomicWrite(prefix, workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest) + '\n', 0o600)
+  report.runtime = runtime.versions
+  warnings.push(...runtime.warnings)
+
+  const { env } = runtime
+  if (workspace) env.HARNESS_BUSINESS_AGENTS_ROOT = workspace.business
+  return runtime
+}
+
+function restorePlatformEnvironment({ options, report, workspace }: InstallContext) {
+  const { prefix, dataRoot } = report
+  const source = options.preserveFrom
+  if (!source) return
+  const previousEnvironment = platformEnvPath(source.prefix)
+  if (existsSync(previousEnvironment)) copyTree(previousEnvironment, platformEnvPath(prefix))
+  const state = readEnv(platformEnvPath(prefix), 'platform')
+  const formerData = options.previousPaths?.dataRoot ?? dataRoot
+  const mappings = [{ from: source.dataRoot, to: dataRoot }, { from: formerData, to: dataRoot }]
+  const previous = options.previousPaths
+  if (previous) mappings.push(
+    { from: previous.prefix, to: prefix },
+    { from: previous.home, to: workspace?.managerHome ?? managerHome(dataRoot) },
+    { from: previous.workspace, to: dirname(prefix) },
+  )
+  const entries = Object.entries(state).flatMap(([key, value]) => {
+    if (typeof value !== 'string') return []
+    const match = mappings.find(({ from, to }) => to !== from && (value === from || value.startsWith(from + sep)))
+    return match ? [`${key}=${match.to + value.slice(match.from.length)}`] : []
+  })
+  if (entries.length) setEnvironment({ root: prefix, entries })
+}
+
+function configurePlatformEnvironment(context: InstallContext) {
+  const { options, report } = context
+  const { prefix, dataRoot } = report
+  restorePlatformEnvironment(context)
+  const initialModel = existsSync(platformEnvPath(prefix)) ? undefined : readBusinessDefault(dataRoot, prefix).default
+  ensurePlatformEnvironment(prefix, {
+    ...(initialModel ? { HEP_LLM_PROVIDER: initialModel.provider, HEP_LLM_MODEL: initialModel.model,
+      ...(initialModel.reasoningEffort ? { HEP_LLM_REASONING_EFFORT: initialModel.reasoningEffort } : {}) } : {}),
+  })
+  const addressSettings = [
+    ...(options.host ? [`HEP_PLATFORM_HOST=${options.host}`] : []),
+    ...(options.port !== undefined ? [`HEP_PLATFORM_PORT=${options.port}`] : []),
+    ...(options.publicUrl ? [`HEP_PLATFORM_PUBLIC_URL=${options.publicUrl}`] : []),
+  ]
+  if (addressSettings.length) setEnvironment({ root: prefix, entries: addressSettings })
+}
+
+function restoreBundledRepository(bundleRoot: string, repository: { path: string; name: string; commit?: string; branch?: string | null; origin: string }, warnings: string[]) {
+  const bundle = join(bundleRoot, bundlePaths.repositories, `${repository.name}.bundle`)
+  const listing = run('git', ['bundle', 'list-heads', bundle, 'HEAD'])
+  const actual = listing.trim().split(/\s+/)[0]
+  if (repository.commit !== actual) warnings.push(`${repository.path} 的清单提交 ${repository.commit ?? '缺失'} 与随包 HEAD ${actual} 不同，恢复随包 HEAD`)
+  restoreRepository(repository.path, bundle, actual, repository.origin, false, repository.branch)
+  if (repository.name === 'control') assertManagerWorkspaceHistory(repository.path)
+  return { path: repository.path, declared: repository.commit, actual }
+}
+
+function restoreInstallationRepositories({ options, bundleRoot, manifest, report, workspace, previousMappings, businessArtifacts, businessOutputs }: InstallContext) {
+  const { prefix, dataRoot, warnings } = report
+  // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
+  if (workspace && options.preserveFrom?.managerHome) {
+    copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
+    report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings, file => file.startsWith(workspace.managerHome + sep)).changed)
+  }
+  const repositories = [
+    ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, branch: manifest.package.branch, origin: manifest.source.programOrigin }] : []),
+    ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, branch: manifest.data?.branch, origin: manifest.source.dataOrigin }] : []),
+    ...(workspace ? manifest.workspace!.repositories.map(repository => ({ ...repository, path: join(workspace.root, repository.path) })) : []),
+  ]
+  report.repositories = []
+  for (const repository of repositories) {
+    report.repositories.push(restoreBundledRepository(bundleRoot, repository, warnings))
+  }
+  const business = workspace && report.repositories.find(repository => repository.path === workspace.business)
+  const actual = business ? { ...manifest, workspace: { ...manifest.workspace!,
+    repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
+  } } : manifest
+  alignBusinessRepository(actual, prefix, dataRoot)
+  if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
+  if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
+}
+
+function prepareInstalledPlatform({ options, report, workspace }: InstallContext, env: NodeJS.ProcessEnv) {
+  const { prefix, dataRoot, warnings } = report
+  restrictManagerCredentialPermissions(workspace?.managerHome ?? managerHome(dataRoot))
+  if (options.skipPrepare) {
+    warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
+  } else {
+    if (options.preserveFrom) migrateMcpForUpgrade({ programRoot: prefix, dataRoot }, options.preserveFrom.dataRoot, env)
+    console.error('install: 正在使用随包制品离线配置平台')
+    const prepared = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
+      cwd: prefix,
+      env,
+      stdio: 'inherit',
+    })
+    if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
+    report.prepare = 'ok'
+  }
+}
+
+function initializeInstallDatabase({ options, deployDirectory, report, manifest }: InstallContext, env: NodeJS.ProcessEnv, postgresImage: string) {
+  const { prefix, dataRoot, warnings } = report
+  console.error('install: 正在启动和迁移工作区 PostgreSQL')
+  try {
+    const node = env.HEP_NODE ?? env.HARNESS_NODE ?? process.execPath
+    const database: NonNullable<InstallReport['database']> = JSON.parse(run(node,
+      [programDatabaseEntry(prefix), 'init', '--root', prefix, '--data-root', dataRoot,
+        '--postgres-image', postgresImage, '--json'], { env }))
+    report.database = database
+    if (database.status.state !== 'ready') warnings.push('外部 PostgreSQL 尚未就绪；主平台可独立启动')
+    if (manifest.data && !options.preserveFrom && database.location === 'local' && database.status.state === 'ready') {
+      console.error('install: 正在核对并启用新工作区的实例、业务控制和评测数据库')
+      const authorities: FreshDatabaseReport = JSON.parse(run(node,
+        [join(prefix, deployDirectory, 'fresh-database.mts'), prefix, dataRoot, postgresImage], { env }))
+      database.authorities = authorities
+      if (authorities.status === 'requires-migration') {
+        warnings.push('检测到需要保留的工作区数据；请通过 hep data migrate-domain 核对并完成数据库切换')
+      }
+    }
+  } catch (error) {
+    throw new Error('数据库初始化失败，已保留安装和数据库资源供重试：' + (error instanceof Error ? error.message : String(error)))
+  }
+}
+
+function startInstalledPlatform({ options, report }: InstallContext, env: NodeJS.ProcessEnv) {
+  const { prefix, dataRoot, warnings } = report
+  console.error('install: 正在启动平台并启用自启动')
+  if (options.host) {
+    try {
+      warnings.push(...prepareInstalledFirewall(prefix, dataRoot))
+    } catch (error) {
+      throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
+    }
+  }
+  const started = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio: 'inherit' })
+  if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform start`)
+  const autostart = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
+  if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform autostart enable`)
+  report.autostart = 'enabled'
+}
+
+function recordInstalledResources({ options, report }: InstallContext) {
+  const { prefix, dataRoot } = report
+  const installed = inspectDataRoot(dataRoot)
+  if (!installed.workspaceId) return
+  atomicWrite(prefix, workspaceLocalPath(prefix, 'installation-resources.json'), JSON.stringify({
+    schemaVersion: 1, observedAt: new Date().toISOString(), workspaceId: installed.workspaceId,
+    installation: [prefix, dataRoot], dockerLabel: `io.hep.workspace=${installed.workspaceId}`,
+    autostart: report.autostart, locator: options.deferLocator ? undefined : workspaceLocator(),
+    firewallLedger: deploymentFirewallPath(dataRoot), imageId: report.image?.id,
+  }, null, 2) + '\n', 0o600)
+}
+
+function previousInstallationPaths(options: InstallOptions, { prefix, dataRoot }: InstallReport, workspace: InstallWorkspace): PathMapping[] {
+  if (!options.preserveFrom) return []
+  const mappings = [
+    { from: options.preserveFrom.prefix, to: prefix },
+    { from: options.preserveFrom.dataRoot, to: dataRoot },
+    { from: options.preserveFrom.managerHome ?? managerHome(options.preserveFrom.dataRoot), to: workspace?.managerHome ?? managerHome(dataRoot) },
+  ]
+  const previous = options.previousPaths
+  if (previous && workspace) mappings.push(
+    { from: previous.prefix, to: prefix }, { from: previous.dataRoot, to: dataRoot },
+    { from: previous.home, to: workspace.managerHome }, { from: previous.workspace, to: workspace.root },
+  )
+  return mappings
+}
+
+function withInstalledTools<T>(env: NodeJS.ProcessEnv, use: () => T) {
+  const previousPath = process.env.PATH
+  process.env.PATH = env.PATH
+  try { return use() } finally { process.env.PATH = previousPath }
+}
+
+function prepareInstallation(context: InstallContext, runtime: ReturnType<typeof installRuntime>, workspaceId?: string) {
+  const { env } = runtime
+  configurePlatformEnvironment(context)
+  const postgresImage = installBundleImages(context, runtime)
+  restoreInstallationRepositories(context)
+  prepareInstalledPlatform(context, env)
+  if (workspaceId && !context.options.deferLocator) {
+    const home = context.workspace?.managerHome ?? env.HARNESS_MANAGER_DSH_HOME!
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    writeDeploymentLocator(context.report.dataRoot, home)
+  }
+  return postgresImage
 }
 
 export function install(options: InstallOptions): InstallReport {
   console.error('install: 正在核对安装包文件与目标架构')
-  const { manifest, report, deployDirectory, managedRuntimeBundles, frozenCompositions, businessArtifacts, businessOutputs } = inspectBundle(options)
-  const { prefix, dataRoot } = report
-  const bundleRoot = resolve(options.bundleRoot), warnings = report.warnings
+  const inspection = inspectBundle(options)
+  const { manifest, report } = inspection
   if (options.dryRun) return report
 
-
+  const { prefix, dataRoot } = report
+  const bundleRoot = resolve(options.bundleRoot)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))
-  const previousMappings = options.preserveFrom ? [
-    { from: options.preserveFrom.prefix, to: prefix },
-    { from: options.preserveFrom.dataRoot, to: dataRoot },
-    { from: options.preserveFrom.managerHome ?? managerHome(options.preserveFrom.dataRoot), to: workspace?.managerHome ?? managerHome(dataRoot) },
-    ...(options.previousPaths && workspace ? [
-      { from: options.previousPaths.prefix, to: prefix },
-      { from: options.previousPaths.dataRoot, to: dataRoot },
-      { from: options.previousPaths.home, to: workspace.managerHome },
-      { from: options.previousPaths.workspace, to: workspace.root },
-    ] : []),
-  ] : []
+  const previousMappings = previousInstallationPaths(options, report, workspace)
+  const context = { ...inspection, options, bundleRoot, workspace, previousMappings }
   let env: NodeJS.ProcessEnv
   let postgresImage: string | undefined
   try {
-    console.error('install: 正在安装程序、工作区和配置')
-    if (workspace) {
-      // 五仓保持介质原有的相对目录；离线材料只参与安装，不重复复制到运行目录。
-      copyTree(bundleRoot, workspace.root, source => source !== join(bundleRoot, bundlePaths.install))
-      for (const path of [prefix, dataRoot, workspace.managerHome, workspace.business]) {
-        if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`完整工作区缺少真实仓目录：${path}`)
-        assertRealInstallationDirectory(path)
-      }
-    } else {
-      copyTree(join(bundleRoot, bundlePaths.program), prefix)
-      if (manifest.data) copyTree(join(bundleRoot, bundlePaths.data), dataRoot)
-    }
-    let dataCheck: ReturnType<typeof inspectDataRoot> | undefined
-    if (manifest.data) {
-      restoreManagedRuntimeLinks(dataRoot, managedRuntimeBundles)
-      restoreFrozenCompositions(dataRoot, frozenCompositions)
-      initializeDeploymentInstanceState(dataRoot)
-      dataCheck = inspectDataRoot(dataRoot)
-      if (dataCheck.workspaceId && !options.preserveFrom) {
-        const workspacePath = join(dataRoot, 'workspace.json')
-        const descriptor = JSON.parse(readFileSync(workspacePath, 'utf8'))
-        descriptor.id = dataCheck.workspaceId = `workspace-${randomUUID()}`
-        descriptor.legacyRoots = []
-        const mode = statSync(workspacePath).mode & 0o777
-        atomicWrite(dataRoot, workspacePath, JSON.stringify(descriptor, null, 2) + '\n', mode)
-      }
-      if (dataCheck.missing.length) warnings.push(`数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
-    }
-    if (manifest.source.programRoot !== prefix || manifest.source.dataRoot !== dataRoot || manifest.source.home !== userHome() || manifest.source.managerDshHome) {
-      const mappings = [{ from: manifest.source.home, to: userHome() }]
-      if (manifest.source.programRoot) mappings.push({ from: manifest.source.programRoot, to: prefix })
-      if (manifest.source.dataRoot) mappings.push({ from: manifest.source.dataRoot, to: dataRoot })
-      if (manifest.source.managerDshHome) mappings.push({ from: manifest.source.managerDshHome, to: workspace?.managerHome ?? managerHome(dataRoot) })
-      if (workspace && manifest.workspace) mappings.push({ from: manifest.workspace.sourceRoot, to: workspace.root })
-      const changedMappings = mappings.filter(mapping => mapping.from !== mapping.to)
-      const rewritten = rewriteKnownPaths(dataRoot, mappings)
-      report.rewritten = rewritten.changed
-      report.oldReferences = rewritten.oldReferences
-      const remaining = scanKnownOldPaths(dataRoot, changedMappings.map(mapping => mapping.from), mappings.map(mapping => mapping.to))
-      if (remaining.length) warnings.push(`数据根保留 ${remaining.length} 处旧来源路径；使用当前配置继续安装`)
-      report.oldReferences.push(...remaining)
-    }
-    if (options.preserveFrom) {
-      // 现场配置和原生 HOME 属于目标安装，业务资产则完整采用包内快照。
-      for (const relative of ['.hep/state']) {
-        const source = options.preserveFrom.prefix, target = prefix
-        if (!existsSync(join(source, relative))) continue
-        rmSync(join(target, relative), { recursive: true, force: true })
-        const generated = new Set(['applied-platform.json', 'applied-components.json', 'component-updates', 'sdk-control'].map(name => join(source, relative, name)))
-        copyTree(join(source, relative), join(target, relative), path => !generated.has(path))
-      }
-      copyDataState(options.preserveFrom.dataRoot, dataRoot)
-      if (manifest.runtime.knowledge?.path === `${bundlePaths.data}/${platformKnowledgeDirectory}/index.json`) {
-        const destination = join(dataRoot, platformKnowledgeDirectory)
-        rmSync(destination, { recursive: true, force: true })
-        copyTree(join(bundleRoot, bundlePaths.data, platformKnowledgeDirectory), destination)
-      }
-      report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings).changed)
-      const workspacePath = join(dataRoot, 'workspace.json')
-      const workspaceIdentity = JSON.parse(readFileSync(workspacePath, 'utf8'))
-      const previous = JSON.parse(readFileSync(join(options.preserveFrom.dataRoot, 'workspace.json'), 'utf8'))
-      workspaceIdentity.id = previous.id
-      workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? []),
-        ...(options.previousPaths ? [options.previousPaths.dataRoot] : [])])].filter(path => path !== dataRoot)
-      writeFileSync(workspacePath, JSON.stringify(workspaceIdentity, null, 2) + '\n')
-    }
-    retainFrozenCompositionSources(dataRoot, frozenCompositions)
-    for (const extension of manifest.extensions ?? []) {
-      const output = safeRelative(extension.output)
-      if (!['.hep/state/build-cache/', '.hep/state/mcp/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
-      // 现场状态恢复会排除旧缓存，随后放回本包携带的扩展制品。
-      copyTree(join(bundleRoot, bundlePaths.data, output), join(dataRoot, output))
-    }
-    if ((manifest.data || options.gatewayPort !== undefined) && initializeBusinessAccess(dataRoot, options.gatewayPort)) {
-      report.rewritten.push(join(dataRoot, 'config', 'business-access.json'))
-    }
-    // 包内不含打包机的本地凭据；在现场状态恢复后补齐首次登录账号。
-    initializeLocalAccount(dataRoot)
-    report.pendingInstances = instanceNames(dataRoot)
-
-    console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
-    const runtime = installRuntime(bundleRoot, prefix, dataRoot)
-    mkdirSync(workspaceLocalPath(prefix), { recursive: true })
-    atomicWrite(prefix, workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest) + '\n', 0o600)
-    report.runtime = runtime.versions
-    warnings.push(...runtime.warnings)
-
+    copyDeploymentSources(context)
+    const data = prepareBundledData(context)
+    rewriteBundledPaths(context)
+    restorePreservedState(context)
+    initializeInstallData(context)
+    const runtime = installRuntimeTools(context)
     env = runtime.env
-    if (workspace) env.HARNESS_BUSINESS_AGENTS_ROOT = workspace.business
-    if (options.preserveFrom) {
-      const previousEnvironment = platformEnvPath(options.preserveFrom.prefix)
-      if (existsSync(previousEnvironment)) copyTree(previousEnvironment, platformEnvPath(prefix))
-      const state = readEnv(platformEnvPath(prefix), 'platform')
-      const formerData = options.previousPaths?.dataRoot ?? dataRoot
-      const entries = Object.entries(state).flatMap(([key, value]) => {
-        if (typeof value !== 'string') return []
-        for (const [previous, replacement] of [[options.preserveFrom.dataRoot, dataRoot], [formerData, dataRoot],
-          ...(options.previousPaths ? [[options.previousPaths.prefix, prefix], [options.previousPaths.home, workspace?.managerHome ?? managerHome(dataRoot)],
-            [options.previousPaths.workspace, dirname(prefix)]] : [])]) {
-          if (previous !== replacement && (value === previous || value.startsWith(previous + sep))) {
-            return [`${key}=${replacement + value.slice(previous.length)}`]
-          }
-        }
-        return []
-      })
-      if (entries.length) setEnvironment({ root: prefix, entries })
-    }
-    const initialModel = existsSync(platformEnvPath(prefix)) ? undefined : readBusinessDefault(dataRoot, prefix).default
-    ensurePlatformEnvironment(prefix, {
-      ...(initialModel ? { HEP_LLM_PROVIDER: initialModel.provider, HEP_LLM_MODEL: initialModel.model,
-        ...(initialModel.reasoningEffort ? { HEP_LLM_REASONING_EFFORT: initialModel.reasoningEffort } : {}) } : {}),
-    })
-    const addressSettings = [
-      ...(options.host ? [`HEP_PLATFORM_HOST=${options.host}`] : []),
-      ...(options.port !== undefined ? [`HEP_PLATFORM_PORT=${options.port}`] : []),
-      ...(options.publicUrl ? [`HEP_PLATFORM_PUBLIC_URL=${options.publicUrl}`] : []),
-    ]
-    if (addressSettings.length) setEnvironment({ root: prefix, entries: addressSettings })
-
-    if (manifest.image && !options.skipImage) {
-      console.error('install: 正在导入或复用随包标准 Runtime 镜像')
-      let composeAvailable = false
-      try { run('bash', [join(prefix, deployDirectory, 'bootstrap-docker.sh'), '--check-compose']); composeAvailable = true } catch { /* 由随包宿主资源补齐。 */ }
-      if ((!dockerAvailable() || !composeAvailable) && existsSync(join(bundleRoot, bundlePaths.hostResources))) {
-        console.error('install: 正在使用随包资源准备 Docker 与 Compose')
-        const bootstrap = spawnSync('bash', [join(prefix, deployDirectory, 'bootstrap-docker.sh'), join(bundleRoot, bundlePaths.hostResources)], { stdio: 'inherit' })
-        if (bootstrap.status !== 0) throw new Error(`Docker 离线准备失败（退出码 ${bootstrap.status}）；请核对包内 host-resources 和目标系统`)
-      }
-      if (!dockerAvailable()) {
-        throw new Error('Docker 不可用；无法导入标准 Runtime 镜像。请启动 Docker 后重试，或显式使用 --skip-image')
-      } else {
-        const entry = manifest.image
-        const archive = join(bundleRoot, entry.archive)
-        const available = findAvailableImage(entry)
-        const existing = available && (!entry.id || available.id === entry.id) ? available : undefined
-        const info = existing ?? loadImageArchive(archive, entry)
-        retainBundledPlatformArchive(dataRoot, archive, entry, manifest.files)
-        const tag = info.repoTags?.find(tag => tag === manifest.image!.tag) ?? info.repoTags?.[0] ?? info.id
-        if (manifest.image.tag && tag !== manifest.image.tag) warnings.push(`清单镜像标签 ${manifest.image.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
-        report.image = { tag, id: info.id, loaded: !existing, ...(existing ? { reused: true } : {}) }
-        if (existing) warnings.push('复用主机上现有的所选 Runtime 镜像；未重复导入归档')
-        if (!options.preserveFrom) {
-          console.error('install: 正在将随包实际镜像设为新部署的默认 Runtime')
-          const selection = JSON.parse(run(runtime.node, [join(prefix, deployDirectory, 'cli.mts'), 'runtime-image-select',
-            '--program-root', prefix, '--data-root', dataRoot, '--image', info.id,
-            ...(['amd64', 'arm64'].includes(info.arch ?? '') ? ['--arch', info.arch!] : []), '--json'], { env: runtime.env }))
-          warnings.push(...(selection.warnings ?? []))
-          report.image.selected = true
-        }
-      }
-    } else if (manifest.image && options.skipImage) {
-      warnings.push('按要求跳过镜像导入')
-    }
-    if (manifest.browserTools && !options.skipImage) {
-      report.browserTools = installBrowserTools(bundleRoot, prefix, manifest.package.arch, manifest.browserTools)
-    }
-    if (manifest.postgres && !options.skipImage) {
-      const entry = manifest.postgres
-      if (!entry.id || entry.arch !== manifest.package.arch || !/^sha256:[a-f0-9]{64}$/.test(entry.id)) {
-        throw new Error('PostgreSQL 镜像清单缺少与安装包架构一致的身份')
-      }
-      const image = findAvailableImage({ id: entry.id, arch: entry.arch })
-        ?? loadImageArchive(join(bundleRoot, safeRelative(entry.archive)), entry)
-      if (image.id !== entry.id || image.arch !== entry.arch) throw new Error('PostgreSQL 离线镜像身份与清单不符')
-      postgresImage = image.id
-    }
-
-    const previousPath = process.env.PATH
-    process.env.PATH = env.PATH
-    try {
-      // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
-      if (workspace && options.preserveFrom?.managerHome) {
-        copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
-        report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings, file => file.startsWith(workspace.managerHome + sep)).changed)
-      }
-      const repositories = [
-        ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, origin: manifest.source.programOrigin }] : []),
-        ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, origin: manifest.source.dataOrigin }] : []),
-        ...(workspace ? manifest.workspace!.repositories.map(repository => ({ ...repository, path: join(workspace.root, repository.path) })) : []),
-      ]
-      report.repositories = []
-      for (const repository of repositories) {
-        const bundle = join(bundleRoot, bundlePaths.repositories, `${repository.name}.bundle`)
-        const actual = run('git', ['bundle', 'list-heads', bundle, 'HEAD']).trim().split(/\s+/)[0]
-        if (repository.commit !== actual) warnings.push(`${repository.path} 的清单提交 ${repository.commit ?? '缺失'} 与随包 HEAD ${actual} 不同；恢复实际随包仓库，保留工作树修改`)
-        restoreRepository(repository.path, bundle, actual, repository.origin)
-        if (repository.name === 'control') assertManagerWorkspaceHistory(repository.path)
-        report.repositories.push({ path: repository.path, declared: repository.commit, actual })
-      }
-      const business = workspace && report.repositories.find(repository => repository.path === workspace.business)
-      const actual = business ? { ...manifest, workspace: { ...manifest.workspace!,
-        repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
-      } } : manifest
-      alignBusinessRepository(actual, prefix, dataRoot)
-      if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
-      if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
-    } finally { process.env.PATH = previousPath }
-    restrictManagerCredentialPermissions(workspace?.managerHome ?? managerHome(dataRoot))
-    if (options.skipPrepare) {
-      warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
-    } else {
-      if (options.preserveFrom) migrateMcpForUpgrade({ programRoot: prefix, dataRoot }, options.preserveFrom.dataRoot, env)
-      console.error('install: 正在使用随包制品离线配置平台')
-      const prepared = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
-        cwd: prefix,
-        env,
-        stdio: 'inherit',
-      })
-      if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
-      report.prepare = 'ok'
-    }
-    if (dataCheck?.workspaceId && !options.deferLocator) {
-      const home = workspace?.managerHome ?? env.HARNESS_MANAGER_DSH_HOME!
-      mkdirSync(home, { recursive: true, mode: 0o700 })
-      writeDeploymentLocator(dataRoot, home)
-    }
+    postgresImage = withInstalledTools(env, () => prepareInstallation(context, runtime, data?.workspaceId))
   } catch (error) {
     for (const target of targets) {
       rmSync(target.path, { recursive: true, force: true })
@@ -403,55 +564,10 @@ export function install(options: InstallOptions): InstallReport {
     }
     throw error
   }
-
-  if (postgresImage) {
-    console.error('install: 正在启动和迁移工作区 PostgreSQL')
-    try {
-      const node = env.HEP_NODE ?? env.HARNESS_NODE ?? process.execPath
-      const database: NonNullable<InstallReport['database']> = JSON.parse(run(node,
-        [programDatabaseEntry(prefix), 'init', '--root', prefix, '--data-root', dataRoot,
-          '--postgres-image', postgresImage, '--json'], { env }))
-      report.database = database
-      if (database.status.state !== 'ready') warnings.push('外部 PostgreSQL 尚未就绪；主平台可独立启动')
-      if (manifest.data && !options.preserveFrom && database.location === 'local' && database.status.state === 'ready') {
-        console.error('install: 正在核对并启用新工作区的实例、业务控制和评测数据库')
-        const authorities: FreshDatabaseReport = JSON.parse(run(node,
-          [join(prefix, deployDirectory, 'fresh-database.mts'), prefix, dataRoot, postgresImage], { env }))
-        database.authorities = authorities
-        if (authorities.status === 'requires-migration') {
-          warnings.push('检测到需要保留的工作区数据；请通过 hep data migrate-domain 核对并完成数据库切换')
-        }
-      }
-    } catch (error) {
-      throw new Error('数据库初始化失败，已保留安装和数据库资源供重试：' + (error instanceof Error ? error.message : String(error)))
-    }
-  }
-
-  if (options.start) {
-    console.error('install: 正在启动平台并启用自启动')
-    if (options.host) {
-      try {
-        warnings.push(...prepareInstalledFirewall(prefix, dataRoot))
-      } catch (error) {
-        throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
-      }
-    }
-    const started = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio: 'inherit' })
-    if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform start`)
-    const autostart = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
-    if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform autostart enable`)
-    report.autostart = 'enabled'
-  }
-  if (manifest.data) {
-    const installed = inspectDataRoot(dataRoot)
-    if (installed.workspaceId) {
-      atomicWrite(prefix, workspaceLocalPath(prefix, 'installation-resources.json'), JSON.stringify({
-        schemaVersion: 1, observedAt: new Date().toISOString(), workspaceId: installed.workspaceId,
-        installation: [prefix, dataRoot], dockerLabel: `io.hep.workspace=${installed.workspaceId}`,
-        autostart: report.autostart, locator: options.deferLocator ? undefined : workspaceLocator(),
-        firewallLedger: deploymentFirewallPath(dataRoot), imageId: report.image?.id,
-      }, null, 2) + '\n', 0o600)
-    }
-  }
-  return report
+  return withInstalledTools(env, () => {
+    if (postgresImage) initializeInstallDatabase(context, env, postgresImage)
+    if (options.start) startInstalledPlatform(context, env)
+    if (manifest.data) recordInstalledResources(context)
+    return report
+  })
 }

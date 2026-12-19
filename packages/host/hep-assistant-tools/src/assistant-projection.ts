@@ -13,12 +13,14 @@ export const projectionKey = 'harnessPlatformAssistant'
 
 const assistantStateSchema = z.object({
   session_id: z.string(), workspace_id: z.string().optional(), inherited_event_count: z.number().int().nonnegative(), active: z.boolean(),
+  actor_id: z.string().optional(),
   model: z.record(z.string(), z.any()).optional(),
   repository: z.record(z.string(), z.any()).optional(),
   context: z.record(z.string(), z.any()), task_context: z.record(z.string(), z.any()), task: z.string().optional(),
   proposals: z.array(z.record(z.string(), z.any())), running: z.boolean(), turn_reason: z.any().optional(),
   extraction_json_retry: toolInputJsonRetrySchema.optional(),
   automatic_save: z.record(z.string(), z.any()).optional(),
+  composition_development: z.record(z.string(), z.any()).optional(),
   tool_contracts: z.record(z.string(), z.string()).default({}),
   submissions: z.record(z.string(), z.record(z.string(), z.any())).default({}),
 })
@@ -42,10 +44,33 @@ function projectProposal(state: AssistantState, data: MapValue, sequence: number
   return { ...state, proposals: [...proposals, proposalState({ ...data, owner_session_id: state.session_id })] }
 }
 
-function applyAssistantRecord(state: AssistantState, data: MapValue, sequence: number): AssistantState {
-  if (typeof data.workspace_id === 'string' && !state.workspace_id) state = { ...state, workspace_id: data.workspace_id }
-  const isLocalRecord = data.owner_session_id === state.session_id && sequence >= state.inherited_event_count
+function applyLocalRecord(state: AssistantState, data: MapValue, sequence: number): AssistantState {
+  if (data.owner_session_id !== state.session_id || sequence < state.inherited_event_count) return state
   switch (data.kind) {
+    case 'actor-binding':
+      return typeof data.actor_id === 'string' && !state.actor_id ? { ...state, actor_id: data.actor_id } : state
+    case 'submission':
+      return { ...state, submissions: { ...state.submissions,
+        [data.request_id]: { ...state.submissions[data.request_id], ...data } } }
+    case 'automatic-save':
+      return { ...state, automatic_save: data }
+    case 'composition-development':
+      return { ...state, composition_development: data }
+    default:
+      return state
+  }
+}
+
+function applyAssistantRecord(state: AssistantState, data: MapValue, sequence: number): AssistantState {
+  // 原生 fork 继承消息历史，工作区任务需要由子会话重新发起。
+  if (sequence < state.inherited_event_count && ['task', 'context', 'repository'].includes(data.kind)) return state
+  if (typeof data.workspace_id === 'string' && !state.workspace_id) state = { ...state, workspace_id: data.workspace_id }
+  switch (data.kind) {
+    case 'actor-binding':
+    case 'submission':
+    case 'automatic-save':
+    case 'composition-development':
+      return applyLocalRecord(state, data, sequence)
     case 'task': {
       const next = { ...state, active: true, task_context: normalizeManagementContext(data.context ?? {}) }
       if (data.task === undefined) delete next.task
@@ -60,10 +85,6 @@ function applyAssistantRecord(state: AssistantState, data: MapValue, sequence: n
       return state.repository ? state : { ...state, repository: data.repository }
     case 'tool-contract':
       return { ...state, tool_contracts: { ...state.tool_contracts, [data.domain]: data.action } }
-    case 'submission':
-      return isLocalRecord ? { ...state, submissions: { ...state.submissions, [data.request_id]: data } } : state
-    case 'automatic-save':
-      return isLocalRecord ? { ...state, automatic_save: data } : state
     case 'proposal':
       return projectProposal(state, data, sequence)
     case 'settlement':
@@ -82,7 +103,7 @@ function toolInputRetry(event: { type: string; data: unknown }) {
 }
 
 export const assistantProjection = {
-  key: projectionKey, stateVersion: 11, stateSchema: assistantStateSchema,
+  key: projectionKey, stateVersion: 13, stateSchema: assistantStateSchema,
   wire: { viewSchema: assistantViewSchema, view: state => ({ session_id: state.session_id,
     ...(state.workspace_id ? { workspace_id: state.workspace_id } : {}),
     pending_proposals: state.proposals.filter(item => item.state === 'awaiting_confirmation').length,

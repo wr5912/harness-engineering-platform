@@ -9,6 +9,7 @@ import { bindPlatformEntry } from '../../../host/hep-context/contracts/platform-
 import { writeMcpAuthorityProjection } from '@harness-engineering-platform/hep-mcp/credential-projection'
 import { agentSeed } from '../agent/seed.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
+import migrationLayout from '../mcp-migration-layout.json' with { type: 'json' }
 import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
 
 const { dump } = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('js-yaml')
@@ -58,7 +59,7 @@ for (const version of [1, 2]) test(`原生分组从准备后的 v${version} 来�
   const f = fixture(t), token = 'a'.repeat(64)
   if (version === 1) {
     write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
-    write(join(f.data, '.hep/state/mcp/credentials/credentials.json'), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
+    write(join(f.data, migrationLayout.sidecars.previous), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
     applyMcpSchemaMigration(planMcpSchemaMigration(f.data))
     assert.equal(JSON.parse(readFileSync(join(f.data, 'mcp/manager.json'))).publicationAuth?.bearerToken, token)
   } else {
@@ -122,7 +123,7 @@ test('目标平台重绑发布分组和单来源，只在同站保留各自授�
 test('未迁移的公开 MCP 配置仍可导出连接，普通导出不读取旧凭据', async t => {
   const f = fixture(t)
   write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
-  write(join(f.data, '.hep/state/mcp/credentials/credentials.json'), JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-old-token', servers: {} }))
+  write(join(f.data, migrationLayout.sidecars.previous), JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-old-token', servers: {} }))
   native(f, [{ id: 'current', url: 'http://platform.test/hep/mcp/groups/current/v2' }])
   const result = await invoke(f, project, id => `http://platform.test/hep/mcp/groups/${id}/v2`)
   assert.equal(result.seed.mcp.servers[0].url, 'http://platform.test/hep/mcp/groups/current/v2')

@@ -268,10 +268,12 @@ async function withFixture(fn) {
   })
   const port = await listen(server)
   baseUrl = `http://127.0.0.1:${port}`
+  const scratch = await mkdtemp(join(tmpdir(), 'mcp-test-'))
   try {
-    await fn({ baseUrl, calls })
+    await fn({ baseUrl, calls, scratch })
   } finally {
     await new Promise(resolve => server.close(resolve))
+    await rm(scratch, { recursive: true, force: true })
   }
 }
 
@@ -314,8 +316,7 @@ function localMcpPost(req, res, handle) {
   })
 }
 
-async function setup(module, baseUrl, root = programRoot) {
-  const temp = await mkdtemp(join(tmpdir(), 'mcp-test-'))
+async function setup(module, baseUrl, temp, root = temp) {
   const credentialPath = join(temp, 'token.txt')
   await writeFile(credentialPath, 'secret-token\n', 'utf8')
   const compositionsFile = join(temp, 'compositions.json')
@@ -328,7 +329,7 @@ async function setup(module, baseUrl, root = programRoot) {
     specUrl: `${baseUrl}/openapi.json`,
     credentialRef: { kind: 'file', path: credentialPath },
   })
-  assert.equal(registered.ok, true)
+  assert.equal(registered.ok, true, JSON.stringify(registered))
   return { handler, rpc, temp, compositionsFile }
 }
 
@@ -341,8 +342,8 @@ async function compositionRequest(rpc, endpoint, input, selection) {
 
 test('MCP 组合执行两次真实 HTTP 调用并映射参数', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc } = await setup(module, baseUrl, scratch)
     const result = await compositionRequest(rpc, 'executeComposition', { asset: 'host-a', limit: 2 })
     assert.equal(result.ok, true)
     assert.equal(result.value.ok, true)
@@ -356,8 +357,8 @@ test('MCP 组合执行两次真实 HTTP 调用并映射参数', async () => {
 
 test('前置失败时停止第二步', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc } = await setup(module, baseUrl, scratch)
     const result = await compositionRequest(rpc, 'executeComposition', { asset: 'bad', limit: 2 })
     assert.equal(result.ok, true)
     assert.equal(result.value.ok, false)
@@ -368,8 +369,8 @@ test('前置失败时停止第二步', async () => {
 
 test('编译图作为结构来源；dry 校验不读取规格或调用上游', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc } = await setup(module, baseUrl, scratch)
     const listed = await rpc('list', {})
     const graph = listed.value.compositions[0].graphs.published
     assert.deepEqual(graph.nodes.filter(node => node.operationId).map(node => node.operationId), ['get_asset', 'list_alerts'])
@@ -390,8 +391,8 @@ test('编译图作为结构来源；dry 校验不读取规格或调用上游', a
 
 test('LangGraph 缺少映射 ID 时结束图并保留第一步回执', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc } = await setup(module, baseUrl, scratch)
     const result = await compositionRequest(rpc, 'executeComposition', { asset: 'missing-id' })
     assert.equal(result.value.ok, false)
     assert.equal(result.value.error.code, 'mapping_failed')
@@ -403,8 +404,8 @@ test('LangGraph 缺少映射 ID 时结束图并保留第一步回执', async () 
 
 test('Gateway 生命周期发现和调用使用同一执行入口与 digest', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl }) => {
-    const { handler, rpc, compositionsFile } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, scratch }) => {
+    const { handler, rpc, compositionsFile } = await setup(module, baseUrl, scratch)
     const catalog = JSON.parse(await readFile(compositionsFile, 'utf8'))
     const historical = { ...catalog.compositions[0].published, toolName: 'list_mcp_resources' }
     assert.throws(() => publishCompositionVersion({ id: 'invalid-name' }, historical), /保留/)
@@ -474,7 +475,7 @@ test('只读组合拒绝同名 POST 操作', async () => {
     res.writeHead(500).end('should not call')
   }, async baseUrl => {
     const temp = await mkdtemp(join(tmpdir(), 'mcp-readonly-'))
-    const rpc = module.createMcpHandler(programRoot, { stateFile: join(temp, 'state.json'), compositionsFile: compositionFixture })
+    const rpc = module.createMcpHandler(temp, { stateFile: join(temp, 'state.json'), compositionsFile: compositionFixture })
     assert.equal((await rpc('registerOpenApi', { id: 'security-readonly-api', specUrl: `${baseUrl}/openapi.json` })).ok, true)
     const result = await compositionRequest(rpc, 'executeComposition', { asset: 'host-a' })
     assert.equal(result.ok, false)
@@ -484,23 +485,22 @@ test('只读组合拒绝同名 POST 操作', async () => {
 
 test('连接登记可重载和删除，重启后状态回到 unknown', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl }) => {
-    const temp = await mkdtemp(join(tmpdir(), 'mcp-state-'))
-    const credentialPath = join(temp, 'secret-ref.txt')
-    const stateFile = join(temp, 'state.json')
+  await withFixture(async ({ baseUrl, scratch }) => {
+    const credentialPath = join(scratch, 'secret-ref.txt')
+    const stateFile = join(scratch, 'state.json')
     await writeFile(credentialPath, 'secret-token\n', 'utf8')
-    const first = module.createMcpHandler(pluginRoot, { stateFile })
+    const first = module.createMcpHandler(scratch, { stateFile })
     assert.equal((await first('registerOpenApi', { id: 'security-readonly-api', specUrl: `${baseUrl}/openapi.json`, credentialRef: { kind: 'file', path: credentialPath } })).ok, true)
     assert.equal((await readFile(stateFile, 'utf8')).includes('secret-token'), false)
 
-    const second = module.createMcpHandler(pluginRoot, { stateFile })
+    const second = module.createMcpHandler(scratch, { stateFile })
     const listed = await second('list', {})
     assert.equal(listed.ok, true)
     assert.equal(listed.value.connections[0].status.specLoaded, 'unknown')
     assert.equal(listed.value.connections[0].status.toolCallSucceeded, 'unknown')
 
     assert.equal((await second('deleteConnection', { connectionId: 'security-readonly-api' })).ok, true)
-    const afterDelete = await module.createMcpHandler(pluginRoot, { stateFile })('list', {})
+    const afterDelete = await module.createMcpHandler(scratch, { stateFile })('list', {})
     assert.equal(afterDelete.value.connections.length, 0)
   })
 })
@@ -612,7 +612,8 @@ test('OpenAPI 单工具试跑校验必填 header 和 body', async t => {
     }))
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true }))
   }, async baseUrl => {
-    const rpc = module.createMcpHandler(pluginRoot, { stateFile: join(temporaryDirectory(t, 'mcp-required-'), 'state.json') })
+    const root = temporaryDirectory(t, 'mcp-required-')
+    const rpc = module.createMcpHandler(root, { stateFile: join(root, 'state.json') })
     assert.equal((await rpc('registerOpenApi', { id: 'tool-api', specUrl: `${baseUrl}/openapi.json` })).ok, true)
     const missingHeader = await rpc('callTool', { connectionId: 'tool-api', toolName: 'needs_header', arguments: {} }, new AbortController().signal)
     assert.equal(missingHeader.ok, false)
@@ -637,32 +638,21 @@ test('取消贯通规范加载，失败不写成成功状态', async t => {
   })
 })
 
-test('原生 Gateway 只注册 connection.fetch，不重复注册 RPC，且 GET 不支持', async t => {
+test('组合编排 Gateway 的 Fetch 协议保持方法、通知和请求体约束', async () => {
   const module = await loadMcpModule()
-  const calls = { fetch: [], rpc: [] }
-  module.applyMcpGateway({
-    connection: {
-      fetch: { register: config => calls.fetch.push(config) },
-      rpc: { handle: (...args) => calls.rpc.push(args) },
-    },
-  }, pluginRoot, module.createMcpHandler(pluginRoot, { stateFile: join(temporaryDirectory(t, 'mcp-gateway-'), 'state.json') }),
-  dispatch => module.managementDispatch(pluginRoot, dispatch))
-  assert.equal(calls.rpc.length, 0)
-  assert.equal(calls.fetch[0].path, '/api/harness-platform/mcp')
-  assert.deepEqual(calls.fetch[0].methods, ['POST'])
-  assert.equal(calls.fetch[0].requestBody, 'buffered')
-  assert.equal((await calls.fetch[0].fetch(new Request('http://fixture.local/api/harness-platform/mcp'))).status, 405)
-  const init = await calls.fetch[0].fetch(new Request('http://fixture.local/api/harness-platform/mcp', {
+  const fetch = module.createMcpGatewayFetchHandler(pluginRoot, () => assert.fail('该协议请求不应派发工具'))
+  assert.equal((await fetch(new Request('http://fixture.local/api/harness-platform/mcp'))).status, 405)
+  const init = await fetch(new Request('http://fixture.local/api/harness-platform/mcp', {
     method: 'POST',
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 'bad-version' } }),
   }))
   assert.equal((await init.json()).result.protocolVersion, '2025-06-18')
-  const notification = await calls.fetch[0].fetch(new Request('http://fixture.local/api/harness-platform/mcp', {
+  const notification = await fetch(new Request('http://fixture.local/api/harness-platform/mcp', {
     method: 'POST',
     body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
   }))
   assert.equal(notification.status, 202)
-  const batch = await calls.fetch[0].fetch(new Request('http://fixture.local/api/harness-platform/mcp', {
+  const batch = await fetch(new Request('http://fixture.local/api/harness-platform/mcp', {
     method: 'POST',
     body: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }]),
   }))
@@ -674,8 +664,8 @@ test('凭据不进入规范 URL、错误或运行结果', async t => {
   const rpc = module.createMcpHandler(pluginRoot, { stateFile: join(temporaryDirectory(t, 'mcp-leak-'), 'state.json') })
   const rejected = await rpc('registerOpenApi', { id: 'security-readonly-api', specUrl: 'http://127.0.0.1/openapi.json?token=secret-token' })
   assert.equal(rejected.ok, false)
-  await withFixture(async ({ baseUrl }) => {
-    const { rpc: authed } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, scratch }) => {
+    const { rpc: authed } = await setup(module, baseUrl, scratch)
     const result = await compositionRequest(authed, 'executeComposition', { asset: 'host-a', limit: 1 })
     assert.equal(JSON.stringify(result).includes('secret-token'), false)
   })
@@ -700,7 +690,7 @@ test('OpenAPI 自定义凭据 Header 不加 Bearer 且结果按 literal 脱敏',
     if (url.pathname === '/echo') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ echoed: 'secret-token' }))
     res.writeHead(404).end()
   }, async baseUrl => {
-    const rpc = module.createMcpHandler(pluginRoot, { stateFile: join(temp, 'state.json') })
+    const rpc = module.createMcpHandler(temp, { stateFile: join(temp, 'state.json') })
     assert.equal((await rpc('registerOpenApi', { id: 'custom-openapi', specUrl: `${baseUrl}/openapi.json`, authHeader: 'X-Api-Key', credentialRef: { kind: 'file', path: credentialPath } })).ok, true)
     const result = await rpc('callTool', { connectionId: 'custom-openapi', toolName: 'echo_secret', arguments: {} }, new AbortController().signal)
     assert.equal(result.ok, true)
@@ -834,23 +824,33 @@ test('平台 MCP 读取原插件的已保存配置，不建立第二份连接登
   assert.deepEqual((await list()).value.connections.map(item => item.id), ['replacement'])
 })
 
-test('编排草稿持久化，旧发布版保持可调用，dry 发布后 Gateway 切换版本', async () => {
+async function withdrawAndSaveDraft(rpc, current, entry, draft) {
+  const withdrawn = await rpc('withdrawComposition', { compositionId: entry.id, revision: current.revision })
+  assert.equal(withdrawn.ok, true, JSON.stringify(withdrawn.error))
+  const saved = await rpc('saveCompositionDraft', { compositionId: entry.id, revision: withdrawn.value.revision, draft })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  return saved
+}
+
+test('编排草稿持久化，当前发布拒绝并存草稿，下架后校验并发布唯一草稿', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc, handler, compositionsFile, temp } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc, handler, compositionsFile, temp } = await setup(module, baseUrl, scratch)
     const original = (await rpc('list', {})).value
     const entry = original.compositions[0]
     const draft = { ...entry.published, toolName: 'query_asset_alerts_v2', title: '新版资产告警' }
-    const saved = await rpc('saveCompositionDraft', { compositionId: entry.id, revision: original.revision, draft })
-    assert.equal(saved.ok, true)
-    assert.deepEqual(saved.value.compositions[0].published, entry.published)
+    const denied = await rpc('saveCompositionDraft', { compositionId: entry.id, revision: original.revision, draft })
+    assert.equal(denied.error.code, 'composition_published')
+    assert.deepEqual((await rpc('list', {})).value.compositions[0].published, entry.published)
+    const saved = await withdrawAndSaveDraft(rpc, original, entry, draft)
+    assert.equal(saved.value.compositions[0].published, undefined)
     assert.equal(saved.value.compositions[0].draft.toolName, draft.toolName)
     assert.notEqual(saved.value.revision, original.revision)
-    const reload = module.createMcpHandler(programRoot, { compositionsFile, stateFile: join(temp, 'state.json') })
+    const reload = module.createMcpHandler(temp, { compositionsFile, stateFile: join(temp, 'state.json') })
     assert.deepEqual((await reload('list', {})).value.compositions, saved.value.compositions)
     const gateway = module.createMcpGatewayFetchHandler(pluginRoot, handler)
     const request = async (method, params) => (await gateway(new Request('http://fixture.local', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }))).json()
-    assert.deepEqual((await request('tools/list')).result.tools.map(item => item.name), ['query_asset_related_alerts'])
+    assert.deepEqual((await request('tools/list')).result.tools.map(item => item.name), [])
     assert.equal((await request('tools/call', { name: draft.toolName, arguments: { asset: 'host-a' } })).error.code, -32602)
     const dry = await compositionRequest(rpc, 'dryRunComposition', { asset: 'host-a' }, { compositionId: entry.id, version: 'draft' })
     assert.equal(dry.value.version.definition.toolName, draft.toolName)
@@ -858,7 +858,7 @@ test('编排草稿持久化，旧发布版保持可调用，dry 发布后 Gatewa
     assert.match(dry.value.candidateVersionId, /^[a-f0-9]{64}$/)
     assert.deepEqual(calls, [])
     const old = await request('tools/call', { name: entry.published.toolName, arguments: { asset: 'host-a' } })
-    assert.equal(JSON.parse(old.result.content[0].text).version.definition.toolName, entry.published.toolName)
+    assert.equal(old.error.code, -32602)
     calls.length = 0
     const publish = expectedVersionId => rpc('publishComposition', { compositionId: entry.id, version: 'draft',
       revision: saved.value.revision, input: { asset: 'host-a' }, expectedVersionId,
@@ -866,7 +866,7 @@ test('编排草稿持久化，旧发布版保持可调用，dry 发布后 Gatewa
     assert.equal((await publish('0'.repeat(64))).error.code, 'conflict')
     const unchanged = (await rpc('list', {})).value
     assert.equal(unchanged.revision, saved.value.revision)
-    assert.equal(unchanged.compositions[0].publishedVersionId, entry.publishedVersionId)
+    assert.equal(unchanged.compositions[0].publishedVersionId, undefined)
     const published = await publish(dry.value.candidateVersionId)
     assert.equal(published.ok, true)
     assert.equal(published.value.publication.versionId, dry.value.candidateVersionId)
@@ -887,17 +887,18 @@ test('编排草稿持久化，旧发布版保持可调用，dry 发布后 Gatewa
 
 test('过期草稿不阻断公开工具发现与执行，发现无需生成编辑器图或Git状态', async t => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl }) => {
-    const root = join(tmpdir(), `mcp-stale-${Date.now()}`)
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-    const { handler } = await setup(module, baseUrl, root)
-    const instance = { instanceId: 'acceptance', sourceDigest: 'old' }
-    module.saveDraftBinding(root, { ...instance, compositions: [{ id: 'draft', config: { toolName: 'draft_only' }, implementationDigest: 'old' }] })
+  await withFixture(async ({ baseUrl, scratch }) => {
+    const root = temporaryDirectory(t, 'mcp-stale-')
+    const { handler } = await setup(module, baseUrl, scratch, root)
+    const instance = { instanceId: 'acceptance', sourceDigest: 'sha256:' + 'a'.repeat(64) }
+    module.saveDraftBinding(root, { ...instance, compositions: [{
+      id: 'draft', definitionId: 'b'.repeat(64), versionId: 'c'.repeat(64), implementationDigest: 'd'.repeat(64),
+    }] })
     const client = module.createPublishedCompositionClient(root, async (endpoint, ...args) => {
       assert.notEqual(endpoint, 'list', '工具发现不能依赖完整编辑器状态')
       return handler(endpoint, ...args)
     })
-    await module.withDraftInstance({ ...instance, sourceDigest: 'changed' }, async () => {
+    await module.withDraftInstance({ ...instance, sourceDigest: 'sha256:' + 'e'.repeat(64) }, async () => {
       const discovered = await client.listTools()
       assert.deepEqual(discovered.tools.map(tool => tool.name), ['query_asset_related_alerts', ...queryNames])
       assert.match(discovered._meta.draftBindingError, /来源不一致/)
@@ -912,8 +913,8 @@ test('过期草稿不阻断公开工具发现与执行，发现无需生成编�
 
 test('已发布编排服务与 Gateway 共用工具和执行路径，草稿发布后即时切换', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc, handler } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc, handler } = await setup(module, baseUrl, scratch)
     const client = module.createPublishedCompositionClient(programRoot, handler)
     const original = (await rpc('list', {})).value
     assert.equal(original.publishedService.id, 'platform-compositions')
@@ -924,15 +925,15 @@ test('已发布编排服务与 Gateway 共用工具和执行路径，草稿发�
     assert.deepEqual(await client.listResources(), { resources: [] })
     const entry = original.compositions[0]
     const draft = { ...entry.published, toolName: 'published_service_v2' }
-    const saved = await rpc('saveCompositionDraft', { compositionId: entry.id, revision: original.revision, draft })
-    assert.deepEqual(saved.value.publishedService.tools.names, ['query_asset_related_alerts', ...queryNames])
-    await assert.rejects(client.callTool({ name: draft.toolName, arguments: { asset: 'host-a' } }), /Unknown tool/)
     const result = await client.callTool({ name: entry.published.toolName, arguments: { asset: 'host-a', limit: 2 } })
     assert.equal(result.isError, false)
     assert.equal(JSON.parse(result.content[0].text).result.alerts.length, 2)
     assert.equal(calls.filter(call => call.path.startsWith('/assets/')).length, 1)
     assert.equal(calls.filter(call => call.path === '/alerts').length, 1)
     calls.length = 0
+    const saved = await withdrawAndSaveDraft(rpc, original, entry, draft)
+    assert.deepEqual(saved.value.publishedService.tools.names, queryNames)
+    await assert.rejects(client.callTool({ name: draft.toolName, arguments: { asset: 'host-a' } }), /Unknown tool/)
     const published = await rpc('publishComposition', { compositionId: entry.id, version: 'draft', revision: saved.value.revision, input: { asset: 'host-a' } })
     assert.equal(published.ok, true)
     assert.deepEqual(published.value.publishedService.tools.names, [draft.toolName, ...queryNames])
@@ -944,8 +945,8 @@ test('已发布编排服务与 Gateway 共用工具和执行路径，草稿发�
 
 test('多个编排独立选择，未发布草稿不进入发现列表且使用自己的连接', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc, handler, temp } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc, handler, temp } = await setup(module, baseUrl, scratch)
     const original = (await rpc('list', {})).value
     const missingDraft = { ...original.compositions[0].published, toolName: 'another_query', title: '另一编排', connectionId: 'another-api' }
     const created = await rpc('saveCompositionDraft', { revision: original.revision, draft: missingDraft })
@@ -978,12 +979,12 @@ test('多个编排独立选择，未发布草稿不进入发现列表且使用�
 
 test('目录冲突、重复工具名及非法配置不覆盖草稿和已发布内容', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl }) => {
-    const { rpc, compositionsFile } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, scratch }) => {
+    const { rpc, compositionsFile } = await setup(module, baseUrl, scratch)
     const initial = (await rpc('list', {})).value
     const entry = initial.compositions[0]
     const draft = { ...entry.published, title: '正在编辑' }
-    const saved = await rpc('saveCompositionDraft', { compositionId: entry.id, revision: initial.revision, draft })
+    const saved = await withdrawAndSaveDraft(rpc, initial, entry, draft)
     assert.equal(saved.ok, true)
     const before = await readFile(compositionsFile, 'utf8')
     for (const endpoint of ['saveCompositionDraft', 'publishComposition', 'dryRunComposition', 'executeComposition']) {
@@ -1004,7 +1005,7 @@ test('目录冲突、重复工具名及非法配置不覆盖草稿和已发布�
     assert.equal((await publishing).ok, false)
     const after = (await rpc('list', {})).value.compositions[0]
     assert.equal(after.draft.title, '并发新草稿')
-    assert.deepEqual(after.published, entry.published)
+    assert.deepEqual(after.published, undefined)
   })
 })
 
@@ -1060,8 +1061,8 @@ test('未装载业务扩展时目录可读、业务工具不暴露且种子不�
 
 test('MCP 元数据固定当前发布及实现，发布切换或实现变化在上游调用前拒绝', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc, handler } = await setup(module, baseUrl)
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc, handler } = await setup(module, baseUrl, scratch)
     const listed = (await rpc('list', {})).value, entry = listed.compositions[0], binding = entry.binding
     assert.match(binding.expectedImplementationDigest, /^[0-9a-f]{64}$/)
     const gateway = module.createPublishedCompositionClient(pluginRoot, handler)
@@ -1075,8 +1076,7 @@ test('MCP 元数据固定当前发布及实现，发布切换或实现变化在�
     assert.equal(result.graph_execution.execution_id, execution.execution_id)
     assert.equal(result.graph_execution.session_id, execution.session_id)
     assert.equal(result.graph_execution.complete, true)
-    const saved = await rpc('saveCompositionDraft', { compositionId: entry.id, revision: listed.revision,
-      draft: { ...entry.published, toolName: 'query_new_version', title: '新的发布指针' } })
+    const saved = await withdrawAndSaveDraft(rpc, listed, entry, { ...entry.published, toolName: 'query_new_version', title: '新的发布指针' })
     assert.equal((await rpc('publishComposition', { compositionId: entry.id, version: 'draft', revision: saved.value.revision, input: { asset: 'host-a' } })).ok, true)
     const before = calls.length
     const retired = await rpc('callPublishedComposition', { ...binding, toolName: entry.published.toolName, input: { asset: 'host-a' } })
@@ -1156,8 +1156,8 @@ test('阶段模型观察上下文由执行器传递，父子图回执合并同�
 
 test('Candidate 固定工具复用官方 MCP 传输，过期绑定拒绝执行且传输中断保留回执', async () => {
   const module = await loadMcpModule()
-  await withFixture(async ({ baseUrl, calls }) => {
-    const { rpc, handler } = await setup(module, baseUrl), entry = (await rpc('list', {})).value.compositions[0]
+  await withFixture(async ({ baseUrl, calls, scratch }) => {
+    const { rpc, handler } = await setup(module, baseUrl, scratch), entry = (await rpc('list', {})).value.compositions[0]
     const platform = module.createPublishedCompositionClient(pluginRoot, handler)
     const tool = (await platform.listTools()).tools[0], groupDigest = 'f'.repeat(64), token = 'private-group-fixture-token'
     const originalName = `mcp__compositions__${tool.name}`
@@ -1185,20 +1185,16 @@ test('Candidate 固定工具复用官方 MCP 传输，过期绑定拒绝执行�
       res.writeHead(response.status, { 'content-type': 'application/json' }).end(body)
     })
     const port = await listen(server), managerDirectory = await mkdtemp(join(tmpdir(), 'fixed-common-manager-'))
-    await symlink(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url).pathname, join(managerDirectory, 'node_modules'), 'dir')
-    const managerFile = join(managerDirectory, 'manager.mjs')
-    await build({ stdin: { contents: "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'", resolveDir: new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/', import.meta.url).pathname, loader: 'ts' },
-      outfile: managerFile, bundle: true, platform: 'node', format: 'esm', packages: 'external',
-      plugins: [(await import('../../../packages/tooling/hep-deploy/build/runtime-bundles.mts')).managerSources] })
-    const manager = await import(managerFile)
-    const definitions = new Map(), nativeTool = { name: originalName }
-    const ctx = { webServer: { port, publicPath: path => `/hep${path}`, register: () => () => {} },
-      connection: { requestRejection: () => undefined }, on() {}, effect: create => create(), provide(name, value) { this[name] = value },
-      tools: { register: definition => definitions.set(definition.name, definition), get: name => name === originalName ? nativeTool : definitions.get(name) } }
-    manager.apply(ctx, { servers: { get: () => [{ id: 'fixed', enabled: true,
-      url: `http://127.0.0.1:${port}/hep/mcp/groups/fixed`, headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
-      tools: { mode: 'all', names: [] } }] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
     try {
+      const managerFile = await buildMcpFixture(managerDirectory, "export * from '@harness-engineering-platform/hep-mcp/platform-gateway'")
+      const manager = await import(managerFile)
+      const definitions = new Map(), nativeTool = { name: originalName }
+      const ctx = { webServer: { port, publicPath: path => `/hep${path}`, register: () => () => {} },
+        connection: { requestRejection: () => undefined }, on() {}, effect: create => create(), provide(name, value) { this[name] = value },
+        tools: { register: definition => definitions.set(definition.name, definition), get: name => name === originalName ? nativeTool : definitions.get(name) } }
+      manager.apply(ctx, { servers: { get: () => [{ id: 'fixed', enabled: true,
+        url: `http://127.0.0.1:${port}/hep/mcp/groups/fixed`, headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+        tools: { mode: 'all', names: [] } }] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
       const fixed = { group_id: 'fixed', group_target_digest: groupDigest, tool_name: originalName, ...entry.binding, input_schema: tool.inputSchema }
       const aliases = registerFixedCompositionTools(ctx, { [originalName]: fixed })
       const selected = definitions.get(aliases.get(originalName))
@@ -1212,7 +1208,7 @@ test('Candidate 固定工具复用官方 MCP 传输，过期绑定拒绝执行�
       assert.equal(actual.graph_execution.tool_call_id, exec.callId)
       assert.equal(actual.graph_execution.parent_run_id, 'run-parent')
       const listed = (await rpc('list', {})).value
-      const saved = await rpc('saveCompositionDraft', { compositionId: entry.id, revision: listed.revision, draft: { ...entry.published, title: '当前发布的新版本' } })
+      const saved = await withdrawAndSaveDraft(rpc, listed, entry, { ...entry.published, title: '当前发布的新版本' })
       assert.equal((await rpc('publishComposition', { compositionId: entry.id, version: 'draft', revision: saved.value.revision, input: { asset: 'host-a' } })).ok, true)
       const before = calls.length
       assert.equal((await selected.execute({ asset: 'host-a' }, exec)).isError, true)
@@ -1503,7 +1499,7 @@ test('删除清理整个组合包，兼容旧目录与已删登记残留，保�
 })
 
 test('目录清理失败不报成功，释放锁后可使用原 ID 继续清理', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'mcp-delete-failure-')), file = join(root, 'compositions.json')
+  const root = temporaryDirectory(t, 'mcp-delete-failure-'), file = join(root, 'compositions.json')
   const target = join(root, 'compositions/probe')
   await mkdir(target, { recursive: true })
   await writeFile(join(target, 'source.ts'), 'source')
@@ -1511,21 +1507,26 @@ test('目录清理失败不报成功，释放锁后可使用原 ID 继续清理'
   const state = readCompositions(file)
   const { createMcpHandler } = await loadMcpModule()
   const handler = createMcpHandler(root, { compositionsFile: file })
-  const remove = t.mock.method(fs, 'rmSync', () => { throw Object.assign(new Error('fixture'), { code: 'EACCES' }) })
+  const rmDirectory = fs.rmSync
+  const remove = t.mock.method(fs, 'rmSync', (path, options) => {
+    if (path === target) throw Object.assign(new Error('fixture'), { code: 'EACCES' })
+    return rmDirectory(path, options)
+  })
   syncBuiltinESMExports()
   try {
     const result = await handler('deleteComposition', { compositionId: 'probe', revision: state.revision, receipt: 'compact' })
     assert.equal(result.error.code, 'composition_cleanup_failed')
     assert.equal(result.error.details.committed, true)
-    assert.equal(result.error.details.revision, readCompositions(file).revision)
-    assert.match(result.error.message, /登记已移除.*清理失败.*EACCES/)
+    assert.match(result.error.details.revision, /^[0-9a-f]{64}$/)
+    assert.match(result.error.message, /清理失败|待恢复回收/)
   }
   finally { remove.mock.restore(); syncBuiltinESMExports() }
-  assert.equal(fs.existsSync(`${file}.lock`), false)
+  assert.equal(fs.existsSync(`${file}.lock`), true)
   assert.equal(fs.existsSync(target), true)
   const current = readCompositions(file)
-  writeCompositions(file, current.catalog, current.revision, 'probe')
+  assert.equal(fs.existsSync(`${file}.lock`), false)
   assert.equal(fs.existsSync(target), false)
+  writeCompositions(file, current.catalog, current.revision, 'probe')
 })
 
 test('登记保存失败保留完整资产目录，且释放写锁', async t => {

@@ -1,0 +1,103 @@
+import { spawn } from 'node:child_process'
+import { closeSync, constants, fstatSync, openSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
+import { finishPlatformActivation, loadPlatformActivation, recordActivationPhase, stagedDirectory, updateDigest,
+  updateReference, withPlatformActivationLock } from './platform-update-activation.mts'
+import { type PlatformUpdateSource, withVerifiedPlatformUpdate } from './platform-update-media.mts'
+import { persistUpdateRecord, readUpdateReceipt, switchInProgress, updateLocation, type UpdateRoots } from './platform-update-receipt.mts'
+import { stagePlatformUpdate } from './platform-update-stage.mts'
+import { preparePlatformSwitch } from './platform-update-switch.mts'
+
+type Location = ReturnType<typeof updateLocation>
+type Mode = 'apply' | 'recover'
+
+function compileWorker() {
+  const require = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))
+  const esbuild: typeof import('esbuild') = require('esbuild')
+  const result = esbuild.buildSync({
+    entryPoints: [fileURLToPath(new URL('./platform-update-worker.mts', import.meta.url))],
+    bundle: true, platform: 'node', format: 'esm', target: 'node24', write: false, logLevel: 'silent',
+    external: ['pg-native', '*.node'],
+    banner: { js: "import { createRequire as requireForUpdate } from 'node:module'; const require = requireForUpdate(import.meta.url);" },
+    legalComments: 'inline',
+  })
+  return result.outputFiles[0].text
+}
+
+async function launchWorker(location: Location, mode: Mode) {
+  const { programRoot, dataRoot } = location.binding
+  const file = join(location.directory, 'worker.mjs')
+  const log = openSync(join(location.directory, 'worker.log'), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600)
+  try {
+    const entry = fstatSync(log)
+    if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.()) throw new Error('平台升级日志归属无效')
+    const child = spawn(process.execPath, [file, mode, programRoot, dataRoot, location.id], {
+      cwd: programRoot, detached: true, stdio: ['ignore', log, log],
+      env: { ...process.env, HEP_ROOT: programRoot, HARNESS_PROGRAM_ROOT: programRoot, HEP_DATA_ROOT: dataRoot,
+        HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: location.home },
+    })
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('spawn', resolve)
+    })
+    child.unref()
+  } finally { closeSync(log) }
+}
+
+export async function applyPlatformUpdate(source: PlatformUpdateSource, key: string, roots: UpdateRoots, id: string) {
+  const location = updateLocation(roots, id)
+  const { programRoot, dataRoot } = roots
+  const receipt = await withPlatformActivationLock(location, async () => {
+    const previous = readUpdateReceipt(location)
+    if (!previous || !['preflight-passed', 'preparing-activation', 'deferred', 'rolled-back', 'activation-failed'].includes(previous.status)) {
+      throw new Error('平台升级须先通过预检；已有切换事务请先查询或恢复')
+    }
+    return withVerifiedPlatformUpdate(source, key, programRoot, dataRoot, (media, verified, scratch) => {
+      if (verified.manifestSha256 !== previous.release.manifestSha256) throw new Error('同一平台升级事务须使用原签名制品')
+      const activationAttempt = (previous.activationAttempt ?? 0) + 1
+      if (previous.pendingStage) {
+        finishPlatformActivation(location, stagedDirectory(location, previous.pendingStage), previous.activationAttempt)
+      }
+      const { activation, original, failure, recoveryError, worker, pendingStage, restored, checked, outcome,
+        cleanupError, ...prior } = previous
+      const input = { ...prior, activationAttempt }
+      const staging = basename(scratch.path)
+      recordActivationPhase(location, { ...input, pendingStage: staging }, 'preparing-activation')
+      try {
+        const payload = stagePlatformUpdate(media, verified, scratch.path, programRoot, dataRoot)
+        const executable = compileWorker()
+        const transaction = preparePlatformSwitch(location, scratch.path, payload, verified.programCommit,
+          verified.components.program.commit, activationAttempt)
+        const plan = JSON.stringify(transaction)
+        persistUpdateRecord(location, 'activation.json', plan)
+        persistUpdateRecord(location, 'worker.mjs', executable)
+        for (const name of ['download.zip', 'media', 'platform-plugins']) {
+          rmSync(join(scratch.path, name), { recursive: true, force: true })
+        }
+        const activation = { planSha256: updateDigest(plan), workerSha256: updateDigest(executable), staging }
+        scratch.setReferences([updateReference(location)])
+        return recordActivationPhase(location, { ...input, activation, preview: payload.preview }, 'queued')
+      } catch (error) {
+        scratch.setReferences([])
+        finishPlatformActivation(location, scratch.path, activationAttempt)
+        recordActivationPhase(location, input, 'activation-failed', { failure: 'stage' })
+        throw error
+      }
+    })
+  })
+  await launchWorker(location, 'apply')
+  return receipt
+}
+
+export async function recoverPlatformUpdate(roots: UpdateRoots, id: string) {
+  const location = updateLocation(roots, id)
+  const receipt = readUpdateReceipt(location)
+  if (!receipt || !switchInProgress(receipt.status)) throw new Error('没有需要恢复的平台切换事务')
+  if (receipt.worker?.birth && processBirth(receipt.worker.pid) === receipt.worker.birth) throw new Error('平台升级执行器仍在运行，请查询原事务')
+  loadPlatformActivation(location, receipt)
+  await launchWorker(location, 'recover')
+  return receipt
+}

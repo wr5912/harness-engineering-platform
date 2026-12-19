@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-settings'
+import { authenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { failure } from '@harness-engineering-platform/hep-context/rpc-result'
 import { DATABASE_BROWSER_NAMESPACE } from '@harness-engineering-platform/hep-context/platform-rpc'
 
@@ -23,15 +24,16 @@ export function databaseRpc(ctx: Context, enabled: () => boolean): ConnectionRpc
   }
 
   return async (endpoint, payload, signal, peer) => {
-    const browserPeer = ctx.connection.browserPeer
-    if (!browserPeer || peer !== browserPeer) return failure('forbidden', '数据库浏览要求已登录的平台浏览器身份。')
+    if (peer?.principal?.kind !== 'owner' || !authenticatedUser(peer)) {
+      return failure('forbidden', '数据库浏览要求已登录的平台浏览器身份。')
+    }
     const denied = inactive(signal)
     if (denied) return denied
     if (!databaseEndpoints.has(endpoint)) return failure('not_found', '未知的数据库操作。')
 
     const controller = new AbortController()
     active.add(controller)
-    const requestSignal = AbortSignal.any([signal, controller.signal])
+    const requestSignal = AbortSignal.any([signal, controller.signal, peer.signal])
     const writes = endpoint === 'execute'
     let store: DatabaseStore | undefined
     try {

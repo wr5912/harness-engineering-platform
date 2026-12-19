@@ -8,6 +8,7 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "exports": {
+    "./composition-development": "./contracts/composition-development.ts",
     ".": "./lib/index.js",
     "./client-configuration": "./lib/client-configuration.js",
     "./client-core": "./lib/client-core.js",

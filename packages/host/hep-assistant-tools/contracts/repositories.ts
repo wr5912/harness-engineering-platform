@@ -13,3 +13,15 @@ export interface RepositorySnapshot {
   warnings?: string[]
 }
 export type RepositoryChoice = Partial<RepositorySnapshot> & { id: string; available: boolean; error?: string }
+
+export interface RepositorySyncPlan {
+  repository_id: string
+  branch: string | null
+  commit: string | null
+  target_commit: string | null
+  paths: string[]
+  conflicts: string[]
+  action: 'would-pull' | 'already-current' | 'blocked' | 'pulled'
+  message?: string
+  confirmation?: string
+}

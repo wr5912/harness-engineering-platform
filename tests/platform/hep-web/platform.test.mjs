@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { registerAuthenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
@@ -38,15 +39,19 @@ test('模块分派保留认证 peer、取消信号与负载；未知操作不触
   assert.equal(calls.length, 3)
 })
 
-test('当前账号只读查询返回配置中的用户名且不回传密码', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'harness-account-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, '.hep/state/credentials'), { recursive: true })
-  writeFileSync(join(root, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'platform-owner', password: 'local-test-secret' }))
-  const handler = createPlatformHandler(root, { agents: async () => { throw new Error('unexpected domain') }, instances: async () => { throw new Error('unexpected domain') }, mcp: async () => { throw new Error('unexpected domain') } })
+test('当前账号查询以已认证 Peer 回读身份，撤销后立即拒绝', async () => {
+  const handler = createPlatformHandler('/unused', {})
   const signal = new AbortController().signal
-  assert.deepEqual(await handler('auth/current', {}, signal), { ok: true, value: { username: 'platform-owner' } })
-  assert.equal((await handler('auth/current', { password: true }, signal)).error.code, 'invalid_request')
+  const lifetime = new AbortController()
+  const first = { signal: lifetime.signal }, second = { signal }
+  registerAuthenticatedUser(first, () => 'platform-account:primary')
+  registerAuthenticatedUser(second, () => 'platform-account:second-admin')
+  assert.deepEqual(await handler('auth/current', {}, signal, first), { ok: true, value: { username: 'primary' } })
+  assert.deepEqual(await handler('auth/current', {}, signal, second), { ok: true, value: { username: 'second-admin' } })
+  assert.equal((await handler('auth/current', { username: 'primary' }, signal, second)).error.code, 'invalid_request')
+  assert.equal((await handler('auth/current', {}, signal, { signal })).error.code, 'forbidden')
+  lifetime.abort()
+  assert.equal((await handler('auth/current', {}, signal, first)).error.code, 'forbidden')
 })
 
 test('智能体详情一次观察返回当前版本实例和同 Agent 全部实际装载，失败时保持未知', async () => {

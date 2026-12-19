@@ -15,11 +15,12 @@ function fixture(t) {
   const root = createWorkspaceOperation(repository, 'docker-resources')
   const program = join(root, 'program'), forbidden = join(root, 'forbidden')
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const file of ['packages/tooling/hep-deploy/cli.mts', 'packages/tooling/hep-deploy/bundle-layout.mts',
+  for (const file of ['packages/tooling/hep-deploy/cli.mts', 'packages/tooling/hep-deploy/cli-usage.mts', 'packages/tooling/hep-deploy/bundle-layout.mts',
     'packages/tooling/hep-deploy/build/build-env.mts', 'packages/tooling/hep-deploy/build/build-npm.mts', 'packages/tooling/hep-deploy/build/pnpm-lock.mts',
     'packages/tooling/hep-deploy/docker-resources.mts', 'packages/tooling/hep-deploy/build-host.mts',
     'packages/tooling/hep-deploy/manifest.mts', 'packages/tooling/hep-deploy/download.mts', 'packages/tooling/hep-deploy/agent/process.mts', 'packages/host/hep-context/contracts/redaction.ts',
-    'packages/tooling/hep-deploy/base-image-resources.mts', 'packages/tooling/hep-deploy/image.mts', 'packages/tooling/hep-deploy/fsutil.mts',
+    'packages/tooling/hep-deploy/base-image-resources.mts', 'packages/tooling/hep-deploy/image.mts', 'packages/tooling/hep-deploy/image-archive.mts', 'packages/tooling/hep-deploy/fsutil.mts',
+    'packages/host/hep-context/contracts/file-entries.ts', 'packages/host/hep-context/contracts/sha256-file.ts',
     'packages/host/hep-context/contracts/paths.ts', 'packages/host/hep-context/contracts/environment-schema.ts', 'packages/host/hep-context/contracts/source-lock.ts',
     'packages/host/hep-context/contracts/program-io.ts', 'packages/host/hep-context/contracts/strict-json.ts',
     'packages/runtime/hep-business-runtime/adapter/runtime-role.mts']) {

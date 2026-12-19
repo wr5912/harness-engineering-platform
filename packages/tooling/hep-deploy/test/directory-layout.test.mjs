@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, watch, writeFileSync } from 'node:fs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { dirname, join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -19,8 +20,11 @@ import { ensurePublicationParent, publishStagedDirectory, publishStagedFile, wit
   writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { writePlatformServiceRecord } from '@harness-engineering-platform/hep-context/platform-entry'
+import { taskFiles } from '@harness-engineering-platform/hep-context/manager-task-files'
+import { assistantWorkspaceScope, managementCwdCanWrite } from '@harness-engineering-platform/hep-context/workspace'
 import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 import { stageBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
+import { assertFixtureScratchCollected } from '../../../../tests/support/testkit.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
@@ -56,6 +60,92 @@ test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => 
   assert.equal(existsSync(join(data, '.tmp')), false)
   symlinkSync(join(root, contract.repositories.business), manager)
   assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
+})
+
+test('分离数据根使用同一份实体路径、任务权限和定期清理规则', t => {
+  const root = workspace(t)
+  const legacy = join(root, contract.repositories.data), current = join(root, contract.splitWorkspace.data)
+  mkdirSync(join(root, '.hep'))
+  const marker = join(root, '.hep/sources.json')
+  writeFileSync(marker, JSON.stringify({ directory_layout_version: contract.splitWorkspace.version }))
+  assert.throws(() => requireLayoutIdentity(root), errorCode('unexpected_data_root'))
+  renameSync(legacy, current)
+  const manager = join(root, 'manager-workspace'), business = join(root, contract.repositories.business)
+  assert.equal(requireLayoutIdentity(root), root)
+  assert.deepEqual(assistantWorkspaceScope(current).allowed_repository_ids, ['business-agents'])
+  assert.equal(managementCwdCanWrite(current, manager), true)
+  assert.equal(managementCwdCanWrite(current, business), true)
+  assert.equal(managementCwdCanWrite(current, legacy), false)
+  assert.equal(managementCwdCanWrite(current, current), false)
+  assert.equal(taskFiles('open', { dataRoot: current }).task_root.startsWith(join(manager, '.tmp') + '/'), true)
+
+  const name = `${contract.splitWorkspace.data}/.tmp/work/test-retired`
+  const path = allocateTemporaryDirectory(root, name)
+  writeFileSync(assertTemporaryFile(root, name + '/scratch'), 'example')
+  const now = Date.now(), expired = now - 8 * 86_400_000
+  trackGcDirectory(root, name, { state: 'active', references: [], now: expired })
+  trackGcDirectory(root, name, { state: 'terminal', references: [], now: expired })
+  utimesSync(join(path, 'scratch'), new Date(expired), new Date(expired))
+  utimesSync(path, new Date(expired), new Date(expired))
+  const applied = cleanTmp(root, { apply: true, automatic: true, now, inspectOccupancy: () => () => false })
+  assert.deepEqual(applied.removed, [name])
+  assert.equal(existsSync(path), false)
+  assert.equal(inspectLayout(root).ok, true)
+
+  symlinkSync(current, legacy)
+  assert.throws(() => cleanTmp(root), errorCode('unexpected_data_root'))
+  assert.throws(() => allocateTemporaryDirectory(root, contract.repositories.data + '/.tmp/work/test-legacy'),
+    errorCode('undeclared_temp_directory'))
+})
+
+test('声明两类插件来源后严格检查七个实体仓，单仓声明与缺仓均拒绝', t => {
+  const root = workspace(t)
+  const marker = join(root, '.hep/sources.json')
+  mkdirSync(dirname(marker))
+  renameSync(join(root, contract.repositories.data), join(root, contract.splitWorkspace.data))
+  const sources = { directory_layout_version: contract.splitWorkspace.version, repositories: {
+    platform_plugins: { url: 'https://example.invalid/platform.git' },
+  } }
+  writeFileSync(marker, JSON.stringify(sources))
+  assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_plugin_sources'))
+  sources.repositories.business_plugins = { url: 'https://example.invalid/business.git' }
+  writeFileSync(marker, JSON.stringify(sources))
+  assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
+  for (const path of Object.values(contract.splitWorkspace.pluginRepositories)) {
+    const source = join(root, path)
+    mkdirSync(source)
+    execFileSync('git', ['-C', source, '-c', 'init.templateDir=', 'init', '-q'])
+  }
+  assert.equal(inspectLayout(root).ok, true)
+  mkdirSync(join(root, contract.splitWorkspace.pluginRepositories.platformPlugins, 'bundles'))
+  assert.ok(inspectLayout(root).issues.some(issue => issue.code === 'forbidden_path'))
+})
+
+test('严格目录核对允许登记的暂存完成回收，仍拒绝清单外目录与暂存链接', t => {
+  const root = workspace(t)
+  const work = ensureDirectory(root, contract.repositories.program + '/.tmp/work')
+  const lease = join(work, 'operation-completed')
+  const foreign = join(work, 'foreign')
+  const link = join(work, 'operation-link')
+  mkdirSync(lease)
+  mkdirSync(foreign)
+  symlinkSync(root, link)
+  const fs = createRequire(import.meta.url)('node:fs')
+  const list = fs.readdirSync
+  const mocked = t.mock.method(fs, 'readdirSync', (directory, ...args) => {
+    const result = list(directory, ...args)
+    if (directory === work) for (const path of [lease, foreign]) rmSync(path, { recursive: true, force: true })
+    return result
+  })
+  syncBuiltinESMExports()
+  try {
+    const issues = inspectLayout(root).issues
+    assert.deepEqual(issues.map(issue => [issue.code, issue.path.split('/').at(-1)]).sort(),
+      [['invalid_directory_entry', 'operation-link'], ['undeclared_directory', 'foreign']])
+  } finally {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
 })
 
 test('普通暂存入口只建立目录合同中的工作区和缓存根', t => {
@@ -118,7 +208,7 @@ test('原子写入和制品复制只在数据仓登记暂存，目标目录仅�
   assert.deepEqual(readFileSync(downloaded), body)
   assert.equal(lstatSync(downloaded).nlink, 1)
   assert.equal(lstatSync(downloaded).mode & 0o777, 0o400)
-  assert.deepEqual(readdirSync(work), [])
+  assertFixtureScratchCollected(root, work)
   await delay(70)
   assert.deepEqual([...paths].sort(), ['fixture.bin', 'fixture.json'])
   assert.equal(commands.size, 3)
@@ -164,20 +254,23 @@ test('同盘原子发布拒绝符号链接、跨盘及并发抢先占用', t => 
   mkdirSync(join(data, 'unregistered'))
   assert.throws(() => atomicWrite(data, rogue, '无效目录'), /目录未在工作区合同登记/)
   assert.equal(existsSync(rogue), false)
+  rmdirSync(join(data, 'unregistered'))
   withPublicationScratch(data, scratch => {
     assert.notEqual(statSync(scratch).dev, statSync('/proc').dev)
     assert.throws(() => publishStagedFile(scratch, '/proc/hep-fixture', () => assert.fail(), () => assert.fail()), /同一文件系统/)
   })
-  assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
+  assertFixtureScratchCollected(root, join(data, '.tmp/work'))
 })
 
 test('目录仅从数据仓登记的暂存发布，失败不暴露内容并保留先发布的正式目录', t => {
   const root = workspace(t), data = join(root, contract.repositories.data)
   const target = join(data, '.hep/state/artifacts/fixture')
+  const allocated = new Set()
   const validate = path => assert.equal(readFileSync(join(path, 'value'), 'utf8'), '制品')
   const prepare = path => {
     const stage = dirname(path)
     assert.equal(dirname(stage), join(data, '.tmp/work'))
+    allocated.add(relative(root, stage))
     assert.deepEqual(inspectTemporaryRegistration(root, relative(root, stage)).command, { pid: process.pid, running: true })
     assert.equal(existsSync(target), false)
     writeFileSync(join(path, 'value'), '制品')
@@ -200,7 +293,7 @@ test('目录仅从数据仓登记的暂存发布，失败不暴露内容并保�
   }, validate)
   assert.equal(lstatSync(target).ino, winner)
   publishStagedDirectory(data, target, 'projection', () => assert.fail(), validate)
-  assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
+  assertFixtureScratchCollected(root, join(data, '.tmp/work'), allocated)
 })
 
 test('平台回执、网关路由及业务授权缓存从数据仓登记暂存发布，保留合同权限', t => {
@@ -460,6 +553,29 @@ test('独立安装默认建立安装根下的持久任务工作区', t => {
   const workspace = initStandaloneWorkspace(root)
   assert.equal(workspace.projectWorkspace, join(root, 'project-workspace'))
   assert.equal(existsSync(join(root, 'state/project-workspace')), false)
+})
+
+test('独立插件 Profile 仅接受登记的代次和目录，定期回收复用校验', t => {
+  const root = area(t)
+  mkdirSync(join(root, 'harness/dsh-home'), { recursive: true })
+  mkdirSync(join(root, 'state'))
+  writeFileSync(join(root, 'harness/harness.yaml'), 'schema_version: "3.0"\nagent:\n  id: example-agent\n')
+  writeFileSync(join(root, 'manifest.json'), JSON.stringify({ schemaVersion: 3, kind: 'standalone-agent',
+    source: { agentId: 'example-agent', profile: 'web', harnessSha256: 'a'.repeat(64) } }))
+  initStandaloneWorkspace(root)
+  const parent = ensureDirectory(root, 'state/plugin-profiles', 'standalone')
+  const generation = join(parent, 'b'.repeat(64))
+  for (const child of ['node_modules', 'archives']) mkdirSync(join(generation, child), { recursive: true })
+  for (const file of ['package.json', 'release.json']) writeFileSync(join(generation, file), '{}')
+  writeFileSync(join(generation, 'archives', `plugin-${'c'.repeat(64)}.tgz`), '')
+  assert.equal(inspectLayout(root, 'standalone').ok, true)
+  assert.throws(() => ensureDirectory(root, 'state/plugin-profiles/unregistered', 'standalone'), errorCode('undeclared_directory'))
+  mkdirSync(join(generation, 'unregistered'))
+  assert.throws(() => cleanTmp(root, { layout: 'standalone', automatic: true, apply: true }), errorCode('undeclared_directory'))
+  assert.ok(existsSync(join(generation, 'unregistered')))
+  rmdirSync(join(generation, 'unregistered'))
+  rmdirSync(join(generation, 'node_modules'))
+  assert.throws(() => cleanTmp(root, { layout: 'standalone' }), errorCode('required_directory_missing'))
 })
 
 test('程序仓插件包身份由插件目录登记校验', t => {

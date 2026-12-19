@@ -90,8 +90,6 @@ const roleInputs = {
     'packages/host/hep-business-control/src/mcp-access.ts',
     'packages/host/hep-business-control/src/mcp-operation.ts',
     'packages/host/hep-business-control/src/mcp-sessions.ts',
-    'packages/host/hep-business-control/src/management.ts',
-    'packages/host/hep-business-control/src/protocol-documents.ts',
     'packages/host/hep-business-control/contracts/configuration.ts',
     'packages/host/hep-business-control/contracts/runtime-address.ts',
     'packages/host/hep-business-control/contracts/secret-file.ts',
@@ -192,10 +190,11 @@ export function assertBusinessMcpBoundary<T extends BuildGraph>(result: T,
   if (role === 'native-mcp') for (const name of nativeOpenApiPackages) packages.add(name)
   const files = new Set([...sharedInputs, ...roleInputs[role]])
   const directories = adapterDirectories[role]
-  const invalid = Object.keys(result.metafile.inputs).filter(input => {
+  const invalid = Object.keys(result.metafile.inputs).flatMap(input => {
     const { dependency, source } = fileIdentity(input, cwd)
-    if (dependency) return !bundled || !packages.has(dependency)
-    return source === undefined || !files.has(source) && !directories.some(directory => source.startsWith(directory))
+    if (dependency) return bundled && packages.has(dependency) ? [] : [dependency]
+    if (source && (files.has(source) || directories.some(directory => source.startsWith(directory)))) return []
+    return [source ?? input]
   })
   for (const name of runtimeImports(result)) {
     const packageName = modulePackage(name)

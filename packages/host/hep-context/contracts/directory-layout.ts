@@ -37,6 +37,7 @@ export type TemporaryGcRule = GcRuleDefinition & { parent: string; matches(path:
 type LayoutContract = {
   schemaVersion: number
   repositories: typeof manifest.repositories
+  splitWorkspace: typeof manifest.splitWorkspace
   segments: Record<string, string>
   layouts: Record<string, LayoutDefinition>
   standaloneRequired: string[]
@@ -93,12 +94,70 @@ const matches = (rule: Segment[], parts: string[]) => rule.length === parts.leng
 const compareRules = (first: Rule, second: Rule) => second.pattern.filter(part => typeof part === 'string').length
   - first.pattern.filter(part => typeof part === 'string').length
 
-const dataRootPath = contract.repositories.data
-const instanceParentPath = `${dataRootPath}/.hep/state/instances`
 const instancePattern = segmentPattern('instance-id')
 const agentPattern = segmentPattern('agent-id')
 
-function compile(name: string, includes: [string, string][]): Layout {
+const splitDataRoot = contract.splitWorkspace.data
+const splitVersion = contract.splitWorkspace.version
+const splitDataPath = (path: string) => path.startsWith(contract.repositories.data + '/')
+  ? splitDataRoot + path.slice(contract.repositories.data.length) : path
+const splitRepositories = { ...contract.repositories, data: splitDataRoot }
+const sourceRepositories = { ...splitRepositories, ...contract.splitWorkspace.pluginRepositories }
+const splitGc: LayoutContract['gc'] = {
+  ...contract.gc,
+  receiptDirectories: { ...contract.gc.receiptDirectories, workspace: splitDataPath(contract.gc.receiptDirectories.workspace) },
+  stagingDirectories: { ...contract.gc.stagingDirectories, workspace: splitDataPath(contract.gc.stagingDirectories.workspace) },
+  temporary: contract.gc.temporary.map(rule => ({ ...rule, directory: splitDataPath(rule.directory) })),
+}
+
+function developmentPluginSources(sources: any, version: number, installed: boolean) {
+  const platform = sources?.repositories?.platform_plugins, business = sources?.repositories?.business_plugins
+  if (platform === undefined && business === undefined) return false
+  if (version !== splitVersion || typeof platform?.url !== 'string' || !platform.url || typeof business?.url !== 'string' || !business.url) {
+    fail('invalid_plugin_sources', '.hep/sources.json', '分离布局需要同时登记平台和业务插件仓来源')
+  }
+  return !installed
+}
+
+export function workspaceDirectoryLayout(root: string) {
+  const sourcesPath = join(root, '.hep/sources.json')
+  const installationPath = join(root, contract.repositories.program, '.hep/state/installation.json')
+  const sources = stat(sourcesPath) ? readIdentity(sourcesPath) : undefined
+  const installation = stat(installationPath) ? readIdentity(installationPath) : undefined
+  const declared = sources?.directory_layout_version
+  const installed = installation?.workspace?.directoryLayoutVersion
+  const version = declared ?? installed ?? contract.schemaVersion
+  if (![contract.schemaVersion, splitVersion].includes(version)
+    || declared !== undefined && installed !== undefined && declared !== installed) {
+    fail('invalid_layout_version', root, '工作区来源与安装清单的目录合同版本无效或不一致')
+  }
+  const plugins = developmentPluginSources(sources, version, Boolean(installation))
+  return version === splitVersion ? { version, repositories: plugins ? sourceRepositories : splitRepositories, gc: splitGc, plugins }
+    : { version, repositories: contract.repositories, gc: contract.gc, plugins }
+}
+
+export function splitWorkspaceForData(dataRoot: string) {
+  const data = resolve(dataRoot)
+  const root = dirname(data)
+  if (basename(data) !== splitDataRoot || workspaceDirectoryLayout(root).version !== splitVersion) return
+  return { root, data, manager: join(root, contract.splitWorkspace.manager), business: join(root, splitRepositories.business) }
+}
+
+function addPluginDirectories(add: (path: string) => Rule) {
+  for (const node of pluginCatalog.nodes) {
+    const packageName = node.package
+    const packageDirectory = (pluginCatalog.packages as Record<string, string>)[packageName]
+    if (!/^packages\/(?:host|provider|client|runtime)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(packageDirectory)) {
+      throw new Error(`正式插件的包目录不合法：${node.id}`)
+    }
+    const rule = add(`${contract.repositories.program}/${packageDirectory}`)
+    if (rule.owner) throw new Error(`正式插件的包目录重复：${packageDirectory}`)
+    rule.owner = `插件 ${node.id}`
+    rule.packageName = packageName
+  }
+}
+
+function compile(name: string, includes: [string, string][], gc = contract.gc): Layout {
   const declared = new Map<string, Rule>()
   const files: Segment[][] = []
   function add(path: string) {
@@ -127,20 +186,8 @@ function compile(name: string, includes: [string, string][]): Layout {
     }
   }
   for (const [prefix, layout] of includes) include(prefix === '.' ? '' : prefix, layout)
-  if (name === 'workspace') {
-    for (const node of pluginCatalog.nodes) {
-      const packageName = node.package
-      const packageDirectory = (pluginCatalog.packages as Record<string, string>)[packageName]
-      if (!/^packages\/(?:host|provider|client|runtime)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(packageDirectory)) {
-        throw new Error(`正式插件的包目录不合法：${node.id}`)
-      }
-      const rule = add(`${contract.repositories.program}/${packageDirectory}`)
-      if (rule.owner) throw new Error(`正式插件的包目录重复：${packageDirectory}`)
-      rule.owner = `插件 ${node.id}`
-      rule.packageName = packageName
-    }
-  }
-  const staging = contract.gc.stagingDirectories[name]
+  if (name === 'workspace') addPluginDirectories(add)
+  const staging = gc.stagingDirectories[name]
   add(staging).strictFiles = true
   files.push(pattern(`${staging}/<gc-stage-file>`))
   const marker = name === 'workspace' ? 'manager-workspace/.manager-workspace' : 'harness/harness.yaml'
@@ -155,15 +202,34 @@ function compile(name: string, includes: [string, string][]): Layout {
   return { rules, roots, files }
 }
 
-const layouts = new Map<string, Layout>([
-  ['workspace', compile('workspace', [
-    ...Object.entries(contract.repositories).map(([name, path]): [string, string] => [path, name]),
+function workspaceRules(repositories: LayoutContract['repositories'], gc = contract.gc) {
+  return compile('workspace', [
+    ...Object.entries(repositories).map(([name, path]): [string, string] => [path, name]),
     ['manager-workspace', 'managerWorkspace'],
-  ])],
+  ], gc)
+}
+
+function pluginWorkspaceRules() {
+  return compile('workspace', [
+    ...Object.entries(splitRepositories).map(([name, path]): [string, string] => [path, name]),
+    ['manager-workspace', 'managerWorkspace'],
+    ...Object.values(contract.splitWorkspace.pluginRepositories).map((path): [string, string] => [path, 'pluginSource']),
+  ], splitGc)
+}
+
+const layouts = new Map<string, Layout>([
+  ['workspace', workspaceRules(contract.repositories)],
   ['standalone', compile('standalone', [['.', 'standalone']])],
 ])
+const splitWorkspaceRules = workspaceRules(splitRepositories, splitGc)
+const pluginSourceRules = pluginWorkspaceRules()
 
-function getLayout(name: string) {
+function getLayout(name: string, root?: string) {
+  if (name === 'workspace' && root) {
+    const selected = workspaceDirectoryLayout(root)
+    if (selected.plugins) return pluginSourceRules
+    if (selected.version === splitVersion) return splitWorkspaceRules
+  }
   const layout = layouts.get(name)
   if (!layout) fail('invalid_layout', name, '未登记的目录布局')
   return layout
@@ -173,13 +239,13 @@ const findRule = (layout: Layout, parts: string[]) => layout.rules.find(rule => 
 const findFile = (layout: Layout, parts: string[]) => layout.files.some(rule => matches(rule, parts))
 
 /** 仅匹配显式登记的目录，用于核对边界和目录树。 */
-export function isDeclaredDirectory(relativePath: string, name = 'workspace') {
-  return Boolean(findRule(getLayout(name), segments(relativePath)))
+export function isDeclaredDirectory(relativePath: string, name = 'workspace', root?: string) {
+  return Boolean(findRule(getLayout(name, root), segments(relativePath)))
 }
 
 /** 所属组件可管理自己的子目录。登记的保留子树遵守各自的规则。 */
-export function isCoveredByLayout(relativePath: string, name = 'workspace') {
-  const layout = getLayout(name)
+export function isCoveredByLayout(relativePath: string, name = 'workspace', root?: string) {
+  const layout = getLayout(name, root)
   const parts = segments(relativePath)
   for (let length = parts.length; length > 0; length--) {
     const rule = findRule(layout, parts.slice(0, length))
@@ -222,7 +288,7 @@ function verifyGitRoots(base: string, maskedControl?: string) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
   const identities = new Set(maskedControl ? [maskedControl] : [])
   let control = maskedControl
-  for (const [name, path] of Object.entries(contract.repositories)) {
+  for (const [name, path] of Object.entries(workspaceDirectoryLayout(base).repositories)) {
     if (name === 'control' && maskedControl) continue
     const directory = join(base, path)
     const git = stat(join(directory, '.git'))
@@ -274,22 +340,27 @@ function verifyWorkspaceInstallation(path: string) {
   }
 }
 
+function verifyStandaloneIdentity(base: string) {
+  checkFile(join(base, 'harness/harness.yaml'))
+  const manifestPath = join(base, 'manifest.json')
+  const manifest = readIdentity(manifestPath)
+  const source = manifest?.source
+  if (manifest?.kind !== 'standalone-agent' || manifest.schemaVersion !== 3
+      || !agentPattern.test(source?.agentId ?? '') || !['web', 'sdk'].includes(source.profile)
+      || !sha256.test(source.harnessSha256 ?? '')) fail('invalid_manifest', manifestPath, '须有匹配的独立 Agent 来源身份')
+  if (!checkDirectory(join(base, 'harness/dsh-home'))) fail('required_directory_missing', 'harness/dsh-home', '缺少实例 HOME')
+  return base
+}
+
 /** 检查根和来源身份，供初始化、迁移与普通目录操作复用。 */
 export function requireLayoutIdentity(root: string, name = 'workspace') {
   const base = realRoot(root)
   getLayout(name)
-  if (name === 'standalone') {
-    checkFile(join(base, 'harness/harness.yaml'))
-    const manifestPath = join(base, 'manifest.json')
-    const manifest = readIdentity(manifestPath)
-    const source = manifest?.source
-    if (manifest?.kind !== 'standalone-agent' || manifest.schemaVersion !== 3
-        || !agentPattern.test(source?.agentId ?? '') || !['web', 'sdk'].includes(source.profile)
-        || !sha256.test(source.harnessSha256 ?? '')) fail('invalid_manifest', manifestPath, '须有匹配的独立 Agent 来源身份')
-    if (!checkDirectory(join(base, 'harness/dsh-home'))) fail('required_directory_missing', 'harness/dsh-home', '缺少实例 HOME')
-    return base
-  }
-  for (const path of Object.values(contract.repositories)) {
+  if (name === 'standalone') return verifyStandaloneIdentity(base)
+  const current = workspaceDirectoryLayout(base)
+  const otherData = current.version === splitVersion ? contract.repositories.data : splitDataRoot
+  if (stat(join(base, otherData))) fail('unexpected_data_root', otherData, '同一工作区只允许当前合同登记的数据根')
+  for (const path of Object.values(current.repositories)) {
     if (!checkDirectory(join(base, path))) fail('required_directory_missing', path, '缺少仓库根')
   }
   checkFile(join(base, 'manager-workspace/.manager-workspace'))
@@ -370,7 +441,7 @@ export function ensureDirectory(root: string, relativePath: string, name = 'work
   const base = requireLayoutIdentity(root, name)
   assertReady(base, name)
   const parts = segments(relativePath)
-  const layout = getLayout(name)
+  const layout = getLayout(name, base)
   requireRule(layout, parts)
   const temp = parts.indexOf('.tmp')
   if (temp !== -1) assertNoTempMount(base, join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
@@ -385,7 +456,7 @@ export function ensureDirectory(root: string, relativePath: string, name = 'work
 /** 校验已有受管路径。可选目录不存在时返回 undefined。 */
 export function directoryAt(root: string, relativePath: string, name = 'workspace') {
   const base = realRoot(root)
-  const layout = getLayout(name)
+  const layout = getLayout(name, base)
   const parts = segments(relativePath)
   requireRule(layout, parts)
   let path = base
@@ -396,12 +467,23 @@ export function directoryAt(root: string, relativePath: string, name = 'workspac
   return path
 }
 
+function inspectDirectoryEntry(base: string, path: string, relativePath: string, layout: string) {
+  try {
+    if (checkDirectory(path)) return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || stat(path)) throw error
+  }
+  // 暂存租约可能在列目录之后完成并回收。仅目录合同登记的 GC 目标允许在扫描期间消失。
+  if (gcRule(base, relativePath, layout)) return false
+  fail('directory_changed', relativePath, '目录在检查时发生变化')
+}
+
 export function inspectLayout(root: string, name = 'workspace') {
-  const layout = getLayout(name)
   const issues: LayoutIssue[] = []
   const delegated: { path: string; owner: string; status: 'not_checked' }[] = []
   const base = resolve(root)
   let mountPoints: string[] | undefined
+  let layout: Layout
   function collect(action: () => void) {
     try { action() }
     catch (error) {
@@ -435,7 +517,7 @@ export function inspectLayout(root: string, name = 'workspace') {
         if (fileRule && (entry.isFile() || !directoryRule)) return checkFile(path)
         if (!entry.isDirectory()) fail('invalid_directory_entry', relativePath, '登记目录须为实体目录，受管文件须在指定位置')
         if (!directoryRule) fail('undeclared_directory', relativePath, '目录未在合同登记')
-        if (!checkDirectory(path)) fail('directory_changed', relativePath, '目录在检查时发生变化')
+        if (!inspectDirectoryEntry(base, path, relativePath, name)) return
         if (entry.name === '.tmp') {
           mountPoints ??= temporaryMountEntries(base).map(({ path }) => path)
           const mounted = mountPoints.find(mount => within(mount, path))
@@ -454,9 +536,10 @@ export function inspectLayout(root: string, name = 'workspace') {
   }
   collect(() => {
     realRoot(base)
+    layout = getLayout(name, base)
     collect(() => requireLayoutIdentity(base, name))
     if (name === 'workspace') {
-      for (const path of Object.values(contract.repositories)) {
+      for (const path of Object.values(workspaceDirectoryLayout(base).repositories)) {
         collect(() => {
           if (!checkDirectory(join(base, path))) fail('required_directory_missing', path, '缺少仓库根')
         })
@@ -476,29 +559,40 @@ export function requireLayout(root: string, name = 'workspace') {
 
 export function requirePlatformLayout(programRoot: string, dataRoot: string, managerHome?: string) {
   const root = dirname(resolve(programRoot))
+  const { repositories } = workspaceDirectoryLayout(root)
   if (resolve(programRoot) !== join(root, contract.repositories.program)
-    || resolve(dataRoot) !== join(root, contract.repositories.data)
+    || resolve(dataRoot) !== join(root, repositories.data)
     || managerHome !== undefined && resolve(managerHome) !== join(root, contract.repositories.managerHome)) {
     fail('workspace_root_mismatch', root, '程序、数据及管理 HOME 须归属于同一五仓工作区')
   }
   return requireLayoutIdentity(root)
 }
 
-export const temporaryGcRules = contract.gc.temporary.map(rule => {
-  const parts = pattern(rule.directory)
-  const parent = rule.directory.slice(0, rule.directory.lastIndexOf('/'))
-  const registered = getLayout(rule.layout).rules.some(entry => entry.owner && entry.path === rule.directory)
-  if (!segments(rule.directory).includes('.tmp') || !registered
-      || !Number.isSafeInteger(rule.retentionDays) || rule.retentionDays <= 0) {
-    throw new Error(`GC 规则须为已登记的暂存目录且有有效保留期限：${rule.directory}`)
-  }
-  return { ...rule, parent, matches: (path: string) => matches(parts, segments(path)) }
-})
+function compileGcRules(gc: LayoutContract['gc'], workspace: Layout) {
+  return gc.temporary.map(rule => {
+    const parts = pattern(rule.directory)
+    const parent = dirname(rule.directory)
+    const layout = rule.layout === 'workspace' ? workspace : getLayout(rule.layout)
+    const registered = layout.rules.some(entry => entry.owner && entry.path === rule.directory)
+    if (!parts.includes('.tmp') || !registered || !Number.isSafeInteger(rule.retentionDays) || rule.retentionDays <= 0) {
+      throw new Error(`GC 规则须为已登记的暂存目录且有有效保留期限：${rule.directory}`)
+    }
+    return { ...rule, parent, matches: (path: string) => matches(parts, segments(path)) }
+  })
+}
+
+const temporaryGcRules = compileGcRules(contract.gc, getLayout('workspace'))
+const splitTemporaryGcRules = compileGcRules(splitGc, splitWorkspaceRules)
+
+export function temporaryGcRulesFor(root: string, name: string) {
+  const rules = name === 'workspace' && workspaceDirectoryLayout(root).version === splitVersion ? splitTemporaryGcRules : temporaryGcRules
+  return rules.filter(rule => rule.layout === name)
+}
 
 /** GC 只展开合同登记的父目录。固定节点无需列举同级内容。 */
 export function gcCandidateParents(root: string, rule: TemporaryGcRule) {
-  if (!temporaryGcRules.includes(rule)) throw new Error('未登记的 GC 规则')
   const base = realRoot(root)
+  if (!temporaryGcRulesFor(base, rule.layout).includes(rule)) throw new Error('未登记的 GC 规则')
   function walk(directory: string, parts: Segment[]): string[] {
     if (!parts.length) return [directory]
     const [component, ...rest] = parts
@@ -511,12 +605,12 @@ export function gcCandidateParents(root: string, rule: TemporaryGcRule) {
   return walk(base, pattern(rule.parent))
 }
 
-function gcRule(relativePath: string, name: string) {
-  return temporaryGcRules.find(rule => rule.layout === name && rule.matches(relativePath))
+function gcRule(base: string, relativePath: string, name: string) {
+  return temporaryGcRulesFor(base, name).find(rule => rule.matches(relativePath))
 }
 
 export function gcDirectory(root: string, relativePath: string, name = 'workspace') {
-  const rule = gcRule(relativePath, name)
+  const rule = gcRule(root, relativePath, name)
   if (!rule) fail('undeclared_gc_target', relativePath, '目录不属于定期 GC 范围')
   return { path: directoryAt(root, relativePath, name), retentionDays: rule.retentionDays, kind: rule.kind }
 }
@@ -559,8 +653,8 @@ function assertNoTempMount(base: string, tempRoot: string, target: string) {
 
 /** 由创建者接入，在注册任务或操作保护记录后交给写入工具。 */
 export function allocateTemporaryDirectory(root: string, relativePath: string, name = 'workspace') {
-  if (!gcRule(relativePath, name)) fail('undeclared_temp_directory', relativePath, '须在登记的 .tmp 下分配临时目录')
   const base = resolve(root)
+  if (!gcRule(base, relativePath, name)) fail('undeclared_temp_directory', relativePath, '须在登记的 .tmp 下分配临时目录')
   const parts = segments(relativePath)
   const parent = ensureDirectory(base, dirname(relativePath), name)
   const path = join(base, relativePath)
@@ -581,9 +675,10 @@ export function assertTemporaryFile(root: string, relativePath: string, name = '
   assertReady(base, name)
   const parts = segments(relativePath)
   const rootEnd = parts.indexOf('.tmp') + 1
-  const staging = contract.gc.stagingDirectories[name]
+  const rules = temporaryGcRulesFor(base, name)
+  const staging = (name === 'workspace' ? workspaceDirectoryLayout(base).gc : contract.gc).stagingDirectories[name]
   const isStageFile = dirname(relativePath) === staging && segmentPattern('gc-stage-file').test(basename(relativePath))
-  const hasCandidate = parts.slice(1).some((_, index) => gcRule(parts.slice(0, index + 1).join('/'), name))
+  const hasCandidate = parts.slice(1).some((_, index) => rules.some(rule => rule.matches(parts.slice(0, index + 1).join('/'))))
   const managedTaskFile = name === 'workspace' && parts.length >= 5
     && /^manager-workspace\/\.tmp\/[^/]+\/(tmp|out)\//u.test(relativePath)
     && segmentPattern('UUID').test(parts[2])
@@ -686,7 +781,9 @@ function stageWorkspace(base: string, layout: Layout, stagingPath: string, targe
 export function initInstanceWorkspace(root: string, instanceId: string, { seed }: WorkspaceSeed = {}) {
   if (!instancePattern.test(instanceId ?? '')) fail('invalid_instance_id', String(instanceId), '实例标识不合法')
   const base = requireLayoutIdentity(root)
-  const layout = getLayout('workspace')
+  const layout = getLayout('workspace', base)
+  const dataRootPath = workspaceDirectoryLayout(base).repositories.data
+  const instanceParentPath = `${dataRootPath}/.hep/state/instances`
   const parent = ensureDirectory(base, instanceParentPath)
   const instanceRoot = join(parent, instanceId)
   const projectWorkspace = join(instanceRoot, 'project-workspace')
@@ -772,7 +869,7 @@ function main() {
 
 const entryPath = fileURLToPath(import.meta.url)
 // 打包后的运行器与被打包模块共享 import.meta.url。仅源文件可作为此命令的入口。
-if (process.argv[1] && basename(entryPath) === 'directory-layout.ts' && resolve(process.argv[1]) === entryPath) {
+if (import.meta.main && basename(entryPath) === 'directory-layout.ts') {
   try { main() }
   catch (error) {
     console.error(JSON.stringify({ ok: false, issues: error instanceof DirectoryLayoutError ? error.issues : [{ message: (error as Error).message }] }, null, 2))

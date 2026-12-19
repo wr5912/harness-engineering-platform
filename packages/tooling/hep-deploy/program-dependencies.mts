@@ -1,5 +1,7 @@
 import { existsSync, globSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { parse } from './platform-support/plugin/node_modules/yaml/dist/index.js'
+import { pnpmInstalledLockMatches } from './build/pnpm-lock.mts'
 import { isSubpath } from './fsutil.mts'
 
 export const programDependencyProjects = ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter'] as const
@@ -40,7 +42,7 @@ function assertProjectDependencies(source: string, prepared: string, mode: 'prog
   for (const name of contracts) {
     if (!readFileSync(join(source, name)).equals(readFileSync(join(prepared, name)))) throw new Error(`${name} 与冻结项目快照不同`)
   }
-  const lock = readFileSync(join(source, 'pnpm-lock.yaml'))
+  const lock = readFileSync(join(source, 'pnpm-lock.yaml'), 'utf8')
   const modulesPath = join(prepared, 'node_modules')
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')) as ProgramPackage
   const peers = Object.fromEntries(Object.entries(manifest.peerDependencies ?? {}).filter(([name]) => !manifest.peerDependenciesMeta?.[name]?.optional))
@@ -57,7 +59,7 @@ function assertProjectDependencies(source: string, prepared: string, mode: 'prog
   if (!isSubpath(realpathSync(prepared), modules) || modulesEntry.isSymbolicLink() && isAbsolute(readlinkSync(modulesPath))) {
     throw new Error('node_modules 目录指向离线项目之外或使用绝对路径链接')
   }
-  if (!lock.equals(readFileSync(join(modules, '.pnpm/lock.yaml')))) throw new Error('node_modules/.pnpm/lock.yaml 与 pnpm-lock.yaml 不同')
+  if (!pnpmInstalledLockMatches(lock, readFileSync(join(modules, '.pnpm/lock.yaml'), 'utf8'), parse)) throw new Error('node_modules/.pnpm/lock.yaml 与 pnpm-lock.yaml 不同')
   for (const [name, version] of Object.entries(direct)) checkDirectPackage(modules, name, version)
 }
 

@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { executablePath } from '../../../host/hep-context/contracts/runtime-environment.ts'
+import { splitWorkspaceForData } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { managerHome } from '../../../host/hep-context/contracts/manager-home.ts'
 import { expandUserPath, resolveWorkspaceLocation } from '../../../host/hep-context/contracts/paths.ts'
 import { nativeManagementPackages, platformSupportSources } from '../../../host/hep-context/contracts/plugin-catalog.ts'
@@ -57,6 +58,8 @@ function authoredBusinessRoot(dataRoot: string, env: NodeJS.ProcessEnv) {
 }
 
 export function authoredManagerRoots(dataRoot: string, env: NodeJS.ProcessEnv = process.env) {
+  const split = splitWorkspaceForData(dataRoot)
+  if (split) return { managerRoot: split.manager, businessRoot: split.business }
   return { managerRoot: resolveWorkspaceLocation(authoredManagerRoot(dataRoot, env)),
     businessRoot: resolveWorkspaceLocation(authoredBusinessRoot(dataRoot, env)) }
 }

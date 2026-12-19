@@ -211,8 +211,12 @@ test('原生 DSH 交付裁剪只删除 MCP 服务端测试依赖', t => {
   symlinkSync(nodeEntry, join(modules, 'node'), 'dir')
   write(join(f.root, 'audit-bin/npm'), '#!/bin/sh\nexit 0\n', 0o755)
   write(join(f.root, 'audit-bin/python3'), '#!/bin/sh\nexit 0\n', 0o755)
+  const cli = join(root, 'apps/cli/package.json')
+  write(cli, '{}')
+  write(join(root, 'apps/cli/node_modules/@deepseek-ai/dsh-sdk-client/index.js'), 'export {}')
   const input = runtimeDependencyProbe({ agents: [], node: {}, imports: [], python: [] })
     .replace("'/opt/dsh/node_modules/.pnpm'", JSON.stringify(store))
+    .replace("'/opt/dsh/apps/cli/package.json'", JSON.stringify(cli))
   const runProbe = () => spawnSync(process.execPath, ['--input-type=module'], { input, encoding: 'utf8', env: { ...process.env, PATH: join(f.root, 'audit-bin') + ':' + process.env.PATH } })
   const probe = runProbe()
   assert.equal(probe.status, 1, probe.stderr)
@@ -232,7 +236,6 @@ test('原生 DSH 交付裁剪只删除 MCP 服务端测试依赖', t => {
   assert.ok(existsSync(join(modules, 'server')))
   assert.ok(existsSync(clientEntry))
   assert.ok(existsSync(join(modules, 'client')))
-  assert.ok(existsSync(nativeServerEntry))
   const verified = runProbe()
   assert.equal(verified.status, 0, verified.stderr)
 })
@@ -262,7 +265,6 @@ test('C-DEP-03 按来源检查对等依赖，兼容的可选缺失不影响打�
 
 test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装闭包仍限制实际根', t => {
   const f = fixture(t), runtime = join(f.root, 'locked-dsh')
-  const { cli_version: dshVersion, package_manager: packageManager } = JSON.parse(readFileSync(new URL('../../../packages/runtime/hep-business-runtime/adapter/source.lock.json', import.meta.url), 'utf8'))
   const lock = 'lockfileVersion: 9.0\n'
   write(join(runtime, 'pnpm-lock.yaml'), lock)
   write(join(runtime, 'package.json'), JSON.stringify({ version: '0.3.0-rc.1', packageManager: 'pnpm@11.28.5' }))
@@ -280,13 +282,10 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   const explicit = process.env.HEP_DSH_DECLARATIONS_ROOT
   delete process.env.HEP_DSH_DECLARATIONS_ROOT
   t.after(() => { if (explicit !== undefined) process.env.HEP_DSH_DECLARATIONS_ROOT = explicit })
+  mkdirSync(join(f.program, '.hep/toolchain/installed'), { recursive: true })
   symlinkSync(runtime, join(f.program, '.hep/toolchain/installed/dsh'))
-  for (const version of ['18.3.1', '19.3.1']) {
-    write(join(runtime, `node_modules/.pnpm/react@${version}/node_modules/react/package.json`), JSON.stringify({ name: 'react', version }))
-  }
-  mkdirSync(join(runtime, 'apps/web/node_modules'), { recursive: true })
-  symlinkSync(join(runtime, 'node_modules/.pnpm/react@19.3.1/node_modules/react'), join(runtime, 'apps/web/node_modules/react'))
-  write(join(f.candidate, 'dsh/managed/package.json'), JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4', react: '^19.3.1' } }))
+  const plugin = join(f.candidate, 'dsh/managed/package.json')
+  write(plugin, JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4', react: '^19.3.1' } }))
   assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [])
   write(plugin, JSON.stringify({ peerDependencies: { react: '^18.0.0' } }))
   assert.match(checkRuntimePeerDependencies(f.program, f.data)[0].message, /react .*锁定 Runtime 19\.3\.1/)
@@ -372,7 +371,7 @@ test('平台与独立包归档须绑定同一个标准镜像，指纹相同也�
   assert.equal(plan.image.id, prepared.id)
   assert.deepEqual(plan.agentImage, plan.image)
   const directory = join(f.root, 'second-image')
-  const bytes = JSON.stringify({ architecture: 'amd64', os: 'linux', config: { Labels: prepared.labels }, created: '2000-01-01' })
+  const bytes = JSON.stringify({ architecture: 'amd64', os: 'linux', rootfs: { type: 'layers', diff_ids: [] }, config: { Labels: prepared.labels }, created: '2000-01-01' })
   const id = createHash('sha256').update(bytes).digest('hex') + '.json'
   write(join(directory, id), bytes)
   write(join(directory, 'manifest.json'), JSON.stringify([{ Config: id, RepoTags: ['dsh:second'], Layers: [] }]))

@@ -124,8 +124,8 @@ export function createPlatformHandler(assetRoot: string, domains: Partial<Record
     if (signal.aborted) return failure('aborted', '请求已取消')
     if (endpoint === 'auth/current') {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) return failure('invalid_request', '当前账号查询不接受参数')
-      try { return { ok: true, value: currentAccount(assetRoot) } }
-      catch { return failure('account_read_failed', '无法读取当前账号') }
+      const account = currentAccount(peer)
+      return account ? { ok: true, value: account } : failure('forbidden', '当前账号查询要求已认证的登录身份')
     }
     if (endpoint === 'modules') {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) return failure('invalid_request', '模块状态不接受查询参数')

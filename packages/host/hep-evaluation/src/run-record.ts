@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { businessIdentityPath, readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import { runIdPattern } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-format'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './run-identity.ts'
@@ -47,9 +48,9 @@ export async function openRunRecord(root: string, runId: string, signal?: AbortS
     if (error instanceof RunFileError && error.code === 'not_found') invalidRun('unknown run: ' + runId)
     throw error
   }
-  const manifest = await readRecordManifest(files)
+  const { manifest, bytes } = await readManifestRecord(files)
   if (awaitingArchive(files, manifest)) invalidRun('Run 已在本地封存，等待提交至 PostgreSQL')
-  return { files, manifest, inputs: await readRecordInputs(files, manifest) }
+  return { files, manifest, manifestSha256: createHash('sha256').update(bytes).digest('hex'), inputs: await readRecordInputs(files, manifest) }
 }
 
 export function awaitingArchive(files: RunFiles, manifest: JsonMap) {
@@ -57,13 +58,17 @@ export function awaitingArchive(files: RunFiles, manifest: JsonMap) {
 }
 
 export async function readRecordManifest(files: RunFiles) {
+  return (await readManifestRecord(files)).manifest
+}
+
+async function readManifestRecord(files: RunFiles) {
   const bytes = await files.read('run.yaml')
   if (!bytes) invalidRun('Run 缺少 run.yaml')
   const manifest = flatManifest(bytes)
   if (!runIdPattern.test(files.id) || !statuses.has(manifest.status)) invalidRun('run.yaml 的 run_id 或 status 无效')
   const identity = frozenBusinessRunIdentity(files.id, manifest, invalidRun)
   checkVariant(identity.experiment_id, manifest, false)
-  return manifest
+  return { manifest, bytes }
 }
 
 export async function readRecordInputs(files: RunFiles, manifest: Record<string, string>) {

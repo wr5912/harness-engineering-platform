@@ -1,15 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
-import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
-import { MemorySessionDataService, checkpointRowsOf, createLiveSession, restoreCheckpoint } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { apply as applyNativeToolExecutor } from '@deepseek-ai/dsh-tool-registry-native'
+import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import { createInstancesHandler } from '../../../../../host/hep-instances/tests/fixtures/entrypoints.mjs'
 import { overrideProgramRoot } from '../../../../../../tests/support/testkit.mts'
 import { createAssistant } from '../../../../../host/hep-assistant-tools/src/assistant.ts'
@@ -23,11 +19,21 @@ import { DECISION_EXTRACTION_CONTRACT } from '@harness-engineering-platform/hep-
 import { businessCasesSchema } from '@harness-engineering-platform/hep-assistant-tools/business-cases'
 import { workspaceIdentity } from '../../../../../host/hep-context/contracts/workspace.ts'
 
+const runtime = process.env.HEP_DSH || process.env.HARNESS_DSH_ENTRY
+const { Context } = await runtimeModule('@deepseek-ai/cordis', runtime)
+const { SessionStore, appendPluginRecord, pluginRecordOf } = await runtimeModule('@deepseek-ai/dsh-session-store', runtime)
+const { SessionProjectionRegistry } = await runtimeModule('@deepseek-ai/dsh-session-projection', runtime)
+const { MemorySessionDataService, checkpointRowsOf, createLiveSession, restoreCheckpoint } = await runtimeModule('@deepseek-ai/dsh-agent-loop-testkit', runtime)
+const { SystemPrompt } = await runtimeModule('@deepseek-ai/dsh-system-prompt', runtime)
+const { apply: applyNativeToolExecutor } = await runtimeModule('@deepseek-ai/dsh-tool-registry-native', runtime)
+
 const expressionFixture = '先说明结果、影响和用户需要采取的行动。保留失败与未知事实。'
 function fixture(t, responder, root) {
   const ownsRoot = !root
-  if (!root) root = mkdtempSync(join(tmpdir(), 'assistant-data-'))
-  const home = join(root, '.hep/state/platform-home')
+  const scratch = ownsRoot ? mkdtempSync(join(tmpdir(), 'assistant-data-')) : dirname(root)
+  if (!root) root = join(scratch, 'data')
+  mkdirSync(root, { recursive: true })
+  const home = join(scratch, 'platform-manager-dsh-home')
   mkdirSync(home, { recursive: true })
   if (!existsSync(join(home, 'AGENTS.md'))) writeFileSync(join(home, 'AGENTS.md'), '你是 Harness 工程平台管理助手。业务工作由数据工作区原则和技能指导。')
   for (const name of managementSkills) {
@@ -56,13 +62,27 @@ function fixture(t, responder, root) {
     row.session = await createLiveSession(ctx, { id, seed, ...(parentSession ? { inheritedEventCount: seed.length } : {}), meta: { cwd, ...(parentSession ? { parentSession, isSeeded: seed.length > 0 } : {}) } })
     return row.session
   }
+  const permission = new AbortController()
+  const owner = { id: 'authenticated-fixture-owner', principal: { kind: 'owner' }, signal: permission.signal }
+  const other = { id: 'authenticated-fixture-other', principal: { kind: 'owner' }, signal: permission.signal }
+  const admitted = new Set([owner, other])
   const controller = {
     async create(input) { assert.ok(!(input.cwd && input.workspaceId)); const id = `session-${++count}`; await addSession(id, input.cwd ?? root); sessions.get(id).input = input; return { sessionId: id } },
-    async resolveAgent(id) { return { agent: { id, session: sessions.get(id).session } } },
-    async prompt(request) { prompts.push(request); return { accepted: true } },
+    async resolveAgent(id) {
+      const session = sessions.get(id)?.session
+      return session ? { agent: { id, session } } : { error: Object.assign(new Error('会话不存在'), { code: 'session/not-found' }) }
+    },
+    async prompt(request) {
+      if (request.content[0]?.text !== '运行测试工具') prompts.push(request)
+      sessions.get(request.sessionId).session.append('user/message', {
+        id: request.requestId, role: 'user', source: { kind: 'user', rpcId: request.requestId }, content: request.content,
+      }, { surfaceOp: 'append' })
+      return { accepted: true }
+    },
     cancel() { return { accepted: true } },
   }
-  const services = { controller, skills, projections: ctx.sessionProjections, systemPrompt: ctx.systemPrompt,
+  const services = { controller, skills, authenticatedUser: peer => admitted.has(peer) ? peer.id : undefined,
+    canReadExistingManagementHistory: peer => peer === owner, projections: ctx.sessionProjections, systemPrompt: ctx.systemPrompt,
     async sessionEvents(id) { return [...(sessions.get(id)?.events ?? [])] },
     record(session, type, data) { appendPluginRecord(session, type, data) }, notify() {} }
   const platform = async (endpoint, input, signal, peer) => {
@@ -86,15 +106,34 @@ function fixture(t, responder, root) {
   let disposal
   const dispose = () => disposal ??= (async () => {
     lifetime.abort()
+    permission.abort()
     await Promise.allSettled([...executions])
     await assistant.dispose()
     await ctx.fiber.dispose()
-    if (ownsRoot) rmSync(root, { recursive: true, force: true })
+    if (ownsRoot) rmSync(scratch, { recursive: true, force: true })
   })()
   t.after(dispose)
-  const rpc = (action, input, requestSignal = signal, peer) => assistant.handler(action, input, requestSignal, peer)
+  const rpc = (action, input, requestSignal = signal, peer = owner) => assistant.handler(action, input, requestSignal, peer)
+  const openNative = (id, seed = [], parent) => assistant.nativeSessionWrite(parent ? 'fork' : 'create',
+    parent ? { sessionId: parent } : { cwd: root }, signal, owner, async () => {
+      const session = await addSession(id, root, seed, parent)
+      return { sessionId: session.id }
+    })
+  const prompt = id => {
+    const request = { sessionId: id, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: '运行测试工具' }] }
+    return assistant.nativeSessionWrite('prompt', request, signal, owner, active => controller.prompt(request, active))
+  }
+  const rawExecute = (id, domain, action, input = {}, toolSignal = signal) =>
+    tools.get(`platform_${domain}`).execute({ action, input }, { agent: { id, session: sessions.get(id)?.session }, signal: toolSignal })
   const execute = (id, domain, action, input = {}, toolSignal = signal) => {
-    const execution = (async () => tools.get(`platform_${domain}`).execute({ action, input }, { agent: { id, session: sessions.get(id)?.session }, signal: toolSignal }))()
+    const execution = (async () => {
+      const session = sessions.get(id)?.session
+      if (!session?.snapshotEvents().some(event => event.type === 'user/message')) {
+        const admission = await rpc('session', { session_id: id, task: '运行测试工具' })
+        if (!admission.ok) throw Object.assign(Error(admission.error.message), { code: admission.error.code })
+      }
+      return rawExecute(id, domain, action, input, toolSignal)
+    })()
     executions.add(execution)
     execution.then(() => executions.delete(execution), () => executions.delete(execution))
     return execution
@@ -112,7 +151,7 @@ function fixture(t, responder, root) {
   }
   const assembly = id => ctx.systemPrompt.assemble({ agent: { session: sessions.get(id).session } })
   const assemble = async id => (await assembly(id)).sections.filter(item => ['harness-platform/assistant', 'harness-platform/assistant-output'].includes(item.name)).map(item => item.text).filter(Boolean).join('\n')
-  return { root, home, ctx, sessions, services, tools, calls, peers, prompts, rpc, status, execute, operation, assemble, assembly, addSession, dispose,
+  return { owner, other, rawExecute, root, home, ctx, sessions, services, tools, calls, peers, prompts, rpc, status, execute, operation, assemble, assembly, addSession, openNative, prompt, dispose,
     async reload() { await assistant.dispose(); assistant = create() } }
 }
 
@@ -183,11 +222,10 @@ test('MCP 目录模型投影保留状态与版本绑定，流程源码按需读�
     connections: [{ id: 'local-service', kind: 'mcp-http', endpointUrl: 'http://127.0.0.1/mcp', credential_configured: false,
       status: { registered: true, specLoaded: false, toolCallSucceeded: 'unknown' } }],
     compositions: [{ id: binding.compositionId, publishedVersionId: binding.versionId, binding,
-      draft: { toolName: 'draft_tool', title: '草稿', steps: [{ code: large }] },
       published: { toolName: 'published_tool', title: '已发布', workflow: 'summary', flow: large },
-      inputSchema: { description: large }, graphs: { draft: { nodes: [{ code: large }] } },
-      versions: [{ versionId: binding.versionId, publishedAt: '2026-11-15T00:00:00Z', implementationDigest: 'source-digest', binding, config: { code: large } },
-        { versionId: 'unavailable-old', bindingError: '此历史实现尚不可用', config: { code: large } }] }],
+      inputSchema: { description: large }, graphs: { published: { nodes: [{ code: large }] } },
+      versions: [{ versionId: binding.versionId, publishedAt: '2026-11-15T00:00:00Z', implementationDigest: 'source-digest', binding, config: { code: large } }] },
+    { id: 'draft-summary', draft: { toolName: 'draft_tool', title: '草稿', steps: [{ code: large }] } }],
     draftTools: [{ toolName: 'draft_tool', title: '草稿', inputSchema: { description: large } }],
     publishedService: { id: 'platform-compositions', enabled: true, tools: { mode: 'all', names: ['published_tool', 'get_composition_run'] }, publishedTools: [{ code: large }] },
     extension: { id: 'business-extension', flow: true, workflows: [{ id: 'summary', inputSchema: { description: large } }] },
@@ -201,12 +239,11 @@ test('MCP 目录模型投影保留状态与版本绑定，流程源码按需读�
   assert.deepEqual(projected.connections, catalogue.connections, '未发现和调用未知不能被摘要改成成功')
   assert.equal(projected.revision, catalogue.revision)
   assert.deepEqual(projected.compositions[0].binding, binding)
-  assert.deepEqual(projected.compositions[0].versions[0].binding, binding)
-  assert.equal(projected.compositions[0].versions[1].bindingError, '此历史实现尚不可用')
-  assert.equal(projected.compositions[0].draft.toolName, 'draft_tool')
+  assert.equal(projected.compositions[0].publishedVersionId, binding.versionId)
+  assert.equal(projected.compositions[1].draft.toolName, 'draft_tool')
   assert.equal(projected.compositions[0].published.toolName, 'published_tool')
   assert.equal(projected.compositions[0].graphs, undefined)
-  assert.equal(projected.compositions[0].versions[0].config, undefined)
+  assert.equal(projected.compositions[0].versions, undefined)
   assert.equal(projected.implementation.programDirty, true)
   assert.equal(projected.implementation.definition, undefined)
   assert.deepEqual(projected.publishedService.tools.names, ['published_tool', 'get_composition_run'])
@@ -364,7 +401,7 @@ test('真实 Session 投影隔离上下文、冷恢复固定任务，用户 prom
   await f.addSession('ordinary')
   assert.equal(await f.assemble('ordinary'), '', '普通原生会话不自动注入平台策略')
   await f.addSession('foreign', '/another-project')
-  assert.equal((await f.rpc('status', { session_id: 'foreign' })).ok, true)
+  assert.equal((await f.rpc('status', { session_id: 'foreign' })).error.code, 'forbidden')
 })
 
 test('旧引导名创建会话后写入规范上下文，配置、describe和模型装配使用工作区入口', async t => {
@@ -393,7 +430,7 @@ test('旧引导名创建会话后写入规范上下文，配置、describe和模
   assert.deepEqual(Object.fromEntries(Object.entries((await f.status(id)).task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
 })
 
-test('旧引导会话从原生事件冷恢复并续接，当前投影规范化且历史事件原样保留', async t => {
+test('旧引导会话以原生记录只读恢复，按规范化的固定目标建立新任务', async t => {
   const original = fixture(t), id = 'legacy-guided-session'
   const context = { skill: 'harness-guided-workflow', agent_id: 'fixed-agent', experiment_id: 'EXP-fixed-agent-001' }
   const session = await original.addSession(id)
@@ -412,17 +449,19 @@ test('旧引导会话从原生事件冷恢复并续接，当前投影规范化�
   assert.equal(rebuilt.checkpoint.harnessPlatformAssistant.val.context.skill, 'workspace-management')
   assert.deepEqual(Object.fromEntries(Object.entries((await restored.status(id)).task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
   assert.equal((await restored.status(id)).context.skill, 'workspace-management')
-  assert.deepEqual(Object.fromEntries(Object.entries((await restored.execute(id, 'agents', 'context')).value.task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
-  assert.equal((await restored.execute(id, 'agents', 'describe', { action: 'list' })).value.action, 'list')
   assert.doesNotMatch(await restored.assemble(id), /harness-guided-workflow/)
   assert.equal(restored.prompts.length, 0, '恢复和模型装配不得伪造用户消息')
-  assert.equal((await restored.rpc('session', { session_id: id, task: '保留固定目标并继续澄清' })).ok, true)
-  assert.deepEqual(Object.fromEntries(Object.entries((await restored.status(id)).task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
-  const lastTask = restored.sessions.get(id).events.map(pluginRecordOf).filter(record => record?.data.kind === 'task').at(-1)
+  assert.equal((await restored.rpc('session', { session_id: id, task: '保留固定目标并继续澄清' })).error.code, 'forbidden')
+  const { value: { session_id: next } } = await restored.rpc('session', {
+    task: '保留固定目标并继续澄清', context: (await restored.status(id)).task_context,
+  })
+  assert.deepEqual(Object.fromEntries(Object.entries((await restored.execute(next, 'agents', 'context')).value.task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
+  assert.equal((await restored.execute(next, 'agents', 'describe', { action: 'list' })).value.action, 'list')
+  const lastTask = restored.sessions.get(next).events.map(pluginRecordOf).filter(record => record?.data.kind === 'task').at(-1)
   assert.deepEqual(Object.fromEntries(Object.entries(lastTask.data.context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical, '续接的新事件继承规范上下文与原固定目标')
   await restored.reload()
   assert.deepEqual(Object.fromEntries(Object.entries((await restored.status(id)).task_context).filter(([key]) => !['context_id', 'workspace_id', 'repository_id'].includes(key))), canonical)
-  assert.equal(JSON.stringify(restored.sessions.get(id).events.slice(0, history.length)), historical)
+  assert.equal(JSON.stringify(restored.sessions.get(id).events), historical)
   assert.equal(JSON.stringify(history), historical)
   assert.equal(context.skill, 'harness-guided-workflow')
   assert.match(historical, /harness-guided-workflow/, '历史记录保留真实旧名')
@@ -818,7 +857,7 @@ test('fork 不注入平台上下文，也不继承父会话提案或确认权', 
     kind: 'proposal', id: 'legacy-parent-proposal', domain: 'instances', action: 'run', input: {}, state: 'awaiting_confirmation',
   })
   const second = (await f.rpc('session', {})).value.session_id
-  await f.addSession('forked', f.root, f.sessions.get(parent).events, parent)
+  await f.openNative('forked', f.sessions.get(parent).events, parent)
   assert.equal(await f.assemble('forked'), '')
   assert.equal((await f.status(parent)).context.experiment_id, 'EXP-parent')
   assert.deepEqual((await f.status('forked')).proposals, [])
@@ -880,18 +919,32 @@ test('业务工具结果脱敏，不产生额外待确认操作', async t => {
 
 test('MCP 配置使用数据仓库 revision，调试管理复用实际 dispatcher action', async () => {
   const calls = []
-  const bridge = assistantMcp({ configuration: () => ({ revision: 'r9', value: { servers: [{ id: 'soc', enabled: true,
+  const signal = new AbortController().signal
+  const peer = { id: 'mcp-fixture-principal', signal, principal: { kind: 'owner' } }
+  const configuration = { revision: 'r9', value: { servers: [{ id: 'soc', enabled: true,
     url: 'http://fixture.invalid/mcp', apiKey: 'opaque-fixture-key', headers: [{ name: 'X-Custom', value: 'opaque-fixture-header' }],
-    tools: { mode: 'all', names: [] } }], groups: [{ id: 'g-a', members: [] }, { id: 'g-b', members: [] }], sharedToken: 'opaque-fixture-group' } }),
-    saveConfiguration(...args) { calls.push(args); return { revision: 'r10' } },
-    dispatch: async request => {
+    tools: { mode: 'all', names: [] } }], groups: [{ id: 'g-a', members: [] }, { id: 'g-b', members: [] }], sharedToken: 'opaque-fixture-group' } }
+  const invoke = assistantMcp({
+    dispatch: async (request, requestSignal, actor) => {
+      assert.equal(actor, peer)
       calls.push(request)
       const tool = { name: 'target', inputSchema: { type: 'object' } }
       return { status: 200, value: request.serverId === 'unavailable'
         ? { tools: [], toolsUnavailable: true, toolsError: '上游发现超时' }
         : { tools: [tool, { name: 'unrelated' }], resources: { resources: [{ uri: 'fixture://unused' }] } } }
-    } })
-  const signal = new AbortController().signal
+    },
+    control: async (endpoint, payload, requestSignal, actor) => {
+      assert.equal(actor, peer)
+      return { ok: true, value: { endpoint } }
+    },
+  }, async (endpoint, input, requestSignal, actor) => {
+    assert.equal(actor, peer)
+    if (endpoint === 'mcp/configuration') return { ok: true, value: configuration }
+    assert.equal(endpoint, 'mcp/saveConfiguration')
+    calls.push([input.ops, input.revision])
+    return { ok: true, value: { revision: 'r10' } }
+  })
+  const bridge = (endpoint, payload, requestSignal) => invoke(endpoint, payload, requestSignal, peer)
   const overview = (await bridge('configuration', {}, signal)).value
   assert.deepEqual(overview, { revision: 'r9', serverCount: 1, groupCount: 2 })
   const groups = (await bridge('configuration', { section: 'groups', limit: 1 }, signal)).value
@@ -921,12 +974,13 @@ test('MCP 配置使用数据仓库 revision，调试管理复用实际 dispatche
   const tested = await bridge('test', { serverId: 'soc', toolName: 'target' }, signal)
   assert.deepEqual(tested.value, { serverId: 'soc', tool: { name: 'target', inputSchema: { type: 'object' } } })
   assert.match((await bridge('test', { serverId: 'unavailable', toolName: 'target' }, signal)).error.message, /上游发现超时/)
+  assert.deepEqual(await bridge('control/status', {}, signal), { ok: true, value: { endpoint: 'status' } })
 })
 
 test('MCP 调试错误保留调度状态和上游原因', async () => {
   const bridge = assistantMcp({
     dispatch: async () => ({ status: 502, value: { message: '依赖工具发现失败；连接=fixture；阶段=discovery；操作=inspection_routine' } }),
-  })
+  }, () => assert.fail('调试状态不查询配置'))
   const result = await bridge('sources/test', {}, new AbortController().signal)
   assert.equal(result.ok, false)
   assert.match(result.error.message, /依赖工具发现失败.*MCP调度状态=502/u)
@@ -1067,6 +1121,7 @@ test('决策抽取预览使用当前真实请求模型和固定 Run，AI 不能�
   const route = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' }
   f.sessions.get(id).session.append('request/header', { header: { config: { ...route, apiKey: 'fixture-private-model-key' } }, reason: 'initial' })
   await f.reload()
+  await f.prompt(id)
   const input = Object.freeze({ run_id: runId, path: 'evidence/U-BASIC-001/trace.jsonl', source_sha256: 'a'.repeat(64), samples: [], assistant_session_id: 'model-supplied-owner', assistant_model: { model: 'model-supplied-route' } })
   await f.execute(id, 'agents', 'datasets/preview', input)
   const call = f.calls.find(item => item.endpoint === 'agents/datasets/preview')
@@ -1131,27 +1186,32 @@ test('独立工作区固化助手身份、迁移旧 Session 归属且不改写�
   const created = await f.rpc('session', { task: '读取业务数据', context: { agent_id: 'business-agent' } })
   assert.equal(f.sessions.get(created.value.session_id).input.cwd, root)
   await f.addSession('other', '/old-platform/unrelated')
-  assert.equal((await f.rpc('status', { session_id: 'other' })).ok, true)
+  assert.equal((await f.rpc('status', { session_id: 'other' })).error.code, 'forbidden')
   assert.equal(await f.assemble('other'), '')
 })
 
 
-test('全新原生子会话、fork 和普通会话不需要平台激活记录即可使用业务工具', async t => {
+test('原生新会话和 fork 由认证的用户绑定，每次重载后沿原生输入续作', async t => {
   const f = fixture(t)
   const parent = (await f.rpc('session', { task: '父任务' })).value.session_id
-  for (const [id, seed] of [['fresh-child', []], ['fork', f.sessions.get(parent).events]]) {
-    const child = await f.addSession(id, f.root, seed, parent)
-    assert.equal(child.header.parentSession, parent)
-    if (!seed.length) assert.equal(child.inheritedEventCount, 0)
-    const history = JSON.stringify(f.sessions.get(id).events)
+  const parentContext = (await f.status(parent)).task_context.context_id
+  for (const [id, seed, source] of [['ordinary', [], undefined], ['fork', f.sessions.get(parent).events, parent]]) {
+    await f.openNative(id, seed, source)
+    assert.equal(f.sessions.get(id).session.header.parentSession, source)
+    assert.equal(f.sessions.get(id).session.inheritedEventCount, seed.length)
+    assert.deepEqual((await f.status(id)).task_context, {})
+    await f.prompt(id)
+    assert.ok((await f.status(id)).task_context.context_id)
+    assert.notEqual((await f.status(id)).task_context.context_id, parentContext)
     assert.equal((await f.execute(id, 'instances', 'list')).state, 'completed')
     assert.equal((await f.execute(id, 'agents', 'describe', { action: 'cases/reorder' })).value.action, 'cases/reorder')
+    const history = structuredClone(f.sessions.get(id).events)
     await f.reload()
+    await assert.rejects(f.rawExecute(id, 'mcp', 'list'), { code: 'forbidden' })
+    await f.prompt(id)
     assert.equal((await f.execute(id, 'mcp', 'list')).state, 'completed')
-    assert.equal(JSON.stringify(f.sessions.get(id).events), history)
+    assert.deepEqual(f.sessions.get(id).events.slice(0, history.length), history)
   }
-  await f.addSession('ordinary')
-  assert.equal((await f.execute('ordinary', 'mcp', 'list')).state, 'completed')
 })
 
 test('管理工具不再公开或执行可变 Candidate 比较，固定历史回读仍可执行', async t => {
@@ -1397,6 +1457,7 @@ test('自动保存遇到未知回执只核查原目标，冷恢复不重放写�
   const failure = (await f.status(id)).automatic_save.failure
   assert.deepEqual(failure, { phase: 'apply', message: '保存响应中断 Bearer [已隐藏]' })
   await f.reload()
+  await f.prompt(id)
   assert.equal((await f.execute(id, 'agents', 'datasets/preview', { samples: [] })).state, 'unknown')
   assert.deepEqual((await f.status(id)).automatic_save.failure, failure, '回读失败不覆盖最初保存失败的证据')
   readable = true
@@ -1422,6 +1483,7 @@ test('旧特性未知保存冷恢复后自然读取详情可核实，同目标�
     await f.reload()
     assert.equal((await f.status(id)).automatic_save.state, 'unknown')
     assert.equal(f.calls.length, 0, 'status 轮询不额外读取业务数据')
+    await f.prompt(id)
     const result = await f.execute(id, 'agents', 'detail')
     assert.deepEqual(result.result.value.features, current)
     assert.equal(result.result.value.automatic_save.state, matches ? 'completed' : 'unknown')
@@ -1454,6 +1516,7 @@ test('抽样自然读取固定Run目录后只核实原批次，取消时不结�
     const saved = { kind: 'automatic-save', owner_session_id: id, action: 'datasets/apply', target: { dataset_id }, expected_sha256: sha256(JSON.stringify(records)), state: 'unknown', failure: { phase: 'apply', message: '响应中断' } }
     appendPluginRecord(f.sessions.get(id).session, 'plugin:harness-platform/assistant', saved)
     await f.reload()
+    await f.prompt(id)
     const operation = f.execute(id, 'agents', 'datasets/list', {}, controller.signal)
     if (cancelled) await assert.rejects(operation, /用户取消/)
     else assert.equal((await operation).result.value.automatic_save.state, 'completed')
@@ -1677,6 +1740,7 @@ test('显式切换固定目标后，旧自动保存只读核实不能代替新�
     const originalEvents = structuredClone(f.sessions.get(id).session.snapshotEvents())
     assert.equal((await f.rpc('session', { session_id: id, task: '明确改为新目标', context: context(newId) })).ok, true)
     await f.reload()
+    await f.prompt(id)
     oldReadable = readable
     const result = await f.execute(id, 'agents', action, {})
     assert.deepEqual(f.sessions.get(id).session.snapshotEvents().slice(0, originalEvents.length), originalEvents, '原未知写入与失败事件不改写')
@@ -1724,11 +1788,14 @@ test('旧额度耗尽会话冷恢复后可继续普通对话和工具操作，�
   assert.deepEqual(state.task_context, context)
   assert.equal(restored.tools.has('platform_task'), false)
   assert.equal((await restored.rpc('task/resume', { session_id: id })).ok, false)
-  assert.equal((await restored.execute(id, 'agents', 'list')).state, 'completed')
-  assert.equal((await restored.execute(id, 'agents', 'edit/apply', { experiment_id: context.experiment_id, edits: [] })).state, 'completed')
+  await assert.rejects(restored.prompt(id), { code: 'forbidden' })
+  assert.equal(restored.prompts.length, 0, '冷恢复不自动重放旧任务')
+  const { value: { session_id: next } } = await restored.rpc('session', { task: '继续创建日常聊天助手', context: state.task_context })
+  assert.equal((await restored.execute(next, 'agents', 'list')).state, 'completed')
+  assert.equal((await restored.execute(next, 'agents', 'edit/apply', { experiment_id: context.experiment_id, edits: [] })).state, 'completed')
   assert.doesNotMatch(await restored.assemble(id), /platform_task|额度|预算耗尽|begin-repair/)
   assert.deepEqual(f.sessions.get(id).events, history)
-  assert.equal(restored.prompts.length, 0, '冷恢复不自动重放旧任务')
+  assert.deepEqual(restored.sessions.get(id).events, history)
 })
 
 test('移除任务机制后新建智能体仍验证业务用例边界', () => {
@@ -1752,7 +1819,7 @@ test('助手省略网关参数也拒绝缺少网关来源摘要的直连创建�
 test('普通管理会话文档读取绑定当前 Agent，保持只读并公开准确分页合同', async t => {
   const f = fixture(t)
   const id = (await f.rpc('session', { task: '整理为 LLM Wiki' })).value.session_id
-  const signal = new AbortController().signal
+  const controller = new AbortController(), { signal } = controller
   const calls = []
   f.services.readDocument = async (input, agent, requestSignal) => {
     calls.push({ input, agent, requestSignal })
@@ -1764,7 +1831,10 @@ test('普通管理会话文档读取绑定当前 Agent，保持只读并公开�
   assert.equal(result.value.filename, 'guide.pdf')
   assert.equal(calls.length, 1)
   assert.equal(calls[0].agent.session, f.sessions.get(id).session)
-  assert.equal(calls[0].requestSignal, signal)
+  assert.equal(calls[0].requestSignal.aborted, false)
+  const reason = new Error('取消文档读取')
+  controller.abort(reason)
+  assert.equal(calls[0].requestSignal.reason, reason)
   assert.deepEqual(calls[0].input, { path: 'guide.pdf' })
   assert.equal(f.calls.filter(call => call.endpoint === 'agents/documents/read').length, 0)
   assert.deepEqual((await f.status(id)).proposals, [])
@@ -1808,6 +1878,7 @@ test('普通管理上下文提供当前真实复核主体，冷恢复保持原�
   const model = { provider: 'fixture', model: 'actual-reviewer', reasoningEffort: 'high' }
   f.sessions.get(id).session.append('request/header', { header: { config: { ...model, apiKey: 'fixture-private-key' } }, reason: 'initial' })
   await f.reload()
+  await f.prompt(id)
   const value = (await f.execute(id, 'agents', 'context')).value
   assert.deepEqual(value.assistant, { session_id: id, model })
   assert.equal(JSON.stringify(value).includes('fixture-private-key'), false)
@@ -1874,18 +1945,22 @@ test('助手稳定提交身份跨并发和服务恢复只投递一次，内容�
   assert.equal(first.value.operation_id, request.request_id)
   await Promise.all([f.rpc('session', { ...request, session_id }), f.rpc('session', { ...request, session_id })])
   assert.equal(f.prompts.length, 1)
-  assert.equal(f.prompts[0].requestId, request.request_id)
+  assert.notEqual(f.prompts[0].requestId, request.request_id)
   await f.reload()
   const status = await f.rpc('status', { session_id, request_id: request.request_id })
   assert.equal(status.value.submission.state, 'accepted')
   assert.equal(status.value.submission.context_id, first.value.context_id)
   assert.equal(status.value.submission.operation_id, first.value.operation_id)
+  assert.equal(status.value.submission.native_request_id, f.prompts[0].requestId)
   assert.equal(status.value.submission.frozen_context.context_id, first.value.context_id)
   assert.equal((await f.rpc('session', { ...request, session_id })).ok, true)
   assert.equal(f.prompts.length, 1)
   const changed = await f.rpc('session', { ...request, session_id, task: '不同的任务' })
   assert.equal(changed.ok, false)
   assert.match(changed.error.message, /内容已改变/)
+  const changedContext = await f.rpc('session', { ...request, session_id, context: { page: 'mcp' } })
+  assert.equal(changedContext.ok, false)
+  assert.match(changedContext.error.message, /内容已改变/)
   assert.equal(f.prompts.length, 1)
 })
 
@@ -1903,6 +1978,32 @@ test('原生受理后写回执失败可由实际user/message恢复；未知身�
   assert.equal(found.value.submission.state, 'accepted')
   const missing = await f.rpc('status', { session_id, request_id: 'not-sent' })
   assert.equal(missing.value.submission.state, 'not_received')
+  const nativeOnly = await f.rpc('status', { session_id, request_id: f.prompts[0].requestId })
+  assert.equal(nativeOnly.value.submission.state, 'not_received')
+})
+
+test('任务切换后，旧提交仅回读原生已受理回执，当前任务仍可调用工具', async t => {
+  const f = fixture(t)
+  const session_id = (await f.rpc('session', {})).value.session_id
+  const prompt = f.services.controller.prompt
+  const accepted = { session_id, request_id: 'accepted-previous', task: '第一次已受理' }
+  const absent = { session_id, request_id: 'absent-previous', task: '第二次未受理' }
+  f.services.controller.prompt = async request => {
+    if (request.content[0].text === accepted.task) {
+      await prompt(request)
+      throw new Error('回执中断')
+    }
+    if (request.content[0].text === absent.task) throw new Error('投递中断')
+    return prompt(request)
+  }
+  for (const previous of [accepted, absent]) assert.equal((await f.rpc('session', previous)).ok, false)
+  const active = await f.rpc('session', { session_id, request_id: 'active', task: '查看新任务' })
+  assert.equal(active.ok, true, active.error?.message)
+  assert.equal((await f.rpc('session', accepted)).ok, true)
+  assert.match((await f.rpc('session', absent)).error.message, /已被后续任务替代/)
+  assert.deepEqual(f.prompts.map(request => request.content[0].text), [accepted.task, '查看新任务'])
+  assert.equal((await f.status(session_id)).task_context.context_id, active.value.context_id)
+  assert.equal((await f.rawExecute(session_id, 'instances', 'list')).state, 'completed')
 })
 
 test('停用研究动作在管理助手入口直接报未知，不向业务接口发请求', async t => {
@@ -1956,12 +2057,13 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   assert.equal(submitted.ok, true, JSON.stringify(submitted))
   assert.equal(f.prompts.length, 1)
   const status = (await f.execute(id, 'agents', 'compute-variants/status', { request_id: payload.request_id })).result.value
-  const owner = { principal: { kind: 'owner' } }
+  const forged = { principal: { kind: 'owner' }, signal: f.owner.signal }
   const recovery = { request_id: payload.request_id, agent_id: 'alpha' }
-  assert.equal((await f.rpc('variant-generation/status', recovery)).ok, false)
-  assert.equal((await f.rpc('variant-generation/status', { ...recovery, agent_id: 'other' }, undefined, owner)).ok, false)
-  assert.deepEqual((await f.rpc('variant-generation/status', recovery, undefined, owner)).value, status)
-  assert.equal((await f.rpc('variant-generation/recover', recovery, undefined, owner)).ok, false)
+  assert.equal((await f.rpc('variant-generation/status', recovery, undefined, null)).error.code, 'forbidden')
+  assert.equal((await f.rpc('variant-generation/status', recovery, undefined, forged)).error.code, 'forbidden')
+  assert.equal((await f.rpc('variant-generation/status', { ...recovery, agent_id: 'other' })).ok, false)
+  assert.deepEqual((await f.rpc('variant-generation/status', recovery)).value, status)
+  assert.equal((await f.rpc('variant-generation/recover', recovery)).ok, false)
   assert.ok(status.working_source_id.startsWith('business:alpha/variants/VAR-'))
   assert.ok(f.prompts[0].content.some(row => row.text.includes(status.source_path)))
   await assert.rejects(f.execute(id, 'agents', 'edit/apply', { experiment_id: 'business:alpha', edits: [] }), /已分配的变体草稿/)
@@ -1984,13 +2086,33 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   const { variant: _settled, ...partiallySaved } = JSON.parse(readFileSync(receiptPath, 'utf8'))
   writeFileSync(receiptPath, JSON.stringify(partiallySaved))
   const beforeRecovery = fx.git(['rev-parse', 'HEAD'])
-  f.sessions.delete(id)
+  await f.reload()
   const reconnected = await f.rpc('variant-generation/recover', { ...recovery,
-    expected_candidate_sha256: resolved.asset_sha256 }, undefined, owner)
+    expected_candidate_sha256: resolved.asset_sha256 })
   assert.deepEqual(reconnected.value, registered)
+  assert.equal((await f.rpc('variant-generation/recover', { ...recovery, expected_candidate_sha256: '0'.repeat(64) })).ok, false)
+  f.sessions.delete(id)
+  assert.equal((await f.rpc('variant-generation/recover', { ...recovery,
+    expected_candidate_sha256: resolved.asset_sha256 })).ok, false)
   assert.equal(fx.git(['rev-parse', 'HEAD']), beforeRecovery)
   assert.equal(f.prompts.length, 1)
-  assert.equal((await f.rpc('variant-generation/recover', { ...recovery,
-    expected_candidate_sha256: '0'.repeat(64) }, undefined, owner)).ok, false)
   assert.equal(fx.git(['diff', 'HEAD~2', 'HEAD', '--name-only']).split('\n').every(file => file.startsWith(status.source_path + '/')), true)
+})
+
+test('用户工具与确认使用提交者的真实 Peer，并拒绝另一登录人的会话访问', async t => {
+  const f = fixture(t)
+  const created = await f.rpc('session', { task: '查询实例', request_id: 'public-request' })
+  assert.equal(created.ok, true, created.error?.message)
+  const id = created.value.session_id
+  assert.notEqual(f.prompts[0].requestId, 'public-request')
+  const attack = await f.rpc('status', { session_id: id }, undefined, f.other)
+  assert.equal(attack.error.code, 'forbidden')
+  const forge = await f.rpc('status', { session_id: id }, undefined, { ...f.owner })
+  assert.equal(forge.error.code, 'forbidden')
+  await f.rawExecute(id, 'instances', 'list')
+  assert.equal(f.peers.find(receipt => receipt.endpoint === 'instances/list').peer, f.owner)
+  const session = f.sessions.get(id).session
+  session.append('user/message', { id: 'untrusted', role: 'user', source: { kind: 'user', rpcId: 'public-request' },
+    content: [{ type: 'text', text: '越权草稿' }] }, { surfaceOp: 'append' })
+  await assert.rejects(f.rawExecute(id, 'instances', 'list'), { code: 'forbidden' })
 })

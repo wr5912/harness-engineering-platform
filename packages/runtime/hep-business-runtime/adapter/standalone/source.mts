@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { managedProfileBundles } from '../profile-bundles.mts'
+import { validateNativeWiring } from './native-wiring.mts'
 import { assertCandidatePath } from '@harness-engineering-platform/hep-assets/candidate-path'
 import { nativeHarnessBundle, nativeHarnessHome, readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 
@@ -54,5 +55,6 @@ export function nativeStandaloneProfile(root: string, native: NativeStandalonePa
     throw new Error('原生 Profile 必须装载 DSH Base、对应 App 和唯一的本地 Harness Bundle')
   }
   for (const dependency of managedProfileBundles(manifest)) assertCandidatePath(root, `${native.plugins}/${dependency}/package.json`)
+  validateNativeWiring(root, native, names, manifest.dependencies ?? {}, name)
   return { manifest, name }
 }

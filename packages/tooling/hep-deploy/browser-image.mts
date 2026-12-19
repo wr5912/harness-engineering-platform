@@ -25,7 +25,7 @@ export function copyBrowserTools(staging: string, arch: Arch): ImageEntry | unde
   const target = join(staging, archive)
   mkdirSync(dirname(target), { recursive: true })
   console.error(`pack: 正在归档浏览器工具镜像 ${reference.tag}`)
-  saveImage(reference.tag, target)
+  saveImage(reference.id, target)
   const info = inspectImageArchive(target, reference.tag, arch)
   assertBrowserImage(info, arch, reference.fingerprint, reference.id)
   return { archive, arch, tag: reference.tag, fingerprint: reference.fingerprint, id: info.id }
@@ -40,7 +40,7 @@ export function installBrowserTools(bundle: string, root: string, arch: Arch, en
   if (named.id && named.id !== entry.id) throw new Error('目标主机的同名浏览器工具已指向另一镜像')
   const existing = findAvailableImage({ id: entry.id, arch })
   const archive = join(bundle, safeRelative(entry.archive))
-  if (!existing) assertBrowserImage(inspectImageArchive(archive, entry.tag, arch), arch, expected.fingerprint, entry.id)
+  assertBrowserImage(inspectImageArchive(archive, entry.tag, arch), arch, expected.fingerprint, entry.id)
   const image = existing ?? loadImageArchive(archive, { id: entry.id, tag: entry.tag, arch })
   assertBrowserImage(image, arch, expected.fingerprint, entry.id)
   if (!image.repoTags?.includes(expected.tag)) run('docker', ['image', 'tag', image.id, expected.tag])

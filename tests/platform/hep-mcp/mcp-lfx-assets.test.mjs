@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { createCompositionReader } from '../../../packages/host/hep-mcp/contracts/composition-catalog.ts'
 import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -613,7 +616,7 @@ test('生产扩展校验固定报告与资产模块并保留已发布的工作�
   }
 })
 
-for (const boundary of ['prepare', 'entry', 'index', 'commit', 'retire']) {
+for (const boundary of ['prepare', 'entry', 'index', 'commit', 'retire', 'reader', 'recovery']) {
   test('编排下架被强制中止后从持久化记录恢复 ' + boundary, t => {
     const root = workspace(t), id = 'kill-fixture', native = flow(), draft = config(id)
     save(root, id, native)
@@ -654,11 +657,52 @@ for (const boundary of ['prepare', 'entry', 'index', 'commit', 'retire']) {
         stop('prepare')
       } })
     `
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', worker, file, boundary, bundle, module, JSON.stringify(draft)], { encoding: 'utf8' })
+    const read = createCompositionReader(file)
+    const original = read().revision
+    const write = phase => spawnSync(process.execPath, ['--input-type=module', '-e', worker, file, phase, bundle,
+      module, JSON.stringify(draft)], { encoding: 'utf8' })
+    if (boundary === 'reader') {
+      const readFile = fs.readFileSync
+      let competing
+      try {
+        fs.readFileSync = (name, ...args) => {
+          const text = readFile(name, ...args)
+          if (name === file && !competing) competing = write('entry')
+          return text
+        }
+        syncBuiltinESMExports()
+        const value = readCompositions(file)
+        assert.equal(value.revision, original)
+        assert.equal(value.catalog.compositions[0].draft, undefined)
+        assert.match(competing.stderr, /正在保存/)
+      } finally { fs.readFileSync = readFile; syncBuiltinESMExports() }
+      assert.equal(read().revision, original)
+      return
+    }
+    const child = write(boundary === 'recovery' ? 'entry' : boundary)
     assert.equal(child.signal, 'SIGKILL', child.stderr)
     assert.equal(existsSync(file + '.lock'), true)
+    if (boundary === 'recovery') {
+      const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs'
+        import { syncBuiltinESMExports } from 'node:module'
+        const { readCompositions } = await import(process.argv[1])
+        const rename = fs.renameSync
+        fs.renameSync = (from, to) => {
+          rename(from, to)
+          if (to.endsWith('/composition.json')) process.kill(process.pid, 'SIGKILL')
+        }
+        syncBuiltinESMExports()
+        readCompositions(process.argv[2])
+      `, module, file], { encoding: 'utf8' })
+      assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr)
+      assert.equal(existsSync(file + '.lock'), true)
+    }
     const after = readCompositions(file).catalog.compositions[0], committed = ['commit', 'retire'].includes(boundary)
     assert.equal(Boolean(after.draft), committed)
+    assert.equal(Boolean(read().byId.get(id).draft), committed)
+    assert.equal(Boolean(createCompositionReader(file)().byId.get(id).draft), committed)
+    if (!committed) assert.equal(read().revision, original)
     assert.equal(existsSync(bundle), !committed)
     assert.equal(verifyFrozenLfxSources(root), committed ? 0 : 1)
     assert.equal(existsSync(file + '.lock'), false)

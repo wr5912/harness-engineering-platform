@@ -9,6 +9,7 @@ import { request as httpRequest } from 'node:http'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { registerWebSourceAssets } from '../../../packages/host/hep-web/tests/web-test-source.mjs'
+import { authenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
@@ -33,6 +34,7 @@ test.after(() => {
 // 固定 Runtime 的 CJS 和 ESM 包共享依赖，顺序装载避免同一依赖并行初始化。
 const { Context, Service } = await import('@deepseek-ai/cordis')
 const Connection = await import('@deepseek-ai/dsh-client-connection')
+const { runtimeModule } = await import('@harness-engineering-platform/hep-context/dsh-runtime')
 const WebApp = await runtimeModule('@deepseek-ai/dsh-web-app')
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
 const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
@@ -47,7 +49,6 @@ for (const id of ['assets', 'feedback', 'instances', 'delivery', 'sdk']) {
 const evaluation = await import('@harness-engineering-platform/hep-evaluation')
 const business = await import('@harness-engineering-platform/hep-business-control')
 const { registerMcpRoutes } = await import('@harness-engineering-platform/hep-mcp')
-const { runtimeModule } = await import('@harness-engineering-platform/hep-context/dsh-runtime')
 const { WorkingDirectoryService } = await runtimeModule('@deepseek-ai/dsh-working-directory')
 const TokenAuthentication = await runtimeModule('@deepseek-ai/dsh-host-authentication-token')
 const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
@@ -218,7 +219,8 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.match(setCookie, /Path=\/; HttpOnly; SameSite=Strict; Max-Age=2592000/)
   const cookie = setCookie.split(';')[0]
   const admission = root.connection.admit({ headers: { host: new URL(base).host, cookie } })
-  assert.equal(admission.peer, root.connection.browserPeer)
+  assert.notEqual(admission.peer, root.connection.browserPeer)
+  assert.equal(authenticatedUser(admission.peer), 'platform-account:admin')
   const storedSession = root.credentials.records.get('harness-platform/browser-sessions')
   assert.ok(storedSession.payload.sessions.every(item => /^[a-f0-9]{64}$/.test(item.digest)))
   assert.ok(!JSON.stringify(storedSession).includes(cookie.split('=')[1]))
@@ -265,9 +267,11 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.deepEqual(JSON.parse(initial.match(/^data: (.*)$/m)[1]).domains, ['catalog', 'agents', 'instances', 'mcp', 'assistant'])
   await reader.cancel()
   const init = await request(gateway, initialize, cookie)
-  assert.equal(init.status, 200)
+  assert.equal(init.status, 200, await init.clone().text())
   assert.equal((await init.json()).result.protocolVersion, '2025-06-18')
   assert.equal((await request(gateway, { jsonrpc: '2.0', method: 'notifications/initialized' }, cookie)).status, 202)
+  assert.equal((await fetch(base + gateway, { headers: { cookie } })).status, 405)
+  assert.equal((await request(gateway, [initialize], cookie)).status, 400)
   const tools = await request(gateway, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, cookie)
   const publishedTool = 'query_asset_related_alerts'
   assert.deepEqual((await tools.json()).result.tools.map(tool => tool.name), [publishedTool])
@@ -279,6 +283,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.equal(logout.headers.get('location'), '/hep/login')
   assert.match(logout.headers.get('set-cookie'), /Max-Age=0/)
   assert.equal((await request('/harness-platform/inventory', envelope('inventory'), cookie)).status, 401)
+  assert.equal(authenticatedUser(admission.peer), undefined)
   assert.deepEqual(root.connection.admit({ headers: { host: new URL(base).host, cookie } }), { rejection: 401 })
   assert.equal((await fetch(base + downloadPath, { headers: { cookie } })).status, 401)
   const second = await login('username=admin&password=admin123')

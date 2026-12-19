@@ -4,6 +4,8 @@
 
 管理宿主从包根装载。管理助手等调用方通过 `./host-services` 访问路由注册、模块状态与降级处理。冷部署命令通过 [H01 地址合同](../hep-context/contracts/platform-entry.ts)读取与核对管理站点入口。
 
+可信部署在运行数据根的 `.hep/state/credentials/admin.json` 指定管理员。顶层 `username` 和 `password` 用于主账号及无人值守验收。`additionalAdministrators` 可登记其他管理员，每项填写独立的 `username` 和 `password`。宿主启动时读取名单。登录会话按账号保存，浏览器授权继承发起登录的账号。主账号可读取尚未登记归属的管理会话历史。
+
 智能体 RPC 沿用 `agents/` 路径。资产、工程、算力变体和评测插件各自通过 Cordis 注册对应处理器。相关插件缺席或卸载时，其动作返回 `unavailable`，其他已装载域继续处理请求。
 
 实例列表监听 [H07 路由投影合同](../hep-instances/contracts/route-projection.ts)提供的文件路径。投影被原子替换时，管理站点发出实例刷新通知。

@@ -384,7 +384,7 @@ export const rules: Check[] = [
 export function registryIds(contents: Buffer | undefined): string[] {
   if (!contents) throw Error('缺少 .hep/checks.json，请先同步对应仓库整改版本')
   const data = JSON.parse(contents.toString()) as { checks?: string[] }
-  if (!Array.isArray(data.checks) || new Set(data.checks).size !== data.checks.length || data.checks.some(id => !rules.some(item => item.id === id))) {
+  if (!Array.isArray(data.checks) || !data.checks.length || new Set(data.checks).size !== data.checks.length || data.checks.some(id => !rules.some(item => item.id === id))) {
     throw Error('.hep/checks.json 包含不存在或重复的检查 ID')
   }
   return data.checks

@@ -22,6 +22,7 @@ import {
   variantGenerationStatus,
   variantRecoveryStatus,
   verifyVariantAssets,
+  type AuthorizeRecoverySession,
 } from '@harness-engineering-platform/hep-compute-variants/variant-generation'
 import { businessVariantList, businessVariantRuntime, registerBusinessVariant, renameBusinessVariant } from '@harness-engineering-platform/hep-compute-variants/variants'
 import type { TrainingProvider } from '../contracts/training-provider.ts'
@@ -56,10 +57,19 @@ interface VariantServices {
   access?: () => AssetOperations
   signal?: AbortSignal
   readRun?: ReadRun
+  authorizeRecovery?: AuthorizeRecoverySession
 }
 
-export function createComputeVariants(root: string, { requests, program = programRoot(), access, signal, readRun }: VariantServices = {}) {
+export function createComputeVariants(root: string, { requests, program = programRoot(), access, signal, readRun, authorizeRecovery }: VariantServices = {}) {
   function current() { signal?.throwIfAborted(); return access?.() }
+  function recoveryAccess(): AuthorizeRecoverySession {
+    current()
+    if (!authorizeRecovery) throw new RpcError('forbidden', '变体恢复须核对原始管理会话授权')
+    return async (session, writable) => {
+      await authorizeRecovery(session, writable)
+      current()
+    }
+  }
   return {
     async prepareGeneration(input: GenerationInput, session: string) {
       current()?.resolveSource(input.parent_source_id)
@@ -70,9 +80,9 @@ export function createComputeVariants(root: string, { requests, program = progra
       return prepareVariantGeneration(root, input, session)
     },
     generationStatus(id: unknown, session: string) { current(); return variantGenerationStatus(root, id, session) },
-    recoveryStatus(input: Record<string, unknown>) { current(); return variantRecoveryStatus(root, input) },
-    recoverRegistration(input: Record<string, unknown>, cancel?: AbortSignal) {
-      current(); return recoverVariantRegistration(root, input, cancel ?? signal)
+    async recoveryStatus(input: Record<string, unknown>) { return variantRecoveryStatus(root, input, recoveryAccess(), signal) },
+    async recoverRegistration(input: Record<string, unknown>, cancel?: AbortSignal) {
+      return recoverVariantRegistration(root, input, recoveryAccess(), cancel ?? signal)
     },
     finalizeGeneration(input: Record<string, unknown>, session: string, cancel?: AbortSignal) {
       current(); return finalizeVariantGeneration(root, input, session, cancel ?? signal)
@@ -87,7 +97,7 @@ export function createComputeVariants(root: string, { requests, program = progra
 }
 export type ComputeVariants = ReturnType<typeof createComputeVariants>
 type Peer = Parameters<ConnectionRpcHandler>[3]
-export interface PlatformComputeVariants { forManagement(peer: Peer, signal: AbortSignal): ComputeVariants }
+export interface PlatformComputeVariants { forManagement(peer: Peer, signal: AbortSignal, authorizeRecovery?: AuthorizeRecoverySession): ComputeVariants }
 declare module '@deepseek-ai/cordis' { interface Context { platformComputeVariants: PlatformComputeVariants } }
 
 export function createComputeVariantRequest(assetRoot: string, onChange?: () => void): ConnectionRpcHandler {
@@ -151,12 +161,12 @@ export function apply(ctx: Context) {
     },
   })
   ctx.provide('platformComputeVariants', {
-    forManagement(peer, signal) {
+    forManagement(peer, signal, authorizeRecovery) {
       const active = AbortSignal.any([lifetime.signal, signal])
       const assets = () => { active.throwIfAborted(); return ctx.platformAssets.forManagement(peer, active) }
       assets()
       return createComputeVariants(scope.dataRoot, {
-        program: scope.programRoot, access: assets, signal: active,
+        program: scope.programRoot, access: assets, signal: active, authorizeRecovery,
         requests() {
           if (!store) throw Object.assign(new Error('训练持久化服务未装载'), { code: 'unavailable' })
           return store.trainingRequests()

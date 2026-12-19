@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -24,11 +24,10 @@ function fixture(t, managedConfiguration = false) {
 
 function stageEnvironment(prefix) {
   const context = 'packages/host/hep-context'
-  for (const file of ['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts',
-    'contracts/config-lock.ts', 'contracts/migration-file.ts']) {
-    const target = join(prefix, context, file)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(new URL(`../../../../${context}/${file}`, import.meta.url), target)
+  mkdirSync(join(prefix, context), { recursive: true })
+  copyFileSync(new URL(`../../../../${context}/package.json`, import.meta.url), join(prefix, context, 'package.json'))
+  for (const directory of ['contracts', 'resources']) {
+    cpSync(new URL(`../../../../${context}/${directory}`, import.meta.url), join(prefix, context, directory), { recursive: true })
   }
   const dependencies = join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
   mkdirSync(dependencies, { recursive: true })

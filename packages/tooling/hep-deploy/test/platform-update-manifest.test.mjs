@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { execFile, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:https'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import test from 'node:test'
+import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { dshSourceLockFile } from '../../../host/hep-context/contracts/source-lock.ts'
+import { bundlePaths, deployToolLayout } from '../bundle-layout.mts'
+import { run, tarCreate, tarList, zipCreate, zipExtract } from '../fsutil.mts'
+import { collectEntries, sha256File, writeManifest } from '../manifest.mts'
+import { platformUpdateTarget, verifyPlatformUpdate } from '../platform-update-manifest.mts'
+import { programDependencyProjects } from '../program-dependencies.mts'
+import { snapshotRepository } from '../repository.mts'
+
+function fixture(t, target) {
+  const root = mkdtempSync(join(tmpdir(), 'platform-update-manifest-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bundle = join(root, 'bundle'), source = join(root, 'source'), trustedKey = join(root, 'release.pub')
+  mkdirSync(bundle)
+  mkdirSync(source)
+  const keys = generateKeyPairSync('ed25519')
+  writeFileSync(trustedKey, keys.publicKey.export({ type: 'spki', format: 'pem' }))
+  const archives = { program: 'program.tar', managerHome: 'manager-home.tar', platformPlugins: 'platform-plugins.tar' }
+  const components = Object.fromEntries(Object.entries(archives).map(([name, archive], index) => {
+    writeFileSync(join(source, 'fixture.txt'), name)
+    const path = join(bundle, archive)
+    tarCreate(source, path)
+    return [name, { commit: String(index + 1).repeat(40), sha256: sha256File(path), bytes: statSync(path).size }]
+  }))
+  const { arch, ...compatibility } = target
+  const manifest = { kind: 'platform-update', schemaVersion: 1, arch, compatibility, components }
+  function signed(value = manifest, signingKey = keys.privateKey) {
+    const bytes = Buffer.from(JSON.stringify(value))
+    writeFileSync(join(bundle, 'platform-update.json'), bytes)
+    writeFileSync(join(bundle, 'platform-update.sig'), sign(null, bytes, signingKey))
+    return createHash('sha256').update(bytes).digest('hex')
+  }
+  return { root, bundle, source, keys, trustedKey, manifest, signed }
+}
+
+const laboratory = { arch: 'amd64', layoutVersion: contract.schemaVersion, programCommit: 'a'.repeat(40),
+  dshCommit: 'b'.repeat(40), dshVersion: '0.3.0-fixture', dshLockSha256: 'c'.repeat(64), dataLayoutSha256: 'd'.repeat(64) }
+
+test('平台独立升级只接受受信签名和三个完整制品，检查实际目标兼容性', t => {
+  const { bundle, source, trustedKey, manifest, signed } = fixture(t, laboratory)
+  const check = (target = laboratory) => verifyPlatformUpdate(bundle, trustedKey, target)
+  const manifestSha256 = signed()
+  const report = check()
+  assert.equal(report.manifestSha256, manifestSha256)
+  assert.deepEqual(Object.keys(report.components), ['program', 'managerHome', 'platformPlugins'])
+  assert.throws(() => verifyPlatformUpdate(bundle, join(bundle, 'program.tar'), laboratory), /受信公钥/)
+  assert.throws(() => check({ ...laboratory, arch: 'arm64' }), /架构/)
+  assert.throws(() => check({ ...laboratory, layoutVersion: 0 }), /不兼容/)
+  assert.throws(() => check({ ...laboratory, dataLayoutSha256: 'c'.repeat(64) }), /不兼容/)
+  assert.throws(() => check({ ...laboratory, dshCommit: 'c'.repeat(40) }), /不兼容/)
+  assert.throws(() => check({ ...laboratory, dshLockSha256: 'd'.repeat(64) }), /不兼容/)
+  assert.throws(() => check({ ...laboratory, programCommit: 'd'.repeat(40) }), /不兼容/)
+  signed(manifest, generateKeyPairSync('ed25519').privateKey)
+  assert.throws(check, /签名不符/)
+  signed({ ...manifest, components: { ...manifest.components, data: manifest.components.program } })
+  assert.throws(check, /三份制品/)
+  signed()
+  writeFileSync(join(bundle, 'manager-home.tar'), Buffer.alloc(manifest.components.managerHome.bytes, 0x42))
+  assert.throws(check, /摘要不符/)
+  rmSync(join(bundle, 'manager-home.tar'))
+  symlinkSync(join(source, 'fixture.txt'), join(bundle, 'manager-home.tar'))
+  assert.throws(check, /普通文件/)
+})
+
+function cliWorkspace() {
+  const programRoot = fileURLToPath(new URL('../../../..', import.meta.url))
+  const dataRoot = defaultAssetRoot()
+  const { target } = platformUpdateTarget(programRoot, dataRoot)
+  const command = (name, ...args) => [fileURLToPath(new URL('../cli.mts', import.meta.url)), name, ...args,
+    '--program-root', programRoot, '--data-root', dataRoot]
+  const cli = (...args) => spawnSync(process.execPath, command(...args), { encoding: 'utf8' })
+  return { cli, command, programRoot, target }
+}
+
+test('部署 CLI 用当前五仓、锁版 DSH 和宿主架构核对签名制品', t => {
+  const { cli, target } = cliWorkspace()
+  const { bundle, trustedKey, signed } = fixture(t, target)
+  signed()
+  const result = cli('verify-platform-update', '--bundle-root', bundle, '--trusted-key', trustedKey)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).status, 'verified')
+})
+
+function write(root, path, contents) {
+  const target = join(root, path)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, contents)
+}
+
+function frozenRepository(source, release, component, path) {
+  const git = (...args) => run('git', ['-C', source, ...args])
+  git('init', '-b', 'main')
+  git('remote', 'add', 'origin', `https://example.test/${component}.git`)
+  git('add', '.')
+  git('-c', 'user.email=release-fixture@example.test', '-c', 'user.name=Release Fixture', 'commit', '-m', '冻结源码')
+  return snapshotRepository(source, join(release, path), join(release, bundlePaths.repositories, component + '.bundle'))
+}
+
+function offlineRelease(root, programRoot, arch) {
+  const release = join(root, 'release'), program = join(root, 'program-source'), home = join(root, 'manager-source')
+  const directory = 'packages/host/hep-context', resource = directory + '/resources/directory-layout.json'
+  const catalog = directory + '/resources/plugin-catalog.json', plugin = directory + '/lib/index.js'
+  const pkg = '@harness-engineering-platform/hep-context'
+  write(program, resource, readFileSync(join(programRoot, resource)))
+  write(program, dshSourceLockFile, readFileSync(join(programRoot, dshSourceLockFile)))
+  write(program, directory + '/package.json', JSON.stringify({ exports: { './plugin-catalog-data': './resources/plugin-catalog.json' } }))
+  write(program, catalog, JSON.stringify({ packages: { [pkg]: directory }, nodes: [
+    { id: 'H01', name: 'hep-context', package: pkg, source: directory + '/src/index.ts', output: plugin },
+  ] }))
+  write(program, directory + '/src/index.ts', 'export const id = "H01"\n')
+  write(home, 'profiles/harness-platform/package.json', '{}')
+  write(home, 'skills/demo/SKILL.md', '# 预置方法')
+  write(home, '.credentials.yaml', 'fixture: keep-local')
+  write(home, 'AGENTS.override.md', '保留本地覆盖')
+  const lock = 'lockfileVersion: 9.0\n'
+  for (const path of programDependencyProjects) {
+    write(program, path + '/package.json', '{}')
+    write(program, path + '/pnpm-lock.yaml', lock)
+  }
+  const p = frozenRepository(program, release, 'program', bundlePaths.program)
+  const m = frozenRepository(home, release, 'manager-home', bundlePaths.managerHome)
+  for (const path of [bundlePaths.program, bundlePaths.managerHome]) rmSync(join(release, path, '.git'), { recursive: true })
+  write(release, join(bundlePaths.program, plugin), 'export const id = "H01"\n')
+  for (const path of programDependencyProjects) write(release, join(bundlePaths.program, path, 'node_modules/.pnpm/lock.yaml'), lock)
+  for (const path of [bundlePaths.data + '/config/deployment.yaml', bundlePaths.business + '/private.md',
+    bundlePaths.managerHome + '/sessions/session.json', bundlePaths.managerHome + '/attachments/attachment.txt']) {
+    write(release, path, '现场数据')
+  }
+  const manifest = {
+    schemaVersion: 1, package: { ...p, arch, snapshot: 'HEAD', deployLayout: deployToolLayout }, data: {},
+    source: { programOrigin: p.origin, dataOrigin: 'https://example.test/data.git' },
+    workspace: { repositories: [
+      { name: 'control', path: '.', origin: 'https://example.test/control.git' },
+      { name: 'manager-home', path: bundlePaths.managerHome, ...m },
+      { name: 'business', path: bundlePaths.business, origin: 'https://example.test/business.git' },
+    ] },
+    files: collectEntries(release),
+  }
+  mkdirSync(dirname(join(release, bundlePaths.manifest)), { recursive: true })
+  writeManifest(join(release, bundlePaths.manifest), manifest)
+  return { release, program, home, manifest, plugin }
+}
+
+async function serveFixture(t, root, archive) {
+  const key = join(root, 'https.key'), cert = join(root, 'https.pem')
+  run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert])
+  const bytes = readFileSync(archive)
+  const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+    if (req.url === '/redirect') return res.writeHead(302, { location: '/update.zip' }).end()
+    if (req.url === '/downgrade') return res.writeHead(302, { location: 'http://127.0.0.1/update.zip' }).end()
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': bytes.length }).end(bytes)
+  })
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }))
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  return { origin: `https://127.0.0.1:${server.address().port}`, cert }
+}
+
+test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和在线同一 ZIP', async t => {
+  const { programRoot, cli, command, target } = cliWorkspace()
+  const { root, keys, trustedKey } = fixture(t, target)
+  const { release, program, home, manifest, plugin } = offlineRelease(root, programRoot, target.arch)
+  const signingKey = join(root, 'release.key'), out = join(root, 'update.zip'), expanded = join(root, 'expanded')
+  writeFileSync(signingKey, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
+  const pack = (path = out) => cli('pack-platform-update', '--release-root', release, '--signing-key', signingKey, '--out', path)
+  const check = bundle => cli('verify-platform-update', '--bundle', bundle, '--trusted-key', trustedKey)
+  const packed = pack()
+  assert.equal(packed.status, 0, packed.stderr)
+  assert.equal(JSON.parse(packed.stdout).sha256, sha256File(out))
+  assert.notEqual(pack().status, 0)
+  assert.equal(JSON.parse(packed.stdout).sha256, sha256File(out))
+  zipExtract(out, expanded)
+  const verified = check(out)
+  assert.equal(verified.status, 0, verified.stderr)
+  assert.equal(JSON.parse(verified.stdout).components.program.commit, manifest.package.commit)
+  const endpoint = await serveFixture(t, root, out)
+  const online = route => promisify(execFile)(process.execPath,
+    command('verify-platform-update', '--bundle-url', endpoint.origin + route, '--trusted-key', trustedKey),
+    { env: { ...process.env, NODE_EXTRA_CA_CERTS: endpoint.cert } })
+  assert.deepEqual(JSON.parse((await online('/redirect')).stdout), JSON.parse(verified.stdout))
+  await assert.rejects(() => online('/downgrade'), /须使用无内嵌身份信息的 HTTPS/)
+  assert.ok(tarList(join(expanded, 'program.tar')).includes('./program.bundle'))
+  assert.ok(tarList(join(expanded, 'platform-plugins.tar')).includes('./' + plugin))
+  assert.ok(!tarList(join(expanded, 'program.tar')).includes('./checkout/' + plugin))
+  const seed = tarList(join(expanded, 'manager-home.tar')).filter(entry => !entry.endsWith('/') && entry !== './files.json').sort()
+  assert.deepEqual(seed, ['./profiles/harness-platform/package.json', './skills/demo/SKILL.md'])
+  for (const repo of [program, home]) assert.equal(run('git', ['-C', repo, 'status', '--porcelain']), '')
+
+  write(expanded, 'manager-home.tar', '发生变化')
+  const tampered = join(root, 'modified.zip')
+  zipCreate(expanded, tampered)
+  assert.match(check(tampered).stderr, /长度或摘要不符/)
+  write(expanded, 'data.tar', '清单外文件')
+  zipCreate(expanded, tampered)
+  assert.match(check(tampered).stderr, /ZIP 条目与交付合同不符/)
+
+  const rejected = join(root, 'rejected.zip')
+  copyFileSync(join(root, 'source/fixture.txt'), join(release, bundlePaths.managerHome, 'skills/demo/SKILL.md'))
+  assert.match(pack(rejected).stderr, /摘要不符/)
+  assert.equal(existsSync(rejected), false)
+})

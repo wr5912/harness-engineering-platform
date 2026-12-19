@@ -31,7 +31,7 @@ export function copyPostgresImage(staging: string, arch: Arch, assets: string): 
     const source = lock.image + '@' + id
     try { run('docker', ['image', 'tag', source, tag]) }
     catch { throw new Error('缺少已锁定的 PostgreSQL 离线镜像，请准备 ' + source + '（linux/' + arch + '）') }
-    const info = saveImage(tag, target)
+    const info = saveImage(id, target)
     if (info.id !== id || info.arch !== arch) throw new Error('Docker PostgreSQL 镜像与架构来源锁不一致')
   }
   return { tag, id, arch, archive }

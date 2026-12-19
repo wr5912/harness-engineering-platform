@@ -9,7 +9,7 @@ export interface ManagerConfig {
   groups: { get(): any[] }
   sharedToken?: { get(): string }
   mountServers?: (servers: any[]) => any[]
-  dispatch?: (request: any, signal?: AbortSignal) => Promise<{ status: number; value: any }>
+  dispatch?: (request: any, signal?: AbortSignal, peer?: Parameters<ConnectionRpcHandler>[3]) => Promise<{ status: number; value: any }>
   compositionHandler?: ConnectionRpcHandler
   readBusinessCompositionResult?: ReadCompositionResult
   compositionExtension?: CompositionExtension

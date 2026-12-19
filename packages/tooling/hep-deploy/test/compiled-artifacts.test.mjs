@@ -71,7 +71,7 @@ const program = new URL('../../../../', import.meta.url);
 const plugin = new URL('packages/tooling/hep-deploy/platform-support/plugin/', program);
 for(const file of ['lib/composition-source-index.json', 'lib/support-host-context.js', 'business/mcp-manager.js',
  'lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json',
- '../../apps/web/dsh-adapter/lib/platform-webserver.mjs']){const target=new URL(file,plugin);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export {};\\n')}
+ '../../../../../apps/web/dsh-adapter/lib/platform-webserver.mjs']){const target=new URL(file,plugin);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export {};\\n')}
 const source = new URL('${source}', program);
 const branding = new URL('${outputPath}', program);
 if (existsSync(source)) { mkdirSync(dirname(branding.pathname), {recursive:true}); writeFileSync(branding, readFileSync(source)); }`)
@@ -132,7 +132,7 @@ const sources = JSON.parse(await readFile(join(process.env.HARNESS_MANAGER_DSH_H
 const record = (sources.extensions ?? []).find(item => item?.id === 'security-operations-compositions');
 if (!record?.output) throw new Error('missing extension record');
 const output = resolve(process.env.HARNESS_ASSET_ROOT, record.output);
-if (!output.startsWith(resolve(process.env.HARNESS_ASSET_ROOT) + '/') || !output.endsWith('/mcp/.hep/state/build-cache/actual-output')) throw new Error('invalid output');
+if (!output.startsWith(resolve(process.env.HARNESS_ASSET_ROOT) + '/') || !output.endsWith('/.hep/state/mcp/build-cache/actual-output')) throw new Error('invalid output');
 if (process.argv.includes('--path')) { await import('node:fs/promises').then(fs => fs.access(join(output, 'plugin.js'))); process.stdout.write(output + '\\n'); }
 else process.stdout.write(output + '\\n');`)
   const locate = () => spawnSync(process.execPath, [builder, '--path'], {

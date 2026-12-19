@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import test from 'node:test'
 import { apply, Config, name } from '../lib/index.js'
 
 test('原生数据库服务默认关闭，并先核对已登录浏览器身份', async t => {
   const context = new Context()
   t.after(() => context.fiber.dispose())
-  const browserPeer = {}
+  const browserPeer = { signal: new AbortController().signal, principal: { kind: 'owner' } }
+  registerAuthenticatedUser(browserPeer, () => 'platform-account:database-test')
   let handler
   const connection = {}
   context.provide('connection', connection)
@@ -25,7 +27,8 @@ test('原生数据库服务默认关闭，并先核对已登录浏览器身份',
   assert.equal(context.get('platformDatabaseBrowserEnabled')(), false)
   const signal = new AbortController().signal
   assert.equal((await handler('catalog', {}, signal, undefined)).error.code, 'forbidden')
-  connection.browserPeer = browserPeer
+  connection.browserPeer = { signal, principal: { kind: 'owner' } }
+  assert.equal((await handler('catalog', {}, signal, connection.browserPeer)).error.code, 'forbidden')
   assert.equal((await handler('catalog', {}, signal, {})).error.code, 'forbidden')
   assert.equal((await handler('catalog', {}, signal, browserPeer)).error.code, 'database_disabled')
   await scope.dispose()
@@ -59,7 +62,9 @@ export function runDatabaseBrowser(root, endpoint, payload, signal) {
 
   const context = new Context()
   t.after(() => context.fiber.dispose())
-  const browserPeer = {}, peerSignal = new AbortController().signal
+  const browserLifetime = new AbortController(), peerSignal = new AbortController().signal
+  const browserPeer = { signal: browserLifetime.signal, principal: { kind: 'owner' } }
+  registerAuthenticatedUser(browserPeer, () => 'platform-account:database-test')
   let enabled = true, handler, resolutions = 0
   context.provide('connection', { browserPeer })
   context.provide('platformContext', { describe() { resolutions++; return { programRoot: root } } })
@@ -71,9 +76,9 @@ export function runDatabaseBrowser(root, endpoint, payload, signal) {
   assert.equal((await handler('unknown', {}, peerSignal, browserPeer)).error.code, 'not_found')
   assert.equal(resolutions, 0)
 
-  async function start(endpoint) {
+  async function start(endpoint, peer = browserPeer) {
     const entered = store.expectRequest(), payload = { fixture: true }
-    const response = handler(endpoint, payload, peerSignal, browserPeer)
+    const response = handler(endpoint, payload, peerSignal, peer)
     const pending = await Promise.race([entered, response.then(value => {
       throw new Error('请求提前结束 ' + JSON.stringify(value))
     })])
@@ -99,10 +104,19 @@ export function runDatabaseBrowser(root, endpoint, payload, signal) {
   assert.equal((await write.response).error.code, 'database_execute_unknown')
 
   enabled = true
-  const inflight = await start('catalog')
+  const signedOut = await start('catalog')
+  browserLifetime.abort()
+  assert.equal(signedOut.pending.signal.aborted, true)
+  signedOut.pending.result.resolve({ tables: [] })
+  assert.equal((await signedOut.response).error.code, 'aborted')
+  assert.equal((await handler('catalog', {}, peerSignal, browserPeer)).error.code, 'forbidden')
+
+  const replacementPeer = { signal: new AbortController().signal, principal: { kind: 'owner' } }
+  registerAuthenticatedUser(replacementPeer, () => 'platform-account:database-test')
+  const inflight = await start('catalog', replacementPeer)
   await scope.dispose()
   assert.equal(inflight.pending.signal.aborted, true)
   inflight.pending.result.resolve({ tables: [] })
   assert.equal((await inflight.response).error.code, 'aborted')
-  assert.equal(resolutions, 3)
+  assert.equal(resolutions, 4)
 })

@@ -21,6 +21,7 @@ import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentS
 import { deploymentRuntimeEnvironment } from '../deployment-environment.mts'
 import { verifyDockerResourceFiles } from '../docker-resources.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
+import { stageInstalledPluginReleaseMedia, stagePluginReleaseMedia } from '../plugin-release-media.mts'
 
 export { defaultAgentResourcesDir } from './prepare.mts'
 export { agentSeed } from './seed.mts'
@@ -106,6 +107,61 @@ function imageArchiveIdentity(path: string): bigint[] {
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs]
 }
 
+async function stageAgentAssets(input: AgentPackageInput, snapshot: AgentSourceSnapshot, staging: string, hooks: AgentPackageHooks) {
+  const paths = standaloneManifestPaths(snapshot.source)
+  const knowledgeDirectory = paths.home ? 'knowledge/offline' : 'dsh/workspace/knowledge/offline'
+  hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
+  // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
+  const { supplied, runtimeEnvironment, environment } = deploymentSeed(input, snapshot)
+  copyNativeHarness(snapshot, staging, hooks.signal)
+  hooks.onProgress?.({ stage: 'knowledge', message: input.mode === 'offline' ? '正在收集离线知识引用' : '正在核对已有本地知识' })
+  const localSources = (input.knowledgeSources ?? []).map(item => {
+    const file = snapshot.files.find(file => file.sourcePath === item.path || `harness/${file.sourcePath}` === item.path || file.path === item.path)
+    if (!file) throw new Error('提供的离线资料不在当前版本已冻结的资产中')
+    return { url: item.url, path: join(staging, 'harness', file.sourcePath) }
+  })
+  const knowledge = await collectKnowledge({ roots: knowledgeRoots(snapshot, staging), mode: input.mode,
+    outDir: join(staging, 'harness', knowledgeDirectory), signal: hooks.signal,
+    localSources, allowNetwork: false,
+    onProgress: (progress: any) => hooks.onProgress?.({ stage: 'knowledge', message: progress.message ?? '正在收集引用资料' }) })
+  const requiredKnowledge = knowledge.missing.filter(item => item.required)
+  if (requiredKnowledge.length) throw new Error(`运行必需的离线知识尚未补齐（${requiredKnowledge.length} 项）：\n${requiredKnowledge.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
+
+  const seed = { ...supplied, environment: undefined, agentId: input.agentId, experimentId: input.experimentId,
+    presetId: snapshot.source.preset_id, profilePatch: snapshot.source.patch, profile: snapshot.source.profile ?? 'web',
+    environmentKeys: Object.keys(environment), sourceDigest: snapshot.candidateSha256,
+    ...(input.mode === 'offline' && knowledge.indexPath ? { offlineKnowledge: {
+      indexPath: paths.home ? `/opt/standalone/harness/${knowledgeDirectory}/index.json` : '/work/harness/workspace/knowledge/offline/index.json',
+    } } : {}) }
+  if (/\bsk-[A-Za-z0-9_-]{12,}/.test(JSON.stringify(seed.modelPatch ?? []))) throw new Error('模型凭据须通过专用环境配置引用，不可写入模型 Patch 常量')
+  mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
+  writeFileSync(join(staging, 'config/seed/standalone.json'), JSON.stringify(seed, null, 2) + '\n', { mode: 0o600 })
+  writeFileSync(join(staging, 'config/seed/environment.llm-api-key'), JSON.stringify(environment, null, 2) + '\n', { mode: 0o600 })
+  return { knowledge, knowledgeLocal: input.mode === 'offline' && existsSync(join(staging, 'harness', knowledgeDirectory, 'index.json')), runtimeEnvironment }
+}
+
+type AgentPackageManifestInput = { staging: string; name: string; knowledgeLocal: boolean; image: AgentPackageManifest['image'];
+  runtime: Awaited<ReturnType<typeof writeRuntimeBundle>> }
+
+function standalonePackageManifest(input: AgentPackageInput, snapshot: AgentSourceSnapshot,
+  { staging, name, knowledgeLocal, image, runtime }: AgentPackageManifestInput): AgentPackageManifest {
+  if (input.pluginPublicationSnapshot && snapshot.git.dirty) throw new Error('独立插件发布介质需要固定业务来源')
+  const pluginMedia = input.pluginPublicationSnapshot ? stagePluginReleaseMedia(staging, input.pluginPublicationSnapshot, input.agentId)
+    : stageInstalledPluginReleaseMedia(staging, input.programRoot, input.assetRoot, input.agentId)
+  const paths = standaloneManifestPaths(snapshot.source)
+  const harness = join(staging, 'harness')
+  return {
+    schemaVersion: 3, kind: 'standalone-agent', package: { name, arch: input.arch, mode: input.mode, createdAt: new Date().toISOString(), sensitive: true },
+    source: { agentId: input.agentId, experimentId: input.experimentId, candidateSha256: snapshot.candidateSha256,
+      commit: snapshot.git.commit, dirty: snapshot.git.dirty, profile: snapshot.source.profile ?? 'web',
+      ...(snapshot.source.variant_id ? { variantId: snapshot.source.variant_id, sourcePath: snapshot.source.source_path } : {}),
+      paths, harnessSha256: harnessDigest(harness), files: paths.home === 'harness/dsh-home' ? authoredHarnessFiles(harness) : [], omitted: [] },
+    image, knowledge: { mode: input.mode, local: knowledgeLocal }, files: [], sdkAdapter: runtime.sdkAdapter, runtimeAdapterSha256: runtime.runtimeAdapterSha256,
+    sensitivePaths: ['config/seed/standalone.json', 'config/seed/environment.llm-api-key'],
+    ...(pluginMedia && { pluginMedia }),
+  }
+}
+
 /** 一次生成单个固定 Agent 的敏感安装包，不复制全数据根和历史仓库。 */
 export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHooks = {}) {
   const resourcesDir = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
@@ -114,8 +170,6 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   hooks.onProgress?.({ stage: 'preview', message: '正在核对版本和运行资源' })
   const runtime = selectAgentRuntime(normalized)
   const snapshot = inspectAgentSnapshot(normalized)
-  const paths = standaloneManifestPaths(snapshot.source)
-  const knowledgeDirectory = paths.home ? 'knowledge/offline' : 'dsh/workspace/knowledge/offline'
   const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
   verifyDockerResourceFiles(hostResources, input.arch)
   const image = runtime.image
@@ -143,35 +197,9 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const archiveSha256 = runtime.archiveSha256 ?? sha256File(imagePath)
     const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id, reuseDefault: !input.currentRuntime }, input.experimentId)
     writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
-    hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
-    // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
-    const { supplied, runtimeEnvironment, environment } = deploymentSeed(input, snapshot)
-    copyNativeHarness(snapshot, staging, hooks.signal)
-    hooks.onProgress?.({ stage: 'knowledge', message: input.mode === 'offline' ? '正在收集离线知识引用' : '正在核对已有本地知识' })
-    const localSources = (input.knowledgeSources ?? []).map(item => {
-      const file = snapshot.files.find(file => file.sourcePath === item.path || `harness/${file.sourcePath}` === item.path || file.path === item.path)
-      if (!file) throw new Error('提供的离线资料不在当前版本已冻结的资产中')
-      return { url: item.url, path: join(staging, 'harness', file.sourcePath) }
-    })
-    const knowledge = await collectKnowledge({ roots: knowledgeRoots(snapshot, staging), mode: input.mode,
-      outDir: join(staging, 'harness', knowledgeDirectory), signal: hooks.signal,
-      localSources, allowNetwork: false,
-      onProgress: (progress: any) => hooks.onProgress?.({ stage: 'knowledge', message: progress.message ?? '正在收集引用资料' }) })
-    const requiredKnowledge = knowledge.missing.filter(item => item.required)
-    if (requiredKnowledge.length) throw new Error(`运行必需的离线知识尚未补齐（${requiredKnowledge.length} 项）：\n${requiredKnowledge.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
-
-    const seed = { ...supplied, environment: undefined, agentId: input.agentId, experimentId: input.experimentId,
-      presetId: snapshot.source.preset_id, profilePatch: snapshot.source.patch, profile: snapshot.source.profile ?? 'web',
-      environmentKeys: Object.keys(environment), sourceDigest: snapshot.candidateSha256,
-      ...(input.mode === 'offline' && knowledge.indexPath ? { offlineKnowledge: {
-        indexPath: paths.home ? `/opt/standalone/harness/${knowledgeDirectory}/index.json` : '/work/harness/workspace/knowledge/offline/index.json',
-      } } : {}) }
-    if (/\bsk-[A-Za-z0-9_-]{12,}/.test(JSON.stringify(seed.modelPatch ?? []))) throw new Error('模型凭据须通过专用环境配置引用，不可写入模型 Patch 常量')
-    mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
-    writeFileSync(join(staging, 'config/seed/standalone.json'), JSON.stringify(seed, null, 2) + '\n', { mode: 0o600 })
-    writeFileSync(join(staging, 'config/seed/environment.llm-api-key'), JSON.stringify(environment, null, 2) + '\n', { mode: 0o600 })
+    const { knowledge, knowledgeLocal, runtimeEnvironment } = await stageAgentAssets(input, snapshot, staging, hooks)
     hooks.onProgress?.({ stage: 'runtime', message: '正在装配独立 DSH 运行入口' })
-    const { sdkAdapter, runtimeAdapterSha256 } = await writeRuntimeBundle(staging, { programRoot: resolve(input.programRoot), imageTag: actualImage.tag ?? actualImage.id, imageId: actualImage.id,
+    const runtimeBundle = await writeRuntimeBundle(staging, { programRoot: resolve(input.programRoot), imageTag: actualImage.tag ?? actualImage.id, imageId: actualImage.id,
       imageFingerprint: actualImage.fingerprint, runtimeEnvironment,
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
       profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
@@ -181,17 +209,8 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     verifyDockerResourceFiles(bundledHostResources, input.arch)
     await copy(join(input.programRoot, 'packages/tooling/hep-deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)
     hooks.onProgress?.({ stage: 'image', message: '已核对标准镜像，归档时直接读取镜像文件' })
-    const manifest: AgentPackageManifest = {
-      schemaVersion: 3, kind: 'standalone-agent', package: { name, arch: input.arch, mode: input.mode, createdAt: new Date().toISOString(), sensitive: true },
-      source: { agentId: input.agentId, experimentId: input.experimentId, candidateSha256: snapshot.candidateSha256,
-        commit: snapshot.git.commit, dirty: snapshot.git.dirty, profile: snapshot.source.profile ?? 'web',
-        ...(snapshot.source.variant_id ? { variantId: snapshot.source.variant_id, sourcePath: snapshot.source.source_path } : {}),
-        paths,
-        harnessSha256: harnessDigest(join(staging, 'harness')),
-        files: paths.home === 'harness/dsh-home' ? authoredHarnessFiles(join(staging, 'harness')) : [], omitted: [] },
-      image: { ...actualImage, archive: 'images/dsh-runtime.tar', archiveSha256 }, knowledge: { mode: input.mode, local: input.mode === 'offline' && existsSync(join(staging, 'harness', knowledgeDirectory, 'index.json')) },
-      files: [], sdkAdapter, runtimeAdapterSha256, sensitivePaths: ['config/seed/standalone.json', 'config/seed/environment.llm-api-key'],
-    }
+    const manifest = standalonePackageManifest(input, snapshot, { staging, name, runtime: runtimeBundle, knowledgeLocal,
+      image: { ...actualImage, archive: 'images/dsh-runtime.tar', archiveSha256 } })
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
     hooks.signal?.throwIfAborted()
     hooks.onProgress?.({ stage: 'archive', message: '正在生成安装包' })

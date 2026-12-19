@@ -14,7 +14,7 @@ import { contract } from '../../../host/hep-context/contracts/directory-layout.t
 const programRoot = fileURLToPath(new URL('../../../..', import.meta.url))
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const fingerprint = 'sha256:' + 'a'.repeat(64)
-const imageConfig = JSON.stringify({ architecture: arch, os: 'linux',
+const imageConfig = JSON.stringify({ architecture: arch, os: 'linux', rootfs: { type: 'layers', diff_ids: [] },
   config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
 const imageDigest = createHash('sha256').update(imageConfig).digest('hex')
 const imageId = `sha256:${imageDigest}`
@@ -38,7 +38,10 @@ function writeHarness(root, profile, { legacy, seed }) {
     const home = join(harness, 'dsh-home')
     const profileDirectory = join(home, 'profiles', profile)
     const bundle = join(profileDirectory, 'harness-bundle')
-    mkdirSync(bundle, { recursive: true })
+    const preset = join(bundle, 'presets', 'zz-test-node')
+    mkdirSync(preset, { recursive: true })
+    writeFileSync(join(preset, 'agent.cordis.yml'),
+      "- id: fixture-agent\n  name: '@deepseek-ai/dsh-agent-preset'\n  config: {id: zz-test-node}\n")
     const name = 'zz-test-harness-bundle'
     writeFileSync(join(home, 'AGENTS.md'), '仅使用测试资产。\n')
     writeFileSync(join(profileDirectory, 'package.json'), JSON.stringify({

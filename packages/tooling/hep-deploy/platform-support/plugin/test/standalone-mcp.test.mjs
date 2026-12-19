@@ -15,8 +15,10 @@ import { agentSeed } from '../../../agent/seed.mts'
 const previousEntry = process.env.HARNESS_DSH_ENTRY
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
 after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry })
-const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { SystemPrompt }, { McpResourceRuntime }, { createScope }] = await Promise.all([
-  '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-scope',
+const [{ Context }, { ToolRuntime }, { ToolStep }, { apply: applyNativeToolExecutor },
+  { SystemPrompt }, { McpResourceRuntime }, { createScope }] = await Promise.all([
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tools/pipeline', '@deepseek-ai/dsh-tool-registry-native',
+  '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 const directory = await mkdtemp(join(tmpdir(), 'standalone-mcp-'))
 after(() => rm(directory, { recursive: true, force: true }))
@@ -127,12 +129,12 @@ test('独立智能体只装载远端发布组合，不提供平台查询和管�
   f.emit()
   await until(() => f.ctx.tools.get('mcp__business__run_probe', f.agent), '平台组合工具')
   const signal = new AbortController().signal
-  const admitted = await f.ctx.tools.resolve({ agent: f.agent, modelSelection: {}, signal })
-  t.after(() => admitted.dispose())
-  assert.deepEqual(f.ctx.tools.schemas(f.agent, admitted).filter(tool => tool.name.startsWith('mcp__business__')).map(tool => tool.name), ['mcp__business__run_probe'])
+  const step = ToolStep.capture(f.ctx.tools, f.agent)
+  assert.deepEqual(step.declarations.filter(tool => tool.name.startsWith('mcp__business__')).map(tool => tool.name), ['mcp__business__run_probe'])
   for (const name of names.slice(1)) assert.equal(f.ctx.tools.get(`mcp__business__${name}`, f.agent), undefined)
-  const result = await f.ctx.tools.get('mcp__business__run_probe', f.agent, admitted).execute({}, { agent: f.agent, signal, toolSet: admitted })
-  assert.equal(result.structuredContent.status, 'running')
+  const { results } = await f.ctx.tools.execute({ agent: f.agent, signal, toolStep: step,
+    calls: [{ id: 'published-composition', name: 'mcp__business__run_probe', arguments: '{}' }] })
+  assert.deepEqual(JSON.parse(results[0].result.content[0].text), { run_id: 'platform-run', status: 'running' })
   assert.deepEqual(calls.map(call => call.name), ['run_probe'])
   for (const tool of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
     assert.equal(f.ctx.tools.get(tool, f.agent), undefined)
@@ -268,17 +270,17 @@ test('混合编排发布经独立种子和原生装载只公开所选工具', as
   const names = selected.map(name => `mcp__${groupId}__${name}`)
   await until(() => names.every(name => f.ctx.tools.get(name, f.agent)), '混合分组内所选工具')
   const signal = new AbortController().signal
-  const admitted = await f.ctx.tools.resolve({ agent: f.agent, modelSelection: {}, signal })
-  t.after(() => admitted.dispose())
-  const nativeTools = f.ctx.tools.schemas(f.agent, admitted).filter(tool => tool.name.startsWith(`mcp__${groupId}__`))
+  const step = ToolStep.capture(f.ctx.tools, f.agent)
+  const nativeTools = step.declarations.filter(tool => tool.name.startsWith(`mcp__${groupId}__`))
     .map(tool => tool.name).sort()
   assert.deepEqual(nativeTools, names)
   for (const name of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
     assert.equal(f.ctx.tools.get(name, f.agent), undefined)
   }
   for (const [index, name] of names.entries()) {
-    const result = await f.ctx.tools.get(name, f.agent, admitted).execute({}, { agent: f.agent, signal, toolSet: admitted })
-    assert.equal(result.content[0].text, index === 0 ? 'composition-result' : 'inventory-result')
+    const { results } = await f.ctx.tools.execute({ agent: f.agent, signal, toolStep: step,
+      calls: [{ id: `selected-tool-${index}`, name, arguments: '{}' }] })
+    assert.equal(results[0].result.content[0].text, index === 0 ? 'composition-result' : 'inventory-result')
   }
   assert.deepEqual(toolCalls, selected)
   assert.deepEqual(resourceRequests, [])

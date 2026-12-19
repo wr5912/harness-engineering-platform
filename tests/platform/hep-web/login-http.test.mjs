@@ -6,41 +6,49 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { loadWebSource, requireFromWebPackage } from '../../../packages/host/hep-web/tests/web-test-source.mjs'
+import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { registerWebSourceAssets, requireFromWebPackage } from '../../../packages/host/hep-web/tests/web-test-source.mjs'
+import {
+  authenticatedBrowserGrant, authenticatedManagementUser, authenticatedUser, canReadExistingManagementHistory,
+} from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
+import { registerManagement } from '../../../packages/host/hep-mcp/src/management-dispatch.ts'
 
-test('真实登录 HTTP 的 CSP 允许且仅允许当前脚本，错误登录、成功登录及退出保持原认证流程', async t => {
-  const { Context, Service } = await import(pathToFileURL(requireFromWebPackage.resolve('@deepseek-ai/cordis')).href)
+const webAssets = registerWebSourceAssets()
+test.after(() => webAssets.deregister())
+
+async function browserHost(t, account) {
+  const { Context } = await import(pathToFileURL(requireFromWebPackage.resolve('@deepseek-ai/cordis')).href)
   const Connection = await import(pathToFileURL(requireFromWebPackage.resolve('@deepseek-ai/dsh-client-connection')).href)
   const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
-  const { applyAuthentication } = await loadWebSource('auth.ts')
+  const { applyAuthentication } = await import('../../../packages/host/hep-web/src/auth.ts')
   const root = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'harness-login-page-'))
   t.after(async () => { await root.fiber.dispose(); rmSync(assetRoot, { recursive: true, force: true }) })
   mkdirSync(join(assetRoot, '.hep/state/credentials'), { recursive: true })
-  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'login-test', password: 'fixture-password' }))
-  // 只替换凭据持久化，不启动模型或业务网关；Cordis、WebServer、Connection、认证与 HTTP 均为真实实现。
-  class Credentials extends Service {
-    records = new Map()
-    constructor(ctx) { super(ctx, 'credentials') }
-    async modifyRecord(key, update) {
-      const next = await update(this.records.get(key))
-      if (next) this.records.set(key, next)
-      return this.records.get(key)
-    }
-  }
-  await root.plugin({ name: 'login-test-credentials', apply(ctx) { new Credentials(ctx) } })
+  const accountPath = join(assetRoot, '.hep/state/credentials/admin.json')
+  const configure = value => writeFileSync(accountPath, JSON.stringify(value))
+  configure(account)
+  const { default: Credentials } = await runtimeModule('@deepseek-ai/dsh-credentials-local')
+  await root.plugin(Credentials, { path: join(assetRoot, '.credentials.yaml'), watch: false })
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
+  const installAuth = branding => root.plugin({ name: 'login-test-auth',
+    inject: ['connection', 'connection.authentication', 'credentials', 'webServer', 'settingsController'],
+    apply(ctx) { return applyAuthentication(ctx, assetRoot, branding) } })
+  const origin = `http://127.0.0.1:${root.webServer.port}`
+  return { root, configure, installAuth, origin, loginUrl: origin + root.webServer.publicPath('/login') }
+}
+
+test('真实登录 HTTP 的 CSP 允许且仅允许当前脚本，错误登录、成功登录及退出保持原认证流程', async t => {
+  const { root, installAuth, origin, loginUrl } = await browserHost(t, { username: 'login-test', password: 'fixture-password' })
   let preference = 'system', writes = 0, refuseTheme = false
   let branding = { name: '配置平台', subtitle: 'Configurable Platform' }
   await root.plugin({ name: 'login-test-theme', apply(ctx) { ctx.provide('settingsController', {
     describe: () => ({ namespaces: [{ ns: 'ui-theme', value: { preference } }] }),
     async update(ns, patch) { assert.equal(ns, 'ui-theme'); if (refuseTheme) throw new Error('fixture unavailable'); preference = patch.preference; writes++ },
   }) } })
-  await root.plugin({ name: 'login-test-auth', inject: ['connection', 'credentials', 'webServer', 'settingsController'], apply(ctx) { return applyAuthentication(ctx, assetRoot, () => branding) } })
-  const origin = `http://127.0.0.1:${root.webServer.port}`
+  await installAuth(() => branding)
   const base = origin + root.webServer.publicPath('/')
-  const loginUrl = origin + root.webServer.publicPath('/login')
   const login = (password, theme = '') => fetch(loginUrl, { method: 'POST', redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded', origin },
     body: new URLSearchParams({ username: 'login-test', password, theme }) })
@@ -106,12 +114,93 @@ test('真实登录 HTTP 的 CSP 允许且仅允许当前脚本，错误登录、
   const signedIn = await fetch(loginUrl, { redirect: 'manual', headers: { cookie } })
   assert.equal(signedIn.status, 303)
   assert.equal(new URL(signedIn.headers.get('location'), origin).href, base)
+  const admit = value => root.connection.admit({ headers: { host: new URL(origin).host, cookie: value } })
+  const { peer } = admit(cookie)
+  assert.ok(peer && peer !== root.connection.browserPeer)
+  assert.equal(authenticatedUser(peer), 'platform-account:login-test')
+  assert.equal(authenticatedBrowserGrant(peer, new URL('http://other.invalid')), undefined)
+  const grant = authenticatedBrowserGrant(peer, new URL(base))
+  const driverCookie = `${grant.name}=${grant.value}`
+  assert.notEqual(driverCookie, cookie)
+  const { peer: driverPeer } = admit(driverCookie)
+  assert.ok(driverPeer && driverPeer !== peer)
+  assert.equal(authenticatedUser(driverPeer), authenticatedUser(peer))
+  assert.equal(authenticatedBrowserGrant(driverPeer, new URL(base)), undefined)
+  assert.equal((await fetch(loginUrl, { redirect: 'manual', headers: { cookie: driverCookie } })).status, 303)
+  await grant.revoke()
+  assert.deepEqual(admit(driverCookie), { rejection: 401 })
+  assert.equal(driverPeer.signal.aborted, true)
+  const grantOnLogout = authenticatedBrowserGrant(peer, new URL(base))
+  const liveDriverCookie = `${grantOnLogout.name}=${grantOnLogout.value}`
+  const { peer: liveDriver } = admit(liveDriverCookie)
   const logout = await fetch(origin + root.webServer.publicPath('/logout'), { method: 'POST', redirect: 'manual', headers: { origin, cookie } })
   assert.equal(logout.status, 303)
   assert.equal(logout.headers.get('location'), root.webServer.publicPath('/login'))
   assert.match(logout.headers.get('set-cookie'), /Max-Age=0/)
+  assert.deepEqual(admit(liveDriverCookie), { rejection: 401 })
+  assert.equal(liveDriver.signal.aborted, true)
+  assert.equal(peer.signal.aborted, true)
   const signedOut = await fetch(loginUrl, { redirect: 'manual', headers: { cookie } })
   assert.equal(signedOut.status, 200)
   assert.match(await signedOut.text(), /action="\/hep\/login"/)
   assert.equal((await fetch(loginUrl, { redirect: 'manual', headers: { cookie: legacyCookie } })).status, 200)
+})
+
+test('两个真实 HTTP 管理登录保持各自身份，撤销一个账号不影响另一个账号', async t => {
+  const primary = { username: 'primary', password: 'primary-fixture-password' }
+  const second = { username: 'second', password: 'second-fixture-password' }
+  const accounts = { ...primary, additionalAdministrators: [second] }
+  const { root, configure, installAuth, origin, loginUrl } = await browserHost(t, accounts)
+  await root.plugin({ name: 'login-test-theme', apply(ctx) { ctx.provide('settingsController', { describe: () => ({ namespaces: [] }) }) } })
+  await root.plugin({ name: 'login-test-mcp-management', inject: ['connection', 'webServer'], apply(ctx) {
+    registerManagement(ctx, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' },
+      withManagement: run => run(), isManagementPeer: peer => Boolean(authenticatedManagementUser(peer)) },
+    path => ctx.webServer.publicPath(path), true, {})
+  } })
+  let auth = await installAuth()
+  const login = async account => {
+    const reply = await fetch(loginUrl, { method: 'POST', redirect: 'manual',
+      headers: { origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(account) })
+    assert.equal(reply.status, 303)
+    return reply.headers.getSetCookie()[0].split(';')[0]
+  }
+  const admit = cookie => root.connection.admit({ headers: { host: new URL(origin).host, cookie } })
+  const [firstCookie, secondCookie] = await Promise.all([login(primary), login(second)])
+  const firstPeer = admit(firstCookie).peer, secondPeer = admit(secondCookie).peer
+  assert.equal(authenticatedUser(firstPeer), 'platform-account:primary')
+  assert.equal(authenticatedUser(secondPeer), 'platform-account:second')
+  assert.equal(canReadExistingManagementHistory(firstPeer), true)
+  assert.equal(canReadExistingManagementHistory(secondPeer), false)
+  const management = cookie => fetch(origin + root.webServer.publicPath('/api/mcp-manager'), { headers: { cookie } })
+  const response = await management(secondCookie)
+  assert.equal(response.status, 200, await response.text())
+  const grant = authenticatedBrowserGrant(secondPeer, new URL(origin))
+  assert.equal(authenticatedUser(admit(`${grant.name}=${grant.value}`).peer), 'platform-account:second')
+  const logout = await fetch(origin + root.webServer.publicPath('/logout'), { method: 'POST', redirect: 'manual',
+    headers: { origin, cookie: firstCookie } })
+  assert.equal(logout.status, 303)
+  assert.deepEqual(admit(firstCookie), { rejection: 401 })
+  assert.equal((await management(firstCookie)).status, 401)
+  assert.equal(authenticatedUser(secondPeer), 'platform-account:second')
+  const activePrimary = await login(primary)
+  await auth.dispose()
+  auth = await installAuth()
+  assert.equal(authenticatedUser(admit(secondCookie).peer), 'platform-account:second')
+  await auth.dispose()
+  configure(primary)
+  auth = await installAuth()
+  assert.deepEqual(admit(secondCookie), { rejection: 401 })
+  assert.equal(authenticatedUser(admit(activePrimary).peer), 'platform-account:primary')
+  await auth.dispose()
+  configure(accounts)
+  auth = await installAuth()
+  assert.deepEqual(admit(secondCookie), { rejection: 401 })
+  const renewedSecondary = await login(second)
+  assert.equal(authenticatedUser(admit(renewedSecondary).peer), 'platform-account:second')
+  await auth.dispose()
+  configure({ ...second, additionalAdministrators: [primary] })
+  await installAuth()
+  assert.deepEqual(admit(renewedSecondary), { rejection: 401 })
+  assert.deepEqual(admit(activePrimary), { rejection: 401 })
+  assert.equal(canReadExistingManagementHistory(admit(await login(second)).peer), true)
 })

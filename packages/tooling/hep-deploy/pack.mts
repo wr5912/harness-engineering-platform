@@ -37,6 +37,7 @@ import { decode } from '../../host/hep-mcp/contracts/configuration-codec.ts'
 import { nativePlugins, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { linkNativeManagementPackagePeers } from './profile/native-package-links.mts'
 import { allocateDshWork } from './dsh/scratch.mts'
+import { stagePluginReleaseMedia } from './plugin-release-media.mts'
 
 export interface PackOptions {
   programRoot: string
@@ -45,6 +46,7 @@ export interface PackOptions {
   assetsDir?: string
   artifactsDir?: string
   knowledgeDir?: string
+  pluginPublicationSnapshot?: string
   imageArchive?: string
   imageTag?: string
   imageId?: string
@@ -247,8 +249,16 @@ function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
   if (problems.length) throw new Error(problems.join('；'))
   const archiveName = archivePath ? basename(archivePath) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
-  if (archive) copyAsset(archive, join(target, archiveName))
-  else saveImage(reference, join(target, archiveName))
+  if (archive) {
+    const originalDigest = sha256File(archive)
+    const copiedArchive = join(target, archiveName)
+    copyAsset(archive, copiedArchive)
+    const copied = inspectImageArchive(copiedArchive, '', options.arch)
+    if (copied.id !== info.id || sha256File(copiedArchive) !== originalDigest) {
+      throw Error('镜像归档复制期间身份或内容发生变化')
+    }
+  }
+  else saveImage(info.id, join(target, archiveName))
   return {
     tag: info.repoTags?.find(name => name === options.imageTag) ?? info.repoTags?.[0] ?? info.id,
     id: info.id,
@@ -318,6 +328,7 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   const version = versionOf(stagedProgram)
   copyTree(join(stagedProgram, deployDirectory, 'install.sh'), join(staging, bundlePaths.install, 'install.sh'))
   const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree) : undefined
+  const pluginMedia = stagePluginReleaseMedia(staging, options.pluginPublicationSnapshot)
   const frozen = dataRoot ? loadPackFrozenCompositions(stagedProgram, deployDirectory) : undefined
   let dataRepository: ReturnType<typeof snapshotRepository> | undefined
   let knowledge: ReturnType<typeof collectPlatformKnowledge> | undefined
@@ -329,7 +340,7 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   console.error('pack: 正在打包机编译已冻结的程序快照')
   const extensions = compileProgramArtifacts(stagedProgram, dataRoot ? join(staging, bundlePaths.data) : undefined)
   const frozenCompositions = frozen?.publishFrozenCompositions(staging) ?? []
-  return { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, knowledge, extensions, frozenCompositions }
+  return { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, knowledge, extensions, frozenCompositions, pluginMedia }
 }
 
 function inspectPackData(programRoot: string, dataRoot: string | undefined) {
@@ -375,7 +386,7 @@ function platformArchiveManifest(options: PackOptions, input: {
   warnings: string[]
 }): Manifest {
   const { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings } = input
-  const { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, extensions, frozenCompositions } = sources
+  const { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, extensions, frozenCompositions, pluginMedia } = sources
   const { commit, dirty } = programRepository
   if (workspace) assertBundledManagerWorkspace(staging)
   const managedRuntimeBundles = dataRoot ? stageManagedRuntimeLinks(join(staging, bundlePaths.data)) : []
@@ -387,6 +398,7 @@ function platformArchiveManifest(options: PackOptions, input: {
       version,
       commit,
       actual_commit: commit,
+      branch: programRepository.branch,
       dirty,
       warnings,
       snapshot: options.includeWorkingTree ? 'working-tree' : 'HEAD',
@@ -407,12 +419,13 @@ function platformArchiveManifest(options: PackOptions, input: {
     workspace,
     runtime,
     extensions,
+    ...(pluginMedia && { pluginMedia }),
     ...(frozenCompositions.length ? { frozenCompositions } : {}),
     ...(managedRuntimeBundles.length ? { managedRuntimeBundles } : {}),
     image: images.image,
     browserTools,
     postgres: images.postgres,
-    data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
+    data: dataRoot && dataCheck ? { commit: dataRepository?.commit, branch: dataRepository?.branch, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
     sensitivePaths: options.includeData ? [`${bundlePaths.data}/.hep/state`, `${bundlePaths.data}/mcp/manager.json`,
       `${bundlePaths.repositories}/data.bundle`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,
   }
@@ -456,6 +469,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
   }
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
+  if (options.pluginPublicationSnapshot && (!dataRoot || options.includeWorkingTree)) throw new Error('插件发布介质需要固定平台和数据快照')
   const dataCheck = inspectPackData(programRoot, dataRoot)
   const parent = workspaceScratchDirectory(programRoot, 'work')
   assertArchiveDestination(parent, out)

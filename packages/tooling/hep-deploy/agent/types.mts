@@ -1,6 +1,7 @@
 import type { Arch, FileEntry, ImageEntry } from '../manifest.mts'
 import type { BusinessArtifact } from './artifact-groups.mts'
 import type { StandaloneSdkAdapterRecord } from '../../../runtime/hep-business-runtime/adapter/standalone-sdk-adapter.mts'
+import type { PluginReleaseMedia } from '../../../host/hep-context/contracts/plugin-release-media.ts'
 
 export type DeploymentMode = 'online' | 'offline'
 export interface AgentSeed {
@@ -21,9 +22,11 @@ export interface AgentPackageInput {
   mode: DeploymentMode
   out?: string
   evidenceDir?: string
+  pluginPublicationSnapshot?: string
   resourcesDir?: string
   imageArchive?: string
   expectedImageId?: string
+  expectedArchiveSha256?: string
   currentRuntime?: boolean
   expectedCandidateSha256?: string
   knowledgeSources?: Array<{ url: string; path: string }>
@@ -85,6 +88,7 @@ export interface AgentPackageManifest {
   }
   image: ImageEntry
   sdkAdapter?: StandaloneSdkAdapterRecord
+  pluginMedia?: PluginReleaseMedia
   runtimeAdapterSha256?: string
   knowledge: unknown
   extensions?: unknown

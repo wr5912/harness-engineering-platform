@@ -44,7 +44,7 @@ export async function bindConversationWorkspace(ctx: Context, assetRoot: string)
   const sessions = ctx.get('sessionController') as { create(request: SessionCreateRequest): Promise<SessionCreateValue> }
   const createWorkspace = registry.create.bind(registry)
   const deleteWorkspace = controller.delete.bind(controller)
-  const createSession = sessions.create.bind(sessions)
+  const createSession = sessions.create
   const register = async (path: string, title?: string) => {
     let resolved: string | undefined
     try { if (isAbsolute(path)) resolved = realpathSync(path) } catch {   }
@@ -64,7 +64,7 @@ export async function bindConversationWorkspace(ctx: Context, assetRoot: string)
       if (request.workspaceId === bound.id) return Promise.reject(new RemoteError('gateway/bad-request', '平台绑定的 manager-workspace 不能移除。', {}))
       return deleteWorkspace(request)
     } })
-    Object.defineProperty(sessions, 'create', { configurable: true, value: (request: SessionCreateRequest) => {
+    Object.defineProperty(sessions, 'create', { configurable: true, value: function (this: typeof sessions, request: SessionCreateRequest) {
       if (request.cwd !== undefined && request.workspaceId !== undefined) throw new RemoteError('gateway/bad-request', 'session.create accepts workspaceId or cwd, not both', {})
       return (async () => {
         let path = defaultRoot
@@ -74,7 +74,7 @@ export async function bindConversationWorkspace(ctx: Context, assetRoot: string)
         }
         const workspace = await register(path)
         const sessionId = request.sessionId && workspace.sessionIds.includes(request.sessionId) ? request.sessionId : undefined
-        return createSession({ ...request, sessionId, cwd: undefined, workspaceId: workspace.id })
+        return createSession.call(this, { ...request, sessionId, cwd: undefined, workspaceId: workspace.id })
       })()
     } })
     return () => {

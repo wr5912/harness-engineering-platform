@@ -12,15 +12,41 @@ import { readUpdateActivity } from './update.mts'
 import { deploymentFirewall, firewallRuleIdentity, reconcileDeploymentFirewall } from './firewall.mts'
 import { assertRealInstallationDirectory, workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
-import { assertLiveManagerWorkspace, restoreManagerWorkspaceTasks } from './manager-workspace-state.mts'
+import { assertLiveManagerWorkspace, managerWorkspaceRoot, restoreManagerWorkspaceTasks } from './manager-workspace-state.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { containedBy, installedLocation, type InstallationLocation } from './installation-files.mts'
-import { acquireInstallationGuard, installationLockRoot } from './installation-lock.mts'
+import { acquireInstallationGuard } from './installation-lock.mts'
 import { installationEnvironment } from './installation-host.mts'
 import { prepareInstallationRelocation } from './installation-relocation.mts'
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
+import { workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 
 type UpdateOptions = InstallOptions & { fromPrefix?: string; fromDataRoot?: string; canonical?: boolean }
+type Relocation = Awaited<ReturnType<typeof prepareInstallationRelocation>>
+
+function installationRootBackups(source: InstallationLocation, suffix: string) {
+  const moved: Array<{ path: string; backup: string; mode: number }> = []
+  return {
+    at: (path: string) => moved.find(item => item.path === path)?.backup,
+    move(relocation?: Relocation) {
+      for (const { path } of source.roots) {
+        const mode = lstatSync(path).mode & 0o777, backup = path + suffix
+        if (lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`现场备份目标已存在：${backup}`)
+        renameSync(path, backup)
+        moved.push({ path, backup, mode })
+        if (path === source.roots[0].path) relocation?.sourceDirectoryMoved(backup)
+        chmodSync(backup, 0o700)
+      }
+    },
+    restore(relocation?: Relocation) {
+      for (const { path, backup, mode } of moved.toReversed()) {
+        renameSync(backup, path)
+        if (path === source.roots[0].path) relocation?.sourceDirectoryMoved(path)
+        chmodSync(path, mode)
+      }
+    },
+  }
+}
 
 function completeInstallation(prefix: string, dataRoot: string): InstallationLocation {
   const expectedRoot = dirname(prefix)
@@ -44,9 +70,26 @@ function completeInstallation(prefix: string, dataRoot: string): InstallationLoc
   return location
 }
 
-/** 完整快照替换业务资产；现场配置与原生运行状态从备份恢复。 */
-export async function updateBundle(options: UpdateOptions): Promise<InstallReport> {
-  const { manifest, report } = inspectBundle(options, true)
+function assertRelocationPaths(options: UpdateOptions, previousRoot: string, targets: ReturnType<typeof workspaceTargets>) {
+  if (!targets) throw new Error('搬迁安装需要完整五仓介质')
+  if (options.skipPrepare) throw new Error('迁入规范路径需要完成离线 prepare')
+  if (containedBy(previousRoot, targets.root) || containedBy(targets.root, previousRoot)) throw new Error('新旧五仓安装根须相互独立')
+  if (containedBy(previousRoot, realpathSync(options.bundleRoot))) throw new Error('安装介质须位于旧安装根之外')
+  assertRealInstallationDirectory(targets.root, true)
+}
+
+function existingWorkspaceId(prefix: string, dataRoot: string): string {
+  for (const path of [prefix, dataRoot]) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() || realpathSync(path) !== path) throw new Error(`更新源必须是已有的独立真实目录：${path}`)
+  }
+  const descriptor = join(dataRoot, 'workspace.json')
+  if (!lstatSync(descriptor, { throwIfNoEntry: false })?.isFile()) throw new Error('目标工作区身份无效，未更新')
+  const workspace = JSON.parse(readFileSync(descriptor, 'utf8'))
+  if (typeof workspace.id !== 'string' || !workspace.id) throw new Error('目标工作区身份无效，未更新')
+  return workspace.id
+}
+
+function selectUpdateLocations(options: UpdateOptions, manifest: ReturnType<typeof inspectBundle>['manifest'], report: InstallReport) {
   const { prefix, dataRoot } = report
   const targets = workspaceTargets(manifest, prefix, dataRoot)
   if (!manifest.data) throw new Error('全量更新需要同时包含程序和数据仓库')
@@ -54,164 +97,207 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
   if (![options.fromPrefix, options.fromDataRoot].every(path => path === undefined || isAbsolute(path))) throw new Error('旧安装源须为绝对路径')
   const previousPrefix = resolve(options.fromPrefix ?? prefix)
   const previousRoot = dirname(previousPrefix)
-  const previousData = resolve(options.fromDataRoot ?? (options.fromPrefix ? join(previousRoot, bundlePaths.data) : dataRoot))
+  const previousData = resolve(options.fromDataRoot ?? (options.fromPrefix ? join(previousRoot, workspaceDirectoryLayout(previousRoot).repositories.data) : dataRoot))
   const relocating = previousPrefix !== prefix || previousData !== dataRoot
-  if (relocating) {
-    if (!targets) throw new Error('搬迁安装需要完整五仓介质')
-    if (options.skipPrepare) throw new Error('迁入规范路径需要完成离线 prepare')
-    if (containedBy(previousRoot, targets.root) || containedBy(targets.root, previousRoot)) throw new Error('新旧五仓安装根须相互独立')
-    if (containedBy(previousRoot, realpathSync(options.bundleRoot))) throw new Error('安装介质须位于旧安装根之外')
-    assertRealInstallationDirectory(targets.root, true)
-  }
-  for (const path of [previousPrefix, previousData]) {
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() || realpathSync(path) !== path) throw new Error(`更新源必须是已有的独立真实目录：${path}`)
-  }
-  const oldHome = targets ? join(previousRoot, bundlePaths.managerHome) : managerHome(previousData)
-  const descriptor = join(previousData, 'workspace.json')
-  if (!lstatSync(descriptor, { throwIfNoEntry: false })?.isFile()) throw new Error('目标工作区身份无效，未更新')
-  const workspace = JSON.parse(readFileSync(descriptor, 'utf8'))
-  if (typeof workspace.id !== 'string' || !workspace.id) throw new Error('目标工作区身份无效，未更新')
+  if (relocating) assertRelocationPaths(options, previousRoot, targets)
+  const workspaceId = existingWorkspaceId(previousPrefix, previousData)
   const source: InstallationLocation = options.canonical || relocating ? completeInstallation(previousPrefix, previousData) : {
-    prefix: previousPrefix, dataRoot: previousData, home: oldHome, workspaceId: workspace.id,
+    prefix: previousPrefix, dataRoot: previousData, home: targets ? join(previousRoot, bundlePaths.managerHome) : managerHome(previousData), workspaceId,
     roots: targets ? [{ id: 'workspace', path: previousRoot }] : [{ id: 'program', path: previousPrefix }, { id: 'data', path: previousData }],
   }
-  if (relocating) report.migratedFrom = { root: previousRoot, prefix: previousPrefix, dataRoot: previousData }
-  const managerWorkspace = targets && dirname(dataRoot)
-  const previousManagerWorkspace = targets && dirname(previousData)
-  const tasks = previousManagerWorkspace ? assertLiveManagerWorkspace(previousManagerWorkspace) : undefined
-  if (tasks) report.managerTasks = tasks
-  if (!existsSync(workspaceLocalPath(previousPrefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
-  inspectMcpUpgradeSources(previousData)
-  const state = managedState(previousData, previousPrefix)
-  if (state && !ownsPort(state.pid, state.host, state.port)) throw new Error('目标受管进程尚未就绪，未更新')
-  if (state && !options.start) throw new Error('目标平台正在运行；请使用 --update --start，或先通过平台启动器停止')
-  if (options.start && options.skipPrepare) throw new Error('--update --start 不能跳过离线 prepare')
-  const before = state ? await activationSnapshot({ prefix: previousPrefix, dataRoot: previousData }) : undefined
-  if (state) {
-    const busy = await readUpdateActivity({ programRoot: previousPrefix, dataRoot: previousData }, state, source.workspaceId)
-    if (busy.length) throw new Error(`目标存在在途任务，未更新：${JSON.stringify(busy)}`)
-  }
-  const suffix = `.backup-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
-  report.backups = targets ? {
-    workspace: previousRoot + suffix,
-    prefix: join(previousRoot + suffix, relative(previousRoot, previousPrefix)),
-    dataRoot: join(previousRoot + suffix, relative(previousRoot, previousData)),
-    managerHome: join(previousRoot + suffix, relative(previousRoot, source.home)),
-  } : { prefix: previousPrefix + suffix, dataRoot: previousData + suffix }
   const target: InstallationLocation = { ...source, prefix, dataRoot, home: targets?.managerHome ?? source.home,
     roots: targets ? [{ id: 'workspace', path: targets.root }] : source.roots }
-  if (options.dryRun) {
-    if (relocating) await prepareInstallationRelocation(source, target)
-    return report
+  return { source, target, targets, previousRoot, relocating }
+}
+
+async function inspectUpdateActivity(options: UpdateOptions, source: InstallationLocation) {
+  const { prefix, dataRoot, workspaceId } = source
+  const state = managedState(dataRoot, prefix)
+  if (options.start && options.skipPrepare) throw new Error('--update --start 不能跳过离线 prepare')
+  if (!state) return {}
+  if (!ownsPort(state.pid, state.host, state.port)) throw new Error('目标受管进程尚未就绪，未更新')
+  if (!options.start) throw new Error('目标平台正在运行；请使用 --update --start，或先通过平台启动器停止')
+  const before = await activationSnapshot({ prefix, dataRoot })
+  const busy = await readUpdateActivity({ programRoot: prefix, dataRoot }, state, workspaceId)
+  if (busy.length) throw new Error(`目标存在在途任务，未更新：${JSON.stringify(busy)}`)
+  return { before, state }
+}
+
+async function inspectBundleUpdate(options: UpdateOptions) {
+  const { manifest, report } = inspectBundle(options, true)
+  const locations = selectUpdateLocations(options, manifest, report)
+  const { source, targets, previousRoot, relocating } = locations
+  if (relocating) report.migratedFrom = { root: previousRoot, prefix: source.prefix, dataRoot: source.dataRoot }
+  const managerWorkspace = targets && join(targets.root, managerWorkspaceRoot)
+  const previousManagerWorkspace = targets && join(previousRoot, managerWorkspaceRoot)
+  const tasks = previousManagerWorkspace ? assertLiveManagerWorkspace(previousManagerWorkspace) : undefined
+  if (tasks) report.managerTasks = tasks
+  if (!existsSync(workspaceLocalPath(source.prefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
+  inspectMcpUpgradeSources(source.dataRoot)
+  const activity = await inspectUpdateActivity(options, source)
+  const suffix = `.backup-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
+  const backup = previousRoot + suffix
+  const backups: NonNullable<InstallReport['backups']> = targets ? {
+    workspace: backup,
+    prefix: join(backup, relative(previousRoot, source.prefix)),
+    dataRoot: join(backup, relative(previousRoot, source.dataRoot)),
+    managerHome: join(backup, relative(previousRoot, source.home)),
+  } : { prefix: source.prefix + suffix, dataRoot: source.dataRoot + suffix }
+  return { ...locations, ...activity, report: { ...report, backups }, managerWorkspace, previousManagerWorkspace, tasks, suffix }
+}
+
+type BundleUpdatePlan = Awaited<ReturnType<typeof inspectBundleUpdate>>
+type Destination = { path: string; existed: boolean; mode: number; device: number; inode: number }
+
+function lifecycleCommand(where: InstallationLocation, args: string[]) {
+  const result = spawnSync(join(where.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, {
+    cwd: where.prefix, stdio: 'inherit', env: installationEnvironment(where),
+  })
+  if (result.error || result.status !== 0) throw new Error(`平台 ${args[0]} 失败（退出码 ${result.status}）`)
+}
+
+function prepareDestination(path: string): Destination {
+  assertRealInstallationDirectory(path, true)
+  const existed = Boolean(lstatSync(path, { throwIfNoEntry: false }))
+  if (!existed) mkdirSync(path, { mode: 0o700 })
+  const info = lstatSync(path)
+  return { path, existed, mode: info.mode & 0o777, device: info.dev, inode: info.ino }
+}
+
+async function prepareBundleSwitch(options: UpdateOptions, plan: BundleUpdatePlan, releases: (() => void)[]) {
+  const { source, target, targets, relocating, state, previousManagerWorkspace, tasks } = plan
+  for (const root of [...new Set([source.roots[0].path, targets?.root ?? target.prefix])].sort()) {
+    releases.push(acquireInstallationGuard(root, 'bundle-update'))
+    if (existsSync(root + '.installation-operation.json')) throw new Error(`存在未完成安装事务：${root}.installation-operation.json`)
   }
+  if ((options.canonical || relocating) && completeInstallation(source.prefix, source.dataRoot).workspaceId !== source.workspaceId) {
+    throw new Error('更新源工作区已变化')
+  }
+  if (relocating) assertRealInstallationDirectory(targets!.root, true)
+  const relocation = relocating ? await prepareInstallationRelocation(source, target) : undefined
+  const current = managedState(source.dataRoot, source.prefix)
+  if (current?.pid !== state?.pid) throw new Error(state ? '平台进程在更新检查后已变化' : '目标刚启动平台，未更新')
+  if (state) {
+    const busy = await readUpdateActivity({ programRoot: source.prefix, dataRoot: source.dataRoot }, state, source.workspaceId)
+    if (busy.length) throw new Error('目标刚启动了新任务，未更新')
+  }
+  if (previousManagerWorkspace && assertLiveManagerWorkspace(previousManagerWorkspace)?.sha256 !== tasks?.sha256) {
+    throw new Error('管理工作区任务已变化，请重新检查更新')
+  }
+  return relocation
+}
+
+async function verifyStartedInstall(options: UpdateOptions, plan: BundleUpdatePlan, installed: InstallReport) {
+  const { target, source, state, before } = plan
+  if (options.host) installed.warnings.push(...prepareInstalledFirewall(target.prefix, target.dataRoot))
+  lifecycleCommand(target, ['start', ...(!options.host && state ? platformAddressArgs(state) : [])])
+  const current = managedState(target.dataRoot, target.prefix)
+  if (!current) throw new Error('更新后平台没有受管进程')
+  await readUpdateActivity({ programRoot: target.prefix, dataRoot: target.dataRoot }, current, source.workspaceId)
+  const after = await activationSnapshot(target, false, {})
+  if (before?.sessions.some(id => !after.sessions.includes(id))) throw new Error('更新后管理会话清单不完整')
+}
+
+async function removeFailedTarget(target: InstallationLocation, previousRules: Set<string>, relocation?: Relocation, destination?: Destination) {
+  if (managedState(target.dataRoot, target.prefix)) lifecycleCommand(target, ['stop'])
+  reconcileDeploymentFirewall(deploymentFirewall(target.dataRoot).filter(rule => !previousRules.has(firewallRuleIdentity(rule))), false)
+  await relocation?.rollbackTarget()
+  if (destination) {
+    const info = lstatSync(destination.path, { throwIfNoEntry: false })
+    if (info && (info.dev !== destination.device || info.ino !== destination.inode) && (!info.isDirectory() || readdirSync(destination.path).length)) {
+      throw new Error(`恢复时目标目录已被替换，请保留现场并检查：${destination.path}`)
+    }
+  }
+  for (const { path } of target.roots) rmSync(path, { recursive: true, force: true })
+  if (destination?.existed) mkdirSync(destination.path, { mode: destination.mode })
+}
+
+function restoreTaskFiles(plan: BundleUpdatePlan, backup: string | undefined, installed: InstallReport) {
+  if (!plan.managerWorkspace || !plan.tasks) return
+  if (!backup) throw new Error('缺少已登记的管理工作区备份')
+  restoreManagerWorkspaceTasks(join(backup, managerWorkspaceRoot), plan.managerWorkspace, plan.tasks.sha256)
+  installed.managerTasks = plan.tasks
+}
+
+async function restoreStoppedService(plan: BundleUpdatePlan, restoreWithoutHealthEndpoints: boolean) {
+  lifecycleCommand(plan.source, ['start', ...platformAddressArgs(plan.state!)])
+  const restored = await activationSnapshot(plan.source, false, { restoreWithoutHealthEndpoints })
+  if (plan.before?.sessions.some(id => !restored.sessions.includes(id))) throw new Error('恢复后管理会话清单不完整')
+}
+
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+type SwitchProgress = {
+  stopped: boolean; modifying: boolean; installing: boolean
+  relocation?: Relocation; destination?: Destination
+}
+
+async function performBundleSwitch(options: UpdateOptions, plan: BundleUpdatePlan, progress: SwitchProgress,
+  backups: ReturnType<typeof installationRootBackups>) {
+  const { report, source, target, targets, previousRoot, relocating, state, previousManagerWorkspace, tasks } = plan
+  const { relocation } = progress
+  if (state) {
+    progress.modifying = progress.stopped = true
+    lifecycleCommand(source, ['stop'])
+  }
+  if (previousManagerWorkspace && assertLiveManagerWorkspace(previousManagerWorkspace)?.sha256 !== tasks?.sha256) {
+    throw new Error('管理工作区任务已变化，请重新检查更新')
+  }
+  progress.modifying = true
+  await relocation?.detach()
+  backups.move(relocation)
+  if (relocating) progress.destination = prepareDestination(targets!.root)
+  progress.installing = true
+  const installed = install({ ...options, start: false, deferLocator: true, preserveFrom: report.backups,
+    ...(relocating && { previousPaths: { prefix: source.prefix, dataRoot: source.dataRoot, home: source.home, workspace: previousRoot } }) })
+  restoreTaskFiles(plan, backups.at(previousRoot), installed)
+  await relocation?.attach()
+  if (relocation?.unitEnabled) installed.autostart = 'enabled'
+  if (options.start) await verifyStartedInstall(options, plan, installed)
+  if (relocation && report.backups.workspace) report.backups.database = relocation.retainDatabaseBackup(report.backups.workspace)
+  if (installed.prepare === 'ok') writeDeploymentLocator(target.dataRoot, targets?.managerHome ?? managerHome(target.dataRoot))
+  return installed
+}
+
+async function rollBackBundleSwitch(plan: BundleUpdatePlan, progress: SwitchProgress, backups: ReturnType<typeof installationRootBackups>,
+  previousRules: Set<string>, restoreWithoutHealthEndpoints: boolean) {
+  const { installing, stopped, relocation, destination } = progress
+  if (installing) await removeFailedTarget(plan.target, previousRules, relocation, destination)
+  backups.restore(relocation)
+  await relocation?.restoreSource(installing)
+  if (stopped) await restoreStoppedService(plan, restoreWithoutHealthEndpoints)
+  relocation?.clearDatabaseBackup()
+}
+
+async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan): Promise<InstallReport> {
+  const { report, source, state } = plan
   // 早期五仓安装没有两个探针，回退到同一份原安装时按原接口确认进程和会话。
   const restoreWithoutHealthEndpoints = Boolean(state && await platformHealthEndpointsMissing(state.url))
-  const previousRules = new Set(deploymentFirewall(previousData).filter(rule => rule.added).map(firewallRuleIdentity))
-  const moved: Array<{ path: string; backup: string; mode: number }> = []
-  const command = (where: InstallationLocation, args: string[]) => {
-    const result = spawnSync(join(where.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, {
-      cwd: where.prefix, stdio: 'inherit', env: installationEnvironment(where),
-    })
-    if (result.error || result.status !== 0) throw new Error(`平台 ${args[0]} 失败（退出码 ${result.status}）`)
-  }
-  const address = !options.host && state ? platformAddressArgs(state) : []
-  let stopped = false
-  let installing = false
-  let modifying = false
-  let destination: { path: string; existed: boolean; mode: number; device: number; inode: number } | undefined
-  let relocation: Awaited<ReturnType<typeof prepareInstallationRelocation>> | undefined
+  const previousRules = new Set(deploymentFirewall(source.dataRoot).filter(rule => rule.added).map(firewallRuleIdentity))
+  const backups = installationRootBackups(source, plan.suffix)
   const releases: (() => void)[] = []
+  const progress: SwitchProgress = { stopped: false, modifying: false, installing: false }
   try {
-    const lockRoots = [...new Set([installationLockRoot(previousPrefix, previousData), installationLockRoot(prefix, dataRoot)])].sort()
-    for (const root of lockRoots) {
-      const release = acquireInstallationGuard(root, 'bundle-update')
-      releases.push(release)
-      if (existsSync(root + '.installation-operation.json')) throw new Error(`存在未完成安装事务：${root}.installation-operation.json`)
-    }
-    if ((options.canonical || relocating) && completeInstallation(previousPrefix, previousData).workspaceId !== source.workspaceId) throw new Error('更新源工作区已变化')
-    if (relocating) {
-      assertRealInstallationDirectory(targets!.root, true)
-      relocation = await prepareInstallationRelocation(source, target)
-    }
-    if (state) {
-      const current = managedState(previousData, previousPrefix)
-      if (current?.pid !== state.pid) throw new Error('平台进程在更新检查后已变化')
-      const busy = await readUpdateActivity({ programRoot: previousPrefix, dataRoot: previousData }, state, source.workspaceId)
-      if (busy.length) throw new Error('目标刚启动了新任务，未更新')
-      modifying = stopped = true
-      command(source, ['stop'])
-    } else if (managedState(previousData, previousPrefix)) {
-      throw new Error('目标刚启动平台，未更新')
-    }
-    if (previousManagerWorkspace && assertLiveManagerWorkspace(previousManagerWorkspace)?.sha256 !== tasks?.sha256) {
-      throw new Error('管理工作区任务已变化，请重新检查更新')
-    }
-    modifying = true
-    await relocation?.detach()
-    for (const { path } of source.roots) {
-      const mode = lstatSync(path).mode & 0o777, backup = path + suffix
-      if (lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`现场备份目标已存在：${backup}`)
-      renameSync(path, backup); moved.push({ path, backup, mode }); chmodSync(backup, 0o700)
-    }
-    if (relocating) {
-      const path = targets!.root
-      assertRealInstallationDirectory(path, true)
-      const existed = Boolean(lstatSync(path, { throwIfNoEntry: false }))
-      if (!existed) mkdirSync(path, { mode: 0o700 })
-      const info = lstatSync(path)
-      destination = { path, existed, mode: info.mode & 0o777, device: info.dev, inode: info.ino }
-    }
-    installing = true
-    const installed = install({ ...options, start: false, deferLocator: true, preserveFrom: report.backups,
-      ...(relocating && { previousPaths: { prefix: previousPrefix, dataRoot: previousData, home: source.home, workspace: previousRoot } }) })
-    if (managerWorkspace && tasks) {
-      const priorWorkspace = moved.find(item => item.path === previousRoot)?.backup
-      if (!priorWorkspace) throw new Error('缺少已登记的管理工作区备份')
-      restoreManagerWorkspaceTasks(join(priorWorkspace, dirname(bundlePaths.data)), managerWorkspace, tasks.sha256)
-      installed.managerTasks = tasks
-    }
-    await relocation?.attach()
-    if (relocation?.unitEnabled) installed.autostart = 'enabled'
-    if (options.start) {
-      if (options.host) installed.warnings.push(...prepareInstalledFirewall(prefix, dataRoot))
-      command(target, ['start', ...address])
-      const current = managedState(dataRoot, prefix)
-      if (!current) throw new Error('更新后平台没有受管进程')
-      await readUpdateActivity({ programRoot: prefix, dataRoot }, current, source.workspaceId)
-      const after = await activationSnapshot({ prefix, dataRoot }, false, {})
-      if (before?.sessions.some(id => !after.sessions.includes(id))) throw new Error('更新后管理会话清单不完整')
-    }
-    if (relocation && report.backups.workspace) report.backups.database = relocation.retainDatabaseBackup(report.backups.workspace)
-    if (installed.prepare === 'ok') writeDeploymentLocator(dataRoot, targets?.managerHome ?? managerHome(dataRoot))
+    progress.relocation = await prepareBundleSwitch(options, plan, releases)
+    const installed = await performBundleSwitch(options, plan, progress, backups)
     return { ...installed, status: 'updated', backups: report.backups, migratedFrom: report.migratedFrom,
       warnings: [...new Set([...report.warnings, ...installed.warnings])] }
   } catch (error) {
-    if (!modifying) throw error
+    if (!progress.modifying) throw error
     try {
-      if (installing) {
-        if (managedState(dataRoot, prefix)) command(target, ['stop'])
-        reconcileDeploymentFirewall(deploymentFirewall(dataRoot).filter(rule => !previousRules.has(firewallRuleIdentity(rule))), false)
-        await relocation?.rollbackTarget()
-        if (destination) {
-          const info = lstatSync(destination.path, { throwIfNoEntry: false })
-          if (info && (info.dev !== destination.device || info.ino !== destination.inode) && (!info.isDirectory() || readdirSync(destination.path).length)) {
-            throw new Error(`恢复时目标目录已被替换，请保留现场并检查：${destination.path}`)
-          }
-        }
-        for (const { path } of target.roots) rmSync(path, { recursive: true, force: true })
-        if (destination?.existed) mkdirSync(destination.path, { mode: destination.mode })
-      }
-      for (const entry of moved.reverse()) { renameSync(entry.backup, entry.path); chmodSync(entry.path, entry.mode) }
-      await relocation?.restoreSource(installing)
-      if (stopped) {
-        command(source, ['start', ...platformAddressArgs(state!)])
-        const restored = await activationSnapshot({ prefix: previousPrefix, dataRoot: previousData }, false, { restoreWithoutHealthEndpoints })
-        if (before?.sessions.some(id => !restored.sessions.includes(id))) throw new Error('恢复后管理会话清单不完整')
-      }
-      relocation?.clearDatabaseBackup()
+      await rollBackBundleSwitch(plan, progress, backups, previousRules, restoreWithoutHealthEndpoints)
     } catch (recovery) {
-      throw new Error(`更新失败：${error instanceof Error ? error.message : error}；自动恢复未完成：${recovery instanceof Error ? recovery.message : recovery}；备份位置：${JSON.stringify(report.backups)}${relocation?.databaseBackupPath() ? `；数据库副本：${relocation.databaseBackupPath()}` : ''}`)
+      const database = progress.relocation?.databaseBackupPath()
+      throw new Error(`更新失败：${errorText(error)}；自动恢复未完成：${errorText(recovery)}；备份位置：${JSON.stringify(report.backups)}${database ? `；数据库副本：${database}` : ''}`)
     }
-    throw new Error(`更新失败，已恢复原安装：${error instanceof Error ? error.message : error}`)
+    throw new Error(`更新失败，已恢复原安装：${errorText(error)}`)
   } finally { for (const release of releases.reverse()) release() }
+}
+
+/** 完整快照替换业务资产；现场配置与原生运行状态从备份恢复。 */
+export async function updateBundle(options: UpdateOptions): Promise<InstallReport> {
+  const plan = await inspectBundleUpdate(options)
+  if (!options.dryRun) return applyBundleUpdate(options, plan)
+  if (plan.relocating) await prepareInstallationRelocation(plan.source, plan.target)
+  return plan.report
 }

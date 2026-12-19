@@ -6,6 +6,7 @@ import { inspectDraftBinding } from '@harness-engineering-platform/hep-mcp/draft
 import { loadOpenApi } from '@harness-engineering-platform/hep-mcp/openapi-manager'
 import * as manager from '@harness-engineering-platform/hep-mcp/platform-gateway'
 import { loadMcpRegistryWriter } from '@harness-engineering-platform/hep-mcp/postgres-registry'
+import { createMcpManagementAuthority } from '@harness-engineering-platform/hep-business-control/management-request'
 import { performance } from 'node:perf_hooks'
 import { createManagedMcpHandler } from './managed-composition.ts'
 import { ownsLocalAddressAsync } from '@harness-engineering-platform/hep-context/platform-entry'
@@ -55,7 +56,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
   } : undefined
   const readProbeServers = applyManager(ctx, config, {
     assetRoot: dataRoot, manager, createSdkPublishedRead,
-    control: () => ctx.get('platformBusinessControl')?.management,
+    management: dataRoot ? createMcpManagementAuthority(dataRoot, () => ctx.get('platformBusinessControl')?.management) : undefined,
     compositionProviders: dataRoot ? createCompositionProviderRegistry(platformContext.workspaceId) : undefined,
     mcpLocalTransport: { ownsAddress: ownsLocalAddressAsync, fetch: serverFetch },
     ...contractTools(contracts),

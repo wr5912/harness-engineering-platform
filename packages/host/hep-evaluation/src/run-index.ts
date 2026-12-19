@@ -79,7 +79,7 @@ function reviewFacts(manifest: JsonMap, inputs?: JsonMap, summary?: JsonMap) {
     review_status: valid ? summary.review_status ?? null : null, source_diagnosis: valid ? summary.source_diagnosis ?? null : null }
 }
 
-type RecordView = Awaited<ReturnType<typeof openRunRecord>>
+type RecordView = Pick<Awaited<ReturnType<typeof openRunRecord>>, 'files' | 'manifest' | 'inputs'>
 async function runIndexFacts({ files, manifest, inputs }: RecordView, cursor?: number) {
   const summary = parseOptionalObject(await files.read('summary.json'))
   const facts: JsonMap = { title: null, case_scope: null, case_counts: null, ...reviewFacts(manifest, inputs, summary) }

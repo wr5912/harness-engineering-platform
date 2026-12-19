@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { runtimeModule, runtimeRequire } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { registerAuthenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
@@ -79,6 +80,7 @@ test('助手经原生 Loader 装载，准备只读历史投影并可卸载重装
   let assistantRpc, projected
   await ctx.plugin({ name: 'assistant-history-test-ports', inject: ['sessionData', 'sessionProjections'], apply(ctx) {
     ctx.provide('platformContext', { dataRoot: assetRoot })
+    ctx.provide('webServer', { publicPath: path => '/hep' + path })
     ctx.provide('platformWeb', { assetRoot, notify() {}, register(owner, route, handler) {
       assert.equal(route, 'assistant')
       owner.effect(() => { assistantRpc = handler; return () => { assistantRpc = undefined } })
@@ -102,7 +104,8 @@ test('助手经原生 Loader 装载，准备只读历史投影并可卸载重装
     assert.deepEqual(degraded, [])
     assert.ok(projected?.values.harnessPlatformAssistant)
   }, { timeout: 1500 })
-  const peer = { principal: { kind: 'owner' } }
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  registerAuthenticatedUser(peer, () => 'test-account')
   const variantStatus = () => assistantRpc('variant-generation/status', { request_id: 'request' }, AbortSignal.timeout(500), peer)
   const unavailable = await variantStatus()
   assert.equal(unavailable.error.code, 'compute_variants_unavailable')

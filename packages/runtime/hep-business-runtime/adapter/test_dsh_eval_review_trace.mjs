@@ -42,12 +42,14 @@ function archive(session, options, snapshot) {
     { type: 'request/header', data: { header: { config: observedRoute, tools: (options.judge ? [] : ['glob', 'grep', 'read']).map(name => ({ name })) } } },
     ...(options.judge ? [] : toolPair(`${session.id}-read-${index}`, options.invalidTools ? 'shell' : 'read', session.id, options)),
     ...(options.nativeTools ? toolPair(`${session.id}-grep-${index}`, 'grep', session.id, options) : []),
-    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: options.judge
+    { type: 'assistant/message', data: { model_invocation: true, message: { source: { kind: 'model', ...observedRoute },
+      content: [{ type: 'text', text: options.judge
       ? JSON.stringify({ verdict: 'passed', reason: '已核对目标证据。', requirements: JSON.parse(prompt).requirements.map(requirement => ({
         requirement, status: 'satisfied', evidence: [{ index: 0 }],
       })) }) : `归因结果 ${index + 1}` }] } } },
     ...(!options.incomplete && !(options.incompleteLast && index === session.prompts.length - 1) ? [{ type: 'turn/end', data: { reason: { kind: 'completed' }, turn: index + 1 } }] : []),
   ])
+  if (options.judge) events.unshift({ type: 'session', id: session.id })
   const delegatedComplete = options.delegated && session.treeSettled === session.prompts.length
   if (delegatedComplete) events.push(
     { type: 'turn/start', data: { turn: session.prompts.length + 1 } },

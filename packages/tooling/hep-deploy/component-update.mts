@@ -12,6 +12,7 @@ import { acquireInstallationGuard, installationLockRoot } from './installation-l
 import { collectEntries, readManifest, sha256File, sha256Text, verifyEntries, type Manifest } from './manifest.mts'
 import { repositoryOrigin, restoreRepository } from './repository.mts'
 import { inspectWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
+import { workspaceInstallDataPath } from './workspace.mts'
 
 export type Component = 'business-agents' | 'harness-engineering-platform-data'
 const businessComponent = 'business-agents'
@@ -495,8 +496,6 @@ export async function updateComponent(options: UpdateOptions) {
     throw new Error('请选择单一组件和更新 ZIP，或选择单组件回滚')
   }
   const prefix = resolve(options.prefix), workspace = dirname(prefix)
-  const data = join(workspace, bundlePaths.data), business = join(workspace, bundlePaths.business)
-  const repository = component === businessComponent ? business : data
   if (prefix !== join(workspace, bundlePaths.program) || !existsSync(workspaceLocalPath(prefix, 'applied-platform.json'))) {
     throw new Error('组件更新需要具有启动快照的五仓离线安装，请先完成整包部署迁移')
   }
@@ -504,6 +503,9 @@ export async function updateComponent(options: UpdateOptions) {
   if (!installed.workspace?.repositories.some(item => item.name === 'business') || !installed.data?.commit) {
     throw new Error('当前安装清单没有完整的五仓来源')
   }
+  const data = join(workspace, workspaceInstallDataPath(installed.workspace.directoryLayoutVersion))
+  const business = join(workspace, bundlePaths.business)
+  const repository = component === businessComponent ? business : data
   assertRepository(data)
   assertRepository(business)
   const release = acquireInstallationGuard(installationLockRoot(prefix, data), `component-${rollback ? 'rollback' : 'update'}`, !dryRun)

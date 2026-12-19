@@ -1,0 +1,26 @@
+type Lifetime = { signal: AbortSignal }
+export type BrowserGrant = { name: string; value: string; url: string; revoke(): Promise<void> }
+type Registration = { user: () => string | undefined; issueBrowserGrant?: (target: URL) => BrowserGrant | undefined; readExistingManagementHistory?: boolean }
+const users = new WeakMap<Lifetime, Registration>()
+
+/** 由完成凭据校验的宿主传输层登记 Peer。 */
+export function registerAuthenticatedUser(peer: Lifetime, user: Registration['user'], options?: Omit<Registration, 'user'>) {
+  if (peer.signal.aborted || users.has(peer)) throw Error('无法重复登记已认证 Peer')
+  users.set(peer, { ...options, user })
+}
+
+export function authenticatedUser(peer?: Lifetime) {
+  return !peer?.signal || peer.signal.aborted ? undefined : users.get(peer)?.user()
+}
+
+export function authenticatedManagementUser(peer?: Lifetime & { principal: { kind: string } }) {
+  return peer?.principal?.kind === 'owner' ? authenticatedUser(peer) : undefined
+}
+
+export function authenticatedBrowserGrant(peer: Lifetime, target: URL) {
+  if (authenticatedUser(peer)) return users.get(peer)?.issueBrowserGrant?.(target)
+}
+
+export function canReadExistingManagementHistory(peer: Lifetime) {
+  return Boolean(authenticatedUser(peer) && users.get(peer)?.readExistingManagementHistory)
+}

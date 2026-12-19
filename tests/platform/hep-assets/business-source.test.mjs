@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { statSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -43,7 +43,7 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   assert.equal(runtimeSource(data, 'business:test-agent').candidate_root, 'agents/test-agent/dsh')
   const temporaryRoot = join(data, '.tmp')
   symlinkSync(business, temporaryRoot, 'dir')
-  assert.throws(() => runtimeSource(data, `business:test-agent@${commit}`, commit), /暂存路径须为实体目录/)
+  assert.throws(() => runtimeSource(data, `business:test-agent@${commit}`, commit), /存储位置须为实体目录/)
   assert.equal(existsSync(join(business, 'work')), false)
   rmSync(temporaryRoot)
   const pinned = runtimeSource(data, `business:test-agent@${commit}`, commit)
@@ -263,9 +263,6 @@ test('固定业务来源保留自身依赖锁，不混入当前工作树安装�
 
 test('旧 Experiment Run 来源明确拒绝，并要求迁移到 business 来源', t => {
   const f = businessFixture(t)
-  const service = mkdtempSync(join(tmpdir(), 'business-run-service-'))
-  t.after(() => rmSync(service, { recursive: true, force: true }))
-  symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support'), join(service, 'packages/tooling/hep-deploy/platform-support'), 'dir')
   const before = workspaceSnapshot(f.root)
   const run = spawnSync(process.execPath, [join(adapter, 'run-record.mts'), '--repo', f.root, 'init', '--source', 'experiment:' + id,
     '--source-ref', f.ref, '--case', 'U-BASIC-001', '--executor', 'api'], { encoding: 'utf8' })
@@ -320,4 +317,35 @@ test('原生 H02 资产服务保留单一写入、冲突回读与卸载边界', 
   await host.loader.await()
   assert.throws(() => assets.readFile(source, path), { code: 'unavailable' })
   assert.equal(readFileSync(join(fixture.agent, path), 'utf8'), changes[0].content)
+})
+
+test('固定版本缓存逐项核验 Git 文件集合、模式与内容，回收损坏副本并从同一提交恢复', t => {
+  const f = businessFixture(t)
+  const relative = 'dsh-home/AGENTS.md'
+  write(f.candidate, relative, 'fixed\n')
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '冻结缓存来源'])
+  const commit = f.git(['rev-parse', 'HEAD'])
+  const read = () => businessSource(f.root, `business:${f.id}@${commit}`)
+  const root = join(read().repository_root, 'agents', f.id)
+  const file = join(root, relative), extra = join(root, 'extra.txt')
+  write(f.candidate, relative, 'draft\n')
+  const before = statSync(file)
+  read()
+  assert.equal(statSync(file).ino, before.ino)
+  for (const mutate of [
+    () => writeFileSync(file, 'wrong\n'),
+    () => rmSync(file),
+    () => writeFileSync(extra, 'extra'),
+    () => chmodSync(file, 0o755),
+    () => chmodSync(file, 0o600),
+    () => { rmSync(file); symlinkSync(join(f.candidate, relative), file) },
+  ]) {
+    mutate()
+    assert.equal(read().source_commit, commit)
+    assert.equal(readFileSync(file, 'utf8'), 'fixed\n')
+    assert.equal(statSync(file).mode & 0o777, 0o644)
+    assert.equal(existsSync(extra), false)
+    assert.equal(readFileSync(join(f.candidate, relative), 'utf8'), 'draft\n')
+  }
 })

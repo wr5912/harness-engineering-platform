@@ -1,7 +1,8 @@
 import { basename, join } from 'node:path'
-import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, renameSync, rmSync } from 'node:fs'
 import { run } from './fsutil.mts'
-import { sha256Text } from './manifest.mts'
+import { inspectImageArchive } from './image-archive.mts'
 import type { Arch } from './manifest.mts'
 import { runtimeRoleLabel } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 
@@ -63,110 +64,47 @@ export function imageSourceWarnings(programRoot: string, arch: Arch, image: { ta
   } catch (error) { return [`当前镜像来源不可读取：${error instanceof Error ? error.message : String(error)}`] }
 }
 
-export function inspectImageArchive(archive: string, tag = '', arch?: Arch): ImageInfo {
-  const archiveMembers = new Set(run('tar', ['-tf', archive]).split('\n'))
-  const readBlob = (digest: string): any => {
-    const body = run('tar', ['-xOf', archive, `blobs/sha256/${digest.slice(7)}`])
-    const actual = `sha256:${sha256Text(body)}`
-    if (actual !== digest) console.warn(`image warning: 镜像归档 ${archive} 的 OCI 清单摘要不同：登记 ${digest}，实际 ${actual}`)
-    return JSON.parse(body)
-  }
-  const referenceDigest = /@(sha256:[0-9a-f]{64})$/.exec(tag)?.[1]
-  const ociOnly = archiveMembers.has('index.json') && !archiveMembers.has('manifest.json')
-  if (referenceDigest || ociOnly) {
-    if (!archiveMembers.has('index.json')) console.warn(`image warning: 镜像归档没有 ${tag} 的 OCI 来源记录，读取实际镜像`)
-    else try {
-      const content = run('tar', ['-xOf', archive, 'index.json']), index = JSON.parse(content)
-      const indexDigest = `sha256:${sha256Text(content)}`
-      const rootDigest = referenceDigest && (indexDigest === referenceDigest || index.manifests?.some((entry: any) => entry.digest === referenceDigest)) ? referenceDigest
-        : index.manifests?.length === 1 ? index.manifests[0].digest : indexDigest
-      const root = rootDigest === indexDigest ? index : readBlob(rootDigest)
-      if (referenceDigest && rootDigest !== referenceDigest) console.warn(`image warning: OCI 来源记录与 ${tag} 不同，读取实际索引 ${rootDigest}`)
-      const matches: Array<{ architecture?: string; os?: string; config?: { Labels?: Record<string, string> } }> = []
-      const visit = (image: any) => {
-        if (image.config?.digest) {
-          const config = readBlob(image.config.digest)
-          for (const layer of image.layers ?? []) if (!/^sha256:[0-9a-f]{64}$/.test(layer.digest) || !archiveMembers.has(`blobs/sha256/${layer.digest.slice(7)}`)) console.warn(`image warning: 镜像归档未登记完整镜像层：${layer.digest}`)
-          matches.push(config)
-        } else for (const child of image.manifests ?? []) {
-          if (!archiveMembers.has(`blobs/sha256/${String(child.digest).slice(7)}`)) { console.warn(`image warning: OCI 子清单缺失：${child.digest}`); continue }
-          visit(readBlob(child.digest))
-        }
-      }
-      visit(root)
-      if (matches.length) {
-        if (matches.length !== 1) console.warn(`image warning: OCI 索引包含 ${matches.length} 个候选，使用首个实际配置`)
-        const config = matches.find(value => !arch || value.architecture === arch && value.os === 'linux') ?? matches[0]
-        return { id: rootDigest, arch: config.architecture, os: config.os, labels: config.config?.Labels ?? {}, repoTags: [] }
-      }
-      console.warn(`image warning: OCI 索引没有 linux/${arch ?? '目标'} 配置，读取归档实际镜像`)
-    } catch (error) { console.warn(`image warning: OCI 来源记录不可读取，继续读取归档实际镜像：${error instanceof Error ? error.message : String(error)}`) }
-  }
-  if (ociOnly) throw new Error(`OCI 镜像归档没有可读取的镜像配置：${archive}`)
-  const manifest = JSON.parse(run('tar', ['-xOf', archive, 'manifest.json'])) as Array<{
-    Config: string
-    RepoTags?: string[]
-  }>
-  const tagged = Array.isArray(manifest) ? manifest.filter(entry => entry.RepoTags?.includes(tag)) : []
-  const configuration = (entry: { Config: string }) => {
-    return JSON.parse(run('tar', ['-xOf', archive, entry.Config])) as { architecture?: string; os?: string }
-  }
-  const candidates = tagged.length ? tagged : Array.isArray(manifest) ? manifest : []
-  const matching = arch ? candidates.filter(entry => { const value = configuration(entry); return value.architecture === arch && value.os === 'linux' }) : candidates
-  const entries = matching.length ? matching : candidates
-  if (tag && !tagged.length) console.warn(`image warning: 归档标签与 ${tag} 不同，使用归档实际镜像`)
-  if (entries.length !== 1) {
-    if (!entries.length) throw new Error(`镜像归档没有可读取的镜像配置：${archive}`)
-    console.warn(`image warning: 镜像归档包含 ${entries.length} 个候选，使用首个实际镜像`)
-  }
-  const configPath = entries[0].Config
-  const match = /^(?:blobs\/sha256\/)?([0-9a-f]{64})(?:\.json)?$/.exec(configPath)
-  const content = run('tar', ['-xOf', archive, configPath])
-  const actualDigest = sha256Text(content)
-  if (match && actualDigest !== match[1]) console.warn(`image warning: 镜像配置登记摘要 sha256:${match[1]} 与实际 sha256:${actualDigest} 不同`)
-  const config = JSON.parse(content) as {
-    architecture?: string
-    os?: string
-    config?: { Labels?: Record<string, string> }
-  }
-  let id = `sha256:${actualDigest}`
-  if (archiveMembers.has('index.json')) try {
-    const index = JSON.parse(run('tar', ['-xOf', archive, 'index.json'])) as {
-      manifests?: Array<{ digest: string }>
-    }
-    const matches = (index.manifests ?? []).filter(entry => {
-      const image = readBlob(entry.digest)
-      return image.config?.digest === id || image.manifests?.some((child: any) => {
-        const platform = child.platform
-        if (platform?.os && platform.os !== config.os || platform?.architecture && platform.architecture !== config.architecture) return false
-        return readBlob(child.digest).config?.digest === id
-      })
-    })
-    if (matches.length !== 1) console.warn(`image warning: OCI 索引与配置 ${id} 的登记关系不同，读取实际配置身份`)
-    if (matches.length) id = matches[0].digest
-  } catch (error) { console.warn(`image warning: OCI 来源登记不可读取，使用实际配置身份 ${id}：${error instanceof Error ? error.message : String(error)}`) }
-  return {
-    id,
-    arch: config.architecture,
-    os: config.os,
-    labels: config.config?.Labels ?? {},
-    repoTags: entries[0].RepoTags,
-  }
+export { inspectImageArchive } from './image-archive.mts'
+
+export function verifiedImageArchive(archive: string, expected: { tag?: string; id?: string; arch?: Arch; fingerprint?: string }) {
+  const archived = inspectImageArchive(archive, expected.tag, expected.arch)
+  const problems = verifyImageInfo(archived, expected)
+  if (problems.length) throw Error('镜像归档与所选镜像不一致：' + problems.join('；'))
+  return archived
+}
+
+export function verifySavedImage(archive: string, info: ImageInfo) {
+  return verifiedImageArchive(archive, { id: info.id, arch: info.arch as Arch,
+    fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] })
 }
 
 export function saveImage(target: string, archive: string): ImageInfo {
   const info = inspectImage(target)
-  run('docker', ['save', '-o', archive, target], { timeout: 0 })
-  if (!existsSync(archive)) throw new Error(`docker save 未生成镜像归档：${archive}`)
-  return info
-}
-
-export function loadImage(archive: string): string {
-  return run('docker', ['load', '-i', archive], { timeout: 0 })
+  if (!/^sha256:[a-f0-9]{64}$/.test(target) || target !== info.id) throw Error('保存镜像必须指定已核对的完整 Image ID')
+  const partial = archive + '.' + randomUUID() + '.partial'
+  try {
+    run('docker', ['save', '-o', partial, info.id], { timeout: 0 })
+    if (!existsSync(partial)) throw new Error(`docker save 未生成镜像归档：${archive}`)
+    verifySavedImage(partial, info)
+    renameSync(partial, archive)
+    return info
+  } finally { rmSync(partial, { force: true }) }
 }
 
 export function loadImageArchive(archive: string, expected: { tag?: string; id?: string; arch?: Arch; fingerprint?: string }): ImageInfo {
-  const output = loadImage(archive)
+  const original = verifiedImageArchive(archive, expected)
+  return loadVerifiedArchive(archive, original, expected)
+}
+
+export function installImageArchive(archive: string, expected: Parameters<typeof verifiedImageArchive>[1]) {
+  const original = verifiedImageArchive(archive, expected)
+  const cached = findAvailableImage({ ...expected, id: original.id })
+  const existing = cached && !verifyImageInfo(cached, { ...expected, id: original.id }).length ? cached : undefined
+  return { existing, info: existing ?? loadVerifiedArchive(archive, original, expected) }
+}
+
+function loadVerifiedArchive(archive: string, original: ImageInfo, expected: Parameters<typeof verifiedImageArchive>[1]) {
+  const output = run('docker', ['load', '-i', archive], { timeout: 0 })
   const targets = [...output.matchAll(/^Loaded image(?: ID)?:\s*(.+)\s*$/gm)].map(match => match[1].trim())
   const loaded = new Map(targets.map(target => {
     const info = inspectImage(target)
@@ -177,11 +115,11 @@ export function loadImageArchive(archive: string, expected: { tag?: string; id?:
     try { const candidate = inspectImage(target); if (loaded.has(candidate.id)) { info = candidate; break } }
     catch { /* 清单中的旧名称不影响本次实际导入。 */ }
   }
-  if (!info) info = [...loaded.values()][0]
+  if (!info) info = loaded.get(original.id)
   if (!info) throw new Error('docker load 未返回可读取的镜像身份')
-  if (loaded.size > 1) console.warn(`image warning: 本次导入 ${loaded.size} 个镜像，选用 ${info.id}`)
-  const problems = verifyImageInfo(info, expected)
-  for (const warning of problems) console.warn(`image warning: ${warning}`)
+  if (info.id !== original.id || loaded.size !== 1) {
+    throw Error(`镜像归档与实际加载身份不符，归档为 ${original.id}，Docker 返回 ${[...loaded.keys()].join('、')}`)
+  }
   return info
 }
 

@@ -40,9 +40,9 @@ export function sharedInstanceIdentity(binding: Pick<InstanceBinding, 'workspace
 }
 
 export function managementDispatch<T>(assetRoot: string, dispatch: () => Promise<T>): Promise<T> {
-  const control = getBusinessControl(assetRoot)
-  return currentBusinessContext() ? dispatch() : withBusinessContext(control.managementContext(), dispatch)
+  return currentBusinessContext() ? dispatch() : withBusinessContext(getBusinessControl(assetRoot).managementContext(), dispatch)
 }
+
 export function getBusinessControl(assetRoot: string, stateRoot?: string, recover?: RecoverGatewayInstances): BusinessControl {
   const root = resolve(assetRoot), selectedStateRoot = stateRoot ?? shared.stateRoots.get(root)
   if (selectedStateRoot && recover) return error('control_state_root_conflict', 503)
@@ -302,9 +302,12 @@ export class BusinessControl extends RuntimeControlReplica {
     this.trimLocalEvents()
     this.persist()
   }
-  managementContext(): BusinessContext {
-    const value: BusinessContext = { requestId: randomUUID(), subject: { id: 'platform-management', kind: 'service', identitySource: 'platform' },
-      scope: { workspaceId: this.assetRoot, agentId: 'platform-management' }, sourceDigest: 'platform-management' }
+  managementContext(user?: string, tool?: { sessionId: string; invocationId?: string; callerModel?: string }): BusinessContext {
+    const subject = user ? { id: user, kind: 'human' as const, identitySource: 'platform-account' }
+      : { id: 'platform-management', kind: 'service' as const, identitySource: 'platform' }
+    const value: BusinessContext = { requestId: randomUUID(), subject,
+      scope: { workspaceId: this.assetRoot, agentId: 'platform-management', ...(tool && { sessionId: tool.sessionId }) },
+      sourceDigest: 'platform-management', ...(tool && { invocationId: tool.invocationId, callerModel: tool.callerModel }) }
     shared.managers.add(value)
     return value
   }

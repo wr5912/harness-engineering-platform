@@ -34,6 +34,12 @@ export function inspectAgentResources(input: AgentPackageInput, identity?: Retur
   } catch (error) { issues.push({ code: 'resources_missing', message: error instanceof Error ? error.message : '运行资源检查失败' }) }
   return { directory, manifest, issues }
 }
+export function registeredAgentRuntime(dataRoot: string, requested?: Arch, archive?: string) {
+  const selected = platformDefault(dataRoot, requested)
+  const original = platformRuntimeArchive(dataRoot, selected, archive)
+  return { selected, original }
+}
+
 function platformDefault(dataRoot: string, requested?: Arch): RuntimeImageRecord & { arch: Arch; fingerprint: string } {
   const selected = selectedRuntimeImage(dataRoot)
   if (!selected) throw new Error('平台尚未设置默认标准 Runtime 镜像，请先在标准 Runtime 镜像管理中选择默认镜像。')
@@ -82,14 +88,16 @@ export function selectAgentRuntime(input: AgentPackageInput): { archive?: string
       warnings: verifyImageInfo(image, { fingerprint: expected?.fingerprint }) }
   }
   if (!requireCurrent) {
-    const selected = platformDefault(input.assetRoot, input.arch)
-    const original = platformRuntimeArchive(input.assetRoot, selected, input.imageArchive)
+    const { original } = registeredAgentRuntime(input.assetRoot, input.arch, input.imageArchive)
+    if (input.expectedArchiveSha256 && input.expectedArchiveSha256 !== original.sha256) throw Error('平台默认标准 Runtime 原始归档已更换')
     return { archive: original.path, archiveSha256: original.sha256,
       ...validate(inspectImageArchive(original.path, tag ?? '', input.arch)) }
   }
-  const fromArchive = (archive: string) => ({
-    archive, archiveSha256: sha256File(archive), ...validate(inspectImageArchive(archive, tag ?? '', input.arch)),
-  })
+  const fromArchive = (archive: string) => {
+    const archiveSha256 = sha256File(archive)
+    if (input.expectedArchiveSha256 && input.expectedArchiveSha256 !== archiveSha256) throw Error('本批标准 Runtime 归档摘要已变更')
+    return { archive, archiveSha256, ...validate(inspectImageArchive(archive, tag ?? '', input.arch)) }
+  }
   if (input.imageArchive) return fromArchive(resolve(input.imageArchive))
 
   const { directory, manifest } = inspectAgentResources(input, expected)
@@ -111,11 +119,26 @@ export function selectAgentRuntime(input: AgentPackageInput): { archive?: string
 }
 
 export async function saveAgentRuntimeImage(imageId: string, archive: string, hooks: AgentPackageHooks) {
-  try { await agentCommand('docker', ['save', '-o', archive, imageId], { signal: hooks.signal }) }
+  try {
+    await agentCommand('docker', ['save', '-o', archive, imageId], { signal: hooks.signal })
+    const saved = inspectImageArchive(archive)
+    if (saved.id !== imageId) throw Error('保存后镜像不可变 ID 与选定版本不一致')
+  }
   catch (error) {
     hooks.signal?.throwIfAborted()
     throw new Error(`本地 Runtime 镜像归档失败：${(error as Error).message}`, { cause: error })
   }
+}
+
+/** 普通独立包直接检查平台登记的原包。 */
+export async function prepareRegisteredAgentRelease(input: AgentPackageInput, hooks: AgentPackageHooks = {}) {
+  const { archive, archiveSha256, image } = selectAgentRuntime(input)
+  if (!archive || !archiveSha256) throw Error('普通独立包须使用平台已登记的原始归档')
+  const offline = hooks.offline ?? input.mode === 'offline'
+  await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
+  hooks.signal?.throwIfAborted()
+  assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive, id: image.id, reuseDefault: true }, input.experimentId)
+  assertAgentRuntimeStillSelected(input, image.id, archiveSha256)
 }
 
 /** 复制平台原始镜像归档，核对所选业务版本的依赖。 */

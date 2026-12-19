@@ -1,33 +1,44 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { assistantWorkspaceScope, programRoot, workspaceIdentity, workspaceOwnsCwd } from '@harness-engineering-platform/hep-context/workspace'
+import { assistantWorkspaceScope, managementCwdCanWrite, programRoot, requireWritableManagementCwd, workspaceIdentity, workspaceOwnsCwd,
+  workspaceOwnsManagementCwd } from '@harness-engineering-platform/hep-context/workspace'
 import { currentRepositorySource, listRepositories, resolveRepository } from './repositories.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import type { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
-import { COMPOSITION_SERVICE_ID } from '@harness-engineering-platform/hep-mcp/connections'
+import type { ProjectionHandle, SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { compositionConfig } from '@harness-engineering-platform/hep-mcp/composition-config'
-import { mcpCredentialEdit } from './mcp.ts'
+import { applyDevelopment, developComposition, type CompositionDevelopmentUpdate } from './assistant-composition-development.ts'
 import { assistantConfiguration, normalizeManagementContext, type NativeSkills } from './business-assets.ts'
-import { assistantActions, assistantActionContract, compactMcpActions, feedbackEvidenceActions, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
-import { decisionExtractionModelContract, normalizeDecisionModelSubmission } from '@harness-engineering-platform/hep-evaluation/decision-contract'
+import { assistantActions, compactMcpActions, feedbackEvidenceActions, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
 import type { DocumentReader } from './documents.ts'
 import { collectDecisionReviewInput } from './decision-review-input.ts'
 import { assistantModelCatalog } from './model-catalog.ts'
+import { freezeInstancePreview } from './instance-preview.ts'
 import type { BrowserInspector } from './browser.ts'
+import { inspectBrowserTool } from './browser-tool.ts'
 import { createComputeVariants, variantGenerationInput, type ComputeVariants } from '@harness-engineering-platform/hep-compute-variants'
 import { assistantProjection, projectionKey, recordType, type AssistantState } from './assistant-projection.ts'
-import { redactAssistant, wireValue, modelToolValue } from './assistant-output.ts'
+import { receiptFailed, redactAssistant, wireValue, modelToolValue } from './assistant-output.ts'
 
-const managementPeer = { principal: { kind: 'owner' } } as unknown as Parameters<ConnectionRpcHandler>[3]
+import { createAssistantAuthority, nativePromptWasAccepted, type Peer } from './assistant-authority.ts'
+import type { NativeSessionRequest } from './native-session.ts'
+
+import { AssistantAutomaticSave, automaticWorkflow } from './assistant-automatic-save.ts'
+import { RepositorySynchronization } from './repository-sync.ts'
+import { exportTaskResearchEvidence } from './assistant-evidence.ts'
+import { agentPreviewActions, assertNoCredentials, bindAgentPreview, confirmedOperationInput, describeToolAction, extractionReceipt,
+  instanceStartActions, operationFailure, publishedCompositionAction, scopedAgentToolInput, validateConfirmedOperation } from './assistant-operation.ts'
 
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
 const actions = assistantActions
+const compositionDevelopmentActions = new Set(['development/prepare', 'development/verify'])
 export interface AssistantServices {
-  computeVariants?: (peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) => ComputeVariants | undefined
+  authenticatedUser?: (peer: Peer) => string | undefined
+  canReadExistingManagementHistory?: (peer: Peer) => boolean
+  computeVariants?: (peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal,
+    authorizeRecovery: (session: string, writable: boolean) => Promise<void>) => ComputeVariants | undefined
   controller: {
     create(request: any): Promise<any>
     prompt(request: any, signal: AbortSignal): Promise<any>
@@ -39,7 +50,7 @@ export interface AssistantServices {
   skills: NativeSkills
   running?: (id: string) => boolean
   notify(domains: string[], ids?: string[]): void
-  mcp?: (action: string, input: MapValue, signal: AbortSignal) => Promise<any>
+  mcp?: (action: string, input: MapValue, signal: AbortSignal, peer: Peer) => Promise<any>
   browser?: BrowserInspector
   attachments?: Pick<AttachmentStore, 'saveImage'>
   readDocument?: DocumentReader
@@ -59,10 +70,6 @@ readActions.add('cases/renumber-preview')
 readActions.add('cases/reorder-preview')
 readActions.add('versions/migration-plan')
 for (const action of ['engineering/read-migration','engineering/status','migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/status', 'assets/build-preview']) readActions.add(action)
-function receiptFailed(receipt: any) {
-  return receipt.ok === false || receipt.value?.ok === false || receipt.value?.isError === true
-    || (receipt.value?.results ?? receipt.value?.receipts ?? []).some((item: any) => item.ok === false || item.isError === true)
-}
 
 function toolOperationReceipt(domain: Domain, action: string, receipt: any) {
   return wireValue({ kind: 'platform-operation', domain, action, state: receiptFailed(receipt) ? 'failed' : 'completed', result: receipt })
@@ -72,106 +79,59 @@ function object(value: unknown): MapValue {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请求必须是对象')
   return value as MapValue
 }
-function result(ok: boolean, value: any) { return ok ? { ok: true, value: redactAssistant(value) } : { ok: false, error: { code: value?.code === 'compute_variants_unavailable' ? value.code : 'assistant_operation_failed', message: redactAssistant(value instanceof Error ? value.message : String(value)), details: {} } } }
+function result(ok: boolean, value: any) { return ok ? { ok: true, value: redactAssistant(value) } : { ok: false, error: { code: ['compute_variants_unavailable', 'forbidden'].includes(value?.code) ? value.code : 'assistant_operation_failed', message: redactAssistant(value instanceof Error ? value.message : String(value)), details: {} } } }
 
-function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
-  const value = preview?.value
-  if (!value || value.name !== input.name || value.operation !== input.operation) throw new Error('实例预览与请求对象不一致，请重新提交操作')
-  const source = value.plan?.source_id ?? value.source_id
-  if (typeof source !== 'string' || !source || !source.startsWith('business:') || input.source?.startsWith('experiment:')
-    || input.operation === 'create' && !input.source || input.source && input.source !== source) {
-    throw new Error('实例预览必须使用当前 business:<agent-id>[@<40位commit>] 来源；旧 experiment: 来源已停用')
-  }
-  const launch = value.plan?.launch_digest
-  const launchConfirmation = typeof launch === 'string' && /^sha256:[a-f0-9]{64}$/.test(launch)
-    ? { expected_launch_digest: launch } : {}
-  if (Array.isArray(value.plan?.missing_env_names) && value.plan.missing_env_names.length && input.allow_missing_env !== true) {
-    throw new Error('缺少实例必需环境变量，请补齐配置后重新预览')
-  }
-  if (['create', 'start', 'restart'].includes(input.operation)) {
-    const port = value.plan?.port
-    const selected = value.model_selection
-    const hash = value.model_policy_hash
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('实例预览缺少有效端口，请重新提交操作')
-    if (!selected || typeof selected.provider !== 'string' || !selected.provider || typeof selected.model !== 'string' || !selected.model
-      || selected.reasoningEffort !== undefined && (typeof selected.reasoningEffort !== 'string' || !selected.reasoningEffort)
-      || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('实例预览缺少已核对的模型设置，请重新提交操作')
-    if (input.model_selection && (input.model_selection.provider !== selected.provider || input.model_selection.model !== selected.model
-      || input.model_selection.reasoningEffort !== selected.reasoningEffort)) throw new Error('实例预览模型与请求不一致，请重新提交操作')
-    const business = input.operation === 'create' || input.business_control === true || Boolean(value.plan?.business_control)
-    if (business) {
-      const digest = value.plan?.business_control?.source_digest
-      if (typeof digest !== 'string' || !digest) throw new Error('业务实例预览缺少来源摘要，请重新核对')
-      if (input.workspace_mode !== undefined) {
-        const capability = value.workspace_capability
-        if (!capability || capability.workspace_mode !== input.workspace_mode || capability.permission_mode !== input.workspace_mode) {
-          throw new Error('实例预览缺少匹配的工作区能力，请重新预览并创建符合权限声明的实例')
-        }
-      }
-      const frozen: MapValue = { ...input, ...launchConfirmation, business_control: true, expected_source_id: source, port, model_selection: selected,
-        expected_model_policy_hash: hash, expected_source_digest: digest }
-      if (input.operation === 'create') {
-        if (!['authenticated', 'anonymous'].includes(value.access_mode)) throw new Error('业务实例预览缺少访问方式，请重新核对')
-        if (!['development', 'published'].includes(value.identity_mode)) throw new Error('业务实例预览缺少身份验证阶段，请重新核对')
-        frozen.access_mode = value.access_mode
-        frozen.identity_mode = value.identity_mode
-        const providerDigest = value.provider_config_sha256
-        if (Object.values(input.provider_bindings ?? {}).some(Boolean) && (typeof providerDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(providerDigest))) {
-          throw new Error('业务实例预览缺少提供方配置摘要，请重新核对')
-        }
-        if (providerDigest) frozen.expected_provider_config_sha256 = providerDigest
-        if (input.feedback_mode === true && value.plan?.business_control?.feedback_mode !== true) throw new Error('业务实例预览缺少评测反馈模式，请重新核对')
-      }
-      return frozen
-    }
-    return { ...input, ...launchConfirmation, business_control: false, expected_source_id: source, port, model_selection: selected, expected_model_policy_hash: hash }
-  }
-  if (input.operation === 'stop') {
-    if (!['running', 'stopped', 'absent', 'failed'].includes(value.observed_state) || !value.observed_at) throw new Error('实例预览缺少当前状态，请重新提交操作')
-    return { ...input, expected_source_id: source, expected_state: value.observed_state }
-  }
-  if (input.operation === 'reload') {
-    const asset = value.plan?.current_asset_digest, generation = value.plan?.generation_digest, hash = value.model_policy_hash
-    if (typeof asset !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(asset)
-      || typeof generation !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(generation)
-      || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('重载预览缺少来源、运行代次或模型摘要，请重新核对')
-    return { ...input, ...launchConfirmation, expected_source_id: source, expected_asset_digest: asset, expected_generation_digest: generation, expected_model_policy_hash: hash }
-  }
-  if (input.operation === 'delete') {
-    const identity = value.instance_id
-    if (typeof identity !== 'string' || !/^(?:[a-f0-9]{32}|legacy:[a-f0-9]{64})$/.test(identity)) {
-      throw new Error('实例删除预览缺少实例标识，请重新预览')
-    }
-    return { ...input, expected_source_id: source, expected_instance_id: identity }
-  }
-  throw new Error('未知实例操作')
+function submittedRequest(state: AssistantState, requestId: string) {
+  const submissions = state.submissions
+  if (submissions && Object.hasOwn(submissions, requestId)) return submissions[requestId]
 }
 
-function freezeInstancePreview(action: string, input: MapValue, preview: any): MapValue {
-  if (action === 'run') return freezeInstanceOperation(input, preview)
-  const requested = input.items
-  const results = preview?.value?.previews
-  if (!Array.isArray(requested) || !requested.length || !Array.isArray(results) || results.length !== requested.length) {
-    throw new Error('批量实例预览与请求不一致，请重新提交操作')
-  }
-  const items = requested.map((item: MapValue, index: number) => {
-    const result = results[index]
-    if (!result?.ok) throw new Error(`实例 ${item?.name ?? index + 1} 预览失败，请核对后重新提交批量操作`)
-    return freezeInstanceOperation(item, result)
-  })
-  return { ...input, items }
-}
-
-function assertNoCredentials(domain: Domain, action: string, input: MapValue) {
-  const secretPath = domain === 'mcp' && action === 'saveConfiguration' && (mcpCredentialEdit(input) || JSON.stringify(input) !== JSON.stringify(redactAssistant(input)))
-  if (secretPath) throw new Error('凭据请通过 MCP 管理页面维护，助手操作仅使用已配置引用')
-}
+const previewCommitActions = new Map([['datasets/preview', 'datasets/apply'], ['features/preview', 'features/apply'], ['fusion/preview', 'fusion/confirm']])
 
 export function createAssistant(root: string, platform: ConnectionRpcHandler, services: AssistantServices) {
-  function compute(peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) {
-    const current = services.computeVariants ? services.computeVariants(peer, signal) : createComputeVariants(root, {
-      signal, async readRun(id) {
-        const result = await platform('agents/runs/show', { run_id: id }, signal, peer)
+  const assistant = new Assistant(root, platform, services)
+  return {
+    handler: assistant.handler,
+    ready: assistant.projectionRegistration,
+    registerTools: assistant.registerTools.bind(assistant),
+    nativeSessionScope: assistant.nativeSessionScope.bind(assistant),
+    nativeSessionWrite: assistant.nativeSessionWrite.bind(assistant),
+    withToolAuthorization: assistant.withToolAuthorization.bind(assistant),
+    finishTurn: assistant.authority.finishTurn,
+    setMcp: (mcp: AssistantServices['mcp']) => { services.mcp = mcp },
+    async dispose() { assistant.authority.dispose(); await (await assistant.projectionRegistration).dispose() },
+  }
+}
+
+class Assistant {
+  readonly authority: ReturnType<typeof createAssistantAuthority>
+  readonly projectionRegistration: Promise<ProjectionHandle<AssistantState>>
+  private readonly repositorySync: RepositorySynchronization
+  private readonly busy = new Set<string>()
+  private readonly operationLocks = new Map<string, Promise<unknown>>()
+  private readonly automaticSaves = new AssistantAutomaticSave({
+    inspect: (id, signal) => this.inspect(id, signal),
+    record: (id, value) => this.record(id, value),
+    dispatch: (domain, action, input, signal) => this.dispatch(domain, action, input, signal),
+    locked: (id, action) => this.locked(id, action),
+    notify: (domains, ids) => this.services.notify(domains, ids),
+  })
+
+  constructor(private readonly root: string, private readonly platform: ConnectionRpcHandler, private readonly services: AssistantServices) {
+    this.authority = createAssistantAuthority(services.authenticatedUser ?? (() => undefined))
+    this.projectionRegistration = services.projections.register(assistantProjection)
+    this.repositorySync = new RepositorySynchronization(root)
+  }
+
+  private compute(peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) {
+    const authorizeRecovery = async (id: string, writable: boolean) => {
+      const { session, state } = await this.inspect(id, signal, true)
+      this.requireSessionOwner(state)
+      if (writable) requireWritableManagementCwd(this.root, session.header.cwd)
+    }
+    const current = this.services.computeVariants ? this.services.computeVariants(peer, signal, authorizeRecovery) : createComputeVariants(this.root, {
+      signal, authorizeRecovery, readRun: async id => {
+        const result = await this.platform('agents/runs/show', { run_id: id }, signal, peer)
         if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
         return result.value
       },
@@ -179,73 +139,91 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     if (!current) throw Object.assign(new Error('算力变体服务当前不可用，请核对 hep-compute-variants 的装载状态。'), { code: 'compute_variants_unavailable' })
     return current
   }
-  const busy = new Set<string>()
-  const operationLocks = new Map<string, Promise<unknown>>()
-  const projectionRegistration = services.projections.register(assistantProjection)
-  function freezeTaskContext(value: MapValue, repository?: MapValue, inherited?: MapValue): MapValue {
+
+  private freezeTaskContext(value: MapValue, repository?: MapValue, inherited?: MapValue): MapValue {
     const normalized = normalizeManagementContext(object(value ?? inherited ?? {}))
-    const contextId = typeof normalized.context_id === 'string' && normalized.context_id
-      ? normalized.context_id
-      : typeof inherited?.context_id === 'string' && inherited.context_id ? inherited.context_id : `ctx-${randomUUID()}`
     return {
       ...normalized,
-      context_id: contextId,
-      workspace_id: workspaceIdentity(root).id,
+      context_id: `ctx-${randomUUID()}`,
+      workspace_id: workspaceIdentity(this.root).id,
       ...(repository?.id ? { repository_id: repository.id } : inherited?.repository_id ? { repository_id: inherited.repository_id } : {}),
-      ...(currentRepositorySource(root, repository?.id === 'data' ? 'data' : 'business-agents') ? { source_policy: currentRepositorySource(root, repository?.id === 'data' ? 'data' : 'business-agents') } : {}),
+      ...(currentRepositorySource(this.root, repository?.id === 'data' ? 'data' : 'business-agents') ? { source_policy: currentRepositorySource(this.root, repository?.id === 'data' ? 'data' : 'business-agents') } : {}),
     }
   }
-  function sourceNotice(repositoryId: string | undefined) {
-    const policy = currentRepositorySource(root, repositoryId === 'data' ? 'data' : 'business-agents')
+
+  private sourceNotice(repositoryId: string | undefined) {
+    const policy = currentRepositorySource(this.root, repositoryId === 'data' ? 'data' : 'business-agents')
     if (!policy) return ''
     const fallback = policy.transport_candidates.slice(1).join('、') || '无'
     return `当前来源事实（优先于历史 Session、registry source_repository 和 remote 名称）：有效传输地址为 ${policy.effective_transport_url}；备用地址为 ${fallback}。当前有效地址才是推送和评测目标。`
   }
-  async function inspect(id: string, signal?: AbortSignal, readOnly = false) {
+
+  private async inspect(id: string, signal?: AbortSignal, readOnly = false) {
     if (!id) throw new Error('缺少 Session ID')
     signal?.throwIfAborted()
-    if (readOnly && services.observeSession) {
-      const observation = await services.observeSession(id, signal)
+    if (readOnly && this.services.observeSession) {
+      const observation = await this.services.observeSession(id, signal)
       try {
         let state = assistantProjection.init(observation.header, observation.inheritedEventCount) as AssistantState
         for (const event of observation.events) { signal?.throwIfAborted(); state = assistantProjection.apply(state, event) as AssistantState }
         return { state, session: { header: observation.header } as Session, observedEvents: observation.events, agent: undefined }
       } finally { observation[Symbol.dispose]() }
     }
-    const found = await services.controller.resolveAgent(id)
+    const found = await this.services.controller.resolveAgent(id)
     if (found.error) throw found.error
     const session: Session = found.agent.session
-    const state = (await projectionRegistration).stateOf(session)
+    const state = (await this.projectionRegistration).stateOf(session)
+    signal?.throwIfAborted()
     return { session, state, agent: found.agent }
   }
-  async function record(id: string, value: MapValue) {
-    const { session } = await inspect(id)
+
+  private async record(id: string, value: MapValue) {
+    const { session } = await this.inspect(id)
     const normalized = value.kind === 'task' || value.kind === 'context'
       ? { ...value, context: normalizeManagementContext(object(value.context ?? {})) } : value
-    await services.record(session, recordType, wireValue({ ...normalized, workspace_id: workspaceIdentity(root).id }))
-    services.notify(['assistant'], [id])
+    await this.services.record(session, recordType, wireValue({ ...normalized, workspace_id: workspaceIdentity(this.root).id }))
+    if (value.kind === 'task' && typeof normalized.context?.context_id === 'string') {
+      this.authority.retainTask(id, normalized.context.context_id)
+    }
+    this.services.notify(['assistant'], [id])
   }
-  async function locked<T>(id: string, action: () => Promise<T>): Promise<T> {
-    const previous = operationLocks.get(id) ?? Promise.resolve()
+
+  private async delegatePrompt<T>(session: Session, contextId: string, requestId: string | undefined, send: (id: string) => T) {
+    const id = this.authority.reserveTurn(session.header.id, contextId, session.snapshotEvents(), requestId)
+    try { return await send(id) }
+    catch (error) {
+      this.authority.discardUnaccepted(session.header.id, id, session.snapshotEvents())
+      throw error
+    }
+  }
+
+  private async locked<T>(id: string, action: () => Promise<T>): Promise<T> {
+    const previous = this.operationLocks.get(id) ?? Promise.resolve()
     const next = previous.catch(() => {}).then(action)
-    operationLocks.set(id, next)
-    try { return await next } finally { if (operationLocks.get(id) === next) operationLocks.delete(id) }
+    this.operationLocks.set(id, next)
+    try { return await next } finally { if (this.operationLocks.get(id) === next) this.operationLocks.delete(id) }
   }
-  function settledToolResult(proposal: MapValue, settlement: MapValue) {
+
+  private settledToolResult(proposal: MapValue, settlement: MapValue) {
     return wireValue({ kind: 'platform-operation', domain: proposal.domain, action: proposal.action, proposal_id: proposal.id,
       ...(proposal.domain === 'agents' && proposal.action === 'compute-variants/freeze' ? { preview_sha256: proposal.preview?.value?.preview_sha256 } : {}),
       state: settlement.state, ...(settlement.result !== undefined ? { result: settlement.result } : {}), ...(settlement.error ? { error: settlement.error } : {}) })
   }
-  async function dispatch(domain: Domain, action: string, input: MapValue, signal: AbortSignal, peer?: any) {
+
+  private async dispatch(domain: Domain, action: string, input: MapValue, signal: AbortSignal) {
+    const actor = this.authority.current()
+    const { peer } = actor
+    signal = AbortSignal.any([signal, actor.signal])
+    signal.throwIfAborted()
     try {
-      if (domain === 'mcp' && services.mcp && (['configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool'].includes(action) || action.startsWith('sources/') || action.startsWith('control/'))) {
-        return await services.mcp!(action, input, signal)
+      if (domain === 'mcp' && this.services.mcp && (['configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool'].includes(action) || action.startsWith('sources/') || action.startsWith('control/'))) {
+        return await this.services.mcp(action, input, signal, peer)
       }
       if (domain === 'mcp' && action === 'list') action = 'catalogPage'
       if (domain === 'mcp' && compactMcpActions.has(action)) input = { ...input, receipt: 'compact' }
       if (domain === 'instances' && action === 'logs' && input.tail === undefined) input = { ...input, tail: 40 }
       if (domain === 'agents' && action === 'runs/show' && [undefined, null, ''].includes(input.case_id)) action = 'runs/summary'
-      return await platform(`${domain}/${action}`, input, signal, peer ?? managementPeer)
+      return await this.platform(`${domain}/${action}`, input, signal, peer)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const safe = redactAssistant(message)
@@ -253,378 +231,522 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       throw error
     }
   }
-  async function executeOperation(id: string, domain: Domain, action: string, input: MapValue, signal: AbortSignal, prepared?: any) {
-    input = structuredClone(input)
-    assertNoCredentials(domain, action, input)
-    if (domain === 'mcp' && action === 'saveCompositionDraft') input = { ...input, draft: compositionConfig(input.draft) }
-    let preview: any = prepared ?? { action, input: redactAssistant(input) }
-    if (domain === 'mcp' && (action === 'callPublishedComposition' || action === 'callTool' && input.serverId === COMPOSITION_SERVICE_ID)) {
-      const selected = await dispatch('mcp', 'compositionGet', { toolName: input.toolName, publishedOnly: true }, signal)
-      if (!selected.ok) return wireValue(selected)
-      const entry = selected.value.composition
-      if (!entry?.publishedVersionId) throw new Error('已发布工具不存在，请重新读取工具目录')
-      if (entry.bindingError) throw new Error(entry.bindingError)
-      const businessInput = action === 'callTool' ? input.arguments ?? {} : input.input ?? {}
-      action = 'callPublishedComposition'
-      input = { toolName: entry.published.toolName, compositionId: entry.id, versionId: entry.publishedVersionId, input: businessInput,
-        ...(entry.binding?.contractDigest ? { contractDigest: entry.binding.contractDigest } : {}),
-        ...(entry.binding?.expectedImplementationDigest ? { expectedImplementationDigest: entry.binding.expectedImplementationDigest } : {}) }
-      preview = { action, title: entry.published.title, description: entry.published.description, ...input }
-    }
-    if (domain === 'agents' && ['edit/apply', 'decision/update'].includes(action)) {
-      preview = await dispatch(domain, action === 'decision/update' ? 'decision/preview' : 'edit/preview', input, signal)
-      if (!preview.ok) return wireValue(preview)
-    }
-    if (domain === 'agents' && action === 'compute-variants/create') {
-      preview = await dispatch(domain, 'compute-variants/preview', input, signal)
-      if (!preview.ok) return wireValue(preview)
-      const hash = preview.value?.preview_sha256
-      if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('算力变体预览缺少配置摘要，请重新读取')
-      input = { ...input, expected_preview_sha256: hash }
-    }
-    if (domain === 'agents' && ['compute-variants/build', 'compute-variants/freeze'].includes(action)) {
-      preview = await dispatch(domain, action === 'compute-variants/build' ? 'compute-variants/build-preview' : 'compute-variants/freeze-preview', input, signal)
-      if (!preview.ok) return wireValue(preview)
-      if (action === 'compute-variants/build') {
-        const hash = preview.value?.preview_sha256
-        if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('构建预览缺少真实源码与产物摘要')
-        input = { ...input, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: hash }
-      }
-      if (action === 'compute-variants/freeze') {
-        const hash = preview.value?.preview_sha256
-        if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('冻结预览缺少实际差异摘要，请重新读取')
-        input = { ...input, ...(preview.value?.freeze_input ?? {}), expected_preview_sha256: hash }
-      }
-    }
-    if (domain === 'instances' && ['run', 'batch'].includes(action)) {
-      preview = await dispatch(domain, action === 'run' ? 'preview' : 'batch-preview', input, signal)
-      if (!preview.ok) return wireValue(preview)
-      input = freezeInstancePreview(action, input, preview)
-    }
-    if (domain === 'agents' && action === 'assets/build' && input.expected_preview_sha256 === undefined) {
-      preview = await dispatch(domain, 'assets/build-preview', input, signal)
-      if (!preview.ok) return wireValue(preview)
-      const hash = preview.value?.preview_sha256
-      if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('构建预览缺少实际来源与产物摘要')
-      input = { ...input, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: hash }
-    }
+
+
+  private async executeOperation(id: string, domain: Domain, action: string, input: MapValue, signal: AbortSignal, preview?: any) {
+    const normalized = structuredClone(input)
+    assertNoCredentials(domain, action, normalized)
+    if (domain === 'mcp' && action === 'saveCompositionDraft') normalized.draft = compositionConfig(normalized.draft)
+    const operation = await this.prepareOperation(domain, action, normalized, signal, preview)
+    if ('failure' in operation) return wireValue(operation.failure)
     signal.throwIfAborted()
-    const operationState = (await inspect(id, signal)).state
-    const proposal = { kind: 'proposal', id: randomUUID(), operation_id: randomUUID(), owner_session_id: id, context_id: operationState.task_context.context_id, domain, action, input, preview, state: 'running' }
-    const settlement = await runOperation(id, proposal, signal, operationState)
-    return settledToolResult(proposal, settlement)
+    const { state } = await this.inspect(id, signal)
+    const proposal = { kind: 'proposal', id: randomUUID(), operation_id: randomUUID(), owner_session_id: id,
+      context_id: state.task_context.context_id, domain, ...operation, state: 'running' }
+    return this.settledToolResult(proposal, await this.runOperation(id, proposal, signal))
   }
 
-  function automaticWorkflow(state: AssistantState, action: string, input: MapValue) {
-    return action === 'datasets/preview' && state.task_context.skill === 'decision-sample-extraction' && state.task_context.run_id && input.run_id === state.task_context.run_id
-      || action === 'features/preview' && state.task_context.skill === 'agent-maintenance' && state.task_context.workflow === 'features' && state.task_context.experiment_id && input.experiment_id === state.task_context.experiment_id && (!input.agent_id || input.agent_id === state.task_context.agent_id)
-  }
-  function automaticContentHash(action: string, values: any) {
-    if (!Array.isArray(values)) return undefined
-    const comparable = action === 'datasets/apply' ? values : values.map(item => Object.fromEntries(
-      ['id', 'title', 'description', 'source_refs', 'evidence_refs', 'change'].filter(key => item[key] !== undefined).map(key => [key, item[key]])))
-    return createHash('sha256').update(JSON.stringify(comparable)).digest('hex')
-  }
-  async function automaticSaveTarget(saved: MapValue, signal: AbortSignal) {
-    const target = { ...saved.target }
-    if (saved.action === 'features/apply' && !target.agent_id) {
-      const context = (await inspect(saved.owner_session_id, signal)).state.task_context
-      if (context.experiment_id !== target.experiment_id || typeof context.agent_id !== 'string' || !context.agent_id) throw new Error('原特性任务缺少固定 Agent 身份，尚不能核实保存结果')
-      target.agent_id = context.agent_id
+  private async prepareOperation(domain: Domain, action: string, input: MapValue, signal: AbortSignal, preview?: any) {
+    if (domain === 'mcp' && publishedCompositionAction(action, input)) return this.preparePublishedComposition(action, input, signal)
+    if (domain === 'agents') return this.prepareAgentOperation(action, input, signal, preview)
+    if (domain === 'instances' && ['run', 'batch'].includes(action)) {
+      const receipt = await this.dispatch(domain, action === 'run' ? 'preview' : 'batch-preview', input, signal)
+      return receipt.ok ? { action, input: freezeInstancePreview(action, input, receipt), preview: receipt } : { failure: receipt }
     }
-    return target
+    return { action, input, preview: preview ?? { action, input: redactAssistant(input) } }
   }
-  function checkAutomaticRead(saved: MapValue, receipt: any) {
-    const actual = saved.action === 'datasets/apply' ? receipt.value?.dataset?.records : receipt.value?.features
-    return { receipt, matches: receipt.ok && automaticContentHash(saved.action, actual) === saved.expected_sha256 }
+
+  private async preparePublishedComposition(action: string, input: MapValue, signal: AbortSignal) {
+    const selected = await this.dispatch('mcp', 'compositionGet', { toolName: input.toolName, publishedOnly: true }, signal)
+    if (!selected.ok) return { failure: selected }
+    const entry = selected.value.composition
+    if (!entry?.publishedVersionId) throw new Error('已发布工具不存在，请重新读取工具目录')
+    if (entry.bindingError) throw new Error(entry.bindingError)
+    const fixed = { toolName: entry.published.toolName, compositionId: entry.id, versionId: entry.publishedVersionId,
+      input: (action === 'callTool' ? input.arguments : input.input) ?? {},
+      ...(entry.binding?.contractDigest && { contractDigest: entry.binding.contractDigest }),
+      ...(entry.binding?.expectedImplementationDigest && { expectedImplementationDigest: entry.binding.expectedImplementationDigest }) }
+    const target = 'callPublishedComposition'
+    return { action: target, input: fixed, preview: { action: target, title: entry.published.title, description: entry.published.description, ...fixed } }
   }
-  async function readAutomaticSave(saved: MapValue, signal: AbortSignal) {
-    const target = await automaticSaveTarget(saved, signal)
-    const receipt = await dispatch('agents', saved.action === 'datasets/apply' ? 'datasets/read' : 'detail', target, signal)
-    return checkAutomaticRead(saved, receipt)
+
+  private async prepareAgentOperation(action: string, input: MapValue, signal: AbortSignal, prior?: any) {
+    const endpoint = agentPreviewActions.get(action)
+    if (!endpoint || action === 'assets/build' && input.expected_preview_sha256 !== undefined) {
+      return { action, input, preview: prior ?? { action, input: redactAssistant(input) } }
+    }
+    const preview = await this.dispatch('agents', endpoint, input, signal)
+    if (!preview.ok) return { failure: preview }
+    return { action, input: bindAgentPreview(action, input, preview.value), preview }
   }
-  function automaticFailure(error: any, phase: 'apply' | 'readback') {
-    return { phase, ...(typeof error?.code === 'string' ? { code: String(redactAssistant(error.code)).slice(0, 120) } : {}),
-      message: String(redactAssistant(error?.message ?? String(error))).slice(0, 1000) }
-  }
-  async function resumeAutomaticSave(id: string, signal: AbortSignal, observed?: any) {
-    signal.throwIfAborted()
-    const saved = (await inspect(id)).state.automatic_save
-    if (!saved || !['running', 'unknown'].includes(saved.state)) return undefined
-    let checked, failure = saved.failure
-    try {
-      checked = observed ? checkAutomaticRead(saved, observed) : await readAutomaticSave(saved, signal)
-      if (!checked.matches && !failure) failure = automaticFailure(checked.receipt.error ?? { code: 'readback_mismatch', message: '回读内容与预览摘要不一致' }, 'readback')
-    } catch (error) { signal.throwIfAborted(); failure ??= automaticFailure(error, 'readback') }
-    signal.throwIfAborted()
-    const state = checked?.matches ? 'completed' : 'unknown'
-    if (state !== saved.state || JSON.stringify(failure) !== JSON.stringify(saved.failure)) await record(id, { ...saved, state, ...(failure ? { failure } : {}) })
-    if (checked?.matches) services.notify(['agents', 'evaluation', 'catalog', 'assistant'], [id])
-    return wireValue({ kind: 'platform-operation', domain: 'agents', action: saved.action, state,
-      result: checked?.matches ? checked.receipt : { ok: false, error: { code: 'save_unknown', message: '上一批保存结果尚未核实，请查看目标记录后继续；平台没有重复保存。' } } })
-  }
-  async function recoverBeforeAutomaticPreview(id: string, action: string, signal: AbortSignal) {
-    const state = (await inspect(id, signal)).state, saved = state.automatic_save
-    const recovered = await resumeAutomaticSave(id, signal)
-    if (!recovered) return undefined
-    if (recovered.state !== 'completed') return { ...recovered, result: { ok: false, error: {
-      code: 'save_unknown', message: '上一批保存结果尚未核实，本次预览尚未执行；请先核对原目标，平台没有重复保存。', target: saved!.target,
-    } } }
-    const sameTarget = action === 'datasets/preview' && saved!.action === 'datasets/apply'
-      ? recovered.result.value?.dataset?.run_id === state.task_context.run_id
-      : action === 'features/preview' && saved!.action === 'features/apply'
-        && saved!.target.experiment_id === state.task_context.experiment_id
-        && (!saved!.target.agent_id || saved!.target.agent_id === state.task_context.agent_id)
-    return sameTarget ? recovered : undefined
-  }
-  async function recoverAutomaticRead(id: string, action: string, input: MapValue, receipt: any, signal: AbortSignal) {
-    if (!receipt.ok || !['detail', 'datasets/read', 'datasets/list'].includes(action)) return receipt
-    return locked(id, async () => {
-      const saved = (await inspect(id, signal)).state.automatic_save
-      if (!saved || !['running', 'unknown'].includes(saved.state)) return receipt
-      if (saved.action === 'features/apply' && (action !== 'detail' || input.experiment_id !== saved.target.experiment_id)) return receipt
-      const target = await automaticSaveTarget(saved, signal)
-      const direct = saved.action === 'features/apply' && action === 'detail'
-        && input.experiment_id === target.experiment_id && input.agent_id === target.agent_id
-        || saved.action === 'datasets/apply' && action === 'datasets/read' && input.dataset_id === target.dataset_id
-      const listed = saved.action === 'datasets/apply' && action === 'datasets/list'
-        && receipt.value?.datasets?.some((item: any) => item.id === target.dataset_id && (!input.run_id || item.run_id === input.run_id))
-      if (!direct && !listed) return receipt
-      const recovered = await resumeAutomaticSave(id, signal, direct ? receipt : undefined)
-      return recovered ? { ...receipt, value: { ...receipt.value, automatic_save: { action: saved.action, state: recovered.state } } } : receipt
-    })
-  }
-  async function saveAutomaticPreview(id: string, action: string, preview: MapValue, signal: AbortSignal) {
-    return locked(id, async () => {
-      const recovered = await recoverBeforeAutomaticPreview(id, action, signal)
-      if (recovered) return recovered
-      const state = (await inspect(id)).state
-      const dataset = action === 'datasets/preview'
-      const target = dataset ? { dataset_id: /^evolution\/datasets\/(decision-dataset-[a-f0-9-]+)\.json$/.exec(preview.file ?? '')?.[1] }
-        : { agent_id: state.task_context.agent_id, experiment_id: state.task_context.experiment_id }
-      if (dataset && (!target.dataset_id || preview.run_id !== state.task_context.run_id) || !dataset && (preview.experiment_id !== target.experiment_id || typeof target.agent_id !== 'string' || !target.agent_id)) throw new Error('保存预览缺少固定目标，未执行写入')
-      const expected = dataset ? preview.records : preview.features
-      if (!Array.isArray(expected)) throw new Error('保存预览缺少可核对的内容，未执行写入')
-      const saved = { kind: 'automatic-save', owner_session_id: id, action: dataset ? 'datasets/apply' : 'features/apply',
-        target, expected_sha256: automaticContentHash(dataset ? 'datasets/apply' : 'features/apply', expected), state: 'running' }
-      signal.throwIfAborted()
-      await record(id, saved)
-      let applied: any
-      let phase: 'apply' | 'readback' = 'apply'
-      try {
-        applied = await dispatch('agents', saved.action, { preview_id: preview.preview_id, confirmed: true, ...(dataset ? { assistant_session_id: id } : {}) }, signal)
-        if (receiptFailed(applied)) {
-          await record(id, { ...saved, state: 'failed', failure: automaticFailure(applied.error ?? { message: '保存接口返回失败' }, 'apply') })
-          return wireValue({ kind: 'platform-operation', domain: 'agents', action: saved.action, state: 'failed', result: applied })
-        }
-        if (!receiptFailed(applied)) {
-          phase = 'readback'
-          const checked = await readAutomaticSave(saved, signal)
-          if (checked.matches) {
-            await record(id, { ...saved, state: 'completed' })
-            services.notify(['agents', 'evaluation', 'catalog', 'assistant'], [id])
-            return wireValue({ kind: 'platform-operation', domain: 'agents', action: saved.action, state: 'completed', result: checked.receipt, auto_saved: true })
-          }
-        }
-      } catch (error) {
-        await record(id, { ...saved, state: 'unknown', failure: automaticFailure(error, phase) })
-      }
-      const checkedSave = await resumeAutomaticSave(id, signal)
-      if (checkedSave?.state === 'completed') return checkedSave
-      return checkedSave
-    })
-  }
-  async function confirm(id: string, proposalId: string, signal: AbortSignal) {
-    const { state } = await inspect(id, signal)
-    const proposal = state.proposals.find((item: any) => item.id === proposalId)
+
+  private async confirm(id: string, proposalId: string, signal: AbortSignal) {
+    const { state } = await this.inspect(id, signal)
+    const proposal = state.proposals.find(item => item.id === proposalId)
     if (!proposal) throw new Error('提案不存在，请重新生成预览')
     if (proposal.owner_session_id !== id) throw new Error('提案只能由发起它的原会话确认')
-    if (proposal.state !== 'awaiting_confirmation') {
-      if (!services.sessionEvents) throw new Error('当前服务无法读取原生会话历史，不能返回完整操作回执；未重复执行操作。')
-      const events = await services.sessionEvents(id, signal)
-      let receipt: MapValue | undefined
-      for (const event of events) {
-        const entry = pluginRecordOf(event as Parameters<typeof pluginRecordOf>[0])
-        if (entry?.type !== recordType) continue
-        const data = entry.data as MapValue
-        if (data.id !== proposalId) continue
-        if (data.kind === 'proposal' && (data.owner_session_id ? data.owner_session_id === id : entry.seq >= state.inherited_event_count)) receipt = { ...data, owner_session_id: id }
-        if (data.kind === 'settlement' && receipt) receipt = { ...receipt, ...data }
-      }
-      if (!receipt) throw new Error('原生会话历史中未找到此操作的完整记录，请核对会话；未重复执行操作。')
-      return receipt
-    }
-    if (!Object.hasOwn(actions, proposal.domain) || !actions[proposal.domain as Domain].includes(proposal.action)) throw new Error('该历史操作已停用，请通过当前平台工具继续办理')
-    assertNoCredentials(proposal.domain, proposal.action, proposal.input)
-    if (proposal.domain === 'mcp' && (proposal.action === 'callPublishedComposition' || proposal.action === 'callTool' && proposal.input.serverId === COMPOSITION_SERVICE_ID)
-      && (!proposal.input.compositionId || !proposal.input.versionId)) throw new Error('旧提案缺少固定组合版本，请重新生成预览')
-    if (proposal.domain === 'instances' && ['run', 'batch'].includes(proposal.action)) {
-      const items = proposal.action === 'batch' ? proposal.input.items : [proposal.input]
-      if (!Array.isArray(items) || items.some((item: any) => ['create', 'start', 'restart', 'reload'].includes(item?.operation) && !item.expected_model_policy_hash)) {
-        throw new Error('旧实例提案缺少模型设置核对结果，请重新生成提案')
-      }
-    }
-    const settlement = { ...await runOperation(id, proposal, signal, state), continuation: 'requires_user_message' }
-    await record(id, settlement)
+    if (proposal.state !== 'awaiting_confirmation') return this.readRecordedOperation(id, proposalId, state.inherited_event_count, signal)
+    validateConfirmedOperation(proposal)
+    const settlement = { ...await this.runOperation(id, proposal, signal), continuation: 'requires_user_message' }
+    await this.record(id, settlement)
     return settlement
   }
-  async function runOperation(id: string, proposal: MapValue, operationSignal: AbortSignal, state: AssistantState) {
+
+  private async readRecordedOperation(id: string, proposalId: string, inherited: number, signal: AbortSignal) {
+    if (!this.services.sessionEvents) throw new Error('当前服务无法读取原生会话历史，不能返回完整操作回执；未重复执行操作。')
+    const events = await this.services.sessionEvents(id, signal)
+    let receipt: MapValue | undefined
+    for (const event of events) {
+      const entry = pluginRecordOf(event as Parameters<typeof pluginRecordOf>[0])
+      if (entry?.type !== recordType) continue
+      const data = entry.data as MapValue
+      if (data.id !== proposalId) continue
+      if (data.kind === 'proposal' && (data.owner_session_id ? data.owner_session_id === id : entry.seq >= inherited)) receipt = { ...data, owner_session_id: id }
+      if (data.kind === 'settlement' && receipt) receipt = { ...receipt, ...data }
+    }
+    if (!receipt) throw new Error('原生会话历史中未找到此操作的完整记录，请核对会话；未重复执行操作。')
+    return receipt
+  }
+
+  private async runOperation(id: string, proposal: MapValue, operationSignal: AbortSignal) {
     const proposalId = proposal.id
-    if (busy.has(proposalId)) throw new Error('该操作正在执行，请等待回执')
-    busy.add(proposalId)
+    if (this.busy.has(proposalId)) throw new Error('该操作正在执行，请等待回执')
+    this.busy.add(proposalId)
     let started = false
     try {
-      await record(id, { ...proposal, kind: proposal.state === 'running' ? 'proposal' : 'settlement', state: 'running' })
+      await this.record(id, { ...proposal, kind: proposal.state === 'running' ? 'proposal' : 'settlement', state: 'running' })
       operationSignal.throwIfAborted()
       started = true
-      const operationInput = proposal.domain === 'agents' && proposal.action === 'compute-variants/identity-apply'
-        || proposal.domain === 'mcp' && proposal.action === 'control/saveConfiguration'
-        ? proposal.input : { ...proposal.input, confirmed: true }
-      let receipt = await dispatch(proposal.domain, proposal.action, operationInput, operationSignal)
-      if (proposal.domain === 'instances' && ['create', 'start', 'restart', 'reload'].includes(proposal.input.operation)
-        && receipt.ok && proposal.input.business_control === true) {
-        const entry = await dispatch('instances', 'url', { name: proposal.input.name }, operationSignal)
-        receipt = entry.ok && typeof entry.value?.url === 'string'
-          ? { ...receipt, value: { ...(receipt.value ?? {}), entry_url: entry.value.url } }
-          : { ...receipt, value: { ...(receipt.value ?? {}), entry_url_error: entry.ok === false ? entry.error.message : '统一网关入口未返回' } }
-      }
-      const successful = !receiptFailed(receipt)
-      const settlement = { ...proposal, kind: 'settlement', state: successful ? 'completed' : 'failed', result: redactAssistant(receipt) }
-      await record(id, settlement)
+      const receipt = await this.dispatch(proposal.domain, proposal.action, confirmedOperationInput(proposal), operationSignal)
+      const checked = await this.withInstanceEntry(proposal, receipt, operationSignal)
+      const settlement = { ...proposal, kind: 'settlement', state: receiptFailed(checked) ? 'failed' : 'completed', result: redactAssistant(checked) }
+      await this.record(id, settlement)
       return settlement
     } catch (error) {
-      const settlement = { ...proposal, kind: 'settlement', state: started ? 'unknown' : operationSignal.aborted ? 'cancelled' : 'failed', error: started ? '未收到完整操作回执，请核对实际状态后继续。' : operationSignal.aborted ? '操作已取消，尚未执行。' : String(redactAssistant(error instanceof Error ? error.message : error)) }
-      await record(id, settlement)
+      const settlement = { ...proposal, kind: 'settlement', ...operationFailure(error, started, operationSignal.aborted) }
+      await this.record(id, settlement)
       return settlement
-    } finally { busy.delete(proposalId); services.notify([proposal.domain, 'catalog', 'assistant'], [id]) }
+    } finally {
+      this.busy.delete(proposalId)
+      this.services.notify([proposal.domain, 'catalog', 'assistant'], [id])
+    }
   }
-  async function prepareSession(repositoryId: unknown) {
+
+  private async withInstanceEntry(proposal: MapValue, receipt: any, signal: AbortSignal) {
+    if (proposal.domain !== 'instances' || !instanceStartActions.has(proposal.input.operation)
+      || !receipt.ok || proposal.input.business_control !== true) return receipt
+    const entry = await this.dispatch('instances', 'url', { name: proposal.input.name }, signal)
+    if (entry.ok && typeof entry.value?.url === 'string') return { ...receipt, value: { ...receipt.value, entry_url: entry.value.url } }
+    return { ...receipt, value: { ...receipt.value, entry_url_error: entry.ok === false ? entry.error.message : '统一网关入口未返回' } }
+  }
+
+  private requireSessionOwner(state: AssistantState) {
+    const { user } = this.authority.current()
+    if (state.actor_id !== user) throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
+  }
+
+  private async bindNewSessionOwner(id: string, user: string) {
+    await this.locked(id, async () => {
+      const { session, state } = await this.inspect(id)
+      requireWritableManagementCwd(this.root, session.header.cwd)
+      if (state.actor_id && state.actor_id !== user) throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
+      if (!state.actor_id) await this.record(id, { kind: 'actor-binding', owner_session_id: id, actor_id: user })
+    })
+  }
+
+  private async prepareSession(repositoryId: unknown) {
+    const { user } = this.authority.current()
     if (repositoryId !== undefined && typeof repositoryId !== 'string') throw new Error('repository_id 必须是已登记仓库 ID')
-    const repository = resolveRepository(root, repositoryId)
-    const workspaceRoot = resolveRepository(root).workspace
-    const id = (await services.controller.create({ cwd: workspaceRoot, agentPreset: 'standard' })).sessionId
-    const { session } = await inspect(id)
+    const repository = resolveRepository(this.root, repositoryId)
+    const workspaceRoot = resolveRepository(this.root).workspace
+    const id = (await this.services.controller.create({ cwd: workspaceRoot, agentPreset: 'standard' })).sessionId
+    const { session } = await this.inspect(id)
     if (session.header.cwd !== workspaceRoot) throw new Error('原生会话工作目录与平台绑定工作区不一致')
-    await record(id, { kind: 'workspace' })
-    await record(id, { kind: 'repository', repository })
+    await this.record(id, { kind: 'workspace' })
+    await this.record(id, { kind: 'repository', repository })
+    await this.bindNewSessionOwner(id, user)
     return { session_id: id, repository }
   }
-  const handler: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
-    try {
-      const body = object(payload ?? {})
-      if (body.cwd !== undefined || body.workspace_id !== undefined) throw new Error('请使用已登记 repository_id，不接受客户端 cwd 或 workspace_id')
-      if (endpoint === 'repositories') return result(true, listRepositories(root)) as any
-      if (endpoint === 'prepare-session') return result(true, await prepareSession(body.repository_id)) as any
-      if (endpoint === 'configuration') return result(true, await assistantConfiguration(root, services.skills, object(body.context ?? {}), undefined, signal)) as any
-      if (endpoint === 'variant-generation/status' || endpoint === 'variant-generation/recover') {
-        if (peer?.principal.kind !== 'owner' || body.session_id !== undefined) throw new Error('恢复变体生成请求需要平台管理身份和原请求编号')
-        if (endpoint === 'variant-generation/status') return result(true, compute(peer, signal).recoveryStatus(body)) as any
-        const recovered = await compute(peer, signal).recoverRegistration(body, signal)
-        services.notify(['agents', 'catalog'])
-        return result(true, recovered) as any
-      }
-      if (endpoint === 'session') {
-        let id = typeof body.session_id === 'string' ? body.session_id : ''
-        let taskContext: MapValue = {}
-        if (id) {
-          const { state, session } = await inspect(id, signal)
-          if (body.repository_id !== undefined) {
-            if (state.repository && state.repository.id !== body.repository_id) throw new Error('已有会话不能切换目标仓库，请新建任务')
-            if (!state.repository) {
-              const repository = resolveRepository(root, body.repository_id)
-              if (session.header.cwd !== resolveRepository(root).workspace && repository.workspace !== session.header.cwd
-                && !(repository.id === 'data' && workspaceOwnsCwd(root, session.header.cwd))) throw new Error('已有会话工作目录与平台工作区不一致')
-              await record(id, { kind: 'repository', repository })
-            }
-          }
-          if (!state.repository && body.repository_id === undefined) {
-            if (workspaceOwnsCwd(root, session.header.cwd)) await record(id, { kind: 'repository', repository: resolveRepository(root, 'data') })
-            else if (session.header.cwd === resolveRepository(root).workspace) await record(id, { kind: 'repository', repository: resolveRepository(root) })
-          }
-          taskContext = state.task_context
-        }
-        else {
-          id = (await prepareSession(body.repository_id)).session_id
-        }
-        const requestId = body.request_id === undefined ? randomUUID() : body.request_id
-        if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(requestId)) throw new Error('任务提交标识无效')
-        return await locked(`submission:${id}`, async () => {
-          const { state } = await inspect(id, signal)
-          const previous = state.submissions?.[requestId]
-          const repository = state.repository ?? resolveRepository(root)
-          const requested = object(body.context ?? taskContext)
-          let context = requested
-          if (!previous && body.task && requested.workflow === 'compute-variants' && requested.generation_intent === 'implement') {
-            const generation = variantGenerationInput(requested, requestId)
-            const prepared = await compute(peer, signal).prepareGeneration(generation, id)
-            context = { ...requested, request_id: requestId, variant_request_id: prepared.request_id, variant_id: prepared.variant_id,
-              variant_source_id: prepared.working_source_id, variant_source_path: prepared.source_path, parent_source_id: prepared.parent_source_id }
-          }
-          const frozenContext = previous?.frozen_context ?? freezeTaskContext(context, repository, taskContext)
-          const fingerprint = createHash('sha256').update(JSON.stringify({ task: body.task ?? null, context: frozenContext })).digest('hex')
-          if (previous && previous.fingerprint !== fingerprint) throw new Error('同一任务提交标识的内容已改变，未重复投递')
-          if (previous?.state === 'accepted') return result(true, { session_id: id, request_id: requestId, operation_id: previous.operation_id ?? requestId, context_id: previous.context_id ?? frozenContext.context_id, accepted: true }) as any
-          if (!previous) {
-            if (body.context || Object.keys(taskContext).length === 0) await record(id, { kind: 'context', context: redactAssistant(frozenContext) })
-            if (body.task) await record(id, { kind: 'task', task: String(body.task), context: redactAssistant(frozenContext) })
-            await record(id, { kind: 'submission', owner_session_id: id, request_id: requestId, operation_id: requestId, context_id: frozenContext.context_id, frozen_context: redactAssistant(frozenContext), fingerprint, state: 'pending' })
-          }
-          try {
-            if (body.task) {
-              await inspect(id, signal)
-              const notice = sourceNotice(repository.id)
-              const promptContext = frozenContext.variant_request_id ? frozenContext : normalizeManagementContext(object(body.context ?? {}))
-              await services.controller.prompt({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text: String(body.task) }, ...(notice ? [{ type: 'text', text: notice }] : []), ...(body.context ? [{ type: 'text', text: `平台任务上下文：${JSON.stringify(redactAssistant(promptContext))}` }] : [])] }, signal)
-            }
-            await record(id, { kind: 'submission', owner_session_id: id, request_id: requestId, operation_id: previous?.operation_id ?? requestId, context_id: frozenContext.context_id, frozen_context: redactAssistant(frozenContext), fingerprint, state: 'accepted' })
-          } catch (error) {
-            await record(id, { kind: 'submission', owner_session_id: id, request_id: requestId, fingerprint, state: 'unknown' })
-            throw error
-          }
-          return result(true, { session_id: id, request_id: requestId, operation_id: previous?.operation_id ?? requestId, context_id: frozenContext.context_id, accepted: true }) as any
-        })
-      }
-      const id = String(body.session_id ?? '')
-      const { session, state, agent, observedEvents } = await inspect(id, signal, endpoint === 'status')
-      if (endpoint === 'context') {
-        const frozen = freezeTaskContext(object(body.context), state.repository, state.task_context)
-        await record(id, { kind: 'context', context: redactAssistant(frozen) })
-        return result(true, { session_id: id, context_id: frozen.context_id, workspace_id: frozen.workspace_id, ...(frozen.repository_id ? { repository_id: frozen.repository_id } : {}) }) as any
-      }
-      if (endpoint === 'status') {
-        let submission = typeof body.request_id === 'string' ? state.submissions?.[body.request_id] ?? { request_id: body.request_id, state: 'not_received' } : undefined
-        if (submission && submission.state !== 'accepted') {
-          const matches = (message: any) => message?.source?.kind === 'user' && message.source.rpcId === body.request_id
-          const accepted = [...(agent?.inbox?.nextTurn ?? []), ...(agent?.inbox?.nextStep ?? [])].some(matches)
-            || (observedEvents ?? session.snapshotEvents()).some(event => event.type === 'user/message' && matches(event.data))
-          if (accepted) submission = { ...submission, state: 'accepted' }
-          else if (submission.state === 'pending') submission = { ...submission, state: 'unknown' }
-        }
-        return result(true, { ...state, ...(submission ? { submission } : {}), current_repository_source: currentRepositorySource(root, state.repository?.id === 'data' ? 'data' : 'business-agents'), historical_repository: state.repository ?? null, workspace: { ...workspaceIdentity(root), session_cwd: session.header.cwd }, business_workspace: assistantWorkspaceScope(root),
-          proposals: state.proposals.map(proposal => proposal.state === 'running' && !busy.has(proposal.id)
-            ? { ...proposal, state: 'unknown', error: '原进程已中断，未收到完整回执，请核对实际状态。' } : proposal),
-          running: services.running ? services.running(id) : state.running }) as any
-      }
-      if (endpoint === 'cancel') {
-        const receipt = await services.controller.cancel({ sessionId: id })
-        await Promise.all(state.proposals.filter(proposal => proposal.state === 'awaiting_confirmation' && !busy.has(proposal.id)).map(proposal => record(id, { ...proposal, kind: 'settlement', state: 'cancelled', error: '会话已取消，未执行此操作。' })))
-        return result(true, receipt) as any
-      }
-      if (endpoint === 'confirm') return result(true, await confirm(id, String(body.proposal_id ?? ''), signal)) as any
-      if (endpoint === 'reject') {
-        const proposal = state.proposals.find(item => item.id === body.proposal_id)
-        if (!proposal || proposal.owner_session_id !== id) throw new Error('提案不存在或不属于当前会话')
-        if (proposal.state !== 'awaiting_confirmation' || busy.has(proposal.id)) throw new Error('操作已开始或已结算，不能作为未执行提案取消')
-        busy.add(proposal.id)
-        try {
-          await record(id, { ...proposal, kind: 'settlement', state: 'cancelled', error: '用户选择暂不执行，未实施此操作。' })
-        } finally { busy.delete(proposal.id) }
-        return result(true, { state: 'cancelled', proposal_id: proposal.id }) as any
-      }
-      throw new Error('未知的助手操作')
-    } catch (error) { return result(false, error) as any }
+
+  readonly handler: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
+    try { return await this.authority.runRequest(peer, () => this.handleAuthenticatedRequest(endpoint, payload, signal, peer)) as any }
+    catch (error) { return result(false, error) as any }
   }
-  function registerTools(registry: { register(tool: any): any }) {
+
+  private async ownedTaskRepository(id: string, cwd: string | undefined, selected: unknown, existing?: MapValue) {
+    if (existing) {
+      if (selected !== undefined && existing.id !== selected) throw new Error('已有会话不能切换目标仓库，请新建任务')
+      return existing
+    }
+    if (selected !== undefined && typeof selected !== 'string') throw new Error('repository_id 必须是已登记仓库 ID')
+    if (!cwd) throw new Error('已有会话缺少已登记的工作目录')
+    const manager = resolveRepository(this.root)
+    const inData = workspaceOwnsCwd(this.root, cwd)
+    const repository = selected === undefined ? (inData ? resolveRepository(this.root, 'data') : manager) : resolveRepository(this.root, selected)
+    if (cwd !== manager.workspace && cwd !== repository.workspace && !(repository.id === 'data' && inData)) {
+      throw new Error('已有会话工作目录与平台工作区不一致')
+    }
+    await this.record(id, { kind: 'repository', repository })
+    return repository
+  }
+
+  private async planTaskContext(requested: MapValue, requestId: string, id: string, peer: Peer, signal: AbortSignal) {
+    if (requested.workflow !== 'compute-variants' || requested.generation_intent !== 'implement') return requested
+    const generation = variantGenerationInput(requested, requestId)
+    const prepared = await this.compute(peer, signal).prepareGeneration(generation, id)
+    return { ...requested, request_id: requestId, variant_request_id: prepared.request_id, variant_id: prepared.variant_id,
+      variant_source_id: prepared.working_source_id, variant_source_path: prepared.source_path, parent_source_id: prepared.parent_source_id }
+  }
+
+  private async sendTaskInput(id: string, body: MapValue, submission: MapValue, priorNativeId: string | undefined, repositoryId: string, signal: AbortSignal) {
+    const { session, state } = await this.inspect(id, signal)
+    if (state.task_context.context_id !== submission.context_id) {
+      if (priorNativeId && nativePromptWasAccepted(session.snapshotEvents(), priorNativeId)) return
+      throw new Error('该任务已被后续任务替代，未重新递交')
+    }
+    const context = submission.frozen_context
+    const notice = this.sourceNotice(repositoryId)
+    const promptContext = context.variant_request_id ? context : normalizeManagementContext(object(body.context ?? {}))
+    const content = [
+      { type: 'text', text: String(body.task) },
+      ...(notice ? [{ type: 'text', text: notice }] : []),
+      ...(body.context ? [{ type: 'text', text: `平台任务上下文：${JSON.stringify(redactAssistant(promptContext))}` }] : []),
+    ]
+    await this.delegatePrompt(session, submission.context_id, priorNativeId, async nativeRequestId => {
+      await this.record(id, { ...submission, native_request_id: nativeRequestId, state: 'pending' })
+      signal.throwIfAborted()
+      await this.services.controller.prompt({ sessionId: id, requestId: nativeRequestId, mode: 'queue', content }, signal)
+    })
+  }
+
+  private async submitTask(body: MapValue, signal: AbortSignal, peer: Peer) {
+    const requestId = body.request_id === undefined ? randomUUID() : body.request_id
+    if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(requestId)) throw new Error('任务提交标识无效')
+    const id = typeof body.session_id === 'string' && body.session_id || (await this.prepareSession(body.repository_id)).session_id
+    return this.locked(`submission:${id}`, async () => {
+      const { state, session } = await this.inspect(id, signal, true)
+      this.requireSessionOwner(state)
+      requireWritableManagementCwd(this.root, session.header.cwd)
+      const repository = await this.ownedTaskRepository(id, session.header.cwd, body.repository_id, state.repository)
+      const previous = submittedRequest(state, requestId)
+      const requested = object(body.context ?? state.task_context)
+      const context = !previous && body.task ? await this.planTaskContext(requested, requestId, id, peer, signal) : requested
+      const frozenContext = previous?.frozen_context ?? this.freezeTaskContext(context, repository, state.task_context)
+      const fingerprint = createHash('sha256').update(JSON.stringify({ task: body.task ?? null, context: frozenContext })).digest('hex')
+      const intent = createHash('sha256').update(JSON.stringify({ task: body.task ?? null, context: body.context, repository: repository.id })).digest('hex')
+      if (previous && (previous.fingerprint !== fingerprint || previous.intent && previous.intent !== intent)) {
+        throw new Error('同一任务提交标识的内容已改变，未重复投递')
+      }
+      const receipt = { session_id: id, request_id: requestId, operation_id: previous?.operation_id ?? requestId,
+        context_id: previous?.context_id ?? frozenContext.context_id, accepted: true }
+      if (previous?.state === 'accepted') return result(true, receipt) as any
+      const submission = { kind: 'submission', owner_session_id: id, request_id: requestId, operation_id: receipt.operation_id,
+        context_id: frozenContext.context_id, frozen_context: redactAssistant(frozenContext), fingerprint, intent }
+      if (!previous) {
+        if (body.context || Object.keys(state.task_context).length === 0) await this.record(id, { kind: 'context', context: submission.frozen_context })
+        if (body.task) await this.record(id, { kind: 'task', task: String(body.task), context: submission.frozen_context })
+        await this.record(id, { ...submission, state: 'pending' })
+      }
+      try {
+        if (body.task) {
+          const priorNativeId = previous?.native_request_id ?? (previous?.state === 'unknown' ? requestId : undefined)
+          await this.sendTaskInput(id, body, submission, priorNativeId, repository.id, signal)
+        }
+        await this.record(id, { ...submission, state: 'accepted' })
+      } catch (error) {
+        await this.record(id, { ...submission, state: 'unknown' })
+        throw error
+      }
+      return result(true, receipt) as any
+    })
+  }
+
+  private sessionStatus(id: string, body: MapValue, session: Session, state: AssistantState, observedEvents?: readonly any[]) {
+    const requestId = typeof body.request_id === 'string' ? body.request_id : undefined
+    let submission = requestId ? submittedRequest(state, requestId) : undefined
+    if (requestId && submission && submission.state !== 'accepted') {
+      const nativeId = submission.native_request_id ?? requestId
+      const accepted = nativePromptWasAccepted(observedEvents ?? session.snapshotEvents(), nativeId)
+      if (accepted) submission = { ...submission, state: 'accepted' }
+      else if (submission.state === 'pending') submission = { ...submission, state: 'unknown' }
+    }
+    if (requestId && !submission) submission = { request_id: requestId, state: 'not_received' }
+    const development = state.composition_development?.task_id === state.task_context.context_id?.slice(4) ? state.composition_development : undefined
+    return result(true, { ...state, composition_development: development, ...(submission ? { submission } : {}), current_repository_source: currentRepositorySource(this.root, state.repository?.id === 'data' ? 'data' : 'business-agents'), historical_repository: state.repository ?? null, workspace: { ...workspaceIdentity(this.root), session_cwd: session.header.cwd }, business_workspace: assistantWorkspaceScope(this.root),
+      proposals: state.proposals.map(proposal => proposal.state === 'running' && !this.busy.has(proposal.id)
+        ? { ...proposal, state: 'unknown', error: '原进程已中断，未收到完整回执，请核对实际状态。' } : proposal),
+      running: this.services.running ? this.services.running(id) : state.running }) as any
+  }
+
+  private async freezeSessionContext(id: string, body: MapValue, state: AssistantState) {
+    const frozen = this.freezeTaskContext(object(body.context), state.repository, state.task_context)
+    await this.record(id, { kind: 'context', context: redactAssistant(frozen) })
+    return result(true, {
+      session_id: id, context_id: frozen.context_id, workspace_id: frozen.workspace_id,
+      ...(frozen.repository_id ? { repository_id: frozen.repository_id } : {}),
+    }) as any
+  }
+
+  private async cancelSession(id: string, state: AssistantState, events: readonly SessionEvent[]) {
+    const receipt = await this.services.controller.cancel({ sessionId: id })
+    this.authority.revokeTurn(id, events)
+    const pending = state.proposals.filter(proposal => proposal.state === 'awaiting_confirmation' && !this.busy.has(proposal.id))
+    await Promise.all(pending.map(proposal => this.record(id, {
+      ...proposal, kind: 'settlement', state: 'cancelled', error: '会话已取消，未执行此操作。',
+    })))
+    return result(true, receipt) as any
+  }
+
+  private async rejectProposal(id: string, state: AssistantState, proposalId: unknown) {
+    const proposal = state.proposals.find(item => item.id === proposalId)
+    if (!proposal || proposal.owner_session_id !== id) throw new Error('提案不存在或不属于当前会话')
+    if (proposal.state !== 'awaiting_confirmation' || this.busy.has(proposal.id)) throw new Error('操作已开始或已结算，不能作为未执行提案取消')
+    this.busy.add(proposal.id)
+    try {
+      await this.record(id, { ...proposal, kind: 'settlement', state: 'cancelled', error: '用户选择暂不执行，未实施此操作。' })
+    } finally { this.busy.delete(proposal.id) }
+    return result(true, { state: 'cancelled', proposal_id: proposal.id }) as any
+  }
+
+  private async handleSessionRequest(endpoint: string, body: MapValue, signal: AbortSignal) {
+    const id = String(body.session_id ?? '')
+    const { session, state, observedEvents } = await this.inspect(id, signal, true)
+    if (endpoint !== 'status' || !this.sessionReadAccess(session.header.cwd, state)) this.requireSessionOwner(state)
+    if (endpoint !== 'status') requireWritableManagementCwd(this.root, session.header.cwd)
+    switch (endpoint) {
+      case 'context': return this.freezeSessionContext(id, body, state)
+      case 'status': return this.sessionStatus(id, body, session, state, observedEvents)
+      case 'cancel': return this.cancelSession(id, state, observedEvents ?? session.snapshotEvents())
+      case 'confirm': return result(true, await this.confirm(id, String(body.proposal_id ?? ''), signal)) as any
+      case 'composition-development/apply': return result(true, await this.applyDevelopment(id, body, signal)) as any
+      case 'reject': return this.rejectProposal(id, state, body.proposal_id)
+      default: throw new Error('未知的助手操作')
+    }
+  }
+
+  private async handleVariantRecovery(endpoint: string, body: MapValue, signal: AbortSignal, peer: Peer) {
+    if (peer?.principal.kind !== 'owner' || body.session_id !== undefined) throw new Error('恢复变体生成请求需要平台管理身份和原请求编号')
+    if (endpoint === 'variant-generation/status') return result(true, await this.compute(peer, signal).recoveryStatus(body)) as any
+    const recovered = await this.compute(peer, signal).recoverRegistration(body, signal)
+    this.services.notify(['agents', 'catalog'])
+    return result(true, recovered) as any
+  }
+
+  private async handleAuthenticatedRequest(endpoint: string, payload: unknown, signal: AbortSignal, peer: Peer) {
+    const operationSignal = AbortSignal.any([signal, peer.signal])
+    const body = object(payload ?? {})
+    if (body.cwd !== undefined || body.workspace_id !== undefined) throw new Error('请使用已登记 repository_id，不接受客户端 cwd 或 workspace_id')
+    switch (endpoint) {
+      case 'repositories': return result(true, listRepositories(this.root)) as any
+      case 'repository-sync/preview':
+      case 'repository-sync/apply': return result(true, await this.synchronizeRepository(endpoint, body, operationSignal)) as any
+      case 'prepare-session': return result(true, await this.prepareSession(body.repository_id)) as any
+      case 'configuration': return result(true, await assistantConfiguration(this.root, this.services.skills, object(body.context ?? {}), undefined, operationSignal)) as any
+      case 'variant-generation/status':
+      case 'variant-generation/recover': return this.handleVariantRecovery(endpoint, body, operationSignal, peer)
+      case 'session': return this.submitTask(body, operationSignal, peer)
+      default: return this.handleSessionRequest(endpoint, body, operationSignal)
+    }
+  }
+
+  private async synchronizeRepository(endpoint: string, body: MapValue, signal: AbortSignal) {
+    const { user } = this.authority.current()
+    if (endpoint === 'repository-sync/preview') {
+      if (typeof body.repository_id !== 'string') throw new Error('请选择已登记的同步仓库')
+      const prior = body.reuse_preview === true && this.repositorySync.latest(user, body.repository_id)
+      return prior || this.repositorySync.preview(user, body.repository_id, signal)
+    }
+    if (typeof body.confirmation !== 'string') throw new Error('请先核对同步预览')
+    const applied = await this.repositorySync.apply(user, body.confirmation, signal)
+    this.services.notify(['agents', 'catalog', 'assistant'])
+    return applied
+  }
+
+  private async describeToolContext(id: string, domain: Domain, state: AssistantState, signal: AbortSignal) {
+    const modelCatalog = domain === 'agents'
+      ? await assistantModelCatalog(() => this.platform('models/list', {}, signal, this.authority.current().peer), signal) : undefined
+    return wireValue({ ok: true, value: { workspace: workspaceIdentity(this.root), business_workspace: assistantWorkspaceScope(this.root), program_root: programRoot(), ...(state.repository ? { repository: state.repository } : {}), current_repository_source: currentRepositorySource(this.root, state.repository?.id === 'data' ? 'data' : 'business-agents'), historical_repository: state.repository ?? null, assistant: { session_id: id, model: state.model ?? null }, context: state.context, task_context: state.task_context,
+      ...(modelCatalog ? { model_catalog: modelCatalog } : {}), available_actions: actions[domain], next: state.task_context.skill === 'decision-sample-extraction' ? 'datasets/source 读取固定 Run 的来源目录与 extraction_contract' : 'describe(input.action=操作名)可读取单个动作的参数合同' } })
+  }
+
+  private validateVariantAction(domain: Domain, action: string, input: MapValue) {
+    if (domain !== 'agents') return
+    if (action.startsWith('compute-variants/') && input.human_confirmed !== undefined) {
+      throw new Error('人员复核只能在算力变体界面由用户完成，助手不得提供 human_confirmed')
+    }
+    const decisionFields = ['decision', 'variant_kind', 'end_confirmed', 'outcome', 'compute_variant_decision']
+    if (action === 'compute-variants/rename' && decisionFields.some(key => input[key] !== undefined)) {
+      throw new Error('变体改名只允许修改 variant_name，不能更改研究结论或 end 状态')
+    }
+  }
+
+  private async updateVariantDraft(id: string, action: string, requestId: string, input: MapValue, signal: AbortSignal) {
+    const target = this.compute(this.authority.current().peer, signal).generationStatus(requestId, id)
+    const source = action === 'edit/apply' ? input.source_id ?? input.experiment_id : input.experiment_id
+    if (target.status !== 'draft' || source !== target.working_source_id
+      || [input.source_id, input.experiment_id].some(value => value !== undefined && value !== target.working_source_id)) {
+      throw new Error('本任务只允许修改和构建已分配的变体草稿')
+    }
+    const receipt = await this.dispatch('agents', action, input, signal)
+    return toolOperationReceipt('agents', action, receipt)
+  }
+
+  private async handleVariantTool(id: string, domain: Domain, action: string, state: AssistantState, input: MapValue, signal: AbortSignal) {
+    this.validateVariantAction(domain, action, input)
+    if (domain === 'agents' && action === 'compute-variants/status') {
+      const value = this.compute(this.authority.current().peer, signal).generationStatus(input.request_id, id)
+      return wireValue({ kind: 'platform-operation', domain, action, state: 'completed', result: { ok: true, value } })
+    }
+    const variantTask = state.task_context.workflow === 'compute-variants' ? state.task_context : undefined
+    if (variantTask?.generation_intent === 'plan_only' && !readActions.has(action)) {
+      throw new Error('当前任务仅策划。生成变体请从智能体详情发起。')
+    }
+    if (domain !== 'agents') return
+    const requestId = variantTask?.variant_request_id
+    if (action === 'compute-variants/finalize') {
+      if (!requestId || input.request_id !== requestId) throw new Error('请使用当前已授权的生成请求')
+      const value = await this.compute(this.authority.current().peer, signal).finalizeGeneration(input, id, signal)
+      this.services.notify(['agents', 'catalog', 'assistant'], [id])
+      return wireValue({ kind: 'platform-operation', domain, action, state: 'completed', result: { ok: true, value } })
+    }
+    if (requestId && ['edit/apply', 'assets/build', 'assets/dependencies/prepare'].includes(action)) {
+      return this.updateVariantDraft(id, action, requestId, input, signal)
+    }
+  }
+
+  private async authorizeDatasetReview(id: string, input: MapValue, signal: AbortSignal) {
+    const current = await this.dispatch('agents', 'datasets/read', { dataset_id: input.dataset_id }, signal)
+    if (!current.ok) throw new Error('无法读取当前样本，请先重新读取批次后复核')
+    const dataset = current.value?.dataset, record = dataset?.records?.find((item: any) => item._meta?.id === input.record_id)
+    if (!record || !this.services.sessionEvents) throw new Error('当前样本或管理会话的输入阅读记录不可核对，未保存复核')
+    const events = await this.services.sessionEvents(id, signal)
+    const evidence = collectDecisionReviewInput(events, id, dataset, record)
+    if (!evidence) throw new Error('该会话尚未完整读取本题决策输入，未保存复核；请读取完整 state，或按 datasets/source 每片 read_input 续读至 complete:true 后重新核对答案')
+    input.assistant_input_evidence = evidence
+  }
+
+  private async authorizeFeedbackDraft(state: AssistantState, input: MapValue, signal: AbortSignal) {
+    const task = state.task_context
+    if (task.page !== 'evaluation' || task.tab !== 'feedback' || task.workflow === 'feedback-analysis'
+      || task.feedback_id !== input.feedback_id || typeof task.feedback_id !== 'string') {
+      throw new Error('请从该条评测反馈发起提炼任务')
+    }
+    return toolOperationReceipt('agents', 'feedback/draft-save', await this.dispatch('agents', 'feedback/draft-save', input, signal))
+  }
+
+  private async authorizeFeedbackEvidence(id: string, action: string, state: AssistantState, input: MapValue, signal: AbortSignal) {
+    if (['datasets/preview', 'datasets/review'].includes(action)) {
+      input.assistant_session_id = id
+      input.assistant_model = state.model ?? null
+      if (action === 'datasets/review') await this.authorizeDatasetReview(id, input, signal)
+    }
+    if (['features/preview', 'fusion/preview', 'fusion/prepare'].includes(action)) input.assistant_session_id = id
+    if (feedbackEvidenceActions.some(allowed => allowed === action)) {
+      if (typeof input.feedback_id !== 'string' || Object.keys(input).length !== 1) throw new Error('仅可按反馈编号读取已选证据')
+      const selected = state.task_context.feedback_id
+      if (typeof selected === 'string' && selected !== input.feedback_id) throw new Error('反馈编号与当前任务不一致')
+    }
+    if (action === 'feedback/draft-save') return this.authorizeFeedbackDraft(state, input, signal)
+  }
+
+
+  private async resolveToolOperation(id: string, domain: Domain, action: string, state: AssistantState, input: MapValue, signal: AbortSignal) {
+    if (!readActions.has(action)) return this.executeOperation(id, domain, action, input, signal)
+    const receipt = await this.dispatch(domain, action, input, signal)
+    if (domain !== 'agents') return toolOperationReceipt(domain, action, receipt)
+    const checked = await this.automaticSaves.recoverAutomaticRead(id, action, input, extractionReceipt(action, state, receipt), signal)
+    if (checked.ok && checked.value?.preview_id) return this.applyPreview(id, action, state, input, checked, signal)
+    return toolOperationReceipt(domain, action, checked)
+  }
+
+  private async applyPreview(id: string, action: string, state: AssistantState, input: MapValue, receipt: any, signal: AbortSignal) {
+    if (automaticWorkflow(state, action, input)) return this.automaticSaves.saveAutomaticPreview(id, action, receipt.value, signal)
+    const apply = previewCommitActions.get(action)
+    if (!apply || action === 'fusion/preview' && !receipt.value.plan_ready) return toolOperationReceipt('agents', action, receipt)
+    return this.executeOperation(id, 'agents', apply, { preview_id: receipt.value.preview_id,
+      ...(action === 'datasets/preview' && { assistant_session_id: id }) }, signal, receipt.value)
+  }
+
+  private async executeAuthorizedTool(id: string, domain: Domain, args: any, exec: any, state: AssistantState, signal: AbortSignal) {
+    const { action } = args
+    if (action === 'describe') return describeToolAction(domain, object(args.input).action)
+    if (action === 'context') return this.describeToolContext(id, domain, state, signal)
+    if (!actions[domain].includes(action)) throw new Error('未知的领域操作')
+    const input = { ...object(args.input) }
+    const specialized = await this.executeSpecializedTool(domain, action, input, exec, state, signal)
+    if (specialized !== undefined) return specialized
+    const scoped = domain === 'agents' ? scopedAgentToolInput(action, state, input) : input
+    const recovered = await this.recoverToolPreview(id, domain, action, state, scoped, signal)
+    if (recovered !== undefined) return recovered
+    const variant = await this.handleVariantTool(id, domain, action, state, scoped, signal)
+    if (variant !== undefined) return variant
+    if (domain === 'agents') {
+      const evidence = await this.authorizeFeedbackEvidence(id, action, state, scoped, signal)
+      if (evidence !== undefined) return evidence
+    }
+    return this.resolveToolOperation(id, domain, action, state, scoped, signal)
+  }
+
+  private async executeSpecializedTool(domain: Domain, action: string, input: MapValue, exec: any, state: AssistantState, signal: AbortSignal) {
+    if (domain === 'browser' && action === 'inspect') {
+      return inspectBrowserTool(this.services.browser, this.services.attachments, input, signal, this.authority.current().peer,
+        message => exec.deferContext(message))
+    }
+    if (domain === 'mcp' && compositionDevelopmentActions.has(action)) {
+      const value = await this.updateCompositionDevelopment(state.session_id, signal,
+        current => developComposition(this.root, current, action, signal, input.test_files))
+      return wireValue({ ok: true, value })
+    }
+    if (domain !== 'agents') return undefined
+    if (action === 'repositories/sync-preview') return this.previewTaskRepository(state, signal)
+    if (action === 'evidence/export') return this.exportResearchEvidence(state, input, signal)
+    if (action === 'documents/read') {
+      if (!this.services.readDocument) throw new Error('当前平台未装载文档读取服务')
+      return wireValue({ domain, action, ok: true, value: await this.services.readDocument(input, exec.agent, signal) })
+    }
+  }
+
+  private async updateCompositionDevelopment(id: string, signal: AbortSignal,
+    update: (state: AssistantState) => CompositionDevelopmentUpdate | Promise<CompositionDevelopmentUpdate>) {
+    return this.locked(`composition-development:${id}`, async () => {
+      const { state } = await this.inspect(id, signal, true)
+      this.requireSessionOwner(state)
+      const { value, record } = await update(state)
+      if (record) await this.record(id, record)
+      return value
+    })
+  }
+
+  private async applyDevelopment(id: string, body: MapValue, signal: AbortSignal) {
+    const value = await this.updateCompositionDevelopment(id, signal,
+      state => applyDevelopment(this.root, state, body.candidate_sha256, signal))
+    this.services.notify(['mcp', 'assistant'], [id])
+    return value
+  }
+
+  private async exportResearchEvidence(state: AssistantState, input: MapValue, signal: AbortSignal) {
+    const value = await exportTaskResearchEvidence(this.root, state, this.authority.current().user, input,
+      (feedbackId, active) => this.dispatch('agents', 'feedback/selected-trace', { feedback_id: feedbackId }, active), signal)
+    return wireValue({ ok: true, value })
+  }
+
+  private async previewTaskRepository(state: AssistantState, signal: AbortSignal) {
+    const repositoryId = state.repository?.id
+    if (repositoryId !== 'data' && repositoryId !== 'business-agents') throw new Error('请在任务开始前选择要同步的业务仓库')
+    const preview = await this.repositorySync.preview(this.authority.current().user, repositoryId, signal)
+    const { confirmation, ...visible } = preview
+    return toolOperationReceipt('agents', 'repositories/sync-preview', { ok: true, value: {
+      ...visible, ...(confirmation && { next: '请在目标仓库旁打开同步预览，核对同一目标提交后选择确认快进。' }),
+    } })
+  }
+
+  private recoverToolPreview(id: string, domain: Domain, action: string, state: AssistantState, input: MapValue, signal: AbortSignal) {
+    if (domain !== 'agents' || !automaticWorkflow(state, action, input)) return undefined
+    return this.locked(id, () => this.automaticSaves.recoverBeforeAutomaticPreview(id, action, signal))
+  }
+
+  registerTools(registry: { register(tool: any): any }) {
+    const assistant = this
     for (const domain of Object.keys(actions) as Domain[]) registry.register({
       name: `platform_${domain}`,
       description: domain === 'browser'
@@ -643,134 +765,88 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       async execute(args: any, exec: any) {
         const id = exec.agent?.session?.header?.id
         if (!id) throw new Error('平台操作需要原生 Session')
-        const { state } = await inspect(id, exec.signal)
-        if (args.action === 'describe') {
-          const action = object(args.input).action
-          if (typeof action !== 'string' || !actions[domain].includes(action)) throw new Error('未知的领域操作')
-          return wireValue({ ok: true, value: assistantActionContract(domain, action) })
-        }
-        if (args.action === 'context') {
-          const modelCatalog = domain === 'agents'
-            ? await assistantModelCatalog(() => platform('models/list', {}, exec.signal, managementPeer), exec.signal) : undefined
-          return wireValue({ ok: true, value: { workspace: workspaceIdentity(root), business_workspace: assistantWorkspaceScope(root), program_root: programRoot(), ...(state.repository ? { repository: state.repository } : {}), current_repository_source: currentRepositorySource(root, state.repository?.id === 'data' ? 'data' : 'business-agents'), historical_repository: state.repository ?? null, assistant: { session_id: id, model: state.model ?? null }, context: state.context, task_context: state.task_context,
-            ...(modelCatalog ? { model_catalog: modelCatalog } : {}), available_actions: actions[domain], next: state.task_context.skill === 'decision-sample-extraction' ? 'datasets/source 读取固定 Run 的来源目录与 extraction_contract' : 'describe(input.action=操作名)可读取单个动作的参数合同' } })
-        }
-        if (!actions[domain].includes(args.action)) throw new Error('未知的领域操作')
-        const input = domain === 'agents' && args.action === 'datasets/preview'
-          ? normalizeDecisionModelSubmission({ ...object(args.input) }) : { ...object(args.input) }
-        if (domain === 'browser' && args.action === 'inspect') {
-          if (!services.browser) throw new Error('当前平台未装载页面核验能力')
-          const inspected = await services.browser(input, exec.signal)
-          const screenshot = inspected._screenshot
-          const { _screenshot: _ignored, ...value } = inspected
-          if (screenshot) {
-            if (!services.attachments) return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'failed', result: {
-              ...value, ok: false, visual_review: 'unavailable', error: '页面核验已完成，但当前 DSH 未提供原生图片附件存储，截图未进入会话。',
-            } })
-            try {
-              const attachment = await services.attachments.saveImage({ data: screenshot.bytes, mediaType: 'image/png', name: 'platform-browser-inspection.png' })
-              exec.deferContext(createUserMessage({ content: [{ type: 'image', attachment }], source: { kind: 'ptc-mode' } as any }))
-              value.visual_review = 'attached'
-              value.screenshot = { ...(value.screenshot ?? {}), attachment_id: attachment.attachmentId, media_type: attachment.mediaType, width: attachment.width, height: attachment.height }
-            } catch (error) {
-              return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'failed', result: {
-                ...value, ok: false, visual_review: 'unavailable', error: `页面核验已完成，但截图写入 DSH 原生附件失败：${error instanceof Error ? error.message : String(error)}`,
-              } })
-            }
-          }
-          return wireValue({ kind: 'platform-operation', domain, action: args.action, state: value.ok === false ? 'failed' : 'completed', result: value })
-        }
-        if (domain === 'agents' && args.action === 'documents/read') {
-          if (!services.readDocument) throw new Error('当前平台未装载文档读取服务')
-          return wireValue({ domain, action: args.action, ok: true, value: await services.readDocument(input, exec.agent, exec.signal) })
-        }
-        if (domain === 'agents' && state.task_context.skill === 'decision-sample-extraction' && args.action.startsWith('datasets/') && input.run_id === undefined) input.run_id = state.task_context.run_id
-        if (domain === 'agents' && state.task_context.skill === 'agent-maintenance' && state.task_context.workflow === 'features') {
-          if (['detail', 'edit/read', 'features/read-source', 'features/preview', 'features/proposal'].includes(args.action) && input.experiment_id === undefined) input.experiment_id = state.task_context.experiment_id
-          if (['detail', 'runs/index'].includes(args.action) && input.agent_id === undefined && state.task_context.agent_id) input.agent_id = state.task_context.agent_id
-        }
-        if (domain === 'agents' && automaticWorkflow(state, args.action, input)) {
-          const recovered = await locked(id, () => recoverBeforeAutomaticPreview(id, args.action, exec.signal))
-          if (recovered) return recovered
-        }
-        if (domain === 'agents' && args.action === 'detail' && !input.experiment_id && !input.source && state.task_context.skill === 'task-builder') {
-          const agentId = state.task_context.agent_id
-          if (!input.agent_id || input.agent_id === agentId) {
-            const selected = state.task_context.experiment_id
-            if (selected) input.experiment_id = selected
-            if (agentId) input.agent_id = agentId
-          }
-        }
-        if (domain === 'agents' && args.action.startsWith('compute-variants/') && input.human_confirmed !== undefined) throw new Error('人员复核只能在算力变体界面由用户完成，助手不得提供 human_confirmed')
-        if (domain === 'agents' && args.action === 'compute-variants/rename' && ['decision', 'variant_kind', 'end_confirmed', 'outcome', 'compute_variant_decision'].some(key => input[key] !== undefined)) throw new Error('变体改名只允许修改 variant_name，不能更改研究结论或 end 状态')
-        if (domain === 'agents' && args.action === 'compute-variants/status') {
-          const value = compute(managementPeer, exec.signal).generationStatus(input.request_id, id)
-          return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'completed', result: { ok: true, value } })
-        }
-        const variantTask = state.task_context.workflow === 'compute-variants' ? state.task_context : undefined
-        if (variantTask?.generation_intent === 'plan_only' && !readActions.has(args.action)) {
-          throw new Error('当前任务仅策划。生成变体请从智能体详情发起。')
-        }
-        if (domain === 'agents' && args.action === 'compute-variants/finalize') {
-          if (!variantTask?.variant_request_id || input.request_id !== variantTask.variant_request_id) throw new Error('请使用当前已授权的生成请求')
-          const value = await compute(managementPeer, exec.signal).finalizeGeneration(input, id, exec.signal)
-          services.notify(['agents', 'catalog', 'assistant'], [id])
-          return wireValue({ kind: 'platform-operation', domain, action: args.action, state: 'completed', result: { ok: true, value } })
-        }
-        if (domain === 'agents' && variantTask?.variant_request_id && ['edit/apply', 'assets/build', 'assets/dependencies/prepare'].includes(args.action)) {
-          const target = compute(managementPeer, exec.signal).generationStatus(variantTask.variant_request_id, id)
-          const source = args.action === 'edit/apply' ? input.source_id ?? input.experiment_id : input.experiment_id
-          if (target.status !== 'draft' || source !== target.working_source_id
-            || [input.source_id, input.experiment_id].some(value => value !== undefined && value !== target.working_source_id)) {
-            throw new Error('本任务只允许修改和构建已分配的变体草稿')
-          }
-          const receipt = await dispatch(domain, args.action, input, exec.signal)
-          return toolOperationReceipt(domain, args.action, receipt)
-        }
-        if (domain === 'agents' && ['datasets/preview', 'datasets/review'].includes(args.action)) {
-          input.assistant_session_id = id
-          input.assistant_model = state.model ?? null
-          if (args.action === 'datasets/review') {
-            const current = await dispatch('agents', 'datasets/read', { dataset_id: input.dataset_id }, exec.signal)
-            if (!current.ok) throw new Error('无法读取当前样本，请先重新读取批次后复核')
-            const dataset = current.value?.dataset, record = dataset?.records?.find((item: any) => item._meta?.id === input.record_id)
-            if (!record || !services.sessionEvents) throw new Error('当前样本或管理会话的输入阅读记录不可核对，未保存复核')
-            const events = await services.sessionEvents(id, exec.signal)
-            const evidence = collectDecisionReviewInput(events, id, dataset, record)
-            if (!evidence) throw new Error('该会话尚未完整读取本题决策输入，未保存复核；请读取完整 state，或按 datasets/source 每片 read_input 续读至 complete:true 后重新核对答案')
-            input.assistant_input_evidence = evidence
-          }
-        }
-        if (domain === 'agents' && ['features/preview', 'fusion/preview', 'fusion/prepare'].includes(args.action)) input.assistant_session_id = id
-        if (domain === 'agents' && feedbackEvidenceActions.some(action => action === args.action)) {
-          if (typeof input.feedback_id !== 'string' || Object.keys(input).length !== 1) throw new Error('仅可按反馈编号读取已选证据')
-          const selected = state.task_context.feedback_id
-          if (typeof selected === 'string' && selected !== input.feedback_id) throw new Error('反馈编号与当前任务不一致')
-        }
-        if (domain === 'agents' && args.action === 'feedback/draft-save') {
-          const task = state.task_context
-          if (task.page !== 'evaluation' || task.tab !== 'feedback' || task.workflow === 'feedback-analysis'
-            || task.feedback_id !== input.feedback_id || typeof task.feedback_id !== 'string') {
-            throw new Error('请从该条评测反馈发起提炼任务')
-          }
-          const receipt = await dispatch(domain, args.action, input, exec.signal)
-          return toolOperationReceipt(domain, args.action, receipt)
-        }
-        if (!readActions.has(args.action)) {
-          return executeOperation(id, domain, args.action, input, exec.signal)
-        }
-        let receipt = await dispatch(domain, args.action, input, exec.signal)
-        if (domain === 'agents' && args.action === 'datasets/source' && state.task_context.skill === 'decision-sample-extraction' && receipt.ok && receipt.value?.extraction_contract) {
-          receipt = { ...receipt, value: { ...receipt.value, extraction_contract: decisionExtractionModelContract() } }
-        }
-        if (domain === 'agents') receipt = await recoverAutomaticRead(id, args.action, input, receipt, exec.signal)
-        if (domain === 'agents' && receipt.ok && receipt.value?.preview_id && automaticWorkflow(state, args.action, input)) return saveAutomaticPreview(id, args.action, receipt.value, exec.signal)
-        if (domain === 'agents' && receipt.ok && receipt.value?.preview_id && (args.action === 'datasets/preview' || args.action === 'features/preview' || args.action === 'fusion/preview' && receipt.value.plan_ready)) {
-          return executeOperation(id, domain, args.action === 'datasets/preview' ? 'datasets/apply' : args.action === 'features/preview' ? 'features/apply' : 'fusion/confirm', { preview_id: receipt.value.preview_id, ...(args.action === 'datasets/preview' ? { assistant_session_id: id } : {}) }, exec.signal, receipt.value)
-        }
-        return toolOperationReceipt(domain, args.action, receipt)
+        return assistant.withToolAuthorization(id, exec.signal, (_peer, signal, state) => assistant.executeAuthorizedTool(id, domain, args, exec, state, signal))
       },
     })
   }
-  return { handler, ready: projectionRegistration, registerTools, setMcp: (mcp: typeof services.mcp) => { services.mcp = mcp }, async dispose() { await (await projectionRegistration).dispose() } }
+
+  async withToolAuthorization<T>(id: string, signal: AbortSignal | undefined,
+    run: (peer: Peer, signal: AbortSignal, state: AssistantState) => Promise<T>) {
+    const { state, session } = await this.inspect(id, signal)
+    requireWritableManagementCwd(this.root, session.header.cwd)
+    return this.authority.runTool(id, state.task_context.context_id, state.actor_id, session.snapshotEvents(), () => {
+      const { peer, signal: authorized } = this.authority.current()
+      const active = signal ? AbortSignal.any([signal, authorized]) : authorized
+      active.throwIfAborted()
+      return run(peer, active, state)
+    })
+  }
+
+  nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal) {
+    const actor = this.authority.identify(peer)
+    const active = signal ? AbortSignal.any([signal, actor.peer.signal]) : actor.peer.signal
+    active.throwIfAborted()
+    return { signal: active, access: async (id: string) => {
+      try {
+        const { session, state } = await this.inspect(id, active, true)
+        active.throwIfAborted()
+        return this.sessionReadAccess(session.header.cwd, state, this.authority.identify(peer))
+      } catch (error) {
+        active.throwIfAborted()
+        if (error instanceof Error && error.name === 'SessionPersistenceNotFoundError') return undefined
+        if (['session/not-found', 'not_found'].includes((error as { code?: string })?.code ?? '')) return undefined
+        throw error
+      }
+    } }
+  }
+
+  private sessionReadAccess(cwd: string | undefined, state: AssistantState, actor = this.authority.current()): 'owner' | 'history' | undefined {
+    if (state.actor_id) {
+      if (state.actor_id !== actor.user) return
+      return managementCwdCanWrite(this.root, cwd) ? 'owner' : 'history'
+    }
+    if (this.services.canReadExistingManagementHistory?.(actor.peer) === true && workspaceOwnsManagementCwd(this.root, cwd)) return 'history'
+  }
+
+  async nativeSessionWrite(method: string, request: NativeSessionRequest,
+    signal: AbortSignal | undefined, peer: Peer | undefined, invoke: (active?: AbortSignal) => unknown) {
+    return this.authority.runRequest(peer, async () => {
+      const { peer, user } = this.authority.current()
+      const operationSignal = signal ? AbortSignal.any([signal, peer.signal]) : peer.signal
+      operationSignal.throwIfAborted()
+      if (request.cwd !== undefined) requireWritableManagementCwd(this.root, request.cwd)
+      if (request.sessionId) {
+        const { state, session, observedEvents } = await this.inspect(request.sessionId, operationSignal, true)
+        this.requireSessionOwner(state)
+        requireWritableManagementCwd(this.root, session.header.cwd)
+        if (method === 'cancel') {
+          const events = observedEvents ?? session.snapshotEvents()
+          operationSignal.throwIfAborted()
+          const received = await invoke(operationSignal)
+          this.authority.revokeTurn(request.sessionId, events)
+          return received
+        }
+      }
+      if (method === 'prompt' && request.sessionId && request.requestId) {
+        const { sessionId, requestId } = request
+        return this.locked(`submission:${sessionId}`, async () => {
+          const { session, state } = await this.inspect(sessionId, operationSignal)
+          this.requireSessionOwner(state)
+          let context = state.task_context
+          if (!context.context_id && request.content?.length) {
+            context = this.freezeTaskContext(state.context, state.repository)
+            await this.record(sessionId, { kind: 'task', context: redactAssistant(context) })
+          }
+          operationSignal.throwIfAborted()
+          const send = () => invoke(operationSignal)
+          return context.context_id ? this.delegatePrompt(session, context.context_id, requestId, send) : send()
+        })
+      }
+      operationSignal.throwIfAborted()
+      const received = await invoke(operationSignal)
+      if ((method === 'create' || method === 'fork') && received && typeof received === 'object'
+        && 'sessionId' in received && typeof received.sessionId === 'string') await this.bindNewSessionOwner(received.sessionId, user)
+      return received
+    })
+  }
 }

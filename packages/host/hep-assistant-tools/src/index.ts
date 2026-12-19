@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { background, type PlatformModules } from '@harness-engineering-platform/hep-web/host-services'
 import type {} from '@harness-engineering-platform/hep-context'
+import { authenticatedUser, canReadExistingManagementHistory } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import type { PlatformComputeVariants } from '@harness-engineering-platform/hep-compute-variants'
 import { PLATFORM_DOMAINS, type PlatformDomain } from '@harness-engineering-platform/hep-web/realtime'
@@ -9,9 +10,11 @@ import { createBrowserInspector } from './browser.ts'
 import { createDocumentReader } from './documents.ts'
 import { prepareAssistantHistory } from './history-cache.ts'
 import { assistantMcp } from './mcp.ts'
+import { bindNativeSessionAccess } from './native-session.ts'
+import { bindNativeSessionDownloads } from './native-session-download.ts'
 
 export const name = 'hep-assistant-tools'
-export const inject = ['platformWeb', 'platformContext', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
+export const inject = ['platformWeb', 'platformContext', 'webServer', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
 
 export async function apply(ctx: Context) {
   const modules: PlatformModules = ctx.platformWeb
@@ -24,7 +27,9 @@ export async function apply(ctx: Context) {
     return () => { computeVariants = undefined }
   }))
   const assistant = createAssistant(assetRoot, modules.dispatch, {
-    computeVariants: (peer, signal) => computeVariants?.forManagement(peer, signal),
+    authenticatedUser,
+    canReadExistingManagementHistory,
+    computeVariants: (peer, signal, authorizeRecovery) => computeVariants?.forManagement(peer, signal, authorizeRecovery),
     controller: services.sessionController,
     observeSession: (id, signal) => services.sessionQuery.observeSession(id, { signal, projectionMode: 'none' }),
     readDocument: createDocumentReader(assetRoot, services),
@@ -42,9 +47,12 @@ export async function apply(ctx: Context) {
     notify: (domains, ids) => notify(domains.filter((domain): domain is PlatformDomain => PLATFORM_DOMAINS.includes(domain as PlatformDomain)), ids),
   })
   await assistant.ready
+  await bindNativeSessionAccess(ctx, assistant)
+  bindNativeSessionDownloads(ctx, assistant.nativeSessionScope)
+  ctx.provide('authorizeManagementTool', assistant.withToolAuthorization)
   ctx.inject(['platformMcp'], child => {
     child.effect(() => {
-      assistant.setMcp(assistantMcp(child.platformMcp))
+      assistant.setMcp(assistantMcp(child.platformMcp, modules.dispatch))
       return () => assistant.setMcp(undefined)
     })
   })
@@ -59,6 +67,9 @@ export async function apply(ctx: Context) {
   })
   assistant.registerTools(services.tools)
   ctx.effect(() => () => assistant.dispose())
-  ctx.on('session/event' as any, ((session: any) => notify(['assistant'], [session.id])) as any)
+  ctx.on('session/event' as any, ((session: any, event: any) => {
+    if (event.type === 'turn/end') assistant.finishTurn(session.id, session.snapshotEvents())
+    notify(['assistant'], [session.id])
+  }) as any)
   ctx.on('agent/status' as any, ((event: any) => notify(['assistant'], [event.agent.id])) as any)
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { imageBuildFingerprint, imageInputDigests } from '../../packages/runtime/hep-business-runtime/adapter/image-identity.mts'
@@ -27,8 +28,26 @@ function inspectRecipe(text: string) {
   return { instructions, stages, local: [...local].sort(), mounts, inputs }
 }
 
+// 固定经审阅的构建上下文和间接执行入口。其余源码不参与镜像锁。
+function verifyInputs(inputs: Record<string, string>, read: Context['read']): Finding[] {
+  const lockFile = 'scripts/check/standard-runtime-inputs.json'
+  const expected = JSON.parse(read(lockFile)?.toString('utf8') ?? '{}')
+  const actual = { ...inputs }
+  for (const name of ['build-image.sh', 'image-identity.mts']) {
+    const script = read(adapter + name)
+    if (!script) throw Error('缺少标准 Runtime 构建脚本：' + name)
+    actual[name] = 'sha256:' + createHash('sha256').update(script).digest('hex')
+  }
+  const paths = new Set([...Object.keys(expected), ...Object.keys(actual)])
+  return [...paths].filter(name => expected[name] !== actual[name]).map(name => ({
+    path: adapter + name, message: `标准 Runtime 安装或下载输入与 ${lockFile} 不符，须复核来源与内容摘要`,
+  }))
+}
+
 function lockedInstall(instructions: string) {
   const installs = instructions.split('\n').filter(line => /\bapt-get\s+.*\binstall -y\b/.test(line))
+  const actions = [...instructions.matchAll(/\b(p?npm|pip\d*|yarn|bun|apt(?:-get)?|curl|wget|npx|corepack)\s+(?:install|i|prepare|add|ci|dlx|exec|download)\b|\b(?:wget|curl|npx)\s/g)]
+  if (actions.map(match => match[0]).join('|') !== 'corepack prepare|pnpm install|npm ci|pip install') return false
   return installs.length === 2 && installs.every(line =>
     /apt-get\s+.*\bupdate\b.*sha256sum -c \/tmp\/debian\.sha256.*apt-get\s+.*\binstall -y\b/.test(line))
     && /\bpnpm install --frozen-lockfile\b/.test(instructions)
@@ -66,6 +85,7 @@ function checkImageRecipe(root: string, read: Context['read']): Finding[] {
       if (!bytes) throw new Error('缺少标准 Runtime 构建输入：' + name)
       return bytes
     })
+    issues.push(...verifyInputs(inputs, read))
     if (local.join('\n') !== Object.keys(inputs).sort().join('\n')) {
       issues.push({ path: dockerfile, message: '指纹文件须与实际 COPY 和挂载的构建输入一致' })
     }

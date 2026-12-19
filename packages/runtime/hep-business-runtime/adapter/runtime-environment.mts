@@ -23,7 +23,9 @@ if (process.env.HEP_RUNTIME_BIND_BRIDGE === '1') {
 }
 // 编排已绑定的 HOME、任务工作区和暂存路径优先于业务环境文件。
 const runtime = { ...process.env, ...environment }
-for (const name of ['HOME', 'DSH_HOME', 'DSH_WORKSPACE_PATH', 'DSH_PERMISSION_MODE', 'TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME']) {
+const pluginRelease = 'HEP_STANDALONE_PLUGIN_RELEASE'
+delete runtime[pluginRelease]
+for (const name of ['HOME', 'DSH_HOME', 'DSH_WORKSPACE_PATH', 'DSH_PERMISSION_MODE', 'TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME', pluginRelease]) {
   const value = process.env[name]
   if (value !== undefined) runtime[name] = value
 }

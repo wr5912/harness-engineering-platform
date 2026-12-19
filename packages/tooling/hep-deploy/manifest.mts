@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { collectEntries, type FileEntry } from '@harness-engineering-platform/hep-context/file-entries'
-import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
+import { collectEntries, type FileEntry } from '../../host/hep-context/contracts/file-entries.ts'
+import { sha256File } from '../../host/hep-context/contracts/sha256-file.ts'
 import type { RuntimeRole } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import type { FrozenCompositionAsset } from '../../host/hep-mcp/contracts/lfx-source-lock.ts'
 import type { CliApplicationLayout } from './bundle-layout.mts'
+import type { PluginReleaseMedia } from '../../host/hep-context/contracts/plugin-release-media.ts'
 export type { FrozenCompositionAsset } from '../../host/hep-mcp/contracts/lfx-source-lock.ts'
-export type { EntryType, FileEntry } from '@harness-engineering-platform/hep-context/file-entries'
+export type { EntryType, FileEntry } from '../../host/hep-context/contracts/file-entries.ts'
 
 export type Arch = 'amd64' | 'arm64'
 
@@ -30,6 +31,7 @@ export interface ImageEntry {
 
 export interface DataEntry {
   commit?: string
+  branch?: string | null
   /** 旧最小安装分别保留投影后的 commit、完整数据来源和管理资产来源。 */
   minimal?: boolean
   sourceCommit?: string
@@ -46,6 +48,7 @@ export interface Manifest {
     name: string
     version: string
     commit: string
+    branch?: string | null
     /** 打包时实际读取的 HEAD；commit 保留兼容，actual_commit 便于发布回执统一取值。 */
     actual_commit?: string
     dirty: boolean
@@ -67,6 +70,7 @@ export interface Manifest {
   files: FileEntry[]
   runtime: Record<string, RuntimeEntry>
   extensions?: Array<{ id: string; output: string }>
+  pluginMedia?: PluginReleaseMedia
   frozenCompositions?: FrozenCompositionAsset[]
   managedRuntimeBundles?: string[]
   image?: ImageEntry
@@ -75,7 +79,8 @@ export interface Manifest {
   data?: DataEntry
   workspace?: {
     sourceRoot: string
-    repositories: Array<{ name: 'control' | 'manager-home' | 'business'; source: string; path: string; commit: string; dirty: boolean; origin: string }>
+    directoryLayoutVersion?: 3
+    repositories: Array<{ name: 'control' | 'manager-home' | 'business'; source: string; path: string; commit: string; branch?: string | null; dirty: boolean; origin: string }>
   }
   sensitivePaths?: string[]
 }

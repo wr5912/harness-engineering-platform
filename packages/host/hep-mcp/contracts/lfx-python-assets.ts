@@ -93,7 +93,7 @@ export function validateLfxPythonBundle(bundle: LfxSources, program: string, pyt
   const result = spawnSync(python, ['-I', '-B', entry], {
     input: JSON.stringify({ modules: bundle.modules, resources: Object.keys(bundle.resources ?? {}), nodes: nodeSources(bundle.flow),
       hooks: lfxPythonHooks(bundle) }),
-    encoding: 'utf8', timeout: 15_000,
+    encoding: 'utf8', timeout: 15_000, env: { LANG: 'C.UTF-8' },
   })
   if (result.error) throw new Error('无法执行 LFX Python 源码校验', { cause: result.error })
   if (result.status !== 0) throw new Error(result.stderr.trim() || 'LFX Python 源码校验失败')

@@ -67,8 +67,8 @@ test('原生 dsh-home 更新只替换随包资产，保留现场会话和已有�
     ['dsh-home/profiles/web/voice-model.data', Buffer.alloc(2 * 1024 * 1024 + 1, 7)],
   ])
   for (const [path, value] of assets) {
-    write(join(harness, path), value)
-    write(join(candidate, path), value)
+    write(join(harness, path), value, 0o644)
+    write(join(candidate, path), value, 0o644)
   }
   const files = authoredHarnessFiles(harness)
   const manifest = { schemaVersion: 3, kind: 'standalone-agent',
@@ -81,7 +81,7 @@ test('原生 dsh-home 更新只替换随包资产，保留现场会话和已有�
   write(join(home, 'sessions', 'session.json'), '原生会话\n')
   write(join(candidate, 'dsh-home/AGENTS.md'), '更新资产\n')
   const newPath = 'dsh-home/profiles/web/local/patch.yml'
-  write(join(candidate, newPath), '[]\n')
+  write(join(candidate, newPath), '[]\n', 0o644)
   const snapshot = { agentId: 'test-agent', experimentId: 'fixed', candidate, source,
     candidateSha256: agentCandidateDigest(candidate), files: authoredHarnessFiles(candidate), omitted: [],
     dependencies: [], git: { commit: 'a'.repeat(40), dirty: false } }

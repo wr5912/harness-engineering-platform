@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -16,6 +16,7 @@ import { setEnvironment } from '../../../host/hep-context/contracts/environment.
 import { runtimeImageUsage } from '../runtime-image.mts'
 import { prepareInstallationRelocation } from '../installation-relocation.mts'
 import { bundlePaths } from '../bundle-layout.mts'
+import { assertFixtureScratchCollected } from '../../../../tests/support/testkit.mts'
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(fileURLToPath(new URL('../../../../', import.meta.url)))
@@ -107,7 +108,7 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   for (const file of [local.adminUrlFile, local.appUrlFile, local.imageReference]) {
     assert.equal(statSync(file).mode & 0o777, 0o600)
   }
-  assert.deepEqual(readdirSync(join(data, '.tmp/work')), [])
+  assertFixtureScratchCollected(installed, join(data, '.tmp/work'))
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
   assert.deepEqual((await usage()).instances.map(instance => instance.name), ['registered-fixture'])
 })

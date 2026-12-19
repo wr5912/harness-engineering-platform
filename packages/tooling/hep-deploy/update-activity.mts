@@ -9,7 +9,8 @@ import { workspaceOwnsCwd } from '../../host/hep-context/contracts/workspace.ts'
 import { instanceContainerName, workspaceOwnsInstance } from '../../host/hep-instances/contracts/registration-identity.ts'
 import { legacySdkOperationsRelative, sdkOperationPath } from '../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { mcpLocalPath } from '../../host/hep-mcp/contracts/local-state-path.ts'
-import { processBirth } from './platform-lifecycle.mts'
+import { compositionExecutionFileName } from '../../host/hep-mcp/contracts/execution-receipts.ts'
+import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 
 export type BusyItem = { kind: string; id: string; state: string }
 
@@ -145,7 +146,8 @@ async function compositionExecutionActivity(dataRoot: string, workspaceId: strin
     let saved: { execution_id?: string; workspace_id?: string }
     try { saved = json(join(directory, name)) }
     catch { throw new Error('组合执行回执无法读取，不能判断为空闲') }
-    if (!saved || saved.workspace_id !== workspaceId || typeof saved.execution_id !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(saved.execution_id) || `${saved.execution_id}.json` !== name) throw new Error('组合执行回执身份不符，不能判断为空闲')
+    if (!saved || saved.workspace_id !== workspaceId || !saved.execution_id
+      || ![compositionExecutionFileName(saved.execution_id), `${saved.execution_id}.json`].includes(name)) throw new Error('组合执行回执身份不符，不能判断为空闲')
     // 磁盘running可能来自已退出的旧进程，只以当前服务器的只读核对为准。
     const current = await rpc('mcp/compositionExecution', { execution_id: saved.execution_id })
     if (current?.execution_id !== saved.execution_id || current.workspace_id !== workspaceId || !['running', 'responded', 'unknown'].includes(current.state)) throw new Error('组合执行状态不完整，不能判断为空闲')
@@ -156,7 +158,7 @@ async function compositionExecutionActivity(dataRoot: string, workspaceId: strin
 
 async function workflowRunActivity(dataRoot: string, rpc: UpdateRpc) {
   const busy: BusyItem[] = []
-  const runs = join(dataRoot, '.hep/state/mcp/runs')
+  const runs = mcpLocalPath(dataRoot, 'runs')
   if (!existsSync(runs)) return busy
   for (const name of readdirSync(runs).filter(name => /^run-[0-9a-f-]{36}\.json$/.test(name))) {
     const saved = json(join(runs, name))

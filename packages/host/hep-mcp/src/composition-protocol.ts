@@ -3,7 +3,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { inspectDraftBinding } from '@harness-engineering-platform/hep-mcp/draft-bindings'
 import { readBoundedUpstreamText, readMcpGatewayBody } from '@harness-engineering-platform/hep-mcp/http'
+import { managementRequest } from '@harness-engineering-platform/hep-business-control/management-request'
 import { withSignedReadDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'
+import { authenticatedManagementUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import type { SdkPublishedCompositionAccess } from '@harness-engineering-platform/hep-business-control/contract'
 import { withSdkSignedRead, withSignedReadSelection } from '@harness-engineering-platform/hep-mcp/signed-read'
 import { isReservedCompositionToolName, MCP_STREAMABLE_HTTP_VERSION, type PublishedCompositionReadBinding } from '../contracts/connections.ts'
@@ -111,22 +113,26 @@ export function createPublishedCompositionClient(assetRoot: string, handler: Con
 }
 
 export function createMcpGatewayRequestHandler(assetRoot: string, handler: ConnectionRpcHandler) {
-  return async (req: IncomingMessage, res: ServerResponse) => {
+  return async (req: IncomingMessage, res: ServerResponse, signal?: AbortSignal, peer?: Parameters<ConnectionRpcHandler>[3]) => {
     try {
       if (req.method !== 'POST') {
         res.writeHead(405, { allow: 'POST' }).end()
         return
       }
       const parsed = await readMcpGatewayBody(req)
+      signal?.throwIfAborted()
       if (Array.isArray(parsed)) throw new Error('JSON-RPC batch 不受支持')
-      const replies = (await Promise.all([parsed].map(message => handleMcpMessage(handler, assetRoot, message)))).filter(Boolean)
-      if (!replies.length) {
+      const call: ConnectionRpcHandler = (endpoint, input, active) => handler(endpoint, input, active, peer!)
+      const reply = await handleMcpMessage(call, assetRoot, parsed, signal)
+      if (signal?.aborted || res.destroyed) return
+      if (!reply) {
         res.writeHead(202).end()
         return
       }
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-      res.end(JSON.stringify(replies[0]))
+      res.end(JSON.stringify(reply))
     } catch (error) {
+      if (signal?.aborted || res.destroyed) return
       res.writeHead(400, { 'content-type': 'application/json' })
       res.end(JSON.stringify(rpcError(null, -32603, error instanceof Error ? error.message : String(error))))
     }
@@ -148,9 +154,20 @@ export function createMcpGatewayFetchHandler(assetRoot: string, handler: Connect
   }
 }
 
-export function applyMcpGateway(ctx: Context, assetRoot: string, handler: ConnectionRpcHandler,
-  manage: (dispatch: () => Promise<Response>) => Promise<Response>) {
-  const fetch = createMcpGatewayFetchHandler(assetRoot, handler)
-  ctx.connection.fetch.register({ path: '/api/harness-platform/mcp', methods: ['POST'], requestBody: 'buffered',
-    fetch: request => manage(() => fetch(request)) })
+export function applyMcpGateway(ctx: Context, assetRoot: string, handler: ConnectionRpcHandler) {
+  // 原生 Fetch 扩展点只向路由传递 Request。此入口通过 Node 请求取得同一个已认证 Peer。
+  const call = createMcpGatewayRequestHandler(assetRoot, handler)
+  ctx.effect(() => ctx.webServer.register({ path: '/api/harness-platform/mcp', kind: 'exact', async handler(req, res, peer) {
+    if (!authenticatedManagementUser(peer)) { res.writeHead(403).end(); return }
+    const connection = new AbortController()
+    const cancel = () => connection.abort()
+    res.once('close', cancel)
+    try {
+      await managementRequest(assetRoot, peer, async lifetime => {
+        const signal = AbortSignal.any([connection.signal, lifetime])
+        if (signal.aborted || res.destroyed) return
+        await call(req, res, signal, peer)
+      })
+    } finally { res.removeListener('close', cancel) }
+  } }))
 }
