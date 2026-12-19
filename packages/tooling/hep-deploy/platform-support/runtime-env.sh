@@ -187,12 +187,10 @@ hep_command_storage() {
   command_pid=${BASHPID:-$$}
   if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$program/.hep/state/installation.json" ] \
     || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
-    local -a storage_paths=()
-    mapfile -d '' -t storage_paths < <("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/allocate-command-temporary.mts" \
-      "$lab_root" "$owner" "$command_pid")
-    [ "${#storage_paths[@]}" -eq 2 ] || return 2
-    TMPDIR=${storage_paths[0]}
-    cache=${storage_paths[1]}
+    TMPDIR=$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/allocate-command-temporary.mts" \
+      "$lab_root" "$owner" "$command_pid") || return 2
+    # 分配结果位于所属仓的 .tmp/work，下载缓存使用该仓的 .tmp/cache。
+    cache="${TMPDIR%/work/*}/cache/dependencies"
   else
     case "$owner" in
       "$lab_root/manager-workspace/business-agents")

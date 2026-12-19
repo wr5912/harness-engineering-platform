@@ -20,7 +20,7 @@ try {
   const cache = join(repository, '.tmp/cache/dependencies')
   for (const directory of ['xdg', 'npm', 'pnpm', 'uv', 'pip']) ensureDirectory(root, join(cache, directory))
   const temporary = allocateCommandTemporaryDirectory(root, join(root, repository), Number(pid))
-  process.stdout.write(`${temporary}\0${join(root, cache)}\0`)
+  process.stdout.write(temporary + '\n')
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1

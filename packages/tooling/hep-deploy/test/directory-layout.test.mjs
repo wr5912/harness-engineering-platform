@@ -148,10 +148,9 @@ test('分离布局从当前仓库角色分配命令暂存、缓存与 GC 租约'
     [platformPlugins, contract.repositories.program], [contract.repositories.managerHome, contract.repositories.program]]) {
     const result = allocate(source)
     assert.equal(result.status, 0, result.stderr)
-    const [temporary, cache] = result.stdout.split('\0')
+    const temporary = result.stdout.trimEnd()
     assert.equal(dirname(temporary), join(root, owner, '.tmp/work'))
-    assert.equal(cache, join(root, owner, '.tmp/cache/dependencies'))
-    assert.ok(lstatSync(join(cache, 'pnpm')).isDirectory())
+    assert.ok(lstatSync(join(root, owner, '.tmp/cache/dependencies/pnpm')).isDirectory())
     assert.equal(inspectTemporaryRegistration(root, relative(root, temporary)).command.running, true)
     assert.equal(existsSync(join(root, source, '.tmp')), false)
   }
