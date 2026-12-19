@@ -2,9 +2,24 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
+const lockDirectory = (programRoot: string) => join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
+
+export function readStandardRuntimeNodeLock(programRoot: string): Record<string, string> {
+  const directory = lockDirectory(programRoot)
+  const declared = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
+  const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'))
+  for (const [name, version] of Object.entries(declared)) {
+    const item = lock.packages?.['node_modules/' + name]
+    if (lock.packages?.['']?.dependencies?.[name] !== version || item?.version !== version || !item.integrity) {
+      throw new Error(`标准 Runtime 依赖锁不一致或缺少完整性摘要：${name}@${version}`)
+    }
+  }
+  return declared
+}
+
 /** 实例准备和独立导出共用标准镜像的依赖锁。 */
 export function standardDependencies(programRoot: string) {
-  const directory = join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
+  const directory = lockDirectory(programRoot)
   const manifest = existsSync(join(directory, 'package.json')) ? JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) : {}
   const catalog = manifest.dependencies ?? {}
   const { satisfies } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver')

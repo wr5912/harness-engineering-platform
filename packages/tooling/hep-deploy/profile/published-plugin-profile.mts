@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { assertCandidateFile, assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
 import { ensureDirectory, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { runtimeModule } from '../../../host/hep-context/contracts/dsh-runtime.ts'
-import { allocatePublicationScratch, publishStagedFile } from '../../../host/hep-context/contracts/migration-file.ts'
-import { pluginArchiveName, verifyPluginObject, type PluginReleasePackage } from '../../../host/hep-context/contracts/plugin-release-media.ts'
-import { installPublishedProfilePackages, profileModuleNames, publishedPackageSnapshot } from '../../../runtime/hep-business-runtime/adapter/published-profile-packages.mts'
+import { allocatePublicationScratch, publishStagedDirectory, publishStagedFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { pluginArchiveName, pluginRuntimePins, verifyPluginObject, type PluginReleasePackage } from '../../../host/hep-context/contracts/plugin-release-media.ts'
+import { copyStandardRuntimeModules, installPublishedProfilePackages, publishedPackageSnapshot, verifyPublishedProfileModules } from '../../../runtime/hep-business-runtime/adapter/published-profile-packages.mts'
 import { readRetainedPluginRelease } from '../plugin-release-media.mts'
 
 const hostPluginRoles = ['platform', 'management'] as const
@@ -17,6 +17,7 @@ export type HostPluginPin = { release: string; generation: string }
 export type HostPluginPins = Partial<Record<HostPluginRole, HostPluginPin>>
 
 const profileDirectory = '.hep/state/artifacts/host-plugin-profiles'
+const standardNodeDirectory = '.hep/state/artifacts/standard-node'
 const body = (value: unknown) => JSON.stringify(value) + '\n'
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const sha256 = /^[a-f0-9]{64}$/u
@@ -185,9 +186,51 @@ function profileLocation(data: string, generation: string) {
 }
 
 type Published = { identity: Identity; installed: Installed; overlay: NativePatch[] }
-function verifyProfile(directory: string, identity: Identity, record: Published) {
+function hostRuntimeDirectory(data: string, imageId: string) {
+  assert.match(imageId, releaseFormat, '宿主依赖副本需要完整的标准 Runtime Image ID')
+  return join(data, standardNodeDirectory, imageId.slice(7))
+}
+
+function verifyHostRuntime(directory: string, imageId: string, pins: [string, string][]) {
+  const root = assertCandidatePath(directory, 'node_modules', true)
+  const mirror = JSON.parse(readFileSync(assertCandidatePath(directory, 'image.json'), 'utf8'))
+  assert.equal(mirror.imageId, imageId, '宿主插件需要来自同一标准 Runtime 镜像的 Node 依赖')
+  for (const [name, version] of pins) {
+    const installed = JSON.parse(readFileSync(assertCandidatePath(root, `${name}/package.json`), 'utf8'))
+    assert.ok(installed.name === name && installed.version === version, `宿主标准 Runtime 的依赖与发布锁不符：${name}`)
+  }
+  return root
+}
+
+function hostRuntimeModules(data: string, identity: Identity) {
+  const pins = Object.entries(pluginRuntimePins(identity.packages))
+  if (pins.length) return verifyHostRuntime(hostRuntimeDirectory(data, identity.imageId), identity.imageId, pins)
+}
+
+function prepareHostRuntime(data: string, identity: Identity) {
+  const pins = Object.entries(pluginRuntimePins(identity.packages))
+  if (!pins.length) return undefined
+  const { imageId } = identity, target = hostRuntimeDirectory(data, imageId)
+  publishStagedDirectory(data, target, 'standard-node', stage => {
+    copyStandardRuntimeModules(imageId, stage)
+    writeFileSync(join(stage, 'image.json'), body({ imageId }), { mode: 0o600, flag: 'wx' })
+  }, directory => { verifyHostRuntime(directory, imageId, pins) })
+  return join(target, 'node_modules')
+}
+
+function relocateHostRuntimeLinks(stage: string, destination: string, modules: string | undefined, packages: PluginReleasePackage[]) {
+  if (!modules) return
+  for (const name of Object.keys(pluginRuntimePins(packages))) {
+    const link = join(stage, 'node_modules', name)
+    const target = relative(dirname(join(destination, 'node_modules', name)), join(modules, name))
+    unlinkSync(link)
+    symlinkSync(target, link, 'dir')
+  }
+}
+
+function verifyProfile(data: string, directory: string, identity: Identity, record: Published) {
   const modules = assertCandidatePath(directory, 'node_modules', true), archives = assertCandidatePath(directory, 'archives', true)
-  assert.deepEqual(profileModuleNames(modules), identity.packages.map(item => item.name).sort(), '宿主插件安装出现未声明的包')
+  verifyPublishedProfileModules(modules, identity.packages, {}, hostRuntimeModules(data, identity))
   assert.deepEqual(publishedPackageSnapshot(modules, identity), record.installed, '宿主插件已安装文件与发布代次不符')
   assert.deepEqual(readdirSync(archives).sort(), [...new Set(identity.packages.map(item => pluginArchiveName(item.sha256)))].sort(),
     '宿主插件归档与选装闭包不符')
@@ -208,7 +251,7 @@ function readHostPluginProfile(program: string, data: string, role: HostPluginRo
   const record = readReleaseRecord(directory), { identity } = record
   const selection = selectHostPluginRelease(program, data, role, pin.release)!
   assert.deepEqual([identity.role, identity.release, identity.roots, identity.packages], [role, pin.release, selection.roots, selection.packages])
-  const verified = verifyProfile(directory, identity, record)
+  const verified = verifyProfile(data, directory, identity, record)
   assert.equal(verified.generation, pin.generation, '宿主插件发布代次与登记不符')
   return { ...verified, directory, overlay: record.overlay, installed: record.installed }
 }
@@ -223,14 +266,17 @@ export async function stageHostPluginProfile(program: string, data: string, rele
   const stage = join(scratch.path, 'profile')
   try {
     mkdirSync(stage)
-    const installed = installPublishedProfilePackages(identity, archives, scratch.path, stage)
+    const modules = prepareHostRuntime(data, identity)
+    const installed = installPublishedProfilePackages({ ...identity, hostRuntimeModules: modules }, archives, scratch.path, stage)
     writeFileSync(join(stage, 'package.json'), body(manifest(identity)))
     const overlay = await createOverlay(stage, identity, dsh)
     const verified = { identity, installed, overlay }
     writeFileSync(join(stage, 'cordis.patch.yml'), body(overlay))
     writeFileSync(join(stage, 'release.json'), body(verified), { mode: 0o600 })
-    const { generation } = verifyProfile(stage, identity, verified)
-    try { renameSync(stage, join(destination, generation)) }
+    const { generation } = verifyProfile(data, stage, identity, verified)
+    const location = join(destination, generation)
+    relocateHostRuntimeLinks(stage, location, modules, identity.packages)
+    try { renameSync(stage, location) }
     catch (error) {
       if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
     }

@@ -38,6 +38,7 @@ import { nativePlugins, programToolPackages } from '../../host/hep-context/contr
 import { linkNativeManagementPackagePeers } from './profile/native-package-links.mts'
 import { allocateDshWork } from './dsh/scratch.mts'
 import { stagePluginReleaseMedia } from './plugin-release-media.mts'
+import { pluginRuntimePins } from '../../host/hep-context/contracts/plugin-release-media.ts'
 
 export interface PackOptions {
   programRoot: string
@@ -231,7 +232,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   return repository
 }
 
-function copyImage(options: PackOptions, staging: string): Manifest['image'] {
+function copyImage(options: PackOptions, staging: string, publishedRuntime?: Record<string, string>): Manifest['image'] {
   if (!options.includeImage) return undefined
   const archivePath = options.imageArchive ? resolve(options.imageArchive) : undefined
   if (archivePath && !existsSync(archivePath)) throw new Error(`镜像归档不存在：${archivePath}`)
@@ -239,7 +240,7 @@ function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   const archive = archivePath ? realpathSync(archivePath) : undefined
   if (archive && !statSync(archive).isFile()) throw new Error(`镜像归档必须是普通文件：${archivePath}`)
   const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, {
-    archive, id: options.imageId, tag: options.imageTag,
+    archive, id: options.imageId, tag: options.imageTag, publishedRuntime,
   })
   writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
   const target = join(staging, bundlePaths.images)
@@ -352,9 +353,9 @@ function inspectPackData(programRoot: string, dataRoot: string | undefined) {
   return dataCheck
 }
 
-function stagePackageImages(options: PackOptions, staging: string, programRoot: string, assetsDir: string) {
+function stagePackageImages(options: PackOptions, staging: string, programRoot: string, assetsDir: string, pluginMedia?: Manifest['pluginMedia']) {
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
-  const image = copyImage(options, staging)
+  const image = copyImage(options, staging, pluginMedia && pluginRuntimePins(pluginMedia.packages))
   const postgres = options.includeImage ? copyPostgresImage(staging, options.arch, assetsDir) : undefined
   const hostResources = workspaceLocalPath(programRoot, 'docker-resources', options.arch)
   try { verifyDockerResourceFiles(hostResources, options.arch) }
@@ -483,7 +484,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     const sources = stagePackageSources(options, staging, programRoot, assetsDir, dataRoot)
     if (sources.knowledge) runtime.knowledge = sources.knowledge
     const { commit, dirty } = sources.programRepository
-    const images = stagePackageImages(options, staging, programRoot, assetsDir)
+    const images = stagePackageImages(options, staging, programRoot, assetsDir, sources.pluginMedia)
     const warnings = releaseWarnings(programRoot, commit, dirty, sources.dataRepository, sources.workspace)
     const currentCommit = commitOf(programRoot).commit
     if (initial.commit !== commit || currentCommit !== commit) warnings.push(`程序来源在打包期间从 ${initial.commit} 前移至 ${currentCommit}；本包使用实际冻结提交 ${commit}`)

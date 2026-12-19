@@ -8,7 +8,7 @@ import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspac
 import { dependencyPackages, pythonPackages, runtimeDependencyRoots } from './snapshot.mts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { standardDependencies } from '../../../runtime/hep-business-runtime/adapter/standard-dependencies.mts'
+import { readStandardRuntimeNodeLock, standardDependencies } from '../../../runtime/hep-business-runtime/adapter/standard-dependencies.mts'
 import { runtimePeerDependencyFindings } from './peer-dependencies.mts'
 import { fileImportSpecifiers, modulePackage } from '../build/business-boundary.mts'
 import { runtimeBusinessOutputs } from '../business-build.mts'
@@ -102,21 +102,9 @@ export function auditReleaseRuntimeDependencies(programRoot: string, assetRoot: 
   return inspectRuntimeDependencies(programRoot, assetRoot, { kind: 'release' }, options)
 }
 
-function verifyRuntimeNodeLock(directory: string) {
-  const fullLock = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
-  const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'))
-  for (const [name, version] of Object.entries(fullLock)) {
-    const item = lock.packages?.['node_modules/' + name]
-    if (lock.packages?.['']?.dependencies?.[name] !== version || item?.version !== version || !item.integrity) {
-      throw new Error(`标准 Runtime 依赖锁不一致或缺少完整性摘要：${name}@${version}`)
-    }
-  }
-  return fullLock
-}
-
 function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope, options: Omit<RuntimeDependencyOptions, 'source'>) {
   const directory = join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
-  const lockedNode = options.reuseDefault ? undefined : verifyRuntimeNodeLock(directory)
+  const lockedNode = options.reuseDefault ? undefined : readStandardRuntimeNodeLock(programRoot)
   const catalog = lockedNode && standardDependencies(programRoot)
   const candidates = runtimeCandidates(programRoot, assetRoot, scope)
   const require = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))

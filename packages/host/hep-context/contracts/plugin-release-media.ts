@@ -5,6 +5,7 @@ import { sha256File } from './sha256-file.ts'
 
 const sha256 = /^[0-9a-f]{64}$/u
 const packageName = /^@[a-z0-9-]+\/[a-z0-9-]+$/u
+const dependencyName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u
 const version = /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?(?:\+[\da-z.-]+)?$/iu
 const business = /^business:[a-z0-9][a-z0-9-]*$/u
 const archiveName = /^plugin-[0-9a-f]{64}\.tgz$/u
@@ -12,7 +13,7 @@ const archiveName = /^plugin-[0-9a-f]{64}\.tgz$/u
 export const isPluginReleaseArchive = (name: string) => archiveName.test(name)
 
 export type PluginReleasePackage = { name: string; version: string; sha256: string; bytes: number;
-  domain: 'platform' | 'business'; commit: string }
+  domain: 'platform' | 'business'; commit: string; sharedRuntime?: Record<string, string> }
 
 export type PluginReleaseMedia = {
   schemaVersion: 1
@@ -31,6 +32,24 @@ function validPackage(item: PluginReleasePackage) {
   return item && packageName.test(item.name) && version.test(item.version) && sha256.test(item.sha256)
     && /^[a-f0-9]{40}$/u.test(item.commit) && (item.domain === 'platform' || item.domain === 'business')
     && Number.isSafeInteger(item.bytes) && item.bytes > 0
+}
+
+/** 同一 Runtime 提供一份精确版本。发布文件只登记各插件实际使用的公共包。 */
+export function pluginRuntimePins(packages: readonly PluginReleasePackage[]) {
+  const pluginNames = new Set(packages.map(item => item.name))
+  const pins = new Map<string, string>()
+  for (const item of packages) {
+    if (item.sharedRuntime === undefined) continue
+    assert.ok(item.sharedRuntime && typeof item.sharedRuntime === 'object' && !Array.isArray(item.sharedRuntime),
+      `发布插件的标准 Runtime 依赖须登记为包名和版本：${item.name}`)
+    for (const [name, pinned] of Object.entries(item.sharedRuntime)) {
+      assert.ok(dependencyName.test(name) && typeof pinned === 'string' && version.test(pinned) && !pluginNames.has(name),
+        `发布插件的标准 Runtime 依赖名称或版本无效：${item.name} ${name}`)
+      assert.equal(pins.get(name) ?? pinned, pinned, `发布插件要求同一标准 Runtime 包的不同版本：${name}`)
+      pins.set(name, pinned)
+    }
+  }
+  return Object.fromEntries([...pins].sort(([left], [right]) => left.localeCompare(right, 'en')))
 }
 
 function validateConsumers(media: PluginReleaseMedia, packages: Map<string, PluginReleasePackage>, agentId?: string) {
@@ -74,6 +93,7 @@ export function validatePluginReleaseMedia(media: PluginReleaseMedia, agentId?: 
     && media.packages.every(validPackage), '插件介质清单格式无效')
   const packages = new Map(media.packages.map(item => [item.name, item]))
   assert.equal(packages.size, media.packages.length, '插件介质含重复包名')
+  pluginRuntimePins(media.packages)
   validateConsumers(media, packages, agentId)
 }
 

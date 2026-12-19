@@ -22,7 +22,9 @@ import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentS
 import { deploymentRuntimeEnvironment } from '../deployment-environment.mts'
 import { verifyDockerResourceFiles } from '../docker-resources.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
-import { stageInstalledPluginReleaseMedia, stagePluginReleaseMedia } from '../plugin-release-media.mts'
+import { readPluginPublicationMedia, readRetainedPluginRelease, selectPluginReleaseMedia, stageInstalledPluginReleaseMedia,
+  stagePluginReleaseMedia } from '../plugin-release-media.mts'
+import { pluginRuntimePins } from '../../../host/hep-context/contracts/plugin-release-media.ts'
 
 export { defaultAgentResourcesDir } from './prepare.mts'
 export { agentSeed } from './seed.mts'
@@ -38,6 +40,12 @@ const knowledgeRoots = (snapshot: AgentSourceSnapshot, staging?: string) => {
       && (!`harness/${file.sourcePath}`.startsWith(paths.managed + '/') || `harness/${file.sourcePath}` === paths.profilePatch))
       .map(file => file.sourcePath),
   }]
+}
+
+function previewPluginRuntime(input: AgentPackageInput) {
+  const media = input.pluginPublicationSnapshot ? readPluginPublicationMedia(resolve(input.pluginPublicationSnapshot))
+    : readRetainedPluginRelease(input.programRoot, input.assetRoot, undefined, `business:${input.agentId}`)?.media
+  return media && pluginRuntimePins(selectPluginReleaseMedia(media, input.agentId).packages)
 }
 
 /** 预览只公开摘要和缺口，不返回连接 Header、模型 Key 或配置种子。 */
@@ -57,7 +65,9 @@ export function previewAgentPackage(input: AgentPackageInput) {
       archiveSha256: selection.archiveSha256 }
     if (localAvailable) {
       try {
-        assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { id: image.id, reuseDefault: !input.currentRuntime }, input.experimentId)
+        assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, {
+          id: image.id, reuseDefault: !input.currentRuntime, publishedRuntime: previewPluginRuntime(input),
+        }, input.experimentId)
         dependenciesReady = true
       } catch (error) { issues.push({ code: 'dependencies_missing', message: `标准 Runtime 镜像依赖校验失败：${(error as Error).message}` }) }
     }
@@ -144,13 +154,16 @@ async function stageAgentAssets(input: AgentPackageInput, snapshot: AgentSourceS
 }
 
 type AgentPackageManifestInput = { staging: string; name: string; knowledgeLocal: boolean; image: AgentPackageManifest['image'];
-  runtime: Awaited<ReturnType<typeof writeRuntimeBundle>> }
+  runtime: Awaited<ReturnType<typeof writeRuntimeBundle>>; pluginMedia?: AgentPackageManifest['pluginMedia'] }
+
+function stageAgentPluginMedia(input: AgentPackageInput, snapshot: AgentSourceSnapshot, staging: string) {
+  if (input.pluginPublicationSnapshot && snapshot.git.dirty) throw new Error('独立插件发布介质需要固定业务来源')
+  return input.pluginPublicationSnapshot ? stagePluginReleaseMedia(staging, input.pluginPublicationSnapshot, input.agentId)
+    : stageInstalledPluginReleaseMedia(staging, input.programRoot, input.assetRoot, input.agentId)
+}
 
 function standalonePackageManifest(input: AgentPackageInput, snapshot: AgentSourceSnapshot,
-  { staging, name, knowledgeLocal, image, runtime }: AgentPackageManifestInput): AgentPackageManifest {
-  if (input.pluginPublicationSnapshot && snapshot.git.dirty) throw new Error('独立插件发布介质需要固定业务来源')
-  const pluginMedia = input.pluginPublicationSnapshot ? stagePluginReleaseMedia(staging, input.pluginPublicationSnapshot, input.agentId)
-    : stageInstalledPluginReleaseMedia(staging, input.programRoot, input.assetRoot, input.agentId)
+  { staging, name, knowledgeLocal, image, runtime, pluginMedia }: AgentPackageManifestInput): AgentPackageManifest {
   const paths = standaloneManifestPaths(snapshot.source)
   const harness = join(staging, 'harness')
   return {
@@ -192,13 +205,16 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
     mkdirSync(staging, { mode: 0o700 })
+    const pluginMedia = stageAgentPluginMedia(input, snapshot, staging)
     if (!runtime.archive) {
       hooks.onProgress?.({ stage: 'image', message: '正在归档本机已核验的共享标准 Runtime' })
       await saveAgentRuntimeImage(image.id, imagePath, hooks)
     }
     const imageIdentity = imageArchiveIdentity(imagePath)
     const archiveSha256 = runtime.archiveSha256 ?? sha256File(imagePath)
-    const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id, reuseDefault: !input.currentRuntime }, input.experimentId)
+    const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id,
+      reuseDefault: !input.currentRuntime, publishedRuntime: pluginMedia && pluginRuntimePins(pluginMedia.packages),
+    }, input.experimentId)
     writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
     const { knowledge, knowledgeLocal, runtimeEnvironment } = await stageAgentAssets(input, snapshot, staging, hooks)
     hooks.onProgress?.({ stage: 'runtime', message: '正在装配独立 DSH 运行入口' })
@@ -212,7 +228,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     verifyDockerResourceFiles(bundledHostResources, input.arch)
     await copy(join(input.programRoot, 'packages/tooling/hep-deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)
     hooks.onProgress?.({ stage: 'image', message: '已核对标准镜像，归档时直接读取镜像文件' })
-    const manifest = standalonePackageManifest(input, snapshot, { staging, name, runtime: runtimeBundle, knowledgeLocal,
+    const manifest = standalonePackageManifest(input, snapshot, { staging, name, runtime: runtimeBundle, knowledgeLocal, pluginMedia,
       image: { ...actualImage, archive: 'images/dsh-runtime.tar', archiveSha256 } })
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
     hooks.signal?.throwIfAborted()

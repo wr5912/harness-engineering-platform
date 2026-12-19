@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../tests/support/resilience-program.mts'
@@ -20,6 +20,7 @@ import { hostPluginReleasePreview, verifyHostPluginLoad } from '../profile/publi
 const sourceProgram = fileURLToPath(new URL('../../../../', import.meta.url))
 const name = '@hep-platform/fixture-release'
 const sharedName = '@hep-platform/fixture-shared'
+const runtimeDependency = { zod: '4.6.6' }
 const fixtureAccount = { username: 'fixture', password: 'fixture-published-plugin-test' }
 const digest = value => createHash('sha256').update(value).digest('hex')
 const json = value => JSON.stringify(value) + '\n'
@@ -36,27 +37,31 @@ test('宿主插件回读绑定许可模块地址，拒绝旧版、跳过和重�
   assert.throws(() => verifyHostPluginLoad([{ ...row, moduleName: previous.entries[0].module }], [], [previous]), /仍在运行/u)
 })
 
-function packFixture(work, role, version, { entry = 'fixture-' + role, fail = false } = {}) {
+function packFixture(work, role, version, { entry = 'fixture-' + role, fail = false, useRuntime = false } = {}) {
   const packageName = role === 'shared' ? sharedName : name
   const folder = join(work, 'package')
   mkdirSync(folder)
   writeFileSync(join(folder, 'package.json'), json({ name: packageName, version, type: 'module',
+      ...(useRuntime && { dependencies: runtimeDependency }),
       exports: { import: './main.mjs' }, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
   writeFileSync(join(folder, 'cordis.patch.yml'), json([{ insert: [{ id: entry, name: packageName }] }]))
-  writeFileSync(join(folder, 'main.mjs'), `export const name = ${JSON.stringify(entry)}; export const inject = ['connection'];
+  writeFileSync(join(folder, 'main.mjs'), `${useRuntime ? "import { z } from 'zod';" : ''}
+      export const name = ${JSON.stringify(entry)}; export const inject = ['connection'];
+      const version = ${useRuntime ? 'z.string().parse(' + JSON.stringify(version) + ')' : JSON.stringify(version)};
       export function apply(ctx) { ${fail ? 'throw new Error("fixture launch failed");' : ''}
         ctx.connection.fetch.register({ path: ${JSON.stringify('/api/fixture-plugin/' + role)}, methods: ['GET'],
-          requestBody: 'buffered', fetch: () => Response.json({version: ${JSON.stringify(version)}}) }); }
+          requestBody: 'buffered', fetch: () => Response.json({version}) }); }
     `)
   const archive = join(work, 'release.tgz')
   execFileSync('tar', ['--create', '--gzip', '--file', archive, '--directory', work, 'package'])
   const content = readFileSync(archive)
-  return { content, item: { name: packageName, version, sha256: digest(content), bytes: content.length, domain: 'platform', commit: 'a'.repeat(40) } }
+  return { content, item: { name: packageName, version, sha256: digest(content), bytes: content.length, domain: 'platform', commit: 'a'.repeat(40),
+    ...(useRuntime && { sharedRuntime: runtimeDependency }) } }
 }
 
 function sharedFixture(data) {
   const scratch = allocatePublicationScratch(data)
-  try { return packFixture(scratch.path, 'shared', '1.0.0') }
+  try { return packFixture(scratch.path, 'shared', '1.0.0', { useRuntime: true }) }
   finally { scratch.close() }
 }
 
@@ -190,6 +195,10 @@ test('真实 DSH 按宿主消费方固定版本并在失败时恢复旧组合', 
   await readVersion('management', '2.0.0')
   await readVersion('platform', '1.0.0')
   await readVersion('shared', '1.0.0')
+  const mirrors = join(f.data, '.hep/state/artifacts/standard-node')
+  const images = readdirSync(mirrors)
+  assert.equal(images.length, 1)
+  assert.equal(JSON.parse(readFileSync(join(mirrors, images[0], 'image.json'), 'utf8')).imageId, 'sha256:' + images[0])
   t.diagnostic('同名插件在两类宿主消费方返回 1.0.0 和 2.0.0，共享 Bundle 只登记一次')
   const change = JSON.parse(f.checked(activate('platform', upgraded), '定向升级平台消费方'))
   await readVersion('platform', '3.0.0')
@@ -215,5 +224,12 @@ test('真实 DSH 按宿主消费方固定版本并在失败时恢复旧组合', 
   await readVersion('management')
   await readVersion('platform', '1.0.0')
   await readVersion('shared', '1.0.0')
+  assert.deepEqual(readdirSync(mirrors), images)
+  const profiles = join(f.data, '.hep/state/artifacts/host-plugin-profiles')
+  for (const generation of readdirSync(profiles, { withFileTypes: true }).filter(entry => entry.isDirectory())) {
+    const link = join(profiles, generation.name, 'node_modules/zod')
+    assert.equal(isAbsolute(readlinkSync(link)), false)
+    assert.equal(realpathSync(link), join(mirrors, images[0], 'node_modules/zod'))
+  }
   assert.deepEqual(inspectLayout(f.root).issues, [])
 })

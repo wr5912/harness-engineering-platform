@@ -53,23 +53,40 @@ console.log(JSON.stringify({ status: 'passed', agents: contract.agents, node, im
 `
 }
 
+function requirePublishedRuntimePins(contract: RuntimeDependencyContract, pins: Record<string, string>) {
+  const requirements: Record<string, string | string[]> = contract.node
+  for (const [name, version] of Object.entries(pins)) {
+    if (!contract.reuseDefault) {
+      if (requirements[name] !== version) throw new Error(`发布插件锁定的依赖与标准 Runtime 锁不同：${name}@${version}`)
+      continue
+    }
+    const known = requirements[name]
+    requirements[name] = [...new Set([...(Array.isArray(known) ? known : []), version])]
+  }
+}
+
+function localProbeImage(info: ReturnType<typeof inspectImage>, arch: Arch, archive?: string, fingerprint?: string) {
+  if (!archive) return info
+  let available = false
+  try { available = inspectImage(info.id).id === info.id } catch { /* 归档可在打包机导入后断网验证。 */ }
+  const loaded = available ? info : loadImageArchive(archive, { id: info.id, arch, fingerprint })
+  const problems = verifySharedRuntimeImage(loaded, { arch, fingerprint, id: info.id })
+  if (problems.length) throw new Error(problems.join('；'))
+  return loaded
+}
+
 /** 每次调用都执行；包括已有归档、缓存镜像和直接 pack 入口，不存在跳过选项。 */
-export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; tag?: string; archive?: string; reuseDefault?: boolean }, source?: string) {
+export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch,
+  image: { id?: string; tag?: string; archive?: string; reuseDefault?: boolean; publishedRuntime?: Record<string, string> }, source?: string) {
   if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位业务仓')
   const reference = image.tag || (image.id || image.archive ? '' : expectedImage(programRoot, arch).tag)
-  let info = image.archive ? inspectImageArchive(image.archive, reference, arch) : inspectImage(image.id || reference)
+  const candidate = image.archive ? inspectImageArchive(image.archive, reference, arch) : inspectImage(image.id || reference)
   const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch, reuseDefault: image.reuseDefault })
+  if (image.publishedRuntime) requirePublishedRuntimePins(contract, image.publishedRuntime)
   const fingerprint = image.reuseDefault ? undefined : expectedImage(programRoot, arch).fingerprint
-  const problems = verifySharedRuntimeImage(info, { arch, fingerprint, id: image.id })
+  const problems = verifySharedRuntimeImage(candidate, { arch, fingerprint, id: image.id })
   if (problems.length) throw new Error(`标准 Runtime 校验失败：${problems.join('；')}`)
-  if (image.archive) {
-    const archiveId = info.id
-    let available = false
-    try { available = inspectImage(info.id).id === info.id } catch { /* 在打包机导入归档进行真实离线验证。 */ }
-    if (!available) info = loadImageArchive(image.archive, { id: info.id, arch, fingerprint })
-    const loadedProblems = verifySharedRuntimeImage(info, { arch, fingerprint, id: archiveId })
-    if (loadedProblems.length) throw new Error(loadedProblems.join('；'))
-  }
+  const info = localProbeImage(candidate, arch, image.archive, fingerprint)
   console.error(`标准 Runtime 依赖校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
   // 工作目录保证 ESM 从标准 Runtime 解析依赖，标准输入支持本地和远程 Docker。
   const output = run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
@@ -82,7 +99,8 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
   const pythonProbe = verifyPythonDependencyObservations(pythonRequirements(contract), pythonObservations)
   if (image.reuseDefault) assertInstalledRanges(programRoot, contract.node as Record<string, string[]>, receipt.node)
   console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
-  return { image: info.id, fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], ...receipt, pythonProbe, scope: contract.scope, agentReports: contract.agentReports }
+  return { image: info.id, fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], ...receipt, pythonProbe,
+    scope: contract.scope, agentReports: contract.agentReports, ...(image.publishedRuntime && { publishedRuntime: image.publishedRuntime }) }
 }
 
 function assertInstalledRanges(programRoot: string, declared: Record<string, string[]>, installed?: Record<string, string>) {

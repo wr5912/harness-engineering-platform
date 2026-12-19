@@ -3,10 +3,12 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { isBuiltin } from 'node:module'
 import { parseArgs } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { parse } from 'yaml'
 import { sameRepositorySource } from '../../packages/host/hep-context/contracts/repository-remotes.ts'
 import { isPrivateDshImport } from '../../packages/tooling/hep-deploy/dsh/boundary.mts'
+import { readStandardRuntimeNodeLock, standardDependencies } from '../../packages/runtime/hep-business-runtime/adapter/standard-dependencies.mts'
 import { moduleReferences } from './module-references.mts'
 
 type Domain = 'platform' | 'business'
@@ -293,6 +295,27 @@ function orderPackages(packages: Map<string, Package>, lock: PluginSourcesLock) 
   return [...ordered]
 }
 
+function verifySharedRuntimePackages(packages: Map<string, Package>, program: string) {
+  const locked = readStandardRuntimeNodeLock(program)
+  const shared = new Map<string, Record<string, string>>()
+  let catalog: ReturnType<typeof standardDependencies> | undefined
+  for (const plugin of packages.values()) {
+    const names = Object.keys(plugin.dependencies).filter(name => !packages.has(name)
+      && (Object.hasOwn(locked, name) || !name.startsWith('@deepseek-ai/')))
+    if (!names.length) continue
+    catalog ??= standardDependencies(program)
+    const missing = catalog.node({ dependencies: plugin.dependencies }, names)
+    if (missing.length) throw new Error(`发布插件 ${plugin.name} 的公共依赖需纳入标准 Runtime 锁：${missing.join('、')}`)
+    const pins = Object.fromEntries(names.sort().map(name => {
+      const sourcePin = plugin.lockedDependencies.get(name)?.split('(')[0]
+      if (sourcePin && sourcePin !== locked[name]) throw new Error(`发布插件 ${plugin.name} 的 pnpm 锁与标准 Runtime 版本不一致：${name}`)
+      return [name, locked[name]]
+    }))
+    shared.set(plugin.name, pins)
+  }
+  return shared
+}
+
 export function verifyPluginSources(root: string, lock: PluginSourcesLock) {
   if (!lock?.platform || !lock.business || lock.platform.scope === lock.business.scope
     || typeof lock.platform.origin !== 'string' || typeof lock.business.origin !== 'string'
@@ -308,12 +331,15 @@ export function verifyPluginSources(root: string, lock: PluginSourcesLock) {
   }
   if (lock.publicPlatformPackages.some(name => packages.get(name)?.domain !== 'platform')) throw new Error('公共包目录包含未登记的平台包')
   const dependencyOrder = orderPackages(packages, lock)
+  const shared = verifySharedRuntimePackages(packages, fileURLToPath(new URL('../../', import.meta.url)))
   for (const pkg of packages.values()) {
     verifyModuleImports(pkg, packages)
     verifyBundleReferences(pkg, packages)
   }
   return { platform: lock.platform.commit, business: lock.business.commit, dependencyOrder,
-    packages: [...packages.values()].map(({ name, version, directory, domain, dependencies }) => ({ name, version, directory, domain, dependencies })) }
+    packages: [...packages.values()].map(({ name, version, directory, domain, dependencies }) => ({
+      name, version, directory, domain, dependencies, ...(shared.has(name) && { sharedRuntime: shared.get(name)! }),
+    })) }
 }
 
 if (import.meta.main) {

@@ -12,8 +12,8 @@ import { offlineManifestByteLimit, sha256Text } from './manifest.mts'
 export const pluginMediaDirectory = (agentId?: string) => agentId === undefined ? bundlePaths.offline : 'runtime'
 const artifactDirectory = '.hep/state/artifacts'
 
-function packageIdentity({ name, version, sha256, bytes, domain, commit }: PluginReleasePackage): PluginReleasePackage {
-  return { name, version, sha256, bytes, domain, commit }
+function packageIdentity({ name, version, sha256, bytes, domain, commit, sharedRuntime }: PluginReleasePackage): PluginReleasePackage {
+  return { name, version, sha256, bytes, domain, commit, ...(sharedRuntime && { sharedRuntime }) }
 }
 
 export function selectPluginReleaseMedia(binding: PluginReleaseMedia, agentId?: string): PluginReleaseMedia {
@@ -31,7 +31,7 @@ export function selectPluginReleaseMedia(binding: PluginReleaseMedia, agentId?: 
   return media
 }
 
-function readPublicationSnapshot(path: string) {
+export function readPluginPublicationMedia(path: string) {
   const info = lstatSync(path, { throwIfNoEntry: false })
   assert.ok(info?.isFile() && info.size < offlineManifestByteLimit && realpathSync(path) === path, '插件发布快照须为实体文件')
   const snapshot = JSON.parse(readFileSync(path, 'utf8'))
@@ -44,7 +44,7 @@ function readPublicationSnapshot(path: string) {
 export function stagePluginReleaseMedia(staging: string, snapshotPath: string | undefined, agentId?: string) {
   if (snapshotPath === undefined) return undefined
   const snapshot = resolve(snapshotPath)
-  const media = selectPluginReleaseMedia(readPublicationSnapshot(snapshot), agentId)
+  const media = selectPluginReleaseMedia(readPluginPublicationMedia(snapshot), agentId)
   const originals = join(dirname(snapshot), 'evidence')
   return stageMedia(staging, media, item => join(originals, `${item.sha256}.tgz`), agentId)
 }

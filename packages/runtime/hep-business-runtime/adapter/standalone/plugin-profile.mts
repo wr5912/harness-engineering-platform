@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { validatePluginReleaseMedia, verifyPluginReleaseMedia, type PluginReleaseMedia } from '../../../../host/hep-context/contracts/plugin-release-media.ts'
@@ -8,7 +8,7 @@ import { assertCandidatePath } from '../../../../host/hep-assets/contracts/candi
 import { harnessDigest } from '../../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { allocateCommandScratch } from '../../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { managedProfileBundles } from '../profile-bundles.mts'
-import { installPublishedProfilePackages, profileModuleNames, publishedPackageSnapshot } from '../published-profile-packages.mts'
+import { installPublishedProfilePackages, publishedPackageSnapshot, verifyPublishedProfileModules } from '../published-profile-packages.mts'
 import sourceLock from '../source.lock.json' with { type: 'json' }
 import { nativeStandaloneProfile, type NativeStandalonePaths } from './source.mts'
 import type { PluginObservation } from './plugin-observation.mts'
@@ -101,11 +101,7 @@ function verifyGeneration(directory: string, plan: Plan) {
   assert.deepEqual(receipt, { identity, installed: publishedPackageSnapshot(modules, { packages, roots: identity.selection.roots }) },
     '独立 Profile 的已安装插件与冻结代次不符')
   verifyPluginReleaseMedia(assertCandidatePath(directory, 'archives', true), mediaForIdentity(plan.identity), plan.identity.consumer.slice('business:'.length))
-  for (const [name, destination] of Object.entries(plan.identity.links)) {
-    assert.equal(readlinkSync(join(modules, name)), destination, `独立 Profile 原生 Bundle 链接已变化：${name}`)
-  }
-  const expected = [...plan.identity.selection.packages, ...Object.keys(plan.identity.links)].sort()
-  assert.deepEqual(profileModuleNames(modules), expected, '独立 Profile 中出现未选装插件')
+  verifyPublishedProfileModules(modules, packages, identity.links)
 }
 
 export function stageStandalonePluginProfile(target: Target, plan: Plan, source: string, environment?: NodeJS.ProcessEnv) {

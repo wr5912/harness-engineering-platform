@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
 import { ensureDirectory, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
@@ -10,7 +10,7 @@ import { verifyPluginReleaseMedia, type PluginReleaseMedia } from '../../../host
 import { readRetainedPluginRelease, selectPluginReleaseMedia } from '../../../tooling/hep-deploy/plugin-release-media.mts'
 import { linkProfileBundle, managedPublishedProfileRoot } from './profile-bundles.mts'
 import { execute } from './instance-execution.mts'
-import { installPublishedProfilePackages, pluginProfileBind, profileModuleNames, publishedPackageSnapshot } from './published-profile-packages.mts'
+import { installPublishedProfilePackages, pluginProfileBind, publishedPackageSnapshot, verifyPublishedProfileModules } from './published-profile-packages.mts'
 import type { PluginObservation } from './standalone/plugin-observation.mts'
 import sourceLock from './source.lock.json' with { type: 'json' }
 
@@ -83,8 +83,7 @@ function verifyManagedProfile(directory: string, plan: Plan) {
   const installed = publishedPackageSnapshot(modules, { packages, roots: observation.roots.map(item => item.name) })
   assert.deepEqual(receipt, { identity, installed }, '托管插件已安装文件与发布代次不符')
   verifyPluginReleaseMedia(assertCandidatePath(directory, 'archives', true), identity.media, identity.agent)
-  for (const [name, link] of Object.entries(identity.links)) assert.equal(readlinkSync(join(modules, name)), link)
-  assert.deepEqual(profileModuleNames(modules), [...plan.packages, ...Object.keys(identity.links)].sort(), '托管发布 Profile 出现未选装包')
+  verifyPublishedProfileModules(modules, packages, identity.links)
 }
 
 export function stageManagedPublishedProfile(program: string, data: string, plan: Plan, archives: string) {

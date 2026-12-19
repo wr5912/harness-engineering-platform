@@ -140,6 +140,25 @@ test('冻结提交中的登记依赖须与 pnpm 锁的制品和来源一致', t 
   }
 })
 
+test('两个插件域的公共 npm 依赖绑定标准 Runtime 精确版本', t => {
+  const f = fixture(t)
+  f.writePlatform({ zod: '4.6.6' }, "import { z } from 'zod'\nexport const normalize = z.string().parse\n")
+  f.writeBusiness({ [platformPackage]: '1.0.0', zod: '4.6.6' }, "import { z } from 'zod'\nexport const summarize = z.string().parse\n")
+  const report = verifyPluginSources(f.root, f.lock)
+  assert.deepEqual(report.packages.map(item => item.sharedRuntime), [{ zod: '4.6.6' }, { zod: '4.6.6' }])
+  f.writeBusiness({ zod: '4.0.0' }, "import 'zod'\n")
+  assert.throws(() => verifyPluginSources(f.root, f.lock), /公共依赖需纳入标准 Runtime 锁/)
+  f.writeBusiness({ 'not-in-standard-runtime': '1.0.0' }, "import 'not-in-standard-runtime'\n")
+  assert.throws(() => verifyPluginSources(f.root, f.lock), /not-in-standard-runtime.*未包含/)
+  f.writeBusiness({ zod: '4.6.6' }, "import 'zod'\n")
+  const file = join(f.business, 'pnpm-lock.yaml')
+  const local = JSON.parse(readFileSync(file, 'utf8'))
+  local.importers[f.businessDir].dependencies.zod.version = '4.6.5'
+  save(f.business, 'pnpm-lock.yaml', JSON.stringify(local))
+  f.freeze('business')
+  assert.throws(() => verifyPluginSources(f.root, f.lock), /pnpm 锁与标准 Runtime 版本不一致/)
+})
+
 test('原生组合包读取锁定的层、包含文件及组内插件，允许公开的平台依赖', t => {
   const f = fixture(t)
   f.bundle('business', '- insert:\n    - id: include\n      name: cordis:include\n      config: { path: ./config/plugins.yml }\n', {
