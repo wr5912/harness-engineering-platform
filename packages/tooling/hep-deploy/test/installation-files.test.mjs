@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { archiveDirectory, backupCapacity, installedLocation, restoreDirectories, verifiedArchive } from '../installation-files.mts'
 import { sha256File } from '../manifest.mts'
@@ -11,12 +11,15 @@ import { exportFrozenCompositionSource } from '../frozen-compositions.mts'
 import { loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { publishCompositionVersion } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
+import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { allocateCommandScratch, cleanTmp, inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
+import { workspaceInstallDataPath } from '../workspace.mts'
 
-function fixture(t, five = false) {
+function fixture(t, five = false, directoryLayoutVersion) {
   const root = mkdtempSync(join(tmpdir(), 'hep-installation-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const installed = join(root, 'installed')
-  const prefix = join(installed, bundlePaths.program), dataRoot = join(installed, bundlePaths.data)
+  const prefix = join(installed, bundlePaths.program), dataRoot = join(installed, workspaceInstallDataPath(directoryLayoutVersion))
   mkdirSync(join(installed, bundlePaths.managerHome), { recursive: true })
   mkdirSync(join(prefix, '.hep/state'), { recursive: true })
   mkdirSync(join(dataRoot, '.hep/state/sessions'), { recursive: true })
@@ -26,14 +29,14 @@ function fixture(t, five = false) {
   const commit = 'a'.repeat(40)
   const origin = name => `https://example.invalid/${name}.git`
   if (five) {
-    mkdirSync(join(installed, bundlePaths.business))
-    writeFileSync(join(dirname(dataRoot), '.manager-workspace'), 'fixture')
+    mkdirSync(join(installed, bundlePaths.business), { recursive: true })
+    writeFileSync(join(installed, dirname(bundlePaths.business), '.manager-workspace'), 'fixture')
   }
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({
     schemaVersion: 1, package: { arch: 'amd64', commit }, files: [],
     ...(five ? {
       data: { commit }, source: { programOrigin: origin('program'), dataOrigin: origin('data') },
-      workspace: { repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
+      workspace: { directoryLayoutVersion, repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
         .map(([name, path]) => ({ name, path, origin: origin(name), commit })) },
     } : {}),
   }))
@@ -138,6 +141,35 @@ test('灾备排除已登记的管理暂存，保留旧任务文件并可读取�
     for (const path of absent) assert.equal(existsSync(join(f.installed, path)), false)
     assert.equal(readFileSync(f.session, 'utf8'), 'local fixture session')
   }
+})
+
+for (const version of [contract.schemaVersion, contract.splitWorkspace.version]) test(`旧归档恢复后只延续明确的暂存保留引用（layout=${version}）`, t => {
+  const f = fixture(t, true, version)
+  rmSync(join(f.dataRoot, 'current'))
+  rmSync(dirname(f.session), { recursive: true })
+  const retained = allocateCommandScratch(f.installed, f.prefix, 'workspace', { deferCollection: true })
+  retained.setReferences(['platform-update:fixture'])
+  writeFileSync(join(retained.path, 'payload'), '回退制品')
+  const unknown = allocateCommandScratch(f.installed, f.dataRoot, 'workspace', { deferCollection: true })
+  writeFileSync(join(unknown.path, 'payload'), '旧归档暂存')
+  const unknownKey = relative(f.installed, unknown.path), retainedKey = relative(f.installed, retained.path)
+  const before = inspectTemporaryRegistration(f.installed, retainedKey)
+  const { receipt } = cleanTmp(f.installed, { apply: true, automatic: true, inspectOccupancy: () => () => false })
+  const audit = readFileSync(join(f.installed, receipt))
+  const archive = { ...archiveDirectory('prechange', f.installed, f.backup), id: 'workspace' }
+  rmSync(f.installed, { recursive: true })
+  restoreDirectories(f.location, f.backup, [archive])
+  assert.equal(readFileSync(join(retained.path, 'payload'), 'utf8'), '回退制品')
+  assert.equal(readFileSync(join(unknown.path, 'payload'), 'utf8'), '旧归档暂存')
+  assert.equal(inspectTemporaryRegistration(f.installed, unknownKey), undefined)
+  const restored = inspectTemporaryRegistration(f.installed, retainedKey)
+  assert.notDeepEqual(restored.identity, before.identity)
+  assert.equal(restored.state, 'terminal')
+  assert.equal(restored.command, undefined)
+  const after = cleanTmp(f.installed, { apply: true, automatic: true, inspectOccupancy: () => () => false })
+  assert.equal(after.skipReasons[retainedKey], 'protected_reference')
+  assert.equal(after.skipReasons[unknownKey], 'untracked_directory')
+  assert.deepEqual(readFileSync(join(f.installed, receipt)), audit)
 })
 
 test('归档大小回执不符时不改动恢复目标', t => {

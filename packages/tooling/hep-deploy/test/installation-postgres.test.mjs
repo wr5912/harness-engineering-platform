@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { dirname, join, relative } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -16,7 +17,8 @@ import { setEnvironment } from '../../../host/hep-context/contracts/environment.
 import { runtimeImageUsage } from '../runtime-image.mts'
 import { prepareInstallationRelocation } from '../installation-relocation.mts'
 import { bundlePaths } from '../bundle-layout.mts'
-import { assertFixtureScratchCollected } from '../../../../tests/support/testkit.mts'
+import { allocateCommandScratch, cleanTmp } from '../layout/temporary-gc.mts'
+import { initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(fileURLToPath(new URL('../../../../', import.meta.url)))
@@ -32,9 +34,21 @@ function stagePostgresProjections(prefix) {
 function stagePostgresInstanceDatabase(prefix) {
   const pkg = join(prefix, 'packages/host/hep-persistence-postgres')
   mkdirSync(join(pkg, 'contracts'), { recursive: true })
-  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ type: 'module', exports: { './instance-database': './contracts/instance-database.ts' } }))
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@harness-engineering-platform/hep-persistence-postgres',
+    type: 'module', exports: { './instance-database': './contracts/instance-database.ts' } }))
   const source = new URL('../../../host/hep-persistence-postgres/contracts/instance-database.ts', import.meta.url)
   writeFileSync(join(pkg, 'contracts/instance-database.ts'), `export * from ${JSON.stringify(source.href)}\n`)
+}
+
+function deferredCommandEntries(root, owners) {
+  const registry = workspaceDirectoryLayout(root).gc.receiptDirectories.workspace
+  return owners.flatMap(owner => {
+    const scratch = allocateCommandScratch(root, owner, 'workspace', { deferCollection: true })
+    writeFileSync(join(scratch.path, 'rebuildable'), '需要由 GC 回收的命令暂存')
+    scratch.close()
+    const path = relative(root, scratch.path)
+    return [path, join(registry, `record-${createHash('sha256').update(path).digest('hex')}.json`)]
+  })
 }
 
 test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image, timeout: 180_000 }, async t => {
@@ -81,9 +95,10 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   const imageId = 'sha256:' + 'a'.repeat(64)
   await saveInstance(data, local.appUrlFile, { name: 'registered-fixture', agent_id: 'fixture', asset_root: data, workspace_id: workspaceId,
     source_id: 'business:fixture', image_id: imageId, status: 'stopped', port: 18291 })
-  const legacy = join(data, '.hep/state/instances/legacy-fixture')
-  mkdirSync(legacy, { recursive: true })
-  writeFileSync(join(legacy, 'instance.json'), JSON.stringify({ name: 'legacy-fixture', image_id: imageId }))
+  const legacy = initInstanceWorkspace(installed, 'legacy-fixture')
+  writeFileSync(join(legacy.instanceRoot, 'instance.json'), JSON.stringify({ name: 'legacy-fixture', image_id: imageId }))
+  const task = join(legacy.projectWorkspace, 'draft.txt')
+  writeFileSync(task, '持久任务文件')
   const usage = () => runtimeImageUsage(data, imageId, prefix)
   assert.deepEqual((await usage()).instances, [{ name: 'registered-fixture', image_id: imageId, image_tag: undefined }])
   stopCorePostgres(local, image)
@@ -95,12 +110,18 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   }
   await dbCall(sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome)
     values ('install-engine', 'fixture', 'backup', 'workspace', 'fixture', 'success')`)
+  const deferred = deferredCommandEntries(installed, [installed, prefix, data])
+  const { receipt } = cleanTmp(installed, { apply: true, inspectOccupancy: () => () => false })
+  const receiptBytes = readFileSync(join(installed, receipt))
   const options = { prefix, dataRoot: data, backupDir: join(root, 'backup-assets'), yes: true }
   const preview = await backupInstallation({ ...options, dryRun: true })
   assert.deepEqual(preview.plan.providers, ['postgres'])
   assert.deepEqual(preview.plan.volumes, [], '数据库卷由 PG 提供者处理')
   const backup = await backupInstallation(options)
   assert.equal(backup.status, 'backed-up')
+  const { files } = JSON.parse(readFileSync(join(backup.backup, 'backup-manifest.json'), 'utf8'))
+  const contents = execFileSync('tar', ['--list', '--file', join(backup.backup, files[0].file)], { encoding: 'utf8' }).split('\n')
+  for (const path of deferred) assert.ok(!contents.some(item => item === `./${path}` || item.startsWith(`./${path}/`)), path)
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
   assert.equal((await uninstallInstallation(options)).status, 'uninstalled')
   assert.deepEqual(corePostgresResources(local), { containers: [], volumes: [] })
@@ -108,7 +129,9 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   for (const file of [local.adminUrlFile, local.appUrlFile, local.imageReference]) {
     assert.equal(statSync(file).mode & 0o777, 0o600)
   }
-  assertFixtureScratchCollected(installed, join(data, '.tmp/work'))
+  for (const path of deferred) assert.equal(existsSync(join(installed, path)), false, path)
+  assert.equal(readFileSync(task, 'utf8'), '持久任务文件')
+  assert.deepEqual(readFileSync(join(installed, receipt)), receiptBytes)
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
   assert.deepEqual((await usage()).instances.map(instance => instance.name), ['registered-fixture'])
 })

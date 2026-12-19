@@ -49,6 +49,8 @@ const sameIdentity = (left: DirectoryIdentity, right: DirectoryIdentity) => left
 const fdPath = (fd: number) => '/proc/self/fd/' + fd
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}'
 const journalName = new RegExp('^run-' + uuid + '\\.json$')
+const registryName = /^record-[a-f0-9]{64}\.json$/u
+const dailyReceiptName = /^tmp-\d{4}-\d{2}-\d{2}\.json$/u
 const stageName = new RegExp('^' + uuid + '\\.json$')
 const commandName = new RegExp('^operation-command-' + uuid + '$', 'u')
 const taskName = new RegExp('^' + uuid + '$', 'u')
@@ -396,9 +398,7 @@ function commandRunning(lease: CommandLease) {
   return lease.boot === bootId() && lease.start === commandStart(lease.pid)
 }
 
-function readRecord(directory: string, path: string) {
-  const record = readJson<RegistryRecord>(join(directory, recordName(path)))
-  if (!record) return undefined
+function validateRecord(record: RegistryRecord, path: string) {
   if (record.version !== 1 || record.path !== path || !validState(record.state) || !validTime(record.changedAt)
     || !validReferences(record.references) || !record.identity
     || (record.lease !== undefined && (!record.lease || !validCommandLease(record.lease, path)))
@@ -406,6 +406,81 @@ function readRecord(directory: string, path: string) {
     throw new Error('暂存归属记录无效：' + path)
   }
   return record
+}
+
+function readRecord(directory: string, path: string) {
+  const record = readJson<RegistryRecord>(join(directory, recordName(path)))
+  return record && validateRecord(record, path)
+}
+
+function readArchiveRecord(directory: string, name: string) {
+  const record = readJson<RegistryRecord>(join(directory, name))
+  if (!record) return undefined
+  if (typeof record.path !== 'string' || recordName(record.path) !== name) throw new Error('暂存归属记录文件名无效：' + name)
+  return validateRecord(record, record.path)
+}
+
+function disposableCommand(root: string, layout: string, record: RegistryRecord, occupied: Occupancy) {
+  if (!commandName.test(basename(record.path)) || record.state !== 'terminal' || record.references.length) return false
+  const target = gcDirectory(root, record.path, layout)
+  if (target.kind !== 'private' || !target.path) return false
+  const current = stat(target.path)
+  if (!current?.isDirectory() || !sameIdentity(record.identity, identity(current))) return false
+  if (record.path.startsWith('.tmp/') && managerControlGitMasked(root)) return false
+  return !gitTracked(target.path) && !occupied(target.path)
+}
+
+function commandArchiveExclusions(root: string, layout: string, registry: string) {
+  let occupancy: Occupancy | undefined
+  const occupied = (path: string) => (occupancy ??= inspectStorageOccupancy(root, layout))(path)
+  const directory = relative(root, location(root, layout, 'receiptDirectories'))
+  return readdirSync(registry).filter(name => registryName.test(name)).flatMap(name => {
+    const record = readArchiveRecord(registry, name)
+    try {
+      return record && disposableCommand(root, layout, record, occupied)
+        ? [record.path, join(directory, name)] : []
+    } catch { return [] } // 无法确认的暂存和归属记录随原目录保留。
+  })
+}
+
+/** 归档期间持有登记锁，使暂存目录和归属记录成对纳入或排除。 */
+export function withCommandArchiveExclusions<T>(root: string, archive: (paths: string[]) => T, preview = false) {
+  const layout = 'workspace'
+  const registry = location(root, layout, 'receiptDirectories')
+  if (!stat(registry)) return archive([])
+  if (preview) {
+    privateDirectory(registry)
+    return archive(commandArchiveExclusions(root, layout, registry))
+  }
+  return withState(root, layout, () => { throw new Error('GC 状态正在更新，请重试备份') },
+    context => archive(commandArchiveExclusions(root, layout, context.anchor)), true)
+}
+
+function restoreArchiveRecord(context: GcContext, name: string) {
+  const record = readArchiveRecord(context.anchor, name)
+  if (!record) return
+  if (!record.references.length) {
+    unlinkSync(join(context.anchor, name))
+    return
+  }
+  const candidate = gcDirectory(context.root, record.path, context.layout)
+  const entry = candidate.path && stat(candidate.path)
+  if (!entry || !entry.isDirectory() || !entry.birthtimeMs) throw new Error('备份缺少已引用的暂存目录：' + record.path)
+  // 文件已通过归档校验。在新目录身份上延续保留引用，原宿主的进程租约到此结束。
+  writeAtomic(context, name, { ...record, identity: identity(entry), state: 'terminal', lease: undefined })
+}
+
+/** 仅处理尚未发布的恢复副本。旧归档中无法复核的暂存内容保留供所属方确认。 */
+export function restoreTemporaryState(root: string) {
+  const layout = 'workspace'
+  if (!stat(location(root, layout, 'receiptDirectories'))) return
+  withState(root, layout, () => { throw new Error('无法独占待恢复的 GC 状态') }, context => {
+    for (const name of readdirSync(context.anchor)) {
+      if (registryName.test(name)) restoreArchiveRecord(context, name)
+      if (dailyReceiptName.test(name)) unlinkSync(join(context.anchor, name))
+    }
+    fsyncSync(context.fd)
+  })
 }
 
 /** 验收只读取现有登记及目录身份，不创建状态目录或改变回收状态。 */

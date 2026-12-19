@@ -13,6 +13,7 @@ import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts
 import { verifyFrozenLfxSources } from '../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { createWorkspaceOperation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayoutIdentity } from '../../host/hep-context/contracts/directory-layout.ts'
+import { restoreTemporaryState, withCommandArchiveExclusions } from '../../host/hep-context/contracts/temporary-gc.ts'
 
 export interface InstallationLocation {
   prefix: string
@@ -57,9 +58,9 @@ export function repositoryState(location: InstallationLocation) {
   }))
 }
 
-function archiveExclusions(id: string): string[] {
-  if (id !== 'workspace') return []
-  return [`./${managerWorkspaceRoot}/${managerTasksRelativePath}`]
+function withArchiveExclusions<T>(id: string, root: string, use: (paths: string[]) => T, preview = false) {
+  if (id !== 'workspace') return use([])
+  return withCommandArchiveExclusions(root, paths => use([`${managerWorkspaceRoot}/${managerTasksRelativePath}`, ...paths]), preview)
 }
 
 export function pathBytes(root: string, excluded = new Set<string>()): number {
@@ -77,7 +78,8 @@ export function backupCapacity(location: InstallationLocation, directory: string
   const canonical = resolve(realpathSync(parent), target.slice(parent.length).replace(/^\//, ''))
   if (canonical !== target) throw new Error('备份目录路径不能包含符号链接')
   const { bsize, bavail } = statfsSync(parent)
-  const fileBytes = location.roots.reduce((sum, root) => sum + pathBytes(root.path, new Set(archiveExclusions(root.id).map(path => join(root.path, path)))), 0)
+  const fileBytes = location.roots.reduce((sum, root) => sum + withArchiveExclusions(root.id, root.path,
+    paths => pathBytes(root.path, new Set(paths.map(path => join(root.path, path)))), true), 0)
   return { backupDir: target, availableBytes: bsize * bavail, fileBytes }
 }
 
@@ -92,9 +94,11 @@ export function archiveDirectory(id: string, source: string, destination: string
   const codec = compression()
   const file = `${id}.tar.${codec.extension}`, archive = join(destination, file)
   writeFileSync(archive, '', { mode: 0o600, flag: 'wx' })
-  const exclusions = archiveExclusions(id).map(path => `--exclude=${path}`)
-  run('tar', ['--create', '--sparse', '--numeric-owner', '--acls', '--xattrs', '--use-compress-program', codec.program,
-    '--file', archive, '--directory', source, '--anchored', '--no-wildcards', ...exclusions, '--', '.'], { timeout: 0 })
+  withArchiveExclusions(id, source, paths => {
+    const exclusions = paths.map(path => `--exclude=./${path}`)
+    run('tar', ['--create', '--sparse', '--numeric-owner', '--acls', '--xattrs', '--use-compress-program', codec.program,
+      '--file', archive, '--directory', source, '--anchored', '--no-wildcards', ...exclusions, '--', '.'], { timeout: 0 })
+  })
   return { id, file, bytes: lstatSync(archive).size, sha256: sha256File(archive) }
 }
 
@@ -170,6 +174,7 @@ function verifyStagedRoots(location: InstallationLocation, pending: RestoreRoot[
   }
   if (workspaceIdentity(data).id !== location.workspaceId) throw new Error('备份数据根工作区身份与清单不符')
   verifyFrozenLfxSources(data)
+  return workspace
 }
 
 function sameDirectory(left: Stats | undefined, right: Stats | undefined) {
@@ -235,7 +240,8 @@ export function restoreDirectories(location: InstallationLocation, directory: st
       mkdirSync(item.staged, { mode: 0o700 })
       run('tar', ['--extract', '--acls', '--xattrs', '--file', item.archive, '--directory', item.staged], { timeout: 0 })
     }
-    verifyStagedRoots(location, pending)
+    const workspace = verifyStagedRoots(location, pending)
+    if (workspace) restoreTemporaryState(workspace)
     for (const item of pending) publishRestoreRoot(item)
   } catch (error) {
     const failures = rollBackRestore(pending)
