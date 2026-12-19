@@ -110,28 +110,33 @@ const splitGc: LayoutContract['gc'] = {
   temporary: contract.gc.temporary.map(rule => ({ ...rule, directory: splitDataPath(rule.directory) })),
 }
 
-function developmentPluginSources(sources: any, version: number, installed: boolean) {
+function developmentPluginSources(sources: any, version: number, installation?: { path: string; manifest: any }) {
   const platform = sources?.repositories?.platform_plugins, business = sources?.repositories?.business_plugins
   if (platform === undefined && business === undefined) return false
   if (version !== splitVersion || typeof platform?.url !== 'string' || !platform.url || typeof business?.url !== 'string' || !business.url) {
     fail('invalid_plugin_sources', '.hep/sources.json', '分离布局需要同时登记平台和业务插件仓来源')
   }
-  return !installed
+  if (!installation) return true
+  verifyWorkspaceInstallation(installation.path, installation.manifest)
+  if (installation.manifest.workspace.directoryLayoutVersion !== splitVersion) {
+    fail('invalid_layout_version', installation.path, '七仓安装清单须声明分离目录合同版本')
+  }
+  return false
 }
 
 export function workspaceDirectoryLayout(root: string) {
   const sourcesPath = join(root, '.hep/sources.json')
   const installationPath = join(root, contract.repositories.program, '.hep/state/installation.json')
   const sources = stat(sourcesPath) ? readIdentity(sourcesPath) : undefined
-  const installation = stat(installationPath) ? readIdentity(installationPath) : undefined
+  const installation = stat(installationPath) ? { path: installationPath, manifest: readIdentity(installationPath) } : undefined
   const declared = sources?.directory_layout_version
-  const installed = installation?.workspace?.directoryLayoutVersion
+  const installed = installation?.manifest?.workspace?.directoryLayoutVersion
   const version = declared ?? installed ?? contract.schemaVersion
   if (![contract.schemaVersion, splitVersion].includes(version)
     || declared !== undefined && installed !== undefined && declared !== installed) {
     fail('invalid_layout_version', root, '工作区来源与安装清单的目录合同版本无效或不一致')
   }
-  const plugins = developmentPluginSources(sources, version, Boolean(installation))
+  const plugins = developmentPluginSources(sources, version, installation)
   return version === splitVersion ? { version, repositories: plugins ? sourceRepositories : splitRepositories, gc: splitGc, plugins }
     : { version, repositories: contract.repositories, gc: contract.gc, plugins }
 }
@@ -326,8 +331,7 @@ export function managerControlGitMasked(root: string) {
 const sha256 = /^[a-f0-9]{64}$/u
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 
-function verifyWorkspaceInstallation(path: string) {
-  const manifest = readIdentity(path)
+function verifyWorkspaceInstallation(path: string, manifest = readIdentity(path)) {
   const repo = [
     ['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business],
   ]

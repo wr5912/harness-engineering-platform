@@ -133,11 +133,13 @@ export function copyProgram(programRoot: string, staging: string, assetsDir?: st
   const target = join(staging, bundlePaths.program)
   const runtimeDirectories = workingTree
     ? [managementHostBundle, ...nativePlugins(programRoot), ...programToolPackages(programRoot)].map(pkg => pkg.directory + '/') : []
-  const repository = snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), workingTree,
-    file => /^(?:apps\/(?:cli|web\/dsh-adapter)\/|scripts\/test\/|packages\/(?:tooling\/hep-deploy\/platform-support|runtime\/hep-business-runtime\/adapter|host\/hep-compute-variants\/tools)\/)/.test(file)
+  const repository = snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), {
+    workingTree,
+    runtimeFile: file => /^(?:apps\/(?:cli|web\/dsh-adapter)\/|scripts\/test\/|packages\/(?:tooling\/hep-deploy\/platform-support|runtime\/hep-business-runtime\/adapter|host\/hep-compute-variants\/tools)\/)/.test(file)
       || file === 'package.json' || file === 'pnpm-workspace.yaml'
       || /^tsconfig\.(?:base|types|platform)\.json$/.test(file) || file === 'scripts/check/types/js-yaml.d.ts'
-      || runtimeDirectories.some(directory => file.startsWith(directory)))
+      || runtimeDirectories.some(directory => file.startsWith(directory)),
+  })
   managementHostBundleInputs(target)
   removeTree(join(target, '.git'))
   if (lfxRuntimeDirectory(target) === join(target, lfxRuntimeResourcePath)) removeTree(join(target, lfxHistoricalRuntimePath))
@@ -207,7 +209,7 @@ function checkPackagedManagementHost(staging: string, home: string, versioned: b
 
 function copyData(dataRoot: string, staging: string, assets: string, workingTree = false, externalHome = false): ReturnType<typeof snapshotRepository> {
   const target = join(staging, bundlePaths.data)
-  const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
+  const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), { workingTree })
   removeTree(join(target, '.git'))
   // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
   copyDataState(dataRoot, target, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,

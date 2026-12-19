@@ -64,7 +64,9 @@ test('当前工作树快照包含增改删、链接和可执行权限，排除�
     rmSync(join(source, 'replaced-directory'), { recursive: true }); symlinkSync(external, join(source, 'replaced-directory'))
     mkdirSync(join(source, '.hep/state'), { recursive: true }); writeFileSync(join(source, '.hep/state/cache'), 'excluded')
     writeFileSync(join(source, 'model.llm-api-key'), 'fixture-key')
-    const result = snapshotRepository(source, target, join(root, 'repository.bundle'), true, file => ['changed', 'added'].includes(file))
+    const result = snapshotRepository(source, target, join(root, 'repository.bundle'), {
+      workingTree: true, runtimeFile: file => ['changed', 'added'].includes(file),
+    })
     assert.equal(result.commit, baseline); assert.equal(result.dirty, true)
     assert.equal(readFileSync(join(target, 'changed'), 'utf8'), 'new')
     assert.equal(readFileSync(join(target, 'added'), 'utf8'), 'new')

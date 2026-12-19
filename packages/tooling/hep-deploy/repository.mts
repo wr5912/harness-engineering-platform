@@ -18,8 +18,39 @@ function currentBranch(source: string): string | null {
   return ref.slice('refs/heads/'.length)
 }
 
-export function snapshotRepository(source: string, target: string, bundle: string, workingTree = false,
-  runtimeFile?: (path: string) => boolean, includeWorkingFile?: (path: string) => boolean) {
+type SnapshotOptions = {
+  workingTree?: boolean
+  runtimeFile?: (path: string) => boolean
+  includeWorkingFile?: (path: string) => boolean
+}
+
+function copyWorkingFile(source: string, target: string, relative: string, runtimeFile: SnapshotOptions['runtimeFile']) {
+  const from = join(source, relative), to = join(target, relative)
+  const stat = lstatSync(from, { throwIfNoEntry: false })
+  if (!stat || stat.isDirectory()) return
+  const ancestors = relative.split('/').slice(0, -1)
+  if (ancestors.some((_, index) => lstatSync(join(source, ...ancestors.slice(0, index + 1))).isSymbolicLink())) return
+  if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error(`工作树包含不支持的文件类型：${relative}`)
+  mkdirSync(dirname(to), { recursive: true })
+  if (stat.isSymbolicLink()) {
+    symlinkSync(readlinkSync(from), to)
+    return
+  }
+  cpSync(from, to, { preserveTimestamps: true })
+  // 让容器读取运行文件，同时保留未声明为运行文件的原权限。
+  if (runtimeFile?.(relative)) chmodSync(to, (stat.mode & 0o777) | 0o444 | ((stat.mode & 0o100) ? 0o111 : 0))
+}
+
+function copyWorkingTree(source: string, target: string, { runtimeFile, includeWorkingFile }: SnapshotOptions) {
+  const files = new Set(run('git', ['-C', source, 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean))
+  for (const file of files) {
+    const relative = safeRelative(file)
+    if (includeWorkingFile?.(relative) !== false) copyWorkingFile(source, target, relative, runtimeFile)
+  }
+}
+
+export function snapshotRepository(source: string, target: string, bundle: string, options: SnapshotOptions = {}) {
+  const { workingTree = false } = options
   const commit = run('git', ['-C', source, 'rev-parse', 'HEAD']).trim()
   const branch = currentBranch(source)
   const dirty = Boolean(run('git', ['-C', source, 'status', '--porcelain']).trim())
@@ -40,27 +71,7 @@ export function snapshotRepository(source: string, target: string, bundle: strin
     const shallow = resolve(source, run('git', ['-C', source, 'rev-parse', '--git-path', 'shallow']).trim())
     if (existsSync(shallow)) writeFileSync(`${bundle}.shallow`, readFileSync(shallow))
     restoreRepository(target, bundle, commit, origin, !workingTree, branch)
-    if (workingTree) {
-      const files = new Set(run('git', ['-C', source, 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean))
-      for (const file of files) {
-        const relative = safeRelative(file)
-        if (includeWorkingFile && !includeWorkingFile(relative)) continue
-        const from = join(source, relative), to = join(target, relative)
-        let stat
-        try { stat = lstatSync(from) } catch (error: any) { if (error.code === 'ENOENT') continue; throw error }
-        if (stat.isDirectory()) continue // 原文件在工作树中被目录替代，实际子文件由 ls-files 收集。
-        const ancestors = relative.split('/').slice(0, -1)
-        if (ancestors.some((_, index) => lstatSync(join(source, ...ancestors.slice(0, index + 1))).isSymbolicLink())) continue
-        if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error(`工作树包含不支持的文件类型：${relative}`)
-        mkdirSync(dirname(to), { recursive: true })
-        if (stat.isSymbolicLink()) symlinkSync(readlinkSync(from), to)
-        else {
-          cpSync(from, to, { preserveTimestamps: true })
-          // cp 保留源权限。容器挂载的运行文件需要与 Git checkout 同样可读。
-          if (runtimeFile?.(relative)) chmodSync(to, (stat.mode & 0o777) | 0o444 | ((stat.mode & 0o100) ? 0o111 : 0))
-        }
-      }
-    }
+    if (workingTree) copyWorkingTree(source, target, options)
     if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== commit || currentBranch(source) !== branch) {
       throw new Error('仓库分支或 HEAD 在打包时变化，请重新打包')
     }

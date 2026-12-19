@@ -73,13 +73,22 @@ function workspacePackagingRoots(root: string, data: string) {
 
 type WorkspaceRepository = NonNullable<Manifest['workspace']>['repositories'][number]
 
-function workspaceSnapshotFilter(name: WorkspaceRepository['name'], root: string) {
-  if (name === 'business') return (file: string) => /^agents\/[^/]+\/(?:variants\/VAR-[A-Za-z0-9][A-Za-z0-9_-]{0,90}\/)?dsh\/(?:managed|presets|workspace)\//.test(file)
+const businessAssetPath = new RegExp(`^agents/${contract.segments['agent-id']}/(?:variants/${contract.segments['variant-id']}/)?(.+)$`, 'u')
+
+function businessRuntimeFile(file: string) {
+  const asset = businessAssetPath.exec(file)?.[1] ?? ''
+  return /^dsh\/(?:managed|presets|workspace)\//u.test(asset)
+    || /^dsh-home\/(?:AGENTS\.md$|skills\/|references\/|profiles\/(?:web|sdk)\/(?:harness-bundle\/|(?:cordis(?:\.patch)?\.yml|package\.json)$))/u.test(asset)
+}
+
+function workspaceSnapshotOptions(name: WorkspaceRepository['name'], root: string) {
+  if (name === 'business') return { runtimeFile: businessRuntimeFile }
   if (name === 'control') {
     const legacy = !existsSync(join(root, '.hep/sources.json'))
-    return (file: string) => isControlWorkingFile(file) && (!isHepLabLocalFile(file)
-      || legacy && /^\.hep-lab\/(?:sources\.json|workspace\.lock\.yaml|(?:PLAN|VALIDATION|history)\.md|plans\/[^/].+)$/.test(file))
+    return { includeWorkingFile: (file: string) => isControlWorkingFile(file) && (!isHepLabLocalFile(file)
+      || legacy && /^\.hep-lab\/(?:sources\.json|workspace\.lock\.yaml|(?:PLAN|VALIDATION|history)\.md|plans\/[^/].+)$/.test(file)) }
   }
+  return {}
 }
 
 /** 在标准 hep-lab 工作区打包时，四个独立资产仓与控制仓一起交付。 */
@@ -94,8 +103,8 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     ['business', businessRoot, bundlePaths.business],
   ] as const) {
     const target = join(staging, path)
-    const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree,
-      workspaceSnapshotFilter(name, root))
+    const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`),
+      { workingTree, ...workspaceSnapshotOptions(name, root) })
     if (name === 'control') verifyPackagedControlWorkspace(target)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') {
