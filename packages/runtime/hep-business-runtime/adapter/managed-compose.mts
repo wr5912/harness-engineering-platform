@@ -88,7 +88,7 @@ function templateVolumes(volumes: Mount[], { evaluationWait, nativeHome, workspa
 function attachAssetMounts(service: WorkspaceService, options: ManagedComposeOptions) {
   const { assetLoadDirectory, analysisWorkspace, nativeHome } = options
   const modules = service.volumes.find(mount => mount.target === '/var/lib/dsh/profiles/web/node_modules')
-  if (modules) modules.source = options.profileModules ?? join(adapter, 'verification-home-controls/module-deny')
+  if (modules) modules.source = literal(options.profileModules ?? join(adapter, 'verification-home-controls/module-deny'))
   service.volumes.push(binding('${DSH_SITES_CONFIG_HOST:?站点路径由工作区配置注入}', '/opt/harness-config/sites.json'),
     binding('${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}', '/opt/harness-model-runtime/model-runtime.mjs'),
     binding('${DSH_MODEL_PATCH_HOST:?模型授权 Patch 由启动器注入}', modelPatch))

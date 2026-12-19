@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, posix, resolve } from 'node:path'
+import { managedPublishedProfileRoot } from './profile-bundles.mts'
 
 type RecordValue = Record<string, any>
 export interface AssetFile { path: string; sha256: string }
@@ -114,6 +115,25 @@ function hostNativeMcpFiles(plugin: string, files: AssetFile[], cache?: AssetFil
   filesAt(directory, '/opt/harness-native-mcp', files, cache)
 }
 
+function publishedProfileFiles(manifest: RecordValue, files: AssetFile[], cache?: AssetFileCache) {
+  const { generation, packages, observation } = manifest.published_plugin_profile
+  if (!/^[a-f0-9]{64}$/u.test(generation) || observation?.generation !== generation || !Array.isArray(packages)) {
+    throw new Error('托管发布插件的装载登记无效')
+  }
+  const modules = join(manifest.asset_root, managedPublishedProfileRoot, generation, 'node_modules')
+  const guest = '/var/lib/dsh/profiles/web/node_modules'
+  for (const name of packages) {
+    if (typeof name !== 'string' || !/^@[a-z0-9-]+\/[a-z0-9-]+$/u.test(name)) throw new Error('托管发布插件的包名无效')
+    filesAt(join(modules, name), `${guest}/${name}`, files, cache)
+  }
+}
+
+function profileFiles(contract: RecordValue, manifest: RecordValue, projected: boolean, files: AssetFile[], cache?: AssetFileCache) {
+  const path = projected ? manifest.web_profile_runtime_manifest ?? manifest.web_profile_manifest : contract.profile_manifest
+  if (path) filesAt(path, '/var/lib/dsh/profiles/web/package.json', files, cache)
+  if (projected && manifest.published_plugin_profile) publishedProfileFiles(manifest, files, cache)
+}
+
 function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: boolean, directory?: string, cache?: AssetFileCache): AssetFile[] {
   const files: AssetFile[] = [], mounts = manifest.mounts ?? {}
   const native = projected ? manifest.native_home : contract.native_home
@@ -151,8 +171,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
   for (const file of Object.values(runtime?.role_instructions ?? {}) as string[]) {
     filesAt(join(contract.candidate_source_root, file), `/opt/harness-candidate/${file}`, files, cache)
   }
-  const profile = projected ? manifest.web_profile_runtime_manifest ?? manifest.web_profile_manifest : contract.profile_manifest
-  if (profile) filesAt(profile, '/var/lib/dsh/profiles/web/package.json', files, cache)
+  profileFiles(contract, manifest, projected, files, cache)
   // 与现有 Compose 的只读适配挂载一致；不扫描整个程序仓库或业务数据目录。
   const adapter = manifest.adapter_root
   if (adapter) {
@@ -161,6 +180,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
       'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env',
       'verification-home-controls/module-deny',
+      ...(manifest.published_plugin_profile ? ['standalone/plugin-observation.mts'] : []),
       ...(manifest.lan_access ? ['verification-home-controls/lan-listen.patch.yml'] : []),
       ...(manifest.unsafe_no_auth ? ['verification-home-controls/web-unsafe-no-auth.patch.yml'] : []),
       ...(manifest.skip_testing_notice ? ['verification-home-controls/web-skip-testing-notice.patch.yml'] : []),
@@ -200,6 +220,7 @@ function configuration(contract: RecordValue, manifest: RecordValue) {
       credential_env_names: manifest.model_policy.credential_env_names,
     } : null,
     trusted_host: manifest.trusted_host ?? null, web_base_path: manifest.web_base_path,
+    ...(manifest.published_plugin_profile ? { plugin_generation: manifest.published_plugin_profile.generation } : {}),
     business: manifest.business_control ? {
       runtime_generation: manifest.business_control.runtime_generation,
       ...(manifest.business_control.runtime_bundle ? { runtime_bundle: manifest.business_control.runtime_bundle } : {}),
@@ -237,6 +258,15 @@ export function generationDigest(manifest: RecordValue, generation: unknown): st
   return digest({ manifest: recorded, generation })
 }
 
+export function managedPluginActivationStatus(manifest: RecordValue, state: string, verifiedGeneration: boolean) {
+  const selected = manifest.published_plugin_profile
+  if (!selected) return {}
+  let status = 'unverified'
+  if (['stopped', 'offline', 'exited'].includes(state)) status = 'pending_activation'
+  if (verifiedGeneration) status = 'active'
+  return { plugin_profile: { status, release: selected.release, generation: selected.generation, roots: selected.observation.roots } }
+}
+
 export function assetStatus(contract: RecordValue, manifest: RecordValue, generation: RecordValue | null, state: string, directory?: string, cache?: AssetFileCache) {
   const current = sourceAssets(contract, manifest, directory, cache), loaded = manifest.asset_load ?? null
   const verifiedGeneration = state === 'running' && generation?.running === true && loaded?.verification === 'runtime-observer'
@@ -244,6 +274,7 @@ export function assetStatus(contract: RecordValue, manifest: RecordValue, genera
     && loaded.source_id === manifest.source_id && loaded.preset_id === manifest.session_preset
     && /^sha256:[a-f0-9]{64}$/.test(loaded.digest) && /^sha256:[a-f0-9]{64}$/.test(loaded.files_digest)
     && loaded.container_id === generation.id && loaded.started_at === generation.started_at
+    && loaded.plugin_generation === manifest.published_plugin_profile?.generation
   const status = !verifiedGeneration ? 'unknown' : current.digest === loaded.digest ? 'current' : 'pending_reload'
   const changed_files: { path: string; change: 'added' | 'modified' | 'removed' }[] = []
   if (loaded?.source_files) {
@@ -258,6 +289,7 @@ export function assetStatus(contract: RecordValue, manifest: RecordValue, genera
   // 逐文件清单留在实例登记中用于差异核对，状态查询只传回执摘要。
   const { source_files: _sourceFiles, ...receipt } = loaded ?? {}
   return { status, checked_at: new Date().toISOString(), changed_files, current_digest: current.digest, loaded: loaded ? receipt : null, last_attempt: manifest.asset_reload_attempt ?? null,
+    ...managedPluginActivationStatus(manifest, state, verifiedGeneration),
     generation_digest: generation ? generationDigest(manifest, generation) : null,
     reason: verifiedGeneration ? status === 'current' ? '运行代次与加载回执一致' : loaded.source_files ? '资产已变化需重载，变化项相对最后实际加载回执' : '资产已变化需重载；旧回执未记录逐项清单' : '当前运行代次缺少实际加载回执，尚未核验' }
 }

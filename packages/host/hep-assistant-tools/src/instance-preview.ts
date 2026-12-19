@@ -54,6 +54,16 @@ function requireInstanceSource(input: Input, preview: any) {
   return { value, source }
 }
 
+function freezePublishedPluginSelection(input: Input, plan: Input) {
+  if (input.plugin_release === undefined) return {}
+  const release = input.plugin_release === 'none' ? null : input.plugin_release
+  const selection = plan.plugin_profile
+  if (!selection || selection.release !== release || typeof selection.expected !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(selection.expected)) {
+    throw new Error('插件发布批次与预览不一致，请重新核对')
+  }
+  return { expected_plugin_profile: selection.expected }
+}
+
 function freezeInstanceOperation(input: Input, preview: any): Input {
   const { value, source } = requireInstanceSource(input, preview)
   const launch = value.plan?.launch_digest
@@ -69,7 +79,7 @@ function freezeInstanceOperation(input: Input, preview: any): Input {
       || typeof generation !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(generation)
       || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('重载预览缺少来源、运行代次或模型摘要，请重新核对')
     return { ...input, ...launchConfirmation, expected_source_id: source, expected_asset_digest: asset,
-      expected_generation_digest: generation, expected_model_policy_hash: hash }
+      expected_generation_digest: generation, expected_model_policy_hash: hash, ...freezePublishedPluginSelection(input, value.plan) }
   }
   if (input.operation === 'delete') {
     const identity = value.instance_id

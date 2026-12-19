@@ -11,13 +11,15 @@ import { UncertainManagedReplacement } from './managed-instance-up-execution.mts
 
 type Json = Record<string, any>
 type ReloadOptions = { repo?: string; names: string[]; dryRun?: boolean; applySourceMcp?: boolean; modelPolicy?: string;
-  assetDigests: string[]; generationDigests: string[]; launchDigests: string[]; retainedSource?: string; retainedPlanDigest?: string }
+  assetDigests: string[]; generationDigests: string[]; launchDigests: string[]; retainedSource?: string; retainedPlanDigest?: string;
+  pluginRelease?: string; pluginProfileDigests?: string[] }
 type ReloadReceipt = { name: string; ok: boolean; value?: Json; status?: 'unknown' | 'not_executed'; error?: string }
 
 const program = resolve(import.meta.dirname, '../../../..')
 const digest = /^sha256:[a-f0-9]{64}$/
 const help = '用法：hep instance [--repo 数据根] reload <实例>... [--dry-run | --expected-asset-digest SHA256 --expected-generation-digest SHA256]\n'
   + '  [--expected-launch-digest SHA256] [--apply-source-mcp] [--model-policy FILE]\n'
+  + '  [--plugin-release SHA256|none --expected-plugin-profile SHA256]\n'
   + '  [--retain-loaded-managed DIRECTORY@COMMIT --expected-retained-plan-digest SHA256]'
 
 function argumentsForReload(argv: string[]): ReloadOptions | null {
@@ -28,18 +30,21 @@ function argumentsForReload(argv: string[]): ReloadOptions | null {
     'expected-asset-digest': { type: 'string', multiple: true }, 'expected-generation-digest': { type: 'string', multiple: true },
     'expected-launch-digest': { type: 'string', multiple: true }, 'retain-loaded-managed': { type: 'string' },
     'expected-retained-plan-digest': { type: 'string' },
+    'plugin-release': { type: 'string' }, 'expected-plugin-profile': { type: 'string', multiple: true },
   } })
   if (!positionals.length) throw new Error(help)
   return { repo, names: positionals, dryRun: values['dry-run'], applySourceMcp: values['apply-source-mcp'], modelPolicy: values['model-policy'],
     assetDigests: values['expected-asset-digest'] ?? [], generationDigests: values['expected-generation-digest'] ?? [],
     launchDigests: values['expected-launch-digest'] ?? [], retainedSource: values['retain-loaded-managed'],
-    retainedPlanDigest: values['expected-retained-plan-digest'] }
+    retainedPlanDigest: values['expected-retained-plan-digest'], pluginRelease: values['plugin-release'],
+    pluginProfileDigests: values['expected-plugin-profile'] ?? [] }
 }
 
 function checkOrdinaryReload(options: ReloadOptions) {
   if (options.retainedPlanDigest !== undefined) throw new Error('保留目录计划摘要只能用于按已装载目录复启')
   if (new Set(options.names).size !== options.names.length) throw new Error('批量重载不能包含重复目标')
-  if ([options.assetDigests, options.generationDigests, options.launchDigests].some(values => values.length && values.length !== options.names.length)) {
+  if ([options.assetDigests, options.generationDigests, options.launchDigests, options.pluginProfileDigests ?? []]
+    .some(values => values.length && values.length !== options.names.length)) {
     throw new Error('批量重载的预览摘要数量必须与目标数量相同')
   }
 }
@@ -66,6 +71,7 @@ async function applyReloadProjection(programRoot: string, dataRoot: string, mani
     business_control: business?.launch_config_file || business?.config_file, model_policy: options.modelPolicy, dry_run: preview,
     apply_source_mcp: options.applySourceMcp, reload_manifest: manifest, expected_launch_digest: expected.launch,
     expected_asset_digest: expected.asset, expected_generation_digest: expected.generation,
+    plugin_release: options.pluginRelease, expected_plugin_profile: expected.pluginProfile,
     trusted_host: manifest.trusted_host, lan_access: manifest.lan_access, unsafe_no_auth: manifest.unsafe_no_auth,
     skip_testing_notice: manifest.skip_testing_notice }
   const deadline = AbortSignal.timeout(1_800_000)
@@ -96,18 +102,18 @@ function launchDigests(snapshot: Awaited<ReturnType<typeof reloadSnapshot>>, opt
   if (snapshot.status.current_digest !== asset || snapshot.status.generation_digest !== generation) {
     throw new Error('资产来源或运行代次已变化，请重新预览重载；本次未执行')
   }
-  return { asset, generation, launch: options.launchDigests[index] }
+  return { asset, generation, launch: options.launchDigests[index], pluginProfile: options.pluginProfileDigests?.[index] }
 }
 
 async function reloadOne(programRoot: string, dataRoot: string, options: ReloadOptions, index: number, signal: AbortSignal): Promise<Json> {
   const snapshot = await reloadSnapshot(programRoot, dataRoot, options.names[index]!, signal)
-  const preview = Boolean(options.dryRun && process.env.HEP_INSTANCE_PREVIEW_KEY)
+  const preview = Boolean(options.dryRun && (process.env.HEP_INSTANCE_PREVIEW_KEY || options.pluginRelease !== undefined))
   const plan = reloadReadOnlyPlan(snapshot, Boolean(options.applySourceMcp))
   if (options.dryRun && !preview) return plan
   const expected = launchDigests(snapshot, options, index, preview)
   const value: Json = await applyReloadProjection(programRoot, dataRoot, snapshot.target.manifest, expected, preview, options, signal)
   if (!preview) return value
-  const keys = ['launch_digest', 'image_id', 'runtime_environment_sources', 'runtime_environment_changes', 'missing_env_names']
+  const keys = ['launch_digest', 'image_id', 'runtime_environment_sources', 'runtime_environment_changes', 'missing_env_names', 'plugin_profile']
   return { ...plan, ...Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]])) }
 }
 
@@ -150,6 +156,7 @@ export async function runOrdinaryReload(programRoot: string, dataRoot: string, o
 
 async function runReload(dataRoot: string, options: ReloadOptions, signal: AbortSignal) {
   if (options.retainedSource !== undefined) {
+    if (options.pluginRelease !== undefined || options.pluginProfileDigests?.length) throw new Error('保留已装载目录复启时必须沿用当前插件 Profile')
     const { runRetainedReload } = await import('./managed-instance-retained-reload.mts')
     return JSON.stringify(await runRetainedReload(program, dataRoot, { ...options, retainedSource: options.retainedSource }, signal))
   }

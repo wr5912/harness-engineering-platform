@@ -19,6 +19,8 @@ export interface InstanceActionRequest {
   expected_asset_digest?: string
   expected_generation_digest?: string
   expected_launch_digest?: string
+  plugin_release?: string
+  expected_plugin_profile?: string
   apply_source_mcp?: boolean
   expected_state?: string
   mode?: 'eval'

@@ -36,6 +36,7 @@ function launchConfirmationPlan({ options, contract, current }: LaunchConfirmati
     environment: Object.hasOwn(contract, 'runtime_environment_values') ? contract.runtime_environment_values : {},
     environment_sources: Object.hasOwn(contract, 'runtime_environment_sources') ? contract.runtime_environment_sources : {},
     model: object(contract.model_policy).sha256 ?? null,
+    ...(Object.hasOwn(contract, 'plugin_release') ? { plugin_release: contract.plugin_release } : {}),
   }
 }
 

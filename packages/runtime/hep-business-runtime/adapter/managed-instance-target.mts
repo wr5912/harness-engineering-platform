@@ -159,8 +159,9 @@ export function managedInstanceTargetFromRegistration(dataRoot: string, name: st
 }
 
 export function managedInstanceRegistrationIdentity(manifest: Record<string, unknown>) {
-  const { name, asset_root, workspace_id, project, source_id, source_ref, instance_id, business_control } = manifest
-  const fields: Record<string, unknown> = { name, asset_root, workspace_id, project, source_id, source_ref, instance_id }
+  const { name, asset_root, workspace_id, project, source_id, source_ref, instance_id, business_control, plugin_release, published_plugin_profile } = manifest
+  const fields: Record<string, unknown> = { name, asset_root, workspace_id, project, source_id, source_ref, instance_id, plugin_release,
+    plugin_generation: (published_plugin_profile as { generation?: unknown } | undefined)?.generation }
   return { fields, generation: (business_control as { runtime_generation?: unknown } | undefined)?.runtime_generation }
 }
 

@@ -5,6 +5,7 @@ const managedRoot = '/opt/dsh-managed'
 const packageName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const pinnedGitHub = /^github:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9a-f]{40}$/i
 export const legacyScheduleBundle = '@deepseek-ai/dsh-experimental-schedule-bundle'
+export const managedPublishedProfileRoot = '.hep/state/artifacts/managed-plugin-profiles'
 
 export function compatibleProfileBundles(bundles: readonly string[]): string[] {
   if (bundles.filter(name => name === legacyScheduleBundle).length > 1) throw new Error('Legacy Schedule bundle occurs more than once')

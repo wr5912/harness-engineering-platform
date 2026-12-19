@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { digest, verifyFiles } from './instance-assets.ts'
 import { managedProfileBundles } from './profile-bundles.mts'
 import { verifyManagedProfileBundles, verifyStartedProfileBundles } from './profile-bundle-load.mts'
+import type { PluginObservation } from './standalone/plugin-observation.mts'
 
 export const name = 'harness-instance-load-observer'
 export const inject = ['agentPresets']
@@ -15,6 +16,33 @@ type LoaderEntry = {
   disabled: boolean; fiber?: { state: number }
 }
 const profileManifest = '/var/lib/dsh/profiles/web/package.json'
+
+type OptionalPlugin = { id: string; path: string; reason?: string }
+const active = 2, failed = 3, disposed = 4
+
+function pluginSettlement(pluginRoot: string, optional: OptionalPlugin[], failRequired: (error: string) => void) {
+  return (path: string, state: number | undefined, loading: boolean, unavailable: Map<string, string>, bundle?: string) => {
+    if (!path || state === active) return true
+    const plugin = bundle ? undefined : optional.find(item => path === item.path || path.startsWith(item.path + '/'))
+    if (state !== failed && !((state === undefined || state === disposed) && !loading)) return false
+    if (plugin) {
+      if (!unavailable.has(plugin.id)) unavailable.set(plugin.id, 'Cordis 插件装载失败，请查看实例日志')
+      return true
+    }
+    if (!bundle && !path.startsWith(pluginRoot)) return false
+    failRequired(`${bundle ? `必要 Profile Bundle ${bundle}` : `必要插件 ${path}`} 装载失败，请查看实例日志`)
+    return false
+  }
+}
+
+async function publishedEntryMonitor(ctx: any, plan: PluginObservation, fail: (message: string) => void) {
+  const { inspectPublishedPluginProfile, verifyActivatedEntries } = await import('./standalone/plugin-observation.mts')
+  const required = await inspectPublishedPluginProfile(plan)
+  return () => {
+    try { return verifyActivatedEntries(ctx, plan, required) }
+    catch (error) { fail((error as Error).message); return false }
+  }
+}
 
 async function verifyProfileBundleLoad(nativeBundle: string | undefined, pluginRoot: string, readProfile: () => StartedProfile | undefined) {
   const names = managedProfileBundles(JSON.parse(readFileSync(profileManifest, 'utf8')))
@@ -65,7 +93,7 @@ function activeHostBundles(entries: Iterable<LoaderEntry>, required: ReturnType<
 
 export function apply(ctx: any) {
   const expected = JSON.parse(readFileSync('/opt/harness-asset-load/expected.json', 'utf8'))
-  const optional = (expected.optional_plugins ?? []) as { id: string; path: string; reason?: string }[]
+  const optional = (expected.optional_plugins ?? []) as OptionalPlugin[]
   const report = (value: object) => writeFileSync('/tmp/hep-asset-load.json', JSON.stringify({
     ...value, nonce: expected.nonce, pid: process.pid,
   }), { mode: 0o600 })
@@ -87,27 +115,21 @@ export function apply(ctx: any) {
     failRequired(error.message)
     return []
   })
-  const active = 2, failed = 3, disposed = 4
+  const selection: PluginObservation | undefined = expected.plugin_profile
+  const published = selection && publishedEntryMonitor(ctx, selection, failRequired).catch((error: Error) => {
+    failRequired(error.message)
+    return undefined
+  })
   const watched = (path: string) => path.startsWith(pluginRoot)
     || Boolean(path && expected.files.some((file: { path: string }) => file.path === path || file.path.startsWith(`${path}/`)))
-  function settled(path: string, state: number | undefined, loading: boolean, unavailable: Map<string, string>, bundle?: string) {
-    if (!path || state === active) return true
-    const plugin = bundle ? undefined : optional.find(item => path === item.path || path.startsWith(item.path + '/'))
-    if (state !== failed && !((state === undefined || state === disposed) && !loading)) return false
-    if (plugin) {
-      if (!unavailable.has(plugin.id)) unavailable.set(plugin.id, 'Cordis 插件装载失败，请查看实例日志')
-      return true
-    }
-    if (!bundle && !path.startsWith(pluginRoot)) return false
-    failRequired(`${bundle ? `必要 Profile Bundle ${bundle}` : `必要插件 ${path}`} 装载失败，请查看实例日志`)
-    return false
-  }
+  const settled = pluginSettlement(pluginRoot, optional, failRequired)
   const check = async () => {
     if (checking || completed) return
     checking = true
     try {
       const required = await bundles
-      if (completed) return
+      const checkPublished = await published
+      if (completed || checkPublished && !checkPublished()) return
       const loading = Boolean(ctx.loader.getTasks().length)
       const unavailable = new Map(optional.filter(plugin => plugin.reason).map(plugin => [plugin.id, plugin.reason!]))
       const activeBundles = activeHostBundles(ctx.loader.entries(), required, watched,
@@ -127,6 +149,7 @@ export function apply(ctx: any) {
       report({ ok: true,
         source_id: expected.source_id, digest: expected.digest, files_digest: digest(expected.files),
         preset_id: expected.preset_id, loaded_at: new Date().toISOString(),
+        ...(selection ? { plugin_generation: selection.generation } : {}),
         ...(unavailable.size ? { unavailable_plugins: [...unavailable].map(([id, reason]) => ({ id, reason })) } : {}),
       })
       completed = true

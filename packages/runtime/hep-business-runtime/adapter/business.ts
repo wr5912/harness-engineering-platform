@@ -371,7 +371,7 @@ function nativeReadGroup(catalog: NonNullable<ReturnType<typeof readMcpRuntimeCa
     if (!member.names.length || member.resourceUris?.length || member.resourceTemplates?.length) return false
     try {
       const { byName } = readCompositions()
-      return member.names.every(name => {
+      return member.names.every((name: string) => {
         const entry = byName.get(name)
         const binding = publishedCompositionReadBinding(entry)
         const proof = entry?.versions?.find(version => version.versionId === binding?.versionId)?.readProof
@@ -457,7 +457,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const catalog = projected ? readMcpRuntimeCatalog(config.assetRoot) : undefined
   const openApiIds = new Set(catalog?.servers.filter(server => server.specUrl).map(server => server.id))
   const publishedGroupIds = new Set(catalog?.groups.map(group => group.id))
-  const groups = retainedGroups.map((group: any) => {
+  const groups: { id: string; members: { serverId: string }[] }[] = retainedGroups.map((group: any) => {
     const declared = declaredGroups.find((item: any) => item.id === group.id)
     return { ...group, members: group.members.map((member: any) => {
       if (!openApiIds.has(member.serverId)) return member
@@ -503,10 +503,10 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     }),
     groups,
   }
-  const enabledConnections = managerConfig?.servers.filter(server => server.enabled !== false) ?? []
+  const enabledConnections: { id: string; url?: string }[] = managerConfig?.servers.filter((server: { enabled?: boolean }) => server.enabled !== false) ?? []
   const needsCompatibilityManager = !!managerConfig && (!nativeMcpGroupIds.length || enabledConnections.length > 0 || groups.length > 0)
   const pinnedManagerArtifact = !!input.runtimeBundle && input.runtimeBundle !== 'current' && existsSync(join(bundleRoot, 'business/mcp-manager.js'))
-  const compositionResultGroupIds = catalog?.groups.filter(group => group.members.some(member => member.serverId === COMPOSITION_SERVICE_ID)
+  const compositionResultGroupIds = catalog?.groups.filter(group => group.members.some((member: { serverId: string }) => member.serverId === COMPOSITION_SERVICE_ID)
     && (nativeGroups.has(group.id) || enabledConnections.some(server => server.id === group.id && 'url' in server))).map(group => group.id) ?? []
   const compositionMcpOnly = nativeMcpGroupIds.length + enabledConnections.length > 0
     && nativeMcpGroupIds.every(id => isPublishedCompositionGroup(catalog?.groups.find(group => group.id === id)))

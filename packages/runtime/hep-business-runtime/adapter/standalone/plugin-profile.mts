@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { composeProcessEnvironment } from '../../../../host/hep-context/contracts/docker-process-environment.ts'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
-import { pluginArchiveName, validatePluginReleaseMedia, verifyPluginObject, verifyPluginReleaseMedia, type PluginReleaseMedia } from '../../../../host/hep-context/contracts/plugin-release-media.ts'
+import { validatePluginReleaseMedia, verifyPluginReleaseMedia, type PluginReleaseMedia } from '../../../../host/hep-context/contracts/plugin-release-media.ts'
 import { assertCandidatePath } from '../../../../host/hep-assets/contracts/candidate-path.ts'
 import { harnessDigest } from '../../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { allocateCommandScratch } from '../../../../tooling/hep-deploy/layout/temporary-gc.mts'
-import { execute } from '../instance-execution.mts'
 import { managedProfileBundles } from '../profile-bundles.mts'
+import { installPublishedProfilePackages, profileModuleNames, publishedPackageSnapshot } from '../published-profile-packages.mts'
 import sourceLock from '../source.lock.json' with { type: 'json' }
-import { fileSnapshot } from '../tree-digest.mjs'
 import { nativeStandaloneProfile, type NativeStandalonePaths } from './source.mts'
 import type { PluginObservation } from './plugin-observation.mts'
 
@@ -19,7 +17,6 @@ const digest = /^[a-f0-9]{64}$/u
 const json = (value: unknown) => JSON.stringify(value) + '\n'
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
 const profileRoot = 'state/plugin-profiles'
-const guest = { install: '/hep-plugin-install', archives: '/hep-plugin-archives' }
 
 export function installedPluginProfilePath(root: string, generation: string) {
   assert.match(generation, digest, '独立插件 Profile 的代次格式无效')
@@ -95,80 +92,20 @@ export function planStandalonePluginProfile(target: Target, media: PluginRelease
 
 type Plan = NonNullable<ReturnType<typeof planStandalonePluginProfile>>
 
-function copyReleaseArchives(source: string, plan: Plan, work: string) {
-  const archives = join(work, 'archives')
-  mkdirSync(archives)
-  for (const item of plan.packages) {
-    const name = pluginArchiveName(item.sha256)
-    const archive = join(source, name), copied = join(archives, name)
-    verifyPluginObject(archive, item)
-    copyFileSync(archive, copied, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
-    verifyPluginObject(copied, item)
-  }
-  return archives
-}
-
-function dockerMount(source: string, target: string, readOnly: boolean) {
-  const sourceField = `source=${source}`
-  return ['--mount', ['type=bind', `"${sourceField.replaceAll('"', '""')}"`, `target=${target}`, ...(readOnly ? ['readonly'] : [])].join(',')]
-}
-
-function installOffline(plan: Plan, work: string, archives: string, name: string, env: NodeJS.ProcessEnv) {
-  const install = join(work, 'install')
-  mkdirSync(install)
-  mkdirSync(join(install, '.tmp'))
-  const pins = Object.fromEntries(plan.packages.map(item => [item.name, `file:${guest.archives}/${pluginArchiveName(item.sha256)}`]))
-  writeFileSync(join(install, 'package.json'), json({ name: 'hep-release-profile', private: true, packageManager: sourceLock.package_manager, dependencies: pins }))
-  writeFileSync(join(install, 'pnpm-workspace.yaml'), json({ nodeLinker: 'hoisted', packageImportMethod: 'copy', autoInstallPeers: false,
-    binLinks: false, overrides: pins }))
-  execute('docker', ['run', '--rm', '--name', name, '--pull', 'never', '--network', 'none', '--read-only',
-    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--user', `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
-    '--env', 'COREPACK_ENABLE_NETWORK=0', '--env', `HOME=${guest.install}`, '--env', `TMPDIR=${guest.install}/.tmp`,
-    '--env', `XDG_CACHE_HOME=${guest.install}/.cache`, ...dockerMount(install, guest.install, false), ...dockerMount(archives, guest.archives, true),
-    '--workdir', guest.install, '--entrypoint', 'corepack', plan.identity.imageId, 'pnpm', 'install', '--offline', '--ignore-scripts',
-    '--store-dir', `${guest.install}/store`], { env, stage: '离线安装发布插件 Profile', timeout: 120_000 })
-  return join(install, 'node_modules')
-}
-
-function installerRemoved(name: string, env: NodeJS.ProcessEnv) {
-  const options = { env, unchecked: true, timeout: 10_000 }
-  if (execute('docker', ['rm', '-f', name], options).code === 0) return true
-  const listed = execute('docker', ['ps', '-aq', '--filter', `name=^/${name}$`], options)
-  return listed.code === 0 && listed.stdout.trim() === ''
-}
-
-function packageSnapshot(modules: string, plan: Plan) {
-  const roots = new Set(plan.identity.selection.roots)
-  return plan.packages.map(item => {
-    const directory = assertCandidatePath(modules, item.name, true)
-    const manifest = JSON.parse(readFileSync(assertCandidatePath(directory, 'package.json'), 'utf8'))
-    assert.ok(manifest.name === item.name && manifest.version === item.version, `发布插件的安装身份不符：${item.name}`)
-    if (roots.has(item.name)) {
-      const patch = manifest.dsh?.bundle?.patch
-      assert.ok(typeof patch === 'string' && patch, `Profile 选装项缺少原生 DSH Bundle：${item.name}`)
-      assertCandidatePath(directory, patch.replace(/^\.\//u, ''))
-    }
-    return { name: item.name, version: item.version, sha256: item.sha256, tree: fileSnapshot(directory).tree_sha256 }
-  })
-}
-
-function directPackages(modules: string, skip = new Set<string>()) {
-  return readdirSync(modules).filter(name => !skip.has(name)).flatMap(name => name.startsWith('@')
-    ? readdirSync(assertCandidatePath(modules, name, true)).map(leaf => `${name}/${leaf}`) : [name]).sort()
-}
-
 function verifyGeneration(directory: string, plan: Plan) {
   const receipt = JSON.parse(readFileSync(assertCandidatePath(directory, 'release.json'), 'utf8'))
   const profile = readFileSync(assertCandidatePath(directory, 'package.json'), 'utf8')
   assert.equal(profile, json(plan.identity.manifest), '独立发布插件 Profile 内容或顺序不一致')
   const modules = assertCandidatePath(directory, 'node_modules', true)
-  assert.deepEqual(receipt, { identity: plan.identity, installed: packageSnapshot(modules, plan) }, '独立 Profile 的已安装插件与冻结代次不符')
+  const { packages, identity } = plan
+  assert.deepEqual(receipt, { identity, installed: publishedPackageSnapshot(modules, { packages, roots: identity.selection.roots }) },
+    '独立 Profile 的已安装插件与冻结代次不符')
   verifyPluginReleaseMedia(assertCandidatePath(directory, 'archives', true), mediaForIdentity(plan.identity), plan.identity.consumer.slice('business:'.length))
   for (const [name, destination] of Object.entries(plan.identity.links)) {
     assert.equal(readlinkSync(join(modules, name)), destination, `独立 Profile 原生 Bundle 链接已变化：${name}`)
   }
   const expected = [...plan.identity.selection.packages, ...Object.keys(plan.identity.links)].sort()
-  assert.deepEqual(directPackages(modules), expected, '独立 Profile 中出现未选装插件')
+  assert.deepEqual(profileModuleNames(modules), expected, '独立 Profile 中出现未选装插件')
 }
 
 export function stageStandalonePluginProfile(target: Target, plan: Plan, source: string, environment?: NodeJS.ProcessEnv) {
@@ -177,21 +114,10 @@ export function stageStandalonePluginProfile(target: Target, plan: Plan, source:
   if (lstatSync(destination, { throwIfNoEntry: false })) return verifyGeneration(destination, plan)
   const scratch = allocateCommandScratch(target.root, target.root, 'standalone')
   const staged = join(scratch.path, 'profile'), modules = join(staged, 'node_modules')
-  const container = `hep-plugin-install-${randomUUID()}`, env = composeProcessEnvironment(environment)
-  let installerMayHoldMounts = false
   try {
-    const archives = copyReleaseArchives(source, plan, scratch.path)
-    installerMayHoldMounts = true
-    const installed = installOffline(plan, scratch.path, archives, container, env)
-    installerMayHoldMounts = false
-    assert.deepEqual(directPackages(installed, new Set(['.modules.yaml', '.pnpm', '.pnpm-workspace-state-v1.json'])),
-      [...plan.identity.selection.packages].sort(), '离线安装产生了未声明的插件依赖')
-    const receipts = packageSnapshot(installed, plan)
-    mkdirSync(modules, { recursive: true })
-    for (const { name } of plan.packages) {
-      mkdirSync(dirname(join(modules, name)), { recursive: true })
-      renameSync(join(installed, name), join(modules, name))
-    }
+    const { packages, identity } = plan
+    const receipts = installPublishedProfilePackages({ packages, roots: identity.selection.roots, imageId: identity.imageId },
+      source, scratch.path, staged, environment)
     for (const [name, link] of Object.entries(plan.identity.links)) {
       mkdirSync(dirname(join(modules, name)), { recursive: true })
       symlinkSync(link, join(modules, name), 'dir')
@@ -201,7 +127,6 @@ export function stageStandalonePluginProfile(target: Target, plan: Plan, source:
     }
     writeFileSync(join(staged, 'package.json'), json(plan.identity.manifest), { mode: 0o644 })
     writeFileSync(join(staged, 'release.json'), json({ identity: plan.identity, installed: receipts }), { mode: 0o600 })
-    renameSync(archives, join(staged, 'archives'))
     verifyGeneration(staged, plan)
     try { renameSync(staged, destination) }
     catch (error) {
@@ -209,11 +134,8 @@ export function stageStandalonePluginProfile(target: Target, plan: Plan, source:
       verifyGeneration(destination, plan)
     }
   } finally {
-    try {
-      const removable = ['profile']
-      if (!installerMayHoldMounts || installerRemoved(container, env)) removable.push('install', 'archives')
-      for (const name of removable) rmSync(join(scratch.path, name), { recursive: true, force: true })
-    } finally { scratch.close() }
+    try { rmSync(staged, { recursive: true, force: true }) }
+    finally { scratch.close() }
   }
 }
 

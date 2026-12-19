@@ -6,6 +6,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import * as plugin from '@harness-engineering-platform/hep-instances'
 import { effectiveGatewayInstances } from '@harness-engineering-platform/hep-instances/business-instance'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 
 test('instances 装载、权限边界及卸载', { timeout: 8000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'hep-plugin-instances-'))
@@ -33,7 +34,9 @@ test('instances 装载、权限边界及卸载', { timeout: 8000 }, async t => {
   const response = await service.request('list', {}, signal, undefined)
   assert.equal(response.ok, false)
   assert.equal(response.error.code, 'forbidden')
-  const owner = { principal: { kind: 'owner' } }
+  const owner = { principal: { kind: 'owner' }, signal }
+  assert.equal((await service.request('preview', { name: 'fixture', operation: 'reload' }, signal, owner)).error.code, 'forbidden')
+  registerAuthenticatedUser(owner, () => 'fixture-owner')
   const registered = await routes.get('instances')('unregistered-endpoint', {}, signal, owner)
   assert.equal(registered.ok, false)
   assert.equal(registered.error.code, 'not_found')
@@ -44,6 +47,7 @@ test('instances 装载、权限边界及卸载', { timeout: 8000 }, async t => {
   assert.deepEqual(await import('@harness-engineering-platform/hep-instances/management').then(m => Object.keys(m).sort()),
     ['createInstancesHandler', 'parseJsonObjects'])
   ctx.provide('sessionController', {})
+  ctx.provide('modelController', {})
   ctx.provide('settingsController', {})
   ctx.provide('llm', {})
   ctx.provide('credentials', {})

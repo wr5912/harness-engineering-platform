@@ -38,7 +38,7 @@ function ordinarySources(business: ReturnType<typeof businessSources>, versions:
   const sources: RegisteredSource[] = []
   for (const id of [...new Set([...Object.keys(business.sources), ...Object.keys(business.errors)])].sort()) {
     const source = business.sources[id]
-    const ordinaryVersions = Object.hasOwn(versions, id) ? versions[id]!.filter(version => !variantSources.has(version.source_id)) : []
+    const ordinaryVersions = Object.hasOwn(versions, id) ? versions[id]!.filter((version: { source_id: string }) => !variantSources.has(version.source_id)) : []
     for (const version of [{ source_id: `business:${id}`, tag: '当前工作树' }, ...ordinaryVersions]) sources.push({
       source_id: version.source_id, experiment_id: version.source_id, agent_id: id,
       ...('commit' in version ? { source_ref: `git:${version.commit}` } : {}),

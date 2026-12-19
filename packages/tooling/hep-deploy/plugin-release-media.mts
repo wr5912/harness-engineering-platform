@@ -64,6 +64,9 @@ function stageMedia(staging: string, media: PluginReleaseMedia, archive: (item: 
 
 const recordBody = (media: PluginReleaseMedia) => JSON.stringify(media) + '\n'
 const recordName = (body: string) => `plugin-release-${sha256Text(body)}.json`
+const releaseDigestPattern = /^sha256:[a-f0-9]{64}$/u
+
+export type RetainedPluginRelease = { digest: string; archives: string; media: PluginReleaseMedia }
 
 function verifyInstalledReceipt(target: string, body: string) {
   const info = lstatSync(target, { throwIfNoEntry: false })
@@ -71,19 +74,44 @@ function verifyInstalledReceipt(target: string, body: string) {
     '保留的插件发布清单与安装件不同或缺失')
 }
 
-/** 普通导出沿用当前已安装批次的显式消费声明和原归档。 */
-export function stageInstalledPluginReleaseMedia(staging: string, program: string, data: string, agentId: string) {
+function installedPluginMedia(program: string) {
   const installation = workspaceLocalPath(program, 'installation.json')
   const info = lstatSync(installation, { throwIfNoEntry: false })
   if (!info) return undefined
   assert.ok(info.isFile() && realpathSync(installation) === installation && info.size < offlineManifestByteLimit, '平台安装清单须为实体文件')
-  const { pluginMedia } = JSON.parse(readFileSync(installation, 'utf8')) as { pluginMedia?: PluginReleaseMedia }
-  if (pluginMedia === undefined) return undefined
-  validatePluginReleaseMedia(pluginMedia)
-  if (!Object.hasOwn(pluginMedia.consumers, `business:${agentId}`)) return undefined
-  const directory = join(data, artifactDirectory), body = recordBody(pluginMedia)
-  verifyInstalledReceipt(join(directory, recordName(body)), body)
-  return stageMedia(staging, selectPluginReleaseMedia(pluginMedia, agentId), item => join(directory, pluginArchiveName(item.sha256)), agentId)
+  return (JSON.parse(readFileSync(installation, 'utf8')) as { pluginMedia?: PluginReleaseMedia }).pluginMedia
+}
+
+/** 指定摘要时只读取已保留的发布回执。未指定时使用安装清单中已登记的批次。 */
+export function readRetainedPluginRelease(program: string, data: string, digest?: string, consumer?: string): RetainedPluginRelease | undefined {
+  const archives = join(data, artifactDirectory)
+  if (digest !== undefined) {
+    assert.match(digest, releaseDigestPattern, '插件发布回执需要完整 SHA-256')
+    const path = join(archives, `plugin-release-${digest.slice(7)}.json`)
+    const info = lstatSync(path, { throwIfNoEntry: false })
+    assert.ok(info?.isFile() && realpathSync(path) === path && info.size < offlineManifestByteLimit, '已保留的插件发布回执缺失或路径无效')
+    const body = readFileSync(path, 'utf8')
+    assert.equal(`sha256:${sha256Text(body)}`, digest, '已保留的插件发布回执摘要不符')
+    const media: PluginReleaseMedia = JSON.parse(body)
+    validatePluginReleaseMedia(media)
+    if (consumer && !Object.hasOwn(media.consumers, consumer)) return undefined
+    return { digest, archives, media }
+  }
+  const media = installedPluginMedia(program)
+  if (media === undefined) return undefined
+  validatePluginReleaseMedia(media)
+  if (consumer && !Object.hasOwn(media.consumers, consumer)) return undefined
+  const body = recordBody(media)
+  verifyInstalledReceipt(join(archives, recordName(body)), body)
+  return { digest: `sha256:${sha256Text(body)}`, archives, media }
+}
+
+/** 普通导出沿用当前已安装批次的显式消费声明和原归档。 */
+export function stageInstalledPluginReleaseMedia(staging: string, program: string, data: string, agentId: string) {
+  const release = readRetainedPluginRelease(program, data, undefined, `business:${agentId}`)
+  if (!release) return undefined
+  return stageMedia(staging, selectPluginReleaseMedia(release.media, agentId),
+    item => join(release.archives, pluginArchiveName(item.sha256)), agentId)
 }
 
 /** 与工作区其他制品一样按摘要保存，旧目标可继续引用原有对象。 */

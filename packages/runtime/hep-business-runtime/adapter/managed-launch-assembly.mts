@@ -3,7 +3,7 @@ import { allocatePublicationScratch } from '../../../host/hep-context/contracts/
 import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
-import { lchownSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { lchownSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
@@ -19,6 +19,7 @@ import { preflightManagedLaunchCompose } from './managed-instance-environment.mt
 import { publishManagedInstance, runtimeSecret } from './managed-instance-publish.mts'
 import { assertManagedReplacementIdentity, managedInstanceDirectory, readManagedStartupTarget, scopedManagedProject } from './managed-instance-target.mts'
 import { selectManagedHome } from './managed-launch-workspace.mts'
+import { planManagedPublishedProfile, preflightManagedPublishedProfile, stageManagedPublishedProfile, type ManagedPluginActivation } from './managed-published-profile.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
 import { managedProjectOrigin, prepareManagedProjectProjection } from './managed-project-projection.mts'
 import { publishNativeProfileSeed } from './native-mcp-home.mts'
@@ -26,9 +27,10 @@ import { projectManagedPatch, projectProfile, projectProfileBundles } from './pr
 import { analysisModelPolicy, assertModelPolicyCurrent, modelPolicy, modelPolicyPatch } from './run-record-policy.mts'
 import type { JsonMap } from './run-record-files.mts'
 
-type ProfileRequest = { repository: string; directory: string; contract: JsonMap; home?: string | null; analysis?: string | null; preflight?: boolean }
+type ProfileRequest = { repository: string; directory: string; contract: JsonMap; program?: string; imageId?: string | null;
+  home?: string | null; analysis?: string | null; preflight?: boolean }
 type ProfilePaths = { runtime_profile_manifest: string; business_web_profile_manifest?: string; runtime_profile_seed_directory?: string;
-  runtime_managed_patch?: string }
+  runtime_managed_patch?: string; published_plugin_profile?: ManagedPluginActivation }
 const fallbackProfile = join(import.meta.dirname, 'verification-home-controls/web-profile.package.json')
 const compatPatch = '/opt/dsh-managed'
 const sourceProgram = resolve(import.meta.dirname, '../../../..')
@@ -99,7 +101,24 @@ function projectCompatibility(contract: JsonMap, original: string, runtime: stri
   return optionalManagedPatch({ ...contract, ...(managed ? { runtime_managed_patch: managed } : {}) }, directory, repository) ?? managed
 }
 
-export function prepareManagedWebProfile({ repository, directory, contract, home, analysis, preflight }: ProfileRequest) {
+function selectPublishedProfile(request: ProfileRequest, web: string, native: ReturnType<typeof projectProfileBundles>) {
+  const { contract, repository, program, imageId } = request
+  const selection = contract.published_plugin_selection
+  if (!selection?.media.packages.length) return
+  if (!program || !imageId || !native.directory || !native.names) throw new Error('托管发布插件需要标准镜像与原生 Web Profile 来源')
+  const links = Object.fromEntries(native.names.map(name => [name, readlinkSync(join(native.directory!, name))]))
+  const plan = planManagedPublishedProfile(selection, readStrictJson(web), imageId, links)!
+  const staged = stageManagedPublishedProfile(program, repository, plan, selection.archives)
+  if (request.preflight) {
+    const bundle = contract.native_home?.mounts.find((mount: Mount) => mount.target === contract.native_home.bundle)
+    if (!bundle) throw new Error('托管发布插件缺少原生 Harness Bundle 的挂载声明')
+    preflightManagedPublishedProfile(program, staged.manifest, staged.modules, imageId, bundle, plan.observation)
+  }
+  return { ...staged, activated: { release: selection.release, generation: plan.generation, observation: plan.observation, packages: plan.packages } }
+}
+
+export function prepareManagedWebProfile(request: ProfileRequest) {
+  const { repository, directory, contract, home, analysis, preflight } = request
   const generated = managedRuntimeFileRoot(directory, contract.harness_schema_version)
   const compat = join(generated, 'profile-compat')
   assertGeneratedDirectory(directory)
@@ -121,8 +140,11 @@ export function prepareManagedWebProfile({ repository, directory, contract, home
   if (!preflight) paths.runtime_profile_seed_directory = seedDirectory
   const bundleTarget = join(compat, 'modules')
   assertGeneratedDirectory(bundleTarget)
-  const modules = analysis || !regular(web) ? undefined : projectProfileBundles(web, bundleTarget, contract.native_home?.bundle).directory
-  return { profiles: { original, runtime, web, seedDirectory }, paths, modules, scheduleCompatible: runtime !== original }
+  const native = analysis || !regular(web) ? {} : projectProfileBundles(web, bundleTarget, contract.native_home?.bundle)
+  const published = selectPublishedProfile(request, web, native)
+  if (published) Object.assign(paths, { business_web_profile_manifest: published.manifest, published_plugin_profile: published.activated })
+  return { profiles: { original, runtime, web: published?.manifest ?? web, seedDirectory }, paths,
+    modules: published?.modules ?? native.directory, scheduleCompatible: runtime !== original }
 }
 
 export function requireStandardRuntimeMounts(contract: JsonMap) {
@@ -183,7 +205,8 @@ export function renderManagedLaunch(request: RenderRequest) {
     && regular(managedPatch))
   assertDurableRuntimePaths([repository], [preflight ? undefined : directory, home, analysis, request.moduleMount, contract.workspace,
     contract.presets, contract.managed, stagedPatch ? undefined : managedPatch, contract.project_workspace_host,
-    preflight ? undefined : contract.runtime_profile_manifest, contract.profile_manifest, ...mounts.map(mount => mount.source)])
+    ...(preflight ? [] : [contract.runtime_profile_manifest, contract.business_web_profile_manifest, profile.modules]),
+    contract.profile_manifest, ...mounts.map(mount => mount.source)])
   return renderManagedCompose({
     template: readFileSync(join(import.meta.dirname, 'verification.compose.yaml'), 'utf8'), name, project, workspaceId: workspace, port,
     runtimeEnvNames: request.runtimeEnvNames, lanAccess: request.lanAccess,
@@ -294,7 +317,7 @@ function buildLaunchArtifacts(program: string, input: ManagedLaunchAssemblyInput
     ]
     contract.native_home = { ...contract.native_home, mounts: [...mounts, ...overlays] }
   }
-  const profile = prepareManagedWebProfile({ ...input, directory, contract, home, preflight })
+  const profile = prepareManagedWebProfile({ ...input, program, directory, contract, home, preflight })
   Object.assign(contract, profile.paths)
   const base = renderManagedLaunch({ ...input, contract, home, profile, runtimeEnvNames: input.runtimeEnvironmentNames, moduleMount: input.pluginNodeModules,
     current: input.current ?? undefined, preflight, preflightDirectory: preflight ? directory : undefined })
@@ -370,7 +393,8 @@ function publishLaunch(program: string, input: ManagedLaunchAssemblyInput, home:
 }
 
 async function assemblyOperation(action: string | undefined, input: any) {
-  if (action === 'availability') return { runtime_managed_patch: optionalManagedPatch(input.contract, managedRuntimeFileRoot(input.directory, input.contract.harness_schema_version)) }
+  if (action === 'availability') return { runtime_managed_patch: optionalManagedPatch(input.contract,
+    managedRuntimeFileRoot(input.directory, input.contract.harness_schema_version), input.repository ?? input.contract.asset_root) }
   if (action === 'render') return renderManagedLaunch(input)
   if (action === 'mounts') return managedLaunchMounts(input)
   if (action === 'business') return renderManagedBusinessLaunch(input.request, input.compose, input.materialize)

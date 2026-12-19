@@ -5,7 +5,9 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { pluginArchiveName, verifyPluginReleaseMedia } from '../../../host/hep-context/contracts/plugin-release-media.ts'
-import { retainPluginReleaseMedia, stageInstalledPluginReleaseMedia, stagePluginReleaseMedia, verifyPluginReleaseArchive } from '../plugin-release-media.mts'
+import { readRetainedPluginRelease, retainPluginReleaseMedia, stageInstalledPluginReleaseMedia, stagePluginReleaseMedia, verifyPluginReleaseArchive } from '../plugin-release-media.mts'
+import { managedReleaseConfirmation, planManagedPublishedProfile, selectManagedPublishedRelease } from '../../../runtime/hep-business-runtime/adapter/managed-published-profile.mts'
+import { pluginProfileBind } from '../../../runtime/hep-business-runtime/adapter/published-profile-packages.mts'
 import { zipCommand } from '../zip.mts'
 import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
 
@@ -52,6 +54,8 @@ test('平台原件经安装保留并用于普通独立出包，独立介质限�
   assert.equal(stageInstalledPluginReleaseMedia(ordinary, program, data, 'unselected'), undefined)
   assert.throws(() => stagePluginReleaseMedia(join(root, 'unselected'), snapshot, 'unselected'), /缺少独立智能体 unselected 的插件选装声明/)
   rmSync(join(data, record))
+  assert.equal(stageInstalledPluginReleaseMedia(ordinary, program, data, 'unselected'), undefined)
+  assert.equal(selectManagedPublishedRelease(program, data, 'unselected', undefined, undefined, false), undefined)
   assert.throws(() => stageInstalledPluginReleaseMedia(join(root, 'late'), program, data, 'fixture'), /保留的插件发布清单.*缺失/)
 })
 
@@ -77,4 +81,34 @@ test('签发流式核对真实 ZIP，拒绝只列清单、替换字节和夹带�
   put(join(staging, 'runtime', pluginArchiveName(binding.packages[1].sha256)), '未选入业务包的制品')
   await pack()
   await assert.rejects(verifyPluginReleaseArchive(archive, binding, 'fixture'), /ZIP 携带了未选装或路径错误的插件/)
+})
+
+test('托管实例固定自身发布介质，拒绝跨智能体、管理专用包和被替换的回执', t => {
+  const { root, snapshot } = fixture(t)
+  const platform = join(root, 'platform'), data = join(root, 'data'), program = join(root, 'program')
+  const media = stagePluginReleaseMedia(platform, snapshot)
+  const retained = retainPluginReleaseMedia(platform, data, media)
+  const receipt = join(data, retained)
+  const release = `sha256:${sha256(readFileSync(receipt))}`
+  put(workspaceLocalPath(program, 'installation.json'), json({ pluginMedia: media }))
+  assert.equal(selectManagedPublishedRelease(program, data, 'fixture', undefined, undefined, true), undefined)
+  const selection = selectManagedPublishedRelease(program, data, 'fixture', undefined, undefined, false)
+  assert.equal(selection.release, release)
+  rmSync(workspaceLocalPath(program, 'installation.json'))
+  assert.deepEqual(selectManagedPublishedRelease(program, data, 'fixture', undefined, release, true), selection)
+  assert.equal(selectManagedPublishedRelease(program, data, 'fixture', 'none', release, true), undefined)
+  assert.throws(() => selectManagedPublishedRelease(program, data, 'unselected', release, undefined, false), /选装声明/u)
+  const baseline = { dependencies: { '@hep-business/local': 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@hep-business/local'] } } }
+  const planned = planManagedPublishedProfile(selection, baseline, `sha256:${'a'.repeat(64)}`, { '@hep-business/local': '/fixture' })
+  assert.deepEqual(planned.packages, ['@hep-platform/base', '@hep-business/task'])
+  assert.deepEqual(planned.observation.roots, [{ name: '@hep-business/task', version: '1.0.0' }])
+  assert.deepEqual(baseline.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@hep-business/local'])
+  assert.throws(() => planManagedPublishedProfile(selection, planned.identity.manifest, `sha256:${'a'.repeat(64)}`, {}), /原有包重名/u)
+  const confirmation = name => managedReleaseConfirmation(name, 'fixture', 'business:fixture', null, selection)
+  assert.notEqual(confirmation('first'), confirmation('second'))
+  assert.deepEqual(pluginProfileBind('/tmp/fixture, "one"', '/profile', true),
+    ['--mount', 'type=bind,"source=/tmp/fixture, ""one""",target=/profile,readonly'])
+  put(receipt, json({ ...media, indexSha256: '2'.repeat(64) }))
+  assert.throws(() => readRetainedPluginRelease(program, data, release), /摘要不符/u)
 })

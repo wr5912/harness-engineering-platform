@@ -34,11 +34,11 @@ type PublishedFile = StagedFile & { after: Stats }
 const require = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 export const runtimeSecret = 'runtime-environment.secret.json'
 const instanceOverride = 'hep-instance.env'
-const compareFields = ['name', 'instance_id', 'asset_root', 'workspace_id', 'project', 'source_id', 'source_ref', 'agent_id', 'profile']
+const compareFields = ['name', 'instance_id', 'asset_root', 'workspace_id', 'project', 'source_id', 'source_ref', 'agent_id', 'profile', 'plugin_release']
 
 function versionIdentity(registration: Json) {
   return { ...Object.fromEntries(compareFields.map(field => [field, registration[field] ?? null])),
-    generation: registration.business_control?.runtime_generation ?? null }
+    generation: registration.business_control?.runtime_generation ?? null, plugin_generation: registration.published_plugin_profile?.generation ?? null }
 }
 
 function ownerOf(home?: string): Owner {
@@ -203,6 +203,8 @@ function webRegistration(input: PublishRequest, postgres: boolean, previous?: Js
     ...(input.runtimeEnvironment !== undefined ? { runtime_environment_secret: runtimeSecret } : {}),
     ...(source.runtime_environment_sources !== undefined ? { runtime_environment_sources: source.runtime_environment_sources } : {}),
     web_profile_manifest: profiles.runtime, web_profile_runtime_manifest: profiles.web, web_profile_seed_directory: profiles.seedDirectory,
+    ...(Object.hasOwn(source, 'plugin_release') ? { plugin_release: source.plugin_release } : {}),
+    ...(source.published_plugin_profile ? { published_plugin_profile: source.published_plugin_profile } : {}),
     evaluation_patch: source.evaluation_patch, managed_patch: analysis ? null : source.runtime_managed_patch ? '/opt/dsh-profile-compat/managed.patch.yml' : source.patch,
     ...(source.runtime_managed_patch ? { runtime_managed_patch_host: source.runtime_managed_patch, original_managed_patch: input.originalPatch } : {}),
     ...mountRegistration(input), ...capability, required_env_names: input.requiredEnvironment, model_policy: modelPolicySummary(input.policy),

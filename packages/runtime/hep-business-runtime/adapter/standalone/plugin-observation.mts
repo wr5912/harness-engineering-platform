@@ -33,9 +33,11 @@ function visitEntries(entries: Entry[], visit: (entry: Entry, enabled: boolean) 
 }
 
 /** 使用锁定 DSH 的同一套原生 Profile 与 Patch 解析入口。 */
-export async function inspectStandalonePluginRelease(expected: PluginObservation) {
-  const { composeEntries, loadProfile } = await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-app-boot')).href)
-  const profile = loadProfile('dsh', expected.profile, anchor, '/var/lib/dsh')
+export async function inspectPublishedPluginProfile(expected: PluginObservation) {
+  assert.ok(expected.profile === 'web' || expected.profile === 'sdk', '发布插件的原生 Profile 类型无效')
+  const { composeEntries, loadProfileDirectory } = await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-app-boot')).href)
+  // 核对已准备的目录，沿用原生装配规则而无需执行启动路径的旧链接清理。
+  const profile = loadProfileDirectory('dsh', join('/var/lib/dsh/profiles', expected.profile), anchor)
   assert.deepEqual(profile.layers.map((layer: { packageName: string }) => layer.packageName), expected.bundles, '原生 DSH Bundle 装载顺序不同')
   const baseline = profile.layers.slice(0, profile.layers.length - expected.roots.length)
   const release = profile.layers.slice(baseline.length)
@@ -59,6 +61,8 @@ export async function inspectStandalonePluginRelease(expected: PluginObservation
   })
   return required
 }
+
+export { inspectPublishedPluginProfile as inspectStandalonePluginRelease }
 
 function registerReleaseEntry(entry: Entry, existing: Set<string>, inserted: Set<string>) {
   assert.ok(entry.id, '发布 Bundle 插入的 Cordis 条目须声明 id')
@@ -90,7 +94,7 @@ export function observeStandalonePluginRelease(ctx: LoaderContext, payload = pro
   const expected: PluginObservation = JSON.parse(payload)
   const receipt = (message?: string) => writeFileSync(receiptPath(), JSON.stringify({ generation: expected.generation,
     pid: process.pid, processStart: processStart(process.pid), ok: message === undefined, error: message }), { mode: 0o600 })
-  const required = inspectStandalonePluginRelease(expected)
+  const required = inspectPublishedPluginProfile(expected)
   ctx.effect(() => {
     let checking = false
     const timer = setInterval(async () => {
@@ -110,7 +114,7 @@ export function observeStandalonePluginRelease(ctx: LoaderContext, payload = pro
   })
 }
 
-function verifyActivatedEntries(ctx: LoaderContext, expected: PluginObservation, required: Set<string>) {
+export function verifyActivatedEntries(ctx: LoaderContext, expected: PluginObservation, required: Set<string>) {
   if (ctx.loader.getTasks().length !== 0) return false
   assert.deepEqual(ctx.get('profileContext')?.startedBundles, expected.bundles, '运行中的 DSH 未确认预期 Bundle 顺序')
   const entries = [...ctx.loader.entries()]

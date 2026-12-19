@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -19,6 +19,9 @@ import { importInstances } from '@harness-engineering-platform/hep-persistence-p
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
 import { readInstanceRegistration } from '../../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
 import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { allocatePublicationScratch } from '../../../../host/hep-context/contracts/migration-file.ts'
+import { pluginArchiveName } from '../../../../host/hep-context/contracts/plugin-release-media.ts'
+import { retainPluginReleaseMedia } from '../../plugin-release-media.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../../', import.meta.url))
 const sourceProgram = process.env.HARNESS_PROGRAM_ROOT || programRoot
@@ -26,6 +29,31 @@ const { activateInstanceDatabase } = createPostgresRegistry(programRoot)
 const adapter = join(sourceProgram, 'packages/runtime/hep-business-runtime/adapter')
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
 const instanceStartupTimeoutMs = 300_000
+
+function retainFixturePlugin(data: string, agent: string, version: string, entryId = 'fixture-released') {
+  const scratch = allocatePublicationScratch(data)
+  const work = scratch.path, packageRoot = join(work, 'package'), offline = join(work, 'install/offline')
+  const name = '@hep-business/fixture-released'
+  try {
+    mkdirSync(packageRoot)
+    mkdirSync(offline, { recursive: true })
+    writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.mjs',
+      dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+    writeFileSync(join(packageRoot, 'cordis.patch.yml'), yaml.dump([{ insert: [{ id: entryId, name }] }]))
+    writeFileSync(join(packageRoot, 'index.mjs'), `export const name = 'fixture-released'; export const inject = ['connection'];
+      export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-release-fixture/status', methods: ['GET'],
+        requestBody: 'buffered', fetch: async () => Response.json({version: ${JSON.stringify(version)}}) }); }\n`)
+    const staged = join(work, 'fixture.tgz')
+    execFileSync('tar', ['--create', '--gzip', '--file', staged, '--directory', work, 'package'])
+    const archive = readFileSync(staged), hash = createHash('sha256').update(archive).digest('hex')
+    writeFileSync(join(offline, pluginArchiveName(hash)), archive)
+    const none = { roots: [], packages: [] }
+    const receipt = retainPluginReleaseMedia(work, data, { schemaVersion: 1, indexSha256: hash,
+      consumers: { platform: none, management: none, [`business:${agent}`]: { roots: [name], packages: [name] } },
+      packages: [{ name, version, sha256: hash, bytes: archive.length, domain: 'business', commit: 'a'.repeat(40) }] })!
+    return `sha256:${createHash('sha256').update(readFileSync(join(data, receipt))).digest('hex')}`
+  } finally { scratch.close() }
+}
 
 test('私有业务实例停用缺依赖的可选插件，保留其余插件及原生会话', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-plugins-'))
@@ -38,6 +66,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   const mountedBundle = '/var/lib/dsh/' + nativePaths.bundle.slice(nativePaths.home.length + 1)
   const workspace = `workspace-resilience-plugins-${randomUUID()}`
   const name = 'resilience-plugins-' + randomUUID().slice(0, 8)
+  const shadow = name + '-control'
   const postgres = corePostgresPaths(data, workspace)
   const postgresImage = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
   t.diagnostic(`隔离项目 ${postgres.project}，业务实例 ${name}`)
@@ -55,22 +84,26 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   }
   const instance = (args: string[], timeout?: number) => run(entry, ['instance', '--repo', data, ...args], timeout)
   const docker = (...args: string[]) => run('docker', args)
-  function scopedContainers() {
-    return checked(docker('ps', '-aq', '--filter', `label=io.hep.workspace=${workspace}`, '--filter', `label=io.hep.instance=${name}`), '查询本次容器')
+  function scopedContainers(target = name) {
+    return checked(docker('ps', '-aq', '--filter', `label=io.hep.workspace=${workspace}`, '--filter', `label=io.hep.instance=${target}`), '查询本次容器')
   }
   t.after(async () => {
     try {
-      const registration = registryReady ? await readInstanceRegistration(program, data, name) : undefined
-      if (registration) {
-        assert.equal(registration.workspace_id, workspace)
-        assert.match(registration.instance_id, /^[a-f0-9]{32}$/)
-        checked(instance(['delete', name, '--evaluation-cleanup', '--expected-instance-id', registration.instance_id], 125_000), '清理隔离实例及派生卷')
+      for (const target of [name, shadow]) {
+        const registration = registryReady ? await readInstanceRegistration(program, data, target) : undefined
+        if (registration) {
+          assert.equal(registration.workspace_id, workspace)
+          assert.match(registration.instance_id, /^[a-f0-9]{32}$/)
+          checked(instance(['delete', target, '--evaluation-cleanup', '--expected-instance-id', registration.instance_id], 125_000), '清理隔离实例及派生卷')
+        }
+        assert.equal(scopedContainers(target), '', '本次容器必须已清理')
+      }
+      if (registryReady) {
         const references = JSON.parse(checked(run(join(program, 'packages/tooling/hep-deploy/platform-support/dsh-deploy'), ['runtime-image-sync',
           '--program-root', program, '--data-root', data], 125_000), '清理隔离实例的镜像引用'))
         assert.deepEqual(references.protected_image_ids, [])
         assert.deepEqual(references.warnings, [])
       }
-      assert.equal(scopedContainers(), '', '本次容器必须已清理')
     } finally {
       if (postgresAllocated) {
         purgeCorePostgres(postgres, postgresImage)
@@ -160,10 +193,11 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   registryReady = true
   assert.equal(await readInstanceRegistration(program, data, name), null)
 
-  const launch = ['--mode', 'eval', '--name', name,
+  const launch = ['--mode', 'eval',
     '--unsafe-no-auth', '--skip-testing-notice', '--image-tag', tag, '--image-id', image.Id,
     '--image-fingerprint', fingerprint, '--image-platform', `${image.Os}/${image.Architecture}`]
-  const launchAt = (commit: string, ...args: string[]) => ['up', '--source', `business:${agentId}@${commit}`, ...launch, ...args]
+  const launchFor = (target: string, commit: string, ...args: string[]) => ['up', '--source', `business:${agentId}@${commit}`, '--name', target, ...launch, ...args]
+  const launchAt = (commit: string, ...args: string[]) => launchFor(name, commit, ...args)
   const initial = JSON.parse(checked(instance(launchAt(initialSource), instanceStartupTimeoutMs), '启动含可选故障的实例'))
   assert.equal(initial.source_ref, `git:${initialSource}`)
   assert.equal(initial.dsh_running, true)
@@ -186,7 +220,8 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   healthyPlugin()
   const native = async (method: string, args: object) => {
     const rpcId = randomUUID()
-    const response = await fetch(new URL('api/' + method, base), { method: 'POST', headers: { origin: base.origin, 'content-type': 'application/json' },
+    const response = await fetch(new URL('api/' + method, base), { method: 'POST', headers: {
+      origin: base.origin, 'content-type': 'application/json', connection: 'close' },
       body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }), signal: AbortSignal.timeout(10_000) })
     assert.equal(response.status, 200)
     const body = await response.json()
@@ -201,6 +236,64 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const list = JSON.parse(checked(instance(['ps', '--all']), '读取实例详情'))
   const row = list.instances.find((item: { name: string }) => item.name === name)
   assert.deepEqual(row.asset_status.loaded.unavailable_plugins, pluginRows)
+  const releaseCommand = (release: string) => {
+    const args = ['reload', name, '--plugin-release', release]
+    const preview = JSON.parse(checked(instance([...args, '--dry-run'], 40_000), '预览托管发布插件'))
+    return [...args, '--expected-asset-digest', preview.current_asset_digest,
+      '--expected-generation-digest', preview.generation_digest, '--expected-plugin-profile', preview.plugin_profile.expected]
+  }
+  const switchRelease = (release: string) => {
+    const receipt = JSON.parse(checked(instance(releaseCommand(release), instanceStartupTimeoutMs), '应用托管发布插件'))
+    const { loaded, plugin_profile: profile } = receipt.asset_status
+    if (release === 'none') assert.equal(profile, undefined)
+    else assert.deepEqual([profile?.status, profile?.release, profile?.generation], ['active', release, loaded.plugin_generation])
+    assert.equal(receipt.base_url, base.href)
+    t.diagnostic(`目标 ${name} 的原生装载已核对，插件发布批次 ${release}`)
+    return loaded.plugin_generation
+  }
+  const assertPackageVersion = (version?: string, target = base) => {
+    // 实例替换后使用独立连接读回当前容器。
+    const response = checked(run('curl', ['--noproxy', '*', '--silent', '--show-error', '--max-time', '8', '--write-out', '\n%{response_code}',
+      '--header', `Origin: ${target.origin}`, new URL('api/hep-release-fixture/status', target).href], 10_000), '读取实际加载的插件响应')
+    const separator = response.lastIndexOf('\n')
+    assert.equal(response.slice(separator + 1), version ? '200' : '404', response)
+    if (version) assert.deepEqual(JSON.parse(response.slice(0, separator)), { version })
+  }
+  const first = retainFixturePlugin(data, agentId, '1.0.0')
+  const second = retainFixturePlugin(data, agentId, '2.0.0')
+  const third = retainFixturePlugin(data, agentId, '3.0.0')
+  const originalRelease = switchRelease(first)
+  assert.match(originalRelease, /^[a-f0-9]{64}$/u)
+  assertPackageVersion('1.0.0')
+  const shadowCommand = launchFor(shadow, initialSource, '--plugin-release', second)
+  const shadowPreview = JSON.parse(checked(instance([...shadowCommand, '--dry-run'], 40_000), '预览未选实例的初始发布批次'))
+  const shadowLaunch = JSON.parse(checked(instance([...shadowCommand, '--expected-plugin-profile', shadowPreview.plugin_profile.expected],
+    instanceStartupTimeoutMs), '启动使用同一插件不同版本的第二个实例'))
+  const shadowBase = new URL(shadowLaunch.base_url), shadowContainer = scopedContainers(shadow)
+  assert.equal(shadowLaunch.asset_status.plugin_profile.release, second)
+  assert.notEqual(shadowLaunch.asset_status.loaded.plugin_generation, originalRelease)
+  assertPackageVersion('2.0.0', shadowBase)
+  const updatedRelease = switchRelease(third)
+  assert.notEqual(updatedRelease, originalRelease)
+  assertPackageVersion('3.0.0')
+  const duplicate = retainFixturePlugin(data, agentId, '4.0.0', 'fixture-preset')
+  const running = scopedContainers()
+  const refused = instance(releaseCommand(duplicate), instanceStartupTimeoutMs)
+  assert.notEqual(refused.status, 0)
+  assert.match(refused.stderr, /重复登记 Cordis 条目/u)
+  assert.equal(scopedContainers(), running)
+  assertPackageVersion('3.0.0')
+  assert.equal(switchRelease(first), originalRelease)
+  assertPackageVersion('1.0.0')
+  assert.equal(switchRelease(third), updatedRelease)
+  assertPackageVersion('3.0.0')
+  assert.equal(switchRelease('none'), undefined)
+  assertPackageVersion()
+  assert.equal(scopedContainers(shadow), shadowContainer)
+  assertPackageVersion('2.0.0', shadowBase)
+  assert.deepEqual(inspectLayout(root).issues, [])
+  healthyPlugin()
+  t.diagnostic('托管发布插件按目标切换版本、回退与清除，真实 HTTP 响应和装载代次一致')
   const before = scopedContainers()
   assert.ok(before)
   const configuration = checked(docker('inspect', '--format', '{"healthcheck":{{json .Config.Healthcheck}},"log":{{json .HostConfig.LogConfig}}}', initial.container_name), '核对本次容器健康和日志配置')

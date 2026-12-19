@@ -92,6 +92,14 @@ function requiredDigest(value: unknown, message: string, format = /^sha256:[a-f0
   return value
 }
 
+function publishedPluginOptions(request: InstanceActionRequest, object: Record<string, unknown>) {
+  const { plugin_release: release, expected_plugin_profile: profile } = object
+  if (release === undefined && profile === undefined) return
+  if (request.operation !== 'reload' || release === undefined) throw new Error('只有按发布批次重载才能确认插件选装')
+  request.plugin_release = release === 'none' ? release : requiredDigest(release, '插件发布回执摘要无效')
+  if (profile !== undefined) request.expected_plugin_profile = requiredDigest(profile, '插件选装预览摘要无效')
+}
+
 function confirmationDigests(request: InstanceActionRequest, object: Record<string, unknown>) {
   const { operation } = request
   if (object.expected_instance_id !== undefined) {
@@ -122,6 +130,7 @@ function confirmationDigests(request: InstanceActionRequest, object: Record<stri
 
 function validateActionOptions(request: InstanceActionRequest, object: Record<string, unknown>) {
   const { operation } = request
+  publishedPluginOptions(request, object)
   if (operation === 'reload' && ['source', 'port', 'model_selection', 'business_control', 'access_mode', 'identity_mode', 'allow_missing_env', 'workspace_mode'].some(field => object[field] !== undefined)) {
     throw new Error('重载保留已登记的来源、端口、模型与业务身份，不接受覆盖参数')
   }

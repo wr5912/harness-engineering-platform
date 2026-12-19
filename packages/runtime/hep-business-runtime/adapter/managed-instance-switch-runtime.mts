@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { managedRuntimeFileRoot } from './instance-assets.ts'
+import { managedPluginActivationStatus, managedRuntimeFileRoot } from './instance-assets.ts'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { InstanceRegistry, instanceFileText } from './evaluation-workspace.mts'
@@ -144,6 +144,7 @@ export function prepareManagedAssetExpectation(target: SwitchTarget, contract: J
     preset_id: manifest.session_preset, files: inspected('applied', target, contract), source_files: source.files,
     configuration_digest: source.configuration_digest,
     ...(manifest.native_home ? { native_bundle: manifest.native_home.bundle } : {}),
+    ...(manifest.published_plugin_profile ? { plugin_profile: manifest.published_plugin_profile.observation } : {}),
     ...(manifest.optional_managed_plugins?.length ? { optional_plugins: manifest.optional_managed_plugins } : {}) }
   const path = join(managedRuntimeFileRoot(target.directory, contract.harness_schema_version ?? manifest.harness_schema_version), 'asset-load')
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('资产装载目录必须为已登记的实体目录')
@@ -190,7 +191,9 @@ export async function verifyManagedAssetReceipt(target: SwitchTarget, registry: 
   expected: ReturnType<typeof prepareManagedAssetExpectation>, signal: AbortSignal) {
   const receipt = await readAssetReceipt(container.id, expected, signal)
   const digest = 'sha256:' + createHash('sha256').update(JSON.stringify(expected.files)).digest('hex')
-  if (receipt.files_digest !== digest || !receipt.loaded_at || !receipt.pid) throw new Error('目标实例加载回执不完整，尚未核验')
+  if (receipt.files_digest !== digest || !receipt.loaded_at || !receipt.pid || receipt.plugin_generation !== expected.plugin_profile?.generation) {
+    throw new Error('目标实例加载回执不完整，尚未核验')
+  }
   await sameGeneration(target, container, signal)
   const source = inspected('source', target, switchedSource(target.dataRoot, target.manifest))
   const files = inspected('applied', target, contract)
@@ -201,7 +204,8 @@ export async function verifyManagedAssetReceipt(target: SwitchTarget, registry: 
   writeSwitchedRegistration(registry, target.directory, { ...target.manifest, asset_load: loaded,
     asset_reload_attempt: { status: 'verified', at: receipt.loaded_at, message } })
   if (!current) console.error('dsh-dev warning: ' + message)
-  return { status: current ? 'current' : 'pending_reload', current_digest: source.digest, loaded }
+  return { status: current ? 'current' : 'pending_reload', current_digest: source.digest, loaded,
+    ...managedPluginActivationStatus(target.manifest, 'running', true) }
 }
 
 async function waitForSwitchContainer(target: SwitchTarget, signal: AbortSignal) {

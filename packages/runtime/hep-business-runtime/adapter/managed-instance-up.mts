@@ -15,6 +15,7 @@ import startupPolicy from './instance-startup.json' with { type: 'json' }
 import { readSavedInstanceEnvironment, resolveLaunchEnvironment, retainedLaunchEnvironment } from './managed-launch-environment.mts'
 import { prepareManagedInstanceLaunch, type ManagedLaunchPrepareOptions } from './managed-launch-prepare.mts'
 import { managedProjectOrigin, usesManagedProjectWorkspace } from './managed-project-projection.mts'
+import { managedReleaseConfirmation, selectManagedPublishedRelease } from './managed-published-profile.mts'
 import type { JsonMap } from './run-record-files.mts'
 import { modelPolicySummary, requiredEnvNames } from './run-record-policy.mts'
 
@@ -23,6 +24,7 @@ export type UpOptions = ManagedLaunchPrepareOptions & {
   retain_runtime_env?: string[]; image_tag?: string; image_id?: string; image_fingerprint?: string; image_platform?: string
   allow_missing_env?: boolean; apply_source_mcp?: boolean; startup_progress?: boolean; evaluation_startup?: boolean
   skip_testing_notice?: boolean; reload_manifest?: JsonMap
+  plugin_release?: string; expected_plugin_profile?: string
 }
 type PreparedLaunch = Awaited<ReturnType<typeof prepareManagedInstanceLaunch>>
 const program = resolve(import.meta.dirname, '../../../..')
@@ -33,12 +35,14 @@ const help = '用法：hep instance [--repo 数据根] up --source business:<age
   + '  [--business-provider-bindings JSON] [--expected-provider-config-sha256 SHA256] [--business-runtime-bundle SHA256|current]\n'
   + '  [--feedback-mode] [--retain-runtime-env NAME] [--expected-source-switch-from SOURCE] [--expected-native-mcp-home-digest SHA256]\n'
   + '  [--image-tag TAG] [--image-id ID] [--image-fingerprint SHA256] [--image-platform PLATFORM]\n'
+  + '  [--plugin-release SHA256|none --expected-plugin-profile SHA256]\n'
   + '  [--migrate-home] [--lan-access] [--unsafe-no-auth] [--skip-testing-notice] [--trusted-host HOST] [--allow-missing-env]'
 const stringOptions = [
   'source', 'mode', 'name', 'port', 'source-ref', 'mcp-fixture', 'expected-launch-digest', 'expected-source-switch-from',
   'expected-native-mcp-home-digest', 'image-tag', 'image-id', 'image-fingerprint', 'image-platform', 'trusted-host',
   'analysis-workspace', 'plugin-node-modules', 'model-policy', 'business-control', 'business-access-mode', 'business-identity-mode',
   'business-provider-bindings', 'expected-provider-config-sha256', 'business-runtime-bundle', 'workspace-mode',
+  'plugin-release', 'expected-plugin-profile',
 ] as const
 const booleanOptions = [
   'dry-run', 'replace', 'migrate-home', 'allow-missing-env', 'lan-access', 'unsafe-no-auth', 'skip-testing-notice',
@@ -93,6 +97,27 @@ function resolveInstanceEnvironment(dataRoot: string, contract: JsonMap, current
   Object.assign(contract, { runtime_environment_values: values, runtime_environment_sources: sources, runtime_environment_changes: changes })
 }
 
+function prepareManagedPluginSelection(program: string, data: string, options: UpOptions & { name: string }, contract: JsonMap,
+  current: PreparedLaunch['current']) {
+  const requested = options.plugin_release
+  if (options.analysis_workspace || contract.source_kind !== 'business') {
+    if (requested !== undefined || options.expected_plugin_profile !== undefined) throw new Error('只有业务 Web 实例可选装发布插件')
+    return
+  }
+  const previous = current?.manifest.plugin_release
+  const selected = selectManagedPublishedRelease(program, data, contract.agent_id, requested, previous, Boolean(current))
+  if (selected && !contract.native_home) throw new Error('托管发布插件需要使用目录合同中的原生 Web Profile')
+  const expected = managedReleaseConfirmation(options.name, contract.agent_id, contract.source_id, previous, selected)
+  const needsConfirmation = options.expected_plugin_profile !== undefined || !options.dry_run && requested !== undefined
+  if (needsConfirmation && options.expected_plugin_profile !== expected) {
+    throw new Error('发布插件选择与预览不符，请重新预览；本次未执行')
+  }
+  if (selected) contract.published_plugin_selection = selected
+  if (current || selected || requested !== undefined) contract.plugin_release = selected?.release ?? null
+  if (selected || requested !== undefined || previous) contract.plugin_profile_preview = { expected,
+    previous: previous ?? null, release: selected?.release ?? null, packages: selected?.media.packages ?? [] }
+}
+
 async function prepareUp(programRoot: string, dataRoot: string, input: UpOptions) {
   bindBusinessCommandAuthority()
   const authority = platformServiceRoot(programRoot)
@@ -105,6 +130,7 @@ async function prepareUp(programRoot: string, dataRoot: string, input: UpOptions
     if (saved.mcp_fixture) contract.mcp_fixture = saved.mcp_fixture
   }
   resolveInstanceEnvironment(dataRoot, contract, current, options)
+  prepareManagedPluginSelection(authority, dataRoot, options, contract, current)
   const { name, analysis_workspace: analysis, port } = options
   const directory = managedInstanceDirectory(dataRoot, name)
   const registry = new InstanceRegistry(authority, dataRoot)
@@ -141,7 +167,7 @@ async function previewUp(programRoot: string, dataRoot: string, launch: Up) {
   const targetPreset = contract.preset_id
   if (!targetPreset) throw new Error('所选来源未声明可解析的 preset ID，无法确定待评估目标')
   if (!basePath && !contract.business_control) throw new Error('Web 基址未配置')
-  return buildManagedLaunchPlan({ stateDir: directory, workspacePath, projectPath: origin?.project_path, workspaceMode: contract.workspace_mode,
+  const plan = buildManagedLaunchPlan({ stateDir: directory, workspacePath, projectPath: origin?.project_path, workspaceMode: contract.workspace_mode,
     business: contract.business_control, name, port, project, containerName: managedContainerName(name, project),
     mode: options.mode, purpose: 'eval', basePath, webAdapter: join(programRoot, 'apps/web/dsh-adapter'),
     targetPreset, sessionPreset: options.analysis_workspace ? 'scenario-analysis' : targetPreset,
@@ -152,6 +178,7 @@ async function previewUp(programRoot: string, dataRoot: string, launch: Up) {
     environment: { required, optional: runtimeEnvironmentNames.filter(name => !required.includes(name)), missing,
       sources: contract.runtime_environment_sources, changes: contract.runtime_environment_changes },
     modelPolicy: modelPolicySummary(contract.model_policy) })
+  return { ...plan, ...(contract.plugin_profile_preview ? { plugin_profile: contract.plugin_profile_preview } : {}) }
 }
 
 export async function runManagedInstanceUp(programRoot: string, dataRoot: string, input: UpOptions, signal: AbortSignal) {

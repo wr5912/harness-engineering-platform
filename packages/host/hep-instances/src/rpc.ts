@@ -311,8 +311,10 @@ function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?:
 }
 
 function reloadArgs(request: InstanceActionRequest, dryRun = false): string[] {
-  return ['reload', request.name, ...(request.apply_source_mcp ? ['--apply-source-mcp'] : []), ...(dryRun ? ['--dry-run'] : [
+  const plugins = request.plugin_release ? ['--plugin-release', request.plugin_release] : []
+  return ['reload', request.name, ...plugins, ...(request.apply_source_mcp ? ['--apply-source-mcp'] : []), ...(dryRun ? ['--dry-run'] : [
     '--expected-asset-digest', request.expected_asset_digest!, '--expected-generation-digest', request.expected_generation_digest!,
+    ...(request.expected_plugin_profile ? ['--expected-plugin-profile', request.expected_plugin_profile] : []),
     ...(request.expected_launch_digest ? ['--expected-launch-digest', request.expected_launch_digest] : []),
   ])]
 }
@@ -411,18 +413,29 @@ async function confirmMutationSource(assetRoot: string, request: InstanceActionR
   return expectedInstanceId ?? registration?.instanceId
 }
 
+function verifyPublishedPluginReload(request: InstanceActionRequest, profile?: { status?: string; release?: string }) {
+  const release = request.plugin_release
+  if (release === undefined) return
+  if (release === 'none' ? profile !== undefined : profile?.release !== release || profile?.status !== 'active') {
+    throw new Error('实例回执未确认指定插件发布批次，刷新状态后核对实际装载')
+  }
+}
+
 async function executeReload(assetRoot: string, request: InstanceActionRequest, name: string, signal?: AbortSignal, modelPolicy?: ModelPolicyProvider): Promise<InstanceActionReceipt> {
   if (!request.expected_asset_digest || !request.expected_generation_digest) throw new Error('请先预览资产与运行代次，再执行重载；本次未执行')
+  if (request.plugin_release && !request.expected_plugin_profile) throw new Error('请先预览插件选装，再提交对应确认摘要；本次未执行')
   signal?.throwIfAborted()
   const projected = await reloadWithPolicy(assetRoot, request, false, modelPolicy)
   const parsed = parseCommandOutput(projected.result.stdout, projected.result.stderr)
-  const result = parsed.value as { name?: string; asset_status?: { status?: string; current_digest?: string; loaded?: { digest?: string; verification?: string } } }
+  const result = parsed.value as { name?: string; asset_status?: { status?: string; current_digest?: string;
+    loaded?: { digest?: string; verification?: string }; plugin_profile?: { status?: string; release?: string } } }
   if (result.name !== name || !result.asset_status || !['current', 'pending_reload'].includes(result.asset_status.status ?? '')
     || result.asset_status.loaded?.verification !== 'runtime-observer'
     || !result.asset_status.loaded.digest || (result.asset_status.status === 'current'
       && result.asset_status.current_digest !== result.asset_status.loaded.digest)) {
     throw new Error('重载命令已返回，但实际加载结果尚未核验；请刷新实例回执，不要自动重试')
   }
+  verifyPublishedPluginReload(request, result.asset_status.plugin_profile)
   const manifest = await manifestFor(assetRoot, name)
   return { name, operation: request.operation, ok: true, requested_source_id: String(manifest?.source_id ?? ''), value: parsed }
 }

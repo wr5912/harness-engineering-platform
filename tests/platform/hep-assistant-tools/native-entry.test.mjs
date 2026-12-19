@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { runtimeModule, runtimeRequire } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import { registerAuthenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
+import { freezeInstancePreview } from '../../../packages/host/hep-assistant-tools/src/instance-preview.ts'
+import { actionRequest } from '../../../packages/host/hep-instances/src/request.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
@@ -32,6 +34,27 @@ test('assistant-tools 原生装载身份与必需依赖', async t => {
   const pending = ctx.plugin(plugin)
   assert.equal(pending.state, 0)
   await pending.dispose()
+})
+
+test('管理助手按目标和预览摘要确认托管插件批次', () => {
+  const release = 'sha256:' + '1'.repeat(64)
+  const expected = 'sha256:' + '2'.repeat(64)
+  const input = { name: 'fixture', operation: 'reload', plugin_release: release }
+  const result = { value: { name: input.name, operation: input.operation, model_policy_hash: 'a'.repeat(64),
+    plan: { source_id: 'business:fixture', current_asset_digest: 'sha256:' + '3'.repeat(64), generation_digest: 'sha256:' + '4'.repeat(64),
+      plugin_profile: { release, expected } } } }
+  const confirmed = actionRequest(freezeInstancePreview('run', input, result))
+  assert.equal(confirmed.expected_source_id, 'business:fixture')
+  assert.equal(confirmed.expected_plugin_profile, expected)
+  assert.equal(confirmed.plugin_release, release)
+  assert.throws(() => freezeInstancePreview('run', { ...input, name: 'other' }, result), /请求对象不一致/u)
+  assert.throws(() => freezeInstancePreview('run', { ...input, plugin_release: 'none' }, result), /插件发布批次与预览不一致/u)
+  result.value.plan.plugin_profile.release = null
+  const clear = actionRequest(freezeInstancePreview('run', { ...input, plugin_release: 'none' }, result))
+  assert.equal(clear.plugin_release, 'none')
+  assert.equal(clear.expected_plugin_profile, expected)
+  assert.throws(() => actionRequest({ ...input, operation: 'restart' }), /只有按发布批次重载/u)
+  assert.throws(() => actionRequest({ ...input, plugin_release: 'latest' }), /回执摘要无效/u)
 })
 
 test('助手经原生 Loader 装载，准备只读历史投影并可卸载重装', async t => {

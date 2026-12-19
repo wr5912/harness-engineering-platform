@@ -162,6 +162,7 @@
         ".git": "Git",
         ".hep/hooks": "Git 检查钩子",
         ".hep/state/artifacts": "文件制品管理",
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/node_modules": "托管 Profile 按摘要安装的发布依赖",
         ".hep/state/backups/postgres": "PostgreSQL 备份与恢复回执",
         ".hep/state/business-control": "业务控制的本机运行资料",
         ".hep/state/config-locks": "配置保存互斥锁",
@@ -186,6 +187,7 @@
         ".hep/state/credentials": "平台账号及本机凭据"
       },
       "directories": [
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/archives",
         ".hep/state/backups/instance-adoptions/<UUID>",
         ".hep/state/evaluation-jobs",
         ".hep/state/evaluation-staging",
@@ -202,6 +204,9 @@
         ".hep/state/platform-service/operation.lock"
       ],
       "strictFiles": [
+        ".hep/state/artifacts/managed-plugin-profiles",
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>",
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/archives",
         ".hep/state/backups/instance-adoptions",
         ".hep/state/backups/instance-adoptions/<UUID>",
         ".hep/state/evaluation-jobs",
@@ -221,6 +226,9 @@
       ],
       "files": [
         "mcp/compositions/README.md",
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/package.json",
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/release.json",
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/archives/<plugin-release-archive>",
         ".hep/state/backups/instance-adoptions/<UUID>/compose.yaml",
         ".hep/state/backups/instance-adoptions/<UUID>/instance.json",
         ".hep/state/evaluation-jobs/<run-job-file>",
@@ -241,7 +249,10 @@
         ".hep/state/platform-service/business-control.reports.json",
         ".hep/state/platform-service/public/entry.json",
         ".hep/state/platform-service/operation.lock/owner.json"
-      ]
+      ],
+      "requiredChildren": {
+        ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>": ["archives", "node_modules"]
+      }
     },
     "instances": {
       "include": {
