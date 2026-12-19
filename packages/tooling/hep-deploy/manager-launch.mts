@@ -13,6 +13,7 @@ import { requireLayout, requirePlatformLayout } from '../../host/hep-context/con
 import { applyCodexRetirement, planCodexRetirement } from './profile/codex-retirement.mts'
 import { overlayName, readManagementProjection } from './profile/management-projection.mts'
 import { linkProfile } from './profile/program-links.mts'
+import { composeHostPluginOverlay, readHostPluginProfiles, validateHostPluginComposition } from './profile/published-plugin-profile.mts'
 import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, managerWorkspaceDescriptor,
   profileName, selectedManagerHome, type WorkspaceDescriptor } from './profile/manager-context.mts'
 import { runtimeDsh } from './profile/runtime-dsh.mts'
@@ -45,10 +46,9 @@ function sitePath(dataRoot: string, binding?: AppliedPlatformBinding) {
   throw new Error('工作区 config/sites.json 的 platform 基址无效。')
 }
 
-function asDshCommand(programRoot: string, patch: string, executable: string, host: string, port: number, publicUrl?: string) {
-  const command = [executable, '--profile', profileName, '--patch', patch]
-  if (host === '0.0.0.0') command.push('--patch', join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/listen-all.patch.yml'))
-  else command.push('--host', host)
+function asDshCommand(patches: string[], executable: string, host: string, port: number, publicUrl?: string) {
+  const command = [executable, '--profile', profileName, ...patches.flatMap(patch => ['--patch', patch])]
+  if (host !== '0.0.0.0') command.push('--host', host)
   command.push('--port', String(port), '--no-open')
   if (publicUrl) command.push('--public-url', publicUrl, '--trusted-host', new URL(publicUrl).host,
     `${host}:${port}`, `127.0.0.1:${port}`, `localhost:${port}`)
@@ -69,13 +69,19 @@ function startPlan(request: RuntimeRequest, options: StartOptions, workspace: Wo
   const host = options.host ?? defaultListenIPv4()
   const base = sitePath(dataRoot, binding)
   const publicUrl = options.publicUrl || (host === '0.0.0.0' ? `http://${defaultListenIPv4()}:${options.port}${base}` : undefined)
-  return {
+  const { extensions, publishedPlugins } = readManagementProjection(profile, programRoot)
+  const selections = readHostPluginProfiles(programRoot, dataRoot, publishedPlugins)
+  const released = composeHostPluginOverlay(dataRoot, selections)
+  const overlays = [patch, ...(host === '0.0.0.0'
+    ? [join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/listen-all.patch.yml')] : [])]
+  const plan = {
     repository: programRoot, asset_root: dataRoot, workspace_id: workspace.id, dsh: executable, dsh_version: version,
     home, profile, patch, ...artifacts,
     base_url: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${options.port}${base}`,
     public_url: publicUrl ?? `http://${host}:${options.port}${base}`, host, port: options.port,
-    command: asDshCommand(programRoot, patch, executable, host, options.port, publicUrl),
+    command: asDshCommand([...overlays, ...released.map(entry => entry.path)], executable, host, options.port, publicUrl),
   }
+  return { plan, extensions, selections, released, overlays }
 }
 
 async function initializeWorkspace(programRoot: string, dataRoot: string, host: string, port: number) {
@@ -105,7 +111,7 @@ async function initializeWorkspace(programRoot: string, dataRoot: string, host: 
   return selected
 }
 
-function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPlan>, workspace: WorkspaceDescriptor,
+function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPlan>['plan'], workspace: WorkspaceDescriptor,
   records: ReturnType<typeof readManagementProjection>['extensions'], binding?: AppliedPlatformBinding) {
   const { programRoot, dataRoot, managerRoot } = request
   const dshEntry = realpathSync(plan.dsh)
@@ -162,8 +168,8 @@ export async function startManager(programRoot: string, options: StartOptions) {
   const roots = binding ? { managerRoot: binding.managerWorkspaceRoot, businessRoot: binding.businessRoot } : authoredManagerRoots(dataRoot)
   const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || ''
   const request = { programRoot, dataRoot, home, python, ...roots, applied: Boolean(binding) }
-  const plan = startPlan(request, options, workspace, binding)
-  const { extensions } = readManagementProjection(plan.profile, programRoot)
+  const { plan, extensions, selections, released, overlays } = startPlan(request, options, workspace, binding)
+  await validateHostPluginComposition(home, plan.profile, overlays, plan.dsh, selections, released)
   if (options.dryRun) return plan
   if (initialized) {
     const { nativePlatformRuntimeEnvironment } = await import('./platform-lifecycle.mts')

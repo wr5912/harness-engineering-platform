@@ -118,8 +118,10 @@ function prepareLauncherFixture(t: TestContext) {
   const auxiliary = join(root, '.tmp/work/test-launcher-inputs')
   const [user, bin, cwd, trace] = ['user', 'bin', 'other cwd', 'pnpm.jsonl'].map(name => join(auxiliary, name))
   for (const path of [bin, cwd, user]) mkdirSync(path, { recursive: true })
-  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
-  symlinkSync(git, join(bin, 'git'))
+  for (const tool of ['git', 'flock']) {
+    const path = execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim()
+    symlinkSync(path, join(bin, tool))
+  }
   prepareResilienceProgram(program, source)
   for (const path of ['package.json', 'packages/tooling/hep-deploy/platform-support/plugin']) rmSync(join(program, path))
   rmSync(lfxRuntimeDirectory(program), { recursive: true })

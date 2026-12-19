@@ -36,7 +36,7 @@ import { acquireUpdateLock, finishUpdate, restoreBusinessRuntimeBackups, restore
   writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
 import { businessRuntimeSha, planBusinessRuntimeProjection, runtimeProjectionMatches } from './business-runtime-projection.mts'
 
-export { readUpdateActivity, type BusyItem }
+export { readUpdateActivity, type BusyItem, defaults as platformUpdateServices }
 
 export type UpdateOptions = {
   programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean; interruptSessionId?: string; managementOnly?: boolean

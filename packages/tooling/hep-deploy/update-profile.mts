@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { extensionArtifact, workspaceExtensionPaths, type WorkspaceExtension } from './extensions/entries.mts'
-import { profileSourcesName } from './profile/management-projection.mts'
+import { preparedHostPluginPins, profileSourcesName } from './profile/management-projection.mts'
 import { legacyManagementHostBundle, legacyManagementHostPatch, managementHostBundle } from './profile/management-host-bundle.mts'
 import { renderPreparedProfileProjection } from './profile/prepare.mts'
 import { linkProgramAsset } from './profile/program-links.mts'
@@ -111,7 +111,8 @@ export function stageUpdateProfile(options: ProfileStage) {
   const outputs = extensions.map(({ id, output }) => ({ id, output }))
   const effective = extensions.map(({ id, target }) => ({ id, output: target }))
   const sources = staged?.programRoot ?? stageProfileProgram(options)
-  const rendered = renderPreparedProfileProjection(sources, dataRoot, profile.version, outputs, effective, programRoot)
+  const rendered = renderPreparedProfileProjection(sources, dataRoot, profile.version, outputs, effective, programRoot,
+    preparedHostPluginPins(dirname(profile.path)))
   mkdirSync(join(stage, 'profile'), { mode: 0o700 })
   return {
     extensions,

@@ -118,7 +118,10 @@ export function extensionDigest(root: string, extensions: WorkspaceExtension[]) 
   for (const extension of extensions) {
     const source = dirname(resolveWorkspaceExtensionEntry(process.env.HARNESS_PROGRAM_ROOT, root, extension))
     visit(source, source, `program/${extension.id}`)
-    if (existsSync(join(root, extension.path))) visit(join(root, extension.path), root, 'data')
+    if (extension.path) {
+      const input = join(root, extension.path)
+      if (existsSync(input)) visit(input, root, 'data')
+    }
   }
   return digest.digest('hex')
 }

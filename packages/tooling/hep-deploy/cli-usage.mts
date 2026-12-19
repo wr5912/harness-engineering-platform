@@ -46,12 +46,15 @@ export const usage = `用法：
     --mcp-manager-base-sha256 <摘要> 核对待替换制品的 SHA-256，须与上述选项同时指定
     --business-runtime-artifact <文件> 仅替换本机源码平台共享的业务 Runtime 制品，不启停平台或实例
     --business-runtime-base-sha256 <摘要> 核对宿主现有制品的 SHA-256，须与上述选项同时指定
+    --plugin-profile <platform|management> 选择一个宿主插件消费方
+    --plugin-release <SHA256|none> 选择已保留的发布批次，或清除该消费方的选装
+    --expected-plugin-profile <摘要> 应用预览中的批次、目标与现场装载记录
     --extension-id <ID> 选择当前数据工作区已登记的 MCP 扩展
     --extension-artifact <目录> 原生构建制品目录
     --extension-base-sha256 <摘要> 旧 plugin.js 的 SHA-256
     --extension-candidate-sha256 <摘要> 候选 plugin.js 的 SHA-256，四项扩展参数须同时指定
     --interrupt-session-id <ID> 定向更新仅允许中断此明确授权的在途原生会话，其他任务仍阻止应用
-    定向扩展更新沿用原平台服务、启动与恢复分别等待就绪，不重建其他制品、不发布组合。
+    定向扩展和宿主插件更新沿用原平台服务，启动与恢复分别等待就绪。
     --json                      输出更新回执
     源码更新保留配置、会话和实例；需要核对在途任务的更新在无法确认空闲时默认不应用。
 

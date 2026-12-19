@@ -15,12 +15,13 @@ import { lfxRuntimeDirectory } from '../../../host/hep-mcp/contracts/lfx-runtime
 import { applyCodexRetirement, CodexYamlUnavailable, planCodexRetirement } from './codex-retirement.mts'
 import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, managerWorkspaceDescriptor,
   profileName, selectedManagerHome, type WorkspaceDescriptor } from './manager-context.mts'
-import { overlayName, profileSourcesName } from './management-projection.mts'
+import { overlayName, preparedHostPluginPins, profileSourcesName } from './management-projection.mts'
 import { managementHostBundleInputs } from './management-host-bundle.mts'
 import { linkProfile, linkProgramAsset } from './program-links.mts'
 import { platformKnowledgeDirectory } from '../bundle-layout.mts'
 import { renderProfile } from './rendered-profile.mts'
 import { runtimeDsh } from './runtime-dsh.mts'
+import type { HostPluginPins } from './published-plugin-profile.mts'
 
 const profileTemplates = ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml'] as const
 const packageSources = ['packages/runtime/hep-business-runtime/adapter/source.lock.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'packages/tooling/hep-deploy/platform-support/profile/package.json']
@@ -105,9 +106,9 @@ export function renderPreparedProfile(programRoot: string, dataRoot: string, env
 }
 
 export function renderPreparedProfileProjection(programRoot: string, dataRoot: string, version: string | null,
-  outputs: BuiltExtension[], extensions: ProfileExtension[], targetProgramRoot = programRoot) {
+  outputs: BuiltExtension[], extensions: ProfileExtension[], targetProgramRoot = programRoot, publishedPlugins?: HostPluginPins) {
   const overlay = rendered(programRoot, dataRoot, extensions, undefined, targetProgramRoot)[overlayName]
-  return { overlay, sources: profileSources(programRoot, version, outputs, overlay) }
+  return { overlay, sources: profileSources(programRoot, version, outputs, overlay, publishedPlugins) }
 }
 
 export function synchronizeRuntimeImageReferences(context: PrepareContext) {
@@ -203,13 +204,13 @@ function applyProfile(context: PrepareContext, files: Partial<ReturnType<typeof 
   for (const [name, content] of Object.entries(files)) writeFileSync(join(profile, name), content)
 }
 
-function profileSources(programRoot: string, version: string | null, outputs: BuiltExtension[], overlay: string) {
+function profileSources(programRoot: string, version: string | null, outputs: BuiltExtension[], overlay: string, publishedPlugins?: HostPluginPins) {
   const hash = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex')
   const inputs = Object.fromEntries(packageSources.map(path => join(programRoot, path)).filter(isFile)
     .map(path => [relative(programRoot, path), hash(path)]))
   const overlaySha256 = createHash('sha256').update(overlay).digest('hex')
   return stringifySource({ schemaVersion: 1, dshVersion: version, extensions: outputs,
-    inputs: { ...inputs, ...managementHostBundleInputs(programRoot) }, overlaySha256 })
+    inputs: { ...inputs, ...managementHostBundleInputs(programRoot) }, overlaySha256, ...(publishedPlugins && { publishedPlugins }) })
 }
 
 export function preparePlatform(context: PrepareContext, options: PrepareOptions) {
@@ -243,7 +244,8 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   if (options.usePrebuilt) inspectManagementArtifacts(programRoot)
   const extensions = resolvedExtensions(context, workspace, selected.outputs)
   if (options.usePrebuilt) console.log('使用随包编译产物，配置平台 Profile 与链接。')
-  const { overlay, sources } = renderPreparedProfileProjection(programRoot, dataRoot, version, selected.outputs, extensions)
+  const { overlay, sources } = renderPreparedProfileProjection(programRoot, dataRoot, version, selected.outputs, extensions, programRoot,
+    preparedHostPluginPins(profile))
   files[overlayName] = overlay
   applyProfile(context, preserveManifest ? { [overlayName]: files[overlayName] } : files, extensions)
   writeFileSync(join(profile, profileSourcesName), sources)

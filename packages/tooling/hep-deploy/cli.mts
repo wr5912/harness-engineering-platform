@@ -91,7 +91,7 @@ function validateOptions(command: string, options: Options): void {
     'recover-platform-update': ['transaction-id', 'program-root', 'data-root'],
     'platform-update-status': ['transaction-id', 'program-root', 'data-root'],
     'validate-component-extensions': ['program-root', 'data-root'],
-    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256', 'business-runtime-artifact', 'business-runtime-base-sha256', 'extension-id', 'extension-artifact', 'extension-base-sha256', 'extension-candidate-sha256', 'interrupt-session-id'],
+    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256', 'business-runtime-artifact', 'business-runtime-base-sha256', 'extension-id', 'extension-artifact', 'extension-base-sha256', 'extension-candidate-sha256', 'interrupt-session-id', 'plugin-profile', 'plugin-release', 'expected-plugin-profile'],
     'mcp-migrate': ['program-root', 'data-root'],
     'runtime-image-readiness': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
@@ -397,22 +397,41 @@ function updateArtifactOptions(options: Options) {
   return { preparedArtifact, interruptSessionId }
 }
 
+function hostPluginUpdateOptions(options: Options) {
+  const role = text(options, 'plugin-profile'), release = text(options, 'plugin-release'), expected = text(options, 'expected-plugin-profile')
+  if (role === undefined && release === undefined && expected === undefined) return undefined
+  if ((role !== 'platform' && role !== 'management') || !release) {
+    throw new Error('--plugin-profile platform|management 与 --plugin-release SHA256|none 须同时指定')
+  }
+  if (!flag(options, 'dry-run') && !expected) throw new Error('应用宿主插件前须先预览并提供 --expected-plugin-profile')
+  return { role, release, expected } as const
+}
+
+async function updateRemoteInstallation(options: Options, artifact: ReturnType<typeof updateArtifactOptions>['preparedArtifact'], hostPlugin: boolean) {
+  for (const name of ['interrupt-sessions', 'client-only', 'management-only']) {
+    if (flag(options, name)) throw new Error(`--${name} 仅适用于当前本机源码平台`)
+  }
+  if (artifact) throw new Error(`--${artifact.scope}-artifact 仅适用于当前本机源码平台`)
+  if (hostPlugin) throw new Error('--plugin-profile 仅适用于当前本机受管平台')
+  const prefix = text(options, 'prefix'), dataRoot = text(options, 'remote-data-root'), ssh = text(options, 'ssh')
+  if (!prefix || !dataRoot) throw new Error('update 需要 --prefix 和 --remote-data-root')
+  const { updateRemote } = await import('./remote-update.mts')
+  return updateRemote(ssh, { prefix, dataRoot, dryRun: flag(options, 'dry-run'), minimalData: flag(options, 'minimal-data'), installDeps: flag(options, 'install-deps'), start: flag(options, 'start'), cancelPrepare: text(options, 'cancel-prepare') === undefined ? undefined : Number(text(options, 'cancel-prepare')) }, resolve(text(options, 'program-root', REPO)!), resolve(text(options, 'data-root', defaultAssetRoot())!))
+}
+
 async function updateInstallationCommand(options: Options, _command: string) {
   const { preparedArtifact, interruptSessionId } = updateArtifactOptions(options)
+  const hostPluginProfile = hostPluginUpdateOptions(options)
   if (['ssh', 'prefix', 'remote-data-root', 'minimal-data', 'install-deps', 'start', 'cancel-prepare'].some(key => options[key] !== undefined)) {
-    if (flag(options, 'interrupt-sessions')) throw new Error('--interrupt-sessions 仅适用于当前本机源码平台')
-    if (flag(options, 'client-only')) throw new Error('--client-only 仅适用于当前本机源码平台')
-    if (flag(options, 'management-only')) throw new Error('--management-only 仅适用于当前本机源码平台')
-    if (preparedArtifact) throw new Error(`--${preparedArtifact.scope}-artifact 仅适用于当前本机源码平台`)
-    const prefix = text(options, 'prefix'), dataRoot = text(options, 'remote-data-root'), ssh = text(options, 'ssh')
-    if (!prefix || !dataRoot) throw new Error('update 需要 --prefix 和 --remote-data-root')
-    const { updateRemote } = await import('./remote-update.mts')
-    return updateRemote(ssh, { prefix, dataRoot, dryRun: flag(options, 'dry-run'), minimalData: flag(options, 'minimal-data'), installDeps: flag(options, 'install-deps'), start: flag(options, 'start'), cancelPrepare: text(options, 'cancel-prepare') === undefined ? undefined : Number(text(options, 'cancel-prepare')) }, resolve(text(options, 'program-root', REPO)!), resolve(text(options, 'data-root', defaultAssetRoot())!))
+    return updateRemoteInstallation(options, preparedArtifact, Boolean(hostPluginProfile))
   }
-  const { updatePlatform } = await import('./update.mts')
-  const report = await updatePlatform({ programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
+  const { updatePlatform, platformUpdateServices } = await import('./update.mts')
+  const input = { programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
     dryRun: flag(options, 'dry-run'), interruptSessions: flag(options, 'interrupt-sessions'), clientOnly: flag(options, 'client-only'),
-    managementOnly: flag(options, 'management-only'), preparedArtifact, interruptSessionId })
+    managementOnly: flag(options, 'management-only'), preparedArtifact, interruptSessionId }
+  const report = hostPluginProfile
+    ? await (await import('./update-published-plugins.mts')).updatePublishedHostPlugins(input, platformUpdateServices, hostPluginProfile)
+    : await updatePlatform(input)
   console.log(JSON.stringify(report, null, 2))
   return report.status === 'busy' ? 1 : 0
 }
@@ -802,6 +821,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     validateOptions(command, options)
     if (command.startsWith('runtime-image-')) return await runtimeImagesCommand(options, command)
     if (command === 'update' && (options.component !== undefined || options.bundle !== undefined || options.rollback !== undefined)) {
+      if (['plugin-profile', 'plugin-release', 'expected-plugin-profile'].some(option => options[option] !== undefined)) {
+        throw new Error('宿主插件批次须单独更新')
+      }
       return await updateComponentCommand(options, command)
     }
     if (Object.hasOwn(deploymentCommands, command)) return await deploymentCommands[command](options, command)

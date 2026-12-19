@@ -72,7 +72,7 @@ export function finishUpdate(programRoot: string, stage: string | undefined, loc
   } finally { rmSync(lock, { recursive: true, force: true }) }
 }
 
-const digest = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
+const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex')
 const fileDigest = (path: string) => existsSync(path) ? digest(readFileSync(path)) : null
 
 export function restoreBusinessRuntimeBackups(projection: ReturnType<typeof planBusinessRuntimeProjection>, backups: UpdateBackup[]) {

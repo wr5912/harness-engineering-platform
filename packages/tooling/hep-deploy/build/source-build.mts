@@ -30,7 +30,7 @@ function buildCommand(label: string, command: string, args: string[], options: {
   const umask = process.umask(0o022)
   try {
     const result = spawnSync(command, args, { ...options, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    if (result.error) throw new Error(`${label}无法执行：${result.error.code ?? 'unknown'}；平台 Profile 未更新。`)
+    if (result.error) throw new Error(`${label}无法执行：${(result.error as NodeJS.ErrnoException).code ?? 'unknown'}；平台 Profile 未更新。`)
     if (result.status === 0) return result.stdout
     const reasons = [result.stderr, result.stdout].flatMap(output => output.trim().split('\n').reverse())
       .filter(line => /\[ERR_|error|failed|失败|无法/i.test(line) && !/password|token|secret|api.?key|sk-/i.test(line))
