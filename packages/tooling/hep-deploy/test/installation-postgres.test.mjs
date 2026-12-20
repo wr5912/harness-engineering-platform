@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -136,26 +136,40 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   assert.deepEqual((await usage()).instances.map(instance => instance.name), ['registered-fixture'])
 })
 
-test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作区归属', { skip: !image, timeout: 180_000 }, async t => {
+function postgresSecretMount(local) {
+  const [container] = corePostgresResources(local).containers
+  assert.ok(container)
+  const { id, mounts } = JSON.parse(execFileSync('docker', ['container', 'inspect', '--format',
+    '{"id":{{json .Id}},"mounts":{{json .Mounts}}}', container.split(' ')[0]], { encoding: 'utf8' }))
+  assert.ok(mounts.some(mount => mount.Type === 'bind' && mount.RW === false && mount.Source === local.adminSecret), 'PostgreSQL 未只读绑定本数据根下的凭据文件')
+  return id
+}
+
+async function verifyPostgresRelocation(t, sameRoot) {
   const root = mkdtempSync(join(tmpdir(), 'hep-relocate-pg-'))
   const workspaceId = `workspace-relocate-pg-${randomUUID()}`
-  const placement = name => {
+  const placement = (name, dataPath) => {
     const path = join(root, name)
-    return { prefix: join(path, 'program'), dataRoot: join(path, 'data'), home: join(path, 'home'), workspaceId,
+    return { prefix: join(path, bundlePaths.program), dataRoot: join(path, dataPath), home: join(path, bundlePaths.managerHome), workspaceId,
       roots: [{ id: 'workspace', path }] }
   }
-  const source = placement('old'), target = placement('new')
+  const source = placement('installed', bundlePaths.data)
+  const target = placement(sameRoot ? 'installed' : 'relocated', basename(bundlePaths.data))
+  const backup = join(root, 'previous-installation')
   const originalConfig = process.env.XDG_CONFIG_HOME
   process.env.XDG_CONFIG_HOME = join(root, 'xdg')
   mkdirSync(join(source.prefix, '.hep/state'), { recursive: true })
-  mkdirSync(source.dataRoot)
+  mkdirSync(source.dataRoot, { recursive: true })
   const descriptor = join(source.dataRoot, 'workspace.json')
   writeFileSync(descriptor, JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   writeFileSync(join(source.prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1,
     package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
   const database = corePostgresPaths(source.dataRoot), relocatedDatabase = corePostgresPaths(target.dataRoot, workspaceId)
   t.after(() => {
-    try { purgeCorePostgres(database, image) }
+    try {
+      purgeCorePostgres(existsSync(relocatedDatabase.adminSecret) ? relocatedDatabase : database, image)
+      assert.deepEqual(corePostgresResources(database), { containers: [], volumes: [] })
+    }
     finally {
       if (originalConfig === undefined) delete process.env.XDG_CONFIG_HOME
       else process.env.XDG_CONFIG_HOME = originalConfig
@@ -172,13 +186,30 @@ test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作
   await saveInstance(source.dataRoot, database.appUrlFile, { name: 'pg-retained', agent_id: 'fixture', asset_root: source.dataRoot,
     workspace_id: workspaceId, source_id: 'business:fixture', status: 'stopped', port: 18292 })
   const volumes = corePostgresResources(database).volumes
+  assert.ok(volumes.length > 0)
+  const originalContainer = postgresSecretMount(database)
+  if (sameRoot) {
+    const other = corePostgresPaths(join(root, 'not-the-current-data-root'), workspaceId)
+    cpSync(database.directory, other.directory, { recursive: true })
+    assert.throws(() => startCorePostgres(other, image), /仍在使用另一数据根的凭据/)
+    assert.equal(postgresSecretMount(database), originalContainer)
+  }
   const operation = await prepareInstallationRelocation(source, target)
   await operation.detach()
-  cpSync(source.roots[0].path, target.roots[0].path, { recursive: true, verbatimSymlinks: true })
+  if (sameRoot) {
+    renameSync(source.roots[0].path, backup)
+    operation.sourceDirectoryMoved(backup)
+  }
+  const previous = sameRoot ? backup : source.roots[0].path
+  cpSync(join(previous, bundlePaths.program), target.prefix, { recursive: true, verbatimSymlinks: true })
+  cpSync(join(previous, bundlePaths.data), target.dataRoot, { recursive: true, verbatimSymlinks: true })
   writeFileSync(join(target.dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId, legacyRoots: [source.dataRoot] }))
   setEnvironment({ root: target.prefix, entries: ['HEP_DATA_ROOT=' + target.dataRoot, 'HEP_DATABASE_URL_FILE=' + relocatedDatabase.appUrlFile] })
   await operation.attach()
   assert.deepEqual(corePostgresResources(relocatedDatabase).volumes, volumes)
+  const migratedContainer = postgresSecretMount(relocatedDatabase)
+  assert.notEqual(migratedContainer, originalContainer)
+  if (sameRoot) assert.equal(existsSync(source.dataRoot), false)
   const query = async (path, statement) => {
     const db = createStore(readDatabaseUrl(path))
     try { return (await statement.execute(db)).rows }
@@ -188,9 +219,22 @@ test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作
   assert.deepEqual(await query(relocatedDatabase.appUrlFile, registered), [{ root: target.dataRoot }])
   await query(relocatedDatabase.adminUrlFile, sql`create table hep.new_version_fixture (id integer)`)
   await operation.rollbackTarget()
+  if (sameRoot) {
+    rmSync(target.roots[0].path, { recursive: true })
+    renameSync(backup, source.roots[0].path)
+    operation.sourceDirectoryMoved(source.roots[0].path)
+    assert.equal(existsSync(target.dataRoot), false)
+  }
   await operation.restoreSource(true)
+  assert.notEqual(postgresSecretMount(database), migratedContainer)
+  assert.deepEqual(corePostgresResources(database).volumes, volumes)
   assert.deepEqual(await query(database.appUrlFile, registered), [{ root: source.dataRoot }])
   assert.deepEqual(await query(database.appUrlFile, sql`select to_regclass('hep.new_version_fixture') as name`), [{ name: null }])
   assert.deepEqual(await query(database.appUrlFile, sql`select name from hep.instances where workspace_id=${workspaceId}`), [{ name: 'pg-retained' }])
   operation.clearDatabaseBackup()
-})
+}
+
+test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作区归属', { skip: !image, timeout: 180_000 },
+  t => verifyPostgresRelocation(t, false))
+test('原安装根迁移复用 PostgreSQL 卷并在失败后恢复原数据目录和数据库', { skip: !image, timeout: 180_000 },
+  t => verifyPostgresRelocation(t, true))

@@ -30,7 +30,7 @@ import { preparePlatformUpdate, readPlatformUpdatePlan } from '../platform-updat
 import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
-import { assertRelocationMountOwnership } from '../installation-docker.mts'
+import { assertRelocationMountOwnership, verifyRelocatedDocker } from '../installation-docker.mts'
 import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
 import { verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
@@ -81,6 +81,31 @@ test('数据根迁移拒绝上级 Docker 挂载并允许无关路径与已登记
     for (const containers of [[], state.containers]) {
       assert.throws(() => assertRelocationMountOwnership(location, { ...state, containers }), /上级目录/u)
     }
+  } finally { process.env.PATH = previousPath }
+})
+
+test('同根迁移后保留合法程序挂载并拒绝仍绑定旧数据目录的实例', async () => {
+  const workspace = join(root, 'in-place-mounted'), prefix = join(workspace, bundlePaths.program)
+  const dataRoot = join(workspace, basename(bundlePaths.data)), workspaceId = 'workspace-in-place-mounted'
+  const name = 'zz-test-relocated', project = `fixture-${name}`
+  const source = { prefix, dataRoot: join(workspace, bundlePaths.data), workspaceId, roots: [{ id: 'workspace', path: workspace }] }
+  const target = { ...source, dataRoot }
+  write(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+  write(join(dataRoot, '.hep/state/instances', name, 'instance.json'), JSON.stringify({ name, project, workspace_id: workspaceId, asset_root: dataRoot }))
+  const bin = join(root, 'in-place-mounted-bin'), report = join(bin, 'inspection.json')
+  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs = require('node:fs'); const [kind, command] = process.argv.slice(2);\nif (kind === 'ps') console.log('test-container');\nelse if (kind === 'container' && command === 'inspect') console.log(fs.readFileSync(${JSON.stringify(report)}, 'utf8'));\nelse if (!['volume', 'network'].includes(kind) || command !== 'ls') process.exit(1);\n`, true)
+  const bind = (Source, Destination) => ({ Type: 'bind', Source, Destination })
+  const inspect = data => write(report, JSON.stringify({ id: 'test-container', name: `/${name}`, image: 'sha256:' + 'a'.repeat(64), running: true,
+    labels: { 'io.hep.workspace': workspaceId, 'io.hep.instance': name, 'com.docker.compose.project': project },
+    binds: [bind(prefix, '/opt/program'), bind(data, '/opt/data')] }))
+  const before = { instances: [{ name, profile: 'web', running: true }], volumes: [] }
+  const previousPath = process.env.PATH
+  process.env.PATH = `${bin}:${previousPath}`
+  try {
+    inspect(dataRoot)
+    await verifyRelocatedDocker(source, target, before)
+    inspect(source.dataRoot)
+    await assert.rejects(() => verifyRelocatedDocker(source, target, before), /仍有业务容器绑定旧安装目录/)
   } finally { process.env.PATH = previousPath }
 })
 const write = (path, value, executable = false) => {
@@ -645,8 +670,9 @@ function fixtureAssistantScope() {
     } }
 }
 
-async function verifyLayoutMigration(media, attached) {
-  const oldSite = join(root, 'previous-layout'), target = join(root, 'migrated-layout')
+async function verifyLayoutMigration(media, attached, { sameRoot = false } = {}) {
+  const oldSite = join(root, sameRoot ? 'in-place-layout' : 'previous-layout')
+  const target = sameRoot ? oldSite : join(root, 'migrated-layout')
   const sourcePrefix = join(oldSite, bundlePaths.program), sourceData = join(oldSite, bundlePaths.data)
   const prefix = join(target, bundlePaths.program), dataRoot = join(target, basename(bundlePaths.data))
   const manifestFile = join(media, bundlePaths.manifest)
@@ -658,25 +684,49 @@ async function verifyLayoutMigration(media, attached) {
   const draft = join(oldSite, 'manager-workspace', task, 'out/unfinished.txt')
   mkdirSync(join(oldSite, 'manager-workspace', task, 'tmp'), { recursive: true })
   write(draft, '旧安装的任务草稿')
-  const migration = { ...options(media, prefix), dataRoot, fromPrefix: sourcePrefix, fromDataRoot: sourceData, skipImage: true }
+  const oldPaths = { fromPrefix: sourcePrefix, fromDataRoot: sourceData }
+  const migration = { ...options(media, prefix), dataRoot, ...(sameRoot ? {} : oldPaths), skipImage: true, update: true }
   const fixtureDocker = join(root, 'split-layout-docker')
   write(join(fixtureDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
   const previousPath = process.env.PATH
   process.env.PATH = fixtureDocker + ':' + previousPath
   try {
-    assert.equal((await updateBundle({ ...migration, dryRun: true })).installationRoot, target)
+    if (sameRoot) {
+      const explicit = await installDeployment({ ...migration, ...oldPaths, dryRun: true })
+      assert.equal(explicit.migratedFrom.dataRoot, sourceData)
+      const unrelated = join(dataRoot, 'existing-data.txt')
+      write(unrelated, '另一份数据')
+      await assert.rejects(() => installDeployment({ ...migration, dryRun: true }), /已存在且非空/)
+      assert.equal(readFileSync(unrelated, 'utf8'), '另一份数据')
+      rmSync(dataRoot, { recursive: true })
+    }
+    const preview = await installDeployment({ ...migration, dryRun: true })
+    assert.equal(preview.installationRoot, target)
+    assert.equal(preview.migratedFrom.dataRoot, sourceData)
+    assert.equal(existsSync(dataRoot), false)
     process.env.HEP_TEST_PREPARE_FAILURE = '37'
-    try { await assert.rejects(updateBundle(migration), /已恢复原安装.*prepare 失败/) }
+    try { await assert.rejects(installDeployment(migration), /已恢复原安装.*prepare 失败/) }
     finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
-    assert.equal(existsSync(target), false)
+    assert.equal(existsSync(target), sameRoot)
+    assert.equal(existsSync(dataRoot), false)
+    assert.equal(workspaceIdentity(sourceData).id, workspaceId)
     assert.equal(readFileSync(draft, 'utf8'), '旧安装的任务草稿')
-    const migrated = await updateBundle(migration)
+    const migrated = await installDeployment(migration)
     assert.equal(migrated.status, 'updated')
     assert.equal(migrated.dataRoot, dataRoot)
     assert.equal(existsSync(join(target, bundlePaths.data)), false)
+    assert.equal(workspaceIdentity(migrated.backups.dataRoot).id, workspaceId)
     assert.equal(readFileSync(join(target, 'manager-workspace', task, 'out/unfinished.txt'), 'utf8'), '旧安装的任务草稿')
     assert.equal(workspaceIdentity(dataRoot).id, workspaceId)
     assert.deepEqual(assistantWorkspaceScope(dataRoot).allowed_repository_ids, ['business-agents'])
+    if (sameRoot) {
+      write(manifestFile, JSON.stringify({ ...attached, workspace: { ...attached.workspace, directoryLayoutVersion: undefined } }))
+      try {
+        await assert.rejects(() => installDeployment({ ...migration, dataRoot: sourceData, dryRun: true }), /须使用迁移前的安装备份/)
+      } finally { write(manifestFile, JSON.stringify(attached)) }
+      assert.equal(existsSync(sourceData), false)
+      assert.deepEqual(assistantWorkspaceScope(dataRoot).allowed_repository_ids, ['business-agents'])
+    }
   } finally { process.env.PATH = previousPath }
 }
 
@@ -722,6 +772,7 @@ test('离线介质按声明安装分离的数据根，Git 和管理工作区采�
   assert.equal(git(dataRoot, 'rev-parse', 'HEAD'), data.commit)
   assert.equal(existsSync(join(site, bundlePaths.data)), false)
   await verifyLayoutMigration(media, attached)
+  await verifyLayoutMigration(media, attached, { sameRoot: true })
 })
 
 test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订阅授权并采用新 Harness', async () => {

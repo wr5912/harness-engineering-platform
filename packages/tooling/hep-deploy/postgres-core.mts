@@ -13,6 +13,7 @@ import { readLocalPostgresPassword, writePrivatePostgresFile } from '@harness-en
 import { databaseUrlFile, inspectStore, migrateStore } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 
 const template = fileURLToPath(new URL('./postgres.compose.yaml', import.meta.url))
+const adminSecretTarget = '/run/secrets/hep_pg_admin_password'
 
 export function corePostgresPaths(dataRoot: string, id = workspaceIdentity(dataRoot).id) {
   if (!/^workspace-[a-zA-Z0-9-]+$/.test(id)) throw new Error('PostgreSQL 工作区 ID 无效')
@@ -69,10 +70,26 @@ function verifyOwnership(local: CorePostgresPaths) {
   return { containers, volumes, hasResources: !!(containers.length || volumes.length || networks) }
 }
 
+function bindsAdminSecret(local: CorePostgresPaths, containers: string[]) {
+  if (containers.length !== 1) return false
+  const name = containers[0].split(' ')[0]
+  const mounts: { Type: string; Source: string; Destination: string; RW: boolean }[] = JSON.parse(
+    docker(['container', 'inspect', '--format', '{{json .Mounts}}', name]))
+  return mounts.some(mount => mount.Destination === adminSecretTarget && mount.Type === 'bind'
+    && mount.Source === local.adminSecret && mount.RW === false)
+}
+
 export function startCorePostgres(local: CorePostgresPaths, image = corePostgresImage(local)) {
-  verifyOwnership(local)
+  const { containers } = verifyOwnership(local)
+  if (containers.length > 1) throw new Error('同一工作区只能有一个 PostgreSQL 容器')
   const adminPassword = readLocalPostgresPassword(local.adminSecret), appPassword = readLocalPostgresPassword(local.appSecret)
-  compose(local, image, ['up', '-d', '--no-build', '--wait', '--wait-timeout', '55'])
+  // Compose 可能沿用原容器的文件型 secret 挂载。数据根换位时重建容器并沿用命名卷。
+  const recreate = containers.length > 0 && !bindsAdminSecret(local, containers)
+  if (recreate && !/ (?:created|exited)$/u.test(containers[0])) {
+    throw new Error('PostgreSQL 容器仍在使用另一数据根的凭据；请先停止原安装的数据库')
+  }
+  compose(local, image, ['up', '-d', '--no-build', ...(recreate ? ['--force-recreate'] : []), '--wait', '--wait-timeout', '55'])
+  if (!bindsAdminSecret(local, corePostgresResources(local).containers)) throw new Error('PostgreSQL 的凭据挂载未绑定当前数据根')
   const address = compose(local, image, ['port', 'postgres', '5432'])
   if (!/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(address)) throw new Error('PostgreSQL 必须只绑定主机环回地址')
   writePrivatePostgresFile(local.dataRoot, local.adminUrlFile, 'postgresql://postgres:' + adminPassword + '@' + address + '/hep')

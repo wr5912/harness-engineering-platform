@@ -246,7 +246,9 @@ export async function verifyRelocatedDocker(source: InstallationLocation, target
     }
   }
   if (before.volumes.some(item => !after.volumes.some(volume => volume.name === item.name))) throw new Error('迁移后缺少安装所属的命名卷')
-  if (after.containers.some(container => mountsInstallation(container, source.roots[0].path).length)) {
-    throw new Error('迁移后仍有业务容器绑定旧安装目录')
+  const sourceRoot = source.roots[0].path
+  const retired = sourceRoot === target.roots[0].path ? source.dataRoot : sourceRoot
+  if (after.containers.some(container => mountsInstallation(container, retired).length)) {
+    throw new Error(`迁移后仍有业务容器绑定旧安装目录：${retired}`)
   }
 }

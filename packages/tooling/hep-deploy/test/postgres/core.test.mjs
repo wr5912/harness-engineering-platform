@@ -45,11 +45,15 @@ test('工作区 PostgreSQL 自动就绪、局部停启和资源隔离', { skip: 
     assert.equal(resources.containers.length, 1)
     assert.equal(resources.volumes.length, 1)
     assert.match(resources.containers[0], / running$/)
+    const containerId = () => execFileSync('docker', ['container', 'inspect', '--format', '{{.Id}}', resources.containers[0].split(' ')[0]], { encoding: 'utf8' }).trim()
+    const originalContainer = containerId()
     assert.equal((await initializeCorePostgres(root, data, image)).address, first.address)
+    assert.equal(containerId(), originalContainer)
     stopCorePostgres(local, image)
     assert.equal((await inspectStore(local.appUrlFile)).state, 'unreachable')
     startCorePostgres(local, image)
     assert.equal((await inspectStore(local.appUrlFile)).state, 'ready')
+    assert.equal(containerId(), originalContainer)
 
     const withApp = async operation => {
       const db = createStore(readDatabaseUrl(local.appUrlFile))
