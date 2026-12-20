@@ -709,6 +709,7 @@ function printInstallResult(report: Awaited<ReturnType<typeof import('./installa
     return
   }
   console.log(`状态：${report.status}`)
+  if (report.transaction) console.log(`安装事务 ${report.transaction.id} 当前阶段 ${report.transaction.stage}`)
   console.log(`程序：${report.prefix}`)
   console.log(`数据根：${report.dataRoot}`)
   console.log(`架构：${report.arch}`)

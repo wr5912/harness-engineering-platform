@@ -1,8 +1,20 @@
 import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+
+const installationLeases = new AsyncLocalStorage<number[]>()
+
+export function withInstallationChildLeases<T>(fds: number[], work: () => T) {
+  return installationLeases.run(fds, work)
+}
+
+/** 安装主进程退出后，正在改动现场的子命令继续持有同一把锁。 */
+export function installationStdio(stdio: ('inherit' | 'ignore' | 'pipe' | number)[] = ['pipe', 'pipe', 'pipe']) {
+  return [...stdio, ...(installationLeases.getStore() ?? [])]
+}
 
 export function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): string {
   const result = spawnSync(command, args, {
@@ -10,6 +22,7 @@ export function run(command: string, args: string[], options: { cwd?: string; en
     env: options.env ?? process.env,
     input: options.input,
     encoding: 'utf8',
+    stdio: installationStdio(),
     timeout: options.timeout ?? 600_000,
     maxBuffer: 64 * 1024 * 1024,
   })

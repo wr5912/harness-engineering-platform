@@ -64,8 +64,18 @@ test('数据根迁移拒绝上级 Docker 挂载并允许无关路径与已登记
   const parent = join(root, 'migration-mounts'), old = join(parent, 'hep-lab')
   const prefix = join(old, 'program'), dataRoot = join(old, 'data')
   const location = { prefix, dataRoot, home: join(old, 'home'), workspaceId: 'workspace-test-mounts', roots: [{ id: 'workspace', path: old }] }
-  const reports = join(parent, 'docker.json')
-  write(join(parent, 'bin/docker'), `#!${process.execPath}\nconst fs = require('node:fs'); const [group, command] = process.argv.slice(2);\nif (group === 'ps') console.log('fixture-id');\nelse if (group === 'container' && command === 'inspect') console.log(fs.readFileSync(${JSON.stringify(reports)}, 'utf8'));\nelse process.exit(12);\n`, true)
+  const reports = join(parent, 'docker.json'), ephemeral = join(parent, 'short-lived-container')
+  write(join(parent, 'bin/docker'), `#!${process.execPath}
+const fs = require('node:fs'), [group, command, ...args] = process.argv.slice(2), ephemeral = ${JSON.stringify(ephemeral)}
+if (group === 'ps') {
+  console.log('fixture-id')
+  if (fs.existsSync(ephemeral)) console.log('short-lived')
+}
+else if (group === 'container' && command === 'inspect') {
+  if (args.includes('short-lived')) { fs.unlinkSync(ephemeral); console.error('No such container: short-lived'); process.exit(1) }
+  console.log(fs.readFileSync(${JSON.stringify(reports)}, 'utf8'))
+} else process.exit(12)
+`, true)
   const state = { containers: [{ id: 'fixture-id' }], instances: [], volumes: [], networks: [] }
   function useMount(source) {
     write(reports, JSON.stringify({ id: 'fixture-id', name: '/fixture-mount', binds: [{ Type: 'bind', Source: source, Destination: '/fixture' }] }))
@@ -78,9 +88,11 @@ test('数据根迁移拒绝上级 Docker 挂载并允许无关路径与已登记
     useMount(dataRoot)
     assert.doesNotThrow(() => assertRelocationMountOwnership(location, state))
     useMount(parent)
+    write(ephemeral, '')
     for (const containers of [[], state.containers]) {
       assert.throws(() => assertRelocationMountOwnership(location, { ...state, containers }), /上级目录/u)
     }
+    assert.equal(existsSync(ephemeral), false)
   } finally { process.env.PATH = previousPath }
 })
 
@@ -152,6 +164,17 @@ function bundle(name, deployLayout = deployToolLayout) {
 function writeLauncher(path, code) {
   write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/fixture.py'), code)
   write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/dsh-platform'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} "$(dirname "$0")/fixture.py" "$@"\n`, true)
+}
+function writeCanonicalInstallCli(path, account) {
+  write(join(path, 'install/install.sh'), readFileSync(new URL('../install.sh', import.meta.url)), true)
+  // 子进程只替换操作系统账户主目录，使用实际离线安装入口。
+  write(join(path, bundlePaths.program, deployToolDirectory, 'cli.mts'), `import { createRequire, syncBuiltinESMExports } from 'node:module'
+const os = createRequire(import.meta.url)('node:os'), userInfo = os.userInfo
+os.userInfo = (...args) => ({ ...userInfo(...args), homedir: ${JSON.stringify(account)} })
+syncBuiltinESMExports()
+const { main } = await import(${JSON.stringify(new URL('../cli.mts', import.meta.url).href)})
+process.exitCode = await main()
+`)
 }
 function manifest(path, image) {
   write(join(path, 'install/manifest.json'), JSON.stringify({
@@ -394,17 +417,9 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
   assert.deepEqual(JSON.parse(readFileSync(join(prefix, 'executed-edited-source.json'))), { value: 'user-edited' })
   assert.equal(JSON.parse(readFileSync(join(prefix, '.hep/state/installation.json'))).package.commit, 'retained-source-declaration')
   assert.equal(readFileSync(join(dataRoot, 'config/user.json'), 'utf8'), '{"value":"user-edited"}')
-  write(join(path, 'install/install.sh'), readFileSync(new URL('../install.sh', import.meta.url)), true)
   const account = join(root, 'test account with spaces')
   mkdirSync(account)
-  // 子进程只模拟操作系统账户主目录，ZIP 安装器和部署 CLI 使用真实实现。
-  write(join(path, bundlePaths.program, deployToolDirectory, 'cli.mts'), `import { createRequire, syncBuiltinESMExports } from 'node:module'
-const os = createRequire(import.meta.url)('node:os'), userInfo = os.userInfo
-os.userInfo = (...args) => ({ ...userInfo(...args), homedir: ${JSON.stringify(account)} })
-syncBuiltinESMExports()
-const { main } = await import(${JSON.stringify(new URL('../cli.mts', import.meta.url).href)})
-process.exitCode = await main()
-`)
+  writeCanonicalInstallCli(path, account)
   const origin = 'https://example.invalid/edited-zip-fixture.git'
   const repositories = []
   for (const [name, relative] of [['control', '.'], ['program', bundlePaths.program], ['data', bundlePaths.data],
@@ -675,8 +690,9 @@ function fixtureAssistantScope() {
     } }
 }
 
-function replacementMedia(name, failAttach = false) {
+function replacementMedia(name, { failAttach = false, account } = {}) {
   const media = bundle(name), support = join(media, bundlePaths.program, 'packages/tooling/hep-deploy/platform-support')
+  if (account) writeCanonicalInstallCli(media, account)
   write(join(support, 'hep'), `#!/bin/sh
 set -eu
 [ "$1" = instance ] && [ "$2" = --repo ] && [ "$4" = compose ] && [ "$6" = -- ] || exit 20
@@ -684,6 +700,10 @@ data=$3
 name=$5
 shift 6
 docker compose --env-file /dev/null --project-name "$name" --file "$data/.hep/state/instances/$name/compose.yaml" "$@"
+if [ "$1" = up ] && [ -n "\${HEP_TEST_BUNDLE_ATTACH_GATE:-}" ]; then
+  : > "$HEP_TEST_BUNDLE_ATTACH_GATE"
+  exec /bin/sleep 60
+fi
 ${failAttach ? 'if [ "$1" = up ]; then exit 27; fi' : ''}
 `, true)
   write(join(media, bundlePaths.data, 'config/assistant-workspace.json'), JSON.stringify(fixtureAssistantScope()))
@@ -700,6 +720,101 @@ ${failAttach ? 'if [ "$1" = up ]; then exit 27; fi' : ''}
 }
 
 const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
+
+async function pauseBundleUpdate(t, options, gate, gateVariable) {
+  mkdirSync(dirname(gate), { recursive: true })
+  const consumer = new URL('../installation-engine.mts', import.meta.url).href
+  const worker = spawn(process.execPath, ['--input-type=module', '-e',
+    `import { installDeployment } from ${JSON.stringify(consumer)}; await installDeployment(JSON.parse(process.argv[1]))`, JSON.stringify(options)],
+  { detached: true, env: { ...process.env, [gateVariable]: gate }, stdio: ['ignore', 'ignore', 'inherit'] })
+  const done = once(worker, 'exit')
+  t.after(async () => {
+    try { process.kill(-worker.pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+    await done
+  })
+  for (let attempt = 0; attempt < 400 && !existsSync(gate) && worker.exitCode === null; attempt++) await delay(50)
+  assert.ok(existsSync(gate), `子安装器已到达 ${basename(gate)}`)
+  return { worker, done }
+}
+
+async function resumeBundleAfterChildExit(resume) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await resume() }
+    catch (error) {
+      if (!/无法锁定安装/.test(error.message) || attempt === 20) throw error
+      await delay(50)
+    }
+  }
+}
+
+test('五仓数据根换位期间安装器被终止，按原事务预览、恢复和重试', { timeout: 90_000 }, async t => {
+  const account = join(root, 'interrupted-layout-account'), site = join(account, 'hep-lab'), prefix = join(site, bundlePaths.program)
+  mkdirSync(account)
+  const oldData = join(site, bundlePaths.data), dataRoot = join(site, basename(bundlePaths.data))
+  const source = replacementMedia('interrupted-layout-old')
+  const oldManifest = join(source, bundlePaths.manifest), previous = readManifest(oldManifest)
+  delete previous.workspace.directoryLayoutVersion
+  write(oldManifest, JSON.stringify(previous))
+  await installDeployment({ ...options(source, prefix), dataRoot: oldData, skipImage: true })
+  const workspaceId = workspaceIdentity(oldData).id, originalInode = statSync(site).ino
+  const task = '.tmp/33333333-3333-4333-8333-333333333333'
+  const draft = join(site, 'manager-workspace', task, 'out/draft.txt')
+  mkdirSync(join(site, 'manager-workspace', task, 'tmp'), { recursive: true })
+  write(draft, '中断前的管理任务草稿')
+  const medium = replacementMedia('interrupted-layout-new', { account }), scratch = join(account, '.tmp/work')
+  const gate = join(scratch, 'prepare-started')
+  writeLauncher(medium, `import os, sys, time\nif os.getenv('HEP_TEST_BUNDLE_SWITCH_GATE') and sys.argv[1] == 'prepare':\n    open(os.environ['HEP_TEST_BUNDLE_SWITCH_GATE'], 'x').close()\n    time.sleep(60)\n`)
+  const manifestFile = join(medium, bundlePaths.manifest), candidate = readManifest(manifestFile)
+  candidate.files = collectEntries(medium).filter(file => file.path !== bundlePaths.manifest)
+  write(manifestFile, JSON.stringify(candidate))
+  const update = { ...options(medium, prefix), dataRoot, skipImage: true, update: true }
+  const cli = (...args) => JSON.parse(run(join(medium, 'install/install.sh'), ['--update', '--resume', '--skip-image', '--json', ...args],
+    { env: { ...process.env, TMPDIR: scratch } }))
+  const { worker, done } = await pauseBundleUpdate(t, update, gate, 'HEP_TEST_BUNDLE_SWITCH_GATE')
+  assert.notEqual(statSync(site).ino, originalInode)
+  process.kill(worker.pid, 'SIGKILL')
+  assert.deepEqual(await done, [null, 'SIGKILL'])
+
+  const pending = cli('--dry-run')
+  assert.equal(pending.status, 'planned')
+  assert.equal(pending.transaction.stage, 'installing')
+  assert.equal(pending.transaction.sourceLayoutVersion, 2)
+  assert.equal(pending.transaction.targetLayoutVersion, 3)
+  assert.equal(statSync(`${site}.installation-operation.json`).mode & 0o777, 0o600)
+  const lockOwnerPath = join(`${site}.update-lock`, 'installation-process.json')
+  const expiredOwner = readFileSync(lockOwnerPath)
+  await assert.rejects(installDeployment(update), /存在未完成安装事务/)
+  await assert.rejects(installDeployment({ ...update, resume: true }), /无法锁定安装/)
+  const foreign = replacementMedia('interrupted-layout-foreign')
+  await assert.rejects(installDeployment({ ...update, bundleRoot: foreign, resume: true }), /与原全量更新介质.*不一致/)
+  assert.notEqual(statSync(site).ino, originalInode)
+  process.kill(-worker.pid, 'SIGKILL')
+  const partial = join(account, 'interrupted-target'), unrelated = join(site, 'unrelated.txt')
+  renameSync(site, partial)
+  try {
+    write(unrelated, '其他操作创建的文件')
+    await assert.rejects(resumeBundleAfterChildExit(() => cli()), /恢复时目标目录已被替换/)
+    assert.equal(readFileSync(unrelated, 'utf8'), '其他操作创建的文件')
+  } finally {
+    rmSync(unrelated, { force: true })
+    fs.rmdirSync(site)
+    renameSync(partial, site)
+  }
+  const recovered = await resumeBundleAfterChildExit(() => cli())
+  assert.equal(recovered.status, 'rolled-back')
+  assert.equal(recovered.transaction.id, pending.transaction.id)
+  assert.equal(statSync(site).ino, originalInode)
+  assert.equal(workspaceIdentity(oldData).id, workspaceId)
+  assert.equal(existsSync(dataRoot), false)
+  assert.equal(readFileSync(draft, 'utf8'), '中断前的管理任务草稿')
+  assert.equal(existsSync(`${site}.installation-operation.json`), false)
+  write(lockOwnerPath, expiredOwner)
+  const result = await installDeployment(update)
+  assert.equal(result.status, 'updated')
+  assert.equal(workspaceIdentity(dataRoot).id, workspaceId)
+  assert.equal(readFileSync(draft, 'utf8'), '中断前的管理任务草稿')
+})
+
 test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败后恢复工作区和容器状态',
   { skip: !replacementImage, timeout: 160_000 }, async t => {
     const docker = (...args) => run('docker', args).trim()
@@ -746,7 +861,7 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
     assert.equal(container(running).Id, originals[0])
     docker('rm', unregistered)
 
-    const bad = replacementMedia('same-layout-failed', true)
+    const bad = replacementMedia('same-layout-failed', { failAttach: true })
     await assert.rejects(installDeployment({ ...update, bundleRoot: bad }), /更新失败，已恢复原安装/)
     assert.equal(statSync(dirname(projectFile(running, 'draft'))).ino, previousInode)
     assert.equal(container(running).State.Running, true)
@@ -756,12 +871,27 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
     assert.equal(readFileSync(projectFile(running, 'after-rollback'), 'utf8'), 'rollback')
     assert.ok(!readdirSync(root).some(name => name.startsWith('same-layout-live.backup-')))
 
+    const gate = join(root, '.tmp/interrupted-layout/compose-started')
+    const { worker, done } = await pauseBundleUpdate(t, update, gate, 'HEP_TEST_BUNDLE_ATTACH_GATE')
+    const interim = container(running).Id
+    assert.notEqual(interim, restored[0])
+    process.kill(-worker.pid, 'SIGKILL')
+    assert.deepEqual(await done, [null, 'SIGKILL'])
+    const recovered = await resumeBundleAfterChildExit(() => installDeployment({ ...update, resume: true }))
+    assert.equal(recovered.status, 'rolled-back')
+    assert.equal(statSync(dirname(projectFile(running, 'draft'))).ino, previousInode)
+    const recoveredIds = [container(running).Id, container(stopped).Id]
+    assert.notEqual(recoveredIds[0], interim)
+    assert.equal(container(running).State.Running, true)
+    assert.equal(container(stopped).State.Running, false)
+    assert.equal(docker('exec', recoveredIds[0], 'cat', '/work/after-rollback'), 'rollback')
+
     const installed = await installDeployment(update)
     assert.equal(installed.status, 'updated')
     assert.deepEqual(installed.pendingInstances, [])
     for (const [index, name] of [running, stopped].entries()) {
       const current = container(name)
-      assert.notEqual(current.Id, restored[index])
+      assert.notEqual(current.Id, recoveredIds[index])
       assert.equal(current.State.Running, name === running)
       assert.ok(current.Mounts.some(mount => mount.Destination === '/work' && mount.Source === dirname(projectFile(name, 'draft'))))
       assert.ok(current.Mounts.some(mount => mount.Destination === '/state' && mount.Name === volume))

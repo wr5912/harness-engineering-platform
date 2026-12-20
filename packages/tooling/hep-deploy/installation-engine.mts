@@ -15,7 +15,7 @@ import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostSta
 import { managedState, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
 import { assertFullOfflineManifest, resolveFullInstallationTargets, workspaceInstallDataPath, workspaceTargets } from './workspace.mts'
 import { contract } from '../../host/hep-context/contracts/directory-layout.ts'
-import { acquireInstallationGuard } from './installation-lock.mts'
+import { acquireInstallationGuard, installationOperationPath as operationPath } from './installation-lock.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { createWorkspaceOperation, workspaceLocalPath, writeWorkspaceFile } from '../../host/hep-context/contracts/paths.ts'
@@ -65,7 +65,6 @@ type MaintenanceResult = { status: 'backed-up' | 'uninstalled'; workspaceId: str
 
 const defaultBackupDir = () => join(homedir(), 'hep-lab-backups')
 const operationsRoot = (location: InstallationLocation) => location.roots[0].path
-const operationPath = (root: string) => root + '.installation-operation.json'
 const installationRecord = (prefix: string) => workspaceLocalPath(prefix, 'installation.json')
 const manifestFile = 'backup-manifest.json'
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
@@ -483,7 +482,7 @@ export async function installDeployment(options: EngineOptions) {
     assertFullOfflineManifest(incoming)
   }
   if (options.update) {
-    if (options.overwrite || options.resume) throw new InstallUsageError('--update 与 --overwrite 或 --resume 分开使用')
+    if (options.overwrite) throw new InstallUsageError('--update 与 --overwrite 分开使用')
     return updateBundle(options)
   }
   if (options.fromPrefix !== undefined || options.fromDataRoot !== undefined) throw new InstallUsageError('迁移源参数只能用于 --update')

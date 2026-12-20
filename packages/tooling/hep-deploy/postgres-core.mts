@@ -8,6 +8,7 @@ import { setEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 import { backupDatabase, postgresImage, restoreDatabase } from './postgres-archive.mts'
+import { installationStdio } from './fsutil.mts'
 import { ensureLocalPostgresApplicationRole } from '@harness-engineering-platform/hep-persistence-postgres/local-application-role'
 import { readLocalPostgresPassword, writePrivatePostgresFile } from '@harness-engineering-platform/hep-persistence-postgres/postgres-credentials'
 import { databaseUrlFile, inspectStore, migrateStore } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
@@ -36,7 +37,7 @@ export function corePostgresImage(local: CorePostgresPaths, override?: string): 
 }
 
 function docker(args: string[], values: NodeJS.ProcessEnv = {}) {
-  const result = spawnSync('docker', args, { env: composeProcessEnvironment(values), encoding: 'utf8', timeout: 90_000 })
+  const result = spawnSync('docker', args, { env: composeProcessEnvironment(values), encoding: 'utf8', timeout: 90_000, stdio: installationStdio() })
   if (result.error || result.status) throw new Error('PostgreSQL Docker 操作失败，请检查当前工作区 Compose 和本机镜像', { cause: result.error })
   return result.stdout.trim()
 }

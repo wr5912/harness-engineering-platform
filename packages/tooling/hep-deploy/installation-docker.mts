@@ -236,12 +236,22 @@ function assertReplaceableMounts(location: InstallationLocation, state: DockerSt
   if (instance?.profile === 'sdk') throw new Error(`SDK 实例 ${instance.name} 仍绑定旧安装目录；请先移除该实例的临时运行资源`)
 }
 
+function inspectCurrentMounts() {
+  const format = '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}}}'
+  for (let attempt = 1; ; attempt++) {
+    const ids = lines(docker(['ps', '-aq', '--no-trunc']))
+    try { return inspect<Container>('container', ids, format) }
+    catch (error) {
+      // --rm 容器可以在列出 ID 后退出。重新枚举完整清单再校验挂载。
+      if (attempt === 3 || !(error instanceof Error && /No such (?:container|object):/u.test(error.message))) throw error
+    }
+  }
+}
+
 export function assertRelocationMountOwnership(location: InstallationLocation, state: DockerState, stopped = false) {
   const ids = new Set(state.containers.map(item => item.id))
   const projects = new Set(state.containers.map(item => item.labels?.[projectLabel]).filter(Boolean))
-  const containers = inspect<Container>('container', lines(docker(['ps', '-aq', '--no-trunc'])),
-    '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}}}')
-  for (const container of containers) {
+  for (const container of inspectCurrentMounts()) {
     const registered = ids.has(container.id)
     if (!registered && projects.has(container.labels?.[projectLabel] ?? '')) {
       throw new Error(`Compose 项目包含未登记为本安装资源的容器 ${container.name}`)

@@ -15,7 +15,7 @@ import { importInstances } from '@harness-engineering-platform/hep-persistence-p
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
 import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { runtimeImageUsage } from '../runtime-image.mts'
-import { prepareInstallationReplacement } from '../installation-relocation.mts'
+import { installationReplacement, prepareInstallationReplacement } from '../installation-relocation.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { allocateCommandScratch, cleanTmp } from '../layout/temporary-gc.mts'
 import { initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
@@ -221,21 +221,26 @@ async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
   const registered = sql`select root from hep.workspaces where id=${workspaceId}`
   assert.deepEqual(await query(relocatedDatabase.appUrlFile, registered), [{ root: target.dataRoot }])
   await query(relocatedDatabase.adminUrlFile, sql`create table hep.new_version_fixture (id integer)`)
-  await operation.rollbackTarget()
+  const saved = JSON.parse(JSON.stringify({ snapshot: operation.snapshot, progress: operation.progress }))
+  const recovery = installationReplacement(source, target, saved.snapshot, saved.progress)
+  await recovery.rollbackTarget()
   assert.deepEqual(corePostgresResources(relocatedDatabase), { containers: [], volumes })
   if (sameRoot) {
     rmSync(target.roots[0].path, { recursive: true })
     renameSync(backup, source.roots[0].path)
-    operation.sourceDirectoryMoved(source.roots[0].path)
     if (!sameLayout) assert.equal(existsSync(target.dataRoot), false)
   }
-  await operation.restoreSource(true)
-  assert.notEqual(postgresSecretMount(database), migratedContainer)
+  await recovery.restoreSource(true)
+  const originalRestored = postgresSecretMount(database)
+  assert.notEqual(originalRestored, migratedContainer)
   assert.deepEqual(corePostgresResources(database).volumes, volumes)
   assert.deepEqual(await query(database.appUrlFile, registered), [{ root: source.dataRoot }])
   assert.deepEqual(await query(database.appUrlFile, sql`select to_regclass('hep.new_version_fixture') as name`), [{ name: null }])
   assert.deepEqual(await query(database.appUrlFile, sql`select name from hep.instances where workspace_id=${workspaceId}`), [{ name: 'pg-retained' }])
-  operation.clearDatabaseBackup()
+  const retry = installationReplacement(source, target, saved.snapshot, JSON.parse(JSON.stringify(recovery.progress)))
+  await retry.restoreSource(true)
+  assert.equal(postgresSecretMount(database), originalRestored)
+  retry.clearDatabaseBackup()
 }
 
 test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作区归属', { skip: !image, timeout: 180_000 },

@@ -8,6 +8,7 @@ import { recordWorkspaceBackup } from '@harness-engineering-platform/hep-persist
 import { readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { defaultProgramRoot } from '@harness-engineering-platform/hep-context/paths'
 import { allocatePublicationScratch, withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
+import { installationStdio } from './fsutil.mts'
 
 export const postgresImage = 'postgres:17-alpine'
 
@@ -42,7 +43,7 @@ function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_r
       '--volume', secret + ':' + pg.PGPASSFILE + ':ro', ...socket,
       ...Object.keys(pg).flatMap(key => ['--env', key]), image, command, ...args], {
       env: composeProcessEnvironment(pg),
-      stdio: command === 'pg_dump' ? ['ignore', data, 'pipe'] : [data, 'ignore', 'pipe'],
+      stdio: installationStdio(command === 'pg_dump' ? ['ignore', data, 'pipe'] : [data, 'ignore', 'pipe']),
       timeout: 20 * 60 * 1000,
     })
     if (out.error || out.status !== 0) {
@@ -128,7 +129,7 @@ function restorePreviousSchema(connection: string, image: string, dump: number, 
     const sql = openSync(script, 'a')
     try {
       const decoded = spawnSync('docker', ['run', '--rm', '--interactive', '--network', 'none', '--pull', 'never', image,
-        'pg_restore', '--no-owner', '--exit-on-error', '--file=-'], { cwd: temporary, stdio: [dump, sql, 'pipe'], timeout: 20 * 60 * 1000 })
+        'pg_restore', '--no-owner', '--exit-on-error', '--file=-'], { cwd: temporary, stdio: installationStdio([dump, sql, 'pipe']), timeout: 20 * 60 * 1000 })
       if (decoded.error || decoded.status !== 0) throw new Error('无法将 PostgreSQL 原 schema 归档转为还原脚本')
     } finally { closeSync(sql) }
     const input = openSync(script, 'r')

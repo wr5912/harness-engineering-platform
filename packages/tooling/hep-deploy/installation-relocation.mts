@@ -1,4 +1,4 @@
-import { existsSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { relocatePostgresWorkspace } from '@harness-engineering-platform/hep-persistence-postgres/workspace-relocation'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
@@ -12,12 +12,27 @@ import { detachInstallationHostPaths, discoverHost, relocatedInstallationHostPat
 
 type PostgresState = NonNullable<ReturnType<typeof postgresInstallationProvider.discover>>
 type PostgresBackup = Awaited<ReturnType<typeof postgresInstallationProvider.backup>>
+export type ReplacementSnapshot = Awaited<ReturnType<typeof inspectReplacementSource>>
+export type ReplacementProgress = {
+  detached?: boolean
+  containerMoveStarted?: boolean
+  unitMoveStarted?: boolean
+  databaseMoved?: boolean
+  databaseScratch?: string
+  databaseBackup?: PostgresBackup
+  databaseRestored?: boolean
+}
+
+const postgresCheckpointDirectory = '.hep-previous-postgres'
 
 async function restoreSourcePostgres(source: InstallationLocation, postgres: PostgresState | undefined,
   checkpoint: { backup: PostgresBackup; directory: string } | undefined) {
   if (!postgres) return
-  if (!checkpoint) return postgresInstallationProvider.start(source, postgres)
   const local = corePostgresPaths(source.dataRoot)
+  if (!checkpoint) {
+    if (postgres.running) return postgresInstallationProvider.start(source, postgres)
+    return stopCorePostgres(local)
+  }
   postgresInstallationProvider.verify?.(source, postgres, checkpoint.backup, checkpoint.directory)
   const { restoreAuthoritativePostgres } = await loadPostgresProjections(source.prefix, true)
   startCorePostgres(local)
@@ -56,67 +71,110 @@ async function relocatePostgresBinding(source: InstallationLocation, target: Ins
   return { connection, refreshPostgresProjections }
 }
 
-export async function prepareInstallationReplacement(source: InstallationLocation, target: InstallationLocation) {
-  const { host, docker, postgres, databaseInUse, targetHost } = await inspectReplacementSource(source, target)
-  let detached = false
-  let containerMoveStarted = false
-  let unitMoveStarted = false
-  let databaseMoved = false
-  let databaseScratch: string | undefined
+export async function prepareInstallationReplacement(source: InstallationLocation, target: InstallationLocation, checkpoint?: () => void) {
+  return installationReplacement(source, target, await inspectReplacementSource(source, target), {}, checkpoint)
+}
+
+function restoreLocator(source: InstallationLocation, target: InstallationLocation, host: ReplacementSnapshot['host']) {
+  const path = workspaceLocator()
+  const current = lstatSync(path, { throwIfNoEntry: false })
+  if (current) {
+    if (!current.isFile()) throw new Error('安装定位文件须为普通文件')
+    const content = readFileSync(path, 'utf8')
+    if (content !== host.locator?.content) {
+      const binding = JSON.parse(content)
+      if (binding.assetRoot !== target.dataRoot || binding.managerDshHome !== target.home) throw new Error('安装定位文件已由其他工作区占用')
+      rmSync(path)
+    }
+  }
+  restoreHost(source, { locator: host.locator, links: [], firewall: [] })
+}
+
+async function attachReplacement(source: InstallationLocation, target: InstallationLocation, backup: string,
+  { docker, postgres, databaseInUse, targetHost }: ReplacementSnapshot, record: (progress: ReplacementProgress) => void) {
+  if (postgres) startCorePostgres(corePostgresPaths(target.dataRoot))
+  if (databaseInUse) {
+    if (source.dataRoot !== target.dataRoot) record({ databaseMoved: true })
+    const { connection, refreshPostgresProjections } = await relocatePostgresBinding(source, target)
+    await refreshPostgresProjections(target.prefix, target.dataRoot, connection)
+  }
+  record({ unitMoveStarted: true })
+  restoreHost(target, targetHost)
+  record({ containerMoveStarted: true })
+  recreateRegisteredDocker(target, docker, true)
+  await verifyRelocatedDocker(source, target, docker, backup)
+  if (postgres && !postgres.running && !databaseInUse) stopCorePostgres(corePostgresPaths(target.dataRoot))
+  return docker.instances.filter(instance => instance.profile !== 'sdk').map(instance => instance.name)
+}
+
+async function detachReplacementTarget(source: InstallationLocation, target: InstallationLocation,
+  { postgres, targetHost }: ReplacementSnapshot, progress: ReplacementProgress) {
+  if (progress.containerMoveStarted) stopDocker(await discoverDocker(target))
+  if (progress.unitMoveStarted) detachInstallationHostPaths(target, targetHost)
+  if (progress.databaseMoved && !postgres) {
+    const connection = loadEnvironment({ root: target.prefix }).HEP_DATABASE_URL_FILE.value
+    if (typeof connection !== 'string') throw new Error('回滚缺少 PostgreSQL 连接文件')
+    await relocatePostgresWorkspace(connection, source.workspaceId, target.dataRoot, source.dataRoot, true)
+  }
+  const local = corePostgresPaths(target.dataRoot, target.workspaceId)
+  if (postgres) detachCorePostgres(local)
+  else if (existsSync(local.adminSecret)) purgeCorePostgres(local)
+}
+
+function replacementDatabasePath(sourceDirectory: string, scratch?: string) {
+  if (!scratch) return
+  if (!/^\.tmp\/work\/operation-postgres-installation-[a-zA-Z0-9]+$/u.test(scratch)) throw new Error('PostgreSQL 回退点目录无效')
+  for (const path of [join(sourceDirectory, scratch), join(sourceDirectory, postgresCheckpointDirectory)]) {
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    if (!entry) continue
+    if (!entry.isDirectory() || realpathSync(path) !== path) throw new Error('PostgreSQL 回退点须为实体目录')
+    return path
+  }
+}
+
+export function installationReplacement(source: InstallationLocation, target: InstallationLocation, snapshot: ReplacementSnapshot,
+  progress: ReplacementProgress, checkpoint = () => {}) {
+  const { host, docker, postgres, targetHost } = snapshot
   let sourceDirectory = source.roots[0].path
-  let databaseBackup: PostgresBackup | undefined
+  const record = (change: ReplacementProgress) => {
+    Object.assign(progress, change)
+    checkpoint()
+  }
+
+  const databasePath = () => replacementDatabasePath(sourceDirectory, progress.databaseScratch)
 
   return {
+    snapshot,
+    progress,
     unitEnabled: Boolean(targetHost.unit?.enabled),
     async detach() {
       assertRelocationMountOwnership(source, docker)
       // 在停写后备份本工作区的 PostgreSQL；命名卷由同一个 Docker 项目继续使用。
-      detached = true
+      record({ detached: true })
       stopDocker(docker)
       if (postgres) {
-        databaseScratch = createWorkspaceOperation(sourceDirectory, 'postgres-installation')
-        databaseBackup = await postgresInstallationProvider.backup(source, postgres, databaseScratch)
+        const directory = createWorkspaceOperation(sourceDirectory, 'postgres-installation')
+        record({ databaseScratch: relative(sourceDirectory, directory) })
+        record({ databaseBackup: await postgresInstallationProvider.backup(source, postgres, directory) })
         detachCorePostgres(corePostgresPaths(source.dataRoot))
       }
       detachInstallationHostPaths(source, host)
       assertRelocationMountOwnership(source, docker, true)
     },
     sourceDirectoryMoved(path: string) {
-      if (databaseScratch) databaseScratch = join(path, relative(sourceDirectory, databaseScratch))
       sourceDirectory = path
     },
-    async attach() {
-      if (postgres) startCorePostgres(corePostgresPaths(target.dataRoot))
-      if (databaseInUse) {
-        const { connection, refreshPostgresProjections } = await relocatePostgresBinding(source, target)
-        databaseMoved = source.dataRoot !== target.dataRoot
-        await refreshPostgresProjections(target.prefix, target.dataRoot, connection)
-      }
-      unitMoveStarted = true
-      restoreHost(target, targetHost)
-      containerMoveStarted = true
-      recreateRegisteredDocker(target, docker, true)
-      await verifyRelocatedDocker(source, target, docker, sourceDirectory)
-      if (postgres && !postgres.running && !databaseInUse) stopCorePostgres(corePostgresPaths(target.dataRoot))
-      return docker.instances.filter(instance => instance.profile !== 'sdk').map(instance => instance.name)
-    },
-    async rollbackTarget() {
-      if (containerMoveStarted) stopDocker(await discoverDocker(target))
-      if (unitMoveStarted) detachInstallationHostPaths(target, targetHost)
-      if (databaseMoved && !postgres) {
-        const connection = loadEnvironment({ root: target.prefix }).HEP_DATABASE_URL_FILE.value
-        if (typeof connection !== 'string') throw new Error('回滚缺少 PostgreSQL 连接文件')
-        await relocatePostgresWorkspace(connection, source.workspaceId, target.dataRoot, source.dataRoot, true)
-      }
-      const local = corePostgresPaths(target.dataRoot, target.workspaceId)
-      if (postgres) detachCorePostgres(local)
-      else if (existsSync(local.adminSecret)) purgeCorePostgres(local)
-    },
+    attach: () => attachReplacement(source, target, sourceDirectory, snapshot, record),
+    rollbackTarget: () => detachReplacementTarget(source, target, snapshot, progress),
     async restoreSource(installationStarted: boolean) {
-      if (!detached) return
-      const database = installationStarted && databaseBackup && databaseScratch
-        ? { backup: databaseBackup, directory: databaseScratch } : undefined
-      await restoreSourcePostgres(source, postgres, database)
+      if (!progress.detached) return
+      if (!progress.databaseRestored) {
+        const directory = databasePath(), backup = progress.databaseBackup
+        if (installationStarted && postgres && (!backup || !directory)) throw new Error('缺少原 PostgreSQL 回退点')
+        await restoreSourcePostgres(source, postgres, installationStarted && backup && directory ? { backup, directory } : undefined)
+        record({ databaseRestored: true })
+      }
+      restoreLocator(source, target, host)
       restoreHost(source, { unit: host.unit, links: host.links, firewall: [] })
       if (installationStarted) {
         recreateRegisteredDocker(source, docker, true)
@@ -124,15 +182,16 @@ export async function prepareInstallationReplacement(source: InstallationLocatio
       } else restartDocker(docker)
     },
     retainDatabaseBackup(backup: string) {
-      if (!databaseScratch || !databaseBackup) return
-      const target = join(backup, '.hep-previous-postgres')
-      renameSync(databaseScratch, target)
-      databaseScratch = target
-      return join(target, databaseBackup.file)
+      const directory = databasePath()
+      if (!directory || !progress.databaseBackup) return
+      const target = join(backup, postgresCheckpointDirectory)
+      renameSync(directory, target)
+      return join(target, progress.databaseBackup.file)
     },
     clearDatabaseBackup() {
-      if (databaseScratch) rmSync(databaseScratch, { recursive: true, force: true })
+      const directory = databasePath()
+      if (directory) rmSync(directory, { recursive: true, force: true })
     },
-    databaseBackupPath: () => databaseScratch,
+    databaseBackupPath: databasePath,
   }
 }

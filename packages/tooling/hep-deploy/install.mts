@@ -5,7 +5,7 @@ import { userHome, workspaceLocalPath, workspaceLocator } from '../../host/hep-c
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { copyTree, run, safeRelative } from './fsutil.mts'
+import { copyTree, installationStdio, run, safeRelative } from './fsutil.mts'
 import { readManifest } from './manifest.mts'
 import { rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
@@ -51,12 +51,13 @@ export interface InstallOptions {
   dryRun: boolean
   json: boolean
   deferLocator?: boolean
+  deferTargetCleanup?: boolean
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
   previousPaths?: { prefix: string; dataRoot: string; home: string; workspace: string }
 }
 
 export interface InstallReport {
-  status: 'planned' | 'installed' | 'updated'
+  status: 'planned' | 'installed' | 'updated' | 'rolled-back'
   prefix: string
   dataRoot: string
   installationRoot?: string
@@ -76,6 +77,7 @@ export interface InstallReport {
   pendingInstances: string[]
   sensitive: boolean
   backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string; database?: string }
+  transaction?: { id: string; stage: string; sourceLayoutVersion: number; targetLayoutVersion: number }
   repositories?: Array<{ path: string; declared?: string; actual: string }>
   pluginRelease?: string
   storage?: ReturnType<typeof installationDiskBudget>
@@ -173,7 +175,7 @@ function ensureInstallDocker(bundleRoot: string, deployPath: string) {
   const resources = join(bundleRoot, bundlePaths.hostResources)
   if ((!dockerAvailable() || !composeAvailable) && existsSync(resources)) {
     console.error('install: 正在使用随包资源准备 Docker 与 Compose')
-    const result = spawnSync('bash', [bootstrap, resources], { stdio: 'inherit' })
+    const result = spawnSync('bash', [bootstrap, resources], { stdio: installationStdio(['inherit', 'inherit', 'inherit']) })
     if (result.status !== 0) throw Error(`Docker 离线准备失败（退出码 ${result.status}），请核对包内 host-resources 和目标系统`)
   }
   if (!dockerAvailable()) throw Error('Docker 不可用。请启动 Docker 后重试，或显式使用 --skip-image')
@@ -442,7 +444,7 @@ function prepareInstalledPlatform({ options, report, workspace }: InstallContext
     const prepared = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
       cwd: prefix,
       env,
-      stdio: 'inherit',
+      stdio: installationStdio(['inherit', 'inherit', 'inherit']),
     })
     if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
     report.prepare = 'ok'
@@ -562,6 +564,7 @@ export function install(options: InstallOptions): InstallReport {
     env = runtime.env
     postgresImage = withInstalledTools(env, () => prepareInstallation(context, runtime, data?.workspaceId))
   } catch (error) {
+    if (options.deferTargetCleanup) throw error
     for (const target of targets) {
       rmSync(target.path, { recursive: true, force: true })
       if (target.existed) mkdirSync(target.path, { recursive: true })

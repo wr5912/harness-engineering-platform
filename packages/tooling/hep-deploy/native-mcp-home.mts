@@ -8,6 +8,7 @@ import { directoryAt, ensureDirectory, requirePlatformLayout } from '../../host/
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { mcpRuntimeCatalogPath } from '../../host/hep-mcp/contracts/runtime-catalog.ts'
 import { convertNativeMcpProfile } from './native-mcp-profile.mts'
+import { installationStdio } from './fsutil.mts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import layout from './mcp-migration-layout.json' with {type: 'json'}
 
@@ -46,7 +47,7 @@ function restoreProjection(root: string, path: string, before?: Snapshot) {
 function prepareCatalog(options: Options, environment: NodeJS.ProcessEnv) {
   const root = options.dataRoot
   const command = fileURLToPath(new URL('./mcp-store-prepare.mts', import.meta.url))
-  const result = spawnSync(process.execPath, [command, root], { encoding:'utf8', cwd:options.programRoot,
+  const result = spawnSync(process.execPath, [command, root], { encoding:'utf8', cwd:options.programRoot, stdio:installationStdio(),
     env:{...environment, HEP_ROOT:options.programRoot, HARNESS_PROGRAM_ROOT:options.programRoot, HEP_DATA_ROOT:root, HARNESS_ASSET_ROOT:root} })
   if (result.status !== 0) throw Error(result.stderr?.trim() || 'MCP 单文件配置准备失败', {cause:result.error})
 }
