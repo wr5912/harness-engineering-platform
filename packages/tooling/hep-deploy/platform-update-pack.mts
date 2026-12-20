@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { nativeManagementPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.ts'
 import { bundlePaths, deployToolLayout } from './bundle-layout.mts'
-import { assertArchiveDestination, copyTree, isSubpath, publishArchive, tarCreate, zipCreate } from './fsutil.mts'
+import { archiveOutputScratch, copyTree, isSubpath, publishArchive, tarCreate, zipCreate } from './fsutil.mts'
 import { allocateCommandScratch } from './layout/temporary-gc.mts'
 import { offlineManifestByteLimit, readManifest, sha256File, verifyEntries, type Manifest } from './manifest.mts'
 import { componentArchives, platformLayoutResource, platformUpdateTarget, writePlatformUpdateManifest } from './platform-update-manifest.mts'
@@ -142,8 +142,8 @@ export function packPlatformUpdate(input: { releaseRoot: string; signingKey: str
   const home = manifest.workspace!.repositories.find(item => item.name === 'manager-home')!
   if (manifest.package.branch === undefined || home.branch === undefined) throw new Error('安装介质未登记 Git 快照的分支和提交')
   const scratch = allocateCommandScratch(workspace, input.programRoot)
+  let output: ReturnType<typeof archiveOutputScratch> | undefined
   try {
-    assertArchiveDestination(scratch.path, dirname(out))
     const repos = repositoryInputs(release, join(scratch.path, 'repositories'), manifest)
     validateBundledBranch(repos, join(repos, 'program.bundle'), manifest.package.commit, manifest.package.branch)
     validateBundledBranch(repos, join(repos, 'manager-home.bundle'), home.commit, home.branch)
@@ -152,12 +152,13 @@ export function packPlatformUpdate(input: { releaseRoot: string; signingKey: str
     for (const [name, archive] of Object.entries(componentArchives)) tarCreate(join(scratch.path, name), join(staging, archive))
     writePlatformUpdateManifest(staging, key, target,
       { program: manifest.package.commit, managerHome: home.commit, platformPlugins: manifest.package.commit })
-    const file = join(scratch.path, 'platform-update.zip')
+    output = archiveOutputScratch(scratch.path, dirname(out))
+    const file = join(output.path, 'platform-update.zip')
     zipCreate(staging, file)
     const sha256 = sha256File(file)
     publishArchive(file, out)
     return { archive: out, sha256, arch: target.arch, from: target.programCommit, to: manifest.package.commit, managerHome: home.commit }
   } finally {
-    scratch.close()
+    try { output?.close() } finally { scratch.close() }
   }
 }

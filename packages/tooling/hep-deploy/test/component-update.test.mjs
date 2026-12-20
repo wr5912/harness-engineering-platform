@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { bundlePaths } from '../bundle-layout.mts'
 import { packComponent, readAppliedComponents, updateComponent, validateAppliedDataExtensions } from '../component-update.mts'
@@ -9,6 +9,7 @@ import { run, zipExtract, zipCreate } from '../fsutil.mts'
 import { assetContractPath } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
 import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { contract as directoryContract } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 const businessId = 'business-agents'
 const dataId = 'harness-engineering-platform-data'
@@ -32,11 +33,13 @@ mkdirSync(output, { recursive: true })
 writeFileSync(join(output, 'plugin.js'), 'export default ' + JSON.stringify(readFileSync(join(root, 'mcp/revision.txt'), 'utf8')) + '\\n')
 process.stdout.write(output)
 `
-function fixture(t) {
+function fixture(t, { split = false, delivery } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-component-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const source = join(root, 'source'), install = join(root, 'installed')
-  const program = join(source, bundlePaths.program), data = join(source, bundlePaths.data), business = join(source, bundlePaths.business)
+  const dataPath = split ? directoryContract.splitWorkspace.data : bundlePaths.data
+  const program = join(source, bundlePaths.program), data = join(source, dataPath), business = join(source, bundlePaths.business)
+  if (split) json(join(source, '.hep/sources.json'), { directory_layout_version: directoryContract.splitWorkspace.version })
   for (const [path, name] of [[program, 'platform'], [data, dataId], [business, businessId]]) {
     mkdirSync(path, { recursive: true })
     git(path, 'init', '-b', 'main')
@@ -48,7 +51,7 @@ function fixture(t) {
   put(join(program, 'program.txt'), 'immutable program')
   const programCommit = commit(program, 'program')
   json(join(data, 'workspace.json'), descriptor)
-  json(join(data, 'config/repositories.json'), { repositories: [{ id: businessId, path: '../business-agents', ref: 'main' }] })
+  json(join(data, 'config/repositories.json'), { repositories: [{ id: businessId, path: relative(data, business), ref: 'main' }] })
   put(join(data, 'config/deployment.yaml'), 'schemaVersion: 1\nenvironments:\n  fixture-amd64:\n    arch: amd64\n')
   json(join(data, 'config/sites.json'), { original: true })
   json(join(data, 'mcp/manager.json'), { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' } })
@@ -65,7 +68,7 @@ function fixture(t) {
   put(join(business, 'README.md'), 'old')
   const businessCommit = commit(business, 'current business')
   const prefix = join(install, bundlePaths.program)
-  const dataTarget = join(install, bundlePaths.data), businessTarget = join(install, bundlePaths.business)
+  const dataTarget = join(install, dataPath), businessTarget = join(install, bundlePaths.business)
   for (const [from, to] of [[data, dataTarget], [business, businessTarget]]) {
     mkdirSync(dirname(to), { recursive: true })
     run('git', ['clone', '--quiet', '--', from, to])
@@ -73,16 +76,38 @@ function fixture(t) {
   }
   const installation = join(prefix, '.hep/state/installation.json')
   json(installation, { schemaVersion: 1, package: { commit: programCommit, arch: 'amd64' }, files: [],
-    data: { commit: dataCommit }, workspace: { repositories: [{ name: 'business', commit: businessCommit }] } })
+    data: { commit: dataCommit }, workspace: { repositories: [{ name: 'business', commit: businessCommit }],
+      ...(split && { directoryLayoutVersion: directoryContract.splitWorkspace.version }) } })
   const bootFile = join(prefix, '.hep/state/applied-platform.json')
   json(bootFile, { boot: 'original' })
   put(join(dataTarget, '.hep/state/postgres/sentinel'), 'runtime state')
   put(join(dataTarget, 'README.md'), 'local tracked change')
   const pack = (component, selectedCommit, name = component) => packComponent({
-    component, commit: selectedCommit, environment: 'fixture-amd64', out: join(root, name + '.zip'), programRoot: program, dataRoot: data,
+    component, commit: selectedCommit, environment: 'fixture-amd64', out: join(delivery ?? root, name + '.zip'), programRoot: program, dataRoot: data,
   })
   return { root, data, business, prefix, dataTarget, businessTarget, dataCommit, businessCommit, pack, installation, bootFile }
 }
+
+test('分离数据根按安装目录合同打包、应用和回滚业务组件', async t => {
+  const otherDevice = lstatSync('/dev/shm', { throwIfNoEntry: false })
+  const delivery = otherDevice?.isDirectory() && otherDevice.dev !== statSync(tmpdir()).dev
+    ? mkdtempSync('/dev/shm/hep-split-component-') : undefined
+  if (delivery) t.after(() => rmSync(delivery, { recursive: true, force: true }))
+  const f = fixture(t, { split: true, delivery })
+  put(join(f.business, 'README.md'), 'split workspace business update')
+  const selected = commit(f.business, 'split workspace business update')
+  const archive = await f.pack(businessId, selected)
+  if (delivery) {
+    assert.equal(statSync(archive.archive).dev, otherDevice.dev)
+    assert.deepEqual(readdirSync(join(delivery, '.tmp/work')), [])
+  }
+  await updateComponent({ component: businessId, prefix: f.prefix, bundle: archive.archive })
+  assert.equal(git(f.businessTarget, 'rev-parse', 'HEAD'), selected)
+  assert.equal(readFileSync(join(f.businessTarget, 'README.md'), 'utf8'), 'split workspace business update')
+  assert.equal(readFileSync(join(f.dataTarget, '.hep/state/postgres/sentinel'), 'utf8'), 'runtime state')
+  await updateComponent({ component: businessId, prefix: f.prefix, rollback: true })
+  assert.equal(git(f.businessTarget, 'rev-parse', 'HEAD'), f.businessCommit)
+})
 
 test('离线更新分别切换业务和数据 Git 工作树，保留启动快照、本地不同文件和数据库，再分别回滚', async t => {
   const f = fixture(t)

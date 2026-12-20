@@ -1,16 +1,17 @@
 import { existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { contract, requireLayoutIdentity } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { contract, requireLayoutIdentity, splitWorkspaceForData, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { createWorkspaceOperation, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { allocateCommandTemporaryDirectory } from '../layout/temporary-gc.mts'
 
 export function allocateDshWork(root: string, owner: 'program' | 'data', purpose: string,
   { destination, references }: { destination?: string; references?: string[] } = {}) {
   const repository = resolve(root)
-  const workspace = owner === 'program' ? dirname(repository) : resolve(repository, '../..')
+  const workspace = owner === 'program' ? dirname(repository)
+    : splitWorkspaceForData(repository)?.root ?? resolve(repository, '../..')
   const hasWorkspace = existsSync(join(workspace, 'manager-workspace')) || existsSync(join(workspace, '.hep/sources.json'))
     || existsSync(join(workspace, contract.repositories.program, '.hep/state/installation.json'))
-  if (hasWorkspace && repository === join(workspace, contract.repositories[owner])) {
+  if (hasWorkspace && repository === join(workspace, workspaceDirectoryLayout(workspace).repositories[owner])) {
     if (destination) {
       requireLayoutIdentity(workspace)
       const temporaryRoot = workspaceScratchDirectory(repository, 'work')

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { gzipSync } from 'node:zlib'
 import yauzl from '../platform-support/plugin/node_modules/yauzl/index.js'
-import { run, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
+import { archiveOutputScratch, publishArchive, run, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { bundlePaths, deployToolDirectory, deployToolLayout } from '../bundle-layout.mts'
 
@@ -65,6 +65,38 @@ test('ZIP混合归档保留小文件、大文件和空文件，直接存储已�
     assert.deepEqual(readFileSync(path), contents, name)
     assert.equal(lstatSync(path).mode & 0o777, mode, name)
   }
+})
+
+test('跨盘归档在交付盘的 .tmp 完成压缩并原子发布', t => {
+  const sourceDevice = statSync(tmpdir()).dev
+  const deliveryDevice = lstatSync('/dev/shm', { throwIfNoEntry: false })
+  if (!deliveryDevice?.isDirectory() || deliveryDevice.dev === sourceDevice) return t.skip('需要分开的工作盘与 tmpfs')
+  const scratch = mkdtempSync(join(tmpdir(), 'hep-archive-scratch-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const delivery = mkdtempSync('/dev/shm/hep-archive-delivery-')
+  t.after(() => rmSync(delivery, { recursive: true, force: true }))
+  const source = join(scratch, 'media')
+  mkdirSync(source)
+  writeFileSync(join(source, 'payload'), 'delivery on another device')
+
+  const operation = archiveOutputScratch(scratch, delivery)
+  const archive = join(delivery, 'result.zip'), pending = join(operation.path, 'bundle.zip')
+  try {
+    assert.ok(operation.path.startsWith(join(delivery, '.tmp/work') + '/'))
+    assert.equal(statSync(operation.path).dev, deliveryDevice.dev)
+    zipCreate(source, pending)
+    const sha256 = sha256File(pending)
+    writeFileSync(archive, 'previous bytes')
+    assert.throws(() => publishArchive(pending, archive), { code: 'EEXIST' })
+    assert.equal(readFileSync(archive, 'utf8'), 'previous bytes')
+    publishArchive(pending, archive, true)
+    assert.equal(sha256File(archive), sha256)
+    assert.equal(statSync(archive).mode & 0o777, 0o600)
+    const expanded = join(scratch, 'expanded')
+    zipExtract(archive, expanded)
+    assert.equal(readFileSync(join(expanded, 'payload'), 'utf8'), 'delivery on another device')
+  } finally { operation.close() }
+  assert.deepEqual(readdirSync(join(delivery, '.tmp/work')), [])
 })
 
 test('ZIP外层安装直接解压并执行，摘要侧文件过期不阻止平台或独立包安装', t => {

@@ -1,13 +1,14 @@
-import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { splitWorkspaceForData } from '../../host/hep-context/contracts/directory-layout.ts'
 import { businessArtifactObject, inspectBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyWorkspaceBusinessOutputs, preparePlatformBusinessBuilds, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { componentEnvironment, immediatelyAvailableData, makeComponentExtensions, verifyBusinessCatalog, verifyBusinessImports, verifyComponentExtensions, type ExtensionOutput } from './component-artifacts.mts'
 import { inspectFrozenCompositions, materializeFrozenCompositionSources, publishFrozenCompositions, retainFrozenCompositionSources, restoreFrozenCompositions } from './frozen-compositions.mts'
-import { assertArchiveDestination, copyTree, readJson, run, zipCreate, zipExtract } from './fsutil.mts'
+import { archiveOutputScratch, assertArchiveDestination, copyTree, publishArchive, readJson, run, zipCreate, zipExtract } from './fsutil.mts'
 import { acquireInstallationGuard, installationLockRoot } from './installation-lock.mts'
 import { collectEntries, readManifest, sha256File, sha256Text, verifyEntries, type Manifest } from './manifest.mts'
 import { repositoryOrigin, restoreRepository } from './repository.mts'
@@ -128,16 +129,18 @@ function restore(root: string, file: string, commit: string, origin: string) {
 }
 
 function publishComponentArchive(staging: string, scratch: string, out: string) {
-  const temporary = join(scratch, 'component.zip')
-  const checksum = join(scratch, 'component.zip.sha256')
-  writeFileSync(temporary, '', { mode: 0o600, flag: 'wx' })
-  zipCreate(staging, temporary)
-  const sha256 = sha256File(temporary)
-  writeFileSync(checksum, `${sha256}  ${basename(out)}\n`, { mode: 0o600, flag: 'wx' })
-  linkSync(temporary, out)
-  try { linkSync(checksum, out + '.sha256') }
-  catch (error) { rmSync(out, { force: true }); throw error }
-  return sha256
+  const output = archiveOutputScratch(scratch, dirname(out))
+  try {
+    const temporary = join(output.path, 'component.zip'), checksum = temporary + '.sha256'
+    writeFileSync(temporary, '', { mode: 0o600, flag: 'wx' })
+    zipCreate(staging, temporary)
+    const sha256 = sha256File(temporary)
+    writeFileSync(checksum, `${sha256}  ${basename(out)}\n`, { mode: 0o600, flag: 'wx' })
+    publishArchive(temporary, out)
+    try { publishArchive(checksum, out + '.sha256') }
+    catch (error) { rmSync(out, { force: true }); throw error }
+    return sha256
+  } finally { output.close() }
 }
 
 function manifestFor(bundle: Bundle): Manifest {
@@ -152,7 +155,7 @@ export async function packComponent(options: PackOptions) {
   const { component, commit, environment } = options
   if (!isComponent(component) || !commitOf(commit)) throw new Error('更新包须指定组件及完整 Git 提交')
   const data = realpathSync(options.dataRoot), program = realpathSync(options.programRoot)
-  const business = realpathSync(join(dirname(data), 'business-agents'))
+  const business = realpathSync(splitWorkspaceForData(data)?.business ?? join(dirname(data), 'business-agents'))
   const source = component === businessComponent ? business : data
   const out = resolve(options.out)
   if (!out.endsWith('.zip') || existsSync(out) || existsSync(out + '.sha256')) throw new Error('组件输出须为新建的 ZIP 文件')
@@ -162,7 +165,7 @@ export async function packComponent(options: PackOptions) {
   verifyOrigin(origin)
   const programCommit = head(program)
   mkdirSync(dirname(out), { recursive: true, mode: 0o700 })
-  const temporary = componentScratch(program, 'pack', dirname(out))
+  const temporary = componentScratch(program, 'pack')
   try {
     const staging = join(temporary, 'media')
     const file = join(staging, repositoryBundle)

@@ -1,11 +1,11 @@
-import { userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { userHome, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { assertArchiveDestination, bundledGlibcWarnings, copyTree, isGlibcLibrary, publishArchive, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
+import { archiveOutputScratch, bundledGlibcWarnings, copyTree, isGlibcLibrary, publishArchive, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
 import { assertGitBundle, collectSystemGit } from './git.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
@@ -437,7 +437,8 @@ function platformArchiveManifest(options: PackOptions, input: {
 function writePlatformArchive(out: string, staging: string, manifest: Manifest) {
   writeManifest(join(staging, bundlePaths.manifest), manifest)
   const archive = join(out, `${manifest.package.name}.zip`)
-  const staged = join(dirname(staging), 'platform.zip')
+  const output = archiveOutputScratch(dirname(staging), out)
+  const staged = join(output.path, 'platform.zip')
   console.error('pack: 正在压缩安装包')
   const zipStarted = performance.now()
   try {
@@ -451,7 +452,7 @@ function writePlatformArchive(out: string, staging: string, manifest: Manifest) 
     writeFileSync(`${archive}.sha256`, checksum, { mode: 0o644 })
     return { archive, size }
   } finally {
-    rmSync(staged, { force: true })
+    try { rmSync(staged, { force: true }) } finally { output.close() }
   }
 }
 
@@ -474,8 +475,6 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
   if (options.pluginPublicationSnapshot && (!dataRoot || options.includeWorkingTree)) throw new Error('插件发布介质需要固定平台和数据快照')
   const dataCheck = inspectPackData(programRoot, dataRoot)
-  const parent = workspaceScratchDirectory(programRoot, 'work')
-  assertArchiveDestination(parent, out)
   const temporary = allocateDshWork(programRoot, 'program', 'platform-pack', {
     references: options.keepStaging ? ['pack:keep-staging'] : [],
   })

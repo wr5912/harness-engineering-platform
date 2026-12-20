@@ -154,6 +154,12 @@ test('分离布局从当前仓库角色分配命令暂存、缓存与 GC 租约'
     assert.equal(inspectTemporaryRegistration(root, relative(root, temporary)).command.running, true)
     assert.equal(existsSync(join(root, source, '.tmp')), false)
   }
+  const dataRepository = join(root, data)
+  const packagingScratch = allocateDshWork(dataRepository, 'data', 'agent-pack', { destination: dataRepository })
+  const packagingPath = relative(root, packagingScratch)
+  assert.equal(dirname(packagingScratch), join(dataRepository, '.tmp/work'))
+  assert.deepEqual(inspectTemporaryRegistration(root, packagingPath)?.command, { pid: process.pid, running: true })
+  assert.equal(cleanTmp(root, { inspectOccupancy: () => () => false }).skipReasons[packagingPath], 'active')
   assert.equal(existsSync(join(root, contract.repositories.data)), false)
   assert.equal(inspectLayout(root).ok, true)
   const xdg = join(root, data, '.tmp/cache/dependencies/xdg')

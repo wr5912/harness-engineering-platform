@@ -1,11 +1,11 @@
-import { workspaceLocalPath, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
-import { assertArchiveDestination, publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
+import { archiveOutputScratch, publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { assertAgentSnapshotSource, inspectAgentSnapshot } from './snapshot.mts'
 import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, saveAgentRuntimeImage, selectAgentRuntime } from './prepare.mts'
@@ -178,6 +178,14 @@ function standalonePackageManifest(input: AgentPackageInput, snapshot: AgentSour
   }
 }
 
+async function writeAgentZip(staging: string, archive: string, image: { source: string; path: string },
+  programRoot: string, hooks: AgentPackageHooks) {
+  hooks.onProgress?.({ stage: 'archive', message: '正在生成安装包' })
+  writeFileSync(archive, '', { mode: 0o600 })
+  chmodSync(archive, 0o600)
+  await agentCommand(process.execPath, zipArguments('create', staging, archive, image, programRoot), { signal: hooks.signal })
+}
+
 /** 一次生成单个固定 Agent 的敏感安装包，不复制全数据根和历史仓库。 */
 export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHooks = {}) {
   const resourcesDir = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
@@ -195,13 +203,12 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const out = resolve(input.out ?? workspaceLocalPath(input.assetRoot, 'artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
   const name = `${input.agentId}-${snapshot.candidateSha256.slice(0, 12)}-${input.arch}-${input.mode}-${randomUUID().slice(0, 8)}`
-  const scratch = workspaceScratchDirectory(input.assetRoot, 'work')
-  assertArchiveDestination(scratch, out)
   const temporary = allocateDshWork(input.assetRoot, 'data', 'agent-pack')
   const staging = join(temporary, 'bundle')
   const imagePath = runtime.archive ?? join(temporary, 'runtime-image.tar')
-  const archive = join(out, `${name}.zip`), partial = join(temporary, 'agent.zip')
+  const archive = join(out, `${name}.zip`)
   const published: string[] = []
+  let output: ReturnType<typeof archiveOutputScratch> | undefined
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
     mkdirSync(staging, { mode: 0o700 })
@@ -232,16 +239,15 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       image: { ...actualImage, archive: 'images/dsh-runtime.tar', archiveSha256 } })
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
     hooks.signal?.throwIfAborted()
-    hooks.onProgress?.({ stage: 'archive', message: '正在生成安装包' })
-    writeFileSync(partial, '', { mode: 0o600 })
-    chmodSync(partial, 0o600)
-    await agentCommand(process.execPath, zipArguments('create', staging, partial, { source: imagePath, path: manifest.image.archive }, input.programRoot), { signal: hooks.signal })
+    output = archiveOutputScratch(temporary, out)
+    const partial = join(output.path, 'agent.zip')
+    await writeAgentZip(staging, partial, { source: imagePath, path: manifest.image.archive }, input.programRoot, hooks)
     if (imageArchiveIdentity(imagePath).some((value, index) => value !== imageIdentity[index])) throw new Error('镜像归档在出包期间发生变化')
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, actualImage.id, archiveSha256)
     assertAgentSnapshotSource(snapshot)
-    const checksumPath = join(temporary, 'agent.zip.sha256')
+    const checksumPath = join(output.path, 'agent.zip.sha256')
     writeFileSync(checksumPath, `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     for (const [pending, complete] of [[partial, archive], [checksumPath, archive + '.sha256']] as const) {
       publishArchive(pending, complete)
@@ -254,7 +260,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     for (const output of published) rmSync(output, { force: true })
     throw error
   } finally {
-    rmSync(temporary, { recursive: true, force: true })
+    try { output?.close() } finally { rmSync(temporary, { recursive: true, force: true }) }
     hooks.onProgress?.({ stage: 'cleanup', message: '本次导出的临时资产和半包已清理' })
   }
   hooks.onProgress?.({ stage: 'completed', message: '独立运行包已生成，临时资产已清理' })
