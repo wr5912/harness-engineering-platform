@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,7 +10,27 @@ const source = fileURLToPath(new URL('../../', import.meta.url))
 export const offlinePrepareTimeoutMs = 150_000
 export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + 90_000
 
-export function prepareResilienceProgram(program: string, sourceRoot = source) {
+function projectPackageDependencies(program: string, sourceRoot: string, packages: Set<string>) {
+  const privatePackages = new Map([...packages].map(path => [realpathSync(join(sourceRoot, path)), join(program, path)]))
+  for (const directory of ['', 'apps/cli', ...packages]) {
+    const input = join(sourceRoot, directory, 'node_modules')
+    if (!existsSync(input)) continue
+    for (const entry of readdirSync(input)) {
+      if (entry.startsWith('.')) continue
+      const names = entry.startsWith('@') ? readdirSync(join(input, entry)).map(name => join(entry, name)) : [entry]
+      for (const name of names) {
+        const installed = join(input, name)
+        if (!existsSync(installed)) continue
+        const resolved = realpathSync(installed)
+        const target = join(program, directory, 'node_modules', name)
+        mkdirSync(dirname(target), { recursive: true })
+        symlinkSync(privatePackages.get(resolved) ?? resolved, target)
+      }
+    }
+  }
+}
+
+export function prepareResilienceProgram(program: string, sourceRoot = source, { workspaceDependencies = false } = {}) {
   function project(directory: string, copy: string[], exclude: string[] = []) {
     mkdirSync(join(program, directory), { recursive: true })
     for (const name of readdirSync(join(sourceRoot, directory))) {
@@ -25,7 +45,7 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   project('apps', [], ['cli', 'web'])
   project('apps/cli', ['package.json', 'hep', 'hep.mts', 'agent.mts', 'agent-management.mts',
     'manager-start.mts', 'manager-process.mts', 'manager-initialize.mts', 'mcp.mts', 'paths.mts', 'platform.mts', 'task-files.mts',
-    'instance-io.mts', 'evaluation-io.mts'])
+    'instance-io.mts', 'evaluation-io.mts'], workspaceDependencies ? ['node_modules'] : [])
   project('apps/web', [])
   const managedPackages = nativeManagementPackages(sourceRoot)
   const declaredSources = [
@@ -75,6 +95,8 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
       }
     }
   }
+  // 工作区包解析到私有程序，第三方依赖复用准备好的模块。
+  if (workspaceDependencies) projectPackageDependencies(program, sourceRoot, projectedPackages)
   for (const path of ['package.json', 'tsconfig.base.json', 'tsconfig.types.json', 'tsconfig.platform.json']) {
     const file = join(sourceRoot, path)
     if (existsSync(file)) copyFileSync(file, join(program, path))
