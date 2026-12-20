@@ -24,6 +24,8 @@ import { validateStandaloneConfig } from '../../../runtime/hep-business-runtime/
 import { agentCommand } from '../agent/process.mts'
 import { preparedBuildNpm } from '../build/build-npm.mts'
 import { candidateDigest, candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
+import { projectHarnessPresets } from '../../../host/hep-assets/contracts/harness-preset-projection.ts'
+import { parseHarnessRuntime } from '../../../host/hep-assets/contracts/harness-runtime.ts'
 import { currentHarnessContractPath, nativeHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { standaloneAdapterFiles } from '../../../runtime/hep-business-runtime/adapter/runtime-role.mts'
@@ -297,7 +299,8 @@ test('独立包拒绝复制期间新增文件或暂存副本被替换', t => {
 test('Web 独立包单独判断角色投影支持范围', () => {
   assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'web' }))
   for (const harness_runtime of [{ model_bindings: { primary: 'llm' } }, { role_instructions: { main: 'hello' } }]) {
-    assert.throws(() => assertStandaloneVersionSupported({ profile: 'web', harness_runtime }), /平台实例/)
+    assert.throws(() => assertStandaloneVersionSupported({ profile: 'web', harness_runtime }), /需要原生 dsh-home Profile/)
+    assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'web', harness_schema_version: '3.0', harness_runtime }))
     assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'sdk', harness_runtime }))
   }
 })
@@ -481,8 +484,8 @@ test('命令行独立包种子只保留原生和显式业务凭据，跳过未�
 test('未承接的迁移运行声明在独立包预览和打包前明确拒绝，不能静默改变行为', async t => {
   const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
   write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: dsh/workspace/AGENTS.md\n')
-  assert.throws(() => previewAgentPackage(f.input), /当前.*独立运行包尚未适配/)
-  await assert.rejects(packAgent(f.input), /当前.*独立运行包尚未适配/)
+  assert.throws(() => previewAgentPackage(f.input), /需要原生 dsh-home Profile/)
+  await assert.rejects(packAgent(f.input), /需要原生 dsh-home Profile/)
   assert.equal(existsSync(join(f.out, 'manifest.json')), false)
 })
 
@@ -534,28 +537,31 @@ project_workspace: {path: project}
   assert.ok(runtime.volumes.some(mount => mount.target === '/work/project' && !mount.read_only))
 })
 
-test('原生独立 ZIP 保留插件声明、装配及传递文件，排除未参与运行的研发资产', async t => {
+test('原生 Web 独立 ZIP 保留角色模型、指令和实际装配文件', async t => {
   const f = fixture(t), profile = 'dsh-home/profiles/web', bundle = `${profile}/harness-bundle`
   const plugin = `${bundle}/plugins/widget`, name = '@hep-business/alpha'
   const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
     ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
   rmSync(join(f.candidate, 'dsh'), { recursive: true })
   write(join(f.business, currentHarnessContractPath), readFileSync(join(provider, currentHarnessContractPath)))
+  const model_bindings = { main: { provider: 'fixture', model: 'main-model' },
+    presets: { reviewer: { provider: 'fixture', model: 'review-model' } } }
   write(join(f.candidate, 'harness.yaml'), JSON.stringify({ schema_version: '3.0', agent: { id: 'alpha' },
-    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'alpha-main' } }))
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'alpha-main' },
+    model_bindings, role_instructions: { reviewer: 'dsh-home/AGENTS.md' } }))
   write(join(f.candidate, 'dsh-home/AGENTS.md'), '# 测试助手\n')
   write(join(f.candidate, profile, 'package.json'), JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } }))
   write(join(f.candidate, bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  write(join(f.candidate, profile, 'cordis.patch.yml'), JSON.stringify([{
-    name: 'cordis:include', config: { path: './harness-bundle/presets/alpha-main/agent.cordis.yml' },
-  }]))
+  write(join(f.candidate, profile, 'cordis.patch.yml'), JSON.stringify(['alpha-main', 'reviewer'].map(id => ({
+    name: 'cordis:include', config: { path: './harness-bundle/presets/' + id + '/agent.cordis.yml' },
+  }))))
   const modulePath = file => '/var/lib/dsh/' + plugin.slice('dsh-home/'.length) + '/' + file
   write(join(f.candidate, bundle, 'cordis.patch.yml'), JSON.stringify([{ name: modulePath('lib/patch.mjs'),
     config: { source: modulePath('data/source.json'), defaults: 'file://' + modulePath('settings/default.json') } },
   { name: 'named-bundle' }, { name: 'inactive-bundle', disabled: true }]))
-  write(join(f.candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), JSON.stringify([{
-    name: '@deepseek-ai/dsh-agent-preset', config: { id: 'alpha-main' },
+  for (const id of ['alpha-main', 'reviewer']) write(join(f.candidate, bundle, 'presets', id, 'agent.cordis.yml'), JSON.stringify([{
+    name: '@deepseek-ai/dsh-agent-preset', config: { id },
   }]))
   write(join(f.candidate, plugin, 'package.json'), JSON.stringify({ name: 'widget', type: 'module',
     files: ['lib/index.mjs', 'data/*'], exports: { '.': './lib/index.mjs', './client': './lib/client.mjs' } }))
@@ -597,6 +603,17 @@ test('原生独立 ZIP 保留插件声明、装配及传递文件，排除未参
     assert.ok(existsSync(join(f.candidate, path)), path)
   }
   assert.equal(packed.manifest.source.candidateSha256, agentCandidateDigest(f.candidate))
+  const harness = join(extracted, 'harness')
+  const runtime = parseHarnessRuntime(readFileSync(join(harness, 'harness.yaml'), 'utf8'))
+  assert.deepEqual(runtime.model_bindings, model_bindings)
+  const projection = join(f.root, 'web-role-presets')
+  projectHarnessPresets(harness, projection, runtime, '/opt/standalone/runtime/model-binding-runtime.js')
+  const main = readFileSync(join(projection, 'alpha-main/agent.cordis.yml'), 'utf8')
+  const reviewer = readFileSync(join(projection, 'reviewer/agent.cordis.yml'), 'utf8')
+  assert.match(main, /model: main-model/)
+  assert.match(reviewer, /model: review-model/)
+  assert.match(reviewer, /roleFile: \/opt\/harness-candidate\/dsh-home\/AGENTS\.md/)
+  assert.match(reviewer, /name: file:\/\/\/opt\/standalone\/runtime\/model-binding-runtime\.js/)
 })
 
 test('资源清单缺少镜像 ID 时使用已核验归档中的实际身份', async t => {

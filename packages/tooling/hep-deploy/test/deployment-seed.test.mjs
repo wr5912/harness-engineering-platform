@@ -178,11 +178,11 @@ test('独立导出保留显式模型投影与原生环境，忽略平台启动�
   assert.equal(process.env[managed], 'platform-only-fixture')
 })
 
-test('Web 角色运行声明拒绝不支持的独立部署，不提前生成投影', async t => {
+test('旧布局的 Web 角色运行声明在独立部署生成投影前被拒绝', async t => {
   const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
   write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: dsh/workspace/AGENTS.md\n')
   let projected = false
-  await assert.rejects(invoke(f, async () => { projected = true; return project() }), /当前 Web 独立运行包尚未适配这些投影/)
+  await assert.rejects(invoke(f, async () => { projected = true; return project() }), /需要原生 dsh-home Profile/)
   assert.equal(projected, false)
 })
 
