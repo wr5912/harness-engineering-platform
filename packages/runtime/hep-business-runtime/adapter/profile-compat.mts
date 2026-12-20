@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { withPhysicalDirectory } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { compatibleProfileBundles, legacyScheduleBundle, linkManagedProfileBundles, linkProfileBundle, managedProfileBundles, nativeProfileBundle } from './profile-bundles.mts'
 
 const businessDefaults = '@hep/business-web-defaults'
@@ -55,6 +56,13 @@ export function projectManagedPatch(source: string, target: string): string {
   return target
 }
 
+function prepareMountedModuleDirectory(path: string) {
+  mkdirSync(path, { recursive: true })
+  withPhysicalDirectory(resolve(path), anchor => {
+    if ((statSync(anchor).mode & 0o777) !== 0o755) chmodSync(anchor, 0o755)
+  })
+}
+
 export function projectProfileBundles(profile: string, target: string, nativeBundle?: string): { directory?: string; names?: string[] } {
   const manifest = JSON.parse(readFileSync(profile, 'utf8'))
   const managed = managedProfileBundles(manifest)
@@ -65,10 +73,14 @@ export function projectProfileBundles(profile: string, target: string, nativeBun
   const identity = local ? { names, local } : names
   const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 16)
   const directory = join(target, key)
+  // 只读挂载需允许容器用户遍历链接目录，宿主暂存及 HOME 仍由各自目录合同管理。
+  prepareMountedModuleDirectory(directory)
+  const scopes = new Set(names.filter(name => name.startsWith('@')).map(dirname))
+  for (const scope of scopes) prepareMountedModuleDirectory(join(directory, scope))
   linkManagedProfileBundles(directory, managed.filter(name => name !== businessDefaults), local && join(local.directory, 'plugins'))
   if (local) linkProfileBundle(directory, local.name, local.directory)
   if (defaults) linkProfileBundle(directory, businessDefaults, '/opt/dsh-adapter/business-web-defaults')
-  return { directory: existsSync(directory) ? directory : undefined, names }
+  return { directory, names }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

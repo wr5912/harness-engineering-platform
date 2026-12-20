@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -127,6 +127,32 @@ test('selected vendored Bundle projects offline and migrates only its controlled
     writeFileSync(home, JSON.stringify(earlier))
     assert.throws(() => ensureTarget(home, projected, false, false, source), /differs from controlled/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('Profile 模块只读挂载在私有 umask 下也可由容器用户读取', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-profile-module-mode-'))
+  const umask = process.umask(0o077)
+  t.after(() => {
+    process.umask(umask)
+    rmSync(root, { recursive: true, force: true })
+  })
+  const profile = join(root, 'package.json'), target = join(root, 'modules')
+  const name = '@fixture/harness', bundle = '/var/lib/dsh/profiles/web/harness-bundle'
+  const bundles = [name, '@hep/business-web-defaults']
+  writeFileSync(profile, JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' }, dsh: { profile: { bundles } } }))
+  const { directory } = projectProfileBundles(profile, target, bundle)
+  const mounted = [directory, join(directory, '@fixture'), join(directory, '@hep')]
+  for (const path of mounted) assert.equal(statSync(path).mode & 0o777, 0o755, path)
+  for (const path of mounted) chmodSync(path, 0o700)
+  assert.equal(projectProfileBundles(profile, target, bundle).directory, directory)
+  for (const path of mounted) assert.equal(statSync(path).mode & 0o777, 0o755, path)
+  assert.equal(statSync(target).mode & 0o777, 0o700)
+  const foreign = join(root, 'foreign')
+  mkdirSync(foreign)
+  rmSync(join(directory, '@fixture'), { recursive: true })
+  symlinkSync(foreign, join(directory, '@fixture'))
+  assert.throws(() => projectProfileBundles(profile, target, bundle))
+  assert.equal(statSync(foreign).mode & 0o777, 0o700)
 })
 
 test('验证 HOME 保留可用的来源入口，仅迁移到镜像内实际存在的替代模块', () => {
