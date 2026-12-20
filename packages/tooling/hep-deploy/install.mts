@@ -159,8 +159,9 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
   }
   const managedRuntimeBundles = inspectManagedRuntimeLinks(join(bundleRoot, bundlePaths.data), manifest.managedRuntimeBundles)
+  const businessArtifacts = inspectWorkspaceBusinessArtifacts(bundleRoot, manifest)
   return { manifest, report, deployDirectory, managedRuntimeBundles, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
-    businessArtifacts: inspectWorkspaceBusinessArtifacts(bundleRoot, manifest), businessOutputs: verifyWorkspaceBusinessOutputs(bundleRoot, manifest) }
+    businessArtifacts, businessOutputs: verifyWorkspaceBusinessOutputs(bundleRoot, manifest, businessArtifacts) }
 }
 
 export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {

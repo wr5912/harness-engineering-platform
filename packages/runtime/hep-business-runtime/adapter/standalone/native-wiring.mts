@@ -1,12 +1,13 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
-import { assertCandidateFile, assertCandidatePath } from '@harness-engineering-platform/hep-assets/candidate-path'
+import { assertCandidateFile, assertCandidatePath, harnessRelativePath } from '@harness-engineering-platform/hep-assets/candidate-path'
 import { readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import type { NativeStandalonePaths } from './source.mts'
 
 type Entry = Record<string, any>
+type ArtifactPath = (path: string) => string | undefined
 const nativeHome = '/var/lib/dsh/'
 const bundlesFromDsh = new Set(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-sdk-app', '@deepseek-ai/dsh-experimental-schedule-bundle'])
 const pinnedGitHub = /^github:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9a-f]{40}$/i
@@ -58,8 +59,13 @@ function declaredOutput(root: string, plugins: string, path: string) {
   return false
 }
 
-function readPatch(root: string, path: string): unknown[] {
-  const file = assertCandidatePath(root, path)
+function wiringFile(root: string, path: string, artifactPath?: ArtifactPath) {
+  const artifact = artifactPath?.(harnessRelativePath(path))
+  return artifact ? assertCandidatePath(dirname(artifact), basename(artifact)) : assertCandidatePath(root, path)
+}
+
+function readPatch(root: string, path: string, artifactPath?: ArtifactPath): unknown[] {
+  const file = wiringFile(root, path, artifactPath)
   const document = load(readFileSync(file, 'utf8'), { schema: cordisSchema })
   if (!Array.isArray(document)) throw Error('装配 YAML 须为序列：' + path)
   return document
@@ -72,11 +78,11 @@ function recordPreset(entry: Entry, path: string, ids: Set<string>) {
   ids.add(id)
 }
 
-function verifyEntryFiles(root: string, native: NativeStandalonePaths, file: string, entry: Entry, pending: string[], files: Set<string>) {
+function verifyEntryFiles(root: string, native: NativeStandalonePaths, file: string, entry: Entry, pending: string[], files: Set<string>, artifactPath?: ArtifactPath) {
   const name = localReference(entry.name, root, native.home, dirname(file))
   if (name) {
-    if (lstatSync(join(root, name), { throwIfNoEntry: false }) || !declaredOutput(root, native.plugins, name)) {
-      assertCandidatePath(root, name)
+    if (artifactPath?.(name) || lstatSync(join(root, name), { throwIfNoEntry: false }) || !declaredOutput(root, native.plugins, name)) {
+      wiringFile(root, name, artifactPath)
     }
     files.add(name)
   }
@@ -86,32 +92,33 @@ function verifyEntryFiles(root: string, native: NativeStandalonePaths, file: str
   }
 }
 
-function recordPluginResources(root: string, native: NativeStandalonePaths, file: string, entry: Entry, files: Set<string>) {
+function recordPluginResources(root: string, native: NativeStandalonePaths, file: string, entry: Entry, files: Set<string>, artifactPath?: ArtifactPath) {
   for (const value of Object.values(entry).flat()) {
     if (typeof value === 'string' && value.startsWith('file:') && !value.startsWith(`file://${nativeHome}`)) continue
     const path = localReference(value, root, native.home, dirname(file))
-    if (path?.startsWith(native.plugins + sep) && lstatSync(join(root, path), { throwIfNoEntry: false })) files.add(path)
+    if (path?.startsWith(native.plugins + sep)
+      && (artifactPath?.(path) || lstatSync(join(root, path), { throwIfNoEntry: false }))) files.add(path)
   }
 }
 
-function verifyModules(root: string, native: NativeStandalonePaths, pending: string[]) {
+function verifyModules(root: string, native: NativeStandalonePaths, pending: string[], artifactPath?: ArtifactPath) {
   const visited = new Set<string>(), ids = new Set<string>(), files = new Set<string>(), names = new Set<string>()
   while (pending.length) {
     const file = pending.pop()!
     if (visited.has(file)) continue
     visited.add(file)
     files.add(file)
-    for (const entry of enabledEntries(readPatch(root, file))) {
+    for (const entry of enabledEntries(readPatch(root, file, artifactPath))) {
       if (typeof entry.name === 'string') names.add(entry.name)
       recordPreset(entry, file, ids)
-      verifyEntryFiles(root, native, file, entry, pending, files)
-      recordPluginResources(root, native, file, entry, files)
+      verifyEntryFiles(root, native, file, entry, pending, files, artifactPath)
+      recordPluginResources(root, native, file, entry, files, artifactPath)
     }
   }
   return { ids, files, names }
 }
 
-function verifyExternalBundles(root: string, native: NativeStandalonePaths, names: string[], dependencies: Entry, local: string) {
+function verifyExternalBundles(root: string, native: NativeStandalonePaths, names: string[], dependencies: Entry, local: string, artifactPath?: ArtifactPath) {
   if (new Set(names).size !== names.length || names.some(name => typeof name !== 'string' || !name)) {
     throw Error('原生 Profile Bundle 不得重复注册或缺少有效名称')
   }
@@ -123,22 +130,22 @@ function verifyExternalBundles(root: string, native: NativeStandalonePaths, name
     const manifest = JSON.parse(readFileSync(assertCandidatePath(root, join(directory, 'package.json')), 'utf8'))
     const entry = manifest.dsh?.bundle?.patch
     if (typeof entry === 'string') {
-      const patch = entry.replace(/^\.\//u, '')
-      assertCandidatePath(join(root, directory), patch)
-      patches.push(join(directory, patch))
+      const patch = join(directory, harnessRelativePath(entry.replace(/^\.\//u, '')))
+      wiringFile(root, patch, artifactPath)
+      patches.push(patch)
     }
   }
   return patches
 }
 
-export function validateNativeWiring(root: string, native: NativeStandalonePaths, names: string[], dependencies: Entry, local: string) {
+export function validateNativeWiring(root: string, native: NativeStandalonePaths, names: string[], dependencies: Entry, local: string, artifactPath?: ArtifactPath) {
   if (native.home !== 'dsh-home') return
-  const externalPatches = verifyExternalBundles(root, native, names, dependencies, local)
+  const externalPatches = verifyExternalBundles(root, native, names, dependencies, local, artifactPath)
   const harness = readHarnessDeclaration(readFileSync(assertCandidatePath(root, 'harness.yaml'), 'utf8'))
   const main = harness.loadable_assets?.preset_id
   const roles = [...Object.keys(harness.model_bindings?.presets ?? {}), ...Object.keys(harness.role_instructions ?? {})]
   const preset = join(native.presets, harness.loadable_assets?.preset_file ?? `${main}/agent.cordis.yml`)
-  const wired = verifyModules(root, native, [native.profilePatch, native.bundlePatch, preset, ...externalPatches])
+  const wired = verifyModules(root, native, [native.profilePatch, native.bundlePatch, preset, ...externalPatches], artifactPath)
   for (const id of new Set([main, ...roles])) {
     if (!wired.ids.has(id)) throw Error('Profile 未启用 Preset：' + id)
     if (id !== main) readPatch(root, join(native.presets, id, 'agent.cordis.yml'))

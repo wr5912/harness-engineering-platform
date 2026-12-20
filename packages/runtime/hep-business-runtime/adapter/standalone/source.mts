@@ -37,7 +37,7 @@ export function standaloneSourcePatches(root: string, managed: string, patch: st
     : [join(managed, 'web-profile.seed.patch.yml'), join(managed, patch)]
 }
 
-export function nativeStandaloneProfile(root: string, native: NativeStandalonePaths) {
+export function nativeStandaloneProfile(root: string, native: NativeStandalonePaths, artifactPath?: (path: string) => string | undefined) {
   for (const path of [`${native.home}/AGENTS.md`, native.profilePatch, native.bundlePatch]) assertCandidatePath(root, path)
   for (const path of ['workspace', 'presets', 'managed'].map(name => `${native.home}/${name}`)) {
     if (existsSync(join(root, path))) throw new Error(`原生 Harness 包含旧装载目录：${path}`)
@@ -55,6 +55,6 @@ export function nativeStandaloneProfile(root: string, native: NativeStandalonePa
     throw new Error('原生 Profile 必须装载 DSH Base、对应 App 和唯一的本地 Harness Bundle')
   }
   for (const dependency of managedProfileBundles(manifest)) assertCandidatePath(root, `${native.plugins}/${dependency}/package.json`)
-  const runtimeReferences = validateNativeWiring(root, native, names, manifest.dependencies ?? {}, name)
+  const runtimeReferences = validateNativeWiring(root, native, names, manifest.dependencies ?? {}, name, artifactPath)
   return { manifest, name, runtimeReferences, runtimeFiles: runtimeReferences?.files }
 }

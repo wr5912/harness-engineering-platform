@@ -95,7 +95,7 @@ function includeLocalModules(files: Set<string>, inventory: Set<string>, sourceP
   // Set 的迭代会继续访问新发现的相对依赖，循环引用只处理一次。
   for (const file of files) {
     if (!runtimeModule.test(file) || typeDeclaration.test(file)) continue
-    const imports = fileImportSpecifiers(buildSync, sourcePath(file))
+    const imports = fileImportSpecifiers(buildSync, sourcePath(file), file)
     for (const specifier of imports) {
       for (const path of localModulePaths(inventory, file, specifier, native)) retainPath(path)
       if (!specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.includes(':')) retainName(modulePackage(specifier))

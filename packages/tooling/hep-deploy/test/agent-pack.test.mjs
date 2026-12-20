@@ -557,7 +557,7 @@ test('原生 Web 独立 ZIP 保留角色模型、指令和实际装配文件', a
     name: 'cordis:include', config: { path: './harness-bundle/presets/' + id + '/agent.cordis.yml' },
   }))))
   const modulePath = file => '/var/lib/dsh/' + plugin.slice('dsh-home/'.length) + '/' + file
-  write(join(f.candidate, bundle, 'cordis.patch.yml'), JSON.stringify([{ name: modulePath('lib/patch.mjs'),
+  write(join(f.candidate, bundle, 'cordis.patch.yml'), JSON.stringify([{ name: modulePath('lib/patch.mts'),
     config: { source: modulePath('data/source.json'), defaults: 'file://' + modulePath('settings/default.json') } },
   { name: 'named-bundle' }, { name: 'inactive-bundle', disabled: true }]))
   for (const id of ['alpha-main', 'reviewer']) write(join(f.candidate, bundle, 'presets', id, 'agent.cordis.yml'), JSON.stringify([{
@@ -576,7 +576,7 @@ test('原生 Web 独立 ZIP 保留角色模型、指令和实际装配文件', a
   const retained = { [`${plugin}/lib/index.mjs`]: "export { value } from './internal.mjs'\n",
     [`${plugin}/lib/internal.mjs`]: "export { value } from './value.mjs'\n",
     [`${plugin}/lib/value.mjs`]: 'export const value = 42\n', [`${plugin}/lib/client.mjs`]: 'export {}\n',
-    [`${plugin}/lib/patch.mjs`]: "import '../../linked-bundle/lib/index.mjs'\nexport function apply() {}\n",
+    [`${plugin}/lib/patch.mts`]: "import '../../linked-bundle/lib/index.mjs'\nexport const version: number = 1\n",
     [`${plugin}/data/source.json`]: '{}\n',
     [`${plugin}/settings/default.json`]: '{}\n',
     [`${plugin}/data/table/seed.json`]: '[]\n', [wheel]: 'fixture wheel bytes',
@@ -592,8 +592,18 @@ test('原生 Web 独立 ZIP 保留角色模型、指令和实际装配文件', a
     [`${inactiveBundle}/lib/index.mjs`]: 'export {}\n' }
   for (const [path, bytes] of Object.entries(retained)) write(join(f.candidate, path), bytes)
   for (const [path, bytes] of Object.entries(omitted)) write(join(f.candidate, path), bytes)
-  const preview = previewAgentPackage(f.input)
-  const packed = await packAgent({ ...f.input, expectedCandidateSha256: preview.candidateSha256 })
+  const patch = join(f.candidate, plugin, 'lib/patch.mts')
+  const sums = `${plugin}/lib/SHA256SUMS`
+  write(join(f.candidate, sums), `${sha256File(patch)}  patch.mts\n`)
+  write(join(f.candidate, bundle, 'plugins/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups: [{ checksums: sums, files: ['patch.mts'] }] }))
+  syncBusinessArtifacts(f.data, f.input.experimentId, 'publish')
+  rmSync(patch)
+  command('git', ['add', '.'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '固定原生装配及制品摘要'], f.business)
+  const fixed = command('git', ['rev-parse', 'HEAD'], f.business).trim()
+  const input = { ...f.input, experimentId: `${f.input.experimentId}@${fixed}` }
+  const preview = previewAgentPackage(input)
+  const packed = await packAgent({ ...input, expectedCandidateSha256: preview.candidateSha256 })
   const extracted = join(f.root, 'projected-native')
   zipExtract(packed.archive, extracted)
   for (const [path, bytes] of Object.entries(retained)) assert.equal(readFileSync(join(extracted, 'harness', path), 'utf8'), bytes)
@@ -602,7 +612,9 @@ test('原生 Web 独立 ZIP 保留角色模型、指令和实际装配文件', a
     assert.equal(existsSync(join(extracted, 'harness', path)), false, path)
     assert.ok(existsSync(join(f.candidate, path)), path)
   }
-  assert.equal(packed.manifest.source.candidateSha256, agentCandidateDigest(f.candidate))
+  assert.equal(packed.manifest.source.commit, fixed)
+  assert.equal(packed.manifest.source.candidateSha256, preview.candidateSha256)
+  assert.equal(existsSync(patch), false)
   const harness = join(extracted, 'harness')
   const runtime = parseHarnessRuntime(readFileSync(join(harness, 'harness.yaml'), 'utf8'))
   assert.deepEqual(runtime.model_bindings, model_bindings)

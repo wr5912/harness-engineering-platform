@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
-import { relative, resolve } from 'node:path'
+import { extname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pluginCatalogSourcePath } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 
@@ -8,9 +9,12 @@ type BuildGraph = { metafile: {
   inputs: Readonly<Record<string, unknown>>
   outputs: Readonly<Record<string, { imports: readonly { path: string; external?: boolean }[] }>>
 } }
+type ModuleLoader = 'js' | 'jsx' | 'ts' | 'tsx'
 type MetadataBuilder = (options: {
-  entryPoints: string[]; bundle: false; platform: 'node'; format: 'esm'; write: false; metafile: true; logLevel: 'silent'
+  entryPoints?: string[]; stdin?: { contents: string; loader: ModuleLoader; sourcefile: string }
+  bundle: false; platform: 'node'; format: 'esm'; write: false; metafile: true; logLevel: 'silent'
 }) => BuildGraph
+const sourceLoaders: Readonly<Record<string, ModuleLoader>> = { '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx' }
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const sharedInputs = [
@@ -186,8 +190,11 @@ export function runtimeImports(result: BuildGraph): string[] {
     .filter(item => item.external && !isBuiltin(item.path)).map(item => item.path)))].sort()
 }
 
-export function fileImportSpecifiers(build: MetadataBuilder, path: string): string[] {
-  const { metafile } = build({ entryPoints: [path], bundle: false, platform: 'node', format: 'esm',
+export function fileImportSpecifiers(build: MetadataBuilder, path: string, logicalPath = path): string[] {
+  const extension = extname(logicalPath)
+  const input = extname(path) === extension ? { entryPoints: [path] }
+    : { stdin: { contents: readFileSync(path, 'utf8'), loader: sourceLoaders[extension] ?? 'js', sourcefile: logicalPath } }
+  const { metafile } = build({ ...input, bundle: false, platform: 'node', format: 'esm',
     write: false, metafile: true, logLevel: 'silent' })
   return [...new Set(Object.values(metafile.outputs).flatMap(output => output.imports.map(item => item.path)))]
 }

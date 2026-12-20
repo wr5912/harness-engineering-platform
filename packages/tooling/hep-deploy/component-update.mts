@@ -221,8 +221,8 @@ function verifyPayload(root: string, bundle: Bundle) {
   const candidate = join(root, componentPath(bundle.component))
   if (bundle.component === businessComponent) {
     const manifest = manifestFor(bundle)
-    return { businessArtifacts: inspectWorkspaceBusinessArtifacts(root, manifest),
-      businessOutputs: verifyWorkspaceBusinessOutputs(root, manifest), frozen: [] }
+    const businessArtifacts = inspectWorkspaceBusinessArtifacts(root, manifest)
+    return { businessArtifacts, businessOutputs: verifyWorkspaceBusinessOutputs(root, manifest, businessArtifacts), frozen: [] }
   }
   immediatelyAvailableData(candidate)
   verifyComponentExtensions(root, candidate, bundle.files, bundle.extensions ?? [])

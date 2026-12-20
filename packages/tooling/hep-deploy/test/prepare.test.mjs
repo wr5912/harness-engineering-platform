@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -12,7 +12,9 @@ import { command, fixture, write } from './agent-fixture.mjs'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
 import { collectKnowledge } from '../knowledge/index.mts'
-import { preparePlatformBusinessBuilds, restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
+import { copyWorkspaceBusinessOutputs, preparePlatformBusinessBuilds, prepareSelectedBusinessBuilds, restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
+import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
+import { packWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { managerProfileAssets, managerProfileProject, managerSkillAssets, managerSkillProject } from '../program-dependencies.mts'
 import { inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
@@ -104,6 +106,53 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(readFileSync('
   assert.equal(readFileSync(changed.sourcePath, 'utf8'), 'export default "阴"')
 })
 
+test('固定版本构建从业务制品库读取锁定输入并随全量介质核对摘要', async t => {
+  const f = fixture(t), directory = 'dsh/managed/weather', plugin = join(f.candidate, directory)
+  const pkg = { name: 'weather-fixture', version: '1.0.0' }
+  write(join(plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' }, hep: { build: {
+    identity: 'inputs', inputs: ['package.json', 'package-lock.json', 'build.mjs', 'src', 'city.txt'], outputs: ['lib/client.js'],
+  } } }))
+  write(join(plugin, 'package-lock.json'), JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { '': pkg } }))
+  write(join(plugin, 'build.mjs'), `
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+mkdirSync('lib')
+const summary = readFileSync('city.txt', 'utf8') + readFileSync('src/weather.txt', 'utf8')
+writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
+`)
+  write(join(plugin, 'src/weather.txt'), '晴')
+  write(join(plugin, 'city.txt'), '本地天气：')
+  const groups = [['src', 'weather.txt'], ['', 'city.txt']].map(([parent, name]) => {
+    const checksums = join(directory, parent, 'SHA256SUMS')
+    write(join(f.candidate, checksums), `${sha256File(join(plugin, parent, name))}  ${name}\n`)
+    return { checksums, files: [name] }
+  })
+  write(join(f.candidate, 'dsh/managed/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups }))
+  const artifacts = syncBusinessArtifacts(f.data, f.input.experimentId, 'publish')
+  rmSync(join(plugin, 'src/weather.txt'))
+  rmSync(join(plugin, 'city.txt'))
+  command('git', ['add', '.'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '冻结天气输入摘要'], f.business)
+  const commit = command('git', ['rev-parse', 'HEAD'], f.business).trim()
+  const selector = `${f.input.experimentId}@${commit}`
+  await prepareSelectedBusinessBuilds(f.data, selector, {}, { offline: true })
+  const output = `${directory}/lib/client.js`, resolve = () => runtimeBusinessOutputs(f.candidate, f.data, f.business)
+  const published = resolve().files.get(output)
+  assert.equal(readFileSync(published.sourcePath, 'utf8'), 'export default "本地天气：晴"')
+  assert.equal(existsSync(join(plugin, 'city.txt')), false)
+
+  const media = join(f.root, 'media'), checkout = join(media, bundlePaths.business)
+  cpSync(f.business, checkout, { recursive: true, filter: path => !path.endsWith('/.git') })
+  copyWorkspaceBusinessOutputs(checkout, f.data, commit)
+  packWorkspaceBusinessArtifacts(media, f.data)
+  const manifest = { workspace: { repositories: [{ name: 'business' }] }, files: collectEntries(media) }
+  assert.equal(verifyWorkspaceBusinessOutputs(media, manifest).main[0].files[0].sha256, published.sha256)
+  const received = manifest.files.find(row => row.path.endsWith('/business-artifacts/' + artifacts[0].sha256))
+  assert.ok(received)
+  rmSync(join(media, received.path))
+  write(join(media, received.path), '无效制品')
+  assert.throws(() => verifyWorkspaceBusinessOutputs(media, manifest), /业务制品摘要不符/)
+})
+
 test('五仓业务构建使用数据仓的命令租约，成功与失败后均清理暂存', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-business-build-lease-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -146,7 +195,7 @@ writeFileSync('lib/client.js', 'export default "晴"')
   } }, { offline: true, workingTree: true })
   await prepare()
   write(build, "throw new Error('模拟构建失败')\n")
-  await assert.rejects(prepare())
+  await assert.rejects(prepare(), /执行失败/)
   assert.equal(leases.length, 2)
   assert.notEqual(leases[0], leases[1])
   assert.deepEqual(readdirSync(work), [])

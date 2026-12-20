@@ -13,8 +13,10 @@ import { run } from './fsutil.mts'
 import { collectEntries, sha256File, sha256Text, verifyEntries, type FileEntry, type Manifest } from './manifest.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { agentCommand } from './agent/process.mts'
+import { businessArtifactObject, inspectBusinessArtifact, readBusinessArtifactLocks, type LockedBusinessArtifact } from './agent/artifact-groups.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
 import { allocateCommandScratch } from './layout/temporary-gc.mts'
+import { inspectWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 
 const localReceipt = { schemaVersion: 2, node: process.version, platform: process.platform, arch: process.arch }
 const installedReceipt = { schemaVersion: 1, source: 'deployment-media' }
@@ -29,6 +31,7 @@ interface BusinessBuild {
   directory: string
   root: string
   inputs: FileEntry[]
+  lockedInputs: Map<string, LockedBusinessArtifact>
   inputSha256?: string
   outputs: string[]
 }
@@ -45,16 +48,41 @@ function declaredPaths(value: unknown, label: string): string[] {
   return value
 }
 
-function declaredInputs(root: string, paths: string[]): FileEntry[] {
+function buildInputFiles(file: string, relative: string) {
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return { files: [], type: undefined }
+  if (stat.isDirectory()) {
+    const files = collectEntries(file).map(entry => ({ ...entry, path: `${relative}/${entry.path}` }))
+    if (files.some(entry => entry.type !== 'file')) throw new Error(`业务插件构建输入必须是普通文件：${relative}`)
+    return { files, type: 'directory' }
+  }
+  if (!stat.isFile()) throw new Error(`业务插件构建输入必须是普通文件：${relative}`)
+  return { files: [{ path: relative, type: 'file' as const, sha256: sha256File(file), mode: stat.mode & 0o777 }], type: 'file' }
+}
+
+function buildInputProjection(root: string, relative: string, locks: ReadonlyMap<string, LockedBusinessArtifact>) {
+  const { files, type } = buildInputFiles(dataPath(root, relative), relative)
+  const selected = new Map(files.map(entry => [entry.path, entry]))
+  for (const [path, lock] of locks) {
+    const direct = path === relative
+    if (!direct && !path.startsWith(relative + '/')) continue
+    if ((direct && type === 'directory') || (!direct && type === 'file')) {
+      throw new Error(`业务插件构建输入与锁定文件的路径类型冲突：${path}`)
+    }
+    const inline = selected.get(path)
+    if (inline && inline.sha256 !== lock.sha256) throw new Error(`业务插件构建输入的摘要与锁不符：${path}`)
+    selected.set(path, { path, type: 'file', sha256: lock.sha256, mode: 0o644 })
+  }
+  if (!selected.size) throw new Error(`业务插件构建输入不是非空普通文件集：${relative}`)
+  return selected.values()
+}
+
+function declaredInputs(root: string, paths: string[], locks: ReadonlyMap<string, LockedBusinessArtifact>): FileEntry[] {
   const entries = new Map<string, FileEntry>()
   for (const relative of paths) {
     assertAssetPath(relative)
     if (relative.split('/').some(part => part === '.hep/state' || part === 'lib')) throw new Error('业务插件构建输入不能包含生成文件或本地状态')
-    const file = dataPath(root, relative), stat = lstatSync(file)
-    const nested = stat.isDirectory() ? collectEntries(file).map(entry => ({ ...entry, path: `${relative}/${entry.path}` }))
-      : stat.isFile() ? [{ path: relative, type: 'file' as const, sha256: sha256File(file), mode: stat.mode & 0o777 }] : []
-    if (!nested.length || nested.some(entry => entry.type !== 'file')) throw new Error(`业务插件构建输入不是非空普通文件集：${relative}`)
-    for (const entry of nested) {
+    for (const entry of buildInputProjection(root, relative, locks)) {
       assertAssetPath(entry.path)
       // Git 快照只保留可执行位，打包与来源解包的 umask 不改变输入身份。
       entries.set(entry.path, { ...entry, mode: entry.mode! & 0o111 ? 0o755 : 0o644 })
@@ -64,6 +92,7 @@ function declaredInputs(root: string, paths: string[]): FileEntry[] {
 }
 
 export function businessBuilds(candidate: string): BusinessBuild[] {
+  const locks = readBusinessArtifactLocks(candidate)
   return globSync(businessPluginDirectory(candidate) + '/*/package.json', { cwd: candidate }).sort().flatMap(path => {
     const directory = posix.dirname(path), root = dataPath(candidate, directory)
     const pkg = JSON.parse(readFileSync(dataPath(candidate, path), 'utf8'))
@@ -77,9 +106,15 @@ export function businessBuilds(candidate: string): BusinessBuild[] {
     if (build.identity !== undefined && build.identity !== 'commit' && build.identity !== 'inputs') {
       throw new Error(`业务插件构建的 identity 必须是 commit 或 inputs：${directory}`)
     }
-    const entries = declaredInputs(root, inputs)
+    const prefix = directory + '/'
+    const packageLocks = new Map(locks.filter(lock => lock.path.startsWith(prefix)).map(lock => [lock.path.slice(prefix.length), lock]))
+    const entries = declaredInputs(root, inputs, packageLocks)
+    const lockedInputs = new Map(entries.flatMap(({ path }) => {
+      const lock = packageLocks.get(path)
+      return lock ? [[path, lock] as const] : []
+    }))
     const inputSha256 = build.identity === 'inputs' ? sha256Text(JSON.stringify(entries)) : undefined
-    return [{ directory, root, inputs: entries, inputSha256, outputs: [...outputs].sort() }]
+    return [{ directory, root, inputs: entries, lockedInputs, inputSha256, outputs: [...outputs].sort() }]
   })
 }
 
@@ -126,12 +161,19 @@ function publishBuild(target: string, staging: string, build: BusinessBuild, com
   }
 }
 
-function copyEntry(source: string, target: string, entry: FileEntry): void {
+function copyEntry(source: string, target: string, entry: FileEntry, sourceFile = dataPath(source, entry.path)): void {
   const destination = dataPath(target, entry.path)
   mkdirSync(dirname(destination), { recursive: true })
-  copyFileSync(dataPath(source, entry.path), destination)
+  copyFileSync(sourceFile, destination)
   chmodSync(destination, entry.mode!)
   if (sha256File(destination) !== entry.sha256) throw new Error(`业务插件构建文件在复制期间变化：${entry.path}`)
+}
+
+function lockedBuildInput(dataRoot: string, lock: LockedBusinessArtifact) {
+  if (inspectBusinessArtifact(lock.inline, lock)) return lock.inline
+  const source = businessArtifactObject(dataRoot, lock)
+  if (!inspectBusinessArtifact(source, lock)) throw new Error(`业务插件构建输入制品缺失：${lock.path}`)
+  return source
 }
 
 function buildEnvironments(home: string, source: NodeJS.ProcessEnv, offline: boolean) {
@@ -166,7 +208,10 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   try {
     mkdirSync(temporary, { recursive: true, mode: 0o700 })
     if (!sameDirectoryMount(temporary, dirname(target))) throw new Error('业务构建产物与数据仓 .tmp 须在同一文件系统')
-    for (const entry of build.inputs) copyEntry(build.root, source, entry)
+    for (const entry of build.inputs) {
+      const lock = build.lockedInputs.get(entry.path)
+      copyEntry(build.root, source, entry, lock && lockedBuildInput(dataRoot, lock))
+    }
     mkdirSync(home, { mode: 0o700 })
     const identity = build.inputSha256 ? { HEP_BUSINESS_BUILD_INPUT_SHA256: build.inputSha256 } : { HEP_BUSINESS_BUILD_COMMIT: commit }
     const env = buildEnvironments(home, identity, offline)
@@ -354,7 +399,8 @@ export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string,
 }
 
 /** 检查全量介质中的生成文件，安装机不参与构建。 */
-export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Manifest) {
+export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Manifest,
+  verifiedArtifacts = inspectWorkspaceBusinessArtifacts(bundleRoot, manifest)) {
   const variantMedia = dataPath(bundleRoot, variantBuildMediaDirectory)
   const mediaEntries = manifest.files.filter(file => file.path.startsWith(`${variantBuildMediaDirectory}/`))
   if (!manifest.workspace?.repositories.some(repository => repository.name === 'business')) {
@@ -363,11 +409,13 @@ export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Man
   }
   const business = dataPath(bundleRoot, bundlePaths.business)
   const indexed = new Map(manifest.files.map(file => [file.path, file]))
+  const artifactDigests = new Map(verifiedArtifacts.artifacts.map(({ path, lock }) => [path, lock.sha256]))
   const builds = workspaceCandidates(business).flatMap(candidate => businessBuilds(dataPath(business, candidate)))
   const main = builds.map(build => {
     for (const input of build.inputs) {
-      const path = relative(bundleRoot, join(build.root, input.path)), entry = indexed.get(path)
-      if (entry?.type !== 'file' || entry.sha256 !== input.sha256) throw new Error(`安装介质的业务插件构建输入摘要不符：${path}`)
+      const file = join(build.root, input.path), path = relative(bundleRoot, file), entry = indexed.get(path)
+      const digest = entry?.type === 'file' ? entry.sha256 : artifactDigests.get(relative(business, file))
+      if (digest !== input.sha256) throw new Error(`安装介质的业务插件构建输入摘要不符：${path}`)
     }
     const files = build.outputs.map(output => {
       const path = relative(bundleRoot, join(build.root, output)), entry = indexed.get(path), file = dataPath(bundleRoot, path)

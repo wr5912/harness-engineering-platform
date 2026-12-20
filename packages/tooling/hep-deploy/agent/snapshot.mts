@@ -234,8 +234,8 @@ export function dependencyPackages(candidate: string, input: AgentPackageInput, 
 type RuntimeSource = ReturnType<typeof runtimeSource>
 type NativePaths = ReturnType<typeof standalonePathsForSource>
 
-function verifyStandaloneProfile(candidate: string, source: RuntimeSource, native: NativePaths) {
-  if (native) return nativeStandaloneProfile(candidate, native).runtimeReferences
+function verifyStandaloneProfile(candidate: string, source: RuntimeSource, native: NativePaths, artifacts: ReadonlyMap<string, BusinessArtifact>) {
+  if (native) return nativeStandaloneProfile(candidate, native, path => artifacts.get(path)?.sourcePath).runtimeReferences
   if (source.profile !== 'sdk' || !source.profile_manifest) return
   const profile = JSON.parse(readFileSync(join(source.repository_root, source.profile_manifest), 'utf8'))
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app']
@@ -320,7 +320,6 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   if (!source.preset_id) throw new Error('独立运行包需要 Harness 的 preset_id')
   const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const native = standalonePathsForSource(source)
-  const references = verifyStandaloneProfile(candidate, source, native)
   const git = source.source_commit ? { commit: source.source_commit, dirty: false }
     : gitState(source.business_repository, businessGitPathspec(businessIdentity(source.source_id)))
   const artifacts = new Map(businessArtifacts(candidate, input.assetRoot))
@@ -330,6 +329,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (artifacts.has(path)) throw new Error(`业务插件构建输出不能同时是锁定制品：${path}`)
     artifacts.set(path, file)
   }
+  const references = verifyStandaloneProfile(candidate, source, native, artifacts)
   const rootExclusions = businessAssetRootExclusions(source.variant_id)
   const entries = candidateEntries(candidate, artifacts, rootExclusions)
   const digest = entriesDigest(entries)
