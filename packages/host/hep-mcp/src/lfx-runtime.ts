@@ -18,6 +18,9 @@ import { lfxWorkflowCallbacks } from './lfx-workflow-callbacks.ts'
 import { callLfxSourceMetadata } from './lfx-source-catalog.ts'
 import { callLfxDiagnosticProposal } from './lfx-diagnostic-proposal.ts'
 
+/** 宿主核对的调用归属只由执行器传给 Python 运行，不进入扩展提供方合同。 */
+export type LfxWorkflowContext = WorkflowContext & { callerBinding?: string; nativeApprovalAt?: number }
+
 type ComponentBinding = { components: CompositionWorkflow['components']; paths: readonly RegExp[] }
 type ComponentBindingTree = { binding?: string; children: Record<string, ComponentBindingTree> }
 
@@ -156,7 +159,7 @@ async function lfxResult(response: IncomingMessage, bundle: LfxBundle, session: 
   throw new Error('LFX 未返回结构化输出')
 }
 
-async function execute(bundle: LfxBundle, input: any, config: any, context: WorkflowContext, invoke: Soc, childContracts?: ReadonlyMap<string, CompositionContract>) {
+async function execute(bundle: LfxBundle, input: any, config: any, context: LfxWorkflowContext, invoke: Soc, childContracts?: ReadonlyMap<string, CompositionContract>) {
   context.signal.throwIfAborted()
   const host = await lfxWorker.ensure(), flowId = randomUUID()
   const bindings = new Map<string, ComponentBinding>()
@@ -178,6 +181,7 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
       failure_details: true, batch_item_failure: true,
       validate_child_contracts: !!childContracts, child_cache_identity: !!childContracts, run_id: context.runId, node_root: context.nodeId,
       session_scoped: context.sessionScoped === true, caller_model: context.callerModel,
+      caller_binding: context.callerBinding, native_approval_at: context.nativeApprovalAt,
       callback: session.url, token: session.token }
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const call = request(host.url + '/api/v2/workflows', { method: 'POST', headers: { ...headers, 'x-hep-run': '1' }, signal: context.signal }, resolve)

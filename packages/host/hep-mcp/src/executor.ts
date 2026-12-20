@@ -22,8 +22,10 @@ import { workflowRuns } from '@harness-engineering-platform/hep-mcp/workflow-run
 import { background } from '@harness-engineering-platform/hep-context/background'
 import { mcpImplementationFiles } from '../contracts/implementation-files.ts'
 import { lfxDependencies } from './lfx-assets.ts'
+import type { LfxWorkflowContext } from './lfx-runtime.ts'
 import { compositionGroup } from '../contracts/composition-context.ts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
+import { businessRpcDigest } from '@harness-engineering-platform/hep-business-control/runtime-transport'
 import type { McpContractStore } from '@harness-engineering-platform/hep-persistence-postgres/mcp-contracts'
 import { contractDigest, type ContractCatalog, type ContractStatus } from '../contracts/contract-catalog.ts'
 import { resolveComposition } from './composition-version.ts'
@@ -606,12 +608,21 @@ function freezeWorkflow(invocation: Invocation) {
   return { frozenCatalog, frozenConfig, frozenRegistry, compositionId }
 }
 
-function bindWorkflowAuthority(invocation: Invocation, workflowContext: WorkflowRunContext, runs: ReturnType<typeof workflowRuns>,
+function bindWorkflowAuthority(invocation: Invocation, workflowContext: LfxWorkflowContext, runs: ReturnType<typeof workflowRuns>,
   compositionId: string, authority: ReturnType<typeof currentBusinessContext>, owner: string | undefined) {
   const { registry, assetRoot, authorization, validated } = invocation
   if (!owner || !authorization) return
   workflowContext.sessionScoped = true
   workflowContext.callerModel = authority?.callerModel
+  if (authority?.scope.runtimeGeneration) {
+    workflowContext.callerBinding = compositionExecutionDigest([owner, authority.subject.identitySource,
+      authority.scope.runtimeGeneration, authority.sourceDigest])
+    const approval = authority.nativeApproval
+    if (approval && approval.toolName === invocation.config.toolName
+      && approval.inputDigest === businessRpcDigest({ method: 'tools/call', params: validated })) {
+      workflowContext.nativeApprovalAt = approval.time
+    }
+  }
   if (typeof validated.run_id === 'string') {
     workflowContext.inputArtifact = (source, artifact, sourceRunId = validated.run_id) => {
       if (typeof sourceRunId !== 'string') throw new Error('缺少原运行标识')

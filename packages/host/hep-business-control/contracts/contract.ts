@@ -20,6 +20,7 @@ export interface ControlScope {
 export interface BusinessContext {
   requestId: string; subject: Subject; scope: ControlScope; sourceDigest: string; invocationId?: string
   callerModel?: string
+  nativeApproval?: { toolName: string; inputDigest: string; time: number }
   identity?: { evidence: IdentityEvidence; expiresAt: string }
 }
 export interface ResourceRef { kind: string; id: string }

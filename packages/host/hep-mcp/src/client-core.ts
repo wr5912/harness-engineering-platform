@@ -110,7 +110,7 @@ async function disposeMountedServers(servers: MountedServers) {
 type CurrentGroup = Parameters<GroupTransportRegistration>[2]
 type PublicPath = (path: string) => string
 type Warn = (message: string, error: unknown) => void
-type WithToolContext = (execution: any, task: (signal?: AbortSignal) => Promise<any>) => Promise<any>
+type WithToolContext = (execution: any, task: (signal?: AbortSignal) => Promise<any>, rawToolName?: string) => Promise<any>
 
 function warnFor(ctx: any): Warn {
   return (message, error) => {
@@ -299,7 +299,7 @@ function registerScopeTool(mount: ServerMount, scope: any, server: any, tool: an
       || update.expectedImplementationDigest === binding.expectedImplementationDigest) return reply
     fixed = refreshed
     return callManagedTool(active, tool.name, args, refreshed)
-  })
+  }, tool.name)
   scope.ctx.effect(() => {
     const unregister = scope.ctx.tools.register(createMcpToolDefinition(scope.ctx, {
       name: publicName, rawName: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema, outputSchema: tool.outputSchema, call,
@@ -485,7 +485,8 @@ function registerSdkPublishedRead(ctx: any, currentGroup: CurrentGroup,
 
 export function apply(ctx: any, config: any, registerTransport?: GroupTransportRegistration): void {
   const publicPath: PublicPath = path => ctx.webServer.publicPath?.(path) ?? path
-  const withToolContext: WithToolContext = (execution, task) => config.withToolContext ? config.withToolContext(execution, task) : task(execution?.signal)
+  const withToolContext: WithToolContext = (execution, task, rawToolName) => config.withToolContext
+    ? config.withToolContext(execution, task, rawToolName) : task(execution?.signal)
   const warn = warnFor(ctx)
   const registeredTools: RegistrationCounts = new Map()
   const bindings = createGroupBindings(ctx, config, publicPath, Boolean(registerTransport))

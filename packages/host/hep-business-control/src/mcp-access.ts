@@ -193,7 +193,7 @@ function groupAccess(ctx: Context, control: Authority,
         if (!context) return managementDispatch(assetRoot, scopedRun)
         const callerModel = assertion.requestDigest && method === 'tools/call' && assertion.requestDigest === businessRpcDigest(rpcRequest)
           ? context.callerModel : undefined
-        return withBusinessContext({ ...context, callerModel }, scopedRun)
+        return withBusinessContext({ ...context, callerModel, nativeApproval: undefined }, scopedRun)
       }
       if (!control.enabled()) throw new BusinessTransportError('registration', '业务接入已关闭')
       const scopedRun = () => withDraftInstance(assertion.binding, run)
@@ -206,19 +206,40 @@ function groupAccess(ctx: Context, control: Authority,
           context = control.acceptContext(assertion.context!)
           control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
         } catch { throw new BusinessTransportError('context', '业务 Session、身份或实例许可已失效') }
-        return withBusinessContext(context, scopedRun)
+        return withBusinessContext({ ...context, nativeApproval: method === 'tools/call' ? context.nativeApproval : undefined }, scopedRun)
       })
     },
   }
 }
 
-function toolInvocation(execution: any) {
+function toolInvocation(execution: any, rawToolName?: string) {
   const invocationId = execution.callId
-  const message = typeof invocationId === 'string' && execution.agent?.session?.snapshotEvents?.()
-    .findLast((event: any) => event.type === 'assistant/message' && event.data.message?.source?.kind === 'model'
+  const events = typeof invocationId === 'string' ? execution.agent?.session?.snapshotEvents?.() : undefined
+  const message = events?.findLast((event: any) => event.type === 'assistant/message' && event.data.message?.source?.kind === 'model'
       && event.data.message.content?.some((block: any) => block.type === 'tool-call' && block.id === invocationId))?.data.message
   const callerModel = message?.source?.model
-  return { invocationId, ...(validCallerModel(callerModel) ? { callerModel } : {}) }
+  const nativeApproval = rawToolName && execution.parent === undefined && events
+    ? invocationApproval(events, execution, rawToolName) : undefined
+  return { invocationId, nativeApproval, ...(validCallerModel(callerModel) ? { callerModel } : {}) }
+}
+
+function invocationApproval(events: readonly any[], execution: any, rawToolName: string) {
+  const boundary = events.findLastIndex(event => event.type === 'turn/start' || event.type === 'turn/end')
+  if (boundary < 0 || events[boundary].type !== 'turn/start') return
+  const turn = events.slice(boundary + 1)
+  const call = turn.findLast(event => event.type === 'tool/call'
+    && event.data.callId === execution.callId && event.data.name === execution.name)
+  if (!call) return
+  const asked = turn.findLast(event => event.type === 'approval/asked' && event.seq > call.seq
+    && event.data.callId === execution.callId && event.data.toolName === execution.name)
+  if (!asked) return
+  const decision = turn.findLast(event => event.type === 'approval/decided' && event.seq > asked.seq && event.data.id === asked.data.id)
+  if (decision?.data.outcome !== 'allowed-once' || !Number.isSafeInteger(decision.time)) return
+  const digest = (args: unknown) => businessRpcDigest({ method: 'tools/call', params: args })
+  try {
+    const inputDigest = digest(execution.arguments)
+    if (digest(JSON.parse(call.data.arguments)) === inputDigest) return { toolName: rawToolName, inputDigest, time: decision.time as number }
+  } catch { /* 原记录无法核对时，不携带批准。 */ }
 }
 
 function assertToolContextMatch(runtime: { isTrustedChildSession?(parent: string, child?: string): boolean } | undefined,
@@ -242,7 +263,7 @@ function toolAccess(ctx: Context, control: Authority, management?: McpManagement
       if (!peer && control.isManagement(current) && current?.subject.identitySource === 'platform-account') return run()
       return management.within(peer, run)
     },
-    withToolContext: async (execution: any, run: (signal?: AbortSignal) => Promise<any>) => {
+    withToolContext: async (execution: any, run: (signal?: AbortSignal) => Promise<any>, rawToolName?: string) => {
       execution.signal?.throwIfAborted()
       const runtime = (ctx as any).get('businessRuntime')
       const unrestricted = Boolean(runtime?.binding && control.isUnrestrictedInstance(runtime.binding))
@@ -250,7 +271,7 @@ function toolAccess(ctx: Context, control: Authority, management?: McpManagement
       let context: BusinessContext | undefined
       try { context = typeof sessionId === 'string' ? control.contextForSession(sessionId) : undefined }
       catch (error) { if (!unrestricted) throw error }
-      const invocation = toolInvocation(execution)
+      const invocation = toolInvocation(execution, unrestricted ? undefined : rawToolName)
       if (unrestricted) {
         return context ? withBusinessContext({ ...context, ...invocation }, () => run(execution.signal)) : run(execution.signal)
       }
