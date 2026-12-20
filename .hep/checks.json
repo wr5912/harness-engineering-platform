@@ -47,6 +47,7 @@
       "scripts/check/plugin-sources.test.mts",
       "scripts/check/quality-dependencies.test.mts",
       "scripts/check/quality-baseline.test.mts",
+      "scripts/check/quality-build-artifact.test.mts",
       "scripts/check/standard-runtime.test.mts",
       "scripts/check/distribute.test.mts",
       "scripts/check/language-boundary.test.mts",
