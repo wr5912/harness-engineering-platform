@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, unlinkSync, type BigIntStats } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { managedRuntimeFileRoot } from './instance-assets.ts'
-import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { setRuntimeMountDirectoryMode, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { platformServiceRoot, resolveWorkspaceLocation } from '../../../host/hep-context/contracts/paths.ts'
 import { sameProfileFile, withProfileLock } from '../../../host/hep-context/contracts/profile-files.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
@@ -14,9 +14,10 @@ import { readManagedInstanceTarget } from './managed-instance-target.mts'
 import { managedUnloadTiming, unloadRegisteredManagedInstance } from './managed-instance-unload.mts'
 import { selectManagedHome } from './managed-launch-workspace.mts'
 import { planNativeMcpPatch } from './native-mcp-home-patch.mts'
-import { projectNativeMcpSeedText } from './native-mcp-seed.mts'
+import { projectNativeMcpSeedText, webProfileSeedPath } from './native-mcp-seed.mts'
 
-export type NativeMcpHomeInput = { repository: string; name: string; sourceRef?: string; sourceProfile?: string; sourceId?: string }
+export type NativeMcpHomeInput = { repository: string; name: string; sourceRef?: string; sourceProfile?: string;
+  sourceProfileSeed?: string; sourceId?: string }
 type Snapshot = { bytes: Buffer; info: BigIntStats }
 type WorkerRequest = NativeMcpHomeInput & { expectedDigest?: string; descriptor: number }
 type Target = ReturnType<typeof readManagedInstanceTarget>
@@ -68,7 +69,7 @@ function seedForInput(input: NativeMcpHomeInput) {
   }
   const profile = dirname(input.sourceProfile)
   assertDirectory(profile, '固定来源 seed 的 Profile 目录必须为实体目录')
-  const path = join(profile, 'web-profile.seed.patch.yml')
+  const path = webProfileSeedPath(input.sourceProfile, input.sourceProfileSeed)
   const snapshot = boundedRead(path, profileLimit, false)
   const text = safeDecode(snapshot.bytes, '固定来源 seed 无法解析')
   return { path, text: projectNativeMcpSeedText(text, input.repository) ?? text, digest: sha256(snapshot.bytes) }
@@ -186,8 +187,9 @@ export function prepareNativeMcpHomeTransaction(program: string, input: NativeMc
   return { receipt: plan.receipt, apply, rollback }
 }
 
-export function publishNativeProfileSeed(input: { profile: string; target: string; repository: string; uid: number; gid: number }) {
-  const sourceDirectory = dirname(input.profile), source = join(sourceDirectory, 'web-profile.seed.patch.yml')
+export function publishNativeProfileSeed(input: { profile: string; sourceProfileSeed?: string; target: string;
+  repository: string; uid: number; gid: number }) {
+  const sourceDirectory = dirname(input.profile), source = webProfileSeedPath(input.profile, input.sourceProfileSeed)
   const present = lstatSync(source, { throwIfNoEntry: false })
   if (!present?.isFile() || present.size > profileLimit) return sourceDirectory
   const snapshot = boundedRead(source, profileLimit, true)
@@ -196,10 +198,10 @@ export function publishNativeProfileSeed(input: { profile: string; target: strin
   assertDirectory(input.target, '原生 Web Profile 投影目录必须为实体目录')
   const directory = join(input.target, 'profile-seed')
   mkdirSync(directory, { recursive: true, mode: 0o755 })
-  assertDirectory(directory, '原生 Web Profile 投影目录必须为实体目录')
+  setRuntimeMountDirectoryMode(directory)
   const owner = process.geteuid?.() === 0 ? { uid: input.uid, gid: input.gid } : undefined
   const manifest = snapshotIfPresent(join(sourceDirectory, 'web-profile.package.json'), profileLimit)
-  writeMigrationFile(input.repository, join(directory, 'web-profile.seed.patch.yml'), projected, 0o600, false, undefined, owner)
+  writeMigrationFile(input.repository, join(directory, basename(source)), projected, 0o600, false, undefined, owner)
   if (manifest) writeMigrationFile(input.repository, join(directory, 'web-profile.package.json'), manifest.bytes, 0o600, false, undefined, owner)
   return directory
 }

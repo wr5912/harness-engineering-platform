@@ -26,11 +26,12 @@ import { prepareManagedMount } from './managed-artifacts.mts'
 import { renderManagedCompose } from './managed-compose.mts'
 import { acquireManagedInstanceLock, withManagedLaunchLocks } from './managed-instance-host-lock.mts'
 import { launchAssetDependencies } from './managed-launch-dependencies.mts'
-import { managedPatchSource, normalizeHomeOwner } from './managed-launch-assembly.mts'
+import { managedPatchSource, nativeMcpRuntimeMount, normalizeHomeOwner } from './managed-launch-assembly.mts'
 import { prepareManagedLaunchPresets } from './managed-launch-presets.mts'
 import { retireManagedLaunchTemporary, validateAnalysisWorkspace } from './managed-launch-workspace.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
 import { projectMcpFixture, renderMcpFixtureCompose } from './mcp-fixture.mts'
+import { publishNativeProfileSeed } from './native-mcp-home.mts'
 import { projectManagedPatch, projectProfile, projectProfileBundles } from './profile-compat.mts'
 import { analysisModelPolicy, assertDirectModelAvailable, assertModelPolicyCurrent, modelPolicyPatch, modelPolicySummary, readModelPolicy, requiredEnvNames, sourceOptionalEnvNames } from './run-record-policy.mts'
 import { runsRoot } from './run-record.mts'
@@ -216,19 +217,6 @@ function makeSecret(repo: string, path: string, value: string, user: ReturnType<
   if (process.getuid?.() === 0) chownSync(path, user.uid, user.gid)
 }
 
-function evaluationProfileSeed(repo: string, profile: string, generated: string, nativeSeed: string | undefined, useLegacy: boolean) {
-  const original = dirname(nativeSeed ?? profile)
-  if (!useLegacy) return original
-  const source = join(original, 'web-profile.seed.patch.yml')
-  const compatible = existsSync(source) ? node('native-mcp-seed.mts', [source, repo]) : ''
-  if (!compatible) return original
-  const seed = join(generated, 'profile-seed')
-  mkdirSync(seed, { mode: 0o755 })
-  atomicWrite(repo, join(seed, 'web-profile.seed.patch.yml'), compatible, 0o644)
-  atomicWrite(repo, join(seed, 'web-profile.package.json'), readFileSync(profile), 0o644)
-  return seed
-}
-
 function nativeProfile(repo: string, contract: Json, directory: string, analysis: string | undefined, business: boolean) {
   const generated = managedRuntimeFileRoot(directory, contract.harness_schema_version)
   const profile = analysis ? fallbackProfile : contract.profile_manifest
@@ -241,8 +229,8 @@ function nativeProfile(repo: string, contract: Json, directory: string, analysis
   const managedPatch = unavailable.length && sourcePatch ? disableUnavailablePlugins(projectedPatch ?? sourcePatch, contract.patch,
     join(generated, 'profile-compat/managed-availability.patch.yml'), unavailable, repo) : projectedPatch === sourcePatch ? undefined : projectedPatch
   const modules = analysis ? undefined : projectProfileBundles(webProfile, join(generated, 'profile-compat/modules'), contract.native_home?.bundle).directory
-  const seed = evaluationProfileSeed(repo, profile, generated, analysis ? undefined : contract.native_home?.profile_seed,
-    !analysis && !business && !contract.native_home)
+  const seed = analysis || business ? dirname(profile) : publishNativeProfileSeed({ profile,
+    sourceProfileSeed: contract.native_home?.profile_seed, target: generated, repository: repo, ...owner() })
   return { original: profile, profile: projected, webProfile, managedPatch, modules, seed }
 }
 
@@ -359,7 +347,7 @@ function prepareSubjectSource(repo: string, contract: Json, policy: Json, image:
   if (original !== contract.managed) contract.managed_source = original
   contract.optional_managed_plugins = managedPluginDependencies(contract, image.image_id)
   if (!businessFile) {
-    const manager = profileManager(contract.profile_manifest)
+    const manager = profileManager(contract.profile_manifest, contract.native_home?.profile_seed)
     if (manager === 'native') {
       if (image.role === 'managed') throw new Error('原生 MCP 分组要求 standalone Runtime 镜像')
       contract.native_mcp = true
@@ -517,11 +505,7 @@ async function startConfiguredInstance(repo: string, registry: InstanceRegistry,
 
 function privateRuntimeMounts(repo: string, contract: Json, analysis?: string) {
   const mounts = analysis ? [] : JSON.parse(node('harness-runtime.mts', ['--private-files', repo, contract.experiment_id]))
-  if (!contract.native_mcp) return mounts
-  const source = join(plugin, 'native-mcp')
-  if (!lstatSync(source, { throwIfNoEntry: false })?.isDirectory() || !['index.mjs', 'client.js', 'package.json']
-    .every(file => lstatSync(join(source, file), { throwIfNoEntry: false })?.isFile())) throw new Error('原生 MCP 入口尚未构建')
-  return [...mounts, { source, target: '/opt/harness-native-mcp' }]
+  return contract.native_mcp ? [...mounts, nativeMcpRuntimeMount()] : mounts
 }
 
 function prepareEvaluationDirectory(repo: string, name: string, directory: string, contract: Json, analysis?: string) {
@@ -564,9 +548,9 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   writeJson(repo, join(directory, ownerFile), { schema_version: '1.0', name, project, workspace_id: workspace, asset_root: repo,
     instance_id: instanceId, ...(analysis ? { analysis_workspace: analysis } : {}),
     ...(layout ? { harness_schema_version: contract.harness_schema_version } : {}) })
-  const temporary = layout && allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')))
+  const temporary = layout && allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')),
+    'workspace', undefined, user)
   try {
-    if (temporary) makeUserDirectory(temporary.path, user)
     return await launchPreparedEvaluation(repo, registry, directory, contract, policy, image, {
       ...launch, user, workspace, home, base, containerName, preset, environment, name, project, port,
       projectWorkspace: layout?.projectWorkspace, temporary: temporary?.path,

@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
 import { createBusinessRepository } from '../../../../tests/support/business-workspace.mjs'
+import { profileManager } from './evaluation-execution-plugins.mts'
 import { legacyMcpEntry, nativeMcpEntry, planNativeMcpPatch } from './native-mcp-home-patch.mts'
 
 const tool = fileURLToPath(new URL('./native-mcp-home.mts', import.meta.url))
@@ -84,6 +85,20 @@ async function worker(t, f, expectedDigest) {
     return { child, finished, exchange, prepared }
   } finally { closeSync(lock) }
 }
+
+test('新版原生 Profile 装配和旧 HOME 迁移读取同一固定 cordis.patch.yml', t => {
+  const original = profileText(legacyMcpEntry, oldConnections), f = fixture(t, original)
+  const sourceProfileSeed = join(dirname(f.seed), 'cordis.patch.yml')
+  const approved = profileText(nativeMcpEntry, newConnections)
+  writeFileSync(sourceProfileSeed, approved)
+  assert.equal(profileManager(f.input.sourceProfile, sourceProfileSeed), 'native')
+  const { ok, value } = f.preview({ sourceProfileSeed })
+  assert.equal(ok, true)
+  assert.equal(value.seed_digest, digest(approved))
+  assert.deepEqual(value.source_ids, ['first', 'second'])
+  assert.equal(readFileSync(f.patch, 'utf8'), original)
+  assert.equal(existsSync(f.seed), false)
+})
 
 test('固定来源迁移保留非目标字节、原工具范围与同类 OpenAPI 秘密', t => {
   const original = profileText(legacyMcpEntry, oldConnections), f = fixture(t, original)

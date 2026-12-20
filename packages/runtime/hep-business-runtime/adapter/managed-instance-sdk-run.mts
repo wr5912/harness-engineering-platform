@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { chownSync, existsSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
@@ -67,12 +67,17 @@ async function handOffSdk(launch: string, values: NodeJS.ProcessEnv, signal: Abo
   } finally { signal.removeEventListener('abort', forward) }
 }
 
-async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<typeof sdkArguments>>, signal: AbortSignal) {
-  checkpoint(signal)
+function resolveSdkSource(root: string, options: NonNullable<ReturnType<typeof sdkArguments>>) {
   const source = resolveSource(options.source, { repo: root })
   if (source.variant_id && !source.source_ref) throw new Error('变体实例须使用已冻结的 Git 提交')
   if (source.profile !== 'sdk') throw new Error('sdk-run 仅接受声明 profile: sdk 的版本')
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(options.name)) throw new Error('实例名必须是小写 kebab-case')
+  return source
+}
+
+async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<typeof sdkArguments>>, signal: AbortSignal) {
+  checkpoint(signal)
+  const source = resolveSdkSource(root, options)
   const input = readHostSdkInput(options.input)
   const operationId = process.env.HARNESS_SDK_OPERATION_ID || randomBytes(16).toString('hex')
   const channel = readManagedSdkControl(root, options.name, operationId, process.env.HARNESS_SDK_CONTROL_FILE)
@@ -102,8 +107,7 @@ async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<ty
       if (!contract.project_workspace_host) throw new Error('原生 SDK 缺少持久任务工作区')
       hostTemporary = allocateCommandScratch(controlRoot, root)
       const workspace = relative(controlRoot, contract.project_workspace_host)
-      taskTemporary = allocateTaskTemporaryDirectory(controlRoot, workspace + '/.tmp', 'workspace', process.pid)
-      if (process.geteuid?.() === 0) chownSync(taskTemporary.path, 1000, 1000)
+      taskTemporary = allocateTaskTemporaryDirectory(controlRoot, workspace + '/.tmp', 'workspace', process.pid, { uid: 1000, gid: 1000 })
     }
     const privateDirectory = hostTemporary?.path
     const launch = privateDirectory ? assertTemporaryFile(controlRoot, relative(controlRoot, join(privateDirectory, 'sdk-launch.json')))

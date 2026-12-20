@@ -10,7 +10,7 @@ import { candidateDigest } from '../../packages/host/hep-assets/contracts/candid
 const program = fileURLToPath(new URL('../../', import.meta.url))
 const write = (file, content) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content) }
 
-export function isolateBusinessEnvironment(test) {
+export function isolateBusinessEnvironment(test, { workspaceDependencies = false } = {}) {
   const activated = { ...process.env }
   const environments = new WeakMap()
   test.beforeEach(t => {
@@ -24,7 +24,7 @@ export function isolateBusinessEnvironment(test) {
     // 运行源码与本次测试共用，安装配置和 PostgreSQL 登记只能来自测试私有根。
     const privateProgram = join(home, 'program')
     mkdirSync(privateProgram)
-    prepareResilienceProgram(privateProgram, program)
+    prepareResilienceProgram(privateProgram, program, { workspaceDependencies })
     process.env.HARNESS_PROGRAM_ROOT = privateProgram
   })
   test.afterEach(t => {

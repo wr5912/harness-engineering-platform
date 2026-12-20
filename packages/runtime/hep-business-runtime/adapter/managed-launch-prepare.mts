@@ -53,7 +53,8 @@ function nativeHomePlan(program: string, dataRoot: string, name: string, contrac
   options: ManagedLaunchPrepareOptions, analysis: string | null) {
   const business = options.business_control, expected = options.expected_native_mcp_home_digest
   const saved = Boolean(current?.manifest.native_mcp)
-  const requested = Boolean(!analysis && !business && profileManager(contract.profile_manifest) === 'native')
+  const sourceProfileSeed = contract.native_home?.profile_seed
+  const requested = Boolean(!analysis && !business && profileManager(contract.profile_manifest, sourceProfileSeed) === 'native')
   if (!requested && !saved) {
     if (expected) throw new Error('当前实例没有待提交的原生 MCP HOME 事务，请重新预览')
     return
@@ -65,7 +66,8 @@ function nativeHomePlan(program: string, dataRoot: string, name: string, contrac
     return
   }
   if (!options.replace) throw new Error('更换原生 MCP 入口须明确使用 --replace 保留已有 HOME')
-  const request = { repository: dataRoot, name, sourceRef: contract.source_ref, sourceProfile: contract.profile_manifest, sourceId: contract.source_id }
+  const request = { repository: dataRoot, name, sourceRef: contract.source_ref, sourceProfile: contract.profile_manifest,
+    sourceProfileSeed, sourceId: contract.source_id }
   const receipt = previewNativeMcpHome(program, request)
   if (receipt.source_ids.length && !options.dry_run && !expected) throw new Error('迁移旧 OpenAPI 连接须先预览，再提供 --expected-native-mcp-home-digest')
   if (expected && expected !== receipt.digest) throw new Error('原生 MCP HOME 事务摘要已变化，请重新预览切换')

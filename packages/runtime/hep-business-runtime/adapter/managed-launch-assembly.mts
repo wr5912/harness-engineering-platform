@@ -136,7 +136,8 @@ export function prepareManagedWebProfile(request: ProfileRequest) {
   }
   if (!preflight && home) prepareHome(home)
   const seedDirectory = !analysis && !contract.business_control && !preflight
-    ? publishNativeProfileSeed({ profile: original, target: generated, repository, ...homeOwner(home) }) : dirname(original)
+    ? publishNativeProfileSeed({ profile: original, sourceProfileSeed: contract.native_home?.profile_seed,
+      target: generated, repository, ...homeOwner(home) }) : dirname(original)
   if (!preflight) paths.runtime_profile_seed_directory = seedDirectory
   const bundleTarget = join(compat, 'modules')
   assertGeneratedDirectory(bundleTarget)
@@ -157,18 +158,20 @@ export function requireStandardRuntimeMounts(contract: JsonMap) {
 
 type Mount = { source: string; target: string; read_only?: boolean }
 
+export function nativeMcpRuntimeMount(): Mount {
+  const source = join(import.meta.dirname, '../../../tooling/hep-deploy/platform-support/plugin', nativeMcpArtifactDirectory)
+  const missing = !lstatSync(source, { throwIfNoEntry: false })?.isDirectory() ? source
+    : nativeMcpArtifactFiles.map(file => join(source, file)).find(file => !lstatSync(file, { throwIfNoEntry: false })?.isFile())
+  if (missing) throw new Error(`原生 MCP 入口尚未构建，缺少 ${missing}。请先运行 packages/tooling/hep-deploy/platform-support/hep platform prepare`)
+  return { source, target: '/opt/harness-native-mcp' }
+}
+
 export function managedLaunchMounts({ repository, contract, analysis, privateDirectory }: {
   repository: string; contract: JsonMap; analysis?: string | null; privateDirectory?: string
 }): Mount[] {
   requireStandardRuntimeMounts(contract)
   const mounts: Mount[] = []
-  if (contract.native_mcp) {
-    const native = join(import.meta.dirname, '../../../tooling/hep-deploy/platform-support/plugin', nativeMcpArtifactDirectory)
-    const missing = !lstatSync(native, { throwIfNoEntry: false })?.isDirectory() ? native
-      : nativeMcpArtifactFiles.map(file => join(native, file)).find(file => !lstatSync(file, { throwIfNoEntry: false })?.isFile())
-    if (missing) throw new Error(`原生 MCP 入口尚未构建，缺少 ${missing}。请先运行 packages/tooling/hep-deploy/platform-support/hep platform prepare`)
-    mounts.push({ source: native, target: '/opt/harness-native-mcp' })
-  }
+  if (contract.native_mcp) mounts.push(nativeMcpRuntimeMount())
   if (analysis || !contract.experiment_id || contract.business_control && privateDirectory && lstatSync(privateDirectory, { throwIfNoEntry: false })) {
     return mounts
   }
@@ -347,29 +350,34 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
   } finally { scratch.close() }
 }
 
+function prepareManagedNativeTask(program: string, { directory, repository, name, contract }: ManagedLaunchAssemblyInput) {
+  const origin = managedProjectOrigin(new InstanceRegistry(program, repository), directory, contract)
+  const seed = origin?.project_path ? assertCandidatePath(origin.candidate_source_root, origin.project_path, true) : undefined
+  const workspace = requirePlatformLayout(program, repository)
+  if (directory !== join(repository, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
+  const initialized = initInstanceWorkspace(workspace, name, { seed })
+  ensureDirectory(workspace, relative(workspace, managedRuntimeFileRoot(directory, contract.harness_schema_version)))
+  if (initialized.created && process.geteuid?.() === 0) normalizeHomeOwner(initialized.projectWorkspace)
+  const temporary = allocateTaskTemporaryDirectory(workspace, relative(workspace, join(initialized.projectWorkspace, '.tmp')),
+    'workspace', undefined, { uid: 1000, gid: 1000 })
+  return { origin, temporary }
+}
+
 export function materializeManagedInstance(program: string, input: ManagedLaunchAssemblyInput) {
   if (input.lanAccess && input.analysis) throw new Error('归因实例只允许监听 127.0.0.1，不能启用 --lan-access')
-  const { directory, repository, name, analysis } = input
+  const { directory, analysis, contract } = input
   const home = currentLaunchInput(program, input)
-  let origin: JsonMap | null | undefined
-  let temporary: ReturnType<typeof allocateTaskTemporaryDirectory> | undefined
-  if (!analysis && input.contract.harness_schema_version === '3.0') {
-    if (!home) throw new Error('请先迁移该托管实例的原生 HOME')
-    origin = managedProjectOrigin(new InstanceRegistry(program, repository), directory, input.contract)
-    const seed = origin?.project_path ? assertCandidatePath(origin.candidate_source_root, origin.project_path, true) : undefined
-    const workspace = requirePlatformLayout(program, repository)
-    if (directory !== join(repository, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
-    const initialized = initInstanceWorkspace(workspace, name, { seed })
-    ensureDirectory(workspace, relative(workspace, managedRuntimeFileRoot(directory, input.contract.harness_schema_version)))
-    if (initialized.created && process.geteuid?.() === 0) normalizeHomeOwner(initialized.projectWorkspace)
-    temporary = allocateTaskTemporaryDirectory(workspace, relative(workspace, join(initialized.projectWorkspace, '.tmp')))
-  } else mkdirSync(directory, { recursive: true })
+  if (analysis || contract.harness_schema_version !== '3.0') {
+    mkdirSync(directory, { recursive: true })
+    return publishLaunch(program, input, home)
+  }
+  if (!home) throw new Error('请先迁移该托管实例的原生 HOME')
+  const { origin, temporary } = prepareManagedNativeTask(program, input)
   try {
-    if (temporary && process.geteuid?.() === 0) normalizeHomeOwner(temporary.path)
-    const launchInput = temporary ? { ...input, contract: { ...input.contract, runtime_temporary_directory: temporary.path } } : input
+    const launchInput = { ...input, contract: { ...contract, runtime_temporary_directory: temporary.path } }
     return publishLaunch(program, launchInput, home, origin)
   } catch (error) {
-    temporary?.close()
+    temporary.close()
     throw error
   }
 }

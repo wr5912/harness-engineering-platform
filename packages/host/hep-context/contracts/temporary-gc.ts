@@ -1,10 +1,11 @@
 import { spawnSync, execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync,
+import { chownSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
-  gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, workspaceDirectoryLayout } from './directory-layout.ts'
+  gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, withPhysicalDirectory,
+  workspaceDirectoryLayout } from './directory-layout.ts'
 import { mountId, sameDirectoryMount } from './paths.ts'
 
 type DirectoryIdentity = { device: number; inode: number; createdAt: number }
@@ -630,12 +631,24 @@ export function releaseCommandScratchReference(root: string, path: string, refer
   }, true)
 }
 
-export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace', pid?: number) {
+export function allocateTaskTemporaryDirectory(root: string, parent: string, layout = 'workspace', pid?: number,
+  owner?: { uid: number; gid: number }) {
   const relative = parent + '/' + randomUUID()
   const path = allocateTracked(root, relative, layout, pid === undefined ? undefined : commandLease(pid))
-  return {
+  const temporary = {
     path,
     close() { trackGcDirectory(root, relative, { layout, state: 'terminal', references: [] }) },
+  }
+  if (!owner || process.geteuid?.() !== 0) return temporary
+  try {
+    // 容器既能从 /tmp 访问租约，也能从任务工作区的原生 .tmp 路径进入。
+    for (const directory of [dirname(path), path]) {
+      withPhysicalDirectory(directory, anchor => chownSync(anchor, owner.uid, owner.gid))
+    }
+    return temporary
+  } catch (error) {
+    temporary.close()
+    throw error
   }
 }
 

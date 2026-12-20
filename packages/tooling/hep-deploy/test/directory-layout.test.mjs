@@ -653,7 +653,12 @@ test('托管任务在数据仓登记暂存，回执失败后回收本次空目�
   assert.deepEqual(readdirSync(join(root, parent)), [])
   unlinkSync(staging)
 
-  const temporary = allocateTaskTemporaryDirectory(root, parent)
+  const owner = process.geteuid() === 0 ? { uid: 1000, gid: 1000 } : { uid: process.geteuid(), gid: process.getegid() }
+  const temporary = allocateTaskTemporaryDirectory(root, parent, 'workspace', undefined, owner)
+  for (const directory of [join(root, parent), temporary.path]) {
+    const { uid, gid, mode } = statSync(directory)
+    assert.deepEqual({ uid, gid, mode: mode & 0o777 }, { ...owner, mode: 0o700 })
+  }
   const path = relative(root, temporary.path)
   const active = inspectTemporaryRegistration(root, path)
   assert.equal(active.kind, 'agent')

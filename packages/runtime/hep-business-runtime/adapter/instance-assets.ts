@@ -104,9 +104,8 @@ function businessRuntimeFiles(manifest: RecordValue, plugin: string, files: Asse
 }
 
 function hostNativeMcpFiles(plugin: string, files: AssetFile[], cache?: AssetFileCache) {
-  const declaration = resolve(plugin, '../../packages/host/hep-mcp/contracts/native-manager-artifact.ts')
   const artifact: typeof import('../../../host/hep-mcp/contracts/native-manager-artifact.ts') =
-    createRequire(declaration)(declaration)
+    createRequire(import.meta.url)('../../../host/hep-mcp/contracts/native-manager-artifact.ts')
   const directory = join(plugin, artifact.nativeMcpArtifactDirectory)
   for (const file of artifact.nativeMcpArtifactFiles) {
     const host = join(directory, file)

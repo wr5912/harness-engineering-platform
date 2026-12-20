@@ -1,10 +1,10 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { execute } from './instance-execution.mts'
 import { managedMcpDeclarations } from './managed-mcp-seed.mts'
-import { nativePatchSchema } from './native-mcp-seed.mts'
+import { nativePatchSchema, webProfileSeedPath } from './native-mcp-seed.mts'
 import { realFileBelow, strictJson } from './source-contract.mts'
 
 const adapter = import.meta.dirname
@@ -13,9 +13,9 @@ const nativeEntry = 'file:///opt/harness-native-mcp/index.mjs'
 const legacyEntry = 'file:///opt/dsh-managed/mcp-manager/index.mjs'
 type Json = Record<string, any>
 
-export function profileManager(profileManifest?: string | null) {
+export function profileManager(profileManifest?: string | null, sourceProfileSeed?: string | null) {
   if (!profileManifest) return null
-  const seed = join(dirname(profileManifest), 'web-profile.seed.patch.yml')
+  const seed = webProfileSeedPath(profileManifest, sourceProfileSeed)
   if (!existsSync(seed)) return null
   const text = readFileSync(seed, 'utf8')
   if (!text.includes(nativeEntry) && !text.includes(legacyEntry)) return null
@@ -118,13 +118,13 @@ export function verifyLegacyMcpClosure(contract: Json, image: string) {
 
 export function verifySelectedLegacyMcp(contract: Json, image: string) {
   if (contract.source_kind === 'business' && /^git:[a-f0-9]{40}$/.test(contract.source_ref ?? '')
-    && profileManager(contract.profile_manifest) === 'legacy') verifyLegacyMcpClosure(contract, image)
+    && profileManager(contract.profile_manifest, contract.native_home?.profile_seed) === 'legacy') verifyLegacyMcpClosure(contract, image)
 }
 
 if (import.meta.main) {
   try {
-    const { action, contract, image, options, profile } = JSON.parse(readFileSync(0, 'utf8'))
-    if (action === 'profile') console.log(JSON.stringify(profileManager(profile)))
+    const { action, contract, image, options, profile, sourceProfileSeed } = JSON.parse(readFileSync(0, 'utf8'))
+    if (action === 'profile') console.log(JSON.stringify(profileManager(profile, sourceProfileSeed)))
     else if (action === 'legacy-image') verifySelectedLegacyMcp(contract, image)
     else console.log(JSON.stringify(managedPluginDependencies(contract, image, options)))
   } catch (error) {

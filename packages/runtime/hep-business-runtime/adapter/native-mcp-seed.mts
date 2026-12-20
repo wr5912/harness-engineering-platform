@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { platformGroupUrl } from '../../../host/hep-mcp/contracts/platform-links.ts'
 import { runningPlatformEntry } from '../../../host/hep-context/contracts/platform-entry.ts'
@@ -8,6 +9,12 @@ import { managedMcpDeclarations } from './managed-mcp-seed.mts'
 
 type Yaml = typeof import('js-yaml')
 type Server = { id: string; url?: string; enabled?: boolean }
+
+export function webProfileSeedPath(profile: string, sourceProfileSeed?: string | null) {
+  const directory = dirname(profile)
+  if (sourceProfileSeed && dirname(sourceProfileSeed) !== directory) throw new Error('原生 Profile 种子须属于同一来源目录')
+  return sourceProfileSeed ?? join(directory, 'web-profile.seed.patch.yml')
+}
 
 class Expression { text: string; constructor(text: string) { this.text = text } }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,16 +8,7 @@ import { test } from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
 import { EvaluationRuntime } from './evaluation-execution-runtime.mts'
 
-isolateBusinessEnvironment(test)
-test.beforeEach(() => {
-  const plugin = join(process.env.HARNESS_PROGRAM_ROOT, 'packages/tooling/hep-deploy/platform-support/plugin')
-  mkdirSync(plugin, { recursive: true })
-  const dependencies = fileURLToPath(new URL('../../../tooling/hep-deploy/platform-support/plugin/node_modules', import.meta.url))
-  symlinkSync(dependencies, join(plugin, 'node_modules'), 'dir')
-  const adapter = join(process.env.HARNESS_PROGRAM_ROOT, 'packages/runtime/hep-business-runtime/adapter')
-  mkdirSync(adapter, { recursive: true })
-  copyFileSync(new URL('./source.lock.json', import.meta.url), join(adapter, 'source.lock.json'))
-})
+isolateBusinessEnvironment(test, { workspaceDependencies: true })
 
 test('评测从所属 .tmp 发布已完成用例和中断前的部分证据', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'evaluation-publication-'))
