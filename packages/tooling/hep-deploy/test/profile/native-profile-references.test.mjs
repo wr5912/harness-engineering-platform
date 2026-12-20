@@ -3,14 +3,13 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { appliedPlatformPath, readAppliedPlatform } from '../../../../host/hep-context/contracts/applied-platform.ts'
-import { pluginCatalogSourcePath } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { migrateNativeProfileReferences, migrateProfileSource } from '../../native-profile-references.mts'
-import { prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
 
 const entry = fileURLToPath(new URL('../../native-profile-references.mts', import.meta.url))
 const programSource = fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -126,25 +125,26 @@ const localKey = 'LOCAL_LLM_API_KEY', xiaomiKey = 'XIAOMI_TOKEN_PLAN_CN_API_KEY'
 const localReference = modelReference('local-qwen', localKey), xiaomiReference = modelReference('xiaomi-token-plan-cn', xiaomiKey)
 const nativeProviderSource = '- id: llm-pi-ai\n  config:\n    providers:\n'
 
-function modelLauncher(t, { versioned = false, applied = false } = {}) {
-  const { root, directory, patch } = profile(t, 'manager-home/profiles/harness-platform')
-  const program = join(root, 'program with spaces'), cwd = join(root, 'unrelated cwd'), bin = join(root, 'bin')
-  const data = join(root, 'manager-workspace', 'data with spaces'), home = join(root, 'manager-home')
+function modelLauncher(t, { applied = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'zz-test-native-profile-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { program, data, home, managerWorkspace } = initializeTestWorkspace(join(root, 'workspace with spaces'), { split: true })
+  const directory = join(home, 'profiles/harness-platform'), patch = join(directory, 'cordis.patch.yml')
+  const cwd = join(root, 'unrelated cwd'), bin = join(root, 'bin')
   const trace = join(root, 'dsh-start.jsonl'), pnpmTrace = join(root, 'pnpm.jsonl')
   prepareResilienceProgram(program)
   const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), web = join(program, 'apps/web/dsh-adapter')
   for (const path of [plugin, web]) rmSync(path)
   rmSync(lfxRuntimeDirectory(program), { recursive: true })
-  for (const path of [cwd, bin, join(data, 'config'), join(dirname(data), 'business-agents'), plugin, join(web, 'lib')]) {
+  for (const path of [cwd, bin, directory, join(data, 'config'), plugin, join(web, 'lib')]) {
     mkdirSync(path, { recursive: true })
   }
   const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value))
-  const version = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'))).cli_version
+  const { cli_version: version, package_manager: packageManager } = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json')))
   writeJson(join(data, 'workspace.json'), { schemaVersion: 1, id: 'workspace-profile-references', legacyRoots: [] })
   writeJson(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
-  writeJson(join(data, 'config/assistant-workspace.json'), { workspaceRoot: '..', defaultRepositoryId: 'manager-workspace' })
+  writeJson(join(data, 'config/assistant-workspace.json'), { workspaceRoot: '../manager-workspace', defaultRepositoryId: 'manager-workspace' })
   writeJson(join(plugin, 'package.json'), { peerDependencies: { '@deepseek-ai/dsh-client-connection': version } })
-  writeJson(join(program, pluginCatalogSourcePath), { nodes: [], packages: {} })
   writeFileSync(join(plugin, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   writeFileSync(join(web, 'lib/platform-webserver.mjs'), 'export default class FixtureWebServer {}\n')
   symlinkSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(plugin, 'node_modules'), 'dir')
@@ -152,11 +152,9 @@ function modelLauncher(t, { versioned = false, applied = false } = {}) {
     mkdirSync(join(program, '.hep/state'), { recursive: true })
     writeJson(join(program, '.hep/state/installation.json'), { workspace: { repositories: [] }, data: { commit: 'fixture' } })
   }
-  if (versioned) {
-    mkdirSync(join(home, '.git'))
-    for (const name of ['package.json', 'pnpm-workspace.yaml']) copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/profile', name), join(directory, name))
-    writeFileSync(join(directory, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
-  }
+  for (const name of ['package.json', 'pnpm-workspace.yaml']) copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/profile', name), join(directory, name))
+  writeFileSync(join(directory, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
+  writeFileSync(patch, source)
   const dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm')
   writeFileSync(dsh, `#!${process.execPath}
 const { appendFileSync } = require('node:fs')
@@ -167,10 +165,11 @@ else appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ args, cwd: proces
   writeFileSync(pnpm, `#!${process.execPath}
 const { appendFileSync } = require('node:fs')
 const args = process.argv.slice(2).join(' ')
+if (args === '--version') { console.log(${JSON.stringify(packageManager.split('@').at(-1))}); process.exit(0) }
 if (!['install --frozen-lockfile', 'install --no-frozen-lockfile', 'run build'].includes(args)) process.exit(92)
 appendFileSync(${JSON.stringify(pnpmTrace)}, args + '\\n')
 `, { mode: 0o700 })
-  const env = { HOME: join(root, 'user'), PATH: bin, HEP_ROOT: program, HEP_DATA_ROOT: data,
+  const env = { HOME: join(root, 'user'), PATH: `${bin}:/usr/bin:/bin`, HEP_ROOT: program, HEP_DATA_ROOT: data,
     HEP_NODE: process.execPath, HEP_DSH: dsh, HEP_PNPM: pnpm, HARNESS_MANAGER_DSH_HOME: home }
   const run = (file, ...args) => spawnSync(process.execPath, [join(program, file), ...args], { cwd, env, encoding: 'utf8', timeout: 15_000 })
   const prepare = (...args) => run('packages/tooling/hep-deploy/profile/prepare.mts', 'prepare', ...args)
@@ -179,7 +178,7 @@ appendFileSync(${JSON.stringify(pnpmTrace)}, args + '\\n')
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
   assert.equal(Boolean(readAppliedPlatform(program, data)), applied)
   const sites = applied ? appliedPlatformPath(program) : join(data, 'config/sites.json')
-  return { root, patch, directory, trace, pnpmTrace, prepare, start, sites, managerRoot: dirname(data) }
+  return { root, patch, directory, trace, pnpmTrace, prepare, start, sites, managerRoot: managerWorkspace }
 }
 
 async function localPort() {
@@ -214,7 +213,7 @@ function assertLaunches(f, port, count) {
 
 for (const action of ['prepare', 'prebuilt', 'start', 'applied-start']) {
   test(`原生模型引用迁移保留用户 Patch [${action}]`, async t => {
-    const f = modelLauncher(t, { versioned: true, applied: action === 'applied-start' }), port = await localPort()
+    const f = modelLauncher(t, { applied: action === 'applied-start' }), port = await localPort()
     const patchText = (local, xiaomi) => [
       '# 中文注释', '- id: llm-pi-ai', '  config:', '    providers:', '      local-qwen:',
       `        apiKeyEnv: ${local} # 保留同行注释`,
@@ -336,7 +335,7 @@ test('已应用启动遇到存活的原生写锁时保留原件且未派发 DSH'
 
 for (const change of ['content', 'mode']) {
   test(`直接迁移拒绝覆盖 fsync 后的并行写入 [${change}]`, t => {
-    const { directory, patch } = profile(t), lock = join(directory, 'package.json.lock')
+    const { root, directory, patch } = profile(t, 'profile'), lock = join(directory, 'package.json.lock')
     const original = nativeProviderSource + `      local-qwen: {apiKeyEnv: ${localReference}}\n`
     writeFileSync(patch, original)
     chmodSync(patch, 0o640)
@@ -355,7 +354,8 @@ for (const change of ['content', 'mode']) {
       }
       syncBuiltinESMExports()
     `)
-    const result = spawnSync(process.execPath, ['--import', preload, entry, directory, change], { encoding: 'utf8', timeout: 10_000 })
+    const result = spawnSync(process.execPath, ['--import', preload, entry, directory, change], { encoding: 'utf8', timeout: 10_000,
+      env: { ...process.env, HEP_DATA_ROOT: root } })
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /在迁移期间发生修改/)
     assert.equal(readFileSync(patch, 'utf8'), original + (change === 'content' ? '# parallel user edit\n' : ''))

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -281,48 +281,15 @@ createServer(async (_request, response) => {
 
 async function lifecycleFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
-  const repo = join(root, 'program with spaces'), data = join(root, 'data')
-  const programFiles = [
-    'packages/tooling/hep-deploy/platform-support/dsh-platform', 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'packages/tooling/hep-deploy/platform-support/interpreters.sh', 'packages/tooling/hep-deploy/platform-support/runtime-env.sh',
-    'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/platform-readiness.mts', 'packages/tooling/hep-deploy/business-readiness.mts',
-    'packages/tooling/hep-deploy/build/build-env.mts', 'packages/tooling/hep-deploy/build/build-npm.mts',
-    'packages/tooling/hep-deploy/build/pnpm-lock.mts', 'packages/tooling/hep-deploy/build/platform-build-entry.mts',
-    'packages/host/hep-context/contracts/paths.ts',
-    'apps/cli/package.json', 'apps/cli/paths.mts', 'apps/cli/platform.mts',
-    'packages/host/hep-context/contracts/environment.ts', 'packages/host/hep-context/contracts/environment-schema.ts', 'packages/host/hep-context/contracts/config-lock.ts', 'packages/host/hep-context/contracts/model-credential.ts',
-    'packages/host/hep-context/contracts/migration-file.ts',
-    'packages/host/hep-context/contracts/directory-layout.ts', 'packages/host/hep-context/contracts/temporary-gc.ts',
-    'packages/host/hep-context/resources/directory-layout.json',
-    'packages/host/hep-persistence-postgres/contracts/instance-registration.ts', 'packages/host/hep-context/contracts/manager-home.ts',
-    'packages/host/hep-context/contracts/redaction.ts', 'packages/host/hep-context/contracts/strict-json.ts', 'packages/host/hep-context/contracts/program-io.ts',
-    'packages/host/hep-assets/contracts/version-id.ts',
-    'packages/host/hep-context/package.json', pluginCatalogSourcePath, 'packages/host/hep-context/contracts/platform-entry.ts',
-    'packages/host/hep-context/contracts/workspace.ts', 'packages/host/hep-context/contracts/applied-platform.ts',
-    'packages/host/hep-context/contracts/background.ts', 'packages/host/hep-assets/contracts/business-identity.ts',
-    'packages/host/hep-mcp/package.json', 'packages/host/hep-mcp/contracts/platform-links.ts',
-    'packages/host/hep-business-control/contracts/contract.ts', 'packages/host/hep-instances/contracts/route-projection.ts',
-    'packages/host/hep-business-control/contracts/runtime-transport.ts',
-    'packages/host/hep-instances/contracts/registration-identity.ts', 'packages/host/hep-instances/contracts/business-instance.ts',
-    'packages/host/hep-instances/contracts/business-access.ts',
-    'packages/host/hep-business-control/contracts/configuration.ts', 'packages/host/hep-business-control/contracts/local-provider-settings.ts',
-    'packages/host/hep-business-control/contracts/runtime-address.ts', 'packages/host/hep-business-control/contracts/secret-file.ts',
-    'packages/host/hep-context/contracts/source-lock.ts', 'packages/runtime/hep-business-runtime/adapter/source.lock.json',
-    'packages/host/hep-context/contracts/listen-address.ts',
-  ]
-  for (const file of programFiles) {
-    const target = join(repo, file)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(join(sourceProgram, file), target)
-  }
-  mkdirSync(join(repo, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), { recursive: true })
-  symlinkSync(join(sourceProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/zod'), join(repo, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/zod'), 'dir')
+  const { program: repo, data, home: manager } = initializeTestWorkspace(join(root, 'workspace with spaces'), { split: true })
+  prepareResilienceProgram(repo)
   mkdirSync(join(data, 'config'), { recursive: true })
   writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-lifecycle-probe"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
   const health = join(data, 'fixture-health.txt')
   const runtimeTrace = join(data, 'runtime-readiness.jsonl')
   const runtimeCheck = join(repo, 'packages/tooling/hep-deploy/runtime-image.mts')
-  mkdirSync(dirname(runtimeCheck), { recursive: true })
+  rmSync(runtimeCheck)
   writeFileSync(runtimeCheck, `import { appendFileSync } from 'node:fs'
 export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
   signal.throwIfAborted()
@@ -345,9 +312,11 @@ export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
   mkdirSync(dirname(platformEnv), { recursive: true })
   writeFileSync(platformEnv, `HEP_PLATFORM_HOST=127.0.0.1\nHEP_PLATFORM_PORT=${port}\n`)
   const projection = join(data, '.hep/state/platform-service/public/entry.json')
-  const manager = join(root, 'platform-manager-dsh-home'), toolHome = join(root, 'tool-home')
-  mkdirSync(manager); mkdirSync(toolHome)
-  const env = { ...process.env, HOME: toolHome, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', HARNESS_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10' }
+  const toolHome = join(root, 'tool-home')
+  mkdirSync(toolHome)
+  const python = process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10'
+  const env = { HOME: toolHome, PATH: process.env.PATH ?? '/usr/bin:/bin', HEP_ROOT: repo, HEP_DATA_ROOT: data,
+    HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: python, HARNESS_PYTHON: python }
   const serviceBin = join(root, 'service-bin')
   mkdirSync(serviceBin)
   env.HEP_NODE = join(serviceBin, 'node')
@@ -357,7 +326,6 @@ export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
   assert.match(package_manager, /^pnpm@\d+\.\d+\.\d+$/)
   writeFileSync(pnpm, `#!/bin/sh\ntest "$1" = --version && printf '%s\\n' '${package_manager.slice(5)}'\n`, { mode: 0o755 })
   env.HEP_PNPM = pnpm
-  env.HEP_ROOT = repo
   env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.hep/state/instances')
   const launcher = join(repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), platform = join(repo, 'apps/cli/platform.mts')
   const lifecycle = join(repo, 'packages/tooling/hep-deploy/platform-lifecycle.mts')
@@ -1087,13 +1055,21 @@ test('平台状态按已选程序目录检查 H14 数据库公开合同', async 
   const urlFile = join(root, 'status-fixture.url')
   const entry = join(repo, 'packages/host/hep-persistence-postgres/contracts/postgres-store.ts')
   const legacy = join(repo, 'packages/tooling/hep-deploy/platform-support/store/store.mts')
-  mkdirSync(dirname(legacy), { recursive: true })
+  rmSync(dirname(legacy), { force: true })
+  mkdirSync(dirname(legacy))
   writeFileSync(legacy, 'throw new Error("unexpected legacy PostgreSQL import")\n')
   const unconfigured = cli('status', '--json')
   assert.equal(unconfigured.status, 0, unconfigured.stderr)
   assert.equal(JSON.parse(unconfigured.stdout).database, undefined)
   writeFileSync(urlFile, 'postgresql://fixture:fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
   writeFileSync(platformEnv, readFileSync(platformEnv, 'utf8') + `HEP_DATABASE_URL_FILE=${urlFile}\n`)
+  const contracts = dirname(entry)
+  assert.equal(realpathSync(dirname(contracts)), dirname(contracts))
+  if (lstatSync(contracts).isSymbolicLink()) {
+    rmSync(contracts)
+    cpSync(join(sourceProgram, 'packages/host/hep-persistence-postgres/contracts'), contracts, { recursive: true })
+  }
+  rmSync(entry)
   writeFileSync(entry, `export async function inspectStore(file) {
     if (file !== ${JSON.stringify(urlFile)}) throw new Error('wrong PostgreSQL configuration')
     return { state: 'ready' }

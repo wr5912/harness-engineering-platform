@@ -5,10 +5,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { pluginCatalogSourcePath } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { managementHostBundle } from '../../profile/management-host-bundle.mts'
-import { prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const lockFile = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
@@ -20,16 +19,18 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const putJson = (path, value) => write(path, JSON.stringify(value))
 const rows = path => existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : []
 
-function fixture(t) {
+function fixture(t, { versioned = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-prepare-extensions-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const program = join(root, 'program with spaces'), data = join(root, 'data with spaces'), bin = join(root, 'tool bin')
-  const cwd = join(root, 'unrelated cwd'), home = join(data, '.hep/state/platform-home'), profile = join(home, 'profiles/harness-platform')
+  const workspaceRoot = join(root, 'workspace with spaces')
+  const { program, data, home } = initializeTestWorkspace(workspaceRoot, { split: true })
+  const installation = versioned ? undefined : useInstallationFixtureIdentity(workspaceRoot)
+  const bin = join(root, 'tool bin'), cwd = join(root, 'unrelated cwd'), profile = join(home, 'profiles/harness-platform')
   const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), templates = join(program, 'packages/tooling/hep-deploy/platform-support/profile')
   const overlay = join(profile, 'harness-platform.patch.yml'), pnpmTrace = join(root, 'pnpm.jsonl'), npmTrace = join(root, 'npm.jsonl')
   const descriptor = join(data, 'workspace.json'), workspace = { schemaVersion: 1, id: 'workspace-prepare-extensions' }
   const parser = join(plugin, 'node_modules/yaml'), parserSource = realpathSync(join(source, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/yaml'))
-  prepareResilienceProgram(program)
+  prepareResilienceProgram(program, source, { workspaceDependencies: true })
   rmSync(lfxRuntimeDirectory(program), { recursive: true, force: true })
   for (const path of [templates, plugin, join(program, 'apps/web/dsh-adapter'),
     join(program, '.hep/state/deploy-platform-assets'), join(program, '.hep/toolchain/installed/pnpm')]) rmSync(path, { force: true })
@@ -38,18 +39,17 @@ function fixture(t) {
   }
   putJson(descriptor, workspace)
   putJson(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
+  putJson(join(data, 'config/assistant-workspace.json'), { workspaceRoot: '../manager-workspace', defaultRepositoryId: 'manager-workspace' })
   const { cli_version: version, package_manager: manager } = json(join(program, lockFile))
   assert.match(manager, /^pnpm@\d+\.\d+\.\d+$/)
   const nativeVersion = manager.slice(5), buildVersion = '10.30.3'
   putJson(join(plugin, 'package.json'), { peerDependencies: { '@deepseek-ai/dsh-client-connection': version } })
-  putJson(join(program, pluginCatalogSourcePath), { nodes: [], packages: {} })
   write(join(plugin, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   write(join(program, 'apps/web/dsh-adapter/lib/platform-webserver.mjs'), 'export {}\n')
   for (const path of [cwd, bin, dirname(parser), join(program, 'apps/web/dsh-adapter/node_modules')]) mkdirSync(path, { recursive: true })
   for (const name of ['js-yaml', 'yaml', 'zod']) {
     symlinkSync(realpathSync(join(source, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', name)), join(plugin, 'node_modules', name), 'dir')
   }
-  for (const name of ['dirname', 'uname']) symlinkSync(`/usr/bin/${name}`, join(bin, name))
   const dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm'), node = join(bin, 'node')
   symlinkSync(process.execPath, node)
   write(dsh, `#!/bin/sh\ntest "$*" = --version && printf '%s\\n' '${version}'\n`, 0o700)
@@ -91,12 +91,12 @@ fs.appendFileSync(${JSON.stringify(npmTrace)}, JSON.stringify({ args, cwd:proces
 fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({name:'pnpm', version:${JSON.stringify(nativeVersion)}, bin:{pnpm:'bin/pnpm.cjs'}}))
 fs.writeFileSync(path.join(target, 'bin/pnpm.cjs'), ${JSON.stringify(pnpmScript(nativeVersion))}, {mode:0o700})
 `, 0o700)
-  const env = { HOME: join(root, 'user'), PATH: bin, HEP_ROOT: program, HEP_DATA_ROOT: data,
+  const env = { HOME: join(root, 'user'), PATH: `${bin}:/usr/bin:/bin`, HEP_ROOT: program, HEP_DATA_ROOT: data,
     HARNESS_ASSET_ROOT: data, HEP_NODE: node, HEP_DSH: dsh, HEP_PNPM: pnpm }
   const options = { cwd, env, encoding: 'utf8', timeout: 20_000 }
   const prepare = (...args) => spawnSync(node, [join(program, 'packages/tooling/hep-deploy/profile/prepare.mts'), 'prepare', ...args], options)
   const launcher = (...args) => spawnSync(join(program, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), ['prepare', ...args], options)
-  return { program, data, home, profile, overlay, descriptor, workspace, plugin, templates, parser, pnpm, pnpmTrace, npmTrace,
+  return { program, data, home, profile, overlay, descriptor, workspace, installation, plugin, templates, parser, pnpm, pnpmTrace, npmTrace,
     nativePnpm: join(program, '.hep/state/toolchain/pnpm', nativeVersion, 'node_modules/pnpm/bin/pnpm.cjs'), prepare, launcher }
 }
 
@@ -120,13 +120,13 @@ appendFileSync(${JSON.stringify(lfxTrace)}, JSON.stringify(args) + '\\n')
     [join(f.home, '.credentials.yaml'), 'fixture-only: preserve value\n'],
     [join(f.profile, 'cordis.patch.yml'), '- id: retained-user-plugin\n  disabled: true\n']])
   for (const [path, content] of retained) write(path, content)
-  const extensions = ['declared-second', 'declared-first'].map(id => ({ id, path: `extensions/${id}`, entry: `extensions/${id}/build.mts` }))
-  const records = extensions.map(({ id }) => ({ id, output: `.hep/state/build-cache/${id} 汉字😀 "$&"` }))
+  const extensions = ['declared-second', 'declared-first'].map(id => ({ id, path: 'mcp', entry: `mcp/extensions/${id}/build.mts` }))
+  const records = extensions.map(({ id }) => ({ id, output: `.hep/state/mcp/build-cache/${id} 汉字😀 "$&"` }))
   for (const { entry } of extensions) write(join(f.data, entry), 'throw Error("预构建不能执行源码构建入口")\n')
   for (const { output } of records) write(join(f.data, output, 'plugin.js'), 'export {}\n')
   putJson(f.descriptor, { ...f.workspace, extensions })
   const staged = [...records].reverse()
-  putJson(join(f.program, '.hep/state/installation.json'), { extensions: staged })
+  putJson(f.installation, { ...json(f.installation), extensions: staged })
   const flags = ['--offline', '--use-prebuilt']
   assertPrepared(f.prepare(...flags))
   const before = readFileSync(f.overlay), rendered = before.toString()
@@ -173,15 +173,15 @@ console.log(output)
   const rejected = f.prepare('--build-only', '--use-prebuilt')
   assert.equal(rejected.status, 78, rejected.stderr)
   assert.match(rejected.stderr, /不能同时使用/)
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(f.profile), false)
   assert.equal(existsSync(f.pnpmTrace), false)
   assertPrepared(f.prepare('--offline', '--build-only'))
   assert.equal(readFileSync(output, 'utf8'), 'export {}\n')
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(f.profile), false)
   rmSync(f.descriptor)
   write(entry, 'throw Error("文件型根不能执行扩展构建")\n')
   assertPrepared(f.prepare('--offline', '--build-only'))
-  assert.equal(existsSync(f.home), false)
+  assert.equal(existsSync(f.profile), false)
   putJson(f.descriptor, declaration)
   write(entry, builder)
   const session = join(f.home, 'sessions/keep')
@@ -193,8 +193,7 @@ console.log(output)
 })
 
 test('公开 prepare 使用锁定原生 pnpm 安装声明依赖，保留清单与平台链接', t => {
-  const f = fixture(t)
-  mkdirSync(join(f.home, '.git'), { recursive: true })
+  const f = fixture(t, { versioned: true })
   const packagePath = join(f.profile, 'package.json'), lock = join(f.profile, 'pnpm-lock.yaml')
   const manifest = json(join(f.templates, 'package.json'))
   manifest.dependencies = { 'dsh-think-zh': 'file:../fixture-only' }

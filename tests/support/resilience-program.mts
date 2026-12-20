@@ -119,7 +119,11 @@ export function resilienceWorkspacePaths(root: string, layoutRoot = root) {
   }
 }
 
-export function initializeTestWorkspace(root: string) {
+export function initializeTestWorkspace(root: string, { split = false } = {}) {
+  if (split) {
+    mkdirSync(join(root, '.hep'), { recursive: true })
+    writeFileSync(join(root, '.hep/sources.json'), JSON.stringify({ directory_layout_version: directoryContract.splitWorkspace.version }), { flag: 'wx' })
+  }
   for (const path of Object.values(workspaceDirectoryLayout(root).repositories)) {
     const directory = join(root, path)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -132,12 +136,13 @@ export function initializeTestWorkspace(root: string) {
 
 /** 安装夹具以五仓来源清单替代开发态的 Git 工作树身份。 */
 export function useInstallationFixtureIdentity(root: string) {
-  const { repositories } = directoryContract
+  const { repositories, version } = workspaceDirectoryLayout(root)
   const commit = 'a'.repeat(40), origin = 'file:///workspace-fixture'
   const path = join(root, repositories.program, '.hep/state/installation.json')
+  const layout = version === directoryContract.splitWorkspace.version ? { directoryLayoutVersion: version } : {}
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
-    source: { programOrigin: origin, dataOrigin: origin }, workspace: { repositories: [
+    source: { programOrigin: origin, dataOrigin: origin }, workspace: { ...layout, repositories: [
       { name: 'control', path: repositories.control, commit, origin },
       { name: 'manager-home', path: repositories.managerHome, commit, origin },
       { name: 'business', path: repositories.business, commit, origin },
