@@ -107,11 +107,15 @@ export function retainImportedPlatformArchive(dataRoot: string, info: ImageInfo,
   return retainPlatformRuntimeArchive(dataRoot, { id: info.id, arch, fingerprint }, archive)
 }
 
-export function retainBundledPlatformArchive(dataRoot: string, archive: string, image: ImageEntry, files: readonly FileEntry[]) {
+export function bundledPlatformArchiveProof(image: ImageEntry | undefined, files: readonly FileEntry[]) {
+  if (!image?.id || !image.arch || !image.fingerprint) return undefined
   const digest = files.find(file => file.path === image.archive && file.type === 'file')?.sha256
-  if (image.id && image.arch && image.fingerprint && digest) {
-    retainPlatformRuntimeArchive(dataRoot, { id: image.id, arch: image.arch, fingerprint: image.fingerprint }, archive, digest)
-  }
+  if (digest) return { id: image.id, arch: image.arch, fingerprint: image.fingerprint, archive: image.archive, sha256: digest }
+}
+
+export function retainBundledPlatformArchive(dataRoot: string, archive: string, image: ImageEntry, files: readonly FileEntry[]) {
+  const proof = bundledPlatformArchiveProof(image, files)
+  if (proof) retainPlatformRuntimeArchive(dataRoot, proof, archive, proof.sha256)
 }
 
 /** 原样复制归档并核对目标字节，再原子替换已有资源。 */

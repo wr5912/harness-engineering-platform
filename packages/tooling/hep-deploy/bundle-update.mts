@@ -20,6 +20,7 @@ import { installationEnvironment } from './installation-host.mts'
 import { prepareInstallationRelocation } from './installation-relocation.mts'
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 import { workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
+import { installationDiskBudget } from './installation-preflight.mts'
 
 type UpdateOptions = InstallOptions & { fromPrefix?: string; fromDataRoot?: string; canonical?: boolean }
 type Relocation = Awaited<ReturnType<typeof prepareInstallationRelocation>>
@@ -126,6 +127,7 @@ async function inspectUpdateActivity(options: UpdateOptions, source: Installatio
 async function inspectBundleUpdate(options: UpdateOptions) {
   const { manifest, report } = inspectBundle(options, true)
   const locations = selectUpdateLocations(options, manifest, report)
+  report.storage = installationDiskBudget(locations.target.roots, options, manifest, { action: '全量更新' })
   const { source, targets, previousRoot, relocating } = locations
   if (relocating) report.migratedFrom = { root: previousRoot, prefix: source.prefix, dataRoot: source.dataRoot }
   const managerWorkspace = targets && join(targets.root, managerWorkspaceRoot)
@@ -143,7 +145,7 @@ async function inspectBundleUpdate(options: UpdateOptions) {
     dataRoot: join(backup, relative(previousRoot, source.dataRoot)),
     managerHome: join(backup, relative(previousRoot, source.home)),
   } : { prefix: source.prefix + suffix, dataRoot: source.dataRoot + suffix }
-  return { ...locations, ...activity, report: { ...report, backups }, managerWorkspace, previousManagerWorkspace, tasks, suffix }
+  return { ...locations, ...activity, report: { ...report, backups }, manifest, managerWorkspace, previousManagerWorkspace, tasks, suffix }
 }
 
 type BundleUpdatePlan = Awaited<ReturnType<typeof inspectBundleUpdate>>
@@ -279,6 +281,7 @@ async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan)
   const progress: SwitchProgress = { stopped: false, modifying: false, installing: false }
   try {
     progress.relocation = await prepareBundleSwitch(options, plan, releases)
+    installationDiskBudget(plan.target.roots, options, plan.manifest, { action: '全量更新' })
     const installed = await performBundleSwitch(options, plan, progress, backups)
     return { ...installed, status: 'updated', backups: report.backups, migratedFrom: report.migratedFrom,
       warnings: [...new Set([...report.warnings, ...installed.warnings])] }

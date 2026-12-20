@@ -32,14 +32,17 @@ export interface ArchiveFile {
 
 export const containedBy = (parent: string, path: string) => path === parent || isSubpath(parent, path)
 
+export function installationRoots(prefix: string, dataRoot: string, workspace?: string): InstallationLocation['roots'] {
+  return workspace ? [{ id: 'workspace', path: workspace }] : [{ id: 'program', path: prefix }, { id: 'data', path: dataRoot }]
+}
+
 export function installedLocation(prefix: string, dataRoot: string): InstallationLocation {
   prefix = resolve(prefix)
   dataRoot = resolve(dataRoot)
   if (containedBy(prefix, dataRoot) || containedBy(dataRoot, prefix)) throw new Error('安装程序根和数据根须相互独立')
   const manifest = readManifest(workspaceLocalPath(prefix, 'installation.json'))
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
-  const roots: InstallationLocation['roots'] = workspace ? [{ id: 'workspace', path: workspace.root }]
-    : [{ id: 'program', path: prefix }, { id: 'data', path: dataRoot }]
+  const roots = installationRoots(prefix, dataRoot, workspace?.root)
   for (const path of [...roots.map(item => item.path), prefix, dataRoot]) {
     if (path === dirname(path) || containedBy(path, homedir()) || realpathSync(path) !== path || !lstatSync(path).isDirectory()) {
       throw new Error(`安装目录须是归属明确的实际目录：${path}`)

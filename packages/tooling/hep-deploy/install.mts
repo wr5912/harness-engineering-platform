@@ -34,6 +34,8 @@ import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './
 import type { FreshDatabaseReport } from './fresh-database.mts'
 import { verifyPluginReleaseMedia } from '../../host/hep-context/contracts/plugin-release-media.ts'
 import { retainPluginReleaseMedia } from './plugin-release-media.mts'
+import { installationRoots } from './installation-files.mts'
+import { installationDiskBudget } from './installation-preflight.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -76,6 +78,7 @@ export interface InstallReport {
   backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string; database?: string }
   repositories?: Array<{ path: string; declared?: string; actual: string }>
   pluginRelease?: string
+  storage?: ReturnType<typeof installationDiskBudget>
 }
 
 function instanceNames(dataRoot: string): string[] {
@@ -538,11 +541,12 @@ export function install(options: InstallOptions): InstallReport {
   console.error('install: 正在核对安装包文件与目标架构')
   const inspection = inspectBundle(options)
   const { manifest, report } = inspection
-  if (options.dryRun) return report
-
   const { prefix, dataRoot } = report
   const bundleRoot = resolve(options.bundleRoot)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
+  report.storage = installationDiskBudget(installationRoots(prefix, dataRoot, workspace?.root), { ...options, bundleRoot }, manifest)
+  if (options.dryRun) return report
+
   const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))
   const previousMappings = previousInstallationPaths(options, report, workspace)
   const context = { ...inspection, options, bundleRoot, workspace, previousMappings }

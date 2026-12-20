@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { runtimeArchiveFixture } from './base-image-fixture.mjs'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -133,6 +134,47 @@ function manifest(path, image) {
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
 
+test('首次安装和全量更新在写盘前核对随包原始 Runtime 归档的空间', async t => {
+  const media = bundle('install-space-media')
+  const imagePath = 'install/images/dsh-runtime.tar', archive = join(media, imagePath)
+  mkdirSync(dirname(archive), { recursive: true })
+  const id = runtimeArchiveFixture(archive)
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  write(join(media, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"space-fixture"}')
+  const removed = join(media, bundlePaths.data, 'config/editable.json')
+  write(removed, '{}')
+  manifest(media, { archive: imagePath, arch, id, fingerprint: 'sha256:' + 'a'.repeat(64) })
+  const metadata = join(media, bundlePaths.manifest)
+  write(metadata, JSON.stringify({ ...readManifest(metadata), data: { sensitive: false } }))
+  const fresh = options(media, join(root, 'install-space-fresh'))
+  const existing = options(media, join(root, 'install-space-existing'))
+  install({ ...existing, skipImage: true, skipPrepare: true })
+  const original = join(existing.dataRoot, 'config/retained.json')
+  write(original, '现场配置')
+
+  const actualStatfs = fs.statfsSync
+  let available = statSync(archive).size - 1
+  const mock = t.mock.method(fs, 'statfsSync', path => ({ ...actualStatfs(path), bsize: 1, bavail: available }))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  await assert.rejects(installDeployment({ ...fresh, dryRun: true }), /安装.*空间不足/)
+  assert.equal(existsSync(fresh.prefix), false)
+  await assert.rejects(updateBundle({ ...existing, dryRun: true }), /更新.*空间不足/)
+  assert.equal(readFileSync(original, 'utf8'), '现场配置')
+  assert.ok(!readdirSync(root).some(name => name.startsWith('install-space-existing.backup-')))
+
+  available = 1024 ** 3
+  const without = await installDeployment({ ...fresh, dryRun: true, skipImage: true })
+  const withArchive = await installDeployment({ ...fresh, dryRun: true })
+  assert.equal(withArchive.storage[0].requiredBytes - without.storage[0].requiredBytes, statSync(archive).size)
+  const edited = join(media, bundlePaths.program, 'late-addition.txt')
+  write(edited, '新增普通资产')
+  const removedBytes = statSync(removed).size
+  rmSync(removed)
+  const afterEdit = await installDeployment({ ...fresh, dryRun: true })
+  assert.equal(afterEdit.storage[0].requiredBytes - withArchive.storage[0].requiredBytes, statSync(edited).size - removedBytes)
+})
+
 test('平台离线安装先校验插件归档再按摘要留存，在已安装清单中保留消费选择', () => {
   const path = bundle('published-plugins'), input = options(path, join(root, 'published-plugins-program'))
   write(join(path, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-plugin-fixture"}')
@@ -173,7 +215,7 @@ test('安装引擎遇到已有安装要求明确覆盖方式，保持现场字�
   for (const suffix of ['.update-lock', '.installation-guard', '.installation-operation.json']) assert.equal(existsSync(prefix + suffix), false)
 })
 
-test('覆盖安装备份支持校验、还原和安装失败自动回退', async () => {
+test('覆盖安装备份支持校验、还原和安装失败自动回退', async t => {
   const fixture = bundle('overwrite-engine'), site = join(root, 'overwrite-site')
   const prefix = join(site, bundlePaths.program), dataRoot = join(site, bundlePaths.data)
   write(join(fixture, bundlePaths.data, 'config/site.json'), '新发行夹具')
@@ -209,6 +251,25 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
     } finally { await new Promise(done => unrelated.close(done)) }
     assert.equal(readFileSync(oldSession, 'utf8'), '原生会话夹具')
     assert.equal(existsSync(opts.backupDir), false)
+    const lowSpaceBackups = join(root, 'overwrite-space-check-backups')
+    const addition = join(fixture, bundlePaths.program, 'new-payload.txt')
+    write(addition, Buffer.alloc(2 * 1024 * 1024))
+    const actualStatfs = fs.statfsSync
+    const statfs = t.mock.method(fs, 'statfsSync', path => {
+      const measured = actualStatfs(path)
+      return path === site && existsSync(lowSpaceBackups) ? { ...measured, bavail: 0 } : measured
+    })
+    syncBuiltinESMExports()
+    try {
+      await assert.rejects(installDeployment({ ...opts, backupDir: lowSpaceBackups }), /覆盖安装目标空间不足/)
+      assert.equal(readFileSync(oldSession, 'utf8'), '原生会话夹具')
+      assert.equal(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'), oldWorkspace)
+      assert.equal(existsSync(site + '.installation-operation.json'), false)
+    } finally {
+      statfs.mock.restore()
+      syncBuiltinESMExports()
+      rmSync(addition)
+    }
     const standalone = await backupInstallation(opts)
     assert.equal(standalone.status, 'backed-up')
     assert.ok(existsSync(join(standalone.backup, 'backup-manifest.json')))

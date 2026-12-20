@@ -148,7 +148,7 @@ function verifyMedia(options: InstallOptions) {
     if (item.type === 'symlink' ? !stat.isSymbolicLink() || readlinkSync(path) !== item.target
       : !stat.isFile() || sha256File(path) !== item.sha256) throw new Error(`安装介质摘要不符：${item.path}`)
   }
-  return { report, files: manifest.files }
+  return { report, manifest }
 }
 
 async function stop(value: Snapshot) {
@@ -365,6 +365,10 @@ async function maintain(input: MaintenanceOptions, transaction: Transaction, pat
       rmSync(path)
       return { ...base, status: 'backed-up', warnings }
     }
+    if (installation && transaction.phase === 'backed-up') {
+      const media = readManifest(join(installation.bundleRoot, bundlePaths.manifest))
+      installationDiskBudget(value.installation.roots, installation, media, { reclaimExisting: true, action: '覆盖安装' })
+    }
     if (transaction.phase === 'backed-up' || transaction.phase === 'purging') {
       checkpoint(transaction, path, 'purging')
       await purge(value)
@@ -444,7 +448,7 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   const location = installedLocation(options.prefix, options.dataRoot)
   if (operationsRoot(location) !== root) throw new Error('安装介质与已有安装的目录布局不同')
   const value = await snapshot(location)
-  const storage = installationDiskBudget(location, options.bundleRoot, verified.files)
+  const storage = installationDiskBudget(location.roots, options, verified.manifest, { reclaimExisting: true, action: '覆盖安装' })
   await verifyRequestedPorts(options, value.host, value.docker)
   const choice = options.overwrite ?? 'ask'
   const preview = { ...plan(value, choice === 'purge' ? undefined : options.backupDir ?? defaultBackupDir()), storage }
