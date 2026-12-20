@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { inspectBundle, install, type InstallOptions, type InstallReport } from './install.mts'
 import { updateBundle } from './bundle-update.mts'
@@ -465,13 +465,27 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   })
 }
 
+/** 外层 ZIP 解包与随包安装脚本共用该私有暂存。手工介质不参与复用。 */
+function privateZipMedia(bundleRoot: string, temporary = process.env.TMPDIR) {
+  const scratch = dirname(bundleRoot)
+  if (!temporary || dirname(temporary) !== scratch || basename(bundleRoot) !== 'media'
+    || !scratch.includes('/.tmp/work/') || !/^bootstrap-zip-[a-zA-Z0-9]{8}$/u.test(basename(scratch))
+    || !/^hep-install\.[a-zA-Z0-9]{6}$/u.test(basename(temporary))) return
+  const uid = process.getuid?.()
+  const owned = [scratch, bundleRoot, temporary].every(path => {
+    const info = lstatSync(path, { throwIfNoEntry: false })
+    return info?.isDirectory() && info.uid === uid && (info.mode & 0o077) === 0 && realpathSync(path) === path
+  })
+  if (owned) return bundleRoot
+}
+
 function freshInstallation(options: EngineOptions, root: string) {
   const path = operationPath(root)
   if (existsSync(path)) throw new Error(`存在未完成覆盖安装事务：${path}；使用 --resume`)
   inspectBundle(options)
   if (options.dryRun) return install(options)
   mkdirSync(dirname(root), { recursive: true })
-  return lock(root, false, async () => install(options))
+  return lock(root, false, async () => install({ ...options, privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) }))
 }
 
 export async function installDeployment(options: EngineOptions) {

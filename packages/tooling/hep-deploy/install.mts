@@ -52,6 +52,7 @@ export interface InstallOptions {
   json: boolean
   deferLocator?: boolean
   deferTargetCleanup?: boolean
+  privateZipMedia?: string
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
   previousPaths?: { prefix: string; dataRoot: string; home: string; workspace: string }
 }
@@ -191,14 +192,14 @@ type InstallContext = BundleInspection & {
   previousMappings: PathMapping[]
 }
 
-function installBundledRuntime({ bundleRoot, manifest, report, deployDirectory }: InstallContext,
+function installBundledRuntime({ bundleRoot, manifest, options, report, deployDirectory }: InstallContext,
   runtime: ReturnType<typeof installRuntime>, entry: NonNullable<BundleInspection['manifest']['image']>, selectDefault: boolean) {
   const { prefix, dataRoot, warnings } = report
   console.error('install: 正在导入或复用随包标准 Runtime 镜像')
   ensureInstallDocker(bundleRoot, join(prefix, deployDirectory))
   const archive = join(bundleRoot, safeRelative(entry.archive))
   const { info, existing } = installImageArchive(archive, entry)
-  retainBundledPlatformArchive(dataRoot, archive, entry, manifest.files)
+  retainBundledPlatformArchive(dataRoot, archive, entry, manifest.files, options.privateZipMedia)
   const tag = info.repoTags?.find(tag => tag === entry.tag) ?? info.repoTags?.[0] ?? info.id
   if (entry.tag && tag !== entry.tag) warnings.push(`清单镜像标签 ${entry.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
   report.image = { tag, id: info.id, loaded: !existing, ...(existing ? { reused: true } : {}) }

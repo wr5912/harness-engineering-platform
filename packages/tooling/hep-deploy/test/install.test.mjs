@@ -1996,7 +1996,7 @@ test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入�
   } finally { process.env.PATH = previous }
 })
 
-test('首次安装绑定实际随包镜像供新实例选择，更新保留现场默认，跳过导入不伪造选择', () => {
+test('首次安装绑定实际随包镜像，私有 ZIP 暂存复用归档字节，更新保留现场默认', async t => {
   const path = bundle('default-image-bundle'), prefix = join(root, 'default-image-program')
   const bundled = runtimeArchiveFixture(join(path, 'image.tar')), source = 'sha256:' + 'e'.repeat(64), onsite = 'sha256:' + 'f'.repeat(64)
   const dataPath = 'manager-workspace/harness-engineering-platform-data'
@@ -2024,6 +2024,9 @@ if(a[0]==='image'&&a[1]==='inspect') {
 `, true)
   const previous = process.env.PATH
   const previousUnloaded = process.env.HEP_FIXTURE_IMAGE_UNLOADED
+  const previousTemporary = process.env.TMPDIR
+  const images = data => join(data, '.hep/state/artifacts/runtime-images/archives', bundled.slice(7))
+  const archiveSha256 = sha256File(join(path, 'image.tar'))
   process.env.PATH = fakeBin + ':' + previous
   delete process.env.HEP_FIXTURE_IMAGE_UNLOADED
   try {
@@ -2038,6 +2041,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
     assert.equal(result.image.loaded, false)
     assert.equal(JSON.parse(readFileSync(join(data, registry))).selected.id, bundled)
     assert.equal(JSON.parse(readFileSync(join(path, dataPath, registry))).selected.id, source, '不修改来源环境的默认选择')
+    assert.notEqual(statSync(join(images(data), archiveSha256 + '.tar')).ino, statSync(join(path, 'image.tar')).ino)
     const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:HEP_|HARNESS_|PYTHON|DSH_HOME$|LD_LIBRARY_PATH$)/.test(key)))
     const adapter = new URL('../../../runtime/hep-business-runtime/adapter/source-contract.mts', import.meta.url)
     const code = `import { selectedWorkspaceImage } from ${JSON.stringify(adapter.href)};
@@ -2064,15 +2068,49 @@ if(a[0]==='image'&&a[1]==='inspect') {
     assert.equal(JSON.parse(readFileSync(join(skippedPrefix + '-data', registry))).selected.id, source)
     assert.equal(existsSync(join(skippedPrefix + '-data', '.hep/state/artifacts/runtime-images/proofs')), false)
     process.env.HEP_FIXTURE_IMAGE_UNLOADED = '1'
-    const imported = install({ ...options(path, join(root, 'imported-default-image-program')), skipPrepare: true })
+    const zipScratch = join(root, '.tmp/work/bootstrap-zip-abcdefgh')
+    mkdirSync(zipScratch, { recursive: true, mode: 0o700 })
+    const media = join(zipScratch, 'media'), installerScratch = join(zipScratch, 'hep-install.abcdef')
+    copyTree(path, media)
+    chmodSync(media, 0o700)
+    mkdirSync(installerScratch, { mode: 0o700 })
+    process.env.TMPDIR = installerScratch
+    const input = options(media, join(root, 'imported-default-image-program'))
+    const imported = await installDeployment({ ...input, skipPrepare: true })
     assert.equal(imported.image.loaded, true)
     assert.equal(imported.image.reused, undefined)
     assert.equal(imported.image.selected, true)
     assert.equal(existsSync(loaded), true)
+    const keptArchive = join(images(input.dataRoot), archiveSha256 + '.tar')
+    const unpackedArchive = join(media, 'image.tar')
+    assert.equal(statSync(keptArchive).ino, statSync(unpackedArchive).ino, '同盘冷安装从私有 ZIP 暂存复用原件')
+    rmSync(unpackedArchive)
+    fs.copyFileSync(join(path, 'image.tar'), unpackedArchive)
+    const link = fs.linkSync
+    const acrossDevices = t.mock.method(fs, 'linkSync', (from, to) => {
+      if (from === unpackedArchive) throw Object.assign(new Error('模拟跨盘硬链接'), { code: 'EXDEV' })
+      return link(from, to)
+    })
+    syncBuiltinESMExports()
+    try {
+      const fallback = options(media, join(root, 'cross-device-image-program'))
+      await installDeployment({ ...fallback, skipPrepare: true })
+      const copy = join(images(fallback.dataRoot), archiveSha256 + '.tar')
+      assert.ok(acrossDevices.mock.calls.some(call => call.arguments[0] === unpackedArchive))
+      assert.notEqual(statSync(copy).ino, statSync(unpackedArchive).ino)
+      assert.equal(sha256File(copy), archiveSha256)
+    } finally {
+      acrossDevices.mock.restore()
+      syncBuiltinESMExports()
+    }
+    rmSync(zipScratch, { recursive: true })
+    assert.equal(sha256File(keptArchive), archiveSha256, '清理 ZIP 暂存后留存归档仍可用于独立交付')
   } finally {
     process.env.PATH = previous
     if (previousUnloaded === undefined) delete process.env.HEP_FIXTURE_IMAGE_UNLOADED
     else process.env.HEP_FIXTURE_IMAGE_UNLOADED = previousUnloaded
+    if (previousTemporary === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previousTemporary
   }
 })
 

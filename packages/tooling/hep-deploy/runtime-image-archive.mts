@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, copyFileSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, copyFileSync, linkSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { openConfigLock, tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
 import { ensurePublicationParent, publishStagedFile, withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
@@ -50,9 +50,21 @@ function readArchiveProof(receipt: string, expected: ArchiveIdentity): ArchivePr
   return proof
 }
 
+function stageArchive(source: string, file: string, privateMedia?: string) {
+  const input = lstatSync(source)
+  // 首次安装的 ZIP 暂存由启动器回收，可与留存的只读原件共享同一份磁盘字节。
+  if (privateMedia && source.startsWith(privateMedia + sep) && input.uid === process.getuid?.() && input.nlink === 1) {
+    try { linkSync(source, file); return }
+    catch (error) {
+      if (!['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+  }
+  copyFileSync(source, file, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
+}
+
 /** 平台发布或导入入口保存原归档字节，并按不可变镜像身份登记。 */
 export function retainPlatformRuntimeArchive(dataRoot: string, expected: ArchiveIdentity,
-  archive: string, manifestSha256?: string) {
+  archive: string, manifestSha256?: string, privateMedia?: string) {
   const source = resolve(archive)
   if (!imageIdentity.test(expected.fingerprint) || !lstatSync(source, { throwIfNoEntry: false })?.isFile()
     || realpathSync(source) !== source) throw new Error('标准 Runtime 归档或构建指纹无效')
@@ -77,7 +89,7 @@ export function retainPlatformRuntimeArchive(dataRoot: string, expected: Archive
     if (present) assertArchiveFile(target, sha256)
     if (!present || !registered) withPublicationScratch(dataRoot, staging => {
       if (!present) publishStagedFile(staging, target, file => {
-        copyFileSync(source, file, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
+        stageArchive(source, file, privateMedia)
         const copied = join(staging, basename(file))
         assertArchiveFile(copied, sha256)
         const mismatch = verifyImageInfo(inspectImageArchive(copied, '', expected.arch), expected)
@@ -113,9 +125,9 @@ export function bundledPlatformArchiveProof(image: ImageEntry | undefined, files
   if (digest) return { id: image.id, arch: image.arch, fingerprint: image.fingerprint, archive: image.archive, sha256: digest }
 }
 
-export function retainBundledPlatformArchive(dataRoot: string, archive: string, image: ImageEntry, files: readonly FileEntry[]) {
+export function retainBundledPlatformArchive(dataRoot: string, archive: string, image: ImageEntry, files: readonly FileEntry[], privateMedia?: string) {
   const proof = bundledPlatformArchiveProof(image, files)
-  if (proof) retainPlatformRuntimeArchive(dataRoot, proof, archive, proof.sha256)
+  if (proof) retainPlatformRuntimeArchive(dataRoot, proof, archive, proof.sha256, privateMedia)
 }
 
 /** 原样复制归档并核对目标字节，再原子替换已有资源。 */
