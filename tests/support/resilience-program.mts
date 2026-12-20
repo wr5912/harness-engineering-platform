@@ -1,9 +1,9 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
-import { contract as directoryContract } from '../../packages/host/hep-context/contracts/directory-layout.ts'
+import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
@@ -88,8 +88,8 @@ export function prepareResilienceProgram(program: string, sourceRoot = source) {
   }
 }
 
-export function resilienceWorkspacePaths(root: string) {
-  const { program, data, managerHome, business } = directoryContract.repositories
+export function resilienceWorkspacePaths(root: string, layoutRoot = root) {
+  const { program, data, managerHome, business } = workspaceDirectoryLayout(layoutRoot).repositories
   return {
     program: join(root, program), data: join(root, data),
     home: join(root, managerHome), business: join(root, business),
@@ -98,11 +98,12 @@ export function resilienceWorkspacePaths(root: string) {
 }
 
 export function initializeTestWorkspace(root: string) {
-  const paths = resilienceWorkspacePaths(root)
-  for (const directory of [root, paths.program, paths.data, paths.home, paths.business]) {
+  for (const path of Object.values(workspaceDirectoryLayout(root).repositories)) {
+    const directory = join(root, path)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     execFileSync('git', ['-C', directory, '-c', 'init.templateDir=', 'init', '--quiet', '-b', 'main'])
   }
+  const paths = resilienceWorkspacePaths(root)
   writeFileSync(join(paths.managerWorkspace, '.manager-workspace'), '')
   return paths
 }
@@ -123,15 +124,36 @@ export function useInstallationFixtureIdentity(root: string) {
   return path
 }
 
-/** 实际启动需要五个实体 Git 根。程序投影仅供单项装配测试使用。 */
+function linkPreparedRuntimeTools(program: string, sourceRoot: string) {
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const prepared = join('.hep/state/deploy-platform-assets', arch)
+  const tools = [
+    ...['dsh', 'node', 'pnpm', 'python', 'prepared.json', 'standard-node'].map(name => join(prepared, name)),
+    join('.hep/state/lfx-runtime', arch, 'python'),
+  ]
+  // 离线场景复用已校验的解释器与依赖，平台状态和制品写入仍留在本次验收根。
+  for (const path of tools) {
+    const input = join(sourceRoot, path)
+    if (!existsSync(input)) continue
+    const output = join(program, path)
+    mkdirSync(dirname(output), { recursive: true })
+    symlinkSync(input, output)
+  }
+}
+
+/** 按来源工作区的目录合同创建相互独立的 Git 根。 */
 export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
+  sourceRoot = resolve(sourceRoot)
+  const control = dirname(sourceRoot)
+  const sources = '.hep/sources.json'
+  mkdirSync(join(root, '.hep'), { recursive: true })
+  copyFileSync(join(control, sources), join(root, sources))
   const paths = initializeTestWorkspace(root)
-  for (const directory of [root, paths.program, paths.data, paths.home, paths.business]) {
-    execFileSync('git', ['-C', directory, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
+  for (const path of Object.values(workspaceDirectoryLayout(root).repositories)) {
+    execFileSync('git', ['-C', join(root, path), '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
       '-c', 'user.name=Resilience Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', '建立隔离验收根'])
   }
-  const control = dirname(sourceRoot.replace(/\/$/, ''))
-  for (const file of ['manager-workspace/.manager-workspace', 'tools/hep-lab', '.hep/sources.json']) {
+  for (const file of ['manager-workspace/.manager-workspace', 'tools/hep-lab']) {
     mkdirSync(dirname(join(root, file)), { recursive: true })
     copyFileSync(join(control, file), join(root, file))
   }
@@ -144,5 +166,5 @@ export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
   for (const entry of readdirSync(sourceRoot)) {
     if (!['.git', '.hep', '.tmp', '.env', '.local'].includes(entry)) copy(entry)
   }
-  for (const entry of ['.hep/state/deploy-platform-assets', '.hep/state/lfx-runtime']) copy(entry)
+  linkPreparedRuntimeTools(paths.program, sourceRoot)
 }

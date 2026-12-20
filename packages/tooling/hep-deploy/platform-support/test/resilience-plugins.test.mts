@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { standardImage } from '../../../../runtime/hep-business-runtime/adapter/image-identity.mts'
@@ -24,7 +24,8 @@ import { pluginArchiveName } from '../../../../host/hep-context/contracts/plugin
 import { retainPluginReleaseMedia } from '../../plugin-release-media.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../../', import.meta.url))
-const sourceProgram = process.env.HARNESS_PROGRAM_ROOT || programRoot
+const sourceProgram = resolve(process.env.HARNESS_PROGRAM_ROOT || programRoot)
+const sourceWorkspace = dirname(sourceProgram)
 const { activateInstanceDatabase } = createPostgresRegistry(programRoot)
 const adapter = join(sourceProgram, 'packages/runtime/hep-business-runtime/adapter')
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
@@ -59,7 +60,7 @@ function retainFixturePlugin(data: string, agent: string, version: string, { ent
 
 test('私有业务实例停用缺依赖的可选插件，保留其余插件及原生会话', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-plugins-'))
-  const { data, business, program, home, managerWorkspace } = resilienceWorkspacePaths(root)
+  const { data, business, program, home, managerWorkspace } = resilienceWorkspacePaths(root, sourceWorkspace)
   const agentId = 'zz-test-resilience', entry = join(program, 'apps/cli/hep')
   const agent = join(business, 'agents', agentId)
   const nativePaths = nativeStandalonePaths('web', 'dsh-home')
@@ -140,7 +141,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   json(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
   const defaults = yaml.load(readFileSync(join(adapter, 'runtime-model.patch.yml'), 'utf8')).find((row: { id: string }) => row.id === 'agent-default-model').config
   json(join(data, 'config/business-model-default.json'), { schema_version: '1.2', default: defaults })
-  const businessSource = resilienceWorkspacePaths(dirname(sourceProgram)).business
+  const businessSource = resilienceWorkspacePaths(sourceWorkspace).business
   for (const path of [assetContractPath, currentHarnessContractPath]) {
     const assetSchema = checked(run('git', ['-C', businessSource, 'show', 'HEAD:' + path]), '读取业务仓已提交的资产合同')
     write(join(business, path), assetSchema + '\n')

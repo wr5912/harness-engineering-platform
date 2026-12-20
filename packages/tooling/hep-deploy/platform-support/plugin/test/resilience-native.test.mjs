@@ -7,7 +7,7 @@ import { once } from 'node:events'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -71,7 +71,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   await once(upstream, 'listening')
 
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-native-'))
-  const { data: dataRoot, home, program: privateProgram, business, managerWorkspace } = resilienceWorkspacePaths(root)
+  const { data: dataRoot, home, program: privateProgram, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(resolve(program)))
   const launcher = join(privateProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const profile = join(home, 'profiles/harness-platform')
   const env = { ...process.env, HEP_ROOT: privateProgram, HARNESS_PROGRAM_ROOT: privateProgram, HEP_DATA_ROOT: dataRoot,

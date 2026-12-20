@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpa
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../tests/support/resilience-program.mts'
@@ -113,7 +113,7 @@ async function freePort() {
 
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-published-host-plugin-'))
-  const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
+  const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(resolve(sourceProgram)))
   const deploy = join(program, 'packages/tooling/hep-deploy/platform-support/dsh-deploy')
   const launcher = join(program, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const env = { ...process.env, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program, HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data,

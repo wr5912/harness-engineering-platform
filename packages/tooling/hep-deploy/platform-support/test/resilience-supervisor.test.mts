@@ -63,7 +63,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
     `当前程序的 standalone 标准镜像校验失败：${imageRef}`)
 
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-user-'))
-  const { program: privateProgram, data: dataRoot, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
+  const { program: privateProgram, data: dataRoot, home, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(sourceProgram))
   const launcher = join(privateProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const profile = join(home, 'profiles/harness-platform')
   const id = `workspace-resilience-${randomUUID()}`

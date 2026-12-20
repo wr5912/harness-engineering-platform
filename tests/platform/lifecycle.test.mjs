@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -16,9 +16,38 @@ import { linkNativeManagementPackagePeers } from '../../packages/tooling/hep-dep
 import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { lfxRuntimeDirectory } from '../../packages/host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { installedToolBin } from '../../packages/tooling/hep-deploy/bundle-layout.mts'
-import { initializeTestWorkspace, prepareResilienceProgram } from '../support/resilience-program.mts'
+import { inspectLayout, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
+import { initializeTestWorkspace, prepareResilienceProgram, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../support/resilience-program.mts'
 
 const sourceProgram = fileURLToPath(new URL('../../', import.meta.url))
+
+test('七仓韧性夹具使用分离数据根并复用已准备的工具', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-resilience-layout-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'source'), destination = join(root, 'fixture')
+  const write = (path, data) => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, data)
+  }
+  write(join(source, '.hep/sources.json'), JSON.stringify({ directory_layout_version: 3, repositories: {
+    platform_plugins: { url: 'file:///platform-plugins' }, business_plugins: { url: 'file:///business-plugins' },
+  } }))
+  write(join(source, 'manager-workspace/.manager-workspace'), '')
+  write(join(source, 'tools/hep-lab'), '#!/bin/sh\n')
+  const { program } = resilienceWorkspacePaths(source)
+  const input = join('.hep/state/deploy-platform-assets', process.arch === 'arm64' ? 'arm64' : 'amd64')
+  write(join(program, input, 'dsh/apps/cli/lib/bin.js'), 'DSH')
+  write(join(program, input, 'data/workspace.json'), '{}')
+
+  const target = resilienceWorkspacePaths(destination, source)
+  prepareResilienceWorkspace(destination, program)
+  assert.deepEqual(resilienceWorkspacePaths(destination), target)
+  assert.equal(target.data, join(destination, 'harness-engineering-platform-data'))
+  assert.equal(Object.keys(workspaceDirectoryLayout(destination).repositories).length, 7)
+  assert.deepEqual(inspectLayout(destination).issues, [])
+  assert.equal(realpathSync(join(target.program, input, 'dsh')), join(program, input, 'dsh'))
+  assert.equal(existsSync(join(target.program, input, 'data')), false)
+})
 
 test('启用下载代理后，实际平台子进程仍直连并保留业务环境', () => {
   const names = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY']

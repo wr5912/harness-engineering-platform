@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { createServer, type ServerResponse } from 'node:http'
 import { createServer as createListener } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -148,7 +148,8 @@ async function conversation(rpc: ReturnType<typeof platformRequests>, home: stri
 
 test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: 380_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-postgres-'))
-  const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
+  const sourceProgram = resolve(process.env.HARNESS_PROGRAM_ROOT || source)
+  const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(sourceProgram))
   const id = `workspace-resilience-pg-${randomUUID()}`
   const postgres = corePostgresPaths(data, id)
   const image = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
@@ -200,7 +201,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     }
   })
   await once(upstream, 'listening')
-  prepareResilienceWorkspace(root, process.env.HARNESS_PROGRAM_ROOT || undefined)
+  prepareResilienceWorkspace(root, sourceProgram)
   prepareWorkspace(data, home, id, gateway, tcpAddress(upstream))
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
   assert.equal(prepare.status, 0, [prepare.error?.message, prepare.stderr].filter(Boolean).join('\n'))
