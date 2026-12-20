@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -102,6 +102,30 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
   writeFileSync(object, files[0].bytes)
   writeFileSync(join(managed, 'voice/assets', files[0].filename), '损坏投影')
   assert.throws(() => prepareManagedMount(candidate, dataRoot), /托管业务制品投影校验失败/)
+})
+
+test('托管制品投影中的新建子目录可由容器读取并修复同摘要缓存', t => {
+  const { root, put } = fixture(t)
+  const candidate = join(root, 'source/agents/fixture'), dataRoot = join(root, 'data')
+  const bytes = 'export const value = 1\n', sha256 = createHash('sha256').update(bytes).digest('hex')
+  const checksums = 'dsh/managed/voice/SHA256SUMS', directory = 'dsh/managed/voice/lib'
+  put(`source/agents/fixture/${checksums}`, `${sha256}  client.js\n`)
+  put('source/agents/fixture/dsh/managed/artifacts.json', JSON.stringify({ schemaVersion: 1,
+    groups: [{ checksums, directory, files: ['client.js'] }] }))
+  const artifact = put(`data/.hep/state/artifacts/business-assets/${sha256}`, bytes)
+  chmodSync(artifact, 0o600)
+  const umask = process.umask(0o077)
+  t.after(() => process.umask(umask))
+  const { managed } = prepareManagedMount(candidate, dataRoot)
+  const lib = join(managed, 'voice/lib'), client = join(lib, 'client.js')
+  assert.equal(statSync(lib).mode & 0o777, 0o755)
+  assert.equal(statSync(client).mode & 0o777, 0o644)
+  assert.equal(readFileSync(client, 'utf8'), bytes)
+  chmodSync(lib, 0o700)
+  assert.equal(prepareManagedMount(candidate, dataRoot).managed, managed)
+  assert.equal(statSync(lib).mode & 0o777, 0o755)
+  assert.equal(statSync(artifact).mode & 0o777, 0o600)
+  assert.equal(existsSync(join(candidate, directory)), false)
 })
 
 test('实例固定镜像独立于当前默认镜像，实际切换镜像才改变装载配置', t => {

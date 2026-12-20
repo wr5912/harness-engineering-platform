@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { withPhysicalDirectory } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { setRuntimeMountDirectoryMode } from '../../../host/hep-context/contracts/migration-file.ts'
 import { compatibleProfileBundles, legacyScheduleBundle, linkManagedProfileBundles, linkProfileBundle, managedProfileBundles, nativeProfileBundle } from './profile-bundles.mts'
 
 const businessDefaults = '@hep/business-web-defaults'
@@ -58,9 +58,7 @@ export function projectManagedPatch(source: string, target: string): string {
 
 function prepareMountedModuleDirectory(path: string) {
   mkdirSync(path, { recursive: true })
-  withPhysicalDirectory(resolve(path), anchor => {
-    if ((statSync(anchor).mode & 0o777) !== 0o755) chmodSync(anchor, 0o755)
-  })
+  setRuntimeMountDirectoryMode(path)
 }
 
 export function projectProfileBundles(profile: string, target: string, nativeBundle?: string): { directory?: string; names?: string[] } {

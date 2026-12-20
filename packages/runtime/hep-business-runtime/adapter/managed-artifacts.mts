@@ -1,8 +1,8 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
-import { chmodSync, cpSync, existsSync, lstatSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { cpSync, existsSync, lstatSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { workspaceLocalRelativePath } from '../../../host/hep-context/contracts/paths.ts'
-import { publishStagedDirectory } from '../../../host/hep-context/contracts/migration-file.ts'
+import { publishStagedDirectory, setRuntimeMountDirectoryMode } from '../../../host/hep-context/contracts/migration-file.ts'
 import { businessArtifacts, copyBusinessArtifact, inspectBusinessArtifact } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { managedBusinessOutputs } from '@harness-engineering-platform/hep-deploy/business-build'
 import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '@harness-engineering-platform/hep-deploy/manifest'
@@ -47,6 +47,16 @@ function assertProjection(path: string, entries: FileEntry[]) {
   if (problems.length) throw new Error(`托管业务制品投影校验失败：${problems.join('、')}`)
 }
 
+function prepareProjectionMount(path: string, entries: FileEntry[]) {
+  const mountDirectories = new Set([path])
+  for (const entry of entries) {
+    for (let parent = dirname(join(path, entry.path)); !mountDirectories.has(parent); parent = dirname(parent)) {
+      mountDirectories.add(parent)
+    }
+  }
+  for (const directory of mountDirectories) setRuntimeMountDirectoryMode(directory)
+}
+
 export function prepareManagedMount(candidate: string, dataRoot: string, dryRun = false, sourceRef?: string, sourcePath?: string) {
   const managed = dataPath(candidate, businessPluginDirectory(candidate))
   const payloads = managedPayloads(candidate, dataRoot, sourceRef, sourcePath)
@@ -64,7 +74,8 @@ export function prepareManagedMount(candidate: string, dataRoot: string, dryRun 
       const destination = dataPath(temporary, path)
       copyBusinessArtifact({ path, sha256: artifact.sha256, inline: destination }, artifact.sourcePath, destination, 0o644, temporary)
     }
-    chmodSync(temporary, 0o755)
+    prepareProjectionMount(temporary, entries)
   }, directory => assertProjection(directory, entries))
+  prepareProjectionMount(target, entries)
   return { managed: target }
 }

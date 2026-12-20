@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, realpathSync,
-  renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, realpathSync,
+  renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, managerControlGitMasked, requireLayoutIdentity,
   withPhysicalDirectory, workspaceDirectoryLayout } from './directory-layout.ts'
@@ -142,6 +142,13 @@ export function publishStagedDirectory(owner: string, path: string, name: string
         || realpathSync(output) !== parent || realpathSync(scratch) !== stage) throw new Error('发布目录或暂存目录已变化：' + target)
       renamePreparedDirectory(staged, published, verify)
     }))
+  })
+}
+
+/** 只读绑定沿用宿主 inode，发布的目录须允许容器用户读取和遍历。 */
+export function setRuntimeMountDirectoryMode(path: string) {
+  withPhysicalDirectory(resolve(path), anchor => {
+    if ((statSync(anchor).mode & 0o777) !== 0o755) chmodSync(anchor, 0o755)
   })
 }
 
