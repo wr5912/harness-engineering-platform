@@ -103,9 +103,10 @@ function businessRuntimeFiles(manifest: RecordValue, plugin: string, files: Asse
   }
 }
 
-function hostNativeMcpFiles(plugin: string, files: AssetFile[], cache?: AssetFileCache) {
+function hostNativeMcpFiles(adapter: string, plugin: string, files: AssetFile[], cache?: AssetFileCache) {
+  const declaration = resolve(adapter, '../../../host/hep-mcp/contracts/native-manager-artifact.ts')
   const artifact: typeof import('../../../host/hep-mcp/contracts/native-manager-artifact.ts') =
-    createRequire(import.meta.url)('../../../host/hep-mcp/contracts/native-manager-artifact.ts')
+    createRequire(declaration)(declaration)
   const directory = join(plugin, artifact.nativeMcpArtifactDirectory)
   for (const file of artifact.nativeMcpArtifactFiles) {
     const host = join(directory, file)
@@ -198,7 +199,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       }
     }
     if (manifest.model_policy) filesAt(join(plugin, 'lib/model-runtime.js'), '/opt/harness-model-runtime/model-runtime.mjs', files, cache)
-    if (manifest.native_mcp) hostNativeMcpFiles(plugin, files, cache)
+    if (manifest.native_mcp) hostNativeMcpFiles(adapter, plugin, files, cache)
     if (contract.harness_runtime) filesAt(join(plugin, 'lib/model-binding-runtime.js'), '/opt/harness-model-runtime/model-binding-runtime.mjs', files, cache)
     if (manifest.business_control) businessRuntimeFiles(manifest, plugin, files, directory, cache)
   }

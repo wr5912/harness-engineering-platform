@@ -18,6 +18,10 @@ type LoaderEntry = {
 const profileManifest = '/var/lib/dsh/profiles/web/package.json'
 
 type OptionalPlugin = { id: string; path: string; reason?: string }
+type PresetInspection = {
+  inspectCompositions(): { id: string }[]
+  resolve(id: string): Promise<{ broken?: string }>
+}
 const active = 2, failed = 3, disposed = 4
 
 function pluginSettlement(pluginRoot: string, optional: OptionalPlugin[], failRequired: (error: string) => void) {
@@ -91,6 +95,16 @@ function activeHostBundles(entries: Iterable<LoaderEntry>, required: ReturnType<
   return active
 }
 
+async function presetIsMounted(registry: PresetInspection, id: string, loading: boolean, failRequired: (message: string) => void) {
+  const mounted = () => registry.inspectCompositions().some(item => item.id === id)
+  if (mounted()) return true
+  if (loading) return false
+  const { broken } = await registry.resolve(id)
+  if (mounted()) return true
+  if (broken) failRequired(`必要 Preset ${id} 装载失败：${broken}`)
+  return false
+}
+
 export function apply(ctx: any) {
   const expected = JSON.parse(readFileSync('/opt/harness-asset-load/expected.json', 'utf8'))
   const optional = (expected.optional_plugins ?? []) as OptionalPlugin[]
@@ -137,7 +151,7 @@ export function apply(ctx: any) {
       if (!activeBundles) return
       const document = await ctx.agentPresets.readDocument(expected.preset_id)
       if (!document || typeof document.content !== 'string') return
-      if (!ctx.agentPresets.inspectCompositions().some((item: any) => item.id === expected.preset_id)) return
+      if (!await presetIsMounted(ctx.agentPresets, expected.preset_id, loading, failRequired)) return
       const inventory = (await ctx.agentPresets.compositionInventory()).find((item: any) => item.id === expected.preset_id)
       if (!inventory || inventory.rows.some((row: any) => row.enabled && !settled(localPath(row.moduleName), row.fiberState, loading, unavailable))) return
       const missing = required.find(bundle => !activeBundles.has(bundle.name))

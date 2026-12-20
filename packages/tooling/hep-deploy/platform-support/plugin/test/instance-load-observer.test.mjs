@@ -21,7 +21,7 @@ function observer(t, { missingProfile = false } = {}) {
   const expected = { nonce: 'one-attempt', source_id: 'business:demo', digest: digest('source'), preset_id: 'demo', files: [{ path: file, sha256: require('node:crypto').createHash('sha256').update(bytes).digest('hex') }] }
   const receipts = [], local = { options: { name: file }, fiber: { state: 1 } }
   const row = { moduleName: file, enabled: true, fiberState: 1 }
-  let tick, active = true, disposed = false
+  let tick, active = true, disposed = false, presetFailure
   const module = { exports: {} }
   vm.runInNewContext(source, { module, exports: module.exports, process: { pid: 41 }, URL,
     require: name => name === 'node:fs' ? {
@@ -38,12 +38,14 @@ function observer(t, { missingProfile = false } = {}) {
     agentPresets: {
       async readDocument() { return { content: 'plugins: []' } },
       inspectCompositions() { return active ? [{ id: 'demo' }] : [] },
+      async resolve() { return { id: 'demo', broken: presetFailure } },
       async compositionInventory() { return [{ id: 'demo', rows: [row, { moduleName: 'external-mcp', enabled: true, fiberState: 5 }] }] },
     },
     effect(fn) { t.after(fn()) },
   }
   module.exports.apply(ctx)
   return { file, receipts, expected, local, row, setActive(value) { active = value },
+    setPresetFailure(message) { active = false; presetFailure = message },
     async check() { tick(); for (let index = 0; index < 3; index++) await new Promise(resolve => setImmediate(resolve)) },
     disposed: () => disposed }
 }
@@ -73,6 +75,20 @@ test('实际装载期间挂载字节变化不写成功回执', async t => {
   assert.equal(f.receipts[0].ok, false)
   assert.equal(f.receipts[0].nonce, f.expected.nonce)
   assert.match(f.receipts[0].error, /不一致|变化|摘要/)
+})
+
+test('DSH 已确认必要 Preset 无法装载时返回原始原因', async t => {
+  const f = observer(t)
+  f.local.fiber.state = 2; f.row.fiberState = 2
+  f.setPresetFailure('Preset services require isolate realms: fixtureAdmission')
+  await f.check()
+  assert.equal(f.receipts.length, 1)
+  assert.equal(f.receipts[0].ok, false)
+  assert.equal(f.receipts[0].required_plugin_failed, true)
+  assert.equal(f.receipts[0].nonce, f.expected.nonce)
+  assert.match(f.receipts[0].error, /demo.*Preset services require isolate realms: fixtureAdmission/)
+  await f.check()
+  assert.equal(f.receipts.length, 1)
 })
 
 test('缺少原生 Profile 清单时写入必要装载失败回执', async t => {
