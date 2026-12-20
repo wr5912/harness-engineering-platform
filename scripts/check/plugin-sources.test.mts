@@ -161,7 +161,7 @@ test('两个插件域的公共 npm 依赖绑定标准 Runtime 精确版本', t =
 
 test('DSH 浏览器客户端可读取宿主 React，普通 Node 引用继续受依赖锁约束', t => {
   const f = fixture(t)
-  const factory = "window.__ModuleLoader__.load({ id: 'report-view', factory(require) { const React = require('react'); return { React } } })\n"
+  const factory = "window.__ModuleLoader__.load({ id: 'report-view', factory(require) { const load = () => require('react'); return { load } } })\n"
   f.writeBusiness({}, factory)
   assert.deepEqual(verifyPluginSources(f.root, f.lock).dependencyOrder, [platformPackage, businessPackage])
   for (const source of [
@@ -169,10 +169,11 @@ test('DSH 浏览器客户端可读取宿主 React，普通 Node 引用继续受�
     "const React = require('react')\n",
     factory.replace('window.__ModuleLoader__', 'otherLoader'),
     factory.replace("require('react')", "require('unregistered-module')"),
-    factory.replace('return { React }', 'function require(name) { return name }; return { React }'),
+    factory.replace('return { load }', 'function require(name) { return name }; return { load }'),
+    factory.replace("() => require('react')", "require => require('react')"),
   ]) {
     f.writeBusiness({}, source)
-    assert.throws(() => verifyPluginSources(f.root, f.lock), /未声明的运行依赖/)
+    assert.throws(() => verifyPluginSources(f.root, f.lock), /未声明的运行依赖/, source)
   }
 })
 

@@ -166,23 +166,18 @@ function isDshBrowserLoader(expression: ts.Expression) {
     && ts.isIdentifier(loader.expression) && loader.expression.text === 'window'
 }
 
-function isDshBrowserReact(at: ts.StringLiteralLike) {
+function isDshBrowserReact(at: ts.StringLiteralLike, typeChecker: () => ts.TypeChecker) {
   const call = at.parent
   if (at.text !== 'react' || !ts.isCallExpression(call) || call.arguments.length !== 1
     || !ts.isIdentifier(call.expression) || call.expression.text !== 'require') return false
-  const binding = call.parent
-  if (!ts.isVariableDeclaration(binding) || binding.initializer !== call || !ts.isVariableDeclarationList(binding.parent)
-    || (binding.parent.flags & ts.NodeFlags.Const) === 0) return false
-  const statement = binding.parent.parent
-  const body = statement.parent
-  if (!ts.isVariableStatement(statement) || !ts.isBlock(body) || body.statements[0] !== statement
-    || statement.declarationList.declarations.length !== 1) return false
-  const factory = body.parent
+  const declarations = typeChecker().getSymbolAtLocation(call.expression)?.declarations
+  if (declarations?.length !== 1 || !ts.isParameter(declarations[0])) return false
+  const parameter = declarations[0]
+  const factory = parameter.parent
   if (!ts.isMethodDeclaration(factory) || !ts.isIdentifier(factory.name) || factory.name.text !== 'factory'
-    || factory.parameters.length !== 1) return false
-  const parameter = factory.parameters[0]
-  if (!ts.isIdentifier(parameter.name) || parameter.name.text !== 'require' || parameter.initializer || parameter.dotDotDotToken) return false
-  if (body.statements.some(node => ts.isFunctionDeclaration(node) && node.name?.text === 'require')) return false
+    || parameter !== factory.parameters[0] || parameter.initializer || parameter.dotDotDotToken) return false
+  // JavaScript 工厂体内的同名函数声明会覆盖参数，即使它出现在读取语句之后。
+  if (factory.body?.statements.some(node => ts.isFunctionDeclaration(node) && node.name?.text === 'require')) return false
   const registration = factory.parent
   const load = registration.parent
   return ts.isObjectLiteralExpression(registration) && ts.isCallExpression(load)
@@ -190,12 +185,20 @@ function isDshBrowserReact(at: ts.StringLiteralLike) {
     && ts.isExpressionStatement(load.parent) && ts.isSourceFile(load.parent.parent)
 }
 
+function localTypeChecker(file: ts.SourceFile) {
+  const options: ts.CompilerOptions = { allowJs: true, noEmit: true, noLib: true, noResolve: true }
+  const host = ts.createCompilerHost(options)
+  host.getSourceFile = name => name === file.fileName ? file : undefined
+  return ts.createProgram([file.fileName], options, host).getTypeChecker()
+}
+
 function verifyModuleImports(pkg: Package, packages: Map<string, Package>) {
   for (const path of pkg.files.filter(file => runtimeSource.test(file) && !testSource.test(file.slice(pkg.directory.length + 1)))) {
     const source = ts.createSourceFile(path, strictFile(pkg.root, path), ts.ScriptTarget.Latest, true)
+    let checker: ts.TypeChecker | undefined
     // 原生 Web ModuleLoader 向客户端工厂提供 React。常规 Node 导入继续按 Runtime 依赖合同核对。
     for (const { at } of moduleReferences(source)) {
-      if (!isDshBrowserReact(at)) validateReference(pkg, path, at.text, packages)
+      if (!isDshBrowserReact(at, () => checker ??= localTypeChecker(source))) validateReference(pkg, path, at.text, packages)
     }
   }
 }
