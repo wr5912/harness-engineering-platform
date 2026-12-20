@@ -159,6 +159,23 @@ test('两个插件域的公共 npm 依赖绑定标准 Runtime 精确版本', t =
   assert.throws(() => verifyPluginSources(f.root, f.lock), /pnpm 锁与标准 Runtime 版本不一致/)
 })
 
+test('DSH 浏览器客户端可读取宿主 React，普通 Node 引用继续受依赖锁约束', t => {
+  const f = fixture(t)
+  const factory = "window.__ModuleLoader__.load({ id: 'report-view', factory(require) { const React = require('react'); return { React } } })\n"
+  f.writeBusiness({}, factory)
+  assert.deepEqual(verifyPluginSources(f.root, f.lock).dependencyOrder, [platformPackage, businessPackage])
+  for (const source of [
+    "import React from 'react'\n",
+    "const React = require('react')\n",
+    factory.replace('window.__ModuleLoader__', 'otherLoader'),
+    factory.replace("require('react')", "require('unregistered-module')"),
+    factory.replace('return { React }', 'function require(name) { return name }; return { React }'),
+  ]) {
+    f.writeBusiness({}, source)
+    assert.throws(() => verifyPluginSources(f.root, f.lock), /未声明的运行依赖/)
+  }
+})
+
 test('原生组合包读取锁定的层、包含文件及组内插件，允许公开的平台依赖', t => {
   const f = fixture(t)
   f.bundle('business', '- insert:\n    - id: include\n      name: cordis:include\n      config: { path: ./config/plugins.yml }\n', {

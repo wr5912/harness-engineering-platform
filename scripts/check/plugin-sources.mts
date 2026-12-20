@@ -159,10 +159,44 @@ function validateReference(pkg: Package, source: string, specifier: string, pack
   }
 }
 
+function isDshBrowserLoader(expression: ts.Expression) {
+  if (!ts.isPropertyAccessExpression(expression) || expression.name.text !== 'load') return false
+  const loader = expression.expression
+  return ts.isPropertyAccessExpression(loader) && loader.name.text === '__ModuleLoader__'
+    && ts.isIdentifier(loader.expression) && loader.expression.text === 'window'
+}
+
+function isDshBrowserReact(at: ts.StringLiteralLike) {
+  const call = at.parent
+  if (at.text !== 'react' || !ts.isCallExpression(call) || call.arguments.length !== 1
+    || !ts.isIdentifier(call.expression) || call.expression.text !== 'require') return false
+  const binding = call.parent
+  if (!ts.isVariableDeclaration(binding) || binding.initializer !== call || !ts.isVariableDeclarationList(binding.parent)
+    || (binding.parent.flags & ts.NodeFlags.Const) === 0) return false
+  const statement = binding.parent.parent
+  const body = statement.parent
+  if (!ts.isVariableStatement(statement) || !ts.isBlock(body) || body.statements[0] !== statement
+    || statement.declarationList.declarations.length !== 1) return false
+  const factory = body.parent
+  if (!ts.isMethodDeclaration(factory) || !ts.isIdentifier(factory.name) || factory.name.text !== 'factory'
+    || factory.parameters.length !== 1) return false
+  const parameter = factory.parameters[0]
+  if (!ts.isIdentifier(parameter.name) || parameter.name.text !== 'require' || parameter.initializer || parameter.dotDotDotToken) return false
+  if (body.statements.some(node => ts.isFunctionDeclaration(node) && node.name?.text === 'require')) return false
+  const registration = factory.parent
+  const load = registration.parent
+  return ts.isObjectLiteralExpression(registration) && ts.isCallExpression(load)
+    && load.arguments.length === 1 && load.arguments[0] === registration && isDshBrowserLoader(load.expression)
+    && ts.isExpressionStatement(load.parent) && ts.isSourceFile(load.parent.parent)
+}
+
 function verifyModuleImports(pkg: Package, packages: Map<string, Package>) {
   for (const path of pkg.files.filter(file => runtimeSource.test(file) && !testSource.test(file.slice(pkg.directory.length + 1)))) {
     const source = ts.createSourceFile(path, strictFile(pkg.root, path), ts.ScriptTarget.Latest, true)
-    for (const { at } of moduleReferences(source)) validateReference(pkg, path, at.text, packages)
+    // 原生 Web ModuleLoader 向客户端工厂提供 React。常规 Node 导入继续按 Runtime 依赖合同核对。
+    for (const { at } of moduleReferences(source)) {
+      if (!isDshBrowserReact(at)) validateReference(pkg, path, at.text, packages)
+    }
   }
 }
 
