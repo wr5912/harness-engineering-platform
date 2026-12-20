@@ -44,12 +44,13 @@ function linkPeer(program: string, root: string, location: string, dependency: s
 export function nativePackageLinkDeclarations(programRoot: string, development = false) {
   const roots = [...nativeManagementPackages(programRoot), ...programToolPackages(programRoot)].map(item => join(programRoot, item.directory))
   if (existsSync(join(programRoot, 'package.json'))) roots.push(programRoot)
-  const runtimeTestRoots = new Set(development ? selectedNativePlugins(programRoot, node => node.id.startsWith('R'))
-    .map(item => join(programRoot, item.directory)) : [])
-  roots.push(...runtimeTestRoots)
+  const runtimeRoots = new Set(selectedNativePlugins(programRoot, node => node.id.startsWith('R'))
+    .map(item => join(programRoot, item.directory)))
+  roots.push(...runtimeRoots)
   return roots.flatMap(root => {
     const config = manifest(root)
-    const peers = runtimeTestRoots.has(root) ? {} : config.peerDependencies
+    // 运行包的宿主入口使用直接依赖，DSH peer 由标准 Runtime 提供。
+    const peers = runtimeRoots.has(root) ? {} : config.peerDependencies
     return Object.entries({ ...(development ? config.devDependencies : {}), ...config.dependencies, ...peers })
       .map(([peer, requirement]) => ({ root, peer, requirement }))
   })

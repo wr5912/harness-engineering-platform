@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { compileProgramArtifacts } from '../compiled-artifacts.mts'
+import { compileProgramArtifacts, verifyBundledRuntimeEntrypoints } from '../compiled-artifacts.mts'
 import { resolveWorkspaceExtensionEntry } from '../extensions/entries.mts'
+import { linkNativeManagementPackagePeers } from '../profile/native-package-links.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-compiled-')), program = join(root, 'harness-engineering-platform'), data = join(root, 'manager-workspace/harness-engineering-platform-data'), home = join(root, 'platform-manager-dsh-home')
@@ -15,6 +16,33 @@ function fixture(t) {
   const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
   return { root, program, data, home, write }
 }
+
+test('随包宿主入口使用运行包锁定依赖，拒绝从发行目录外解析', t => {
+  const f = fixture(t)
+  const deploy = join(f.program, 'packages/tooling/hep-deploy')
+  const directory = 'packages/runtime/hep-business-runtime', runtime = join(f.program, directory)
+  const pkg = '@harness-engineering-platform/hep-business-runtime'
+  f.write(join(deploy, 'platform-support/plugin/catalog.json'), JSON.stringify({ packages: { [pkg]: directory },
+    nodes: [{ id: 'R01', name: 'hep-business-runtime', package: pkg, source: directory + '/src/index.ts', output: directory + '/lib/index.js' }],
+  }))
+  f.write(join(runtime, 'package.json'), JSON.stringify({ name: pkg, version: '0.1.0', dependencies: { 'js-yaml': '4.3.2' },
+    peerDependencies: { '@deepseek-ai/dsh-agent': '0.3.0-rc.1' } }))
+  const dependency = { name: 'js-yaml', version: '4.3.2', type: 'module', exports: './index.js' }
+  for (const root of [f.root, join(deploy, 'platform-support/plugin')]) {
+    f.write(join(root, 'node_modules/js-yaml/package.json'), JSON.stringify(dependency))
+    f.write(join(root, 'node_modules/js-yaml/index.js'), 'export const load = () => ({})')
+  }
+  f.write(join(runtime, 'adapter/standalone/native-wiring.mts'), "import { load } from 'js-yaml'; export const parsed = load()")
+  f.write(join(deploy, 'runtime-image.mts'), "export { parsed } from '../../runtime/hep-business-runtime/adapter/standalone/native-wiring.mts'")
+  f.write(join(deploy, 'platform-lifecycle.mts'), 'export {}')
+  f.write(join(deploy, 'agent/pack.mts'), 'export {}')
+
+  assert.throws(() => verifyBundledRuntimeEntrypoints(f.program), /安装包运行依赖超出发行目录：js-yaml/)
+  linkNativeManagementPackagePeers(f.program)
+  assert.ok(existsSync(join(runtime, 'node_modules/js-yaml/package.json')))
+  assert.ok(!existsSync(join(runtime, 'node_modules/@deepseek-ai/dsh-agent')))
+  verifyBundledRuntimeEntrypoints(f.program)
+})
 
 test('工作区扩展可声明数据根内入口，未声明时继续使用平台入口', t => {
   const f = fixture(t)
