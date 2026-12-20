@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createWorkspaceOperation } from '../../../../host/hep-context/contracts/paths.ts'
 import { join } from 'node:path'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
@@ -64,8 +65,7 @@ test('工作区 PostgreSQL 自动就绪、局部停启和资源隔离', { skip: 
     const location = { prefix: root, dataRoot: data, home: root, workspaceId: local.workspaceId, roots: [] }
     const state = provider.discover(location)
     assert.equal(state.running, true)
-    const backup = join(root, 'backup')
-    mkdirSync(backup)
+    const backup = createWorkspaceOperation(root, 'postgres-test-backup')
     const receipt = provider.backup(location, state, backup)
     provider.purge(location, state)
     assert.deepEqual(corePostgresResources(local), { containers: [], volumes: [] })

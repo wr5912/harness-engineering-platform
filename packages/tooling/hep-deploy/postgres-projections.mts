@@ -41,7 +41,7 @@ export async function restoreAuthoritativePostgres(program: string, data: string
       rmSync(mcpAuthorityProjectionPath(data), { force: true })
       rmSync(mcpRuntimeCatalogPath(data), { force: true })
     }
-  }, replaceSchema)
+  }, replaceSchema, data)
   try {
     await rebuildProjections(program, domains, data, urlFile)
   } catch (error) {

@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { installRuntime } from '../runtime.mts'
-import { install } from '../install.mts'
+import { install, writeDeploymentLocator } from '../install.mts'
 import { updateBundle } from '../bundle-update.mts'
 import { backupInstallation, installDeployment, restoreInstallation, uninstallInstallation } from '../installation-engine.mts'
 import { copyTree, run, tarCreate, tarExtract, tarList, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
@@ -95,10 +95,11 @@ test('同根迁移后保留合法程序挂载并拒绝仍绑定旧数据目录�
   const bin = join(root, 'in-place-mounted-bin'), report = join(bin, 'inspection.json')
   write(join(bin, 'docker'), `#!${process.execPath}\nconst fs = require('node:fs'); const [kind, command] = process.argv.slice(2);\nif (kind === 'ps') console.log('test-container');\nelse if (kind === 'container' && command === 'inspect') console.log(fs.readFileSync(${JSON.stringify(report)}, 'utf8'));\nelse if (!['volume', 'network'].includes(kind) || command !== 'ls') process.exit(1);\n`, true)
   const bind = (Source, Destination) => ({ Type: 'bind', Source, Destination })
-  const inspect = data => write(report, JSON.stringify({ id: 'test-container', name: `/${name}`, image: 'sha256:' + 'a'.repeat(64), running: true,
+  const container = (data, id = 'test-container', port = '18132') => ({ id, name: `/${name}`, image: 'sha256:' + 'a'.repeat(64), running: true,
     labels: { 'io.hep.workspace': workspaceId, 'io.hep.instance': name, 'com.docker.compose.project': project },
-    binds: [bind(prefix, '/opt/program'), bind(data, '/opt/data')] }))
-  const before = { instances: [{ name, profile: 'web', running: true }], volumes: [] }
+    binds: [bind(prefix, '/opt/program'), bind(data, '/opt/data')], ports: { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: port }] } })
+  const inspect = (...args) => write(report, JSON.stringify(container(...args)))
+  const before = { containers: [container(source.dataRoot, 'previous-container')], instances: [{ name, profile: 'web', running: true }], volumes: [] }
   const previousPath = process.env.PATH
   process.env.PATH = `${bin}:${previousPath}`
   try {
@@ -106,6 +107,10 @@ test('同根迁移后保留合法程序挂载并拒绝仍绑定旧数据目录�
     await verifyRelocatedDocker(source, target, before)
     inspect(source.dataRoot)
     await assert.rejects(() => verifyRelocatedDocker(source, target, before), /仍有业务容器绑定旧安装目录/)
+    inspect(dataRoot, 'previous-container')
+    await assert.rejects(() => verifyRelocatedDocker(source, target, before), /仍使用切换前的文件挂载/)
+    inspect(dataRoot, 'test-container', '18133')
+    await assert.rejects(() => verifyRelocatedDocker(source, target, before), /发布端口未恢复/)
   } finally { process.env.PATH = previousPath }
 })
 const write = (path, value, executable = false) => {
@@ -262,7 +267,7 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
   const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
   const originalLocator = readFileSync(locator, 'utf8')
   const docker = join(root, 'overwrite-docker-bin')
-  write(join(docker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "compose version") echo 2.30.0;; "ps -aq"|"network ls"|"volume ls") exit 0;; *) exit 9;; esac\n', true)
+  write(join(docker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "compose version") echo 2.30.0;; "ps -aq"|"ps -a"|"network ls"|"volume ls") exit 0;; *) exit 9;; esac\n', true)
   const previousPath = process.env.PATH
   process.env.PATH = docker + ':' + previousPath
   try {
@@ -670,6 +675,107 @@ function fixtureAssistantScope() {
     } }
 }
 
+function replacementMedia(name, failAttach = false) {
+  const media = bundle(name), support = join(media, bundlePaths.program, 'packages/tooling/hep-deploy/platform-support')
+  write(join(support, 'hep'), `#!/bin/sh
+set -eu
+[ "$1" = instance ] && [ "$2" = --repo ] && [ "$4" = compose ] && [ "$6" = -- ] || exit 20
+data=$3
+name=$5
+shift 6
+docker compose --env-file /dev/null --project-name "$name" --file "$data/.hep/state/instances/$name/compose.yaml" "$@"
+${failAttach ? 'if [ "$1" = up ]; then exit 27; fi' : ''}
+`, true)
+  write(join(media, bundlePaths.data, 'config/assistant-workspace.json'), JSON.stringify(fixtureAssistantScope()))
+  const origin = 'https://example.invalid/replacement-fixture.git'
+  const { program, data, repositories } = snapshotFiveRepos(media, origin)
+  manifest(media)
+  const file = join(media, bundlePaths.manifest), attached = readManifest(file)
+  attached.package.commit = program.commit
+  attached.data = { commit: data.commit }
+  Object.assign(attached.source, { programOrigin: origin, dataOrigin: origin })
+  attached.workspace = { sourceRoot: media, repositories, directoryLayoutVersion: 3 }
+  write(file, JSON.stringify(attached))
+  return media
+}
+
+const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
+test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败后恢复工作区和容器状态',
+  { skip: !replacementImage, timeout: 160_000 }, async t => {
+    const docker = (...args) => run('docker', args).trim()
+    const image = docker('image', 'inspect', '--format', '{{.Id}}', replacementImage)
+    const site = join(root, 'same-layout-live'), prefix = join(site, bundlePaths.program), dataRoot = join(site, basename(bundlePaths.data))
+    const tag = randomUUID().slice(0, 8), running = `zz-test-t30-${tag}-up`, stopped = `zz-test-t30-${tag}-down`
+    const volume = `zz-test-t30-${tag}-volume`, marker = `io.hep.fixture=${tag}`
+    const installArgs = { ...options(replacementMedia('same-layout-current'), prefix), dataRoot, skipImage: true }
+    await installDeployment(installArgs)
+    const workspaceId = workspaceIdentity(dataRoot).id
+    const owned = `io.hep.workspace=${workspaceId}`
+    t.after(() => {
+      const ids = new Set([owned, marker].flatMap(label => docker('ps', '-aq', '--filter', `label=${label}`).split('\n').filter(Boolean)))
+      for (const id of ids) docker('rm', '--force', id)
+      if (docker('volume', 'ls', '-q', '--filter', `label=${owned}`) === volume) docker('volume', 'rm', volume)
+      assert.equal(docker('ps', '-aq', '--filter', `label=${owned}`), '')
+      assert.equal(docker('volume', 'ls', '-q', '--filter', `label=${owned}`), '')
+    })
+    const instance = name => join(dataRoot, '.hep/state/instances', name)
+    const projectFile = (name, file) => join(instance(name), 'project-workspace', file)
+    const compose = (name, ...command) => docker('compose', '--env-file', '/dev/null', '--project-name', name, '--file', join(instance(name), 'compose.yaml'), ...command)
+    const container = name => JSON.parse(docker('container', 'inspect', '--format', '{{json .}}', `${name}-dsh-1`))
+    docker('volume', 'create', '--label', owned, volume)
+    docker('run', '--rm', '--network', 'none', '--pull', 'never', '--user', '0:0', '--mount', `type=volume,source=${volume},target=/state`,
+      '--workdir', '/', '--entrypoint', '/bin/sh', image, '-c', 'printf retained >/state/volume-check')
+    for (const name of [running, stopped]) {
+      write(projectFile(name, 'draft'), '保留现场任务')
+      write(join(instance(name), 'instance.json'), JSON.stringify({ name, project: name, profile: 'web', asset_root: dataRoot, workspace_id: workspaceId }))
+      write(join(instance(name), 'compose.yaml'), JSON.stringify({ services: { dsh: {
+        image, network_mode: 'none', pull_policy: 'never', user: `${process.getuid()}:${process.getgid()}`,
+        working_dir: '/work', entrypoint: ['/bin/sh', '-c', 'exec sleep 300'], stop_grace_period: '1s',
+        labels: { 'io.hep.workspace': workspaceId, 'io.hep.instance': name },
+        volumes: [{ type: 'bind', source: dirname(projectFile(name, 'draft')), target: '/work', bind: { create_host_path: false } },
+          { type: 'volume', source: 'retained', target: '/state' }],
+      } }, volumes: { retained: { name: volume, external: true } } }))
+      compose(name, 'up', '-d', '--pull', 'never')
+    }
+    compose(stopped, 'stop')
+    const originals = [container(running).Id, container(stopped).Id], previousInode = statSync(dirname(projectFile(running, 'draft'))).ino
+    const update = { ...installArgs, update: true, bundleRoot: replacementMedia('same-layout-next') }
+    const unregistered = docker('create', '--network', 'none', '--pull', 'never', '--label', marker,
+      '--label', `com.docker.compose.project=${running}`, '--entrypoint', '/bin/sh', image, '-c', 'exit 0')
+    await assert.rejects(installDeployment({ ...update, dryRun: true }), /Compose 项目包含未登记为本安装资源的容器/)
+    assert.equal(container(running).Id, originals[0])
+    docker('rm', unregistered)
+
+    const bad = replacementMedia('same-layout-failed', true)
+    await assert.rejects(installDeployment({ ...update, bundleRoot: bad }), /更新失败，已恢复原安装/)
+    assert.equal(statSync(dirname(projectFile(running, 'draft'))).ino, previousInode)
+    assert.equal(container(running).State.Running, true)
+    assert.equal(container(stopped).State.Running, false)
+    const restored = [container(running).Id, container(stopped).Id]
+    docker('exec', restored[0], '/bin/sh', '-c', 'printf rollback >/work/after-rollback')
+    assert.equal(readFileSync(projectFile(running, 'after-rollback'), 'utf8'), 'rollback')
+    assert.ok(!readdirSync(root).some(name => name.startsWith('same-layout-live.backup-')))
+
+    const installed = await installDeployment(update)
+    assert.equal(installed.status, 'updated')
+    assert.deepEqual(installed.pendingInstances, [])
+    for (const [index, name] of [running, stopped].entries()) {
+      const current = container(name)
+      assert.notEqual(current.Id, restored[index])
+      assert.equal(current.State.Running, name === running)
+      assert.ok(current.Mounts.some(mount => mount.Destination === '/work' && mount.Source === dirname(projectFile(name, 'draft'))))
+      assert.ok(current.Mounts.some(mount => mount.Destination === '/state' && mount.Name === volume))
+      assert.equal(readFileSync(projectFile(name, 'draft'), 'utf8'), '保留现场任务')
+    }
+    assert.notEqual(statSync(dirname(projectFile(running, 'draft'))).ino, previousInode)
+    const backupProject = join(installed.backups.dataRoot, '.hep/state/instances', running, 'project-workspace')
+    assert.equal(statSync(backupProject).ino, previousInode)
+    assert.equal(docker('exec', container(running).Id, 'cat', '/state/volume-check'), 'retained')
+    docker('exec', container(running).Id, '/bin/sh', '-c', 'printf current >/work/after-update')
+    assert.equal(readFileSync(projectFile(running, 'after-update'), 'utf8'), 'current')
+    assert.equal(existsSync(join(backupProject, 'after-update')), false)
+  })
+
 async function verifyLayoutMigration(media, attached, { sameRoot = false } = {}) {
   const oldSite = join(root, sameRoot ? 'in-place-layout' : 'previous-layout')
   const target = sameRoot ? oldSite : join(root, 'migrated-layout')
@@ -687,7 +793,7 @@ async function verifyLayoutMigration(media, attached, { sameRoot = false } = {})
   const oldPaths = { fromPrefix: sourcePrefix, fromDataRoot: sourceData }
   const migration = { ...options(media, prefix), dataRoot, ...(sameRoot ? {} : oldPaths), skipImage: true, update: true }
   const fixtureDocker = join(root, 'split-layout-docker')
-  write(join(fixtureDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
+  write(join(fixtureDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
   const previousPath = process.env.PATH
   process.env.PATH = fixtureDocker + ':' + previousPath
   try {
@@ -788,8 +894,9 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
   chmodSync(subscriptionAuth, 0o600)
   chmodSync(join(home, '.credentials.yaml'), 0o644)
   write(join(home, 'node_modules/cache'), 'discard')
-  write(join(prefix, '.hep/state/installation.json'), '{}')
-  write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', extensions: [] }))
+  write(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1,
+    package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
+  write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'workspace-target', extensions: [] }))
   write(join(dataRoot, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, setting: 'keep', repositories: [
     { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '/old/business', ref: 'old', commit: 'old-commit' },
     { id: 'other', path: '/site/other', commit: 'keep' },
@@ -802,10 +909,12 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
   const editedSource = join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/fixture.py')
   write(editedSource, readFileSync(editedSource, 'utf8') + '\n# user source edit after manifest\n')
   // 只保留安装器需要的基础命令；PATH 中确实没有系统 Git。
-  const baseBin = join(root, 'five-repo-base-bin'), previousPath = process.env.PATH
+  const baseBin = join(root, 'five-repo-base-bin'), previousPath = process.env.PATH, configHome = process.env.XDG_CONFIG_HOME
   mkdirSync(baseBin)
   for (const command of ['dirname', 'sh', 'flock']) symlinkSync(run('which', [command]).trim(), join(baseBin, command))
+  write(join(baseBin, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
   process.env.PATH = baseBin
+  process.env.XDG_CONFIG_HOME = join(root, 'five-repo-no-system-git-config')
   try {
     assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
     const result = await updateBundle({ ...options(path, prefix), dataRoot })
@@ -828,7 +937,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
     for (const relative of ['.', 'harness-engineering-platform', 'manager-workspace/harness-engineering-platform-data', 'platform-manager-dsh-home', 'manager-workspace/business-agents']) {
       assert.equal(git(join(workspace, relative), 'branch', '--show-current'), 'main')
     }
-    assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'target-workspace')
+    assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'workspace-target')
     const registry = JSON.parse(readFileSync(join(dataRoot, 'config/repositories.json'), 'utf8'))
     assert.equal(registry.setting, 'keep')
     assert.deepEqual(registry.repositories, [
@@ -837,7 +946,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
     ])
     assert.equal(git(join(workspace, 'manager-workspace/business-agents'), 'rev-parse', 'HEAD'), repositories.find(item => item.name === 'business').commit)
     assert.equal(process.env.PATH, baseBin)
-  } finally { process.env.PATH = previousPath }
+  } finally { process.env.PATH = previousPath; process.env.XDG_CONFIG_HOME = configHome }
 })
 
 function fiveRepoArtifactSource() {
@@ -1374,6 +1483,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(existsSync(join(fresh.dataRoot, '../.local')), false)
   assert.equal(existsSync(join(fresh.dataRoot, '../.tmp')), false)
 
+  writeDeploymentLocator(onSite.dataRoot, join(dirname(onSite.prefix), bundlePaths.managerHome))
   const update = { ...onSite, bundleRoot: current.media }
   const preview = await updateBundle({ ...update, dryRun: true })
   assert.equal(existsSync(preview.backups.workspace), false)
@@ -1466,7 +1576,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(readFileSync(unrelated, 'utf8'), '已有其他项目')
   rmSync(unrelated)
   const fakeDocker = join(root, 'offline-relocation-docker')
-  write(join(fakeDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
+  write(join(fakeDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
   const previousPath = process.env.PATH
   process.env.PATH = fakeDocker + ':' + previousPath
   try {

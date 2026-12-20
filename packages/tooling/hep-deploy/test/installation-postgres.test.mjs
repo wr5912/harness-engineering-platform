@@ -15,7 +15,7 @@ import { importInstances } from '@harness-engineering-platform/hep-persistence-p
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
 import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { runtimeImageUsage } from '../runtime-image.mts'
-import { prepareInstallationRelocation } from '../installation-relocation.mts'
+import { prepareInstallationReplacement } from '../installation-relocation.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { allocateCommandScratch, cleanTmp } from '../layout/temporary-gc.mts'
 import { initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
@@ -145,7 +145,7 @@ function postgresSecretMount(local) {
   return id
 }
 
-async function verifyPostgresRelocation(t, sameRoot) {
+async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
   const root = mkdtempSync(join(tmpdir(), 'hep-relocate-pg-'))
   const workspaceId = `workspace-relocate-pg-${randomUUID()}`
   const placement = (name, dataPath) => {
@@ -153,8 +153,9 @@ async function verifyPostgresRelocation(t, sameRoot) {
     return { prefix: join(path, bundlePaths.program), dataRoot: join(path, dataPath), home: join(path, bundlePaths.managerHome), workspaceId,
       roots: [{ id: 'workspace', path }] }
   }
-  const source = placement('installed', bundlePaths.data)
-  const target = placement(sameRoot ? 'installed' : 'relocated', basename(bundlePaths.data))
+  const newDataPath = basename(bundlePaths.data), oldDataPath = sameLayout ? newDataPath : bundlePaths.data
+  const source = placement('installed', oldDataPath)
+  const target = placement(sameRoot ? 'installed' : 'relocated', newDataPath)
   const backup = join(root, 'previous-installation')
   const originalConfig = process.env.XDG_CONFIG_HOME
   process.env.XDG_CONFIG_HOME = join(root, 'xdg')
@@ -194,22 +195,24 @@ async function verifyPostgresRelocation(t, sameRoot) {
     assert.throws(() => startCorePostgres(other, image), /仍在使用另一数据根的凭据/)
     assert.equal(postgresSecretMount(database), originalContainer)
   }
-  const operation = await prepareInstallationRelocation(source, target)
+  const operation = await prepareInstallationReplacement(source, target)
   await operation.detach()
+  assert.deepEqual(corePostgresResources(database), { containers: [], volumes })
   if (sameRoot) {
     renameSync(source.roots[0].path, backup)
     operation.sourceDirectoryMoved(backup)
   }
   const previous = sameRoot ? backup : source.roots[0].path
   cpSync(join(previous, bundlePaths.program), target.prefix, { recursive: true, verbatimSymlinks: true })
-  cpSync(join(previous, bundlePaths.data), target.dataRoot, { recursive: true, verbatimSymlinks: true })
-  writeFileSync(join(target.dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId, legacyRoots: [source.dataRoot] }))
+  cpSync(join(previous, oldDataPath), target.dataRoot, { recursive: true, verbatimSymlinks: true })
+  writeFileSync(join(target.dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId,
+    legacyRoots: sameLayout ? [] : [source.dataRoot] }))
   setEnvironment({ root: target.prefix, entries: ['HEP_DATA_ROOT=' + target.dataRoot, 'HEP_DATABASE_URL_FILE=' + relocatedDatabase.appUrlFile] })
   await operation.attach()
   assert.deepEqual(corePostgresResources(relocatedDatabase).volumes, volumes)
   const migratedContainer = postgresSecretMount(relocatedDatabase)
   assert.notEqual(migratedContainer, originalContainer)
-  if (sameRoot) assert.equal(existsSync(source.dataRoot), false)
+  if (sameRoot && !sameLayout) assert.equal(existsSync(source.dataRoot), false)
   const query = async (path, statement) => {
     const db = createStore(readDatabaseUrl(path))
     try { return (await statement.execute(db)).rows }
@@ -219,11 +222,12 @@ async function verifyPostgresRelocation(t, sameRoot) {
   assert.deepEqual(await query(relocatedDatabase.appUrlFile, registered), [{ root: target.dataRoot }])
   await query(relocatedDatabase.adminUrlFile, sql`create table hep.new_version_fixture (id integer)`)
   await operation.rollbackTarget()
+  assert.deepEqual(corePostgresResources(relocatedDatabase), { containers: [], volumes })
   if (sameRoot) {
     rmSync(target.roots[0].path, { recursive: true })
     renameSync(backup, source.roots[0].path)
     operation.sourceDirectoryMoved(source.roots[0].path)
-    assert.equal(existsSync(target.dataRoot), false)
+    if (!sameLayout) assert.equal(existsSync(target.dataRoot), false)
   }
   await operation.restoreSource(true)
   assert.notEqual(postgresSecretMount(database), migratedContainer)
@@ -238,3 +242,5 @@ test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作
   t => verifyPostgresRelocation(t, false))
 test('原安装根迁移复用 PostgreSQL 卷并在失败后恢复原数据目录和数据库', { skip: !image, timeout: 180_000 },
   t => verifyPostgresRelocation(t, true))
+test('原址原布局替换重建 PostgreSQL 容器并保留命名卷和回退点', { skip: !image, timeout: 180_000 },
+  t => verifyPostgresRelocation(t, true, true))

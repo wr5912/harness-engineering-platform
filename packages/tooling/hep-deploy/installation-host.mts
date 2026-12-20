@@ -156,7 +156,7 @@ export function relocatedInstallationHostPaths(source: InstallationLocation, tar
   const linkTarget = (link: GlobalLink) => {
     const absolute = resolve(dirname(link.path), link.target)
     const from = [...paths.keys()].find(path => containedBy(path, absolute))
-    return from ? paths.get(from)! + absolute.slice(from.length) : link.target
+    return from && paths.get(from) !== from ? paths.get(from)! + absolute.slice(from.length) : link.target
   }
   let unit: UnitState | undefined
   if (state.unit) {

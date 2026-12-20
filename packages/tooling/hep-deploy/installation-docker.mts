@@ -205,10 +205,12 @@ export function restoreDocker(location: InstallationLocation, state: DockerState
 }
 
 /** Compose 根据新绑定重建容器，现有项目、网络和命名卷仍属同一工作区。 */
-export function recreateRegisteredDocker(location: InstallationLocation, state: DockerState) {
+export function recreateRegisteredDocker(location: InstallationLocation, state: DockerState, replace = false) {
   for (const instance of state.instances) {
     if (instance.profile === 'sdk') continue
-    const compose = instance.running ? ['up', '-d', '--no-build', '--wait', '--wait-timeout', '90'] : ['create', '--no-build']
+    const compose = instance.running ? ['up', '-d', '--wait', '--wait-timeout', '90'] : ['create']
+    compose.push('--no-build', '--pull', 'never')
+    if (replace) compose.push('--force-recreate')
     run(join(location.prefix, 'packages/tooling/hep-deploy/platform-support/hep'), ['instance', '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
       { cwd: location.prefix, env: installationEnvironment(location), timeout: 180_000 })
   }
@@ -219,36 +221,70 @@ function mountsInstallation(container: Container, root: string) {
     && (containedBy(root, mount.Source) || containedBy(mount.Source, root))) ?? []
 }
 
-export function assertRelocationMountOwnership(location: InstallationLocation, state: DockerState) {
+function assertReplaceableMounts(location: InstallationLocation, state: DockerState, container: Container, registered: boolean, stopped: boolean) {
   const root = location.roots[0].path
+  const mounts = mountsInstallation(container, root)
+  if (!mounts.length) return
+  const parent = mounts.find(mount => !containedBy(root, mount.Source))
+  if (parent) throw new Error(`容器 ${container.name} 挂载了安装根的上级目录 ${parent.Source}；先解除该挂载再更新`)
+  const postgres = container.labels?.[owner] === location.workspaceId && container.labels?.[component] === 'postgres'
+    && mounts.every(mount => mount.Source === workspaceLocalPath(location.dataRoot, 'postgres/admin.secret'))
+  if (!registered && !postgres) throw new Error(`容器 ${container.name} 使用安装目录，但未登记为本安装资源`)
+  if (stopped && container.running) throw new Error(`容器 ${container.name} 仍在使用安装目录，未切换目录`)
+  const instance = state.instances.find(item => item.name === container.labels?.[instanceLabel]
+    || `dsh-dev-${item.name}` === container.labels?.[projectLabel])
+  if (instance?.profile === 'sdk') throw new Error(`SDK 实例 ${instance.name} 仍绑定旧安装目录；请先移除该实例的临时运行资源`)
+}
+
+export function assertRelocationMountOwnership(location: InstallationLocation, state: DockerState, stopped = false) {
   const ids = new Set(state.containers.map(item => item.id))
+  const projects = new Set(state.containers.map(item => item.labels?.[projectLabel]).filter(Boolean))
   const containers = inspect<Container>('container', lines(docker(['ps', '-aq', '--no-trunc'])),
-    '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Config.Labels}},"binds":{{json .Mounts}}}')
+    '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}}}')
   for (const container of containers) {
-    const mounts = mountsInstallation(container, root)
-    if (!mounts.length) continue
-    const parent = mounts.find(mount => !containedBy(root, mount.Source))
-    if (parent) throw new Error(`容器 ${container.name} 挂载了旧安装的上级目录 ${parent.Source}；先解除该挂载再迁移`)
-    const postgres = container.labels?.[owner] === location.workspaceId && container.labels?.[component] === 'postgres'
-      && mounts.every(mount => mount.Source === workspaceLocalPath(location.dataRoot, 'postgres/admin.secret'))
-    if (!ids.has(container.id) && !postgres) throw new Error(`容器 ${container.name} 使用旧安装目录，但未登记为本安装资源`)
-    const instance = state.instances.find(item => item.name === container.labels?.[instanceLabel]
-      || `dsh-dev-${item.name}` === container.labels?.[projectLabel])
-    if (instance?.profile === 'sdk') throw new Error(`SDK 实例 ${instance.name} 仍绑定旧安装目录；请先移除该实例的临时运行资源`)
+    const registered = ids.has(container.id)
+    if (!registered && projects.has(container.labels?.[projectLabel] ?? '')) {
+      throw new Error(`Compose 项目包含未登记为本安装资源的容器 ${container.name}`)
+    }
+    assertReplaceableMounts(location, state, container, registered, stopped)
   }
 }
 
-export async function verifyRelocatedDocker(source: InstallationLocation, target: InstallationLocation, before: DockerState) {
+function publishedPorts(container: Container) {
+  return Object.entries(container.ports ?? {}).flatMap(([port, bindings]) =>
+    (bindings ?? []).map(({ HostIp, HostPort }) => `${port}=${HostIp}:${HostPort}`)).sort()
+}
+
+function verifyReplacementContainer(before: Container, after: Container[], sourceRoot: string) {
+  if (mountsInstallation(before, sourceRoot).length && after.some(item => item.id === before.id)) {
+    throw new Error(`容器 ${before.name} 仍使用切换前的文件挂载`)
+  }
+  const ports = publishedPorts(before)
+  if (!ports.length) return
+  const current = after.find(item => item.name === before.name)
+  if (!current || JSON.stringify(publishedPorts(current)) !== JSON.stringify(ports)) {
+    throw new Error(`容器 ${before.name} 的发布端口未恢复`)
+  }
+}
+
+function retiredInstallationPath(source: InstallationLocation, target: InstallationLocation) {
+  const sourceRoot = source.roots[0].path
+  if (sourceRoot !== target.roots[0].path) return sourceRoot
+  if (source.dataRoot !== target.dataRoot) return source.dataRoot
+}
+
+export async function verifyRelocatedDocker(source: InstallationLocation, target: InstallationLocation, before: DockerState, backup?: string) {
   const after = await discoverDocker(target)
   for (const instance of before.instances) {
     if (!after.instances.some(item => item.name === instance.name && item.profile === instance.profile && item.running === instance.running)) {
-      throw new Error(`已迁移实例 ${instance.name} 的运行状态未恢复`)
+      throw new Error(`实例 ${instance.name} 的运行状态未恢复`)
     }
   }
-  if (before.volumes.some(item => !after.volumes.some(volume => volume.name === item.name))) throw new Error('迁移后缺少安装所属的命名卷')
-  const sourceRoot = source.roots[0].path
-  const retired = sourceRoot === target.roots[0].path ? source.dataRoot : sourceRoot
-  if (after.containers.some(container => mountsInstallation(container, retired).length)) {
-    throw new Error(`迁移后仍有业务容器绑定旧安装目录：${retired}`)
+  if (before.volumes.some(item => !after.volumes.some(volume => volume.name === item.name))) throw new Error('切换后缺少安装所属的命名卷')
+  for (const path of [backup, retiredInstallationPath(source, target)]) {
+    if (path && after.containers.some(container => mountsInstallation(container, path).length)) {
+      throw new Error(`切换后仍有业务容器绑定旧安装目录：${path}`)
+    }
   }
+  for (const container of before.containers) verifyReplacementContainer(container, after.containers, source.roots[0].path)
 }

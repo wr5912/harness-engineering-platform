@@ -101,6 +101,14 @@ export function stopCorePostgres(local: CorePostgresPaths, image = corePostgresI
   if (verifyOwnership(local).containers.length) compose(local, image, ['stop', 'postgres'])
 }
 
+/** 切换安装目录时释放原文件挂载，保留本工作区的网络和命名卷。 */
+export function detachCorePostgres(local: CorePostgresPaths, image = corePostgresImage(local)) {
+  if (!verifyOwnership(local).containers.length) return
+  compose(local, image, ['stop', 'postgres'])
+  compose(local, image, ['rm', '--force', 'postgres'])
+  if (verifyOwnership(local).containers.length) throw new Error('未能解除 PostgreSQL 容器的安装目录挂载')
+}
+
 export function purgeCorePostgres(local: CorePostgresPaths, image = corePostgresImage(local)) {
   if (!verifyOwnership(local).hasResources) return
   compose(local, image, ['down', '--volumes'])
@@ -119,7 +127,7 @@ export async function initializeCorePostgres(root: string, dataRoot: string, sel
       mkdirSync(directory, { recursive: true, mode: 0o700 })
       const recovery = backupDatabase(migrationUrlFile, join(directory, 'before-migrate-' + randomUUID() + '.dump'), image, dataRoot)
       try { await migrateStore(migrationUrlFile) }
-      catch (error) { restoreDatabase(migrationUrlFile, recovery.archive, image); throw error }
+      catch (error) { restoreDatabase(migrationUrlFile, recovery.archive, image, undefined, false, dataRoot); throw error }
     } else {
       await migrateStore(migrationUrlFile)
     }
@@ -145,7 +153,7 @@ export async function initializeCorePostgres(root: string, dataRoot: string, sel
   try {
     await migrateStore(local.adminUrlFile)
   } catch (error) {
-    if (recovery) restoreDatabase(local.adminUrlFile, recovery.archive, image)
+    if (recovery) restoreDatabase(local.adminUrlFile, recovery.archive, image, undefined, false, dataRoot)
     throw error
   }
   await ensureLocalPostgresApplicationRole(local.adminUrlFile, readLocalPostgresPassword(local.appSecret))

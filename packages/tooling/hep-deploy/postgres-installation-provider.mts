@@ -36,9 +36,9 @@ export const postgresInstallationProvider: InstallationStateProvider<PostgresSta
   id: 'postgres',
   discover(location) {
     const local = corePostgresPaths(location.dataRoot)
-    if (!existsSync(local.adminSecret)) return
     const resources = corePostgresResources(local)
     if (!resources.containers.length && !resources.volumes.length) return
+    if (!existsSync(local.adminSecret) || !existsSync(local.appSecret)) throw new Error('已存在 PostgreSQL 资源，须先恢复本工作区的凭据文件')
     return { project: local.project, running: resources.containers.some(row => row.endsWith(' running')) }
   },
   stop() {
@@ -48,7 +48,8 @@ export const postgresInstallationProvider: InstallationStateProvider<PostgresSta
     const local = ownedPostgres(location, state)
     if (!state.running) startCorePostgres(local)
     try {
-      const result = backupDatabase(local.adminUrlFile, join(directory, databaseArchive), corePostgresImage(local))
+      const result = backupDatabase(local.adminUrlFile, join(directory, databaseArchive), corePostgresImage(local),
+        { owner: location.dataRoot, operationDirectory: directory })
       return { file: databaseArchive, sha256: result.sha256 }
     } finally {
       if (!state.running) stopCorePostgres(local)
