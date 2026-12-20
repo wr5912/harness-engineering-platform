@@ -20,7 +20,7 @@ function archiveFootprint(archive: string) {
   const entries = run('tar', ['-tvzf', archive, '--numeric-owner'], { timeout: 0, env: { ...process.env, LC_ALL: 'C' } }).trimEnd().split('\n')
   let bytes = 0
   for (const entry of entries) {
-    const size = /^[-dl]\S+\s+\d+\/\d+\s+(\d+)\s/.exec(entry)?.[1]
+    const size = /^[-dl][rwx-]{9}[.+]?\s+\d+\/\d+\s+(\d+)\s/.exec(entry)?.[1]
     if (size === undefined) throw new Error('平台升级归档包含不受支持的条目')
     bytes += Number(size) + 4096
   }
@@ -59,7 +59,7 @@ export function stagePlatformUpdate(media: string, verified: ReturnType<typeof v
   if (expanded > availableUpdateBytes(scratch)) throw new Error('平台升级制品展开空间不足')
   const program = join(scratch, 'program'), managerHome = join(scratch, 'manager-home'), plugins = join(scratch, 'platform-plugins')
   for (const [name, root] of Object.entries({ program, managerHome, platformPlugins: plugins })) {
-    tarExtract(join(media, verified.components[name].archive), root)
+    tarExtract(join(media, verified.components[name].archive), root, { preservePermissions: true })
   }
   const expected = new Set(['checkout', inventoryName, 'program.bundle', 'program.bundle.shallow'])
   if (readdirSync(program).some(path => !expected.has(path))) throw new Error('程序归档包含清单外的入口')

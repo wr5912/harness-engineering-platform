@@ -1307,7 +1307,8 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   const cli = fileURLToPath(new URL('../cli.mts', import.meta.url))
   const flags = ['--program-root', programRoot, '--data-root', dataRoot, '--transaction-id', id]
   const runCli = (action, ...args) => {
-    const result = spawnSync(process.execPath, [cli, action, ...flags, ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    const result = spawnSync('/bin/sh', ['-c', 'umask 077; exec "$@"', 'platform-update-fixture', process.execPath, cli, action, ...flags, ...args],
+      { encoding: 'utf8', env, timeout: 60_000 })
     assert.equal(result.status, 0, result.stderr + result.stdout)
     return JSON.parse(result.stdout)
   }

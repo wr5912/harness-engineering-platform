@@ -115,9 +115,10 @@ export function tarCreate(directory: string, archive: string): void {
   run('tar', ['-C', directory, '-czf', archive, '.'], { timeout: 0 })
 }
 
-export function tarExtract(archive: string, directory: string): void {
+export function tarExtract(archive: string, directory: string, { preservePermissions = false } = {}): void {
   mkdirSync(directory, { recursive: true })
-  run('tar', ['-xzf', archive, '-C', directory, '--no-same-owner'], { timeout: 0 })
+  run('tar', ['-xzf', archive, '-C', directory, '--no-same-owner',
+    ...(preservePermissions ? ['--same-permissions'] : [])], { timeout: 0 })
 }
 
 function zipEntry(programRoot?: string) {
