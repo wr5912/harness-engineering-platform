@@ -29,7 +29,7 @@ import { inventoryName, writeUpdateInventory } from '../platform-update-preview.
 import { preparePlatformUpdate, readPlatformUpdatePlan } from '../platform-update-plan.mts'
 import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
-import { dockerResourceVersions } from '../docker-resources.mts'
+import { dockerResourceVersions, verifyDockerResourceFiles } from '../docker-resources.mts'
 import { assertRelocationMountOwnership, verifyRelocatedDocker } from '../installation-docker.mts'
 import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
@@ -186,6 +186,40 @@ function manifest(path, image) {
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
+
+test('离线安装留存随包 Docker 资源，移走介质后仍可核验和导出', async () => {
+  const media = replacementMedia('install-host-resources')
+  const target = join(root, 'installed-host-resources')
+  const deployment = { ...options(media, join(target, bundlePaths.program)), dataRoot: join(target, basename(bundlePaths.data)), skipImage: true }
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const resources = join(media, bundlePaths.hostResources)
+  const cached = workspaceLocalPath(deployment.prefix, 'docker-resources', arch)
+  const manifestFile = join(media, bundlePaths.manifest)
+  const initialManifestBytes = statSync(manifestFile).size
+  const initialPlan = await installDeployment({ ...deployment, dryRun: true })
+  const { docker: version, compose: composeVersion } = dockerResourceVersions
+  write(join(resources, `docker-${version}.tgz`), 'engine fixture')
+  write(join(resources, 'docker-compose'), 'compose fixture', true)
+  const files = collectEntries(resources)
+  write(join(resources, 'manifest.json'), JSON.stringify({ schemaVersion: 1, arch, version, composeVersion,
+    sources: { docker: { kind: 'provided-directory' }, compose: { kind: 'provided-directory' } }, files }))
+  writeChecksums(resources, files)
+  const archiveEntries = collectEntries(media).filter(file => file.path !== bundlePaths.manifest)
+  write(manifestFile, JSON.stringify({ ...readManifest(manifestFile), files: archiveEntries }))
+
+  const expected = verifyDockerResourceFiles(resources, arch)
+  const planned = await installDeployment({ ...deployment, dryRun: true })
+  assert.equal(existsSync(cached), false)
+  const resourcesBytes = expected.files.reduce((sum, file) => sum + statSync(join(resources, file.path)).size, 0)
+  const manifestBytes = statSync(manifestFile).size - initialManifestBytes
+
+  const installed = await installDeployment(deployment)
+  renameSync(media, join(root, 'install-host-resources-removed'))
+  assert.equal(installed.dataRoot, deployment.dataRoot)
+  assert.deepEqual(verifyDockerResourceFiles(cached, arch), expected)
+  assert.ok(statSync(join(cached, 'docker-compose')).mode & 0o100)
+  assert.equal(planned.storage[0].requiredBytes - initialPlan.storage[0].requiredBytes, resourcesBytes + manifestBytes)
+})
 
 test('首次安装和全量更新在写盘前核对随包原始 Runtime 归档的空间', async t => {
   const media = bundle('install-space-media')

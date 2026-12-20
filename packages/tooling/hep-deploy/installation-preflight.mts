@@ -20,7 +20,7 @@ type Volume = { paths: string[]; requiredBytes: number; availableBytes: number }
 
 function payloadRoot(path: string): Root | undefined {
   if (path === bundlePaths.manifest) return 'program'
-  if (below(path, bundlePaths.offline) || below(path, bundlePaths.program)) return 'program'
+  if (below(path, bundlePaths.offline) || below(path, bundlePaths.program) || below(path, bundlePaths.hostResources)) return 'program'
   if (below(path, bundlePaths.repositories)) {
     const name = path.slice(bundlePaths.repositories.length + 1)
     if (/^program\.bundle(?:\.shallow)?$/u.test(name)) return 'program'
@@ -36,7 +36,7 @@ function* recordedMedia(manifest: Manifest): Generator<MediaFile> {
   yield { path: bundlePaths.manifest, type: 'file' }
 }
 
-/** 根据安装目标计量同一份介质，包含随包保留、供后续独立出包使用的原始 Runtime。 */
+/** 按安装目标计量随包内容，包含供后续独立出包复用的原始 Runtime 和宿主资源。 */
 export function* installationPayload(manifest: Manifest, skipImage = false, files: Iterable<MediaFile> = recordedMedia(manifest)) {
   const archive = !skipImage ? bundledPlatformArchiveProof(manifest.image, manifest.files)?.archive : undefined
   for (const entry of files) {

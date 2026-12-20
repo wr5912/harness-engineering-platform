@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, readdirSync, renameSync, symlinkSync } from 'node:fs'
+import { existsSync, linkSync, lstatSync, readdirSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { packAgent } from '../agent/pack.mts'
@@ -42,6 +42,23 @@ test('独立包拒绝由链接指向的镜像归档，即使文件摘要相同',
   renameSync(path, retained)
   symlinkSync(retained, path)
   await assert.rejects(packAgent(f.input), /镜像归档须为平台保留的原始文件/)
+})
+
+test('平台出包共享原始镜像归档时，独立出包核对实际字节', async t => {
+  const f = fixture(t)
+  const imagePath = f.platformArchive.path
+  const expected = sha256File(imagePath)
+  const result = await packAgent(f.input, { onProgress(progress) {
+    if (progress.stage !== 'archive') return
+    const ctime = lstatSync(imagePath, { bigint: true }).ctimeNs
+    const shared = join(f.root, 'platform-runtime.tar')
+    linkSync(imagePath, shared)
+    unlinkSync(shared)
+    assert.notEqual(lstatSync(imagePath, { bigint: true }).ctimeNs, ctime)
+  } })
+  const extracted = join(f.root, 'parallel-pack')
+  zipExtract(result.archive, extracted)
+  assert.equal(sha256File(join(extracted, imageEntry)), expected)
 })
 
 test('独立出包拒绝校验后被替换的归档，并清除本次半包', async t => {

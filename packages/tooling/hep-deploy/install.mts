@@ -2,7 +2,8 @@ import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { atomicWrite } from '../../host/hep-assets/contracts/asset-files.ts'
 import { randomUUID } from 'node:crypto'
 import { userHome, workspaceLocalPath, workspaceLocator } from '../../host/hep-context/contracts/paths.ts'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { ensurePublicationParent, withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { copyTree, installationStdio, run, safeRelative } from './fsutil.mts'
@@ -36,6 +37,7 @@ import { verifyPluginReleaseMedia } from '../../host/hep-context/contracts/plugi
 import { retainPluginReleaseMedia } from './plugin-release-media.mts'
 import { installationRoots } from './installation-files.mts'
 import { installationDiskBudget } from './installation-preflight.mts'
+import { verifyDockerResourceFiles } from './docker-resources.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -190,6 +192,27 @@ type InstallContext = BundleInspection & {
   bundleRoot: string
   workspace: InstallWorkspace
   previousMappings: PathMapping[]
+}
+
+function retainInstalledDockerResources({ bundleRoot, manifest, report }: InstallContext) {
+  const source = join(bundleRoot, bundlePaths.hostResources)
+  const { arch } = manifest.package
+  const { prefix, warnings } = report
+  if (!lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) return
+  try { verifyDockerResourceFiles(source, arch) }
+  catch (error) {
+    warnings.push(`随包 Docker 资源未留存：${(error as Error).message}`)
+    return
+  }
+  const target = workspaceLocalPath(prefix, 'docker-resources', arch)
+  ensurePublicationParent(target, prefix)
+  withPublicationScratch(prefix, scratch => {
+    const staged = join(scratch, 'docker-resources')
+    copyTree(source, staged)
+    verifyDockerResourceFiles(staged, arch)
+    rmSync(target, { recursive: true, force: true })
+    renameSync(staged, target)
+  })
 }
 
 function installBundledRuntime({ bundleRoot, manifest, options, report, deployDirectory }: InstallContext,
@@ -531,6 +554,7 @@ function prepareInstallation(context: InstallContext, runtime: ReturnType<typeof
   configurePlatformEnvironment(context)
   const postgresImage = installBundleImages(context, runtime)
   restoreInstallationRepositories(context)
+  retainInstalledDockerResources(context)
   prepareInstalledPlatform(context, env)
   if (workspaceId && !context.options.deferLocator) {
     const home = context.workspace?.managerHome ?? env.HARNESS_MANAGER_DSH_HOME!

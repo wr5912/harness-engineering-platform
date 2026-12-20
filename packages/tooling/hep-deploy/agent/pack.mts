@@ -1,11 +1,12 @@
 import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { archiveOutputScratch, publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
+import { readSelectedZipFiles } from '../zip.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { assertAgentSnapshotSource, inspectAgentSnapshot } from './snapshot.mts'
 import { assertAgentRuntimeStillSelected, defaultAgentResourcesDir, saveAgentRuntimeImage, selectAgentRuntime } from './prepare.mts'
@@ -112,12 +113,6 @@ function deploymentSeed(input: AgentPackageInput, snapshot: AgentSourceSnapshot)
     environment: Object.fromEntries(entries.filter(([name]) => !publicNames.has(name))) }
 }
 
-function imageArchiveIdentity(path: string): bigint[] {
-  const stat = statSync(path, { bigint: true })
-  if (!stat.isFile()) throw new Error('标准运行镜像归档必须是普通文件')
-  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs]
-}
-
 async function stageAgentAssets(input: AgentPackageInput, snapshot: AgentSourceSnapshot, staging: string, hooks: AgentPackageHooks) {
   const paths = standaloneManifestPaths(snapshot.source)
   const knowledgeDirectory = paths.home ? 'knowledge/offline' : 'dsh/workspace/knowledge/offline'
@@ -186,6 +181,19 @@ async function writeAgentZip(staging: string, archive: string, image: { source: 
   await agentCommand(process.execPath, zipArguments('create', staging, archive, image, programRoot), { signal: hooks.signal })
 }
 
+async function verifyPackagedImage(archive: string, image: AgentPackageManifest['image'], bytes: number, signal?: AbortSignal) {
+  const entries = await readSelectedZipFiles(archive, name => name === image.archive ? bytes : undefined,
+    async (_name, stream) => {
+      const digest = createHash('sha256')
+      for await (const chunk of stream) {
+        signal?.throwIfAborted()
+        digest.update(chunk)
+      }
+      if (digest.digest('hex') !== image.archiveSha256) throw new Error('镜像归档在出包期间发生变化')
+    })
+  if (!entries.has(image.archive)) throw new Error('独立 ZIP 缺少标准 Runtime 镜像归档')
+}
+
 /** 一次生成单个固定 Agent 的敏感安装包，不复制全数据根和历史仓库。 */
 export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHooks = {}) {
   const resourcesDir = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
@@ -217,7 +225,8 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       hooks.onProgress?.({ stage: 'image', message: '正在归档本机已核验的共享标准 Runtime' })
       await saveAgentRuntimeImage(image.id, imagePath, hooks)
     }
-    const imageIdentity = imageArchiveIdentity(imagePath)
+    const imageStat = statSync(imagePath)
+    if (!imageStat.isFile()) throw new Error('标准运行镜像归档必须是普通文件')
     const archiveSha256 = runtime.archiveSha256 ?? sha256File(imagePath)
     const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id,
       reuseDefault: !input.currentRuntime, publishedRuntime: pluginMedia && pluginRuntimePins(pluginMedia.packages),
@@ -242,7 +251,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     output = archiveOutputScratch(temporary, out)
     const partial = join(output.path, 'agent.zip')
     await writeAgentZip(staging, partial, { source: imagePath, path: manifest.image.archive }, input.programRoot, hooks)
-    if (imageArchiveIdentity(imagePath).some((value, index) => value !== imageIdentity[index])) throw new Error('镜像归档在出包期间发生变化')
+    await verifyPackagedImage(partial, manifest.image, imageStat.size, hooks.signal)
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     assertAgentRuntimeStillSelected(input, actualImage.id, archiveSha256)
