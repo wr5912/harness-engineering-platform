@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, realpathSync,
-  renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+  renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, managerControlGitMasked, requireLayoutIdentity,
   withPhysicalDirectory, workspaceDirectoryLayout } from './directory-layout.ts'
-import { createWorkspaceOperation, isHepLabRoot } from './paths.ts'
+import { createWorkspaceOperation, isHepLabRoot, sameDirectoryMount } from './paths.ts'
 import { allocateCommandScratch } from './temporary-gc.ts'
 
 type Owner = { uid: number; gid: number }
@@ -82,7 +82,7 @@ function publishInDirectory<T>(directory: string, target: string, prepare: (file
   publish: (file: string, target: string) => T) {
   const parent = dirname(target)
   return withPhysicalDirectory(parent, destination => withPhysicalDirectory(directory, scratch => {
-    if (statSync(scratch).dev !== statSync(destination).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+    if (!sameDirectoryMount(scratch, destination)) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
     const temporary = join(scratch, randomUUID())
     try {
       prepare(temporary)
@@ -131,7 +131,7 @@ export function publishStagedDirectory(owner: string, path: string, name: string
   withPublicationScratch(owner, stage => {
     const directory = join(stage, name)
     withPhysicalDirectory(parent, output => withPhysicalDirectory(stage, scratch => {
-      if (statSync(scratch).dev !== statSync(output).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+      if (!sameDirectoryMount(scratch, output)) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
       const staged = join(scratch, name), published = join(output, filename)
       mkdirSync(staged, { mode: 0o700 })
       const initial = lstatSync(staged)

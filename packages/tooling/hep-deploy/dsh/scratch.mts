@@ -1,7 +1,7 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { contract, requireLayoutIdentity, splitWorkspaceForData, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { createWorkspaceOperation, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, sameDirectoryMount, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { allocateCommandTemporaryDirectory } from '../layout/temporary-gc.mts'
 
 export function allocateDshWork(root: string, owner: 'program' | 'data', purpose: string,
@@ -15,7 +15,7 @@ export function allocateDshWork(root: string, owner: 'program' | 'data', purpose
     if (destination) {
       requireLayoutIdentity(workspace)
       const temporaryRoot = workspaceScratchDirectory(repository, 'work')
-      if (statSync(temporaryRoot).dev !== statSync(destination).dev) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
+      if (!sameDirectoryMount(temporaryRoot, destination)) throw new Error('发布目录与 .tmp 必须位于同一文件系统')
     }
     return allocateCommandTemporaryDirectory(workspace, repository, process.pid, references)
   }

@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, linkSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, linkSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
 import { recordWorkspaceBackup } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
-import { defaultProgramRoot } from '@harness-engineering-platform/hep-context/paths'
+import { defaultProgramRoot, sameDirectoryMount } from '@harness-engineering-platform/hep-context/paths'
 import { allocatePublicationScratch, withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
 import { installationStdio } from './fsutil.mts'
 
@@ -75,7 +75,7 @@ function dumpDatabase(connection: string, output: string, image: string, scratch
 }
 
 function publishDump(connection: string, archive: string, image: string, temporary: string, scratchOwner: string): DbArchive {
-  if (statSync(temporary).dev !== statSync(dirname(archive)).dev) throw new Error('PostgreSQL 归档与 .tmp 须位于同一文件系统')
+  if (!sameDirectoryMount(temporary, dirname(archive))) throw new Error('PostgreSQL 归档与 .tmp 须位于同一文件系统')
   const id = randomUUID(), stage = join(temporary, `archive-${id}.dump`), checksum = join(temporary, `checksum-${id}`)
   try {
     const descriptor = openSync(stage, 'wx', 0o600)

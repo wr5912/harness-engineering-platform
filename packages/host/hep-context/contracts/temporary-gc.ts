@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
   gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, workspaceDirectoryLayout } from './directory-layout.ts'
+import { mountId, sameDirectoryMount } from './paths.ts'
 
 type DirectoryIdentity = { device: number; inode: number; createdAt: number }
 type StorageTree = { name: string; key: string; children?: StorageTree[] }
@@ -251,13 +252,6 @@ function snapshot(path: string, allowCommandLinks = false): ObservedTarget | und
   return { tree, observation: { ...identity(top), modifiedAt, bytes, digest: digest.digest('hex') } }
 }
 
-function mountId(fd: number) {
-  const info = readFileSync('/proc/self/fdinfo/' + fd, 'utf8')
-  const match = /^mnt_id:\s+(\d+)$/mu.exec(info)
-  if (!match) throw new Error('无法核实目录所在挂载')
-  return match[1]
-}
-
 function removeObserved(parent: string, tree: StorageTree, mount: string) {
   const path = join(parent, tree.name)
   const current = stat(path)
@@ -349,7 +343,8 @@ function withState<T, U>(root: string, layout: string, busy: () => U, action: (c
       throw new Error('GC 状态目录已变化')
     }
     const stage = ensureDirectory(root, gc.stagingDirectories[layout], layout)
-    if (privateDirectory(stage).dev !== initial.dev) throw new Error('GC 暂存与回执目录须位于同一文件系统')
+    privateDirectory(stage)
+    if (!sameDirectoryMount(stage, fdPath(fd))) throw new Error('GC 暂存与回执目录须位于同一文件系统')
     for (const name of readdirSync(stage)) {
       const file = join(stage, name)
       const entry = stat(file)

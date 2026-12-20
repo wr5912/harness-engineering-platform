@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -114,17 +114,38 @@ export function workspaceScratchDirectory(root: string, area: 'work' | 'cache') 
   return ownedDirectory(root, ['.tmp', area])
 }
 
+export function mountId(fd: number) {
+  const info = readFileSync('/proc/self/fdinfo/' + fd, 'utf8')
+  const match = /^mnt_id:\s+(\d+)$/mu.exec(info)
+  if (!match) throw new Error('无法核实目录所在挂载')
+  return match[1]
+}
+
+/** Linux 原子 rename 和 link 要求同一挂载。绑定挂载可以共享设备号。 */
+export function sameDirectoryMount(left: string, right: string) {
+  if (process.platform !== 'linux') return statSync(left).dev === statSync(right).dev
+  const at = (path: string) => {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY)
+    try { return mountId(fd) } finally { closeSync(fd) }
+  }
+  return at(left) === at(right)
+}
+
+export function directoryMountSource() {
+  return [mountId, sameDirectoryMount].map(helper => helper.toString()).join('\n')
+}
+
 export function createWorkspaceOperation(root: string, operation: string, destination?: string) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(operation)) throw new Error('操作暂存标识无效')
   const temporaryRoot = workspaceScratchDirectory(root, 'work')
-  if (destination && statSync(temporaryRoot).dev !== statSync(destination).dev) {
+  if (destination && !sameDirectoryMount(temporaryRoot, destination)) {
     throw new Error('发布目录与 .tmp 必须位于同一文件系统')
   }
   return mkdtempSync(join(temporaryRoot, `operation-${operation}-`))
 }
 
 export function workspaceOperationSource() {
-  return [ownedDirectory, workspaceScratchDirectory, createWorkspaceOperation].map(helper => helper.toString()).join('\n')
+  return [directoryMountSource(), ownedDirectory.toString(), workspaceScratchDirectory.toString(), createWorkspaceOperation.toString()].join('\n')
 }
 
 export function writeWorkspaceFile(root: string, file: string, content: string | Uint8Array, mode?: number) {

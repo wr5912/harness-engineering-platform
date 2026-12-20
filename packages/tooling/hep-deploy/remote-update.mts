@@ -619,7 +619,7 @@ export function remoteUpdateSource() {
     .replace("import { decodeUpdate, encodeUpdate, type File, type Repository, type Update } from './remote-update-wire.mts'",
       () => ["import { gzipSync, gunzipSync } from 'node:zlib'", encodeUpdate.toString(), decodeUpdate.toString()].join('\n'))
     .replace("import { createWorkspaceOperation, workspaceLocalPath, workspaceLocalRelativePath, workspaceOperationSource } from '../../host/hep-context/contracts/paths.ts'",
-      () => ["import { mkdtempSync } from 'node:fs'", workspaceLocalRelativePath.toString(),
+      () => ["import { constants, mkdtempSync } from 'node:fs'", workspaceLocalRelativePath.toString(),
         workspaceLocalPath.toString(), workspaceOperationSource()].join('\n'))
     .replace(/^import \{[^\r\n]+\} from '\.\/bundle-layout\.mts'$/m,
       () => [`const bundlePaths = ${JSON.stringify(bundlePaths)}`, `const deployToolDirectory = ${JSON.stringify(deployToolDirectory)}`,

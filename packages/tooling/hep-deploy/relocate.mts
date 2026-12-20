@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { userHome, workspaceLocator, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
+import { directoryMountSource, sameDirectoryMount, userHome, workspaceLocator, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
 import { loadPostgresProjections } from './postgres-projection-entry.mts'
 import { deployToolDirectory, platformLifecycleEntry } from './bundle-layout.mts'
@@ -40,7 +40,7 @@ export function planRelocation(options: RelocateOptions) {
   if (existsSync(dataRoot) && (!lstatSync(dataRoot).isDirectory() || lstatSync(dataRoot).isSymbolicLink()
     || !mounted && readdirSync(dataRoot).length)) throw new Error('目标数据根已占用；不会覆盖或合并另一工作区')
   return { prefix, fromDataRoot, dataRoot, workspaceId: workspace.id,
-    mode: mounted ? 'existing' : statSync(fromDataRoot).dev === statSync(dirname(dataRoot)).dev ? 'rename' : 'bind' }
+    mode: mounted ? 'existing' : sameDirectoryMount(fromDataRoot, dirname(dataRoot)) ? 'rename' : 'bind' }
 }
 
 function fstabEscape(value: string) { return value.replaceAll('\\', '\\134').replaceAll(' ', '\\040') }
@@ -329,8 +329,9 @@ export async function relocate(options: RelocateOptions) {
 export function relocationSource(): string {
   return readFileSync(fileURLToPath(import.meta.url), 'utf8')
     .replace("import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'", () => `const managerHome = (${managerHome.toString()})`)
-    .replace("import { userHome, workspaceLocator, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'",
-      () => "import { homedir } from 'node:os'\n" + [userHome, workspaceLocator, workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString()).join('\n'))
+    .replace("import { directoryMountSource, sameDirectoryMount, userHome, workspaceLocator, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'",
+      () => ["import { closeSync, constants, openSync } from 'node:fs'", "import { homedir } from 'node:os'", directoryMountSource(),
+        ...[userHome, workspaceLocator, workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString())].join('\n'))
     .replace("import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'", platformAddressArgs.toString())
     .replace("import { loadPostgresProjections } from './postgres-projection-entry.mts'", loadPostgresProjections.toString())
     .replace("import { deployToolDirectory, platformLifecycleEntry } from './bundle-layout.mts'",

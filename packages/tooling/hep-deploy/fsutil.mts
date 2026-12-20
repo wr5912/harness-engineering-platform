@@ -1,10 +1,10 @@
-import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { createWorkspaceOperation } from '../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, sameDirectoryMount } from '../../host/hep-context/contracts/paths.ts'
 
 const installationLeases = new AsyncLocalStorage<number[]>()
 
@@ -139,14 +139,14 @@ export function zipCreate(directory: string, archive: string): void {
 }
 
 export function assertArchiveDestination(scratch: string, destination: string): void {
-  if (statSync(scratch).dev !== statSync(destination).dev) {
+  if (!sameDirectoryMount(scratch, destination)) {
     throw new Error(`归档交付目录须与所属工作区 .tmp 位于同一文件系统：${destination}`)
   }
 }
 
-/** 压缩输出始终和最终 ZIP 同盘，构建输入仍使用所属工作区的暂存。 */
+/** 压缩暂存与最终 ZIP 使用同一挂载，构建输入仍使用所属工作区的暂存。 */
 export function archiveOutputScratch(scratch: string, destination: string) {
-  const path = statSync(scratch).dev === statSync(destination).dev ? scratch
+  const path = sameDirectoryMount(scratch, destination) ? scratch
     : createWorkspaceOperation(destination, 'archive-output', destination)
   return { path, close() { if (path !== scratch) removeTree(path) } }
 }

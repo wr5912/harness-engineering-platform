@@ -99,6 +99,40 @@ test('跨盘归档在交付盘的 .tmp 完成压缩并原子发布', t => {
   assert.deepEqual(readdirSync(join(delivery, '.tmp/work')), [])
 })
 
+test('绑定挂载与交付目录同设备时仍在交付挂载内原子发布', t => {
+  const namespace = ['--user', '--map-root-user', '--mount', '--propagation', 'private', '--']
+  if (process.platform !== 'linux' || spawnSync('unshare', [...namespace, 'true']).status !== 0) {
+    return t.skip('需要 Linux 本地挂载命名空间')
+  }
+  const root = mkdtempSync(join(tmpdir(), 'hep-archive-bind-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const directory of ['input', 'bound', 'delivery']) mkdirSync(join(root, directory))
+  const verify = `
+    import assert from 'node:assert/strict'
+    import { linkSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { archiveOutputScratch, assertArchiveDestination, publishArchive } from ${JSON.stringify(new URL('../fsutil.mts', import.meta.url).href)}
+    const [source, delivery] = process.argv.slice(2)
+    assert.equal(statSync(source).dev, statSync(delivery).dev)
+    const staged = join(source, 'input.txt'), published = join(delivery, 'agent.zip')
+    writeFileSync(staged, 'archive bytes')
+    assert.throws(() => linkSync(staged, published), { code: 'EXDEV' })
+    assert.throws(() => assertArchiveDestination(source, delivery), /交付目录/)
+    const scratch = archiveOutputScratch(source, delivery)
+    try {
+      assert.ok(scratch.path.startsWith(join(delivery, '.tmp/work') + '/'))
+      const pending = join(scratch.path, 'agent.zip')
+      writeFileSync(pending, readFileSync(staged))
+      publishArchive(pending, published)
+      assert.equal(readFileSync(published, 'utf8'), 'archive bytes')
+    } finally { scratch.close() }
+  `
+  const script = 'mount --bind "$1/input" "$1/bound"\nexec "$2" --input-type=module - "$1/bound" "$1/delivery"'
+  const checked = spawnSync('unshare', [...namespace, 'bash', '-euc', script, 'archive-bind', root, process.execPath],
+    { input: verify, encoding: 'utf8', timeout: 15_000 })
+  assert.equal(checked.status, 0, checked.error?.message ?? checked.stderr)
+})
+
 test('ZIP外层安装直接解压并执行，摘要侧文件过期不阻止平台或独立包安装', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep zip install-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

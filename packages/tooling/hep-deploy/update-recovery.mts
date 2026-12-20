@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { sameDirectoryMount, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionPlan } from './workspace-extension-artifact.mts'
 import { businessRuntimeSha, type planBusinessRuntimeProjection } from './business-runtime-projection.mts'
@@ -22,7 +22,7 @@ export function verifyUpdateScratch(workspaceRoot: string, target: string) {
   }
   if (!directory.isDirectory() || realpathSync(parent) !== parent) throw new Error(`更新目标的父路径须为实体目录：${parent}`)
   const scratch = workspaceScratchDirectory(workspaceRoot, 'work')
-  if (directory.dev !== statSync(scratch).dev) throw new Error(`更新目标与所属工作区 .tmp 必须位于同一文件系统：${target}`)
+  if (!sameDirectoryMount(parent, scratch)) throw new Error(`更新目标与所属工作区 .tmp 必须位于同一文件系统：${target}`)
 }
 
 export function writeUpdateArtifact({ workspaceRoot, target, mode }: UpdateBackup, value: string | Uint8Array) {

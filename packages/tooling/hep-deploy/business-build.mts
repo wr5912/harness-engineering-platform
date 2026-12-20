@@ -1,8 +1,8 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { contract as directoryContract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
-import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
-import { createWorkspaceOperation, isHepLabRoot, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
+import { createWorkspaceOperation, isHepLabRoot, sameDirectoryMount, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { preparedBuildNpm } from './build/build-npm.mts'
 import { businessSource, runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
@@ -165,7 +165,7 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
   try {
     mkdirSync(temporary, { recursive: true, mode: 0o700 })
-    if (statSync(temporary).dev !== statSync(dirname(target)).dev) throw new Error('业务构建产物与数据仓 .tmp 须在同一文件系统')
+    if (!sameDirectoryMount(temporary, dirname(target))) throw new Error('业务构建产物与数据仓 .tmp 须在同一文件系统')
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
     mkdirSync(home, { mode: 0o700 })
     const identity = build.inputSha256 ? { HEP_BUSINESS_BUILD_INPUT_SHA256: build.inputSha256 } : { HEP_BUSINESS_BUILD_COMMIT: commit }

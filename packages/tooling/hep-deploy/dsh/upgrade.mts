@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { dshSourceLockPath, readDshSourceLock, type DshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 import { checkDshApi } from './api.mts'
@@ -87,9 +87,8 @@ export function prepareDshUpgrade(root: string, business: string | undefined,
 function writeLock(root: string, previous: DshSourceLock, next: DshSourceLock) {
   const target = dshSourceLockPath(root)
   if (!sameLock(readDshSourceLock(root, { requireIdentity: true }), previous)) throw Error('当前 DSH 锁与回执的目标版本不一致')
-  const staging = allocateDshWork(root, 'program', 'dsh-rollback')
+  const staging = allocateDshWork(root, 'program', 'dsh-rollback', { destination: dirname(target) })
   try {
-    if (statSync(staging).dev !== statSync(dirname(target)).dev) throw Error('DSH 来源锁与暂存须位于同一文件系统')
     const temporary = join(staging, 'source.lock.json')
     writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' })
     renameSync(temporary, target)

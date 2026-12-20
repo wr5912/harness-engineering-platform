@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util'
 
 import manifest from '../resources/directory-layout.json' with { type: 'json' }
 import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json' }
+import { sameDirectoryMount } from './paths.ts'
 
 export type LayoutIssue = { code: string; path: string; message: string }
 type Segment = string | RegExp
@@ -757,7 +758,7 @@ function stageWorkspace(base: string, layout: Layout, stagingPath: string, targe
   const stagingDirectory = join(base, stagingPath)
   assertNoTempMount(base, join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), stagingDirectory)
   const stagingParent = mkdirChecked(base, parts, layout)
-  if (stat(stagingParent)?.dev !== stat(dirname(target))?.dev) {
+  if (!sameDirectoryMount(stagingParent, dirname(target))) {
     fail('staging_device_mismatch', target, '暂存目录和发布目录须处于同一文件系统')
   }
   const staging = withPhysicalDirectory(stagingParent, anchor => {
