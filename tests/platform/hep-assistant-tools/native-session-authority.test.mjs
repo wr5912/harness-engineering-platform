@@ -44,7 +44,8 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   await host.plugin(Gateway)
   await mountNativeSessionStorage(host, root)
   const agents = new Map(), inputs = [], dispatched = [], attachmentReads = [], audit = []
-  const list = () => [...agents.keys()].map(sessionId => ({ sessionId }))
+  const summaries = new Map()
+  const list = () => [...agents.keys()].map(sessionId => ({ sessionId, ...summaries.get(sessionId) }))
   const searchPriority = []
   const rankedIds = () => [...new Set([...searchPriority, ...agents.keys()])]
 
@@ -134,11 +135,11 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
     })
     return installAssistant(scoped)
   } })
-  function login(user, { readExistingManagementHistory = false, platformRole } = {}) {
+  function login(user, { readExistingManagementHistory = false, platformRole, platformOperator } = {}) {
     const lifetime = new AbortController()
     const principal = platformRole === 'member' ? { kind: 'hep-platform-member', subject: user } : { kind: 'owner' }
     const peer = { id: user, ctx: host, principal, signal: lifetime.signal, interactions: 'answer', async dispose() {} }
-    registerAuthenticatedUser(peer, () => user, { readExistingManagementHistory, platformRole })
+    registerAuthenticatedUser(peer, () => user, { readExistingManagementHistory, platformRole, platformOperator })
     return { peer, lifetime }
   }
   const author = login('author', { readExistingManagementHistory: true }), other = login('other')
@@ -302,6 +303,28 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   }
   const memberSearch = await call(firstMember.peer, 'search', { query: 'test' })
   assert.deepEqual(memberSearch.items.map(item => item.sessionId), [sessionId, previous.sessionId])
+
+  await t.test('本机运维仅回读当前工作区的升级状态字段', async () => {
+    const operator = login('local-operator', { platformOperator: true })
+    const activity = { workspace_id: workspaceId, running_proposals: 1, pending_submissions: 2 }
+    const personal = { running: true, origin: 'subagent', cwd: assetRoot, updatedAt: 123, projections: { values: {
+      harnessPlatformAssistant: { ...activity, pending_proposals: 3, session_id: sessionId },
+      additionalProjection: { text: 'fixture private content' },
+    } } }
+    summaries.set(sessionId, personal)
+    const auditCount = audit.length
+    const operatorItems = (await call(operator.peer, 'list', {})).items
+    assert.deepEqual(operatorItems.find(item => item.sessionId === sessionId), {
+      sessionId, running: true, origin: 'subagent', projections: { values: { harnessPlatformAssistant: activity } },
+    })
+    assert.ok(operatorItems.some(item => item.sessionId === previous.sessionId))
+    assert.ok(!operatorItems.some(item => [otherDirectory.sessionId, otherWorkspace.sessionId].includes(item.sessionId)))
+    assert.deepEqual((await call(operator.peer, 'search', { query: 'test' })).items, [])
+    await assert.rejects(call(operator.peer, 'events', { address }), denied)
+    await assert.rejects(call(operator.peer, 'attachment', { sessionId, attachment: image }), denied)
+    assert.equal(audit.length, auditCount)
+    assert.deepEqual((await call(author.peer, 'list', {})).items.find(item => item.sessionId === sessionId), { sessionId, ...personal })
+  })
 
   author.lifetime.abort()
   await assert.rejects(call(author.peer, 'prompt', { ...request, requestId: 'browser-next' }))

@@ -9,6 +9,7 @@ export type NativeSessionRequest = { sessionId?: string; address?: SessionAddres
   content?: readonly unknown[]; activate?: boolean; cwd?: string; query?: string; attachment?: { attachmentId: string } }
 type Invocation = { ctx?: { invocation?: { peer?: Peer; request: { namespace: string } } } }
 type Invoke = (signal?: AbortSignal) => unknown
+type NativeSessionList = Awaited<ReturnType<Context['sessionController']['list']>>
 type SessionAccess = {
   nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal, action?: string): SessionScope
   nativeSessionWrite(method: string, request: NativeSessionRequest, signal: AbortSignal | undefined,
@@ -48,14 +49,25 @@ async function scopedItems<T>(items: readonly T[], id: (item: T) => string, scop
   return allowed
 }
 
+// 更新和迁移使用原生列表核对在途任务及会话留存，只需要这些状态字段。
+function maintenanceSummary({ sessionId, running, origin, projections }: NativeSessionList['items'][number]) {
+  const activity = projections?.values.harnessPlatformAssistant
+  if (!activity) return { sessionId, running, origin }
+  const { workspace_id, running_proposals, pending_submissions } = activity
+  return { sessionId, running, origin, projections: { values: {
+    harnessPlatformAssistant: { workspace_id, running_proposals, pending_submissions },
+  } } }
+}
+
 async function readSession(method: string, request: NativeSessionRequest, scope: SessionScope, invoke: Invoke) {
   if (method !== 'list') {
     await requireTarget(request, scope, method)
     await scope.audit()
     return invoke(scope.signal)
   }
-  const result = await invoke(scope.signal) as { items: readonly { sessionId: string }[] }
+  const result = await invoke(scope.signal) as NativeSessionList
   const items = await scopedItems(result.items, item => item.sessionId, scope)
+  if (scope.maintenance) return { items: items.map(maintenanceSummary) }
   await scope.audit()
   return { ...result, items }
 }
