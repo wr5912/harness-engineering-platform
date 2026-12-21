@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from
 import { join } from 'node:path'
 import test from 'node:test'
 import { exportTaskResearchEvidence } from '../../../packages/host/hep-assistant-tools/src/assistant-evidence.ts'
+import { readRunReport } from '../../../packages/host/hep-evaluation/src/run-files.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { createGitWorkspaceFixture, linkPlatformFixtureModules, temporaryDirectory } from '../../support/testkit.mts'
 
@@ -35,7 +36,7 @@ function fixture(t) {
     } }
   }
   const exportFor = (state, actor, input) => exportTaskResearchEvidence(dataRoot, state, actor, input, feedback, signal)
-  return { root, createRun, task, exportFor }
+  return { root, dataRoot, createRun, task, exportFor }
 }
 
 test('研究导出锁定原 Run、用例和反馈范围，任务文件保留摘要和可复算的脱敏证据', async t => {
@@ -83,6 +84,29 @@ pathlib.Path(sys.argv[3]).write_text(json.dumps(dict(counts)), encoding='utf-8')
   }
   assert.deepEqual(independentlyCounted, { timeout: 1 })
   assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), independentlyCounted)
+})
+
+test('运行报告和任务证据移除完整及截断的多行凭据，保留原件与其余报告', async t => {
+  const f = fixture(t), run = f.createRun('agent-one')
+  const kind = ['OPENSSH', 'PRIVATE KEY'].join(' ')
+  const begin = `-----BEGIN ${kind}-----`, end = `-----END ${kind}-----`
+  const original = ['概况', begin, 'synthetic-evidence-body', end, '结论', ''].join('\n')
+  const report = join(run.directory, 'report.md')
+  writeFileSync(report, original)
+  writeFileSync(join(run.directory, 'worker.log'), ['诊断', begin, 'synthetic-truncated-body'].join('\n'))
+  const expected = '概况\n[REDACTED]\n结论\n'
+  assert.equal((await readRunReport(f.dataRoot, run.id)).content, expected)
+
+  const state = f.task('alice', 'agent-one', run.id)
+  delete state.task_context.case_id
+  const receipt = await f.exportFor(state, 'alice', {
+    runs: [{ run_id: run.id, artifacts: [{ path: 'report.md' }, { path: 'worker.log' }] }],
+  })
+  const [exportedReport, exportedLog] = JSON.parse(readFileSync(receipt.path, 'utf8')).runs[0].artifacts
+  assert.equal(exportedReport.content, expected)
+  assert.equal(exportedLog.content, '诊断\n[REDACTED]')
+  assert.equal(exportedReport.source_sha256, createHash('sha256').update(original).digest('hex'))
+  assert.equal(readFileSync(report, 'utf8'), original)
 })
 
 test('拒绝其他主体、跨 Agent、未选反馈、越用例路径及已替换制品', async t => {

@@ -46,13 +46,24 @@ test('子命令进度在退出前可见，stdout 原样返回，跨 chunk 凭据
 })
 
 test('非捕获输出也转到 stderr，原始失败退出码和 TLS 诊断保留且凭据不进入错误', async () => {
-  const command = `process.stdout.write('phase completed\\n'); process.stderr.write('GnuTLS recv error (-110): token=private-token'); process.exitCode=23;`
+  const kind = ['OPENSSH', 'PRIVATE KEY'].join(' ')
+  const begin = `-----BEGIN ${kind}-----`, end = `-----END ${kind}-----`
+  const command = `
+    process.stdout.write(${JSON.stringify(`${begin}\nsynthetic-stream-body\n`)});
+    process.stderr.write(${JSON.stringify(`GnuTLS recv error (-110): token=private-token\n${begin}\n`)});
+    setTimeout(() => {
+      process.stdout.write(${JSON.stringify(`${end}\nphase completed\n`)});
+      process.stderr.write('synthetic-partial-body');
+      process.exitCode = 23;
+    }, 20);
+  `
   const result = await execute(`try { await agentCommand(process.execPath, ['-e', ${JSON.stringify(command)}], { capture: false }) } catch(error) { console.log(error.message) }`).done
   assert.equal(result.code, 0)
   assert.match(result.stderr, /phase completed/)
   assert.match(result.stdout, /执行失败（23）.*GnuTLS recv error \(-110\)/s)
   assert.equal(result.stdout.includes('private-token'), false)
   assert.equal(result.stderr.includes('private-token'), false)
+  assert.doesNotMatch(result.stdout + result.stderr, /synthetic-(stream|partial)-body/)
 })
 
 test('没有可见输出的命令定期报告真实耗时，输出不暴露参数', { timeout: 25_000 }, async () => {

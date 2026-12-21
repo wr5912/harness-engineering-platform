@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process'
 import { basename } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { redactText } from '../../../../packages/host/hep-context/contracts/redaction.ts'
+import { createLogLineRedactor, redactText } from '../../../../packages/host/hep-context/contracts/redaction.ts'
 
-function publicOutput(text: string): string {
-  return redactText(text.replace(/((?:Proxy-)?Authorization["']?\s*[:=]\s*["']?Basic\s+)[^\s"'\\,&}]+/gi, '$1[REDACTED]'))
+function publicOutput(text: string, redact = redactText): string {
+  return redact(text.replace(/((?:Proxy-)?Authorization["']?\s*[:=]\s*["']?Basic\s+)[^\s"'\\,&}]+/gi, '$1[REDACTED]'))
     .replace(/\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+/g, '[REDACTED]')
     .replace(/(https?:\/\/)[^\s/@]+(?::[^\s/@]*)?@/gi, '$1[REDACTED]@')
     .replace(/([?&](?:access_token|token|password|api[_-]?key)=)[^&\s]+/gi, '$1[REDACTED]')
@@ -22,8 +22,13 @@ export async function agentCommand(command: string, args: string[], options: { s
     // 按完整 UTF-8 行脱敏，凭据跨 data chunk 时也不能提前输出半个值。
     const streamOutput = (remember?: (text: string) => void) => {
       const decoder = new StringDecoder('utf8')
+      const redact = createLogLineRedactor()
       let pending = '', oversized = false
-      const emit = (text: string) => { const safe = publicOutput(text); process.stderr.write(safe); remember?.(safe); lastVisibleAt = Date.now() }
+      const emit = (text: string) => {
+        const safe = publicOutput(text, redact)
+        if (!safe) return
+        process.stderr.write(safe); remember?.(safe); lastVisibleAt = Date.now()
+      }
       const write = (text: string) => {
         for (const fragment of text.split(/([\r\n]+)/)) {
           if (/^[\r\n]+$/.test(fragment)) {
