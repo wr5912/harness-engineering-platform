@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { managementCwdCanWrite, managementSessionRoots } from '../../../host/hep-context/contracts/workspace.ts'
 import { relocateSourceWorkspace } from '../workspace-layout-relocation.mts'
 import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, workspaceLayoutJournal } from '../workspace-layout-lock.mts'
@@ -109,6 +110,21 @@ test('目录占用、迁移目标冲突和并发启停均在写入前停止', as
   mkdirSync(f.to)
   assert.throws(() => relocateSourceWorkspace(f.options), /只允许当前合同登记的数据根/)
   assert.deepEqual(readdirSync(f.to), [])
+  assert.equal(read(f.sources), original)
+  assert.equal(existsSync(join(f.root, workspaceLayoutJournal)), false)
+})
+
+test('配置外部 PostgreSQL 审计的工作区须通过安装迁移保留数据库归属', t => {
+  const f = fixture(t)
+  const original = read(f.sources)
+  const connection = join(dirname(f.root), 'audit-db.url')
+  setEnvironment({ root: f.prefix, entries: [`HEP_DATABASE_URL_FILE=${connection}`] })
+  const preview = relocateSourceWorkspace({ ...f.options, dryRun: true })
+  assert.equal(preview.status, 'blocked')
+  assert.match(preview.blockers.join(' '), /已配置 PostgreSQL.*安装迁移/)
+  assert.throws(() => relocateSourceWorkspace(f.options), /需要带数据库对账的安装迁移/)
+  assert.equal(existsSync(f.from), true)
+  assert.equal(existsSync(f.to), false)
   assert.equal(read(f.sources), original)
   assert.equal(existsSync(join(f.root, workspaceLayoutJournal)), false)
 })

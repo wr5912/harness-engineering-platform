@@ -232,8 +232,9 @@ function blockers(location: Location, current: string) {
   }
   const instances = instanceStateRoot(current)
   if (stat(instances) && readdirSync(instances).length) reasons.push('源码工作区仍含托管实例目录，需要带实例对账的安装迁移')
-  if (Object.entries(configuration).some(([key, item]) => key.endsWith('_PG_ENABLED') && item.value === true)) {
-    reasons.push('已启用 PostgreSQL 权威数据，请使用带数据库对账的安装迁移')
+  if (configuration.HEP_DATABASE_URL_FILE.value
+    || Object.entries(configuration).some(([key, item]) => key.endsWith('_PG_ENABLED') && item.value === true)) {
+    reasons.push('工作区已配置 PostgreSQL，需要带数据库对账的安装迁移')
   }
   if (Object.values(configuration).some(item => typeof item.value === 'string'
     && (item.value === fromDataRoot || item.value.startsWith(fromDataRoot + '/')))) {

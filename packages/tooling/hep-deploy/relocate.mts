@@ -112,8 +112,24 @@ async function loadWorkspaceRelocation(prefix: string) {
   return relocatePostgresWorkspace
 }
 
+async function relocationDatabase(plan: ReturnType<typeof planRelocation>, currentRoot: string, connection: string,
+  databaseInUse: boolean, resume?: boolean) {
+  const { prefix, fromDataRoot, dataRoot, workspaceId } = plan
+  const relocatePostgresWorkspace = await loadWorkspaceRelocation(prefix)
+  // 恢复回执可处理事务提交前或提交后的两种位置。
+  const registered = await relocatePostgresWorkspace(connection, workspaceId, resume ? fromDataRoot : currentRoot,
+    currentRoot, false, { allowUnregistered: !databaseInUse })
+  if (registered === false) return
+  const projections = databaseInUse ? await loadPostgresProjections(prefix, true) : undefined
+  const connectionAt = (root: string) => connection.startsWith(currentRoot + sep) ? root + connection.slice(currentRoot.length) : connection
+  return {
+    async bind(from: string, to: string) { await relocatePostgresWorkspace(connectionAt(dataRoot), workspaceId, from, to, true) },
+    async project(data: string) { await projections?.refreshPostgresProjections(prefix, data, connectionAt(data)) },
+  }
+}
+
 async function relocationConfiguration(plan: ReturnType<typeof planRelocation>, resume?: boolean) {
-  const { prefix, fromDataRoot, dataRoot, mode, workspaceId } = plan
+  const { prefix, fromDataRoot, dataRoot, mode } = plan
   const currentRoot = mode === 'existing' ? dataRoot : fromDataRoot
   const file = join(prefix, '.hep/state/config/hep-platform.env')
   if (!existsSync(file)) return
@@ -134,16 +150,10 @@ async function relocationConfiguration(plan: ReturnType<typeof planRelocation>, 
     entries.push(`HEP_DATABASE_URL_FILE=${dataRoot + connection.slice(fromDataRoot.length)}`)
   }
   const authorities = ['HEP_INSTANCE_PG_ENABLED', 'HEP_EVALUATION_PG_ENABLED', 'HEP_BUSINESS_CONTROL_PG_ENABLED', 'HEP_MCP_PG_ENABLED'] as const
-  let postgres: { bind: (from: string, to: string, apply?: boolean) => Promise<void>; project: (data: string) => Promise<void> } | undefined
-  if (authorities.some(key => settings[key]?.value === true)) {
-    if (typeof connection !== 'string' || !connection) throw new Error('已启用 PostgreSQL 数据域，迁移需要工作区连接文件')
-    const relocatePostgresWorkspace = await loadWorkspaceRelocation(prefix)
-    const { refreshPostgresProjections } = await loadPostgresProjections(prefix, true)
-    postgres = { bind: (from, to, apply) => relocatePostgresWorkspace(connection, workspaceId, from, to, apply),
-      project: data => refreshPostgresProjections(prefix, data, connection) }
-    // 恢复回执可处理事务提交前或提交后的两种位置。
-    await postgres.bind(resume ? fromDataRoot : currentRoot, currentRoot)
-  }
+  const databaseInUse = authorities.some(key => settings[key]?.value === true)
+  if (databaseInUse && (typeof connection !== 'string' || !connection)) throw new Error('已启用 PostgreSQL 数据域，迁移需要工作区连接文件')
+  const postgres = typeof connection === 'string' && connection
+    ? await relocationDatabase(plan, currentRoot, connection, databaseInUse, resume) : undefined
   config.loadEnvironment({ root: prefix, overrides: entries })
   return { file, postgres, update: () => config.setEnvironment({ root: prefix, entries }) }
 }
@@ -159,7 +169,7 @@ function relocateBindings(envFile: string, original: string, locator: string, ol
   save(locator, { ...previous, assetRoot: dataRoot, ...(previous.managerDshHome === oldHome ? { managerDshHome: home } : {}) })
 }
 
-export async function relocate(options: RelocateOptions) {
+async function inspectRelocation(options: RelocateOptions) {
   if (process.platform !== 'linux') throw new Error('数据根在线迁移当前支持 Linux')
   const plan = planRelocation(options)
   const { prefix, fromDataRoot, dataRoot, mode } = plan
@@ -180,38 +190,48 @@ export async function relocate(options: RelocateOptions) {
   const report = { ...plan, status: 'planned', sessionsPreserved: sessions.length, sessionIds: sessions,
     platform: state ? { host: state.host, port: state.port, url: state.url, publicUrl: state.publicUrl ?? state.url } : undefined,
     restarted: false, backup: undefined as string | undefined }
-  if (mode === 'existing') {
-    if (json(locator).assetRoot !== dataRoot || !originalEnv.includes(`HARNESS_ASSET_ROOT:-${quote(dataRoot)}`)) throw new Error('目标已挂载但启动定位未匹配；请根据上次迁移回执恢复后重试')
-    if (options.resume) {
-      const directory = workspaceLocalPath(prefix, 'deploy-relocations')
-      const backup = readdirSync(directory).sort().reverse().map(name => join(directory, name))
-        .filter(path => existsSync(join(path, 'receipt.json')))
-        .find(path => {
-          const receipt = json(join(path, 'receipt.json'))
-          return receipt.fromDataRoot === fromDataRoot && receipt.dataRoot === dataRoot && receipt.workspaceId === plan.workspaceId
-            && ['recovery-required', 'relocated'].includes(receipt.status)
-        })
-      if (!backup) throw new Error('没有匹配的迁移恢复回执；未启动平台')
-      const receipt = json(join(backup, 'receipt.json'))
-      if (options.dryRun) return { ...receipt, status: 'resume-planned' }
-      await configuration?.postgres?.bind(fromDataRoot, dataRoot, true)
-      await configuration?.postgres?.project(dataRoot)
-      autostart?.update()
-      if (!state) {
-        if (!receipt.platform) throw new Error('恢复回执缺少原平台地址；未使用默认地址启动')
-        platformCommand(prefix, dataRoot, ['start', ...platformAddressArgs(receipt.platform)], join(backup, 'lifecycle.log'))
-      }
-      const next = lifecycle.managedState(dataRoot, prefix)
-      if (!next || !lifecycle.ownsPort(next.pid, next.host, next.port)) throw new Error('恢复后平台进程归属核对失败')
-      const ids = await sessionSnapshot(next.url, dataRoot, receipt.sessionIds)
-      if (ids.length < receipt.sessionsPreserved) throw new Error('恢复后管理会话数量减少')
-      verifyWorkspace(dataRoot)
-      const resumed = { ...receipt, status: 'relocated', restarted: true, resumed: true }
-      save(join(backup, 'receipt.json'), resumed)
-      return resumed
-    }
-    return { ...report, status: 'unchanged' }
+  return { plan, envFile, locator, originalEnv, configuration, lifecycle, autostart, state, sessions, fstab, report }
+}
+
+type InspectedRelocation = Awaited<ReturnType<typeof inspectRelocation>>
+
+async function resumeRelocation(current: InspectedRelocation, options: RelocateOptions) {
+  const { plan, locator, originalEnv, configuration, lifecycle, autostart, state, report } = current
+  const { prefix, fromDataRoot, dataRoot } = plan
+  if (json(locator).assetRoot !== dataRoot || !originalEnv.includes(`HARNESS_ASSET_ROOT:-${quote(dataRoot)}`)) throw new Error('目标已挂载但启动定位未匹配；请根据上次迁移回执恢复后重试')
+  if (!options.resume) return { ...report, status: 'unchanged' }
+  const directory = workspaceLocalPath(prefix, 'deploy-relocations')
+  const backup = readdirSync(directory).sort().reverse().map(name => join(directory, name))
+    .filter(path => existsSync(join(path, 'receipt.json')))
+    .find(path => {
+      const receipt = json(join(path, 'receipt.json'))
+      return receipt.fromDataRoot === fromDataRoot && receipt.dataRoot === dataRoot && receipt.workspaceId === plan.workspaceId
+        && ['recovery-required', 'relocated'].includes(receipt.status)
+    })
+  if (!backup) throw new Error('没有匹配的迁移恢复回执；未启动平台')
+  const receipt = json(join(backup, 'receipt.json'))
+  if (options.dryRun) return { ...receipt, status: 'resume-planned' }
+  await configuration?.postgres?.bind(fromDataRoot, dataRoot)
+  await configuration?.postgres?.project(dataRoot)
+  autostart?.update()
+  if (!state) {
+    if (!receipt.platform) throw new Error('恢复回执缺少原平台地址；未使用默认地址启动')
+    platformCommand(prefix, dataRoot, ['start', ...platformAddressArgs(receipt.platform)], join(backup, 'lifecycle.log'))
   }
+  const next = lifecycle.managedState(dataRoot, prefix)
+  if (!next || !lifecycle.ownsPort(next.pid, next.host, next.port)) throw new Error('恢复后平台进程归属核对失败')
+  const ids = await sessionSnapshot(next.url, dataRoot, receipt.sessionIds)
+  if (ids.length < receipt.sessionsPreserved) throw new Error('恢复后管理会话数量减少')
+  verifyWorkspace(dataRoot)
+  const resumed = { ...receipt, status: 'relocated', restarted: true, resumed: true }
+  save(join(backup, 'receipt.json'), resumed)
+  return resumed
+}
+
+export async function relocate(options: RelocateOptions) {
+  const current = await inspectRelocation(options)
+  const { plan: { mode, fromDataRoot }, report } = current
+  if (mode === 'existing') return resumeRelocation(current, options)
   if (options.resume) throw new Error('--resume 仅用于目标已就位且定位配置匹配的中断迁移')
   if (options.dryRun) return report
   if (mode === 'bind' && process.getuid?.() !== 0) throw new Error('跨文件系统迁移需要 root 执行 bind 挂载')
@@ -219,6 +239,11 @@ export async function relocate(options: RelocateOptions) {
     const fsType = execFileSync('findmnt', ['-n', '-o', 'FSTYPE', '-T', fromDataRoot], { encoding: 'utf8' }).trim()
     if (['tmpfs', 'ramfs'].includes(fsType)) throw new Error('原数据位于内存文件系统，不能持久绑定；请先通过部署工具迁移到磁盘')
   }
+  return executeRelocation(current)
+}
+
+function backupRelocation({ plan, envFile, locator, configuration, autostart, fstab, report }: InspectedRelocation) {
+  const { prefix, fromDataRoot } = plan
   const backup = workspaceLocalPath(prefix, 'deploy-relocations', new Date().toISOString().replaceAll(':', '-') + '-' + process.pid)
   mkdirSync(backup, { recursive: true, mode: 0o700 })
   chmodSync(backup, 0o700)
@@ -239,10 +264,89 @@ export async function relocate(options: RelocateOptions) {
   save(join(backup, 'receipt.json'), report)
   const log = join(backup, 'lifecycle.log')
   writeFileSync(log, '', { mode: 0o600 })
-  const command = (args: string[], root: string) => platformCommand(prefix, root, args, log)
-  const targetExisted = existsSync(dataRoot)
-  let relocated = false, stopped = false, startAttempted = false, bindingAttempted = false
-  let serviceUpdated = false
+  return { backup, home, saved, log, command: (args: string[], root: string) => platformCommand(prefix, root, args, log) }
+}
+
+type RelocationProgress = {
+  targetExisted: boolean; relocated: boolean; stopped: boolean; startAttempted: boolean; serviceUpdated: boolean
+  database?: Awaited<ReturnType<typeof relocationDatabase>>
+}
+
+function moveRelocationDirectory({ plan, fstab }: InspectedRelocation, progress: RelocationProgress) {
+  const { mode, fromDataRoot, dataRoot } = plan
+  if (mode !== 'bind') {
+    if (progress.targetExisted) rmSync(dataRoot, { recursive: true })
+    renameSync(fromDataRoot, dataRoot)
+    progress.relocated = true
+    symlinkSync(dataRoot, fromDataRoot, 'dir')
+    return
+  }
+  execFileSync('mount', ['--bind', fromDataRoot, dataRoot], { stdio: 'pipe' })
+  progress.relocated = true
+  if (!sameDirectory(fromDataRoot, dataRoot) || realpathSync(dataRoot) !== dataRoot) throw new Error('挂载后目录身份核对失败')
+  writeFileSync('/etc/fstab', fstab!, { mode: 0o644 })
+  reloadRelocationMounts(fstab)
+}
+
+function reloadRelocationMounts(fstab: string | undefined) {
+  if (fstab !== undefined && existsSync('/run/systemd/system')) execFileSync('systemctl', ['daemon-reload'], { stdio: 'pipe' })
+}
+
+function restoreRelocationDirectory({ mode, fromDataRoot, dataRoot }: InspectedRelocation['plan']) {
+  if (mode === 'bind') {
+    execFileSync('umount', [dataRoot], { stdio: 'pipe' })
+  } else {
+    if (existsSync(fromDataRoot) && lstatSync(fromDataRoot).isSymbolicLink()) rmSync(fromDataRoot)
+    renameSync(dataRoot, fromDataRoot)
+  }
+}
+
+async function rollbackRelocation({ plan, autostart, fstab, state, report }: InspectedRelocation,
+  snapshot: ReturnType<typeof backupRelocation>, progress: RelocationProgress) {
+  const { fromDataRoot, dataRoot } = plan
+  const { backup, saved, command } = snapshot
+  if (progress.startAttempted) command(['stop'], dataRoot)
+  await progress.database?.bind(dataRoot, fromDataRoot)
+  if (progress.relocated) restoreRelocationDirectory(plan)
+  for (const { file, content, permissions } of saved) {
+    if (content === undefined) rmSync(file, { force: true })
+    else { writeFileSync(file, content); chmodSync(file, permissions!) }
+  }
+  if (progress.serviceUpdated) autostart?.reload()
+  await progress.database?.project(fromDataRoot)
+  reloadRelocationMounts(fstab)
+  if (existsSync(dataRoot) && !progress.targetExisted && readdirSync(dataRoot).length === 0) rmSync(dataRoot, { recursive: true })
+  if (progress.targetExisted && !existsSync(dataRoot)) mkdirSync(dataRoot)
+  if (state && progress.stopped) command(['start', ...platformAddressArgs(state)], fromDataRoot)
+  save(join(backup, 'receipt.json'), { ...report, status: 'rolled-back' })
+}
+
+async function handleRelocationFailure(error: unknown, current: InspectedRelocation,
+  snapshot: ReturnType<typeof backupRelocation>, progress: RelocationProgress): Promise<never> {
+  const { backup, log } = snapshot
+  writeFileSync(log, `\n${error instanceof Error ? error.stack : String(error)}\n`, { mode: 0o600, flag: 'a' })
+  if (progress.startAttempted && error instanceof Error && (['TimeoutError', 'AbortError'].includes(error.name) || error.message === 'fetch failed')) {
+    save(join(backup, 'receipt.json'), { ...current.report, status: 'recovery-required' })
+    throw new Error(`迁移后在线核对暂未完成，保留已就位的数据与平台；请查看 ${log} 并使用 --resume 重试核对`)
+  }
+  console.error('dsh-deploy relocate: 失败，恢复原定位与配置')
+  try {
+    await rollbackRelocation(current, snapshot, progress)
+  } catch (recoveryError) {
+    writeFileSync(log, `\n恢复失败：${recoveryError instanceof Error ? recoveryError.stack : String(recoveryError)}\n`, { mode: 0o600, flag: 'a' })
+    save(join(backup, 'receipt.json'), { ...current.report, status: 'recovery-required' })
+    throw new Error(`迁移失败且自动恢复未完成；原数据未删除，请查看 ${backup}/receipt.json 和 lifecycle.log`)
+  }
+  throw new Error(`迁移失败，已恢复原定位；请查看 ${log}：${error instanceof Error ? error.message : '未知错误'}`)
+}
+
+async function executeRelocation(current: InspectedRelocation) {
+  const { plan, envFile, locator, originalEnv, configuration, lifecycle, autostart, state, sessions, fstab, report } = current
+  const { prefix, fromDataRoot, dataRoot, mode } = plan
+  const postgres = configuration?.postgres
+  const snapshot = backupRelocation(current)
+  const { backup, home, command } = snapshot
+  const progress: RelocationProgress = { targetExisted: existsSync(dataRoot), relocated: false, stopped: false, startAttempted: false, serviceUpdated: false }
   try {
     if (fstab !== undefined) {
       mkdirSync(dataRoot, { recursive: true })
@@ -250,34 +354,23 @@ export async function relocate(options: RelocateOptions) {
       writeFileSync(candidate, fstab, { mode: 0o600 })
       execFileSync('findmnt', ['--verify', '--tab-file', candidate], { stdio: 'pipe' })
     }
-    if (state) { stopped = true; command(['stop'], fromDataRoot) }
+    if (state) { progress.stopped = true; command(['stop'], fromDataRoot) }
     console.error(`dsh-deploy relocate: ${mode} ${fromDataRoot} -> ${dataRoot}`)
-    if (mode === 'bind') {
-      execFileSync('mount', ['--bind', fromDataRoot, dataRoot], { stdio: 'pipe' })
-      relocated = true
-      if (!sameDirectory(fromDataRoot, dataRoot) || realpathSync(dataRoot) !== dataRoot) throw new Error('挂载后目录身份核对失败')
-      writeFileSync('/etc/fstab', fstab!, { mode: 0o644 })
-      if (existsSync('/run/systemd/system')) execFileSync('systemctl', ['daemon-reload'], { stdio: 'pipe' })
-    } else {
-      if (targetExisted) rmSync(dataRoot, { recursive: true })
-      renameSync(fromDataRoot, dataRoot)
-      relocated = true
-      symlinkSync(dataRoot, fromDataRoot, 'dir')
-    }
+    moveRelocationDirectory(current, progress)
     const workspace = json(join(dataRoot, 'workspace.json'))
     workspace.legacyRoots = [...new Set([...workspace.legacyRoots, fromDataRoot])].filter(root => root !== dataRoot)
     save(join(dataRoot, 'workspace.json'), workspace)
     configuration?.update()
     relocateBindings(envFile, originalEnv, locator, home, plan)
-    if (configuration?.postgres) {
-      bindingAttempted = true
-      await configuration.postgres.bind(fromDataRoot, dataRoot, true)
-      await configuration.postgres.project(dataRoot)
+    if (postgres) {
+      progress.database = postgres
+      await postgres.bind(fromDataRoot, dataRoot)
+      await postgres.project(dataRoot)
     }
-    if (autostart) { serviceUpdated = true; autostart.update() }
+    if (autostart) { progress.serviceUpdated = true; autostart.update() }
     command(['prepare', '--offline', '--use-prebuilt'], dataRoot)
     if (state) {
-      startAttempted = true
+      progress.startAttempted = true
       command(['start', ...platformAddressArgs(state)], dataRoot)
       report.restarted = true
       const next = lifecycle.managedState(dataRoot, prefix)
@@ -289,39 +382,7 @@ export async function relocate(options: RelocateOptions) {
     save(join(backup, 'receipt.json'), report)
     return report
   } catch (error) {
-    writeFileSync(log, `\n${error instanceof Error ? error.stack : String(error)}\n`, { mode: 0o600, flag: 'a' })
-    if (startAttempted && error instanceof Error && (['TimeoutError', 'AbortError'].includes(error.name) || error.message === 'fetch failed')) {
-      save(join(backup, 'receipt.json'), { ...report, status: 'recovery-required' })
-      throw new Error(`迁移后在线核对暂未完成，保留已就位的数据与平台；请查看 ${log} 并使用 --resume 重试核对`)
-    }
-    console.error('dsh-deploy relocate: 失败，恢复原定位与配置')
-    try {
-      if (startAttempted) command(['stop'], dataRoot)
-      if (bindingAttempted) await configuration?.postgres?.bind(dataRoot, fromDataRoot, true)
-      if (relocated) {
-        if (mode === 'bind') execFileSync('umount', [dataRoot], { stdio: 'pipe' })
-        else {
-          if (existsSync(fromDataRoot) && lstatSync(fromDataRoot).isSymbolicLink()) rmSync(fromDataRoot)
-          renameSync(dataRoot, fromDataRoot)
-        }
-      }
-      for (const { file, content, permissions } of saved) {
-        if (content === undefined) rmSync(file, { force: true })
-        else { writeFileSync(file, content); chmodSync(file, permissions!) }
-      }
-      if (serviceUpdated) autostart?.reload()
-      if (bindingAttempted) await configuration?.postgres?.project(fromDataRoot)
-      if (fstab !== undefined && existsSync('/run/systemd/system')) execFileSync('systemctl', ['daemon-reload'], { stdio: 'pipe' })
-      if (existsSync(dataRoot) && !targetExisted && readdirSync(dataRoot).length === 0) rmSync(dataRoot, { recursive: true })
-      if (targetExisted && !existsSync(dataRoot)) mkdirSync(dataRoot)
-      if (state && stopped) command(['start', ...platformAddressArgs(state)], fromDataRoot)
-      save(join(backup, 'receipt.json'), { ...report, status: 'rolled-back' })
-    } catch (recoveryError) {
-      writeFileSync(log, `\n恢复失败：${recoveryError instanceof Error ? recoveryError.stack : String(recoveryError)}\n`, { mode: 0o600, flag: 'a' })
-      save(join(backup, 'receipt.json'), { ...report, status: 'recovery-required' })
-      throw new Error(`迁移失败且自动恢复未完成；原数据未删除，请查看 ${backup}/receipt.json 和 lifecycle.log`)
-    }
-    throw new Error(`迁移失败，已恢复原定位；请查看 ${backup}/lifecycle.log：${error instanceof Error ? error.message : '未知错误'}`)
+    return handleRelocationFailure(error, current, snapshot, progress)
   }
 }
 

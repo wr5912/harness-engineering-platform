@@ -184,6 +184,33 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       const plan = planInstanceImport(fromDataRoot)
       await importInstances(fromDataRoot, local.appUrlFile, plan.source_digest)
       await activateInstanceDatabase(fromDataRoot, local.appUrlFile, plan.source_digest)
+
+      const auditProbe = join(prefix, 'account-audit-probe.mjs')
+      const auditMarker = join(prefix, 'account-audit-written')
+      const auditSource = import.meta.resolve('@harness-engineering-platform/hep-persistence-postgres/audit')
+      const storeSource = import.meta.resolve('@harness-engineering-platform/hep-persistence-postgres/postgres-store')
+      setEnvironment({ root: prefix, entries: [`HEP_DATA_ROOT=${fromDataRoot}`] })
+      writeFileSync(auditProbe, `
+        import { writeFileSync } from 'node:fs'
+        import { recordWorkspaceAudit } from ${JSON.stringify(auditSource)}
+        import { databaseUrlFile } from ${JSON.stringify(storeSource)}
+        await recordWorkspaceAudit(process.env.HARNESS_ASSET_ROOT, databaseUrlFile(${JSON.stringify(prefix)}), {
+          actor: 'fixture', action: 'account/password-change', objectKind: 'platform-account', objectId: 'test-account', outcome: 'tested',
+        })
+        writeFileSync(${JSON.stringify(auditMarker)}, '目标根账号审计写入成功')
+        process.exitCode = 17
+      `)
+      writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" "${auditProbe}"\n`, { mode: 0o755 })
+      const auditOnlyFailure = run()
+      assert.notEqual(auditOnlyFailure.status, 0)
+      assert.match(auditOnlyFailure.stderr, /已恢复原定位/)
+      assert.equal(readFileSync(auditMarker, 'utf8'), '目标根账号审计写入成功')
+      assert.equal(databaseUrlFile(prefix), local.appUrlFile)
+      const auditOnlyEvents = await listWorkspaceAudit(fromDataRoot, local.appUrlFile)
+      assert.ok(auditOnlyEvents.some(event => event.action === 'account/password-change'))
+      const auditOnlyMoves = auditOnlyEvents.filter(event => event.action === 'relocate').map(event => event.id)
+      assert.equal(auditOnlyMoves.length, 2)
+
       setEnvironment({ root: prefix, entries: [`HEP_DATA_ROOT=${fromDataRoot}`, 'HEP_INSTANCE_PG_ENABLED=true'] })
 
       writeFileSync(launcher, '#!/bin/sh\nexit 17\n', { mode: 0o755 })
@@ -236,7 +263,9 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       assert.equal((await inspectStore(current.appUrlFile)).state, 'ready')
       assert.equal((await listInstances(dataRoot, current.appUrlFile))[0].payload.name, 'check')
       assert.equal(JSON.parse(readFileSync(join(dataRoot, '.hep/state/platform-service/gateway-routes.json'))).root, dataRoot)
-      assert.equal((await listWorkspaceAudit(dataRoot, current.appUrlFile)).filter(event => event.action === 'relocate').length, 3)
+      const relocationEvents = (await listWorkspaceAudit(dataRoot, current.appUrlFile)).filter(event => event.action === 'relocate')
+      assert.ok(auditOnlyMoves.every(id => relocationEvents.some(event => event.id === id)))
+      assert.equal(relocationEvents.length, auditOnlyMoves.length + 3)
       assert.equal(JSON.parse(run().stdout).status, 'unchanged')
     } finally { purgeCorePostgres(local, image) }
   })

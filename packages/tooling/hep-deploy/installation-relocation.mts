@@ -55,20 +55,29 @@ async function inspectReplacementSource(source: InstallationLocation, target: In
   const authorities = ['HEP_INSTANCE_PG_ENABLED', 'HEP_EVALUATION_PG_ENABLED', 'HEP_BUSINESS_CONTROL_PG_ENABLED', 'HEP_MCP_PG_ENABLED'] as const
   const databaseInUse = authorities.some(key => configuration[key].value === true)
   const previousConnection = configuration.HEP_DATABASE_URL_FILE.value
-  if (databaseInUse) {
-    if (typeof previousConnection !== 'string' || !previousConnection) throw new Error('已启用 PostgreSQL 数据域，迁移需要可用的旧工作区数据库连接')
-    await relocatePostgresWorkspace(previousConnection, source.workspaceId, source.dataRoot, target.dataRoot)
+  const databaseConfigured = typeof previousConnection === 'string' && Boolean(previousConnection)
+  if (databaseInUse && !databaseConfigured) throw new Error('已启用 PostgreSQL 数据域，迁移需要可用的旧工作区数据库连接')
+  const stoppedLocalDatabase = postgres && !postgres.running && previousConnection === corePostgresPaths(source.dataRoot).appUrlFile
+  if (databaseConfigured && !stoppedLocalDatabase) {
+    await relocatePostgresWorkspace(previousConnection, source.workspaceId, source.dataRoot, target.dataRoot, false,
+      { allowUnregistered: !databaseInUse })
   }
   const targetHost = relocatedInstallationHostPaths(source, target, host)
-  return { host, docker, postgres, databaseInUse, targetHost }
+  return { host, docker, postgres, databaseInUse, databaseConfigured, targetHost }
 }
 
-async function relocatePostgresBinding(source: InstallationLocation, target: InstallationLocation) {
+async function relocatePostgresBinding(source: InstallationLocation, target: InstallationLocation,
+  databaseInUse: boolean, record: (progress: ReplacementProgress) => void) {
   const connection = loadEnvironment({ root: target.prefix }).HEP_DATABASE_URL_FILE.value
   if (typeof connection !== 'string' || !connection) throw new Error('新安装缺少 PostgreSQL 连接文件')
-  const { refreshPostgresProjections } = await loadPostgresProjections(target.prefix, true)
-  await relocatePostgresWorkspace(connection, source.workspaceId, source.dataRoot, target.dataRoot, true)
-  return { connection, refreshPostgresProjections }
+  const projections = databaseInUse ? await loadPostgresProjections(target.prefix, true) : undefined
+  const registered = await relocatePostgresWorkspace(connection, source.workspaceId, source.dataRoot, target.dataRoot, false,
+    { allowUnregistered: !databaseInUse })
+  if (registered && source.dataRoot !== target.dataRoot) {
+    record({ databaseMoved: true })
+    await relocatePostgresWorkspace(connection, source.workspaceId, source.dataRoot, target.dataRoot, true)
+  }
+  await projections?.refreshPostgresProjections(target.prefix, target.dataRoot, connection)
 }
 
 export async function prepareInstallationReplacement(source: InstallationLocation, target: InstallationLocation, checkpoint?: () => void) {
@@ -91,13 +100,9 @@ function restoreLocator(source: InstallationLocation, target: InstallationLocati
 }
 
 async function attachReplacement(source: InstallationLocation, target: InstallationLocation, backup: string,
-  { docker, postgres, databaseInUse, targetHost }: ReplacementSnapshot, record: (progress: ReplacementProgress) => void) {
+  { docker, postgres, databaseInUse, databaseConfigured, targetHost }: ReplacementSnapshot, record: (progress: ReplacementProgress) => void) {
   if (postgres) startCorePostgres(corePostgresPaths(target.dataRoot))
-  if (databaseInUse) {
-    if (source.dataRoot !== target.dataRoot) record({ databaseMoved: true })
-    const { connection, refreshPostgresProjections } = await relocatePostgresBinding(source, target)
-    await refreshPostgresProjections(target.prefix, target.dataRoot, connection)
-  }
+  if (databaseConfigured || databaseInUse) await relocatePostgresBinding(source, target, databaseInUse, record)
   record({ unitMoveStarted: true })
   restoreHost(target, targetHost)
   record({ containerMoveStarted: true })

@@ -10,6 +10,7 @@ import test from 'node:test'
 import { backupInstallation, restoreInstallation, uninstallInstallation } from '../installation-engine.mts'
 import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, startCorePostgres, stopCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
+import { listWorkspaceAudit, recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
 import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
@@ -145,7 +146,7 @@ function postgresSecretMount(local) {
   return id
 }
 
-async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
+async function verifyPostgresRelocation(t, { sameRoot, sameLayout = false, authority = true, hasRegistration = true, stopped = false }) {
   const root = mkdtempSync(join(tmpdir(), 'hep-relocate-pg-'))
   const workspaceId = `workspace-relocate-pg-${randomUUID()}`
   const placement = (name, dataPath) => {
@@ -180,12 +181,18 @@ async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
   assert.equal((await initializeCorePostgres(source.prefix, source.dataRoot, image)).status.state, 'ready')
   stagePostgresProjections(source.prefix)
   stagePostgresInstanceDatabase(source.prefix)
-  const { source_digest: digest } = planInstanceImport(source.dataRoot)
-  await importInstances(source.dataRoot, database.appUrlFile, digest)
-  await activateInstanceDatabase(source.dataRoot, database.appUrlFile, digest)
-  setEnvironment({ root: source.prefix, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_DATA_ROOT=' + source.dataRoot] })
-  await saveInstance(source.dataRoot, database.appUrlFile, { name: 'pg-retained', agent_id: 'fixture', asset_root: source.dataRoot,
-    workspace_id: workspaceId, source_id: 'business:fixture', status: 'stopped', port: 18292 })
+  if (hasRegistration) {
+    const { source_digest: digest } = planInstanceImport(source.dataRoot)
+    await importInstances(source.dataRoot, database.appUrlFile, digest)
+    await activateInstanceDatabase(source.dataRoot, database.appUrlFile, digest)
+    await saveInstance(source.dataRoot, database.appUrlFile, { name: 'pg-retained', agent_id: 'fixture', asset_root: source.dataRoot,
+      workspace_id: workspaceId, source_id: 'business:fixture', status: 'stopped', port: 18292 })
+  }
+  setEnvironment({ root: source.prefix, entries: [`HEP_INSTANCE_PG_ENABLED=${authority}`, 'HEP_DATA_ROOT=' + source.dataRoot] })
+  const auditEvent = { actor: 'local-fixture', action: 'account/password-change', objectKind: 'platform-account', objectId: 'test-account' }
+  const auditOutcomes = async (data, file) => (await listWorkspaceAudit(data, file))
+    .filter(event => event.actor === auditEvent.actor).map(event => event.outcome)
+  await recordWorkspaceAudit(source.dataRoot, database.appUrlFile, { ...auditEvent, outcome: 'before-move' })
   const volumes = corePostgresResources(database).volumes
   assert.ok(volumes.length > 0)
   const originalContainer = postgresSecretMount(database)
@@ -195,6 +202,7 @@ async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
     assert.throws(() => startCorePostgres(other, image), /仍在使用另一数据根的凭据/)
     assert.equal(postgresSecretMount(database), originalContainer)
   }
+  if (stopped) stopCorePostgres(database, image)
   const operation = await prepareInstallationReplacement(source, target)
   await operation.detach()
   assert.deepEqual(corePostgresResources(database), { containers: [], volumes })
@@ -212,6 +220,10 @@ async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
   assert.deepEqual(corePostgresResources(relocatedDatabase).volumes, volumes)
   const migratedContainer = postgresSecretMount(relocatedDatabase)
   assert.notEqual(migratedContainer, originalContainer)
+  if (stopped) {
+    assert.match(corePostgresResources(relocatedDatabase).containers[0], / exited$/)
+    startCorePostgres(relocatedDatabase, image)
+  }
   if (sameRoot && !sameLayout) assert.equal(existsSync(source.dataRoot), false)
   const query = async (path, statement) => {
     const db = createStore(readDatabaseUrl(path))
@@ -219,7 +231,9 @@ async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
     finally { await db.destroy() }
   }
   const registered = sql`select root from hep.workspaces where id=${workspaceId}`
-  assert.deepEqual(await query(relocatedDatabase.appUrlFile, registered), [{ root: target.dataRoot }])
+  await recordWorkspaceAudit(target.dataRoot, relocatedDatabase.appUrlFile, { ...auditEvent, outcome: 'after-move' })
+  assert.deepEqual(await auditOutcomes(target.dataRoot, relocatedDatabase.appUrlFile), ['after-move', 'before-move'])
+  assert.deepEqual(await query(relocatedDatabase.appUrlFile, registered), hasRegistration ? [{ root: target.dataRoot }] : [])
   await query(relocatedDatabase.adminUrlFile, sql`create table hep.new_version_fixture (id integer)`)
   const saved = JSON.parse(JSON.stringify({ snapshot: operation.snapshot, progress: operation.progress }))
   const recovery = installationReplacement(source, target, saved.snapshot, saved.progress)
@@ -233,10 +247,16 @@ async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
   await recovery.restoreSource(true)
   const originalRestored = postgresSecretMount(database)
   assert.notEqual(originalRestored, migratedContainer)
+  if (stopped) {
+    assert.match(corePostgresResources(database).containers[0], / exited$/)
+    startCorePostgres(database, image)
+  }
   assert.deepEqual(corePostgresResources(database).volumes, volumes)
-  assert.deepEqual(await query(database.appUrlFile, registered), [{ root: source.dataRoot }])
+  assert.deepEqual(await query(database.appUrlFile, registered), hasRegistration ? [{ root: source.dataRoot }] : [])
   assert.deepEqual(await query(database.appUrlFile, sql`select to_regclass('hep.new_version_fixture') as name`), [{ name: null }])
-  assert.deepEqual(await query(database.appUrlFile, sql`select name from hep.instances where workspace_id=${workspaceId}`), [{ name: 'pg-retained' }])
+  assert.deepEqual(await query(database.appUrlFile, sql`select name from hep.instances where workspace_id=${workspaceId}`),
+    hasRegistration ? [{ name: 'pg-retained' }] : [])
+  assert.deepEqual(await auditOutcomes(source.dataRoot, database.appUrlFile), ['before-move'])
   const retry = installationReplacement(source, target, saved.snapshot, JSON.parse(JSON.stringify(recovery.progress)))
   await retry.restoreSource(true)
   assert.equal(postgresSecretMount(database), originalRestored)
@@ -244,8 +264,12 @@ async function verifyPostgresRelocation(t, sameRoot, sameLayout = false) {
 }
 
 test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作区归属', { skip: !image, timeout: 180_000 },
-  t => verifyPostgresRelocation(t, false))
+  t => verifyPostgresRelocation(t, { sameRoot: false }))
 test('原安装根迁移复用 PostgreSQL 卷并在失败后恢复原数据目录和数据库', { skip: !image, timeout: 180_000 },
-  t => verifyPostgresRelocation(t, true))
+  t => verifyPostgresRelocation(t, { sameRoot: true }))
 test('原址原布局替换重建 PostgreSQL 容器并保留命名卷和回退点', { skip: !image, timeout: 180_000 },
-  t => verifyPostgresRelocation(t, true, true))
+  t => verifyPostgresRelocation(t, { sameRoot: true, sameLayout: true }))
+test('只使用 PostgreSQL 审计的已登记工作区迁移后仍可写入账号审计', { skip: !image, timeout: 180_000 },
+  t => verifyPostgresRelocation(t, { sameRoot: true, authority: false }))
+test('未登记工作区的审计库迁移保留审计记录与原停机状态', { skip: !image, timeout: 180_000 },
+  t => verifyPostgresRelocation(t, { sameRoot: false, authority: false, hasRegistration: false, stopped: true }))
