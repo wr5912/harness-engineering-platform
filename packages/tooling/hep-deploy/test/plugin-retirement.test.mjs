@@ -213,7 +213,8 @@ test('管理更新的实际 Node 支持制品可在当前安装的依赖布局�
     const owner = owners.get(node.package), modules = join(owner, 'node_modules')
     const installed = join(program, node.directory)
     copyFileSync(join(installed, 'package.json'), join(owner, 'package.json'))
-    for (const directory of ['contracts', 'resources']) {
+    // 升级后的程序快照同时保留公开 TypeScript 合同及其源码依赖。
+    for (const directory of ['src', 'contracts', 'resources']) {
       const source = join(installed, directory)
       if (existsSync(source)) cpSync(source, join(owner, directory), { recursive: true })
     }
