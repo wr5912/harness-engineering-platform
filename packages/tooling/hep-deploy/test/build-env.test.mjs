@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -175,8 +175,19 @@ test('真实 release-prepare 使用 H02 合同拒绝不兼容业务版本后结�
   assert.equal(existsSync(data), false)
 })
 
-test('真实 release-plan 只读现有生成制品计算镜像身份并输出 JSON', t => {
+test('GC 持锁时从部署入口读取打包计划、升级状态和镜像就绪信息', t => {
   const f = fixture(t), data = join(f.directory, 'data')
+  const launcher = join(f.root, 'packages/tooling/hep-deploy/platform-support/dsh-deploy')
+  copyFileSync(new URL('../platform-support/dsh-deploy', import.meta.url), launcher)
+  write(join(dirname(launcher), 'tool-env.sh'), `hep_command_storage() {
+  echo 'GC 状态正在更新，请重试' >&2
+  return 75
+}
+`)
+  write(join(dirname(launcher), '../cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}
+process.exitCode = await main()
+`)
+  const invoke = (...args) => spawnSync(launcher, args, { env: f.env, encoding: 'utf8' })
   write(join(data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'arm64',
     platform: { assetsDir: 'program:.hep/state/assets', imageArchive: 'program:.hep/state/image.tar' }, agent: { resourcesDir: 'program:.hep/state/agent', mode: 'offline' } } } }))
   const yaml = join(f.plugin, 'node_modules/js-yaml')
@@ -184,18 +195,29 @@ test('真实 release-plan 只读现有生成制品计算镜像身份并输出 JS
   const generated = join(f.plugin, 'lib/standalone-bootstrap.js')
   write(generated, 'export const source = 0;\n')
   write(join(f.root, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), `import { appendFileSync, readFileSync } from 'node:fs'\nimport { createHash } from 'node:crypto'\nappendFileSync(${JSON.stringify(f.log)}, '{"command":"identity"}\\n')\nconst fingerprint = createHash('sha256').update(readFileSync(${JSON.stringify(generated)})).digest('hex')\nconsole.log(JSON.stringify({ tag: 'fixture-arm64', fingerprint: 'sha256:' + fingerprint }))\n`)
-  const result = spawnSync(process.execPath, [cli, 'release-plan', '--program-root', f.root, '--data-root', data, '--environment', 'lab'], { env: f.env, encoding: 'utf8' })
+  const planArgs = ['release-plan', '--program-root', f.root, '--data-root', data, '--environment', 'lab']
+  const result = invoke(...planArgs)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).arch, 'arm64')
   assert.doesNotMatch(result.stderr, /install-output|normal-build-output/)
   assert.deepEqual(f.rows().map(row => row.command), ['identity'])
   write(join(f.plugin, 'source.js'), 'export const source = 2;\n')
-  const repeated = spawnSync(process.execPath, [cli, 'release-plan', '--program-root', f.root, '--data-root', data, '--environment', 'lab'], { env: f.env, encoding: 'utf8' })
+  const repeated = invoke(...planArgs)
   assert.equal(repeated.status, 0, repeated.stderr)
   assert.equal(JSON.parse(repeated.stdout).arch, 'arm64')
   assert.deepEqual(f.rows().map(row => row.command), ['identity', 'identity'])
   assert.equal(JSON.parse(repeated.stdout).image.fingerprint, JSON.parse(result.stdout).image.fingerprint)
   assert.equal(readFileSync(generated, 'utf8'), 'export const source = 0;\n')
+
+  const status = invoke('platform-update-status')
+  assert.equal(status.status, 1)
+  assert.match(status.stderr, /platform-update-status 需要 --transaction-id/)
+  const readiness = invoke('runtime-image-readiness', '--data-root')
+  assert.equal(readiness.status, 1)
+  assert.match(readiness.stderr, /选项 --data-root 需要值/)
+  const prepare = invoke('release-prepare', '--environment', 'lab')
+  assert.equal(prepare.status, 75)
+  assert.match(prepare.stderr, /GC 状态正在更新/)
 })
 
 test('平台打包与显式资源准备正常构建当前源码，不因旧制品存在跳过', async t => {
