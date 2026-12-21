@@ -1013,7 +1013,7 @@ test('受控实例创建预览、列表、详情和回执显示网关深链与�
   ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '实例名').props.onChange({ target: { value: 'new-guest' } }); ui.render()
   chooseAgent(ui, '基础助手 · basic-agent')
   ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === '选择来源版本').props.onChange({ target: { value: 'experiment:EXP-basic-001' } }); await ui.settle()
-  ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === '访问方式').props.onChange({ target: { value: 'anonymous' } }); ui.render()
+  assert.equal(ui.nodes().find(node => node.type === 'select' && node.props['aria-label'] === '访问方式').props.value, 'anonymous')
   assert.equal(ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === '实例阶段').props.value, 'development')
   assert.match(ui.text(), /内部 Runtime 端口（可选）/)
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
@@ -1021,7 +1021,7 @@ test('受控实例创建预览、列表、详情和回执显示网关深链与�
   assert.match(ui.text(), /开发调试 · 不要求发布身份签名/)
   assert.match(ui.text(), /访问方式.*经过网关，无需认证\（共享数据和会话\）.*内部 Runtime 端口.*127\.0\.0\.1:3199.*经统一网关路径.*\/agents\/basic-agent\/instances\/new-guest\//)
   await ui.button('确认创建').props.onClick(); await ui.settle()
-  assert.match(ui.text(), /已登记网关入口：http:\/\/business\.example:53105\/agents\/basic-agent\/instances\/new-guest\/；无需登录/)
+  assert.match(ui.text(), /已登记网关入口：http:\/\/business\.example:53105\/agents\/basic-agent\/instances\/new-guest\/；无需登录，共享实例数据和会话/)
 })
 
 test('创建回执到达后等待登记回读，并展示实际登记来源而非提交来源', async () => {
