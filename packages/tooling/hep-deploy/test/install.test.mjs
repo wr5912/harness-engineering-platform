@@ -745,8 +745,8 @@ ${failAttach ? 'if [ "$1" = up ]; then exit 27; fi' : ''}
   const { program, data, repositories } = snapshotFiveRepos(media, origin)
   manifest(media)
   const file = join(media, bundlePaths.manifest), attached = readManifest(file)
-  attached.package.commit = program.commit
-  attached.data = { commit: data.commit }
+  Object.assign(attached.package, { commit: program.commit, actual_commit: program.commit, branch: program.branch })
+  attached.data = { commit: data.commit, branch: data.branch }
   Object.assign(attached.source, { programOrigin: origin, dataOrigin: origin })
   attached.workspace = { sourceRoot: media, repositories, directoryLayoutVersion: 3 }
   write(file, JSON.stringify(attached))
@@ -754,6 +754,46 @@ ${failAttach ? 'if [ "$1" = up ]; then exit 27; fi' : ''}
 }
 
 const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
+
+test('当前离线介质的预检核对全部 Git 来源，并在不一致时保护旧安装', async () => {
+  const media = replacementMedia('offline-repository-identity')
+  const site = join(root, 'offline-repository-identity-target')
+  const prefix = join(site, bundlePaths.program), dataRoot = join(site, basename(bundlePaths.data))
+  const manifestFile = join(media, bundlePaths.manifest), candidate = readManifest(manifestFile)
+  const deployment = { ...options(media, prefix), dataRoot, skipImage: true }
+  const business = candidate.workspace.repositories.find(repo => repo.name === 'business')
+  const wrongCommit = 'd'.repeat(40)
+
+  const dryRun = { ...deployment, dryRun: true }
+  const previousPath = process.env.PATH
+  try {
+    process.env.PATH = ''
+    assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
+    assert.equal((await installDeployment(dryRun)).status, 'planned')
+    assert.equal(existsSync(site), false)
+  } finally { process.env.PATH = previousPath }
+  for (const [role, mismatch] of [
+    ['program', { ...candidate, package: { ...candidate.package, commit: wrongCommit, actual_commit: wrongCommit } }],
+    ['data', { ...candidate, data: { ...candidate.data, branch: 'other-branch' } }],
+    ['business', { ...candidate, workspace: { ...candidate.workspace, repositories: candidate.workspace.repositories
+      .map(repo => repo === business ? { ...repo, commit: wrongCommit } : repo) } }],
+  ]) {
+    write(manifestFile, JSON.stringify(mismatch))
+    await assert.rejects(installDeployment(dryRun), new RegExp(`Git Bundle.*${role}\\.bundle`))
+    assert.equal(existsSync(site), false)
+  }
+
+  write(manifestFile, JSON.stringify(candidate))
+  await installDeployment(deployment)
+  const oldRecord = readFileSync(workspaceLocalPath(prefix, 'installation.json'))
+  const draft = join(site, bundlePaths.business, 'local-draft')
+  write(draft, '保留现场业务草稿')
+  const withoutActualCommit = { ...candidate, package: { ...candidate.package, actual_commit: undefined } }
+  write(manifestFile, JSON.stringify(withoutActualCommit))
+  await assert.rejects(updateBundle(deployment), /安装清单.*实际提交/)
+  assert.deepEqual(readFileSync(workspaceLocalPath(prefix, 'installation.json')), oldRecord)
+  assert.equal(readFileSync(draft, 'utf8'), '保留现场业务草稿')
+})
 
 async function pauseBundleUpdate(t, options, gate, gateVariable) {
   mkdirSync(dirname(gate), { recursive: true })
@@ -1009,8 +1049,8 @@ test('离线介质按声明安装分离的数据根，Git 和管理工作区采�
   const { git, program, data, repositories } = snapshotFiveRepos(media, origin)
   manifest(media)
   const manifestFile = join(media, bundlePaths.manifest), attached = readManifest(manifestFile)
-  Object.assign(attached.package, { commit: program.commit })
-  attached.data = { commit: data.commit }
+  Object.assign(attached.package, { commit: program.commit, actual_commit: program.commit, branch: program.branch })
+  attached.data = { commit: data.commit, branch: data.branch }
   Object.assign(attached.source, { programOrigin: origin, dataOrigin: origin })
   attached.workspace = { sourceRoot: media, repositories, directoryLayoutVersion: 3 }
   write(manifestFile, JSON.stringify(attached))

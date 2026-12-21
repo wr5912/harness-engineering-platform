@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
 import { run } from '../fsutil.mts'
-import { restoreRepository, snapshotRepository } from '../repository.mts'
+import { inspectFrozenBundleRevision, restoreRepository, snapshotRepository } from '../repository.mts'
 
 test('仓库快照保留历史和 origin，排除工作树改动；安装不覆盖路径映射', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-repository-'))
@@ -171,6 +171,7 @@ test('离线 Git Bundle 保留开发分支和游离状态，分支声明须与�
   const archive = join(root, 'attached.bundle'), snapshot = join(root, 'attached')
   const selected = snapshotRepository(source, snapshot, archive)
   assert.equal(selected.branch, 'feat/platform-pilot')
+  inspectFrozenBundleRevision(archive, selected.commit, selected.branch)
   assert.equal(git(snapshot, 'symbolic-ref', 'HEAD'), 'refs/heads/feat/platform-pilot')
   assert.equal(git(snapshot, 'for-each-ref', '--format=%(upstream)', 'refs/heads'), '')
   const bad = join(root, 'bad')
@@ -178,8 +179,12 @@ test('离线 Git Bundle 保留开发分支和游离状态，分支声明须与�
   assert.throws(() => restoreRepository(bad, archive, selected.commit, origin, false, 'other'), /分支与打包时提交不符/)
   assert.equal(existsSync(join(bad, '.git')), false)
   git(source, 'switch', '--detach')
-  const detached = join(root, 'detached')
-  assert.equal(snapshotRepository(source, detached, join(root, 'detached.bundle')).branch, null)
+  const detached = join(root, 'detached'), detachedBundle = join(root, 'detached.bundle')
+  assert.equal(snapshotRepository(source, detached, detachedBundle).branch, null)
+  inspectFrozenBundleRevision(detachedBundle, selected.commit, null)
+  const versionThree = join(root, 'version-three.bundle')
+  git(source, 'bundle', 'create', '--version=3', versionThree, 'HEAD')
+  inspectFrozenBundleRevision(versionThree, selected.commit, null)
   assert.equal(git(detached, 'rev-parse', '--symbolic-full-name', 'HEAD'), 'HEAD')
   assert.equal(git(detached, 'rev-parse', 'HEAD'), selected.commit)
 })

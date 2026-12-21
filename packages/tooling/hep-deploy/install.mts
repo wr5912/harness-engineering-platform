@@ -13,7 +13,7 @@ import { installRuntime } from './runtime.mts'
 import { dockerAvailable, installImageArchive } from './image.mts'
 import { retainBundledPlatformArchive } from './runtime-image-archive.mts'
 import { inspectDataRoot } from './data.mts'
-import { restoreRepository } from './repository.mts'
+import { inspectInstallationRepositories, restoreInstallationRepository } from './installation-repositories.mts'
 import { deploymentFirewallPath, prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../../host/hep-context/contracts/platform-entry.ts'
 import { initializeBusinessAccess } from '../../host/hep-business-control/contracts/configuration.ts'
@@ -123,6 +123,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     throw new Error('安装清单的 CLI 布局与程序文件不一致')
   }
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
+  const repositories = inspectInstallationRepositories(bundleRoot, manifest, { prefix, dataRoot, workspaceRoot: workspace?.root })
   if (workspace) assertRealInstallationDirectory(workspace.root, !updating)
   if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在五仓安装目录之外')
   if (workspace) assertBundledManagerWorkspace(bundleRoot)
@@ -160,7 +161,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   }
   const managedRuntimeBundles = inspectManagedRuntimeLinks(join(bundleRoot, bundlePaths.data), manifest.managedRuntimeBundles)
   const businessArtifacts = inspectWorkspaceBusinessArtifacts(bundleRoot, manifest)
-  return { manifest, report, deployDirectory, managedRuntimeBundles, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
+  return { manifest, report, deployDirectory, managedRuntimeBundles, repositories, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
     businessArtifacts, businessOutputs: verifyWorkspaceBusinessOutputs(bundleRoot, manifest, businessArtifacts) }
 }
 
@@ -423,32 +424,19 @@ function configurePlatformEnvironment(context: InstallContext) {
   if (addressSettings.length) setEnvironment({ root: prefix, entries: addressSettings })
 }
 
-function restoreBundledRepository(bundleRoot: string, repository: { path: string; name: string; commit?: string; branch?: string | null; origin: string }, warnings: string[]) {
-  const bundle = join(bundleRoot, bundlePaths.repositories, `${repository.name}.bundle`)
-  const listing = run('git', ['bundle', 'list-heads', bundle, 'HEAD'])
-  const actual = listing.trim().split(/\s+/)[0]
-  if (repository.commit !== actual) warnings.push(`${repository.path} 的清单提交 ${repository.commit ?? '缺失'} 与随包 HEAD ${actual} 不同，恢复随包 HEAD`)
-  restoreRepository(repository.path, bundle, actual, repository.origin, false, repository.branch)
-  if (repository.name === 'control') assertManagerWorkspaceHistory(repository.path)
-  return { path: repository.path, declared: repository.commit, actual }
-}
-
-function restoreInstallationRepositories({ options, bundleRoot, manifest, report, workspace, previousMappings, businessArtifacts, businessOutputs }: InstallContext) {
+function restoreInstallationRepositories({ options, bundleRoot, manifest, report, workspace, previousMappings, businessArtifacts,
+  businessOutputs, repositories }: InstallContext) {
   const { prefix, dataRoot, warnings } = report
   // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
   if (workspace && options.preserveFrom?.managerHome) {
     copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
     report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings, file => file.startsWith(workspace.managerHome + sep)).changed)
   }
-  const repositories = [
-    ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, branch: manifest.package.branch, origin: manifest.source.programOrigin }] : []),
-    ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, branch: manifest.data?.branch, origin: manifest.source.dataOrigin }] : []),
-    ...(workspace ? manifest.workspace!.repositories.map(repository => ({ ...repository, path: join(workspace.root, repository.path) })) : []),
-  ]
-  report.repositories = []
-  for (const repository of repositories) {
-    report.repositories.push(restoreBundledRepository(bundleRoot, repository, warnings))
-  }
+  report.repositories = repositories.inputs.map(repo => {
+    const restored = restoreInstallationRepository(bundleRoot, repo, repositories.frozen, warnings)
+    if (repo.name === 'control') assertManagerWorkspaceHistory(repo.path)
+    return restored
+  })
   const business = workspace && report.repositories.find(repository => repository.path === workspace.business)
   const actual = business ? { ...manifest, workspace: { ...manifest.workspace!,
     repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
@@ -553,8 +541,8 @@ function withInstalledTools<T>(env: NodeJS.ProcessEnv, use: () => T) {
 function prepareInstallation(context: InstallContext, runtime: ReturnType<typeof installRuntime>, workspaceId?: string) {
   const { env } = runtime
   configurePlatformEnvironment(context)
-  const postgresImage = installBundleImages(context, runtime)
   restoreInstallationRepositories(context)
+  const postgresImage = installBundleImages(context, runtime)
   retainInstalledDockerResources(context)
   prepareInstalledPlatform(context, env)
   if (workspaceId && !context.options.deferLocator) {

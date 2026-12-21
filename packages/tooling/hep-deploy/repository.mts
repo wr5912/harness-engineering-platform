@@ -1,7 +1,12 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync,
+  readSync, symlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { networkInterfaces } from 'node:os'
+import { StringDecoder } from 'node:string_decoder'
 import { run, safeRelative } from './fsutil.mts'
+
+const fullCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
+const maxBundleHeaderBytes = 64 * 1024 * 1024
 
 export function repositoryOrigin(source: string): string {
   const remotes = run('git', ['-C', source, 'remote']).trim().split('\n')
@@ -81,7 +86,7 @@ export function snapshotRepository(source: string, target: string, bundle: strin
 
 export function validateBundledBranch(target: string, bundle: string, commit: string, branch: string | null | undefined) {
   if (branch === undefined) return
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) throw new Error('仓库快照须提供完整提交')
+  if (!fullCommit.test(commit)) throw new Error('仓库快照须提供完整提交')
   const head = run('git', ['-C', target, 'bundle', 'list-heads', bundle, 'HEAD']).trim()
   if (head !== commit + ' HEAD') throw new Error('Git Bundle 的 HEAD 与快照提交不符')
   if (branch === null) return
@@ -90,6 +95,52 @@ export function validateBundledBranch(target: string, bundle: string, commit: st
   run('git', ['check-ref-format', ref])
   const declared = run('git', ['-C', target, 'bundle', 'list-heads', bundle, ref]).trim()
   if (declared !== commit + ' ' + ref) throw new Error('Git Bundle 的分支与打包时提交不符')
+}
+
+function* bundleHeaderLines(bundle: string) {
+  const fd = openSync(bundle, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error('Git Bundle 须为普通文件：' + basename(bundle))
+    const buffer = Buffer.alloc(8192), decoder = new StringDecoder('utf8')
+    let partial = '', length = 0
+    while (length < maxBundleHeaderBytes) {
+      const count = readSync(fd, buffer, 0, Math.min(buffer.length, maxBundleHeaderBytes - length), null)
+      if (!count) break
+      length += count
+      const lines = (partial + decoder.write(buffer.subarray(0, count))).split('\n')
+      partial = lines.pop()!
+      const end = lines.indexOf('')
+      if (end >= 0) {
+        yield* lines.slice(0, end)
+        return
+      }
+      yield* lines
+    }
+    throw new Error('Git Bundle 缺少可读取的引用头：' + basename(bundle))
+  } finally { closeSync(fd) }
+}
+
+/** 冷机预检只读取 v2/v3 引用头。对象恢复仍由 Git 完成。 */
+export function inspectFrozenBundleRevision(bundle: string, commit: string | undefined, branch: string | null | undefined) {
+  const name = basename(bundle)
+  if (!commit || !fullCommit.test(commit) || branch !== null && (typeof branch !== 'string' || !branch)) {
+    throw new Error('Git Bundle 安装清单须声明完整提交和分支：' + name)
+  }
+  const expected = new Set(branch === null ? ['HEAD'] : ['HEAD', 'refs/heads/' + branch])
+  const pending = new Set(expected)
+  const header = bundleHeaderLines(bundle)
+  try {
+    const { value: signature } = header.next()
+    if (signature !== '# v2 git bundle' && signature !== '# v3 git bundle') throw new Error('Git Bundle 格式无效：' + name)
+    for (const line of header) {
+      const space = line.indexOf(' ')
+      if (space < 1 || line.startsWith('-') || line.startsWith('@')) continue
+      const ref = line.slice(space + 1)
+      if (!expected.has(ref)) continue
+      if (line.slice(0, space) !== commit || !pending.delete(ref)) throw new Error('Git Bundle 的 HEAD 或分支与安装清单不符：' + name)
+    }
+    if (pending.size) throw new Error('Git Bundle 缺少安装清单声明的 HEAD 或分支：' + name)
+  } finally { header.return(undefined) }
 }
 
 export function restoreRepository(target: string, bundle: string, commit: string, origin: string, checkout = false,
