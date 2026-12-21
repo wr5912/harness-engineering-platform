@@ -5,7 +5,8 @@ import { managementCwdCanWrite, workspaceIdentity, workspaceOwnsManagementCwd } 
 import type { Peer } from './assistant-authority.ts'
 
 type Actor = { user: string; peer: Peer }
-type ObservedSession = { session: Session; state: { actor_id?: string }; observedEvents?: readonly SessionEvent[] }
+type SessionIdentity = { actor_id?: string; workspace_id?: string }
+type ObservedSession = { session: Session; state: SessionIdentity; observedEvents?: readonly SessionEvent[] }
 type Services = {
   identify(peer: Peer | undefined): Actor
   inspect(id: string, signal: AbortSignal): Promise<ObservedSession>
@@ -39,14 +40,16 @@ function sessionReferencesImage(events: readonly SessionEvent[], id: string) {
 }
 
 export function createSessionReadAccess(root: string, services: Services) {
-  function authorize(cwd: string | undefined, owner: string | undefined, actor: Actor): ManagementSessionAccess | undefined {
-    if (authenticatedPlatformRole(actor.peer) === 'member') {
-      return owner === actor.user && workspaceOwnsManagementCwd(root, cwd) ? 'history' : undefined
-    }
-    if (owner === actor.user) return managementCwdCanWrite(root, cwd) ? 'owner' : 'history'
-    if (!workspaceOwnsManagementCwd(root, cwd)) return
-    if (authenticatedPlatformRole(actor.peer) === 'superadmin') return 'review'
-    if (!owner && services.canReadExistingManagementHistory?.(actor.peer) === true) return 'history'
+  function belongsToWorkspace(cwd: string | undefined, state: SessionIdentity) {
+    return (!state.workspace_id || state.workspace_id === workspaceIdentity(root).id) && workspaceOwnsManagementCwd(root, cwd)
+  }
+
+  function authorize(cwd: string | undefined, state: SessionIdentity, actor: Actor): ManagementSessionAccess | undefined {
+    if (!belongsToWorkspace(cwd, state)) return
+    const role = authenticatedPlatformRole(actor.peer)
+    if (state.actor_id === actor.user) return role !== 'member' && managementCwdCanWrite(root, cwd) ? 'owner' : 'history'
+    if (role === 'superadmin') return 'review'
+    if (role !== 'member' && !state.actor_id && services.canReadExistingManagementHistory?.(actor.peer) === true) return 'history'
   }
 
   function identifyReader(peer?: Peer) {
@@ -74,9 +77,9 @@ export function createSessionReadAccess(root: string, services: Services) {
       const { session, state, observedEvents } = await services.inspect(id, signal)
       signal.throwIfAborted()
       if (authenticatedPlatformOperator(peer)) {
-        return action === 'session/list' && workspaceOwnsManagementCwd(root, session.header.cwd) ? 'history' : undefined
+        return action === 'session/list' && belongsToWorkspace(session.header.cwd, state) ? 'history' : undefined
       }
-      const access = authorize(session.header.cwd, state.actor_id, identifyReader(peer))
+      const access = authorize(session.header.cwd, state, identifyReader(peer))
       if (attachmentId && access && !sessionReferencesImage(observedEvents ?? session.snapshotEvents(), attachmentId)) return
       return access
     } catch (error) {
@@ -112,5 +115,5 @@ export function createSessionReadAccess(root: string, services: Services) {
       },
     }
   }
-  return { authorize, audit, scope }
+  return { authorize, audit, scope, belongsToWorkspace }
 }

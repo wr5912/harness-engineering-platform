@@ -24,14 +24,16 @@ const [{ apply: installAssistant, inject: assistantServices }, { createComputeVa
 
 test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人', async t => {
   const [{ Context, Service }, { default: Registry }, { default: RemoteAccess }, { default: Gateway },
-    { default: SessionController }, { createUserMessage }] = await Promise.all([
+    { default: SessionController }, { createUserMessage }, { appendPluginRecord }] = await Promise.all([
     'cordis', 'dsh-typert-registry', 'dsh-api-remote-access', 'dsh-api-gateway',
-    'dsh-api-session-controller', 'dsh-llm',
+    'dsh-api-session-controller', 'dsh-llm', 'dsh-session-store',
   ].map(name => runtimeModule(`@deepseek-ai/${name}`)))
   const root = mkdtempSync(join(tmpdir(), 'assistant-native-session-'))
   const assetRoot = join(root, 'harness-engineering-platform-data')
+  const legacyRoot = join(root, 'previous-data')
+  const workspaceId = 'workspace-native-session-authority'
   mkdirSync(assetRoot)
-  writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-native-session-authority', extensions: [] }))
+  writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId, legacyRoots: [legacyRoot], extensions: [] }))
   const host = new Context()
   t.after(async () => {
     await host.fiber.dispose()
@@ -271,6 +273,36 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.deepEqual(reviewed.items.map(item => item.sessionId), searchPriority)
   assert.equal(reviewed.hasMore, true)
   assert.deepEqual(audit.at(-1).detail.sessionIds, searchPriority)
+
+  const sessionStatus = (peer, id) => domains.get('assistant')('status', { session_id: id }, AbortSignal.timeout(5000), peer)
+  async function savedSession(id, cwd, savedWorkspaceId) {
+    const session = await createLiveSession(host, id, cwd)
+    appendPluginRecord(session, 'plugin:harness-platform/assistant', {
+      kind: 'actor-binding', owner_session_id: id, actor_id: 'author', ...(savedWorkspaceId && { workspace_id: savedWorkspaceId }),
+    })
+    agents.set(id, { id, session })
+    return { kind: 'session', sessionId: id }
+  }
+  const previous = await savedSession('previous-layout-session', legacyRoot, workspaceId)
+  const otherDirectory = await savedSession('other-directory-session', join(root, 'other-data'), undefined)
+  const otherWorkspace = await savedSession('other-workspace-session', assetRoot, 'workspace-other')
+  assert.deepEqual(await call(firstMember.peer, 'events', { address: previous }), { owner: previous.sessionId })
+  assert.equal((await sessionStatus(author.peer, previous.sessionId)).ok, true)
+  const checkList = async peer => (await call(peer, 'list', {})).items.map(item => item.sessionId)
+  assert.deepEqual(await checkList(author.peer), [sessionId, history.id, previous.sessionId])
+  assert.deepEqual(await checkList(firstMember.peer), [sessionId, previous.sessionId])
+  const visibleToReviewer = await checkList(reviewer.peer)
+  assert.ok(visibleToReviewer.includes(previous.sessionId))
+  for (const address of [otherDirectory, otherWorkspace]) {
+    assert.ok(!visibleToReviewer.includes(address.sessionId))
+    await assert.rejects(call(author.peer, 'events', { address }), denied)
+    await assert.rejects(call(reviewer.peer, 'events', { address }), denied)
+    assert.equal((await sessionStatus(author.peer, address.sessionId)).error.code, 'forbidden')
+    await assert.rejects(call(author.peer, 'prompt', { ...request, sessionId: address.sessionId }), denied)
+  }
+  const memberSearch = await call(firstMember.peer, 'search', { query: 'test' })
+  assert.deepEqual(memberSearch.items.map(item => item.sessionId), [sessionId, previous.sessionId])
+
   author.lifetime.abort()
   await assert.rejects(call(author.peer, 'prompt', { ...request, requestId: 'browser-next' }))
   assert.throws(() => managementRequest(assetRoot, author.peer, () => assert.fail('撤销身份不进入业务请求处理')))

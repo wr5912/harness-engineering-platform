@@ -133,7 +133,7 @@ class Assistant {
   private compute(peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) {
     const authorizeRecovery = async (id: string, writable: boolean) => {
       const { session, state } = await this.inspect(id, signal, true)
-      this.requireSessionOwner(state)
+      this.requireSessionOwner(state, session.header.cwd)
       if (writable) requireWritableManagementCwd(this.root, session.header.cwd)
     }
     const current = this.services.computeVariants ? this.services.computeVariants(peer, signal, authorizeRecovery) : createComputeVariants(this.root, {
@@ -348,16 +348,20 @@ class Assistant {
     return { ...receipt, value: { ...receipt.value, entry_url_error: entry.ok === false ? entry.error.message : '统一网关入口未返回' } }
   }
 
-  private requireSessionOwner(state: AssistantState) {
+  private requireSessionOwner(state: AssistantState, cwd: string | undefined) {
     const { user } = this.authority.current()
-    if (state.actor_id !== user) throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
+    if (state.actor_id !== user || !this.sessionReader.belongsToWorkspace(cwd, state)) {
+      throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
+    }
   }
 
   private async bindNewSessionOwner(id: string, user: string) {
     await this.locked(id, async () => {
       const { session, state } = await this.inspect(id)
       requireWritableManagementCwd(this.root, session.header.cwd)
-      if (state.actor_id && state.actor_id !== user) throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
+      if (state.actor_id && state.actor_id !== user || !this.sessionReader.belongsToWorkspace(session.header.cwd, state)) {
+        throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
+      }
       if (!state.actor_id) await this.record(id, { kind: 'actor-binding', owner_session_id: id, actor_id: user })
     })
   }
@@ -433,7 +437,7 @@ class Assistant {
     const id = typeof body.session_id === 'string' && body.session_id || (await this.prepareSession(body.repository_id)).session_id
     return this.locked(`submission:${id}`, async () => {
       const { state, session } = await this.inspect(id, signal, true)
-      this.requireSessionOwner(state)
+      this.requireSessionOwner(state, session.header.cwd)
       requireWritableManagementCwd(this.root, session.header.cwd)
       const repository = await this.ownedTaskRepository(id, session.header.cwd, body.repository_id, state.repository)
       const previous = submittedRequest(state, requestId)
@@ -519,14 +523,17 @@ class Assistant {
   private async handleSessionRequest(endpoint: string, body: MapValue, signal: AbortSignal) {
     const id = String(body.session_id ?? '')
     const { session, state, observedEvents } = await this.inspect(id, signal, true)
-    const actor = this.authority.current()
-    const read = endpoint === 'status' ? this.sessionReader.authorize(session.header.cwd, state.actor_id, actor) : undefined
-    if (!read) this.requireSessionOwner(state)
-    if (read === 'review') await this.sessionReader.audit(actor.user, 'assistant/status', [id], signal)
-    if (endpoint !== 'status') requireWritableManagementCwd(this.root, session.header.cwd)
+    if (endpoint === 'status') {
+      const actor = this.authority.current()
+      const access = this.sessionReader.authorize(session.header.cwd, state, actor)
+      if (!access) throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
+      if (access === 'review') await this.sessionReader.audit(actor.user, 'assistant/status', [id], signal)
+      return this.sessionStatus(id, body, session, state, observedEvents)
+    }
+    this.requireSessionOwner(state, session.header.cwd)
+    requireWritableManagementCwd(this.root, session.header.cwd)
     switch (endpoint) {
       case 'context': return this.freezeSessionContext(id, body, state)
-      case 'status': return this.sessionStatus(id, body, session, state, observedEvents)
       case 'cancel': return this.cancelSession(id, state, observedEvents ?? session.snapshotEvents())
       case 'confirm': return result(true, await this.confirm(id, String(body.proposal_id ?? ''), signal)) as any
       case 'composition-development/apply': return result(true, await this.applyDevelopment(id, body, signal)) as any
@@ -722,7 +729,7 @@ class Assistant {
     update: (state: AssistantState) => CompositionDevelopmentUpdate | Promise<CompositionDevelopmentUpdate>) {
     return this.locked(`composition-development:${id}`, async () => {
       const { state, session } = await this.inspect(id, signal, true)
-      this.requireSessionOwner(state)
+      this.requireSessionOwner(state, session.header.cwd)
       const current = await compositionDevelopmentState(state, () => this.services.sessionEvents?.(id, signal) ?? session.snapshotEvents(), signal)
       const { value, record } = await update(current)
       if (record) await this.record(id, compositionDevelopmentRecord(record))
@@ -808,7 +815,7 @@ class Assistant {
       if (request.cwd !== undefined) requireWritableManagementCwd(this.root, request.cwd)
       if (request.sessionId) {
         const { state, session, observedEvents } = await this.inspect(request.sessionId, operationSignal, true)
-        this.requireSessionOwner(state)
+        this.requireSessionOwner(state, session.header.cwd)
         requireWritableManagementCwd(this.root, session.header.cwd)
         if (method === 'cancel') {
           const events = observedEvents ?? session.snapshotEvents()
@@ -822,7 +829,7 @@ class Assistant {
         const { sessionId, requestId } = request
         return this.locked(`submission:${sessionId}`, async () => {
           const { session, state } = await this.inspect(sessionId, operationSignal)
-          this.requireSessionOwner(state)
+          this.requireSessionOwner(state, session.header.cwd)
           let context = state.task_context
           if (!context.context_id && request.content?.length) {
             context = this.freezeTaskContext(state.context, state.repository)
