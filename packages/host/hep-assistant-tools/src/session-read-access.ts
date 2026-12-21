@@ -16,6 +16,7 @@ type Services = {
 export type ManagementSessionAccess = 'owner' | 'history' | 'review'
 export type SessionScope = {
   signal: AbortSignal
+  canRead(sessionId: string): Promise<boolean>
   access(sessionId: string, attachmentId?: string): Promise<ManagementSessionAccess | undefined>
   audit(): Promise<void>
 }
@@ -93,6 +94,7 @@ export function createSessionReadAccess(root: string, services: Services) {
     const audited = new Set<string>(), pending = new Set<string>()
     return {
       signal: active,
+      async canRead(id) { return Boolean(await readTarget(id, undefined, actor.peer, active, action)) },
       async access(id, attachmentId) {
         const access = await readTarget(id, attachmentId, actor.peer, active, action)
         if (access === 'review' && !audited.has(id)) pending.add(id)

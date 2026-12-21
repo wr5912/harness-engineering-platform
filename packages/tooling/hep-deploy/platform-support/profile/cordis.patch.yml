@@ -65,5 +65,9 @@
 - id: ui-settings-models
   config:
     credentialOnboarding: false
+- id: session-query-sqlite
+  config:
+    path: ':memory:'
+    openAt: first-search
 - id: skill-filesystem
   disabled: false

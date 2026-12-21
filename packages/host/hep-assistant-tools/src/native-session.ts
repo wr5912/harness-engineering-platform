@@ -6,7 +6,7 @@ import type { SessionScope } from './session-read-access.ts'
 
 type SessionAddress = { kind: 'session'; sessionId: string } | { kind: 'subagent'; parentSessionId: string }
 export type NativeSessionRequest = { sessionId?: string; address?: SessionAddress; requestId?: string;
-  content?: readonly unknown[]; activate?: boolean; cwd?: string; attachment?: { attachmentId: string } }
+  content?: readonly unknown[]; activate?: boolean; cwd?: string; query?: string; attachment?: { attachmentId: string } }
 type Invocation = { ctx?: { invocation?: { peer?: Peer; request: { namespace: string } } } }
 type Invoke = (signal?: AbortSignal) => unknown
 type SessionAccess = {
@@ -49,15 +49,37 @@ async function scopedItems<T>(items: readonly T[], id: (item: T) => string, scop
 }
 
 async function readSession(method: string, request: NativeSessionRequest, scope: SessionScope, invoke: Invoke) {
-  if (method !== 'list' && method !== 'search') {
+  if (method !== 'list') {
     await requireTarget(request, scope, method)
     await scope.audit()
     return invoke(scope.signal)
   }
-  const result = await invoke(scope.signal) as { items: readonly { sessionId: string }[]; hasMore?: boolean }
+  const result = await invoke(scope.signal) as { items: readonly { sessionId: string }[] }
   const items = await scopedItems(result.items, item => item.sessionId, scope)
   await scope.audit()
-  return { ...result, items, ...(method === 'search' && { hasMore: result.hasMore && items.length === result.items.length }) }
+  return { ...result, items }
+}
+
+async function searchSessions(provider: Context['sessionQuery'], query: string, scope: SessionScope) {
+  const visible = await provider.listSessions(scope.signal)
+  const ids = new Set<(typeof visible)[number]['header']['id']>()
+  for (const { header } of visible) {
+    scope.signal.throwIfAborted()
+    if (!header.cwd || header.origin === 'subagent' || header.origin === 'side') continue
+    if (await scope.canRead(header.id)) ids.add(header.id)
+  }
+  if (!ids.size) return { items: [], hasMore: false }
+  // 原生索引按当前主体可见的会话检索，结果上限只计入授权范围内的会话。
+  const page = await provider.searchSessions({ query, sessionFilters: [{ kind: 'id', values: [...ids] }],
+    eventFilters: [{ kind: 'type', values: ['user/message', 'assistant/message'] }, { kind: 'surface', values: ['current'] }], limit: 20,
+  }, { signal: scope.signal })
+  const hits = page.items.filter(({ header, bestMatch }) => ids.has(header.id) && bestMatch.sessionId === header.id
+    && bestMatch.surface === 'current' && (bestMatch.type === 'user/message' || bestMatch.type === 'assistant/message'))
+  const allowed = await scopedItems(hits, hit => hit.header.id, scope)
+  const items = allowed.map(({ header, bestMatch }) => ({ sessionId: header.id, snippet: Array.from(bestMatch.snippet).slice(0, 240).join('') }))
+  await scope.audit()
+  scope.signal.throwIfAborted()
+  return { items, hasMore: page.nextCursor !== undefined && items.length === page.items.length }
 }
 
 type ControlFrame = { type: 'projection'; sessionId: string } | { type: 'baseline'; value: { projections: Record<string, unknown> } }
@@ -72,6 +94,25 @@ async function* scopedControl(source: AsyncIterable<ControlFrame>, scope: Sessio
     } else if (await scope.access(frame.sessionId)) {
       await scope.audit()
       yield frame
+    }
+  }
+}
+
+type SessionMethodWrapper = (method: string, original: Function) => Function
+
+function wrapSessionMethods(controller: Context['sessionController'], unary: SessionMethodWrapper, stream: SessionMethodWrapper) {
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  for (const method of [...writes, ...query, ...streams]) {
+    const original = Reflect.get(controller, method)
+    if (typeof original !== 'function') continue
+    originals.set(method, Object.getOwnPropertyDescriptor(controller, method))
+    const value = streams.has(method) ? stream(method, original) : unary(method, original)
+    Object.defineProperty(controller, method, { configurable: true, value })
+  }
+  return () => {
+    for (const [method, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(controller, method, descriptor)
+      else Reflect.deleteProperty(controller, method)
     }
   }
 }
@@ -103,14 +144,18 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
     return function (this: Invocation, request: NativeSessionRequest, signal?: AbortSignal) {
       const invocation = this.ctx?.invocation
       // 成员查询由当前传输层按持久会话主体过滤，原生列表在可信上下文读取。
-      const memberCollection = (method === 'list' || method === 'search') && authenticatedPlatformRole(invocation?.peer) === 'member'
+      const memberCollection = method === 'list' && authenticatedPlatformRole(invocation?.peer) === 'member'
       const invoke = (active = signal) => Reflect.apply(original,
         memberCollection && collectionController ? collectionController : this, [request, active])
       if (invocation?.request.namespace !== 'session') return invoke()
       return (async () => {
         try {
           if (writes.has(method)) return await authorize.nativeSessionWrite(method, request, signal, invocation.peer, invoke)
-          return await readSession(method, request, authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`), invoke)
+          const scope = authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`)
+          if (method !== 'search') return await readSession(method, request, scope, invoke)
+          const query = request.query?.trim()
+          if (!query || query.length > 500 || query.includes('\0')) throw new RemoteError('gateway/bad-request', '搜索词需为 1 至 500 个字符', {})
+          return await searchSessions(ctx.sessionQuery, query, scope)
         } catch (error) { remoteFailure(method, error) }
       })()
     }
@@ -140,23 +185,13 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
   }
 
   ctx.effect(() => {
-    const controller = ctx.sessionController
-    const originals = new Map<string, PropertyDescriptor | undefined>()
-    for (const method of [...writes, ...query, ...streams]) {
-      const original = Reflect.get(controller, method)
-      if (typeof original !== 'function') continue
-      originals.set(method, Object.getOwnPropertyDescriptor(controller, method))
-      Object.defineProperty(controller, method, { configurable: true, value: streams.has(method) ? stream(method, original) : unary(method, original) })
-    }
+    const restore = wrapSessionMethods(ctx.sessionController, unary, stream)
     membersCanRead = true
     refreshMemberAccess?.()
     return () => {
       membersCanRead = false
       refreshMemberAccess?.()
-      for (const [method, descriptor] of originals) {
-        if (descriptor) Object.defineProperty(controller, method, descriptor)
-        else Reflect.deleteProperty(controller, method)
-      }
+      restore()
     }
   })
 }

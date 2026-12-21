@@ -43,6 +43,8 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   await mountNativeSessionStorage(host, root)
   const agents = new Map(), inputs = [], dispatched = [], attachmentReads = [], audit = []
   const list = () => [...agents.keys()].map(sessionId => ({ sessionId }))
+  const searchPriority = []
+  const rankedIds = () => [...new Set([...searchPriority, ...agents.keys()])]
 
   class TestSessionController extends SessionController {
     static inject = ['typert', 'sessions', 'remoteAccess']
@@ -67,7 +69,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
           return { attachment: request.attachment, data: 'AQ==' }
         },
       }
-      this.listState = { list, search: () => ({ items: list(), hasMore: false }) }
+      this.listState = { list, search: () => ({ items: rankedIds().slice(0, 20).map(sessionId => ({ sessionId })), hasMore: agents.size > 20 }) }
       this.historyController = { events: request => ({ owner: request.address.sessionId }) }
       this.webController = { async *follow(request) {
         yield { owner: request.address.sessionId, ...(request.activate !== undefined && { activate: request.activate }) }
@@ -113,6 +115,15 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
       skills: {}, attachments: {},
       agents,
       sessionQuery: {
+        async listSessions() { return [...agents.values()].map(({ session }) => ({ header: session.header })) },
+        async searchSessions({ sessionFilters, limit }) {
+          const [filter] = sessionFilters
+          assert.equal(filter.kind, 'id')
+          const ranked = rankedIds().filter(id => filter.values.includes(id))
+          return { items: ranked.slice(0, limit).map(id => ({ header: agents.get(id).session.header,
+            bestMatch: { sessionId: id, type: 'user/message', surface: 'current', snippet: 'test' } })),
+          ...(ranked.length > limit && { nextCursor: 'fixture-next-page' }) }
+        },
         observeSession(id) {
           const { session } = agents.get(id)
           return { header: session.header, inheritedEventCount: 0, events: session.snapshotEvents(), [Symbol.dispose]() {} }
@@ -160,7 +171,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   const denied = { code: 'remote-access/denied' }
   const address = { kind: 'session', sessionId }
   assert.deepEqual((await call(author.peer, 'list', {})).items, [{ sessionId }])
-  assert.deepEqual((await call(other.peer, 'search', { query: 'test' })).items, [{ sessionId: secondId }])
+  assert.deepEqual((await call(other.peer, 'search', { query: 'test' })).items, [{ sessionId: secondId, snippet: 'test' }])
   await assert.rejects(call(other.peer, 'events', { address }), denied)
   await assert.rejects(stream(other.peer, 'follow', { address }), denied)
   assert.deepEqual(await call(author.peer, 'events', { address }), { owner: sessionId })
@@ -176,14 +187,14 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.deepEqual(await call(firstMember.peer, 'events', { address }), { owner: sessionId })
   assert.deepEqual((await call(firstMember.peer, 'list', {})).items, [{ sessionId }])
   assert.deepEqual((await call(secondMember.peer, 'list', {})).items, [{ sessionId: secondId }])
-  assert.deepEqual((await call(firstMember.peer, 'search', { query: 'test' })).items, [{ sessionId }])
+  assert.deepEqual((await call(firstMember.peer, 'search', { query: 'test' })).items, [{ sessionId, snippet: 'test' }])
   assert.deepEqual(await call(firstMember.peer, 'events', { address }), { owner: sessionId })
   assert.deepEqual(await stream(firstMember.peer, 'follow', { address, activate: true }), [{ owner: sessionId, activate: false }])
   assert.deepEqual(await call(firstMember.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
   await assert.rejects(call(secondMember.peer, 'events', { address }), denied)
   await assert.rejects(call(firstMember.peer, 'prompt', request), denied)
   assert.deepEqual((await call(reviewer.peer, 'list', {})).items, [{ sessionId }, { sessionId: secondId }])
-  assert.deepEqual((await call(reviewer.peer, 'search', { query: 'test' })).items, [{ sessionId }, { sessionId: secondId }])
+  assert.deepEqual((await call(reviewer.peer, 'search', { query: 'test' })).items, [{ sessionId, snippet: 'test' }, { sessionId: secondId, snippet: 'test' }])
   assert.deepEqual(await call(reviewer.peer, 'events', { address }), { owner: sessionId })
   assert.deepEqual(await call(reviewer.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
   assert.deepEqual(await stream(reviewer.peer, 'follow', { address, activate: true }), [{ owner: sessionId, activate: false }])
@@ -251,6 +262,15 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   await compositionTool('publishComposition', { compositionId: 'local-report' })
   assert.equal(dispatched.at(-1).endpoint, 'mcp/publishComposition')
   assert.equal(dispatched.at(-1).subject.id, 'author')
+  // 其他人的高排名结果占满原生结果上限时，成员仍应找到自己的会话。
+  for (let index = 0; index < 20; index++) searchPriority.push((await call(other.peer, 'create', {})).sessionId)
+  const mine = await call(firstMember.peer, 'search', { query: 'test' })
+  assert.deepEqual(mine.items.map(item => item.sessionId), [sessionId])
+  assert.equal(mine.hasMore, false)
+  const reviewed = await call(reviewer.peer, 'search', { query: 'test' })
+  assert.deepEqual(reviewed.items.map(item => item.sessionId), searchPriority)
+  assert.equal(reviewed.hasMore, true)
+  assert.deepEqual(audit.at(-1).detail.sessionIds, searchPriority)
   author.lifetime.abort()
   await assert.rejects(call(author.peer, 'prompt', { ...request, requestId: 'browser-next' }))
   assert.throws(() => managementRequest(assetRoot, author.peer, () => assert.fail('撤销身份不进入业务请求处理')))

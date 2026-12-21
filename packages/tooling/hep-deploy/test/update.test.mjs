@@ -1291,7 +1291,7 @@ test('完整更新以隔离构建的扩展生成同批 Profile，并在启动核
     write(join(dataRoot, previous, 'package.json'), '{"name":"fixture-extension","type":"module"}\n')
     if (failure === 'occupied-cache') write(nextPlugin, 'parallel extension')
     if (failure === 'redirected-cache') symlinkSync(programRoot, join(dataRoot, '.tmp'), 'dir')
-    mkdirSync(join(dataRoot, 'mcp/compositions'), { recursive: true })
+    write(join(dataRoot, 'mcp/compositions/README.md'), '# 编排资产\n')
     mkdirSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), { recursive: true })
     write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), '{}\n')
     write(join(programRoot, 'packages/tooling/hep-deploy/platform-support/profile/pnpm-workspace.yaml'), 'packages: []\n')

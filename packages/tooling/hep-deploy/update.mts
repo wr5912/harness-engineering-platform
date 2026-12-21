@@ -212,13 +212,7 @@ function workspaceExtensionSources(options: UpdateOptions) {
     selected.push(...files(dirname(entry)))
     selected.push(...['manager.json', 'compositions.json'].map(name => join(directory, name)).filter(existsSync))
     if (extension.path !== 'mcp') continue
-    selected.push(...files(join(directory, 'shared')))
-    for (const name of readdirSync(join(directory, 'compositions'))) {
-      const composition = join(directory, 'compositions', name)
-      selected.push(...files(join(composition, 'src')))
-      const flow = join(composition, 'flow.json')
-      if (existsSync(flow)) selected.push(flow)
-    }
+    selected.push(...files(join(directory, 'shared')), ...files(join(directory, 'compositions')))
   }
   return selected
 }
