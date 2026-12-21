@@ -22,7 +22,7 @@ import { managedProjectionDirectory } from '../../runtime/hep-business-runtime/a
 import { stageManagedRuntimeLinks } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { installedBusinessBuildDirectory } from './business-build.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
-import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
+import { assertStandardRuntimeDependencies, type PackagedDependencySources } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { bundlePaths, deployToolDirectoryForManifest, programCliLayout, programDeployLayout } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
@@ -234,20 +234,22 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   return repository
 }
 
-function copyImage(options: PackOptions, staging: string, publishedRuntime?: Record<string, string>): Manifest['image'] {
+function copyImage(options: PackOptions, staging: string, packagedSources?: PackagedDependencySources,
+  publishedRuntime?: Record<string, string>): Manifest['image'] {
   if (!options.includeImage) return undefined
   const archivePath = options.imageArchive ? resolve(options.imageArchive) : undefined
   if (archivePath && !existsSync(archivePath)) throw new Error(`镜像归档不存在：${archivePath}`)
   // 镜像归档是单文件交付物，包内按调用者提供的文件名写入实际内容。
   const archive = archivePath ? realpathSync(archivePath) : undefined
   if (archive && !statSync(archive).isFile()) throw new Error(`镜像归档必须是普通文件：${archivePath}`)
-  const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, {
-    archive, id: options.imageId, tag: options.imageTag, publishedRuntime,
+  const stagedProgram = join(staging, bundlePaths.program)
+  const audit = assertStandardRuntimeImage(stagedProgram, options.dataRoot, options.arch, {
+    archive, id: options.imageId, tag: options.imageTag, packagedSources, publishedRuntime,
   })
   writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
   const target = join(staging, bundlePaths.images)
   mkdirSync(target, { recursive: true })
-  const reference = options.imageId ?? options.imageTag ?? (archive ? '' : expectedImage(join(staging, bundlePaths.program), options.arch).tag)
+  const reference = options.imageId ?? options.imageTag ?? (archive ? '' : expectedImage(stagedProgram, options.arch).tag)
   const info = archive ? inspectImageArchive(archive, options.imageTag ?? reference, options.arch) : inspectImage(reference)
   const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
   if (problems.length) throw new Error(problems.join('；'))
@@ -346,18 +348,22 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   return { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, knowledge, extensions, frozenCompositions, pluginMedia }
 }
 
-function inspectPackData(programRoot: string, dataRoot: string | undefined) {
+function inspectPackData(dataRoot: string | undefined) {
   if (!dataRoot) return undefined
-  requireLayout(requirePlatformLayout(programRoot, dataRoot, managerHome(dataRoot)))
-  assertStandardRuntimeDependencies(programRoot, dataRoot)
   const dataCheck = inspectDataRoot(dataRoot)
   if (dataCheck.missing.length) console.warn(`pack warning: 数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
   return dataCheck
 }
 
-function stagePackageImages(options: PackOptions, staging: string, programRoot: string, assetsDir: string, pluginMedia?: Manifest['pluginMedia']) {
+function stagePackageImages(options: PackOptions, staging: string, programRoot: string, assetsDir: string,
+  { workspace, pluginMedia }: Pick<Manifest, 'workspace' | 'pluginMedia'>) {
+  const business = workspace?.repositories.find(repo => repo.name === 'business')
+  const packaged = business ? { root: staging, gitRepository: business.source } : undefined
+  if (!options.includeImage && options.includeData && options.dataRoot) {
+    assertStandardRuntimeDependencies(join(staging, bundlePaths.program), options.dataRoot, { arch: options.arch, packagedSources: packaged })
+  }
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
-  const image = copyImage(options, staging, pluginMedia && pluginRuntimePins(pluginMedia.packages))
+  const image = copyImage(options, staging, packaged, pluginMedia && pluginRuntimePins(pluginMedia.packages))
   const postgres = options.includeImage ? copyPostgresImage(staging, options.arch, assetsDir) : undefined
   const hostResources = workspaceLocalPath(programRoot, 'docker-resources', options.arch)
   try { verifyDockerResourceFiles(hostResources, options.arch) }
@@ -474,7 +480,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   }
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
   if (options.pluginPublicationSnapshot && (!dataRoot || options.includeWorkingTree)) throw new Error('插件发布介质需要固定平台和数据快照')
-  const dataCheck = inspectPackData(programRoot, dataRoot)
+  if (dataRoot) requireLayout(requirePlatformLayout(programRoot, dataRoot, managerHome(dataRoot)))
   const temporary = allocateDshWork(programRoot, 'program', 'platform-pack', {
     references: options.keepStaging ? ['pack:keep-staging'] : [],
   })
@@ -483,9 +489,10 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     mkdirSync(staging, { mode: 0o700 })
     const runtime = stageOfflineRuntime(assetsDir, staging, options.arch)
     const sources = stagePackageSources(options, staging, programRoot, assetsDir, dataRoot)
+    const dataCheck = inspectPackData(dataRoot && join(staging, bundlePaths.data))
     if (sources.knowledge) runtime.knowledge = sources.knowledge
     const { commit, dirty } = sources.programRepository
-    const images = stagePackageImages(options, staging, programRoot, assetsDir, sources.pluginMedia)
+    const images = stagePackageImages(options, staging, programRoot, assetsDir, sources)
     const warnings = releaseWarnings(programRoot, commit, dirty, sources.dataRepository, sources.workspace)
     const currentCommit = commitOf(programRoot).commit
     if (initial.commit !== commit || currentCommit !== commit) warnings.push(`程序来源在打包期间从 ${initial.commit} 前移至 ${currentCommit}；本包使用实际冻结提交 ${commit}`)

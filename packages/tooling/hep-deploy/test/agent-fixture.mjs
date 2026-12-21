@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -21,6 +22,17 @@ export function writeRuntimeProjection(program, managerImports = [], runtimeImpo
     artifacts: [['mcp-manager.js', managerImports], [runtimeArtifact, runtimeImports]]
       .map(([artifact, imports]) => ({ artifact, imports, sha256: hash(readFileSync(join(library, artifact))) })),
   }))
+}
+export function copyRuntimeInspectionModules(target) {
+  const fromTool = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))
+  const yaml = fromTool.resolve('js-yaml/package.json')
+  const esbuild = fromTool.resolve('esbuild/package.json')
+  const binary = `@esbuild/${process.platform}-${process.arch}`
+  for (const [name, manifest] of [
+    ['semver', fromTool.resolve('semver/package.json')], ['esbuild', esbuild],
+    ['js-yaml', yaml], ['argparse', createRequire(yaml).resolve('argparse/package.json')],
+    [binary, createRequire(esbuild).resolve(binary + '/package.json')],
+  ]) cpSync(dirname(manifest), join(target, name), { recursive: true })
 }
 export function writePlatformPnpmFixture(assets, version) {
   const distribution = join(assets, 'pnpm/lib/node_modules/pnpm')

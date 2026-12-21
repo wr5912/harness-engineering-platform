@@ -292,7 +292,17 @@ function trackedOutputs(build: BusinessBuild, candidate: string, commit: () => s
   return new Set(names.filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length)))
 }
 
-function businessOutputProjection(candidate: string, dataRoot: string, resolveCommit: () => string, liveCheckout: boolean, fixedRepository?: string, fixedSourcePath?: string) {
+function readPreparedBuild(dataRoot: string, build: BusinessBuild, commit: string, mediaRoot?: string) {
+  const delivered = mediaRoot ? dataPath(mediaRoot, `${variantBuildMediaDirectory}/${buildKey(build, commit, installedReceipt)}`)
+    : installedBuildPath(dataRoot, build, commit)
+  const installed = cachedFiles(delivered, build, commit, installedReceipt)
+  if (installed || mediaRoot) return { directory: delivered, files: installed }
+  const local = cachePath(dataRoot, build, commit)
+  return { directory: local, files: cachedFiles(local, build, commit, localReceipt) }
+}
+
+function businessOutputProjection(candidate: string, dataRoot: string, resolveCommit: () => string, liveCheckout: boolean, fixedRepository?: string,
+  fixedSourcePath?: string, mediaRoot?: string) {
   const files = new Map<string, { sourcePath: string; sha256: string }>()
   const missing = new Set<string>()
   const builds = businessBuilds(candidate)
@@ -303,15 +313,13 @@ function businessOutputProjection(candidate: string, dataRoot: string, resolveCo
     const complete = build.outputs.every(path => lstatSync(dataPath(build.root, path), { throwIfNoEntry: false })?.isFile())
     const tracked = complete ? trackedOutputs(build, candidate, commit, liveCheckout, fixedRepository, fixedSourcePath) : undefined
     if (complete && (!tracked || build.outputs.every(path => tracked.has(path)))) continue
-    const selected = commit(), delivered = installedBuildPath(dataRoot, build, selected), local = cachePath(dataRoot, build, selected)
-    const installed = cachedFiles(delivered, build, selected, installedReceipt)
-    const target = installed ? delivered : local, prepared = installed ?? cachedFiles(local, build, selected, localReceipt)
-    if (!prepared) {
+    const prepared = readPreparedBuild(dataRoot, build, commit(), mediaRoot)
+    if (!prepared.files) {
       for (const path of build.outputs) missing.add(`${build.directory}/${path}`)
       continue
     }
-    for (const entry of prepared) {
-      files.set(`${build.directory}/${entry.path}`, { sourcePath: dataPath(target, `files/${entry.path}`), sha256: entry.sha256! })
+    for (const entry of prepared.files) {
+      files.set(`${build.directory}/${entry.path}`, { sourcePath: dataPath(prepared.directory, `files/${entry.path}`), sha256: entry.sha256! })
     }
   }
   return { files, missing, buildInputs }
@@ -337,8 +345,12 @@ export function managedBusinessOutputs(candidate: string, dataRoot: string, sour
 }
 
 /** 镜像可先检查源码及依赖声明，包内实际生成文件就绪后使用同一份投影。 */
-export function runtimeBusinessOutputs(candidate: string, dataRoot: string, repository: string, fixedCommit?: string, fixedSourcePath?: string) {
-  return businessOutputProjection(candidate, dataRoot, () => fixedCommit ?? businessGitHead(repository), !fixedCommit, fixedCommit ? repository : undefined, fixedSourcePath)
+export function runtimeBusinessOutputs(candidate: string, dataRoot: string, repository: string, fixedCommit?: string,
+  fixedSourcePath?: string, mediaRoot?: string) {
+  const projection = businessOutputProjection(candidate, dataRoot, () => fixedCommit ?? businessGitHead(repository), !fixedCommit && !mediaRoot,
+    fixedCommit ? repository : undefined, fixedSourcePath, mediaRoot)
+  if (mediaRoot && projection.missing.size) throw new Error('介质缺少业务构建产物：' + [...projection.missing].join('、'))
+  return projection
 }
 
 export function workspaceCandidates(business: string) {
@@ -384,15 +396,13 @@ export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string,
   }
   if (!repository || !mediaRoot) return
   for (const { build, commit: frozen } of variantBuilds(dataRoot, business, repository, commit)) {
-    const installed = installedBuildPath(dataRoot, build, frozen), local = cachePath(dataRoot, build, frozen)
-    const cached = cachedFiles(installed, build, frozen, installedReceipt)
-    const files = cached ?? cachedFiles(local, build, frozen, localReceipt)
+    const { directory, files } = readPreparedBuild(dataRoot, build, frozen)
     if (!files) throw new Error(`固定变体的业务插件构建产物尚未准备：${build.directory}`)
     const target = dataPath(mediaRoot, `${variantBuildMediaDirectory}/${buildKey(build, frozen, installedReceipt)}`)
     mkdirSync(dirname(target), { recursive: true })
     const staging = createWorkspaceOperation(dataRoot, 'business-build-pack', dirname(target))
     try {
-      for (const entry of files) copyEntry(dataPath(cached ? installed : local, 'files'), join(staging, 'files'), entry)
+      for (const entry of files) copyEntry(dataPath(directory, 'files'), join(staging, 'files'), entry)
       publishBuild(target, staging, build, frozen, installedReceipt)
     } finally { rmSync(staging, { recursive: true, force: true }) }
   }

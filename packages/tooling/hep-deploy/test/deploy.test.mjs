@@ -28,7 +28,7 @@ import { copyDataState } from '../state.mts'
 import { migrateSdkOperationHistory, prepareSdkOperationHistory } from '../layout/sdk-operation-history.mts'
 import { legacySdkOperationsRelative, sdkOperationPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
-import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
+import { copyRuntimeInspectionModules, writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { publishCompositionVersion, readCompositions, versionConfig } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
@@ -660,6 +660,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(program, platformBuilder), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {dirname,join} from 'node:path';
+import {writeRuntimeProjection} from ${JSON.stringify(new URL('./agent-fixture.mjs', import.meta.url).href)};
 const program = process.env.HARNESS_PROGRAM_ROOT;
 const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin');
 const root=process.env.HARNESS_ASSET_ROOT, asset=join(root,${JSON.stringify(frozenFixtures[1].path)});
@@ -675,6 +676,7 @@ for(const file of ['lib/composition-source-index.json', 'lib/native-mcp/index.mj
   'business/mcp-manager.js', '../../../../../apps/web/dsh-adapter/lib/platform-webserver.mjs']) {
  const target=join(plugin,file);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
 }
+writeRuntimeProjection(program);
 const advance=${JSON.stringify(join(program, '.hep/state/advance-source'))};
 if(existsSync(advance)) {
  unlinkSync(advance);writeFileSync(${JSON.stringify(join(program, 'runtime-identity.json'))},${JSON.stringify(JSON.stringify(identityB))});
@@ -718,8 +720,7 @@ if(existsSync(advance)) {
       write(join(assets, 'program', directory, 'node_modules/.pnpm/lock.yaml'), 'lockfileVersion: 9\n')
     }
     const offlineModules = join(assets, 'program', platformProject, 'node_modules')
-    for (const name of dependencyNames) copyTree(dirname(packageOf(name)), join(offlineModules, name))
-    copyTree(dirname(packageOf('argparse', createRequire(packageOf('js-yaml')))), join(offlineModules, 'argparse'))
+    copyRuntimeInspectionModules(offlineModules)
     for (const path of ['node/bin/node', 'python/bin/python3']) {
       write(join(assets, path), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n')
       chmodSync(join(assets, path), 0o755)
@@ -989,13 +990,18 @@ else process.exit(91)
     assert.equal(readlinkSync(join(imageRoot, 'install/offline/node/node-link')), 'stub')
     const frozenCommit = run('git', ['-C', program, 'rev-parse', 'HEAD']).trim()
     write(join(program, '.hep/state/advance-source'), 'advance after snapshot')
-    const frozen = pack({ ...options, out: join(root, 'source-advanced-out'), includeWorkingTree: true })
+    let frozen
+    try {
+      process.env.PATH = join(root, 'audit-bin') + ':' + originalPath
+      frozen = pack({ ...imageOptions, out: join(root, 'source-advanced-out'), includeWorkingTree: true })
+    } finally { process.env.PATH = originalPath }
     assert.notEqual(run('git', ['-C', program, 'rev-parse', 'HEAD']).trim(), frozenCommit)
     assert.deepEqual(JSON.parse(readFileSync(join(program, 'runtime-identity.json'), 'utf8')), identityB)
     const frozenRoot = join(root, 'source-advanced-unpacked')
     zipExtract(frozen.archive, frozenRoot)
     const frozenManifest = JSON.parse(readFileSync(join(frozenRoot, 'install/manifest.json'), 'utf8'))
     assert.equal(frozenManifest.package.commit, frozenCommit)
+    assert.equal(frozenManifest.image.id, `sha256:${digest}`)
     assert.ok(frozenManifest.package.warnings.some(message => message.includes('程序来源在打包期间') && message.includes(frozenCommit)))
     assert.deepEqual(JSON.parse(readFileSync(join(frozenRoot, 'harness-engineering-platform/runtime-identity.json'), 'utf8')), identityA)
     assert.throws(() => pack({ ...options, out: join(root, 'different-source-out'), includeWorkingTree: true,

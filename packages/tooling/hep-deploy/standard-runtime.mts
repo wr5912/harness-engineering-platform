@@ -1,4 +1,4 @@
-import { assertStandardRuntimeDependencies, platformMcpServerPackages } from './agent/dependencies.mts'
+import { assertStandardRuntimeDependencies, platformMcpServerPackages, type PackagedDependencySources } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifySharedRuntimeImage } from './image.mts'
 import { run } from './fsutil.mts'
 import { createRequire } from 'node:module'
@@ -77,11 +77,13 @@ function localProbeImage(info: ReturnType<typeof inspectImage>, arch: Arch, arch
 
 /** 每次调用都执行；包括已有归档、缓存镜像和直接 pack 入口，不存在跳过选项。 */
 export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch,
-  image: { id?: string; tag?: string; archive?: string; reuseDefault?: boolean; publishedRuntime?: Record<string, string> }, source?: string) {
+  image: { id?: string; tag?: string; archive?: string; reuseDefault?: boolean; publishedRuntime?: Record<string, string>;
+    packagedSources?: PackagedDependencySources }, source?: string) {
   if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位业务仓')
   const reference = image.tag || (image.id || image.archive ? '' : expectedImage(programRoot, arch).tag)
   const candidate = image.archive ? inspectImageArchive(image.archive, reference, arch) : inspectImage(image.id || reference)
-  const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch, reuseDefault: image.reuseDefault })
+  const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch, reuseDefault: image.reuseDefault,
+    packagedSources: image.packagedSources })
   if (image.publishedRuntime) requirePublishedRuntimePins(contract, image.publishedRuntime)
   const fingerprint = image.reuseDefault ? undefined : expectedImage(programRoot, arch).fingerprint
   const problems = verifySharedRuntimeImage(candidate, { arch, fingerprint, id: image.id })

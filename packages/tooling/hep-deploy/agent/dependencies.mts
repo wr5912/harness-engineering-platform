@@ -13,6 +13,7 @@ import { runtimePeerDependencyFindings } from './peer-dependencies.mts'
 import { fileImportSpecifiers, modulePackage } from '../build/business-boundary.mts'
 import { runtimeBusinessOutputs } from '../business-build.mts'
 import { businessRuntimeArtifacts } from '../business-runtime-projection.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
 import type { Arch } from '../manifest.mts'
 
@@ -38,15 +39,14 @@ export function runtimeDependencies(input: AgentPackageInput, snapshot: AgentSou
 
 
 type RuntimeDependencyScope = { kind: 'selected'; source: string } | { kind: 'active' | 'release' }
-type RuntimeDependencyOptions = { source?: string; arch?: Arch; reuseDefault?: boolean }
+export type PackagedDependencySources = { root: string; gitRepository: string }
+type RuntimeDependencyOptions = { source?: string; arch?: Arch; reuseDefault?: boolean; packagedSources?: PackagedDependencySources }
 
 function buildDependencyScope(source?: string): RuntimeDependencyScope {
   return source === undefined ? { kind: 'active' } : { kind: 'selected', source }
 }
 
-function runtimeCandidates(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope) {
-  const { load } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml')
-  const repository = businessAgentsRoot(assetRoot)
+function dependencySources(repository: string, scope: RuntimeDependencyScope, load: (text: string) => any) {
   const requested = scope.kind === 'selected' ? scope.source : undefined
   const selected = requested === undefined ? undefined : businessIdentity(requested)
   const manifestPath = join(repository, 'manifest.yaml')
@@ -67,9 +67,16 @@ function runtimeCandidates(programRoot: string, assetRoot: string, scope: Runtim
     if (Object.keys(registered.errors).length) throw new Error(`业务变体登记无效：${Object.keys(registered.errors).join('、')}`)
     sources.push(...registered.variants.map(variant => ({ id: variant.agent_id, source: variant.source_id, path: variant.source_path })))
   }
-  return sources.map(({ id, source, path }) => {
+  return sources
+}
+
+function runtimeCandidates(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope, packaged?: PackagedDependencySources) {
+  const { load } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml')
+  const repository = packaged ? join(packaged.root, bundlePaths.business) : businessAgentsRoot(assetRoot)
+  const gitRepository = packaged?.gitRepository ?? repository
+  return dependencySources(repository, scope, load).map(({ id, source, path }) => {
     const identity = businessIdentity(source)
-    const resolved = identity.tag || identity.variantId ? businessSource(assetRoot, source) : undefined
+    const resolved = identity.tag || identity.variantId ? businessSource(assetRoot, source, gitRepository) : undefined
     const root = resolved?.repository_root ?? repository
     const candidate = join(root, resolved?.asset_root ?? path)
     const text = readFileSync(join(candidate, 'harness.yaml'), 'utf8')
@@ -77,7 +84,7 @@ function runtimeCandidates(programRoot: string, assetRoot: string, scope: Runtim
     if (harness?.agent?.id !== id) throw new Error(`业务 Harness 与智能体 ID 不一致：${id}`)
     const runtime = parseHarnessRuntime(text)
     const roots = runtimeDependencyRoots(harness.schema_version, harness.loadable_assets?.profile, runtime?.project_workspace?.path)
-    return { id, source, candidate, repository, fixedCommit: resolved?.source_commit, fixedSourcePath: resolved?.source_path,
+    return { id, source, candidate, repository: gitRepository, fixedCommit: resolved?.source_commit, fixedSourcePath: resolved?.source_path,
       rootExclusions: businessAssetRootExclusions(identity.variantId), roots }
   })
 }
@@ -106,7 +113,7 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
   const directory = join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
   const lockedNode = options.reuseDefault ? undefined : readStandardRuntimeNodeLock(programRoot)
   const catalog = lockedNode && standardDependencies(programRoot)
-  const candidates = runtimeCandidates(programRoot, assetRoot, scope)
+  const candidates = runtimeCandidates(programRoot, assetRoot, scope, options.packagedSources)
   const require = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
   const { buildSync } = require('esbuild')
   // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
@@ -144,7 +151,7 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
       })
     }
     // 无 package.json 的业务脚本也必须声明可装载的第三方模块；不能只检查清单。
-    const generated = runtimeBusinessOutputs(candidate, assetRoot, repository, fixedCommit, fixedSourcePath)
+    const generated = runtimeBusinessOutputs(candidate, assetRoot, repository, fixedCommit, fixedSourcePath, options.packagedSources?.root)
     for (const file of new Set([...candidateFiles(candidate, ['.venv', 'venv'], rootExclusions), ...generated.files.keys()])) {
       if (!/\.(?:[cm]?js|ts)$/.test(file) || /(?:^|\/)(?:test|tests|__tests__)(?:\/)|\.(?:test|spec)\./.test(file)) continue
       if (generated.missing.has(file) || generated.buildInputs.has(file) || /(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue

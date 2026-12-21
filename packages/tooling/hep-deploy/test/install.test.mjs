@@ -31,7 +31,7 @@ import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions, verifyDockerResourceFiles } from '../docker-resources.mts'
 import { assertRelocationMountOwnership, verifyRelocatedDocker } from '../installation-docker.mts'
-import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
+import { copyRuntimeInspectionModules, writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
 import { verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
@@ -1208,6 +1208,7 @@ exec ${quote(process.execPath)} "$(dirname "$0")/platform-update-fixture.mjs" "$
     write(join(offlineProject, 'pnpm-lock.yaml'), lock)
     write(join(offlineProject, 'node_modules/.pnpm/lock.yaml'), lock)
   }
+  copyRuntimeInspectionModules(join(assetsDir, 'program', deployToolDirectory, 'platform-support/plugin/node_modules'))
   write(join(assetsDir, 'program/packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai/dsh-client-connection/package.json'),
     JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', version: '0.3.0-rc.1' }))
   const deployPackage = '@harness-engineering-platform/hep-deploy'
@@ -1232,10 +1233,13 @@ exec ${quote(process.execPath)} "$(dirname "$0")/platform-update-fixture.mjs" "$
     [standalone + 'package.json']: '{"dependencies":{}}', [standalone + 'package-lock.json']: '{"packages":{"":{"dependencies":{}}}}',
     [standalone + 'requirements.txt']: '',
     'packages/tooling/hep-deploy/build/platform-bundles.mts': `import {mkdirSync,writeFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {writeRuntimeProjection} from ${JSON.stringify(new URL('./agent-fixture.mjs', import.meta.url).href)};
 const plugin = new URL('../platform-support/plugin/', import.meta.url);
 for(const name of ${JSON.stringify(outputs)}) {
 const path = new URL(name,plugin); mkdirSync(new URL('./',path),{recursive:true}); writeFileSync(path,'{}');
-}`,
+}
+writeRuntimeProjection(fileURLToPath(new URL('../../../../', import.meta.url)));`,
     'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js': 'export {}\n' })
   writeRuntimeProjection(program)
   symlinkSync(new URL('../platform-support/plugin/node_modules', import.meta.url), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
