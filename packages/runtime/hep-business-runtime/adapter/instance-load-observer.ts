@@ -19,7 +19,7 @@ const profileManifest = '/var/lib/dsh/profiles/web/package.json'
 
 type OptionalPlugin = { id: string; path: string; reason?: string }
 type PresetInspection = {
-  inspectCompositions(): { id: string }[]
+  inspectCompositions(): { id: string; leakedServices: readonly string[] }[]
   resolve(id: string): Promise<{ broken?: string }>
 }
 const active = 2, failed = 3, disposed = 4
@@ -105,6 +105,21 @@ async function presetIsMounted(registry: PresetInspection, id: string, loading: 
   return false
 }
 
+function verifyPresetIsolation(registry: PresetInspection, requiredId: string, failRequired: (message: string) => void) {
+  const compositions = registry.inspectCompositions()
+  for (const { id, leakedServices } of compositions) {
+    if (!Array.isArray(leakedServices)) {
+      failRequired(`Preset ${id} 缺少 DSH 服务隔离诊断`)
+      return false
+    }
+    if (leakedServices.length) {
+      failRequired(`Preset ${id} 向宿主注册了未隔离的服务：${leakedServices.join(', ')}`)
+      return false
+    }
+  }
+  return compositions.some(item => item.id === requiredId)
+}
+
 export function apply(ctx: any) {
   const expected = JSON.parse(readFileSync('/opt/harness-asset-load/expected.json', 'utf8'))
   const optional = (expected.optional_plugins ?? []) as OptionalPlugin[]
@@ -160,6 +175,7 @@ export function apply(ctx: any) {
         return
       }
       verifyMountedFiles()
+      if (!verifyPresetIsolation(ctx.agentPresets, expected.preset_id, failRequired)) return
       report({ ok: true,
         source_id: expected.source_id, digest: expected.digest, files_digest: digest(expected.files),
         preset_id: expected.preset_id, loaded_at: new Date().toISOString(),
