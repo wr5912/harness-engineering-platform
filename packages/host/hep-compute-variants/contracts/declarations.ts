@@ -62,21 +62,11 @@ export function variantDeclarationReader(ErrorType: typeof AssetOperationError) 
     throw new ErrorType('invalid_source', '无法核对业务仓的固定 Git 来源')
   }
 
-  function readDeclaration(repository: string, agent: string, id: string) {
+  function parseDeclaration(repository: string, agent: string, id: string, raw: string | Buffer) {
     const path = recordPath(repository, agent, id)
-    let descriptor: number
-    try { descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw error
-    }
-    let raw: Buffer
-    try {
-      const stat = fstatSync(descriptor)
-      if (!stat.isFile() || stat.size > 16 * 1024) throw new ErrorType('invalid_asset', '变体声明须为普通 JSON 文件')
-      raw = readFileSync(descriptor)
-    } finally { closeSync(descriptor) }
-    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) as Declaration
+    if (Buffer.byteLength(raw) > 16 * 1024) throw new ErrorType('invalid_asset', '变体声明须为不超过 16 KiB 的 JSON 文件')
+    const text = typeof raw === 'string' ? raw : new TextDecoder('utf-8', { fatal: true }).decode(raw)
+    const value = JSON.parse(text) as Declaration
     if (!value || value.schema_version !== 1 || value.id !== id || value.agent_id !== agent
       || typeof value.source_commit !== 'string' || !commit.test(value.source_commit)
       || typeof value.parent_commit !== 'string' || !commit.test(value.parent_commit) || value.source_commit === value.parent_commit) {
@@ -89,10 +79,46 @@ export function variantDeclarationReader(ErrorType: typeof AssetOperationError) 
     return view(value, raw)
   }
 
-  return { invalid, onlyFields, name, tier, variantGit, readDeclaration }
+  function readDeclaration(repository: string, agent: string, id: string) {
+    const path = recordPath(repository, agent, id)
+    let descriptor: number
+    try { descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    try {
+      const stat = fstatSync(descriptor)
+      if (!stat.isFile() || stat.size > 16 * 1024) throw new ErrorType('invalid_asset', '变体声明须为普通 JSON 文件')
+      return parseDeclaration(repository, agent, id, readFileSync(descriptor))
+    } finally { closeSync(descriptor) }
+  }
+
+  function readCommittedDeclaration(repository: string, agent: string, id: string) {
+    if (!BUSINESS_AGENT_ID.test(agent) || !BUSINESS_VARIANT_ID.test(id)) invalid('变体登记身份无效')
+    const entry = variantGit(repository, ['ls-tree', 'HEAD', '--', recordRelative(agent, id)])!
+    if (!entry.trim()) return
+    const object = /^100(?:644|755) blob ([0-9a-f]{40})\t/u.exec(entry)?.[1]
+    if (!object) throw new ErrorType('invalid_asset', '已提交变体声明须为普通 JSON 文件')
+    return parseDeclaration(repository, agent, id, variantGit(repository, ['cat-file', 'blob', object])!)
+  }
+
+  return { invalid, onlyFields, name, tier, variantGit, readDeclaration, readCommittedDeclaration }
 }
 
-const { variantGit, readDeclaration } = variantDeclarationReader(AssetOperationError)
+const { readDeclaration, readCommittedDeclaration } = variantDeclarationReader(AssetOperationError)
+export { readCommittedDeclaration as readCommittedBusinessVariant }
+
+function listedVariant(repository: string, agent: string, id: string, requireCommit: boolean) {
+  const item = readDeclaration(repository, agent, id)
+  if (!item || !requireCommit) return item
+  const tracked = readCommittedDeclaration(repository, agent, id)
+  if (!tracked) return
+  if (item.source_commit !== tracked.source_commit || item.parent_commit !== tracked.parent_commit || item.compute_tier !== tracked.compute_tier) {
+    throw new AssetOperationError('conflict', '变体固定来源存在未提交的变更')
+  }
+  return item
+}
 
 function collectAgent(repository: string, agent: string, signal?: AbortSignal) {
   const variants: BusinessVariant[] = []
@@ -101,22 +127,13 @@ function collectAgent(repository: string, agent: string, signal?: AbortSignal) {
   const stat = lstatSync(directory, { throwIfNoEntry: false })
   if (!stat) return { variants, errors }
   if (!stat.isDirectory()) throw new AssetOperationError('invalid_asset', '变体目录格式无效')
+  const requireCommit = existsSync(join(repository, '.git'))
   for (const id of readdirSync(directory).sort()) {
     signal?.throwIfAborted()
     if (!BUSINESS_VARIANT_ID.test(id)) continue
     try {
-      const item = readDeclaration(repository, agent, id)
-      if (!item) continue
-      if (existsSync(join(repository, '.git'))) {
-        const locked = variantGit(repository, ['show', `HEAD:${recordRelative(agent, id)}`], true)
-        if (!locked) continue
-        const tracked = JSON.parse(locked) as Declaration
-        if (item.agent_id !== tracked.agent_id || item.id !== tracked.id || item.source_commit !== tracked.source_commit
-          || item.parent_commit !== tracked.parent_commit || item.compute_tier !== tracked.compute_tier) {
-          throw new AssetOperationError('conflict', '变体固定来源存在未提交的变更')
-        }
-      }
-      variants.push(item)
+      const item = listedVariant(repository, agent, id, requireCommit)
+      if (item) variants.push(item)
     } catch { errors[`${agent}/${id}`] = '变体声明无效，请核对业务仓记录。' }
   }
   return { variants, errors }

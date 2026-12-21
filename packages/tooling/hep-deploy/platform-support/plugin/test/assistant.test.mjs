@@ -2140,8 +2140,11 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   }), /已分配的变体草稿/)
   const path = 'dsh/workspace/AGENTS.md'
   const prior = (await f.execute(id, 'agents', 'edit/read', { experiment_id: status.working_source_id, path })).result.value
+  const declaration = (await f.execute(id, 'agents', 'edit/read', { experiment_id: status.working_source_id, path: 'harness.yaml' })).result.value
+  const configured = declaration.content + '\nmodel_bindings:\n  main: {provider: harness-code-only, model: workflow-v1, reasoningEffort: "off"}\n'
   const edited = await f.execute(id, 'agents', 'edit/apply', { experiment_id: status.working_source_id,
-    edits: [{ path, content: '# 变体行为\n', expected_sha256: prior.sha256 }] })
+    edits: [{ path, content: '# 变体行为\n', expected_sha256: prior.sha256 },
+      { path: 'harness.yaml', content: configured, expected_sha256: declaration.sha256 }] })
   assert.equal(edited.state, 'completed')
   const resolved = (await f.execute(id, 'agents', 'compute-variants/resolve', { source_id: status.working_source_id })).result.value
   const registered = (await f.execute(id, 'agents', 'compute-variants/finalize', {

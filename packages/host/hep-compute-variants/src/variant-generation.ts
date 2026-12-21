@@ -10,7 +10,8 @@ import { inspectAssetBuild } from '@harness-engineering-platform/hep-engineering
 import { businessIdentity, businessIdentityPath, businessSelector } from '@harness-engineering-platform/hep-assets/business-identity'
 import { businessDetail } from '@harness-engineering-platform/hep-assets/source'
 import { prepareSelectedBusinessBuilds } from '@harness-engineering-platform/hep-deploy/business-build'
-import { commitBusinessVariantRegistration, commitVariantPath, registerPreparedBusinessVariant, variantGit, withVariantWrite, type BusinessVariant } from './business-variants.ts'
+import { assertVariantMainBinding, commitBusinessVariantRegistration, commitVariantPath, registerPreparedBusinessVariant,
+  variantGit, withVariantWrite, type BusinessVariant } from './business-variants.ts'
 import { nativeHarnessBundle, nativeHarnessHome } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 
 type Fields = Record<string, unknown>
@@ -177,7 +178,8 @@ export async function recoverVariantRegistration(root: string, input: Fields, au
   return finalizeVariantGeneration(root, input, value.session_id, signal)
 }
 
-export async function verifyVariantAssets(root: string, sourceId: string, signal?: AbortSignal) {
+export async function verifyVariantAssets(root: string, sourceId: string, signal?: AbortSignal,
+  verifySource?: (detail: ReturnType<typeof businessDetail>) => void) {
   let detail
   try { detail = businessDetail(root, sourceId) }
   catch (reason) {
@@ -185,6 +187,7 @@ export async function verifyVariantAssets(root: string, sourceId: string, signal
     fail('invalid_source', '无法读取该变体的 Harness，请核对目录、提交和资产合同')
   }
   verifyVariantLoadPaths(detail)
+  verifySource?.(detail)
   const deps = resolvePreparedAssetDependencies(root, sourceId)
   if (deps.status !== 'ready') fail('dependencies_pending', deps.reasons.join('；'))
   if (Object.keys(detail.harness.asset_builds ?? {}).length) {
@@ -197,6 +200,16 @@ export async function verifyVariantAssets(root: string, sourceId: string, signal
   return detail
 }
 
+function verifyGenerationAssets(root: string, sourceId: string, generation: Generation, digest: string, signal?: AbortSignal) {
+  return verifyVariantAssets(root, sourceId, signal, detail => {
+    if (detail.digest !== 'sha256:' + digest) {
+      if (generation.asset_commit) fail('invalid_asset', '固定变体资产与生成回执不一致')
+      fail('conflict', '变体资产在确认期间发生变化，请重新核对')
+    }
+    assertVariantMainBinding(generation.compute_tier, detail.harness.model_bindings?.main)
+  })
+}
+
 export async function finalizeVariantGeneration(root: string, body: Fields, session: string, signal?: AbortSignal) {
   const initial = own(root, body.request_id, session)
   const digest = body.expected_candidate_sha256
@@ -206,16 +219,14 @@ export async function finalizeVariantGeneration(root: string, body: Fields, sess
   if (digest === initial.parent_sha256) fail('invalid_asset', '变体当前资产与父版相同，请完成变体实现')
   const target = targetOf(initial), path = businessIdentityPath(target)
   const draftSource = businessSelector(target)
-  if (!initial.asset_commit) {
-    const observed = await verifyVariantAssets(root, draftSource, signal)
-    if (observed.digest !== 'sha256:' + digest) fail('conflict', '变体资产在确认期间发生变化，请重新核对')
-  }
+  if (!initial.asset_commit) await verifyGenerationAssets(root, draftSource, initial, digest, signal)
   const frozen = withVariantWrite(root, initial.agent_id, repository => {
     const value = own(root, body.request_id, session)
     if (value.variant || value.asset_commit) return value
     const gitAssetPath = dataPath(repository, path)
     const current = businessDetail(root, draftSource)
     if (current.digest !== 'sha256:' + digest) fail('conflict', '变体资产已变化，请重新构建和核对')
+    assertVariantMainBinding(value.compute_tier, current.harness.model_bindings?.main)
     if (existsSync(dataPath(gitAssetPath, 'variant.json'))) fail('conflict', '已有变体登记，请从原请求恢复')
     const commit = commitVariantPath(repository, path, `固定算力变体资产 ${value.variant_id}`, current.files)
     const fixedSource = businessSelector({ ...target, tag: commit })
@@ -228,8 +239,7 @@ export async function finalizeVariantGeneration(root: string, body: Fields, sess
   if (frozen.built_sha256 !== digest) fail('conflict', '固定变体摘要与生成回执不一致')
   if (frozen.variant) return output(frozen)
   const fixedSource = businessSelector({ ...target, tag: frozen.asset_commit! })
-  const verified = await verifyVariantAssets(root, fixedSource, signal)
-  if (verified.digest !== 'sha256:' + digest) fail('invalid_asset', '固定变体资产与生成回执不一致')
+  await verifyGenerationAssets(root, fixedSource, frozen, digest, signal)
   return withVariantWrite(root, initial.agent_id, repository => {
     const value = own(root, body.request_id, session)
     if (value.variant) return output(value)

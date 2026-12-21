@@ -8,6 +8,7 @@ import { readBusinessAssetContract, validateBusinessAsset, validateBusinessHarne
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { openConfigLock, tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
+import { isCodeOnlyModelBinding } from '@harness-engineering-platform/hep-evaluation/workflow-model-route'
 import { activeAgents, businessVariantDeclarations, commit, recordPath, recordRelative, variantDeclarationReader, view,
   type BusinessVariant, type Declaration } from '@harness-engineering-platform/hep-compute-variants/declarations'
 
@@ -52,6 +53,12 @@ function fixedHarness(repository: string, agent: string, fixed: string, variantI
 export function businessVariantRuntime(root: string, variant: BusinessVariant) {
   const loaded = fixedHarness(businessAgentsRoot(root), variant.agent_id, variant.source_commit, variant.id)
   return { profile: loaded.profile as 'web' | 'sdk', model_binding: loaded.harness_runtime?.model_bindings?.main }
+}
+
+export function assertVariantMainBinding(computeTier: BusinessVariant['compute_tier'], binding: unknown) {
+  if (computeTier === 'low' && !isCodeOnlyModelBinding(binding)) {
+    throw new AssetOperationError('invalid_asset', '低算力变体须将 model_bindings.main 绑定为 harness-code-only/workflow-v1，并将 reasoningEffort 设为 off')
+  }
 }
 
 export function businessVariantList(root: string, signal?: AbortSignal) {
@@ -127,7 +134,8 @@ function checkedRegistration(root: string, repository: string, input: ReturnType
     throw new AssetOperationError('conflict', '变体 ID 已被登记，请刷新目录或选择另一个 ID')
   }
   fixedHarness(repository, agent, parent)
-  fixedHarness(repository, agent, fixed, id)
+  const target = fixedHarness(repository, agent, fixed, id)
+  assertVariantMainBinding(computeTier, target.harness_runtime?.model_bindings?.main)
   if (variantGit(repository, ['merge-base', parent, fixed])?.trim() !== parent) invalid('父版不是变体 Git 提交的祖先')
   if (variantGit(repository, ['merge-base', fixed, 'HEAD'])?.trim() !== fixed) invalid('固定提交必须从当前业务分支读取')
   const fixedSource = businessSelector({ id: agent, variantId: id, tag: fixed })

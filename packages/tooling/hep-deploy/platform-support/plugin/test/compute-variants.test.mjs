@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -9,6 +9,7 @@ import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironm
 
 const schemaProvider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
   ?? new URL('../../../../../../../manager-workspace/business-agents/', import.meta.url).pathname
+const codeOnlyBinding = '\nmodel_bindings:\n  main: {provider: harness-code-only, model: workflow-v1, reasoningEffort: "off"}\n'
 
 isolateBusinessEnvironment(test)
 
@@ -42,6 +43,7 @@ test('登记原生 HOME 变体时核对 Profile、补丁和 Preset 入口', asyn
   cpSync(f.agent, draft, { recursive: true })
   cpSync(draft, variant, { recursive: true })
   write(variant, 'dsh/AGENTS.md', '# 原生只读变体\n')
+  write(variant, 'harness.yaml', readFileSync(join(variant, 'harness.yaml'), 'utf8') + codeOnlyBinding)
   rmSync(join(variant, preset))
   f.git(['add', 'agents/alpha/variants'])
   f.git(['commit', '-m', '固定缺少 Preset 的原生变体'])
@@ -92,20 +94,28 @@ test('业务变体登记固定 Git 资产，可回读、进入评测版本目录
   fx.git(['tag', 'ordinary-iteration'])
   writeFileSync(entry, '# 固定变体角色\n\n直接读取授权示例。\n')
   fx.git(['add', 'agents/alpha/variants']); fx.git(['commit', '-m', '固定变体源码'])
-  const target = fx.git(['rev-parse', 'HEAD'])
+  const unbound = fx.git(['rev-parse', 'HEAD'])
   const before = workspaceSnapshot(fx.agent).filter(([path]) => !path.startsWith('variants'))
   const signal = new AbortController().signal
   let changes = 0
   const handler = createBusinessAgentsHandler(root, { onChange: () => changes++ })
   const call = (method, body = {}) => handler(method, body, signal)
   const register = { agent_id: 'alpha', variant_id: 'VAR-alpha-001', variant_name: '固定变体', compute_tier: 'low',
-    source_id: `business:alpha/variants/${variantId}@${target}`, parent_source_id: `business:alpha@${parent}`, confirmed: true }
+    source_id: `business:alpha/variants/${variantId}@${unbound}`, parent_source_id: `business:alpha@${parent}`, confirmed: true }
   assert.deepEqual(await call('compute-variants/list'), { ok: true, value: { variants: [], errors: {} } })
   assert.equal((await call('compute-variants/register', { ...register, confirmed: false })).error.code, 'confirmation_required')
-  assert.equal((await call('compute-variants/register', { ...register, source_id: 'business:other@' + target })).error.code, 'invalid_request')
+  assert.equal((await call('compute-variants/register', { ...register, source_id: 'business:other@' + unbound })).error.code, 'invalid_request')
   assert.equal((await call('compute-variants/register', { ...register, variant_id: '../other-agent' })).error.code, 'invalid_request')
   assert.equal((await call('compute-variants/register', { ...register, source_id: 'business:alpha@ordinary-iteration' })).error.code, 'invalid_request')
   assert.equal((await call('compute-variants/register', { ...register, source_id: `business:alpha/variants/${variantId}@` + 'f'.repeat(40) })).error.code, 'invalid_source')
+  assert.match((await call('compute-variants/register', register)).error?.message ?? '', /低算力.*main/u)
+  assert.equal(existsSync(join(directory, 'variant.json')), false)
+  assert.equal(fx.git(['rev-parse', 'HEAD']), unbound)
+  const harness = join(directory, 'harness.yaml')
+  writeFileSync(harness, readFileSync(harness, 'utf8') + codeOnlyBinding)
+  fx.git(['add', 'agents/alpha/variants']); fx.git(['commit', '-m', '绑定固定变体的本机主模型'])
+  const target = fx.git(['rev-parse', 'HEAD'])
+  register.source_id = `business:alpha/variants/${variantId}@${target}`
   const created = await call('compute-variants/register', register)
   assert.equal(created.ok, true, JSON.stringify(created))
   assert.deepEqual(await call('compute-variants/register', register), created)
@@ -212,6 +222,13 @@ test('生成任务按原请求恢复，固定并自动登记变体，只工作�
   const edit = await call('edit/apply', { experiment_id: draft.working_source_id, edits: [{ path: role, content: '# 隔离变体\n', expected_sha256: old.value.sha256 }] })
   assert.equal(edit.ok, true, JSON.stringify(edit))
   writeFileSync(join(fx.business, draft.source_path, script), code)
+  const unbound = await call('compute-variants/resolve', { source_id: draft.working_source_id })
+  assert.equal(unbound.ok, true, JSON.stringify(unbound))
+  await assert.rejects(service.finalizeGeneration({ request_id: request, expected_candidate_sha256: unbound.value.asset_sha256 }, session), /低算力.*main/u)
+  assert.equal(service.generationStatus(request, session).status, 'draft')
+  assert.equal(fx.git(['rev-parse', 'HEAD']), fx.commit)
+  const harness = join(fx.business, draft.source_path, 'harness.yaml')
+  writeFileSync(harness, readFileSync(harness, 'utf8') + codeOnlyBinding)
   const resolved = await call('compute-variants/resolve', { source_id: draft.working_source_id })
   assert.equal(resolved.ok, true, JSON.stringify(resolved))
   const digest = resolved.value.asset_sha256

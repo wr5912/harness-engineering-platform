@@ -49,13 +49,16 @@ test.after(async () => { for (const ctx of fixtureContexts) await ctx.fiber.disp
 function fixture(dispatch, llm) {
   const ctx = new Context()
   new SystemPrompt(ctx, SystemPrompt.Config({}))
-  new ToolRuntime(ctx)
+  new ToolRuntime(ctx); applyNativeToolExecutor(ctx)
   fixtureContexts.push(ctx)
   let tool
   const register = ctx.tools.register.bind(ctx.tools)
   ctx.tools.register = value => { tool = value; return register(value) }
+  const get = ctx.tools.get.bind(ctx.tools)
   const definitions = new Map()
-  ctx.tools.get = name => {
+  ctx.tools.get = (name, agent) => {
+    const registered = get(name, agent)
+    if (registered) return registered
     if (!definitions.has(name)) definitions.set(name, {
       name, parameters: { type: 'object' },
       output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
@@ -164,7 +167,12 @@ function nativeFixture(t, llm) {
   agent.ctx = scope.ctx
   t.after(async () => { await scope.dispose(); await ctx.fiber.dispose() })
   let call = 0
-  return { ctx, registration: { tools: ctx.tools, llm }, agent,
+  const registration = {
+    tools: ctx.tools, llm, events: ctx.events, logger: ctx.logger,
+    get: ctx.get.bind(ctx),
+    waterfall: ctx.waterfall.bind(ctx),
+  }
+  return { ctx, registration, agent,
     execute: async name => (await ctx.tools.execute({ calls: [{ id: `native-workflow-${++call}`, name, arguments: '{}' }], agent, signal: new AbortController().signal })).results[0].result,
     register(name, execute) { ctx.tools.register({ name, description: '真实原生边界测试', parameters: { type: 'object' },
       output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] }, execute }) },
@@ -402,7 +410,7 @@ function codeOnlyFixture(t, run, renderResult, hybrid) {
     get(name) { return name === 'sessionProjections' ? { stateOf(session, key) {
       if (key === 'modelSelection') return { pending: modelSelections.get(session) ?? null, lastUsed: null }
       assert.equal(key, 'agentPreset'); return selectedPresets.get(session.id)
-    } } : undefined },
+    } } : f.registration.get(name) },
     llm: { registerAdapter(providers, adapter) { for (const provider of providers) adapters.set(provider, adapter) },
       prepareCall: hybrid?.prepareCall ?? (() => assert.fail('纯代码回合不能使用远程模型服务')) },
     sessionTitle: { register() { assert.fail('会话标题使用 Profile 已登记的原生提供方') } },
@@ -829,7 +837,8 @@ test('纯代码原生回合将当前输入交给LangGraph和真实工具，再�
   const executed = await f.execute(1, initial)
   assert.equal(executed.isError, false)
   assert.equal(executed.value.graph_execution.execution_mode, 'code-only')
-  assert.equal(executed.value.graph_execution.status, 'completed')
+  assert.equal(executed.value.graph_execution.status, 'completed', JSON.stringify(executed.value.graph_execution))
+  assert.deepEqual(executed.value.graph_execution.model_attempts, [])
   assert.equal(childCalls.length, 1)
   assert.equal(childCalls[0].exec.agent, f.agent)
   await f.enter(1)

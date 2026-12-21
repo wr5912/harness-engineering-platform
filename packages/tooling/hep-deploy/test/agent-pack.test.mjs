@@ -11,6 +11,7 @@ import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
 import { assertStandaloneVersionSupported } from '../agent/standalone-source.mts'
+import { createDeploymentSeed } from '../agent/project-seed.mts'
 import { copyNativeHarness } from '../agent/layout.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
@@ -40,10 +41,12 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   const f = fixture(t)
   const parentCommit = command('git', ['rev-parse', 'HEAD'], f.business).trim()
   const parentDigest = inspectAgentSnapshot(f.input).candidateSha256
-  const variants = ['VAR-one', 'VAR-two']
+  const variants = ['VAR-one', 'VAR-two', 'VAR-without-main']
+  const harness = readFileSync(join(f.candidate, 'harness.yaml'), 'utf8')
   for (const variant of variants) {
     const target = join(f.candidate, 'variants', variant)
-    write(join(target, 'harness.yaml'), readFileSync(join(f.candidate, 'harness.yaml')))
+    const codeOnlyBinding = '\nmodel_bindings:\n  main: {provider: harness-code-only, model: workflow-v1, reasoningEffort: "off"}\n'
+    write(join(target, 'harness.yaml'), harness + (variant === 'VAR-without-main' ? '' : codeOnlyBinding))
     cpSync(join(f.candidate, 'dsh'), join(target, 'dsh'), { recursive: true })
     write(join(target, 'dsh/workspace/AGENTS.md'), variant + '\n')
   }
@@ -76,6 +79,17 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '登记两个变体'], f.business)
   const head = command('git', ['rev-parse', 'HEAD'], f.business).trim()
   const selector = `business:alpha/variants/VAR-one@${fixed}`
+  const invalid = `business:alpha/variants/VAR-without-main@${fixed}`
+  const unbound = { ...f.input, experimentId: invalid }
+  const projectSeed = createDeploymentSeed(f.data, async () => assert.fail('低算力预检失败后不应投影普通模型'))
+  const registration = join(f.candidate, 'variants/VAR-without-main/variant.json')
+  const trackedRegistration = readFileSync(registration, 'utf8')
+  write(registration, JSON.stringify({ ...JSON.parse(trackedRegistration), compute_tier: 'medium' }))
+  try {
+    assert.throws(() => previewAgentPackage(unbound), /低算力.*main/u)
+    await assert.rejects(packAgent(unbound), /低算力.*main/u)
+    await assert.rejects(projectSeed({ agent_id: f.id, experiment_id: invalid }, new AbortController().signal), /低算力.*main/u)
+  } finally { write(registration, trackedRegistration) }
   await prepareSelectedBusinessBuilds(f.data, selector, {}, { offline: true })
   write(join(first, plugin, 'build.mjs'), build.replace('frozen', 'local draft'))
   assert.equal(inspectAgentSnapshot(f.input).candidateSha256, parentDigest)

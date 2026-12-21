@@ -157,7 +157,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
         exec.signal.throwIfAborted()
         const callId = `${exec.callId}:workflow:${trace.length}:${randomUUID()}`
         const started = Date.now()
-        const result = await withFixedCompositionExecution(identity, async () => {
+        const { result, dispatched } = await withFixedCompositionExecution(identity, async () => {
           const pipeline = new ToolExecutionPipeline(ctx, { get: (tool: string, agent: typeof exec.agent) => ctx.tools.get(tool, agent) })
           const prepared = await pipeline.prepare({
             callId, name: aliases.get(name) ?? name, arguments: args,
@@ -165,7 +165,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
             rootCallId: exec.rootCallId ?? exec.callId, parent: { token: exec.token, host: exec.host },
           })
           const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
-          return pipeline.complete(prepared.exec, outcome)
+          return { result: await pipeline.complete(prepared.exec, outcome), dispatched: prepared.kind === 'dispatch' }
         })
         const failed = result.isError || result.value?.isError === true
         trace.push({ node: name, call_id: callId, arguments: args, status: failed ? 'failed' : 'completed',
@@ -174,7 +174,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
           } : result.value,
           ...(result.meta ? { meta: result.meta } : {}) })
         if (result.additionalContexts?.length && exec.deferContext) for (const value of result.additionalContexts) exec.deferContext(value)
-        return { failed, value: result.value }
+        return { failed, value: result.value, dispatched }
       }
       const context: WorkflowContext = {
         input, signal: exec.signal, executionId, trace,
@@ -184,7 +184,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
           let phase = 'dispatch'
           try {
             const result = await invokeTool(name, args)
-            phase = 'response'
+            if (result.dispatched) phase = 'response'
             if (result.failed) {
               const receipt = trace.at(-1)?.result
               throw Object.assign(new Error(`工作流工具失败：${name}`), { code: receipt?.error?.code ?? receipt?.code })
