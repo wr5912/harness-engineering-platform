@@ -171,6 +171,32 @@ test('公开业务预览关闭直连开关，原生调度和回环网络实际�
   assert.equal(existsSync(f.log), false)
 })
 
+test('未登记实例只剩空目录时，公开业务预览仍默认无需登录', t => {
+  const f = publicFixture(t)
+  const emptyProfile = join(f.home, 'profiles/web')
+  mkdirSync(emptyProfile, { recursive: true })
+  const result = f.call(['--business-control', f.file])
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).business_control.access_mode, 'anonymous')
+  assert.deepEqual(readdirSync(emptyProfile), [])
+  assert.equal(existsSync(f.record), false)
+  assert.equal(existsSync(f.log), false)
+})
+
+test('空 HOME 不改变保留任务文件的未登记实例的恢复条件', t => {
+  const f = publicFixture(t)
+  mkdirSync(join(f.home, 'profiles/web'), { recursive: true })
+  const workspace = join(f.directory, 'project-workspace')
+  mkdirSync(workspace)
+  const task = join(workspace, 'draft.md')
+  writeFileSync(task, 'retained-task')
+  const result = f.call(['--business-control', f.file])
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /只有无需认证的实例可以复用保留的 HOME/)
+  assert.equal(readFileSync(task, 'utf8'), 'retained-task')
+  assert.equal(existsSync(f.log), false)
+})
+
 test('既有实例双向拒绝改业务控制边界，有 HOME 时须显式提交成对创建模式', t => {
   const f = publicFixture(t), business = ['--business-control', f.file]
   mkdirSync(f.home, { recursive: true })

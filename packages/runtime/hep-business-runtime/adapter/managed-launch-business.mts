@@ -21,7 +21,8 @@ export type ManagedBusinessLaunch = {
 const defaultProfile = fileURLToPath(new URL('./verification-home-controls/web-profile.package.json', import.meta.url))
 class ManagedBusinessLaunchError extends Error {}
 
-function hasNoStoredFiles(root: string) {
+function hasNoStoredFiles(root: string, state = lstatSync(root, { throwIfNoEntry: false })) {
+  if (!state?.isDirectory()) return state === undefined
   const pending = [root]
   while (pending.length) {
     const directory = pending.pop()!
@@ -37,7 +38,7 @@ function checkRetainedHome(home: string, input: ManagedBusinessLaunch, registere
   const { recorded, accessMode, identityMode } = input, state = lstatSync(home, { throwIfNoEntry: false })
   if (recorded) {
     if (registered || explicit) return
-    if (!accessMode || !identityMode || state && (!state.isDirectory() || !hasNoStoredFiles(home))) {
+    if (!accessMode || !identityMode || !hasNoStoredFiles(home, state)) {
       throw new ManagedBusinessLaunchError('此未登记实例缺少原创建模式；保留 HOME，不能按默认访问方式或身份阶段恢复')
     }
   } else if (state && (!state.isDirectory() || !anonymous && readdirSync(home).length)) {
@@ -50,7 +51,9 @@ function previewInput(input: ManagedBusinessLaunch, home: string, runtimeBundle:
   const startupModes = recorded && (Object.hasOwn(recorded, 'access_mode') || Object.hasOwn(recorded, 'identity_mode'))
     ? { access_mode: recorded.access_mode, identity_mode: recorded.identity_mode } : undefined
   const providerBindings = recorded && Object.hasOwn(recorded, 'provider_bindings') ? recorded.provider_bindings : input.providerBindings
-  const freshHome = !recorded && !lstatSync(home, { throwIfNoEntry: false })
+  const freshHome = !recorded && !accessMode && (
+    !lstatSync(home, { throwIfNoEntry: false }) || hasNoStoredFiles(input.directory)
+  )
   return { name, agentId, feedbackMode, profileManifest: input.profileManifest === undefined ? defaultProfile : input.profileManifest,
     runtimeSettings: join(home, 'profiles/web/cordis.patch.yml'), profileSeed: input.profileSeed, sourcePaths,
     ...(runtimeBundle ? { runtimeBundle } : {}), ...(identityMode ? { identityMode } : {}), ...(accessMode ? { accessMode } : {}),
