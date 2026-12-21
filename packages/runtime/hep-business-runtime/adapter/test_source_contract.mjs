@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
+import { currentHarnessContractPath } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { businessArtifactStoreDirectory } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { resolveSource } from './source-contract.mts'
 import { standardImage } from './image-identity.mts'
 import { switchedSource } from './managed-instance-switch-input.mts'
 
+const businessContractOwner = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
 isolateBusinessEnvironment(test)
 
 function directory(t) {
@@ -64,6 +70,49 @@ test('声明的 managed patch 有第二个硬链接时拒绝加载', t => {
   const managed = join(agent, 'dsh/managed')
   linkSync(join(managed, 'main.patch.yml'), join(managed, 'shared.patch.yml'))
   assert.throws(() => resolveSource(source, { repo }), /source file/)
+})
+
+test('固定原生业务来源从摘要制品库核对 Preset 的插件入口', t => {
+  const repo = directory(t), { agent, business, git, source } = createBusinessRepository(repo)
+  const put = (path, content) => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, typeof content === 'string' || Buffer.isBuffer(content) ? content : JSON.stringify(content))
+  }
+  const profile = 'dsh-home/profiles/web', bundle = `${profile}/harness-bundle`, plugins = `${bundle}/plugins`
+  const output = 'locked-helper.mjs', module = `${plugins}/${output}`, checksums = `${plugins}/SHA256SUMS`
+  const bytes = 'export const name = "fixed-fixture"\n'
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const name = '@fixture/alpha'
+  rmSync(join(agent, 'dsh'), { recursive: true })
+  put(join(business, currentHarnessContractPath), readFileSync(join(businessContractOwner, currentHarnessContractPath)))
+  put(join(agent, 'harness.yaml'), { schema_version: '3.0', agent: { id: 'alpha' },
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'alpha' } })
+  put(join(agent, 'dsh-home/AGENTS.md'), '# 固定测试角色\n')
+  put(join(agent, profile, 'package.json'), { dependencies: { [name]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } })
+  put(join(agent, profile, 'cordis.patch.yml'), '[]\n')
+  put(join(agent, bundle, 'package.json'), { name, dsh: { bundle: { patch: './cordis.patch.yml' } } })
+  put(join(agent, bundle, 'cordis.patch.yml'), [{ name: 'cordis:include', config: { path: './presets/alpha/agent.cordis.yml' } }])
+  put(join(agent, bundle, 'presets/alpha/agent.cordis.yml'), [{ name: '@deepseek-ai/dsh-agent-preset', config: {
+    id: 'alpha', plugins: [{ name: '/var/lib/dsh/' + module.slice('dsh-home/'.length) }],
+  } }])
+  put(join(agent, plugins, 'artifacts.json'), { schemaVersion: 1, groups: [{ checksums, files: [output] }] })
+  put(join(agent, checksums), `${digest}  ${output}\n`)
+  git(['add', '.'])
+  git(['commit', '-m', '固定原生装配与制品摘要'])
+  const commit = git(['rev-parse', 'HEAD'])
+  const resolve = () => resolveSource(`${source}@${commit}`, { repo, sourceRef: `git:${commit}` })
+  const artifact = join(repo, businessArtifactStoreDirectory, digest)
+  put(artifact, bytes)
+
+  const contract = resolve()
+  assert.equal(contract.source_ref, `git:${commit}`)
+  assert.equal(existsSync(join(contract.reference_root, module)), false)
+  assert.equal(existsSync(join(agent, module)), false)
+  put(artifact, '另一个版本')
+  assert.throws(resolve, /业务制品摘要不符/)
+  rmSync(artifact)
+  assert.throws(resolve, /业务制品缺失/)
 })
 
 function nativeImage(host, arch) {

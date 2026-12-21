@@ -3,6 +3,7 @@ import { delimiter, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { nativeHarnessHome } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
+import { businessArtifacts } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { nativeStandalonePaths, nativeStandaloneProfile } from './standalone/source.mts'
 import { expandUserPath } from '../../../host/hep-context/contracts/paths.ts'
 import { declaredBusinessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
@@ -107,7 +108,16 @@ function environmentNames(item: JsonMap) {
   return { required, optional }
 }
 
-function sourceRoots(item: JsonMap, requireAssets: boolean) {
+function assertNativeSource(candidate: string, assetRoot: string, native: ReturnType<typeof nativeStandalonePaths>, item: JsonMap) {
+  const artifacts = businessArtifacts(candidate, assetRoot)
+  nativeStandaloneProfile(candidate, native, file => artifacts.get(file)?.sourcePath)
+  const guard = item.guard ? [`${native.plugins}/${safeRelativePath(item.guard)}`] : []
+  for (const file of [native.bundlePatch, `${native.presets}/${safeRelativePath(item.preset)}`, ...guard]) {
+    if (!artifacts.has(file) && !realFileBelow(candidate, file)) throw new Error(`missing or unsafe native Harness file: ${file}`)
+  }
+}
+
+function sourceRoots(item: JsonMap, assetRoot: string, requireAssets: boolean) {
   const [agent, variant, revision] = businessSourceIdentity(item.source_id)
   const main = `agents/${agent}`, path = variant ? `${main}/variants/${variant}` : main
   if (item.source_kind !== 'business' || item.agent_id !== agent || (item.variant_id ?? null) !== variant || safeRelativePath(item.source_path ?? path) !== path) {
@@ -122,13 +132,7 @@ function sourceRoots(item: JsonMap, requireAssets: boolean) {
   const repository: string = item.repository_root, candidate = join(repository, root), dsh = join(candidate, home ?? 'dsh')
   const native = home ? nativeStandalonePaths(item.profile, home) : undefined
   if (native) {
-    if (requireAssets) {
-      nativeStandaloneProfile(candidate, native)
-      for (const file of [native.bundlePatch, `${native.presets}/${safeRelativePath(item.preset)}`,
-        ...(item.guard ? [`${native.plugins}/${safeRelativePath(item.guard)}`] : [])]) {
-        if (!realFileBelow(candidate, file)) throw new Error(`missing or unsafe native Harness file: ${file}`)
-      }
-    }
+    if (requireAssets) assertNativeSource(candidate, assetRoot, native, item)
   } else {
     if (requireAssets) assertDirectories(repository, `${root}/dsh`)
     assertSourceFiles(item, dsh, requireAssets)
@@ -138,7 +142,7 @@ function sourceRoots(item: JsonMap, requireAssets: boolean) {
 }
 
 function businessContract(item: JsonMap, repo: string, lockPath: string, requireAssets: boolean, evaluationSource: 'source' | 'current'): JsonMap {
-  const { agent, variant, path, root, repository, candidate, dsh, native } = sourceRoots(item, requireAssets)
+  const { agent, variant, path, root, repository, candidate, dsh, native } = sourceRoots(item, repo, requireAssets)
   if (!['web', 'sdk'].includes(item.profile)) throw new Error('only the DSH web and sdk profiles are supported')
   const { required, optional } = environmentNames(item)
   const preset = (item.preset as string).split('/')
