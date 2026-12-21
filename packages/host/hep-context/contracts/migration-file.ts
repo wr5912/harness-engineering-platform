@@ -3,7 +3,7 @@ import { chmodSync, closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lin
   renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, managerControlGitMasked, requireLayoutIdentity,
-  withPhysicalDirectory, workspaceDirectoryLayout } from './directory-layout.ts'
+  requirePlatformLayout, withPhysicalDirectory, workspaceDirectoryLayout } from './directory-layout.ts'
 import { createWorkspaceOperation, isHepLabRoot, sameDirectoryMount } from './paths.ts'
 import { allocateCommandScratch } from './temporary-gc.ts'
 
@@ -23,8 +23,10 @@ function workspaceForOwner(owner: string) {
   const marked = lstatSync(join(root, 'manager-workspace/.manager-workspace'), { throwIfNoEntry: false })
   const installed = lstatSync(join(root, program, '.hep/state/installation.json'), { throwIfNoEntry: false })
   const git = lstatSync(join(root, '.git'), { throwIfNoEntry: false })
-  if ((git && isHepLabRoot(root)) || marked && (installed || git || managerControlGitMasked(root))) {
+  const sourceWorkspace = git && isHepLabRoot(root)
+  if (sourceWorkspace || marked && (installed || git || managerControlGitMasked(root))) {
     if (owner === root || Object.values(workspaceDirectoryLayout(root).repositories).some(path => join(root, path) === owner)) return root
+    if (sourceWorkspace) return requirePlatformLayout(join(root, program), owner)
   }
 }
 

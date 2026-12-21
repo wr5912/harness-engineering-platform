@@ -1,8 +1,8 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
-import { contract as directoryContract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
-import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { allocatePublicationScratch, ensurePublicationParent, withPublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
+import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
-import { createWorkspaceOperation, isHepLabRoot, sameDirectoryMount, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
+import { sameDirectoryMount, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { preparedBuildNpm } from './build/build-npm.mts'
 import { businessSource, runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
@@ -15,7 +15,6 @@ import { bundlePaths } from './bundle-layout.mts'
 import { agentCommand } from './agent/process.mts'
 import { businessArtifactObject, inspectBusinessArtifact, readBusinessArtifactLocks, type LockedBusinessArtifact } from './agent/artifact-groups.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
-import { allocateCommandScratch } from './layout/temporary-gc.mts'
 import { inspectWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 
 const localReceipt = { schemaVersion: 2, node: process.version, platform: process.platform, arch: process.arch }
@@ -169,6 +168,25 @@ function copyEntry(source: string, target: string, entry: FileEntry, sourceFile 
   if (sha256File(destination) !== entry.sha256) throw new Error(`业务插件构建文件在复制期间变化：${entry.path}`)
 }
 
+function buildStaging(scratch: string, target: string): string {
+  if (!sameDirectoryMount(scratch, dirname(target))) throw new Error('业务构建产物与数据仓 .tmp 须在同一文件系统')
+  const staging = join(scratch, 'build')
+  mkdirSync(staging, { mode: 0o700 })
+  return staging
+}
+
+function publishInstalledBuild(dataRoot: string, target: string, { build, commit, files, from, mode = 0o700 }: {
+  build: BusinessBuild; commit: string; files: FileEntry[]; from: string; mode?: number
+}) {
+  ensurePublicationParent(target, dataRoot)
+  withPublicationScratch(dataRoot, scratch => {
+    const staging = buildStaging(scratch, target)
+    for (const entry of files) copyEntry(from, join(staging, 'files'), entry)
+    chmodSync(staging, mode)
+    publishBuild(target, staging, build, commit, installedReceipt)
+  })
+}
+
 function lockedBuildInput(dataRoot: string, lock: LockedBusinessArtifact) {
   if (inspectBusinessArtifact(lock.inline, lock)) return lock.inline
   const source = businessArtifactObject(dataRoot, lock)
@@ -198,16 +216,11 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   if (cachedFiles(installedBuildPath(dataRoot, build, commit), build, commit, installedReceipt)) return
   const target = cachePath(dataRoot, build, commit)
   if (cachedFiles(target, build, commit, localReceipt)) return
-  mkdirSync(dirname(target), { recursive: true })
-  const workspace = resolve(dataRoot, '../..')
-  const scratch = isHepLabRoot(workspace)
-    ? allocateCommandScratch(requirePlatformLayout(join(workspace, directoryContract.repositories.program), dataRoot), dataRoot)
-    : undefined
-  const temporary = scratch ? join(scratch.path, 'build') : createWorkspaceOperation(dataRoot, 'business-build', dirname(target))
-  const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
+  ensurePublicationParent(target, dataRoot)
+  const scratch = allocatePublicationScratch(dataRoot)
   try {
-    mkdirSync(temporary, { recursive: true, mode: 0o700 })
-    if (!sameDirectoryMount(temporary, dirname(target))) throw new Error('业务构建产物与数据仓 .tmp 须在同一文件系统')
+    const temporary = buildStaging(scratch.path, target)
+    const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
     for (const entry of build.inputs) {
       const lock = build.lockedInputs.get(entry.path)
       copyEntry(build.root, source, entry, lock && lockedBuildInput(dataRoot, lock))
@@ -230,10 +243,7 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
     }
     hooks.signal?.throwIfAborted()
     publishBuild(target, staged, build, commit, localReceipt)
-  } finally {
-    try { rmSync(temporary, { recursive: true, force: true }) }
-    finally { scratch?.close() }
-  }
+  } finally { scratch.close() }
 }
 
 function businessGitHead(repository: string): string {
@@ -399,12 +409,7 @@ export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string,
     const { directory, files } = readPreparedBuild(dataRoot, build, frozen)
     if (!files) throw new Error(`固定变体的业务插件构建产物尚未准备：${build.directory}`)
     const target = dataPath(mediaRoot, `${variantBuildMediaDirectory}/${buildKey(build, frozen, installedReceipt)}`)
-    mkdirSync(dirname(target), { recursive: true })
-    const staging = createWorkspaceOperation(dataRoot, 'business-build-pack', dirname(target))
-    try {
-      for (const entry of files) copyEntry(dataPath(directory, 'files'), join(staging, 'files'), entry)
-      publishBuild(target, staging, build, frozen, installedReceipt)
-    } finally { rmSync(staging, { recursive: true, force: true }) }
+    publishInstalledBuild(dataRoot, target, { build, commit: frozen, files, from: dataPath(directory, 'files') })
   }
 }
 
@@ -452,13 +457,7 @@ export function restoreWorkspaceBusinessOutputs(dataRoot: string, commit: string
       if (verifyEntries(dataPath(target, 'files'), files).length) throw new Error(`同一业务插件构建身份出现不同输出：${build.directory}`)
       return
     }
-    mkdirSync(dirname(target), { recursive: true })
-    const staging = createWorkspaceOperation(dataRoot, 'business-build-install', dirname(target))
-    try {
-      for (const entry of files) copyEntry(from, join(staging, 'files'), entry)
-      chmodSync(staging, 0o755)
-      publishBuild(target, staging, build, fixed, installedReceipt)
-    } finally { rmSync(staging, { recursive: true, force: true }) }
+    publishInstalledBuild(dataRoot, target, { build, commit: fixed, files, from, mode: 0o755 })
   }
   const groups = new Set(existsSync(outputs.variantMedia) ? readdirSync(outputs.variantMedia) : [])
   const frozen = repository ? [...variantBuilds(dataRoot, repository, repository, commit)].map(({ build, commit }) => {

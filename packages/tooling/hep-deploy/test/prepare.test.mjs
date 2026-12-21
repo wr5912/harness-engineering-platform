@@ -17,8 +17,9 @@ import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
 import { packWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { managerProfileAssets, managerProfileProject, managerSkillAssets, managerSkillProject } from '../program-dependencies.mts'
-import { inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
+import { cleanTmp, inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
 import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
+import { contract, temporaryGcRulesFor } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 test('预制业务制品核对实际介质输入，完整准备复用已安装回执并忽略无 Harness 的插件', async t => {
   const f = fixture(t), packagePath = 'agents/alpha/dsh/managed/weather/package.json'
@@ -153,13 +154,15 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
   assert.throws(() => verifyWorkspaceBusinessOutputs(media, manifest), /业务制品摘要不符/)
 })
 
-test('五仓业务构建使用数据仓的命令租约，成功与失败后均清理暂存', async t => {
+async function assertBusinessBuildLease(t, layoutVersion) {
   const root = mkdtempSync(join(tmpdir(), 'hep-business-build-lease-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { dataRoot } = createGitWorkspaceFixture(root)
+  const { dataRoot: legacyData } = createGitWorkspaceFixture(root)
+  const dataRoot = layoutVersion === contract.splitWorkspace.version ? join(root, contract.splitWorkspace.data) : legacyData
+  if (dataRoot !== legacyData) renameSync(legacyData, dataRoot)
   write(join(root, 'tools/hep-lab'), '#!/bin/sh\n', 0o755)
-  write(join(root, '.hep/sources.json'), '{}')
-  const business = join(root, 'manager-workspace/business-agents')
+  write(join(root, '.hep/sources.json'), JSON.stringify({ directory_layout_version: layoutVersion }))
+  const business = join(root, contract.repositories.business)
   const agent = join(business, 'agents/weather-fixture')
   const plugin = join(agent, 'dsh-home/profiles/web/harness-bundle/plugins/weather')
   const pkg = { name: 'hep-weather-fixture', version: '1.0.0' }
@@ -171,7 +174,6 @@ test('五仓业务构建使用数据仓的命令租约，成功与失败后均�
   const build = join(plugin, 'build.mjs')
   write(build, `
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 assert.equal(process.env.TMPDIR, process.env.TMP)
 assert.equal(process.env.TMPDIR, process.env.TEMP)
@@ -200,6 +202,32 @@ writeFileSync('lib/client.js', 'export default "晴"')
   assert.notEqual(leases[0], leases[1])
   assert.deepEqual(readdirSync(work), [])
   for (const path of leases) assert.equal(inspectTemporaryRegistration(root, relative(root, path)), undefined)
+
+  const source = new URL('../business-build.mts', import.meta.url).href
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+const [source, data] = process.argv.slice(1)
+const { preparePlatformBusinessBuilds } = await import(source)
+await preparePlatformBusinessBuilds(data, { onProgress() { process.kill(process.pid, 'SIGKILL') } },
+  { offline: true, workingTree: true })
+`, source, dataRoot], { timeout: 30_000, encoding: 'utf8' })
+  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr)
+  const [id, ...remaining] = readdirSync(work)
+  assert.deepEqual(remaining, [])
+  const key = relative(root, join(work, id))
+  const receipt = inspectTemporaryRegistration(root, key)
+  assert.equal(receipt.state, 'active')
+  assert.equal(receipt.command.running, false)
+  const gc = now => cleanTmp(root, { now, apply: true, automatic: true, inspectOccupancy: () => () => false })
+  const now = Date.now(), rule = temporaryGcRulesFor(root, 'workspace').find(rule => rule.matches(key))
+  assert.equal(gc(now).skipReasons[key], 'command_finished')
+  assert.equal(inspectTemporaryRegistration(root, key).state, 'terminal')
+  assert.deepEqual(gc(now + (rule.retentionDays + 1) * 86_400_000).removed, [key])
+  assert.deepEqual(readdirSync(work), [])
+}
+
+test('五仓业务构建使用数据仓的命令租约，成功与失败后均清理暂存', async t => {
+  await t.test('嵌套数据根', child => assertBusinessBuildLease(child, contract.schemaVersion))
+  await t.test('分离数据根', child => assertBusinessBuildLease(child, contract.splitWorkspace.version))
 })
 
 test('平台资源镜像更新保留知识原始index与正文，新资源提交后现有知识消费者仍离线复用', async t => {
