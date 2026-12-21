@@ -79,7 +79,19 @@ browserTest('已有工作区完成状态检查后自动预览，确认后创建�
   assert.equal(await page.locator('#apply').isEnabled(), true)
   await screenshot(page, 'bootstrap-existing-preview.png')
   assert.equal('account' in fx.requests.find(request => request.url.endsWith('/preview')).data, false)
-  await page.click('#refresh')
+  const statusRequested = Promise.withResolvers()
+  const resumeStatus = Promise.withResolvers()
+  await page.route('**/bootstrap/status', async route => {
+    statusRequested.resolve()
+    await resumeStatus.promise
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await page.click('#refresh')
+    await statusRequested.promise
+    assert.equal(await page.locator('#apply').isDisabled(), true)
+    assert.equal(await page.locator('#plan').isHidden(), true)
+  } finally { resumeStatus.resolve() }
   await page.waitForFunction(() => !document.querySelector('#plan').hidden && !document.querySelector('#apply').disabled)
   await page.click('#apply')
   await entered(page)

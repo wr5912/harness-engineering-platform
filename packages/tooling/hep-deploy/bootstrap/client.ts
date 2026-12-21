@@ -168,7 +168,7 @@ function bootstrapClient() {
       await refresh(); controls()
     }
   })
-  get<HTMLButtonElement>('refresh').addEventListener('click', () => { void refresh(true) })
+  get<HTMLButtonElement>('refresh').addEventListener('click', () => { invalidate(); void refresh(true) })
   controls(); void refresh(true)
 }
 
