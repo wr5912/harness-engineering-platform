@@ -75,6 +75,13 @@ async function platformProxy(t, { applyPlatform, createPlatformContext }, observ
   return `http://127.0.0.1:${server.address().port}/hep/`
 }
 
+function assertPublicationDirectories(root) {
+  assert.deepEqual(readdirSync(root).sort(), ['.hep', '.tmp', 'config'])
+  assert.deepEqual(readdirSync(join(root, '.tmp')).sort(), ['work'])
+  assert.deepEqual(readdirSync(join(root, '.tmp/work')), [], '配置发布后应清除暂存文件')
+  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances', 'mcp'])
+}
+
 test('业务仅投影声明重叠连接，地址更新保留组身份并使用当前目标', async t => {
   const root = mkdtempSync(join(tmpdir(), 'business-mcp-overlay-'))
   const previousRoot = process.env.HARNESS_ASSET_ROOT
@@ -202,8 +209,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.equal(restarted.platformMcp.servers.get()[0].enabled, false, '业务实例重启时缺少同 ID 平台服务仍须停用')
   assert.equal(restarted.platformMcp.servers.get()[0].specUrl, undefined)
   assert.equal(restarted.platformMcp.servers.get()[1].url, businessRuntime.groupUrl('candidate-only'), '重启仍使用当前平台入口')
-  assert.deepEqual(readdirSync(root).sort(), ['.hep', 'config'])
-  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances', 'mcp'])
+  assertPublicationDirectories(root)
 })
 
 test('平台保存连接后结算失效在途调用，旧和新业务 Session 的下一次调用使用当前目标', async t => {
@@ -402,8 +408,7 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   const third = await newSession('session-C')
   for (let i = 0; i < 300 && ctx.tools.get(name, third); i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(ctx.tools.get(name, third), undefined, '停用后的新 Session 不得装载工具')
-  assert.deepEqual(readdirSync(root).sort(), ['.hep', 'config'], '业务读取根仅含真实挂载输入')
-  assert.deepEqual(readdirSync(join(root, '.hep/state')).sort(), ['instances', 'mcp'])
+  assertPublicationDirectories(root)
   assert.equal(JSON.parse(readFileSync(join(root, '.hep/state/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
 })
 
@@ -626,7 +631,7 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
   const saved = JSON.parse(readFileSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'), 'utf8'))
   const savedGroup = saved.groups.find(group => group.id === selected.id)
   const member = savedGroup.members.find(row => row.serverId === 'ai-soc-master'), source = saved.servers.find(server => server.id === member.serverId)
-  const compositionNames = ['discover_assets', 'get_composition_run', 'get_composition_artifact']
+  const compositionNames = ['discover_assets']
   assert.deepEqual(savedGroup.members.find(row => row.serverId === 'platform-compositions')?.names, compositionNames)
   assert.equal(member.serverId, 'ai-soc-master')
   assert.ok(writes.every(operation => member.names.includes(operation)))
@@ -884,7 +889,7 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
     await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, hidden, { body: { autoAdopt: false } }, undefined, exec('unselected')), /不属于当前 MCP 范围/)
     assert.equal(calls.length, before, '未选工具在本地范围边界拒绝，不向上游派发')
   })
-  await t.test('正式种子在具名发布后拒绝旧目标和缺少模板的任务读取', async () => {
+  await t.test('具名发布保留任务读取和长 ID，旧目标与未选任务接口仍拒绝', async () => {
     const published = savedGroup.members.map(row => row.serverId === member.serverId
       ? { ...row, names: [...new Set([...row.names, ...reads])], resourceTemplates: [] } : row)
     const store = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
@@ -907,9 +912,8 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
     const server = candidate.servers.find(entry => entry.id === selected.id)
     assert.ok(reads.every(operation => server?.tools.names.includes(operation)))
     const before = calls.length
-    await assert.rejects(backend.resource(taskId, exec('named-task'), reads[0]), /ASSET_GROUP_BINDING_NOT_UNIQUE/)
-    await assert.rejects(backend.resource(taskId, exec('named-scope'), reads[1]), /ASSET_GROUP_BINDING_NOT_UNIQUE/)
-    assert.equal(calls.length, before)
+    assert.equal((await backend.resource(taskId, exec('named-task'), reads[0])).taskId, taskId)
+    assert.equal((await backend.resource(taskId, exec('named-scope'), reads[1])).taskId, taskId)
     const asset = await context.mcpSessionManager.callGroupTool(selected.id, 2, reads[2], { assetId: 9106 },
       directory._meta, exec('named-asset'))
     const page = await context.mcpSessionManager.callGroupTool(selected.id, 2, reads[3], { pageNum: 1, pageSize: 10 },
@@ -917,7 +921,18 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
     assert.notEqual(asset.isError, true)
     assert.notEqual(page.isError, true)
     assert.deepEqual(calls.slice(before).map(call => [call.method, call.path]), [
+      ['GET', `/soc/discovery/tasks/${taskId}`], ['GET', `/soc/discovery/tasks/${taskId}/scope`],
       ['GET', '/soc/asset/9106'], ['GET', '/soc/asset/list?pageNum=1&pageSize=10'],
     ])
+
+    const taskOperations = reads.slice(0, 2)
+    const restricted = published.map(row => row.serverId === member.serverId
+      ? { ...row, names: row.names.filter(name => !taskOperations.includes(name)) } : row)
+    store.mutate([{ op: 'set', path: ['groups', '0', 'members'], value: restricted }], store.view().revision)
+    const beforeDenied = calls.length
+    for (const operation of taskOperations) {
+      await assert.rejects(backend.resource(taskId, exec(`unselected-${operation}`), operation), /ASSET_GROUP_BINDING_NOT_UNIQUE/)
+    }
+    assert.equal(calls.length, beforeDenied, '未选任务读取不得派发到上游')
   })
 })
