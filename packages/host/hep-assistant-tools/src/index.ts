@@ -29,6 +29,7 @@ export async function apply(ctx: Context) {
   const assistant = createAssistant(assetRoot, modules.dispatch, {
     authenticatedUser,
     canReadExistingManagementHistory,
+    recordAudit: event => modules.recordAudit(event),
     computeVariants: (peer, signal, authorizeRecovery) => computeVariants?.forManagement(peer, signal, authorizeRecovery),
     controller: services.sessionController,
     observeSession: (id, signal) => services.sessionQuery.observeSession(id, { signal, projectionMode: 'none' }),

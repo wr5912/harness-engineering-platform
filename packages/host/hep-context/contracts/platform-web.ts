@@ -6,6 +6,9 @@ import type { PlatformDomain } from './platform-rpc.ts'
 
 export type PlatformRoute = 'agents' | 'assistant' | 'control' | 'database' | 'delivery' | 'sdk' | 'engineering' | 'computeVariants' | 'evaluation' | 'feedback' | 'instances' | 'mcp' | 'models'
 
+export type PlatformAuditEvent = { actor: string; action: string; objectKind: string; objectId: string; outcome: string;
+  detail?: Record<string, string | number | boolean | readonly string[] | null> }
+
 export interface PlatformModules {
   assetRoot: string
   startup: PlatformStartup
@@ -14,6 +17,7 @@ export interface PlatformModules {
   register(ctx: Context, route: PlatformRoute, handler: ConnectionRpcHandler): void
   snapshot(): ModuleStatus[]
   degraded(id: PlatformModuleId, reason: string): void
+  recordAudit(event: PlatformAuditEvent): Promise<void>
 }
 
 export type AuthorizeManagementTool = <T>(sessionId: string, signal: AbortSignal | undefined,

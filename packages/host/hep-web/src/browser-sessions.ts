@@ -6,6 +6,7 @@ import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-api-settings-controller'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import type { PlatformAccountRole } from '@harness-engineering-platform/hep-context/platform-accounts'
 import { administratorsAt, administratorSubject } from './account.ts'
 
 const KEY = credentialKey('harness-platform', 'browser-sessions')
@@ -14,7 +15,7 @@ export const MAX_AGE = 30 * 24 * 60 * 60
 const BROWSER_GRANT_MS = 3 * 60_000
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 interface Session { digest: string; authority: string; expires: number }
-interface Administrator { fingerprint: string; subject: string; primary: boolean }
+interface Administrator { fingerprint: string; subject: string; primary: boolean; role: PlatformAccountRole }
 interface AccountSession extends Session { account: Administrator }
 interface BrowserSession extends AccountSession { parent: string; timer: NodeJS.Timeout }
 interface AccountSessions { account: string; sessions: Session[] }
@@ -44,8 +45,9 @@ function stored(record: CredentialRecord | undefined): Map<string, Session[]> {
 }
 
 function createCredentialSessions(ctx: Context, assetRoot: string) {
-  const accounts = new Map(administratorsAt(assetRoot).map(({ username, password }, index) => [username, {
-    fingerprint: hash(JSON.stringify([username, password])), subject: administratorSubject(username), primary: index === 0,
+  const accounts = new Map(administratorsAt(assetRoot).map(({ username, password, role = 'admin' }, index) => [username, {
+    fingerprint: hash(JSON.stringify(role === 'admin' ? [username, password] : [username, password, role])),
+    subject: administratorSubject(username), primary: index === 0, role,
   }]))
   const revoked = new Set<string>()
   let sessions = new Map<string, AccountSession>()
@@ -78,7 +80,7 @@ function createCredentialSessions(ctx: Context, assetRoot: string) {
     clear: () => sessions.clear(),
     authenticate(username: string | null, password: string | null) {
       const account = accounts.get(username ?? '')
-      const valid = timingSafeEqual(Buffer.from(hash(JSON.stringify([username, password])), 'hex'),
+      const valid = timingSafeEqual(Buffer.from(hash(JSON.stringify(account?.role === 'superadmin' ? [username, password, account.role] : [username, password])), 'hex'),
         Buffer.from(account?.fingerprint ?? '0'.repeat(64), 'hex'))
       return valid ? account : undefined
     },
@@ -134,7 +136,8 @@ function createBrowserPeers(ctx: Context, credentials: ReturnType<typeof createC
     registerAuthenticatedUser(peer, () => ready() ? activeSession(digest)?.account.subject : undefined,
       directLogin ? { issueBrowserGrant: target => issueBrowser(digest, name, target),
         readExistingManagementHistory: activeSession(digest)?.account.primary === true,
-        primaryAdministrator: activeSession(digest)?.account.primary === true } : undefined)
+        primaryAdministrator: activeSession(digest)?.account.primary === true,
+        platformRole: activeSession(digest)?.account.role } : undefined)
     authenticatedPeers.set(digest, peer)
     return peer
   }

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { authenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import { authenticatedPlatformRole, authenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { parsePlatformAdministrators } from '@harness-engineering-platform/hep-context/platform-accounts'
 
@@ -20,5 +20,5 @@ export function administratorSubject(username: string) {
 export function currentAccount(peer: Parameters<typeof authenticatedUser>[0]) {
   const subject = authenticatedUser(peer)
   const username = subject?.startsWith(subjectPrefix) ? subject.slice(subjectPrefix.length) : undefined
-  return username ? { username } : undefined
+  return username ? { username, role: authenticatedPlatformRole(peer) ?? 'admin' } : undefined
 }

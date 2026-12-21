@@ -1,10 +1,13 @@
-type Administrator = { username: string; password: string }
+export type PlatformAccountRole = 'superadmin' | 'admin' | 'member'
+
+type Administrator = { username: string; password: string; role?: Exclude<PlatformAccountRole, 'member'> }
 
 function validAdministrator(value: unknown): value is Administrator {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const { username, password } = value as Partial<Administrator>
+  const { username, password, role } = value as Partial<Administrator>
   return typeof username === 'string' && Boolean(username.trim()) && username.length <= 256
     && typeof password === 'string' && Boolean(password) && password.length <= 1024
+    && (role === undefined || role === 'admin' || role === 'superadmin')
 }
 
 /** 管理员名单随可信部署配置保管。首项用于本地启动与无人值守验收。 */

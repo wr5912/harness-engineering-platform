@@ -46,8 +46,8 @@ test('当前账号查询以已认证 Peer 回读身份，撤销后立即拒绝',
   const first = { signal: lifetime.signal }, second = { signal }
   registerAuthenticatedUser(first, () => 'platform-account:primary')
   registerAuthenticatedUser(second, () => 'platform-account:second-admin')
-  assert.deepEqual(await handler('auth/current', {}, signal, first), { ok: true, value: { username: 'primary' } })
-  assert.deepEqual(await handler('auth/current', {}, signal, second), { ok: true, value: { username: 'second-admin' } })
+  assert.deepEqual(await handler('auth/current', {}, signal, first), { ok: true, value: { username: 'primary', role: 'admin' } })
+  assert.deepEqual(await handler('auth/current', {}, signal, second), { ok: true, value: { username: 'second-admin', role: 'admin' } })
   assert.equal((await handler('auth/current', { username: 'primary' }, signal, second)).error.code, 'invalid_request')
   assert.equal((await handler('auth/current', {}, signal, { signal })).error.code, 'forbidden')
   lifetime.abort()

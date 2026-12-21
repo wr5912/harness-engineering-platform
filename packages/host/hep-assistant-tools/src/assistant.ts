@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { assistantWorkspaceScope, managementCwdCanWrite, programRoot, requireWritableManagementCwd, workspaceIdentity, workspaceOwnsCwd,
-  workspaceOwnsManagementCwd } from '@harness-engineering-platform/hep-context/workspace'
+import { assistantWorkspaceScope, programRoot, requireWritableManagementCwd, workspaceIdentity, workspaceOwnsCwd } from '@harness-engineering-platform/hep-context/workspace'
 import { currentRepositorySource, listRepositories, resolveRepository } from './repositories.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -23,7 +22,9 @@ import { assistantProjection, projectionKey, recordType, type AssistantState } f
 import { receiptFailed, redactAssistant, wireValue, modelToolValue } from './assistant-output.ts'
 
 import { createAssistantAuthority, nativePromptWasAccepted, type Peer } from './assistant-authority.ts'
+import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import type { NativeSessionRequest } from './native-session.ts'
+import { createSessionReadAccess } from './session-read-access.ts'
 
 import { AssistantAutomaticSave, automaticWorkflow } from './assistant-automatic-save.ts'
 import { RepositorySynchronization } from './repository-sync.ts'
@@ -37,6 +38,7 @@ const actions = assistantActions
 export interface AssistantServices {
   authenticatedUser?: (peer: Peer) => string | undefined
   canReadExistingManagementHistory?: (peer: Peer) => boolean
+  recordAudit?: (event: PlatformAuditEvent) => Promise<void>
   computeVariants?: (peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal,
     authorizeRecovery: (session: string, writable: boolean) => Promise<void>) => ComputeVariants | undefined
   controller: {
@@ -107,6 +109,7 @@ class Assistant {
   readonly authority: ReturnType<typeof createAssistantAuthority>
   readonly projectionRegistration: Promise<ProjectionHandle<AssistantState>>
   private readonly repositorySync: RepositorySynchronization
+  private readonly sessionReader: ReturnType<typeof createSessionReadAccess>
   private readonly busy = new Set<string>()
   private readonly operationLocks = new Map<string, Promise<unknown>>()
   private readonly automaticSaves = new AssistantAutomaticSave({
@@ -121,6 +124,10 @@ class Assistant {
     this.authority = createAssistantAuthority(services.authenticatedUser ?? (() => undefined))
     this.projectionRegistration = services.projections.register(assistantProjection)
     this.repositorySync = new RepositorySynchronization(root)
+    this.sessionReader = createSessionReadAccess(root, {
+      identify: peer => this.authority.identify(peer), inspect: (id, signal) => this.inspect(id, signal, true),
+      canReadExistingManagementHistory: services.canReadExistingManagementHistory, recordAudit: services.recordAudit,
+    })
   }
 
   private compute(peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal) {
@@ -512,7 +519,10 @@ class Assistant {
   private async handleSessionRequest(endpoint: string, body: MapValue, signal: AbortSignal) {
     const id = String(body.session_id ?? '')
     const { session, state, observedEvents } = await this.inspect(id, signal, true)
-    if (endpoint !== 'status' || !this.sessionReadAccess(session.header.cwd, state)) this.requireSessionOwner(state)
+    const actor = this.authority.current()
+    const read = endpoint === 'status' ? this.sessionReader.authorize(session.header.cwd, state.actor_id, actor) : undefined
+    if (!read) this.requireSessionOwner(state)
+    if (read === 'review') await this.sessionReader.audit(actor.user, 'assistant/status', [id], signal)
     if (endpoint !== 'status') requireWritableManagementCwd(this.root, session.header.cwd)
     switch (endpoint) {
       case 'context': return this.freezeSessionContext(id, body, state)
@@ -785,30 +795,8 @@ class Assistant {
     })
   }
 
-  nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal) {
-    const actor = this.authority.identify(peer)
-    const active = signal ? AbortSignal.any([signal, actor.peer.signal]) : actor.peer.signal
-    active.throwIfAborted()
-    return { signal: active, access: async (id: string) => {
-      try {
-        const { session, state } = await this.inspect(id, active, true)
-        active.throwIfAborted()
-        return this.sessionReadAccess(session.header.cwd, state, this.authority.identify(peer))
-      } catch (error) {
-        active.throwIfAborted()
-        if (error instanceof Error && error.name === 'SessionPersistenceNotFoundError') return undefined
-        if (['session/not-found', 'not_found'].includes((error as { code?: string })?.code ?? '')) return undefined
-        throw error
-      }
-    } }
-  }
-
-  private sessionReadAccess(cwd: string | undefined, state: AssistantState, actor = this.authority.current()): 'owner' | 'history' | undefined {
-    if (state.actor_id) {
-      if (state.actor_id !== actor.user) return
-      return managementCwdCanWrite(this.root, cwd) ? 'owner' : 'history'
-    }
-    if (this.services.canReadExistingManagementHistory?.(actor.peer) === true && workspaceOwnsManagementCwd(this.root, cwd)) return 'history'
+  nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal, action?: string) {
+    return this.sessionReader.scope(peer, signal, action)
   }
 
   async nativeSessionWrite(method: string, request: NativeSessionRequest,

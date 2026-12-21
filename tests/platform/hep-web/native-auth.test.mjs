@@ -89,7 +89,8 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   mkdirSync(join(assetRoot, 'config'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-auth-test' }))
   copyFileSync(new URL('../../support/fixtures/mcp-compositions.json', import.meta.url), join(assetRoot, 'config/mcp-compositions.json'))
-  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'admin', password: 'admin123' }))
+  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'admin', password: 'admin123',
+    additionalAdministrators: [{ username: 'reviewer', password: 'fixture-reviewer-password', role: 'superadmin' }] }))
   const index = join(assetRoot, 'index.html')
   writeFileSync(index, '<html><head></head><body>index</body></html>')
   const originalDist = WebApp.internals.resolveDistIndex
@@ -259,6 +260,13 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.equal((await fetch(base + '/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401)
   const inventory = await request('/harness-platform/inventory', envelope('inventory'), cookie)
   assert.equal((await inventory.json()).result.value.root, assetRoot)
+  const reviewerLogin = await login('username=reviewer&password=fixture-reviewer-password')
+  assert.equal(reviewerLogin.status, 303)
+  const reviewerCookie = reviewerLogin.headers.get('set-cookie').split(';')[0]
+  for (const [session, username, role] of [[cookie, 'admin', 'admin'], [reviewerCookie, 'reviewer', 'superadmin']]) {
+    const account = await request('/harness-platform/auth/current', envelope('auth/current'), session)
+    assert.deepEqual((await account.json()).result.value, { username, role })
+  }
   const events = await fetch(base + '/api/harness-platform/events', { headers: { cookie } })
   assert.equal(events.status, 200)
   assert.match(events.headers.get('content-type'), /^text\/event-stream/)

@@ -8,7 +8,9 @@ import { platformModuleEntries, platformModuleLabels, type ModuleStatus, type Pl
   type PlatformModuleState } from '@harness-engineering-platform/hep-context/module-state'
 import type { PlatformStartup } from '@harness-engineering-platform/hep-context/platform-entry'
 import { BUSINESS_REPOSITORY_RPC, type PlatformDomain } from '@harness-engineering-platform/hep-context/platform-rpc'
-import type { PlatformModules, PlatformRoute } from '@harness-engineering-platform/hep-context/platform-web'
+import type { PlatformAuditEvent, PlatformModules, PlatformRoute } from '@harness-engineering-platform/hep-context/platform-web'
+import { recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
+import { databaseUrlFile } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { createPlatformHandler } from './platform-rpc.ts'
 import { createRepositorySettingsHandler } from './repository-settings.ts'
 
@@ -54,6 +56,12 @@ function withRepositorySettings(assetRoot: string, route: ConnectionRpcHandler, 
   return (endpoint, payload, signal, peer) => endpoint.startsWith(BUSINESS_REPOSITORY_RPC)
     ? repository(endpoint.slice(BUSINESS_REPOSITORY_RPC.length), payload, signal, peer)
     : route(endpoint, payload, signal, peer)
+}
+
+async function recordPlatformAudit(assetRoot: string, event: PlatformAuditEvent) {
+  const connection = databaseUrlFile()
+  if (!connection) throw new Error('缺少平台 PostgreSQL 审计连接')
+  await recordWorkspaceAudit(assetRoot, connection, event)
 }
 
 export function createPlatformModules(ctx: Context, assetRoot: string, startup: PlatformStartup, notify: PlatformModules['notify']): PlatformModules {
@@ -122,6 +130,7 @@ export function createPlatformModules(ctx: Context, assetRoot: string, startup: 
 
   return {
     assetRoot, startup, notify, snapshot,
+    recordAudit: event => recordPlatformAudit(assetRoot, event),
     dispatch: withRepositorySettings(assetRoot, createPlatformHandler(assetRoot, domains, { snapshot }), notify),
     register(owner, route, handler) {
       if (domains[route]) throw new Error(`平台路由已登记：${route}`)

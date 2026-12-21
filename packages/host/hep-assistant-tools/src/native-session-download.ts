@@ -1,8 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Peer } from './assistant-authority.ts'
+import type { ManagementSessionAccess } from './session-read-access.ts'
 
 const routes = ['/api/session.export', '/api/session.markdown']
-type Scope = { signal: AbortSignal; access(sessionId: string): Promise<'owner' | 'history' | undefined> }
+type Scope = { signal: AbortSignal; access(sessionId: string): Promise<ManagementSessionAccess | undefined> }
 
 export function bindNativeSessionDownloads(ctx: Context, sessionScope: (peer: Peer | undefined, signal?: AbortSignal) => Scope) {
   const server = ctx.webServer
@@ -26,7 +27,8 @@ export function bindNativeSessionDownloads(ctx: Context, sessionScope: (peer: Pe
     let scope: Scope
     try {
       scope = sessionScope(admission.peer, lifetime.signal)
-      if (!await scope.access(requested[0]) || scope.signal.aborted) throw new Error('会话未授权')
+      const access = await scope.access(requested[0])
+      if (!access || access === 'review' || scope.signal.aborted) throw new Error('会话未授权导出')
     } catch {
       if (!res.destroyed) { res.writeHead(403, { 'cache-control': 'no-store' }); res.end() }
       return

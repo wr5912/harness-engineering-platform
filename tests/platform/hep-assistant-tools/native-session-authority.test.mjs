@@ -41,7 +41,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   await host.plugin(RemoteAccess)
   await host.plugin(Gateway)
   await mountNativeSessionStorage(host, root)
-  const agents = new Map(), inputs = [], dispatched = []
+  const agents = new Map(), inputs = [], dispatched = [], attachmentReads = [], audit = []
   const list = () => [...agents.keys()].map(sessionId => ({ sessionId }))
 
   class TestSessionController extends SessionController {
@@ -62,6 +62,10 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
           inputs.push({ sessionId: request.sessionId, source })
           return { accepted: true }
         },
+        attachment: async request => {
+          attachmentReads.push(request.sessionId)
+          return { attachment: request.attachment, data: 'AQ==' }
+        },
       }
       this.listState = { list, search: () => ({ items: list(), hasMore: false }) }
       this.historyController = { events: request => ({ owner: request.address.sessionId }) }
@@ -78,7 +82,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   await host.plugin(TestSessionController, {})
   const tools = new Map(), domains = new Map()
   const entered = Promise.withResolvers(), continueDispatch = Promise.withResolvers()
-  let writes = 0
+  let writes = 0, auditReady = true
   host.provide('platformComputeVariants', {
     forManagement: (_peer, signal, authorizeRecovery) => createComputeVariants(assetRoot, { signal, authorizeRecovery }),
   })
@@ -90,6 +94,10 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
       platformWeb: {
         register(_ctx, name, handler) { domains.set(name, handler) },
         notify() {}, degraded() {},
+        async recordAudit(event) {
+          if (!auditReady) throw new Error('审计服务离线')
+          audit.push(event)
+        },
         dispatch: (endpoint, input, signal, peer) => managementRequest(assetRoot, peer, async () => {
           if (endpoint === 'agents/eval/start' && input.agent_id === 'zz-test-task-revocation') {
             entered.resolve(signal)
@@ -113,13 +121,14 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
     })
     return installAssistant(scoped)
   } })
-  function login(user, readExistingManagementHistory = false) {
+  function login(user, { readExistingManagementHistory = false, platformRole } = {}) {
     const lifetime = new AbortController()
     const peer = { id: user, ctx: host, principal: { kind: 'owner' }, signal: lifetime.signal, interactions: 'answer', async dispose() {} }
-    registerAuthenticatedUser(peer, () => user, { readExistingManagementHistory })
+    registerAuthenticatedUser(peer, () => user, { readExistingManagementHistory, platformRole })
     return { peer, lifetime }
   }
-  const author = login('author', true), other = login('other')
+  const author = login('author', { readExistingManagementHistory: true }), other = login('other')
+  const reviewer = login('reviewer', { platformRole: 'superadmin' })
   const call = (peer, method, request) => host.typertGateway.invoke({
     peer, namespace: 'session', method, args: method === 'list' ? { _request: request } : { request },
   })
@@ -154,6 +163,33 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   await assert.rejects(call(other.peer, 'events', { address }), denied)
   await assert.rejects(stream(other.peer, 'follow', { address }), denied)
   assert.deepEqual(await call(author.peer, 'events', { address }), { owner: sessionId })
+  const image = { attachmentId: 'native-session-image', mediaType: 'image/png', bytes: 1, width: 1, height: 1 }
+  const uploaded = createUserMessage({ content: [{ type: 'image', attachment: image }], source: { kind: 'ptc-mode' } })
+  agents.get(sessionId).session.append('user/message', uploaded, { surfaceOp: 'append' })
+  await assert.rejects(call(other.peer, 'attachment', { sessionId: secondId, attachment: image }), denied)
+  await assert.rejects(call(other.peer, 'attachment', { sessionId, attachment: image }), denied)
+  assert.deepEqual(attachmentReads, [])
+  assert.deepEqual(await call(author.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
+  assert.deepEqual(attachmentReads, [sessionId])
+  assert.deepEqual((await call(reviewer.peer, 'list', {})).items, [{ sessionId }, { sessionId: secondId }])
+  assert.deepEqual((await call(reviewer.peer, 'search', { query: 'test' })).items, [{ sessionId }, { sessionId: secondId }])
+  assert.deepEqual(await call(reviewer.peer, 'events', { address }), { owner: sessionId })
+  assert.deepEqual(await call(reviewer.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
+  assert.deepEqual(await stream(reviewer.peer, 'follow', { address, activate: true }), [{ owner: sessionId, activate: false }])
+  await assert.rejects(call(reviewer.peer, 'prompt', request), denied)
+  assert.equal((await domains.get('assistant')('status', { session_id: sessionId }, AbortSignal.timeout(5000), reviewer.peer)).ok, true)
+  assert.deepEqual(audit.map(item => [item.actor, item.action, item.detail.sessionIds]), [
+    ['reviewer', 'session/list', [sessionId, secondId]],
+    ['reviewer', 'session/search', [sessionId, secondId]],
+    ['reviewer', 'session/events', [sessionId]],
+    ['reviewer', 'session/attachment', [sessionId]],
+    ['reviewer', 'session/follow', [sessionId]],
+    ['reviewer', 'assistant/status', [sessionId]],
+  ])
+  auditReady = false
+  await assert.rejects(call(reviewer.peer, 'events', { address }), denied)
+  assert.deepEqual(await call(author.peer, 'events', { address }), { owner: sessionId })
+  auditReady = true
   assert.deepEqual(await stream(author.peer, 'follow', { address }), [{ owner: sessionId }])
   assert.deepEqual(await stream(author.peer, 'control'), [
     { type: 'baseline', value: { projections: { [sessionId]: {} } } },
@@ -259,7 +295,10 @@ test('原生 ZIP 和 Markdown 下载使用与会话查询相同的主体边界',
       ? { kind: 'allow', peer: { actor: request.headers['x-fixture-actor'] } } : { kind: 'deny', status: 401 },
   }
   bindNativeSessionDownloads(ctx, (peer, signal) => ({ signal,
-    async access(sessionId) { return owners.get(sessionId) === peer.actor ? 'owner' : undefined },
+    async access(sessionId) {
+      if (owners.get(sessionId) === peer.actor) return 'owner'
+      if (peer.actor === 'reviewer' && owners.has(sessionId)) return 'review'
+    },
   }))
   const server = createServer((req, res) => {
     void middleware(req, res, () => { calls++; res.end('native fixture') })
@@ -273,6 +312,7 @@ test('原生 ZIP 和 Markdown 下载使用与会话查询相同的主体边界',
   assert.equal(await own.text(), 'native fixture')
   assert.equal(await (await download('/hep/login', '')).text(), 'native fixture')
   assert.equal((await download('/hep/api/session.markdown', '?sessionId=session-two', 'alice')).status, 403)
+  assert.equal((await download('/hep/api/session.export', '?sessionId=session-two', 'reviewer')).status, 403)
   assert.equal((await download('/api/session.export', '?sessionId=session-two')).status, 401)
   assert.equal((await download('/hep/api/session.export', '?sessionId=session-one&sessionId=session-two', 'alice')).status, 400)
   assert.equal(calls, 2)

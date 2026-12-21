@@ -6,6 +6,8 @@
 
 可信部署在运行数据根的 `.hep/state/credentials/admin.json` 指定管理员。顶层 `username` 和 `password` 用于主账号及无人值守验收。`additionalAdministrators` 可登记其他管理员，每项填写独立的 `username` 和 `password`。宿主启动时读取名单。登录会话按账号保存，浏览器授权继承发起登录的账号。主账号可读取尚未登记归属的管理会话历史。
 
+可信部署可为指定负责人声明 `role: "superadmin"`。该角色可在工作区内查阅其他账号的管理助手会话。列表、搜索、详情和附件读取写入 PostgreSQL 审计，审计服务可用后才返回内容。发送消息、接续会话和导出分别检查会话归属。附件读取同时核对原生会话中的实际引用。
+
 智能体 RPC 沿用 `agents/` 路径。资产、工程、算力变体和评测插件各自通过 Cordis 注册对应处理器。相关插件缺席或卸载时，其动作返回 `unavailable`，其他已装载域继续处理请求。
 
 实例列表监听 [H07 路由投影合同](../hep-instances/contracts/route-projection.ts)提供的文件路径。投影被原子替换时，管理站点发出实例刷新通知。

@@ -1,18 +1,15 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import type { Peer } from './assistant-authority.ts'
+import type { SessionScope } from './session-read-access.ts'
 
 type SessionAddress = { kind: 'session'; sessionId: string } | { kind: 'subagent'; parentSessionId: string }
 export type NativeSessionRequest = { sessionId?: string; address?: SessionAddress; requestId?: string;
-  content?: readonly unknown[]; activate?: boolean; cwd?: string }
+  content?: readonly unknown[]; activate?: boolean; cwd?: string; attachment?: { attachmentId: string } }
 type Invocation = { ctx?: { invocation?: { peer?: Peer; request: { namespace: string } } } }
 type Invoke = (signal?: AbortSignal) => unknown
-type SessionScope = {
-  signal: AbortSignal
-  access(sessionId: string): Promise<'owner' | 'history' | undefined>
-}
 type SessionAccess = {
-  nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal): SessionScope
+  nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal, action?: string): SessionScope
   nativeSessionWrite(method: string, request: NativeSessionRequest, signal: AbortSignal | undefined,
     peer: Peer | undefined, invoke: Invoke): Promise<unknown>
 }
@@ -30,9 +27,12 @@ function denied() {
   return Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
 }
 
-async function requireTarget(request: NativeSessionRequest, scope: SessionScope) {
-  const id = sessionTarget(request)
-  const access = id && await scope.access(id)
+async function requireTarget(request: NativeSessionRequest, scope: SessionScope, method?: string) {
+  const attachment = method === 'attachment'
+  const id = attachment ? request.sessionId : sessionTarget(request)
+  const attachmentId = attachment ? request.attachment?.attachmentId : undefined
+  if (attachment && (typeof attachmentId !== 'string' || !attachmentId)) throw denied()
+  const access = id && await scope.access(id, attachmentId)
   if (!access) throw denied()
   return access
 }
@@ -48,11 +48,13 @@ async function scopedItems<T>(items: readonly T[], id: (item: T) => string, scop
 
 async function readSession(method: string, request: NativeSessionRequest, scope: SessionScope, invoke: Invoke) {
   if (method !== 'list' && method !== 'search') {
-    await requireTarget(request, scope)
+    await requireTarget(request, scope, method)
+    await scope.audit()
     return invoke(scope.signal)
   }
   const result = await invoke(scope.signal) as { items: readonly { sessionId: string }[]; hasMore?: boolean }
   const items = await scopedItems(result.items, item => item.sessionId, scope)
+  await scope.audit()
   return { ...result, items, ...(method === 'search' && { hasMore: result.hasMore && items.length === result.items.length }) }
 }
 
@@ -63,8 +65,12 @@ async function* scopedControl(source: AsyncIterable<ControlFrame>, scope: Sessio
     scope.signal.throwIfAborted()
     if (frame.type === 'baseline') {
       const projections = Object.fromEntries(await scopedItems(Object.entries(frame.value.projections), ([id]) => id, scope))
+      await scope.audit()
       yield { ...frame, value: { ...frame.value, projections } }
-    } else if (await scope.access(frame.sessionId)) yield frame
+    } else if (await scope.access(frame.sessionId)) {
+      await scope.audit()
+      yield frame
+    }
   }
 }
 
@@ -85,7 +91,7 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
       return (async () => {
         try {
           if (writes.has(method)) return await authorize.nativeSessionWrite(method, request, signal, invocation.peer, invoke)
-          return await readSession(method, request, authorize.nativeSessionScope(invocation.peer, signal), invoke)
+          return await readSession(method, request, authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`), invoke)
         } catch (error) { remoteFailure(method, error) }
       })()
     }
@@ -97,13 +103,14 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
       if (invocation?.request.namespace !== 'session') { yield* Reflect.apply(original, this, arguments); return }
       try {
         if (method === 'control') {
-          const scope = authorize.nativeSessionScope(invocation.peer, request as AbortSignal)
+          const scope = authorize.nativeSessionScope(invocation.peer, request as AbortSignal, 'session/control')
           yield* scopedControl(Reflect.apply(original, this, [scope.signal]), scope)
           return
         }
-        const scope = authorize.nativeSessionScope(invocation.peer, signal)
+        const scope = authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`)
         const access = await requireTarget(request as NativeSessionRequest, scope)
-        const input = method === 'follow' && access === 'history' ? { ...request, activate: false } : request
+        await scope.audit()
+        const input = method === 'follow' && access !== 'owner' ? { ...request, activate: false } : request
         for await (const frame of Reflect.apply(original, this, [input, scope.signal])) {
           scope.signal.throwIfAborted()
           yield frame
