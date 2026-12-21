@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
@@ -114,9 +114,10 @@ function fixture(t, responder, root, scope = {}) {
   })()
   t.after(dispose)
   const rpc = (action, input, requestSignal = signal, peer = owner) => assistant.handler(action, input, requestSignal, peer)
+  const sessionAccess = (id, peer = owner) => assistant.nativeSessionScope(peer, signal).access(id)
   const openNative = (id, seed = [], parent) => assistant.nativeSessionWrite(parent ? 'fork' : 'create',
-    parent ? { sessionId: parent } : { cwd: root }, signal, owner, async () => {
-      const session = await addSession(id, root, seed, parent)
+    parent ? { sessionId: parent } : { cwd: scope.workspace ?? root }, signal, owner, async () => {
+      const session = await addSession(id, scope.workspace ?? root, seed, parent)
       return { sessionId: session.id }
     })
   const prompt = id => {
@@ -152,7 +153,7 @@ function fixture(t, responder, root, scope = {}) {
   const assembly = id => ctx.systemPrompt.assemble({ agent: { session: sessions.get(id).session } })
   const assemble = async id => (await assembly(id)).sections.filter(item => ['harness-platform/assistant', 'harness-platform/assistant-output'].includes(item.name)).map(item => item.text).filter(Boolean).join('\n')
   return { owner, other, rawExecute, root, home, ctx, sessions, services, tools, calls, peers, prompts, rpc, status, execute, operation, assemble, assembly, addSession, openNative, prompt, dispose,
-    async reload() { await assistant.dispose(); assistant = create() } }
+    sessionAccess, async reload() { await assistant.dispose(); assistant = create() } }
 }
 
 test('测试夹具取消在途工具并等待结算后释放会话和临时目录', async t => {
@@ -1222,6 +1223,41 @@ test('独立工作区固化助手身份、迁移旧 Session 归属且不改写�
   assert.equal(await f.assemble('other'), '')
 })
 
+
+test('迁移后原生 Session 按当前工作目录区分拥有者和历史读取', async t => {
+  const scratch = temporaryDirectory(t, 'assistant-relocated-workspace-')
+  const before = join(scratch, 'before'), after = join(scratch, 'after')
+  const { dataRoot: legacy } = createGitWorkspaceFixture(before)
+  const scope = root => ({ home: join(root, 'platform-manager-dsh-home'), workspace: join(root, 'manager-workspace') })
+  const descriptor = { schemaVersion: 1, id: 'workspace-fixture' }
+  writeFileSync(join(legacy, 'workspace.json'), JSON.stringify(descriptor))
+  const original = fixture(t, undefined, legacy, scope(before))
+  const id = 'archived-manager'
+  await original.openNative(id)
+  await original.prompt(id)
+  const session = original.sessions.get(id).session
+  const cwd = session.header.cwd, history = JSON.parse(JSON.stringify(session.snapshotEvents()))
+  assert.equal(cwd, scope(before).workspace)
+  assert.equal(await original.sessionAccess(id), 'owner')
+  await original.dispose()
+
+  renameSync(before, after)
+  const current = join(after, relative(before, legacy))
+  writeFileSync(join(current, 'workspace.json'), JSON.stringify({ ...descriptor, legacyRoots: [legacy] }))
+  const restored = fixture(t, undefined, current, scope(after))
+  const replayed = await restored.addSession(id, cwd, history)
+  const replayedEvents = JSON.parse(JSON.stringify(replayed.snapshotEvents()))
+  assert.deepEqual(replayedEvents.slice(0, history.length), history)
+  assert.equal((await restored.rpc('status', { session_id: id })).ok, true)
+  assert.equal(await restored.sessionAccess(id), 'history')
+  assert.equal(await restored.sessionAccess(id, restored.other), undefined)
+  await assert.rejects(restored.prompt(id), { code: 'forbidden' })
+  assert.deepEqual(replayed.snapshotEvents(), replayedEvents)
+
+  const next = await restored.rpc('session', { task: '在当前工作区开始新任务' })
+  assert.equal(next.ok, true, JSON.stringify(next))
+  assert.equal(await restored.sessionAccess(next.value.session_id), 'owner')
+})
 
 test('原生新会话和 fork 由认证的用户绑定，每次重载后沿原生输入续作', async t => {
   const f = fixture(t)

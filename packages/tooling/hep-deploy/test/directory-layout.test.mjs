@@ -21,7 +21,7 @@ import { ensurePublicationParent, publishStagedDirectory, publishStagedFile, wit
 import { workspaceScratchDirectory } from '@harness-engineering-platform/hep-context/paths'
 import { writePlatformServiceRecord } from '@harness-engineering-platform/hep-context/platform-entry'
 import { taskFiles } from '@harness-engineering-platform/hep-context/manager-task-files'
-import { assistantWorkspaceScope, managementCwdCanWrite } from '@harness-engineering-platform/hep-context/workspace'
+import { assistantWorkspaceScope, managementCwdCanWrite, workspaceOwnsManagementCwd } from '@harness-engineering-platform/hep-context/workspace'
 import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 import { stageBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
 import { assertFixtureScratchCollected } from '../../../../tests/support/testkit.mts'
@@ -62,6 +62,21 @@ test('五仓校验拒绝缺失的仓库根及指向已有仓库的链接', t => 
   assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_directory'))
 })
 
+test('嵌套布局只允许当前实体工作目录写入，登记的旧目录可读取', t => {
+  const root = workspace(t), previous = workspace(t)
+  const data = join(root, contract.repositories.data), legacy = join(previous, contract.repositories.data)
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [legacy] }))
+  for (const path of [data, dirname(data), join(root, contract.repositories.business)]) {
+    assert.equal(managementCwdCanWrite(data, path), true, path)
+  }
+  for (const path of [legacy, dirname(legacy), join(previous, contract.repositories.business)]) {
+    assert.equal(workspaceOwnsManagementCwd(data, path), true, path)
+    assert.equal(managementCwdCanWrite(data, path), false, path)
+  }
+  assert.equal(managementCwdCanWrite(data, root), false)
+  assert.equal(managementCwdCanWrite(data, undefined), false)
+})
+
 test('分离数据根使用同一份实体路径、任务权限和定期清理规则', t => {
   const root = workspace(t)
   const legacy = join(root, contract.repositories.data), current = join(root, contract.splitWorkspace.data)
@@ -100,6 +115,11 @@ test('分离数据根使用同一份实体路径、任务权限和定期清理�
   assert.throws(() => cleanTmp(root), errorCode('unexpected_data_root'))
   assert.throws(() => allocateTemporaryDirectory(root, contract.repositories.data + '/.tmp/work/test-legacy'),
     errorCode('undeclared_temp_directory'))
+  unlinkSync(legacy)
+  renameSync(business, join(root, 'former-business-agents'))
+  assert.equal(managementCwdCanWrite(current, business), false)
+  symlinkSync(join(root, 'former-business-agents'), business)
+  assert.equal(managementCwdCanWrite(current, business), false)
 })
 
 test('声明两类插件来源后严格检查七个实体仓，单仓声明与缺仓均拒绝', t => {

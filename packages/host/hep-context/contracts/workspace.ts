@@ -143,11 +143,15 @@ function validRepositoryRoles(roles: unknown): boolean {
   })
 }
 
+function isPhysicalDirectory(directory: string): boolean {
+  try {
+    return lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() === true && realpathSync(directory) === directory
+  } catch { return false }
+}
+
 function assertManagerDirectories(dataRoot: string, managerRoot: string, businessRoot: string) {
   for (const directory of [managerRoot, dataRoot, businessRoot]) {
-    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() || realpathSync(directory) !== directory) {
-      throw new Error(`管理助手工作区必须使用真实目录：${directory}`)
-    }
+    if (!isPhysicalDirectory(directory)) throw new Error(`管理助手工作区必须使用真实目录：${directory}`)
   }
   if (dirname(businessRoot) !== managerRoot) throw new Error('业务仓库必须直接位于管理助手工作区中')
 }
@@ -216,8 +220,11 @@ export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceSc
 }
 
 export function managementCwdCanWrite(assetRoot: string, cwd: string | undefined): boolean {
-  const split = splitWorkspaceForData(assetRoot)
-  return !split || cwd === split.manager || cwd === split.business
+  if (!cwd) return false
+  const root = resolve(assetRoot)
+  const split = splitWorkspaceForData(root)
+  const current = split ? [split.manager, split.business] : [root, managerWorkspaceRoot(root), businessAgentsRoot(root)]
+  return current.includes(cwd) && isPhysicalDirectory(cwd)
 }
 
 export function requireWritableManagementCwd(assetRoot: string, cwd: string | undefined) {
