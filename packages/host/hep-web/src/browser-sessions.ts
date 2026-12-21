@@ -1,13 +1,15 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { watch } from 'node:fs'
+import { basename, dirname } from 'node:path'
 import { clearTimeout, setTimeout } from 'node:timers'
 import type { Context } from '@deepseek-ai/cordis'
 import { credentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-api-settings-controller'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
-import type { PlatformAccountRole } from '@harness-engineering-platform/hep-context/platform-accounts'
-import { administratorsAt, administratorSubject } from './account.ts'
+import { registerAuthenticatedUser, type PlatformMemberPrincipal } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import { verifyPlatformPassword } from '@harness-engineering-platform/hep-context/platform-account-store'
+import { loginDirectory, type LoginAccount } from './account.ts'
 
 const KEY = credentialKey('harness-platform', 'browser-sessions')
 export const LEGACY_COOKIE = 'harness_platform_session'
@@ -15,8 +17,7 @@ export const MAX_AGE = 30 * 24 * 60 * 60
 const BROWSER_GRANT_MS = 3 * 60_000
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 interface Session { digest: string; authority: string; expires: number }
-interface Administrator { fingerprint: string; subject: string; primary: boolean; role: PlatformAccountRole }
-interface AccountSession extends Session { account: Administrator }
+interface AccountSession extends Session { account: LoginAccount }
 interface BrowserSession extends AccountSession { parent: string; timer: NodeJS.Timeout }
 interface AccountSessions { account: string; sessions: Session[] }
 interface Sessions extends AccountSessions { version: 1; additional?: AccountSessions[] }
@@ -45,16 +46,15 @@ function stored(record: CredentialRecord | undefined): Map<string, Session[]> {
 }
 
 function createCredentialSessions(ctx: Context, assetRoot: string) {
-  const accounts = new Map(administratorsAt(assetRoot).map(({ username, password, role = 'admin' }, index) => [username, {
-    fingerprint: hash(JSON.stringify(role === 'admin' ? [username, password] : [username, password, role])),
-    subject: administratorSubject(username), primary: index === 0, role,
-  }]))
+  const directory = loginDirectory(assetRoot)
   const revoked = new Set<string>()
   let sessions = new Map<string, AccountSession>()
   let pending = Promise.resolve()
+  let activeVerifications = 0
 
-  function update(mutate: (sessions: Session[], account: Administrator) => Session[] = value => value) {
+  function update(mutate: (sessions: Session[], account: LoginAccount) => Session[] = value => value) {
     const queued = pending.then(async () => {
+      const accounts = directory.accounts()
       const record = await ctx.credentials.modifyRecord(KEY, async current => {
         const previous = stored(current)
         const previousPrimary = previous.keys().next().value
@@ -76,20 +76,37 @@ function createCredentialSessions(ctx: Context, assetRoot: string) {
   }
 
   return {
-    lookup: (digest: string) => revoked.has(digest) ? undefined : sessions.get(digest),
+    file: directory.file,
+    lookup(digest: string) {
+      const session = revoked.has(digest) ? undefined : sessions.get(digest)
+      if (!session) return
+      try {
+        const account = directory.accounts().get(session.account.username)
+        if (account?.fingerprint === session.account.fingerprint) return { ...session, account }
+      } catch { /* 账号文件暂不可读时拒绝继续授权。 */ }
+    },
     clear: () => sessions.clear(),
-    authenticate(username: string | null, password: string | null) {
-      const account = accounts.get(username ?? '')
-      const valid = timingSafeEqual(Buffer.from(hash(JSON.stringify(account?.role === 'superadmin' ? [username, password, account.role] : [username, password])), 'hex'),
-        Buffer.from(account?.fingerprint ?? '0'.repeat(64), 'hex'))
-      return valid ? account : undefined
+    async authenticate(username: string, password: string) {
+      if (activeVerifications >= 4) throw new Error('登录服务繁忙')
+      const account = directory.accounts().get(username)
+      activeVerifications++
+      try {
+        if (await verifyPlatformPassword(password, account) && directory.accounts().get(username)?.fingerprint === account?.fingerprint) return account
+      } finally { activeVerifications-- }
     },
     async remove(digest: string) {
       revoked.add(digest)
       await update(value => value.filter(item => item.digest !== digest))
       revoked.delete(digest)
     },
-    add: (session: Session, selected: Administrator) => update((value, account) => account === selected ? [...value, session] : value),
+    add(session: Session, selected: LoginAccount) {
+      return update((value, account) => account.fingerprint === selected.fingerprint ? [...value, session] : value)
+        .then(() => {
+          if (!sessions.has(session.digest) || directory.accounts().get(selected.username)?.fingerprint !== selected.fingerprint) {
+            throw new Error('账号凭据已更新，请重新登录')
+          }
+        })
+    },
     update,
   }
 }
@@ -118,7 +135,8 @@ function createBrowserPeers(ctx: Context, credentials: ReturnType<typeof createC
   }
   function issueBrowser(digest: string, name: string, target: URL) {
     const login = ready() && credentials.lookup(digest)
-    if (!login || login.expires <= Date.now() || new URL(login.authority).origin !== target.origin) return
+    if (!login || login.account.role === 'operator' || login.account.role === 'member'
+      || login.expires <= Date.now() || new URL(login.authority).origin !== target.origin) return
     const value = randomBytes(32).toString('base64url')
     const key = hash(value)
     const expires = Math.min(login.expires, Date.now() + BROWSER_GRANT_MS)
@@ -131,13 +149,16 @@ function createBrowserPeers(ctx: Context, credentials: ReturnType<typeof createC
   function getPeer(digest: string, name: string) {
     const existing = authenticatedPeers.get(digest)
     if (existing && !existing.signal.aborted) return existing
-    const peer = connection.createPeer({ principal: connection.browserPeer.principal })
+    const account = activeSession(digest)?.account
+    if (!account) return
+    const member: PlatformMemberPrincipal = { kind: 'hep-platform-member', subject: account.subject }
+    const peer = connection.createPeer({ principal: account.role === 'member' ? member : connection.browserPeer.principal })
     const directLogin = !browserSessions.has(digest)
     registerAuthenticatedUser(peer, () => ready() ? activeSession(digest)?.account.subject : undefined,
       directLogin ? { issueBrowserGrant: target => issueBrowser(digest, name, target),
-        readExistingManagementHistory: activeSession(digest)?.account.primary === true,
-        primaryAdministrator: activeSession(digest)?.account.primary === true,
-        platformRole: activeSession(digest)?.account.role } : undefined)
+        readExistingManagementHistory: () => activeSession(digest)?.account.legacyHistory === true,
+        primaryAdministrator: () => activeSession(digest)?.account.primary === true,
+        platformRole: account.role === 'operator' ? undefined : account.role, platformOperator: account.role === 'operator' } : undefined)
     authenticatedPeers.set(digest, peer)
     return peer
   }
@@ -193,11 +214,16 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string) {
   ctx['connection.authentication'].register({
     authenticate(req) {
       const session = active && sessionOf(req)
-      return session ? peers.getPeer(session.digest, cookieName(req)) : undefined
+      return session && (session.account.role !== 'operator' || allowsOperatorRequest(ctx, req)) ? peers.getPeer(session.digest, cookieName(req)) : undefined
     },
   })
+  const watcher = watch(dirname(credentials.file), { persistent: false }, (_event, file) => {
+    if (!file || file === basename(credentials.file)) void peers.prune().catch(() => ctx.logger.warn('无法回收已失效的登录连接'))
+  })
+  watcher.on('error', () => ctx.logger.warn('平台账号文件监听不可用'))
   ctx.effect(() => async () => {
     active = false
+    watcher.close()
     credentials.clear()
     await peers.close()
   })
@@ -207,14 +233,31 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string) {
     ready: () => active,
     activate() { active = true },
     authenticate: credentials.authenticate,
+    async refreshAccounts() {
+      await peers.prune()
+      await credentials.update()
+    },
     async logout(digest: string) {
       if (peers.hasBrowser(digest)) return peers.revokeBrowser(digest)
       await credentials.remove(digest)
       await peers.prune()
     },
-    async add(session: Session, account: Administrator) {
+    async add(session: Session, account: LoginAccount) {
       await credentials.add(session, account)
       await peers.prune()
     },
   }
+}
+
+const operatorEndpoints = [
+  '/api/session/list', '/api/pluginManager/listPlugins', '/api/pluginManager/setPluginEnabled',
+  '/harness-platform/inventory', '/harness-platform/mcp/list', '/harness-platform/mcp/compositionExecution',
+  '/harness-platform/mcp/compositionRun', '/harness-platform/agents/eval/list', '/harness-platform/agents/sdk/list',
+  '/readyz', '/logout',
+]
+
+function allowsOperatorRequest(ctx: Context, req: ConnectionTrustRequest) {
+  if (!req.url || !req.method) return false
+  const path = new URL(req.url, 'http://local.invalid').pathname
+  return operatorEndpoints.some(endpoint => ctx.webServer.publicPath(endpoint) === path)
 }

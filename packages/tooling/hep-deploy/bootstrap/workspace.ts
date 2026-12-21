@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { resolveWorkspaceExtensionEntry, workspaceExtensionPaths, type WorkspaceExtension } from '../extensions/entries.mts'
 import { defaultUserDataRoot, expandUserPath, userHome, workspaceLocalRelativePath, workspaceLocator } from '../../../host/hep-context/contracts/paths.ts'
 import { allocatePublicationScratch, ensurePublicationParent, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
-import { parsePlatformAdministrators } from '../../../host/hep-context/contracts/platform-accounts.ts'
+import { newPlatformAccountFile, readPlatformAccountFile } from '../../../host/hep-context/contracts/platform-account-store.ts'
 import { defaultBusinessAccess } from '../../../host/hep-business-control/contracts/configuration.ts'
 import { businessRepositoryReceipt, prepareBusinessCheckout, previewBusinessRepository, publishBusinessCheckouts,
   type BusinessRepositoryPlan, type BusinessRepositoryRequest, type PreparedBusinessCheckout } from '../../../host/hep-assets/contracts/business-repository.ts'
@@ -15,7 +15,6 @@ import { verifyBusinessCheckout } from './business-repository.ts'
 
 const execute = promisify(execFile)
 export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
-export const defaultAccount = Object.freeze({ username: 'admin', password: 'admin123' })
 export type Check = { id: string; label: string; status: 'ok' | 'missing' | 'invalid'; detail: string }
 export type SetupRequest = { action: 'existing' | 'clone' | 'new'; root: string; repositoryUrl?: string; previewRevision?: string;
   account?: { username: string; password: string }; businessRepository?: BusinessRepositoryRequest; businessPluginRepository?: BusinessRepositoryRequest }
@@ -29,7 +28,7 @@ const mcpManagerFile = 'mcp/manager.json'
 
 function checkAccount(path: string, root: string) {
   readable(path, root)
-  return parsePlatformAdministrators(JSON.parse(readFileSync(path, 'utf8')))
+  return readPlatformAccountFile(root)
 }
 
 function inspectAccountStatus(root: string): Check['status'] {
@@ -103,7 +102,7 @@ export async function inspectWorkspace(rootValue: string) {
   checks.push({ id: 'repository', label: '独立 Git 工作区', status: repository ? 'ok' : 'missing', detail: repository ? root : '目录尚未建立独立 Git 仓库' })
   checks.push(...inspectConfigurations(root))
   const accountStatus = inspectAccountStatus(root)
-  checks.push({ id: 'account', label: '本地平台账号', status: accountStatus, detail: accountStatus === 'ok' ? '已配置，将复用现有账号' : accountStatus === 'invalid' ? '账号文件无效，请先修复；不会覆盖' : '首次初始化使用平台默认账号和密码' })
+  checks.push({ id: 'account', label: '本地平台账号', status: accountStatus, detail: accountStatus === 'ok' ? '已配置，将复用现有账号' : accountStatus === 'invalid' ? '账号文件无效，请先修复；不会覆盖' : '首次初始化后由部署者在本机设置管理员密码' })
   const observed = checks.find(c => c.id === 'workspace.json')?.status === 'ok' ? inspectExtensions(root) : undefined
   if (observed) checks.push(observed.check)
   const normalUrl = checks.find(c => c.id === 'config/sites.json')?.status === 'ok'
@@ -185,9 +184,7 @@ function plannedWorkspaceChanges(action: SetupRequest['action'], state: Awaited<
 
 async function workspacePlan(input: SetupRequest) {
   if (!input || !['existing', 'clone', 'new'].includes(input.action)) throw new Error('请选择已有工作区、克隆仓库或新建工作区')
-  if (input.account !== undefined && (input.account?.username !== defaultAccount.username || input.account?.password !== defaultAccount.password)) {
-    throw new Error('首次初始化统一使用平台默认账号和密码')
-  }
+  if (input.account !== undefined) throw new Error('请通过本机命令初始化平台账号和密码')
   const state = await inspectWorkspace(input.root)
   const { root } = state
   const dataRepository = checkDataSelection(input, root)
@@ -227,7 +224,7 @@ export function initializeLocalAccount(root: string) {
     try { checkAccount(file, root) } catch { throw new Error('本地平台账号文件无效，请先修复；不会覆盖') }
     return
   }
-  writeMissing(root, accountFile, defaultAccount)
+  writeMissing(root, accountFile, newPlatformAccountFile())
 }
 
 async function publishWorkspace(root: string, working: string, repositories: PreparedBusinessCheckout[]) {

@@ -20,7 +20,7 @@ function fixture(t) {
 
 test('共用账号初始化保留有效文件，拒绝损坏内容和指向外部的链接', t => {
   const f = fixture(t), file = join(f.root, '.hep/state/credentials/admin.json')
-  initializeLocalAccount(f.root, f.account)
+  initializeLocalAccount(f.root)
   const original = readFileSync(file, 'utf8')
   initializeLocalAccount(f.root)
   assert.equal(readFileSync(file, 'utf8'), original)
@@ -35,15 +35,17 @@ test('共用账号初始化保留有效文件，拒绝损坏内容和指向外�
   assert.equal(readFileSync(external, 'utf8'), original)
 })
 
-test('首次初始化只使用约定默认账号，拒绝自定义密码，已有账号原样读取', async t => {
+test('新部署由本机初始化独立管理员账号，已有账号原样读取', async t => {
   const f = fixture(t)
   await assert.rejects(() => initializeWorkspace({
     action: 'new', root: f.root, account: { username: 'admin', password: 'custom-fixture-password' },
-  }), /初始化.*默认账号/)
+  }), /本机命令初始化平台账号/)
   assert.equal(existsSync(f.root), false)
   await initializeWorkspace({ action: 'new', root: f.root })
   const file = join(f.root, '.hep/state/credentials/admin.json')
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { username: 'admin', password: 'admin123' })
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts, [
+    { username: 'admin', role: 'admin' }, { username: 'superadmin', role: 'superadmin' },
+  ])
   assert.equal(statSync(file).mode & 0o777, 0o600)
   writeFileSync(file, JSON.stringify(f.account))
   await initializeWorkspace({ action: 'existing', root: f.root })
@@ -72,14 +74,14 @@ test('新工作区预览无写入，初始化保持空业务并可复用账号�
   await assert.rejects(() => initializeWorkspace(request), /不会覆盖/)
   const accountFile = join(f.root, '.hep/state/credentials/admin.json')
   const original = readFileSync(accountFile, 'utf8')
-  await assert.rejects(initializeWorkspace({ action: 'existing', root: f.root, account: { username: 'different', password: 'discard' } }), /初始化.*默认账号/)
+  await assert.rejects(initializeWorkspace({ action: 'existing', root: f.root, account: { username: 'different', password: 'discard' } }), /本机命令初始化平台账号/)
   assert.equal(readFileSync(accountFile, 'utf8'), original)
   const primary = JSON.parse(original)
-  const approved = JSON.stringify({ ...primary, additionalAdministrators: [f.account] })
+  const approved = JSON.stringify({ ...primary, accounts: [...primary.accounts, { username: f.account.username, role: 'admin', legacyPassword: f.account.password }] })
   writeFileSync(accountFile, approved)
   await initializeWorkspace({ action: 'existing', root: f.root })
   assert.equal(readFileSync(accountFile, 'utf8'), approved)
-  const duplicate = JSON.stringify({ ...primary, additionalAdministrators: [primary] })
+  const duplicate = JSON.stringify({ ...primary, accounts: [...primary.accounts, primary.accounts[0]] })
   writeFileSync(accountFile, duplicate)
   assert.equal((await inspectWorkspace(f.root)).ready, false)
   await assert.rejects(initializeWorkspace({ action: 'existing', root: f.root }), /已有文件无效/)
@@ -170,7 +172,8 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   const app = await createBootstrapServer({ root: f.root, host: '127.0.0.1', port: 0, token: 'fixture-once', resultFile, programRoot: '/unused', prepare: async root => { assert.equal(root, f.root); if (++attempts === 1) throw new Error('fixture prepare failure') } })
   t.after(() => app.close())
   const page = await (await fetch(app.url)).text()
-  assert.match(page, /账号 <code>admin<\/code>，密码 <code>admin123<\/code>/)
+  assert.match(page, /account-recover --username admin/)
+  assert.doesNotMatch(page, /admin123|superadmin123/)
   assert.doesNotMatch(page, /<input[^>]+type="password"/)
   assert.equal((await fetch(app.url + 'bootstrap/status')).status, 401)
   const authorized = await fetch(app.url + '?bootstrap=fixture-once', { redirect: 'manual' })
@@ -183,14 +186,16 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   assert.equal(existsSync(f.root), false)
   const custom = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify({ ...input, account: f.account }) })
   assert.equal(custom.status, 400)
-  assert.match((await custom.json()).error, /初始化.*默认账号/)
+  assert.match((await custom.json()).error, /本机命令初始化平台账号/)
   assert.equal(existsSync(f.root), false)
   assert.equal(attempts, 0)
   const failure = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify(input) })
   assert.equal(failure.status, 400)
   assert.equal((await failure.json()).error, 'fixture prepare failure')
   const file = join(f.root, '.hep/state/credentials/admin.json')
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { username: 'admin', password: 'admin123' })
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts, [
+    { username: 'admin', role: 'admin' }, { username: 'superadmin', role: 'superadmin' },
+  ])
   assert.equal(existsSync(resultFile), false)
   const state = await (await fetch(app.url + 'bootstrap/status', { headers: { cookie } })).json()
   assert.equal(state.phase, 'idle')

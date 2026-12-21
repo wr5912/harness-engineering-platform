@@ -106,11 +106,12 @@ async function verifyOnlineWorkspace(prefix: string, dataRoot: string, url: stri
     const state = managedState(dataRoot, prefix)
     if (!state || ![state.url, state.publicUrl].includes(new URL(url).href) || !ownsPort(state.pid, state.host, state.port)) throw new Error('地址未对应当前程序和数据根的受管监听进程')
     const account = JSON.parse(readFileSync(workspaceLocalPath(dataRoot, 'credentials/admin.json'), 'utf8'))
+    const endpoint = account.schemaVersion === 2 ? state.url : url
     const request = { redirect: 'manual' as const, signal: AbortSignal.timeout(10_000) }
-    const login = await fetch(new URL('login', url), { ...request, method: 'POST', headers: { origin: new URL(url).origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: account.username, password: account.password }) })
+    const login = await fetch(new URL('login', endpoint), { ...request, method: 'POST', headers: { origin: new URL(endpoint).origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: account.username, password: account.password }) })
     const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
     if (login.status !== 303 || !cookie) throw new Error('平台密码登录未成功')
-    const response = await fetch(new URL('harness-platform/inventory', url), { ...request, method: 'POST', headers: { origin: new URL(url).origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'deployment-verify', method: 'inventory', payload: {} }) })
+    const response = await fetch(new URL('harness-platform/inventory', endpoint), { ...request, method: 'POST', headers: { origin: new URL(endpoint).origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'deployment-verify', method: 'inventory', payload: {} }) })
     if (response.status !== 200) throw new Error(`清单 RPC 返回 ${response.status}`)
     const inventory = (await response.json() as any)?.result?.value
     const identity = workspaceIdentity(dataRoot)

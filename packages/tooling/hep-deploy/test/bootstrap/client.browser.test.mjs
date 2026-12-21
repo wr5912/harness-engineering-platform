@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { defaultAccount } from '../../bootstrap/workspace.ts'
 import { baseBranch, branch, businessGitFixture, git } from './business-repository.fixture.mjs'
 
 // 浏览器依赖按现有本地验收环境提供；正常源码校验无需安装浏览器。
@@ -110,12 +109,12 @@ browserTest('首次向导分别预览并接入业务仓和可选业务插件仓'
   assert.deepEqual(fx.errors, [])
 })
 
-browserTest('已有工作区完成状态检查后自动预览，确认后创建默认账号', async t => {
+browserTest('已有工作区完成状态检查后自动预览，确认后准备本机账号', async t => {
   const fx = await fixture(t, { existingWorkspace: true }), { page } = fx
   await page.waitForFunction(() => !document.querySelector('#plan').hidden && !document.querySelector('#apply').disabled)
   assert.match(await page.locator('#changes').innerText(), /本地账号文件/)
   await assert.rejects(stat(join(fx.root, '.hep/state/credentials/admin.json')), { code: 'ENOENT' })
-  assert.deepEqual(await page.locator('#account code').allTextContents(), [defaultAccount.username, defaultAccount.password])
+  assert.deepEqual(await page.locator('#account code').allTextContents(), ['admin', 'superadmin', 'dsh-deploy account-recover --username admin', 'dsh-deploy account-recover --username superadmin'])
   assert.equal(await page.locator('#apply').isEnabled(), true)
   await screenshot(page, 'bootstrap-existing-preview.png')
   assert.equal('account' in fx.requests.find(request => request.url.endsWith('/preview')).data, false)
@@ -143,8 +142,8 @@ browserTest('已有工作区完成状态检查后自动预览，确认后创建�
 browserTest('引导页预览、刷新失效和空白工作区进入平台', async t => {
   const fx = await fixture(t), { page } = fx
   assert.equal(await page.locator('input[name=action]').count(), 3)
-  assert.match(await page.locator('#initial-checks').innerText(), /首次初始化使用平台默认账号和密码/)
-  assert.deepEqual(await page.locator('#account code').allTextContents(), [defaultAccount.username, defaultAccount.password])
+  assert.match(await page.locator('#initial-checks').innerText(), /由部署者在本机设置管理员密码/)
+  assert.deepEqual(await page.locator('#account code').allTextContents(), ['admin', 'superadmin', 'dsh-deploy account-recover --username admin', 'dsh-deploy account-recover --username superadmin'])
   assert.equal(await page.locator('#apply').isDisabled(), true)
   await screenshot(page, 'bootstrap-desktop.png')
   await page.setViewportSize({ width: 390, height: 844 })
@@ -170,7 +169,9 @@ browserTest('引导页预览、刷新失效和空白工作区进入平台', asyn
   assert.equal(JSON.parse(await readFile(join(fx.root, 'workspace.json'), 'utf8')).schemaVersion, 1)
   const accountFile = join(fx.root, '.hep/state/credentials/admin.json')
   assert.equal((await stat(accountFile)).mode & 0o777, 0o600)
-  assert.deepEqual(JSON.parse(await readFile(accountFile, 'utf8')), defaultAccount)
+  assert.deepEqual(JSON.parse(await readFile(accountFile, 'utf8')).accounts, [
+    { username: 'admin', role: 'admin' }, { username: 'superadmin', role: 'superadmin' },
+  ])
   assert.ok(fx.requests.every(request => !('account' in request.data)))
   assert.deepEqual(fx.errors, [])
 })

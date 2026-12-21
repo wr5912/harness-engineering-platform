@@ -82,6 +82,7 @@ function validateOptions(command: string, options: Options): void {
     restore: ['from'],
     uninstall: ['prefix', 'data-root', 'backup-dir', 'keep-backups', 'confirm-delete'],
     verify: ['prefix', 'data-root', 'url'],
+    'account-recover': ['program-root', 'data-root', 'username'],
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
     'pack-component': ['component', 'commit', 'environment', 'out', 'program-root', 'data-root'],
     'pack-platform-update': ['release-root', 'signing-key', 'out', 'program-root', 'data-root'],
@@ -803,6 +804,8 @@ const deploymentCommands: Readonly<Record<string, (options: Options, command: st
   'apply-platform-update': activatePlatformUpdateCommand,
   'recover-platform-update': activatePlatformUpdateCommand,
   'platform-update-status': platformUpdateStatusCommand,
+  'account-recover': async options => (await import('./account-recovery.mts')).accountRecoveryCommand(
+    resolve(text(options, 'data-root', defaultAssetRoot())!), text(options, 'username'), resolve(text(options, 'program-root', REPO)!)),
   'update': updateInstallationCommand,
   'lfx-prepare': prepareLfxCommand,
   'relocate': relocateInstallationCommand,

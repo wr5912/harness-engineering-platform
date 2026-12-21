@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { authenticatedPlatformRole } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import type { Peer } from './assistant-authority.ts'
 import type { SessionScope } from './session-read-access.ts'
@@ -17,6 +18,7 @@ type SessionAccess = {
 const writes = new Set(['create', 'prompt', 'cancel', 'updateQueue', 'selectModel', 'rename', 'fork'])
 const query = ['list', 'search', 'attachment', 'page', 'events', 'state', 'wait', 'projections']
 const streams = new Set(['observeEvent', 'observeProjections', 'observeState', 'follow', 'control'])
+const memberReadActions = [...query, ...streams].map(method => `session/${method}`)
 
 function sessionTarget(request: NativeSessionRequest) {
   if (request.address?.kind === 'subagent') return request.address.parentSessionId
@@ -76,6 +78,20 @@ async function* scopedControl(source: AsyncIterable<ControlFrame>, scope: Sessio
 
 export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAccess) {
   const { RemoteError } = await runtimeModule('@deepseek-ai/dsh-typert-protocol')
+  let collectionController: Context['sessionController'] | undefined
+  let membersCanRead = false
+  let refreshMemberAccess: (() => void) | undefined
+  ctx.inject(['sessionController', 'remoteAccess'], child => child.effect(() => {
+    const remote = (child as any).remoteAccess
+    const dispose = remote.registerPolicy('hep-platform-member', {
+      bindings: () => membersCanRead ? [
+        { resource: { kind: 'global' }, role: { name: '平台成员会话查询', resource: 'global', actions: memberReadActions } },
+      ] : [],
+    })
+    collectionController = child.sessionController
+    refreshMemberAccess = () => remote.invalidate()
+    return () => { collectionController = undefined; refreshMemberAccess = undefined; dispose() }
+  }))
   function remoteFailure(method: string, error: unknown): never {
     if ((error as { code?: string })?.code === 'forbidden') {
       throw new RemoteError('remote-access/denied', (error as Error).message, { action: `session/${method}`, reason: 'session-owner-required' })
@@ -85,8 +101,11 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
 
   function unary(method: string, original: Function) {
     return function (this: Invocation, request: NativeSessionRequest, signal?: AbortSignal) {
-      const invoke = (active = signal) => Reflect.apply(original, this, [request, active])
       const invocation = this.ctx?.invocation
+      // 成员查询由当前传输层按持久会话主体过滤，原生列表在可信上下文读取。
+      const memberCollection = (method === 'list' || method === 'search') && authenticatedPlatformRole(invocation?.peer) === 'member'
+      const invoke = (active = signal) => Reflect.apply(original,
+        memberCollection && collectionController ? collectionController : this, [request, active])
       if (invocation?.request.namespace !== 'session') return invoke()
       return (async () => {
         try {
@@ -104,7 +123,8 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
       try {
         if (method === 'control') {
           const scope = authorize.nativeSessionScope(invocation.peer, request as AbortSignal, 'session/control')
-          yield* scopedControl(Reflect.apply(original, this, [scope.signal]), scope)
+          const controller = authenticatedPlatformRole(invocation.peer) === 'member' ? collectionController : this
+          yield* scopedControl(Reflect.apply(original, controller ?? this, [scope.signal]), scope)
           return
         }
         const scope = authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`)
@@ -128,7 +148,11 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
       originals.set(method, Object.getOwnPropertyDescriptor(controller, method))
       Object.defineProperty(controller, method, { configurable: true, value: streams.has(method) ? stream(method, original) : unary(method, original) })
     }
+    membersCanRead = true
+    refreshMemberAccess?.()
     return () => {
+      membersCanRead = false
+      refreshMemberAccess?.()
       for (const [method, descriptor] of originals) {
         if (descriptor) Object.defineProperty(controller, method, descriptor)
         else Reflect.deleteProperty(controller, method)

@@ -58,7 +58,7 @@ function withRepositorySettings(assetRoot: string, route: ConnectionRpcHandler, 
     : route(endpoint, payload, signal, peer)
 }
 
-async function recordPlatformAudit(assetRoot: string, event: PlatformAuditEvent) {
+export async function recordPlatformAudit(assetRoot: string, event: PlatformAuditEvent) {
   const connection = databaseUrlFile()
   if (!connection) throw new Error('缺少平台 PostgreSQL 审计连接')
   await recordWorkspaceAudit(assetRoot, connection, event)

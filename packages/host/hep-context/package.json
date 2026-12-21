@@ -22,6 +22,7 @@
     "./rpc-result": "./contracts/rpc-result.ts",
     "./mcp-group-reference": "./contracts/mcp-group-reference.ts",
     "./platform-accounts": "./contracts/platform-accounts.ts",
+    "./platform-account-store": "./contracts/platform-account-store.ts",
     "./platform-entry": "./contracts/platform-entry.ts",
     "./applied-platform": "./contracts/applied-platform.ts",
     "./workspace": "./contracts/workspace.ts",

@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync, type Dirent
 import { join, resolve } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
+import { authenticatedPlatformRole } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { failure } from '@harness-engineering-platform/hep-context/rpc-result'
 import { readBusinessAssetContract, readBusinessManifest } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { businessAgentsRoot, managementSessionRoots, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
@@ -110,6 +111,45 @@ export function createInventoryHandler(assetRoot: string): ConnectionRpcHandler 
   }
 }
 
+function currentAccountReply(payload: unknown, peer: Parameters<ConnectionRpcHandler>[3]) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) return failure('invalid_request', '当前账号查询不接受参数')
+  const account = currentAccount(peer)
+  return account ? { ok: true as const, value: account } : failure('forbidden', '当前账号查询要求已认证的登录身份')
+}
+
+function observeAgentDetail(endpoint: string, payload: unknown) {
+  return endpoint === 'agents/detail'
+    && !(payload !== null && typeof payload === 'object' && 'include_instances' in payload && payload.include_instances === false)
+}
+
+function setInstanceObservation(value: unknown, instances: Awaited<ReturnType<ConnectionRpcHandler>>) {
+  const detail = value as { agent: { id: string }; experiment: { id: string }; loaded_instance: unknown }
+  if (!instances.ok) {
+    detail.loaded_instance = { status: 'unknown', reason: instances.error.message }
+    return
+  }
+  const observed = (instances.value as { instances: { agent_id?: string; source_id: string }[] }).instances
+  detail.loaded_instance = { status: 'observed',
+    instances: observed.filter(instance => instance.source_id === `experiment:${detail.experiment.id}`),
+    agent_instances: observed.filter(instance => instance.agent_id === detail.agent.id),
+    note: '实例与只读挂载来自 Docker 观察；具体能力是否生效仍需相应 Session/Run 证据。' }
+}
+
+function domainAction(endpoint: string): { route: PlatformRoute; action: string } | undefined {
+  const prefix = DOMAIN_PREFIXES.find(value => endpoint.startsWith(value))
+  if (!prefix) return
+  const action = endpoint.slice(prefix.length)
+  if (prefix === 'agents/') {
+    if (action.startsWith('sdk/')) return { route: 'sdk', action: action.slice(4) }
+    if (action.startsWith('deployment/')) return { route: 'delivery', action: action.slice(11) }
+    if (action.startsWith('feedback/')) return { route: 'feedback', action }
+    if (isEvaluationAction(action)) return { route: 'evaluation', action }
+    return { route: agentManagementRoute(action), action }
+  }
+  if (prefix === 'mcp/' && action.startsWith('control/')) return { route: 'control', action }
+  return { route: prefix.slice(0, -1) as PlatformRoute, action }
+}
+
 export function createPlatformHandler(assetRoot: string, domains: Partial<Record<PlatformRoute, ConnectionRpcHandler>>, modules?: Pick<PlatformModules, 'snapshot'>): ConnectionRpcHandler {
   const readInventory = createInventoryHandler(assetRoot)
   const unavailable = (route: PlatformRoute) => failure('unavailable', '对应平台模块未就绪，请查看模块状态。', { route })
@@ -120,58 +160,43 @@ export function createPlatformHandler(assetRoot: string, domains: Partial<Record
         : failure('module_request_failed', '模块操作失败，请查看模块日志。', { route })
     }
   }
-  return async (endpoint, payload, signal, peer) => {
-    if (signal.aborted) return failure('aborted', '请求已取消')
-    if (endpoint === 'auth/current') {
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) return failure('invalid_request', '当前账号查询不接受参数')
-      const account = currentAccount(peer)
-      return account ? { ok: true, value: account } : failure('forbidden', '当前账号查询要求已认证的登录身份')
+  const home: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) {
+      return failure('invalid_request', '首页查询不接受参数')
     }
+    try {
+      const assets = inventory(assetRoot, [])
+      const recent = () => call('evaluation', 'recent', { agentIds: assets.agents.map(agent => agent.id) }, signal, peer)
+      if (endpoint === 'home/runs') return await recent()
+      const [runs, instances, mcp] = await Promise.all([
+        recent(),
+        call('instances', 'list', {}, signal, peer),
+        call('mcp', 'list', {}, signal, peer),
+      ])
+      return { ok: true, value: { recent_runs: runs.ok ? runs.value : [], recent_runs_error: runs.ok ? undefined : runs.error.message, instances, mcp } }
+    } catch {
+      return failure('run_read_failed', '无法读取 Run 索引，请核对记录和 Python 环境。')
+    }
+  }
+  const dispatch: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
+    if (signal.aborted) return failure('aborted', '请求已取消')
+    if (endpoint === 'auth/current') return currentAccountReply(payload, peer)
     if (endpoint === 'modules') {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) return failure('invalid_request', '模块状态不接受查询参数')
       return { ok: true, value: modules?.snapshot() ?? [] }
     }
     if (endpoint === 'inventory' || endpoint === 'workspace') return readInventory(endpoint, payload, signal, peer)
-    if (endpoint === 'home' || endpoint === 'home/runs') {
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) {
-        return failure('invalid_request', '首页查询不接受参数')
-      }
-      try {
-        const assets = inventory(assetRoot, [])
-        const recent = () => call('evaluation', 'recent', { agentIds: assets.agents.map(agent => agent.id) }, signal, peer)
-        if (endpoint === 'home/runs') return await recent()
-        const [runs, instances, mcp] = await Promise.all([
-          recent(),
-          call('instances', 'list', {}, signal, peer),
-          call('mcp', 'list', {}, signal, peer),
-        ])
-        return { ok: true, value: { recent_runs: runs.ok ? runs.value : [], recent_runs_error: runs.ok ? undefined : runs.error.message, instances, mcp } }
-      } catch {
-        return failure('run_read_failed', '无法读取 Run 索引，请核对记录和 Python 环境。')
-      }
-    }
-    const prefix = DOMAIN_PREFIXES.find(value => endpoint.startsWith(value))
-    if (!prefix) return failure('not_found', '未知的平台操作')
-    const action = endpoint.slice(prefix.length)
-    if (prefix === 'agents/' && action.startsWith('sdk/')) return call('sdk', action.slice(4), payload, signal, peer)
-    if (prefix === 'agents/' && action.startsWith('deployment/')) return call('delivery', action.slice(11), payload, signal, peer)
-    const route = prefix === 'agents/' && action.startsWith('feedback/') ? 'feedback'
-      : prefix === 'agents/' && isEvaluationAction(action) ? 'evaluation'
-      : prefix === 'agents/' ? agentManagementRoute(action)
-      : prefix === 'mcp/' && action.startsWith('control/') ? 'control' : prefix.slice(0, -1) as PlatformRoute
-    const result = await call(route, action, payload, signal, peer)
-    const omitInstances = endpoint === 'agents/detail' && payload !== null && typeof payload === 'object'
-      && 'include_instances' in payload && payload.include_instances === false
-    if (endpoint === 'agents/detail' && result.ok && !omitInstances) {
-      const instances = await call('instances', 'list', {}, signal, peer)
-      const value = result.value as { agent: { id: string }; experiment: { id: string }; loaded_instance: unknown }
-      const observed = instances.ok ? (instances.value as { instances: { agent_id?: string; source_id: string }[] }).instances : []
-      value.loaded_instance = instances.ok
-        ? { status: 'observed', instances: observed.filter(instance => instance.source_id === `experiment:${value.experiment.id}`),
-          agent_instances: observed.filter(instance => instance.agent_id === value.agent.id),
-        note: '实例与只读挂载来自 Docker 观察；具体能力是否生效仍需相应 Session/Run 证据。' }
-        : { status: 'unknown', reason: instances.error.message }
-    }
+    if (endpoint === 'home' || endpoint === 'home/runs') return home(endpoint, payload, signal, peer)
+    const domain = domainAction(endpoint)
+    if (!domain) return failure('not_found', '未知的平台操作')
+    const result = await call(domain.route, domain.action, payload, signal, peer)
+    if (result.ok && observeAgentDetail(endpoint, payload)) setInstanceObservation(result.value, await call('instances', 'list', {}, signal, peer))
     return result
+  }
+  return async (endpoint, payload, signal, peer) => {
+    if (endpoint !== 'auth/current' && authenticatedPlatformRole(peer) === 'member') {
+      return failure('forbidden', '该平台资源未授权给当前成员')
+    }
+    return dispatch(endpoint, payload, signal, peer)
   }
 }

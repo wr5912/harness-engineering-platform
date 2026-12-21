@@ -21,7 +21,8 @@ type UpdateRpc = Awaited<ReturnType<typeof connectUpdateRpc>>
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 
 export async function connectUpdateRpc(options: Pick<ActivityOptions, 'dataRoot'>, state: ServiceAddress) {
-  const url = new URL(state.publicUrl ?? state.url), account = json(workspaceLocalPath(options.dataRoot, 'credentials/admin.json'))
+  const account = json(workspaceLocalPath(options.dataRoot, 'credentials/admin.json'))
+  const url = new URL(account.schemaVersion === 2 ? state.url : state.publicUrl ?? state.url)
   const request = { redirect: 'error' as const, signal: AbortSignal.timeout(30_000) }
   // 启停通过同步子进程执行，旧连接的关闭事件可能尚未处理；核验不得复用上一进程的连接。
   const headers = { origin: url.origin, connection: 'close' }

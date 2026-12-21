@@ -2,11 +2,14 @@ import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
+import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import { DEFAULT_BRANDING, type Branding } from '@harness-engineering-platform/hep-branding/defaults'
 import { createBrowserSessions, hash, LEGACY_COOKIE, MAX_AGE } from './browser-sessions.ts'
+import { registerAccountRoutes } from './account-routes.ts'
+import { recordPlatformAudit } from './host-services.ts'
 import { loginBrandingScriptHash, loginCarouselScriptHash, loginThemeScriptHash, loginPage } from './login.tsx'
 
-type Authentication = Awaited<ReturnType<typeof createBrowserSessions>>
+export type Authentication = Awaited<ReturnType<typeof createBrowserSessions>>
 
 function formBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -73,7 +76,8 @@ function showLoginPage(ctx: Context, branding: () => Branding, res: ServerRespon
   res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
     'referrer-policy': 'same-origin', 'x-content-type-options': 'nosniff',
     'content-security-policy': `default-src 'none'; script-src 'sha256-${loginThemeScriptHash}' 'sha256-${loginCarouselScriptHash}' 'sha256-${loginBrandingScriptHash}'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` })
-  res.end(loginPage(ctx.webServer.publicPath('/login'), error, preference, branding(), ctx.webServer.publicPath('/api/harness-platform/branding')))
+  res.end(loginPage(ctx.webServer.publicPath('/login'), error, preference, branding(), ctx.webServer.publicPath('/api/harness-platform/branding'),
+    ctx.webServer.publicPath('/account/redeem')))
 }
 
 function registerBranding(ctx: Context, auth: Authentication, branding: () => Branding) {
@@ -95,6 +99,12 @@ async function submitLogout(ctx: Context, auth: Authentication, req: IncomingMes
   redirect(res, ctx.webServer.publicPath('/login'), [auth.cookieHeader(req, '', 0), auth.cookieHeader(req, '', 0, LEGACY_COOKIE)])
 }
 
+function localConnection(req: IncomingMessage) {
+  const remote = req.socket.remoteAddress?.replace(/^::ffff:/u, '')
+  const local = req.socket.localAddress?.replace(/^::ffff:/u, '')
+  return remote === '127.0.0.1' || remote === '::1' || Boolean(remote && remote === local)
+}
+
 async function submitLogin(ctx: Context, auth: Authentication, branding: () => Branding, req: IncomingMessage, res: ServerResponse) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') {
     res.writeHead(415); res.end(); return
@@ -107,10 +117,15 @@ async function submitLogin(ctx: Context, auth: Authentication, branding: () => B
   if (fields.getAll('theme').length > 1 || theme && theme !== 'light' && theme !== 'dark') {
     showLoginPage(ctx, branding, res, 400, '主题选择无效，请刷新后重试。'); return
   }
-  const account = fields.getAll('username').length === 1 && fields.getAll('password').length === 1
-    ? auth.authenticate(fields.get('username'), fields.get('password')) : undefined
+  let account
+  try {
+    if (fields.getAll('username').length === 1 && fields.getAll('password').length === 1) {
+      account = await auth.authenticate(fields.get('username')!, fields.get('password')!)
+    }
+  } catch { showLoginPage(ctx, branding, res, 503, '暂时无法验证登录身份，请重试。'); return }
+  if (account?.role === 'operator' && !localConnection(req)) account = undefined
   if (!account) { showLoginPage(ctx, branding, res, 401, '用户名或密码错误。'); return }
-  if (theme) {
+  if (theme && account.role === 'admin') {
     try { await ctx.settingsController.update('ui-theme', { preference: theme }, undefined) }
     catch { showLoginPage(ctx, branding, res, 503, '暂时无法保存主题设置，请重试。'); return }
   }
@@ -138,11 +153,13 @@ function registerLoginRoutes(ctx: Context, auth: Authentication, branding: () =>
   }
 }
 
-export async function applyAuthentication(ctx: Context, assetRoot: string, branding: () => Branding = () => DEFAULT_BRANDING) {
+export async function applyAuthentication(ctx: Context, assetRoot: string, branding: () => Branding = () => DEFAULT_BRANDING,
+  audit = (event: PlatformAuditEvent) => recordPlatformAudit(assetRoot, event)) {
   const auth = await createBrowserSessions(ctx, assetRoot)
   registerEntryRoutes(ctx, auth)
   registerBranding(ctx, auth, branding)
   registerLoginRoutes(ctx, auth, branding)
+  registerAccountRoutes(ctx, assetRoot, auth, formBody, audit)
   ctx.on('webserver/index-inject', table => {
     table.push({ kind: 'global', name: '__DSH_TRANSPORT__', value: { ownsHost: true } })
   })

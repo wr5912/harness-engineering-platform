@@ -32,6 +32,7 @@ import { LOGIN_THEME_DRAFT, PlatformLogo, ThemeIcon } from '@harness-engineering
 import { BrandingSettingsRow, useBranding, type BrandingForm } from './branding.tsx'
 import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type BrandingSettings } from '@harness-engineering-platform/hep-branding/defaults'
 import { DatabasePage } from './database/client.tsx'
+import { MemberWorkspace, useWorkspaceRole } from './member-workspace.tsx'
 import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } from './database/settings.tsx'
 import { BusinessRepositorySettingsRow } from './business-repository-settings.tsx'
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
@@ -399,7 +400,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
       {page !== 'home' && <button ref={toggleAssistant} type="button" className="harness-assistant-toggle" aria-expanded={visible} aria-label={visible ? '收起 AI 助手' : `打开 AI 助手${statusLabel === 'AI 助手' ? '' : `，${statusLabel}`}`} title={statusLabel === 'AI 助手' ? '平台 AI 助手' : `AI 助手 · ${statusLabel}`} data-status={waiting || status?.pendingInteraction ? 'waiting' : status?.running ? 'running' : unread || status?.completionUnread ? 'unread' : undefined} onClick={toggleAssistantOpen}><AssistantIcon/></button>}
       <div ref={accountMenu} className="harness-account" title={account.error ?? account.username ?? undefined} onKeyDown={event => { if (event.key === 'Escape') { setAccountMenuOpen(false); accountMenu.current?.querySelector<HTMLButtonElement>('.harness-account-toggle')?.focus() } }}>
         <button type="button" className="harness-account-toggle" aria-label="平台菜单" aria-expanded={accountMenuOpen} aria-controls="harness-account-actions" onClick={() => setAccountMenuOpen(value => !value)}><span className="harness-avatar">{account.username ? Array.from(account.username)[0].toLocaleUpperCase() : '…'}</span><span className="harness-account-menu-label">{full ? '账号' : account.username || '账号'}</span><span className="harness-menu-icon" aria-hidden="true">☰</span></button>
-        <div id="harness-account-actions" className="harness-account-actions" data-open={accountMenuOpen || undefined} onClick={event => { if ((event.target as HTMLElement).closest('button')) setAccountMenuOpen(false) }}><nav className="harness-menu-navigation" aria-label="移动平台导航">{pages.map(navButton)}</nav><span className="harness-avatar">{account.username ? Array.from(account.username)[0].toLocaleUpperCase() : '…'}</span><span className="harness-account-name">{account.error ? '账号暂不可读' : account.username || '读取账号中…'}</span><span id="harness-settings"/><form method="post" action={new URL('logout', document.baseURI).href}><button type="submit">退出登录</button></form></div>
+        <div id="harness-account-actions" className="harness-account-actions" data-open={accountMenuOpen || undefined} onClick={event => { if ((event.target as HTMLElement).closest('button')) setAccountMenuOpen(false) }}><nav className="harness-menu-navigation" aria-label="移动平台导航">{pages.map(navButton)}</nav><span className="harness-avatar">{account.username ? Array.from(account.username)[0].toLocaleUpperCase() : '…'}</span><span className="harness-account-name">{account.error ? '账号暂不可读' : account.username || '读取账号中…'}</span><span id="harness-settings"/><a href={new URL('account', document.baseURI).href}>账号设置</a><form method="post" action={new URL('logout', document.baseURI).href}><button type="submit">退出登录</button></form></div>
       </div>
     </header>
     {page !== 'home' && page !== 'conversations' && <button type="button" className="harness-assistant-launch" aria-expanded={visible} aria-label={visible ? '收起 AI 助手' : `打开 AI 助手${statusLabel === 'AI 助手' ? '' : `，${statusLabel}`}`} title={statusLabel === 'AI 助手' ? '平台 AI 助手' : `AI 助手 · ${statusLabel}`} data-status={waiting || status?.pendingInteraction ? 'waiting' : status?.running ? 'running' : unread || status?.completionUnread ? 'unread' : undefined} onClick={toggleAssistantOpen}><AssistantIcon/></button>}
@@ -448,6 +449,19 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
       </div>
     </div>
   </div>
+}
+
+function PlatformSite(props: PlatformProps) {
+  const role = useWorkspaceRole(props.rpc)
+  const { catalog, updates } = props
+  useEffect(() => {
+    if (!role || role === 'member') return
+    background('读取平台资产', () => catalog.refresh())
+    return updates.start()
+  }, [catalog, role, updates])
+  if (!role) return <p role="status">正在读取账号…</p>
+  if (role === 'member') return <MemberWorkspace enterConversation={props.enterConversation} showNativeConversation={props.showNativeConversation}/>
+  return <PlatformPage {...props}/>
 }
 
 function AssistantIcon() {
@@ -517,9 +531,8 @@ export function apply(ctx: ClientContext) {
   })))
   const updates = createPlatformUpdates(ctx.connection)
   const databaseSettingsForm = ctx.configForms.get<DatabaseBrowserSettings>(DATABASE_BROWSER_NAMESPACE)
-  ctx.effect(() => updates.start())
   const catalog = createCatalog(ctx.connection.rpc, updates)
-  ctx.effect(() => { background('读取平台资产', () => catalog.refresh()); return () => catalog.dispose() })
+  ctx.effect(() => () => catalog.dispose())
   const assistant = createAssistant(ctx, ctx.connection.rpc, () => catalog.getSnapshot().inventory?.root,
     () => catalog.getSnapshot().inventory?.workspace?.managementRoots ?? catalog.getSnapshot().inventory?.workspace?.legacyRoots ?? [])
   ctx.effect(() => () => assistant.dispose())
@@ -552,7 +565,7 @@ export function apply(ctx: ClientContext) {
     name: 'shell.overlay', id: 'harness-platform', order: -100,
     children: { 'harness.assistant.conversation': { kind: 'single', scope: 'session-maybe' } },
     inject: () => ({ catalog, assistant, sessions: ctx.sessions, updates, theme, brandingForm: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), databaseSettingsForm, rpc: ctx.connection.rpc, enterConversation: (sidebarCollapsed?: boolean) => prepareConversation(ctx.layout, sidebarCollapsed), showNativeConversation }),
-  }, PlatformPage))
+  }, PlatformSite))
   ctx.slots.inject('harness.assistant.conversation', () => ctx.slots.register({ name: 'harness.assistant.conversation' }, AssistantConversation))
   registerPlatformSettings(ctx, databaseSettingsForm, modelChanges)
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -1 }, ({ size }: SidebarBrandMarkOwnerProps) => <PlatformLogo size={size}/>))

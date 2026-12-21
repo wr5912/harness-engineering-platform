@@ -29,6 +29,7 @@ export const usage = `用法：
     --trusted-key <本机受信公钥> --transaction-id <UUID>
     提交已预检的事务，由独立执行器切换并回读平台。
   dsh-deploy platform-update-status --transaction-id <UUID>
+  dsh-deploy account-recover --username <admin|superadmin> [--data-root <路径>]
     查询升级阶段、回读和回退结果。
   dsh-deploy recover-platform-update --transaction-id <UUID>
     恢复中断事务的原程序和预置管理资产。

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import {
   authenticatedBrowserGrant, authenticatedManagementUser, authenticatedUser, canReadExistingManagementHistory,
 } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
 import { registerManagement } from '../../../packages/host/hep-mcp/src/management-dispatch.ts'
+import { newPlatformAccountFile, recoverPlatformAdministrator } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 
 const webAssets = registerWebSourceAssets()
 test.after(() => webAssets.deregister())
@@ -32,12 +33,100 @@ async function browserHost(t, account) {
   await root.plugin(Credentials, { path: join(assetRoot, '.credentials.yaml'), watch: false })
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
-  const installAuth = branding => root.plugin({ name: 'login-test-auth',
+  const installAuth = (branding, audit) => root.plugin({ name: 'login-test-auth',
     inject: ['connection', 'connection.authentication', 'credentials', 'webServer', 'settingsController'],
-    apply(ctx) { return applyAuthentication(ctx, assetRoot, branding) } })
+    apply(ctx) { return applyAuthentication(ctx, assetRoot, branding, audit) } })
   const origin = `http://127.0.0.1:${root.webServer.port}`
-  return { root, configure, installAuth, origin, loginUrl: origin + root.webServer.publicPath('/login') }
+  return { root, assetRoot, accountPath, configure, installAuth, origin, loginUrl: origin + root.webServer.publicPath('/login') }
 }
+
+test('新部署初始化两位管理员，邀请注册、本人改密及成员重置通过真实 HTTP 并撤销原登录', async t => {
+  const initial = newPlatformAccountFile()
+  const adminPassword = 'Fixture admin password 1'
+  const reviewerPassword = 'Fixture reviewer password 2'
+  const firstPassword = 'Fixture member password 3'
+  const changedPassword = 'Fixture updated member 4'
+  const resetPassword = 'Fixture reset member 5'
+  const { root, assetRoot, accountPath, installAuth, origin, loginUrl } = await browserHost(t, initial)
+  const audit = []
+  await root.plugin({ name: 'account-audit-fixture', apply(ctx) {
+    ctx.provide('settingsController', { describe: () => ({ namespaces: [] }) })
+  } })
+  await installAuth(undefined, async entry => { audit.push(entry) })
+  const post = (url, fields, cookie) => fetch(url, { method: 'POST', redirect: 'manual', headers: {
+    'content-type': 'application/x-www-form-urlencoded', origin, ...(cookie && { cookie }),
+  }, body: new URLSearchParams(fields) })
+  const login = (username, password) => post(loginUrl, { username, password })
+  const cookie = response => response.headers.getSetCookie()[0]?.split(';')[0]
+  const accountUrl = origin + root.webServer.publicPath('/account')
+  const enrollmentUrl = origin + root.webServer.publicPath('/account/redeem')
+  const openAccount = session => fetch(accountUrl, { redirect: 'manual', headers: { cookie: session } })
+  assert.equal((await login('admin', adminPassword)).status, 401)
+  recoverPlatformAdministrator(assetRoot, 'admin', adminPassword)
+  recoverPlatformAdministrator(assetRoot, 'superadmin', reviewerPassword)
+  const [admin, superadmin, operator] = await Promise.all([
+    login('admin', adminPassword), login('superadmin', reviewerPassword), login(initial.username, initial.password),
+  ])
+  for (const signedIn of [admin, superadmin, operator]) assert.equal(signedIn.status, 303)
+  assert.equal((await openAccount(cookie(operator))).status, 401)
+  const reviewerAccount = await openAccount(cookie(superadmin))
+  assert.equal(reviewerAccount.status, 200)
+  // 浏览器表单必须携带同源 Origin，才能通过服务端的提交校验。
+  assert.equal(reviewerAccount.headers.get('referrer-policy'), 'same-origin')
+  assert.equal((await fetch(enrollmentUrl)).headers.get('referrer-policy'), 'same-origin')
+  const admitOperator = path => root.connection.admit({ method: 'POST', url: root.webServer.publicPath(path),
+    headers: { host: new URL(origin).host, cookie: cookie(operator) } })
+  assert.ok(authenticatedUser(admitOperator('/api/session/list').peer))
+  assert.equal(authenticatedUser(admitOperator('/api/session/events').peer), undefined)
+
+  const issue = async (username, purpose, session = cookie(admin)) => {
+    const response = await post(accountUrl, { action: 'issue', purpose, username }, session)
+    const body = await response.text()
+    assert.equal(response.status, 200, body)
+    return body.match(/<code>([A-Za-z0-9_-]{43})<\/code>/)[1]
+  }
+  const redeem = (username, code, password) => post(enrollmentUrl, { username, code, newPassword: password, confirmation: password })
+  const [aliceInvite, bobInvite] = await Promise.all([issue('alice-test', 'invite'), issue('bob-test', 'invite')])
+  const competing = await Promise.all([redeem('alice-test', aliceInvite, firstPassword), redeem('alice-test', aliceInvite, firstPassword)])
+  assert.deepEqual(competing.map(item => item.status).sort(), [303, 400])
+  assert.equal((await redeem('bob-test', bobInvite, firstPassword)).status, 303)
+  const expiry = await issue('expired-test', 'invite')
+  const stored = JSON.parse(readFileSync(accountPath, 'utf8'))
+  stored.codes.find(item => item.username === 'expired-test').expires = Date.now() - 1
+  writeFileSync(accountPath, JSON.stringify(stored))
+  assert.equal((await redeem('expired-test', expiry, firstPassword)).status, 400)
+  const [alice, second, bob] = await Promise.all([
+    login('alice-test', firstPassword), login('alice-test', firstPassword), login('bob-test', firstPassword),
+  ])
+  for (const signedIn of [alice, second, bob]) assert.equal(signedIn.status, 303)
+  assert.equal((await post(accountUrl, { action: 'issue', username: 'bob-test', purpose: 'reset' }, cookie(alice))).status, 403)
+  assert.equal((await post(accountUrl, { action: 'issue', username: 'superadmin', purpose: 'reset' }, cookie(admin))).status, 400)
+  assert.equal((await post(accountUrl, { action: 'change', currentPassword: firstPassword,
+    newPassword: changedPassword, confirmation: changedPassword }, cookie(alice))).status, 303)
+  assert.equal((await openAccount(cookie(alice))).status, 401)
+  assert.equal((await openAccount(cookie(second))).status, 401)
+  assert.equal((await openAccount(cookie(bob))).status, 200)
+  assert.equal((await login('alice-test', firstPassword)).status, 401)
+  const refreshed = await login('alice-test', changedPassword)
+  assert.equal(refreshed.status, 303)
+  const reset = await issue('alice-test', 'reset')
+  assert.equal((await redeem('alice-test', reset, resetPassword)).status, 303)
+  assert.equal((await redeem('alice-test', reset, resetPassword)).status, 400)
+  assert.equal((await openAccount(cookie(refreshed))).status, 401)
+  assert.equal((await login('alice-test', changedPassword)).status, 401)
+  assert.equal((await login('alice-test', resetPassword)).status, 303)
+  const recovered = 'Fixture recovered admin 6'
+  recoverPlatformAdministrator(assetRoot, 'admin', recovered)
+  assert.equal((await openAccount(cookie(admin))).status, 401)
+  assert.equal((await login('admin', adminPassword)).status, 401)
+  assert.equal((await login('admin', recovered)).status, 303)
+  assert.equal((await openAccount(cookie(superadmin))).status, 200)
+  assert.ok(audit.some(row => row.action === 'account/password-change' && row.actor === 'platform-account:alice-test' && row.outcome === 'completed'))
+  for (const secret of [firstPassword, changedPassword, resetPassword, aliceInvite, bobInvite, reset, recovered]) {
+    assert.equal(JSON.stringify(audit).includes(secret), false)
+    assert.equal(readFileSync(accountPath, 'utf8').includes(secret), false)
+  }
+})
 
 test('真实登录 HTTP 的 CSP 允许且仅允许当前脚本，错误登录、成功登录及退出保持原认证流程', async t => {
   const { root, installAuth, origin, loginUrl } = await browserHost(t, { username: 'login-test', password: 'fixture-password' })
@@ -150,7 +239,7 @@ test('两个真实 HTTP 管理登录保持各自身份，撤销一个账号不�
   const primary = { username: 'primary', password: 'primary-fixture-password' }
   const second = { username: 'second', password: 'second-fixture-password' }
   const accounts = { ...primary, additionalAdministrators: [second] }
-  const { root, configure, installAuth, origin, loginUrl } = await browserHost(t, accounts)
+  const { root, assetRoot, configure, installAuth, origin, loginUrl } = await browserHost(t, accounts)
   await root.plugin({ name: 'login-test-theme', apply(ctx) { ctx.provide('settingsController', { describe: () => ({ namespaces: [] }) }) } })
   await root.plugin({ name: 'login-test-mcp-management', inject: ['connection', 'webServer'], apply(ctx) {
     registerManagement(ctx, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' },
@@ -202,5 +291,11 @@ test('两个真实 HTTP 管理登录保持各自身份，撤销一个账号不�
   await installAuth()
   assert.deepEqual(admit(renewedSecondary), { rejection: 401 })
   assert.deepEqual(admit(activePrimary), { rejection: 401 })
-  assert.equal(canReadExistingManagementHistory(admit(await login(second)).peer), true)
+  const previous = await login(second)
+  assert.equal(canReadExistingManagementHistory(admit(previous).peer), true)
+  const afterRecovery = { ...second, password: 'Fixture recovered legacy administrator' }
+  recoverPlatformAdministrator(assetRoot, afterRecovery.username, afterRecovery.password)
+  assert.deepEqual(admit(previous), { rejection: 401 })
+  assert.equal(canReadExistingManagementHistory(admit(await login(afterRecovery)).peer), true)
+  assert.equal(canReadExistingManagementHistory(admit(await login(primary)).peer), false)
 })

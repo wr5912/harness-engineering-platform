@@ -23,6 +23,7 @@ const Connection = await loadNative('@deepseek-ai/dsh-client-connection')
 const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
 const { auditStartupEntries } = await import(pathToFileURL(webAppRequire.resolve('@deepseek-ai/dsh-app-boot')).href)
 const { registerShell } = await import('../../../packages/host/hep-web/src/register-shell.ts')
+const { registerAuthenticatedUser } = await import('@harness-engineering-platform/hep-context/authenticated-peer')
 const { background: webBackground } = await import('@harness-engineering-platform/hep-web/host-services')
 const { platformModuleEntries } = await import('@harness-engineering-platform/hep-context/module-state')
 const { background: workflowBackground } = await import('@harness-engineering-platform/hep-context/background')
@@ -64,8 +65,11 @@ async function createShell(t, extensions) {
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
   await root.plugin({ name: 'module-test-authentication', inject: ['connection', 'connection.authentication'], apply(ctx) {
+    const peer = ctx.connection.createPeer({ principal: ctx.connection.browserPeer.principal })
+    registerAuthenticatedUser(peer, () => 'platform-account:module-fixture', { platformRole: 'admin' })
+    ctx.effect(() => () => peer.dispose())
     ctx['connection.authentication'].register({
-      authenticate: request => request.headers.authorization === 'Bearer fixture' ? ctx.connection.browserPeer : undefined,
+      authenticate: request => request.headers.authorization === 'Bearer fixture' ? peer : undefined,
     })
   } })
   root.loader.builtins.shell = {

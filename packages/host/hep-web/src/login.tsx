@@ -42,7 +42,7 @@ function FeatureCarousel() {
   </section>
 }
 
-export function loginPage(action: string, error = '', preference: 'light' | 'dark' | 'system' = 'system', branding: Branding = DEFAULT_BRANDING, brandingUrl = '/api/harness-platform/branding'): string {
+export function loginPage(action: string, error = '', preference: 'light' | 'dark' | 'system' = 'system', branding: Branding = DEFAULT_BRANDING, brandingUrl = '/api/harness-platform/branding', enrollment = '/account/redeem'): string {
   return '<!doctype html>' + renderToStaticMarkup(<html lang="zh-CN">
     <head><meta charSet="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
       <title>{`登录 · ${branding.name}`}</title><link rel="icon" type="image/svg+xml" href={logo} /><style dangerouslySetInnerHTML={{ __html: `
@@ -75,6 +75,7 @@ export function loginPage(action: string, error = '', preference: 'light' | 'dar
           <div className="login-field"><label htmlFor="password">密码</label><input id="password" name="password" type="password" autoComplete="current-password" required maxLength={1024} /></div>
           {error && <p role="alert">{error}</p>}<button type="submit">登录</button>
         </form>
+        <p><a href={enrollment}>接受邀请或重置密码</a></p>
       </main>
       <section className="login-story" data-platform-story aria-label={`了解 ${branding.name}`}><h2>让智能体真正可用，<br />持续变好。</h2><FeatureCarousel /></section>
     </div><script dangerouslySetInnerHTML={{ __html: loginCarouselScript }} /><script dangerouslySetInnerHTML={{ __html: loginBrandingScript }} /></body></html>)

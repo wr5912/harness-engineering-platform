@@ -26,12 +26,13 @@ test.after(() => {
 })
 
 const { Context } = await import('@deepseek-ai/cordis')
-const { HostConnectionService } = await import('@deepseek-ai/dsh-client-connection')
-const { default: WebServer } = await import('@deepseek-ai/dsh-host-webserver')
+const Connection = await import('@deepseek-ai/dsh-client-connection')
+const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
 const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
 const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
 const { registerShell } = await import('../../../packages/host/hep-web/src/register-shell.ts')
+const { registerAuthenticatedUser } = await import('@harness-engineering-platform/hep-context/authenticated-peer')
 const assetsModule = await import('@harness-engineering-platform/hep-assets')
 const contextModule = await import('@harness-engineering-platform/hep-context')
 const engineeringModule = await import('@harness-engineering-platform/hep-engineering')
@@ -72,13 +73,16 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   mkdirSync(join(assetRoot, 'agents/rpc-agent'), { recursive: true })
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
+  const browser = root.connection.createPeer({ principal: root.connection.browserPeer.principal })
+  registerAuthenticatedUser(browser, () => 'platform-account:rpc-fixture', { platformRole: 'admin' })
+  t.after(() => browser.dispose())
   // 只隔离认证持久化；Cordis、Connection 注册、认证判定和 HTTP 桥均执行真实实现。
   await root.plugin({
     name: 'test-connection-authentication',
     inject: ['connection', 'connection.authentication'],
     apply(ctx) {
       ctx['connection.authentication'].register({
-        authenticate: request => request.headers.authorization === 'Bearer fixture' ? ctx.connection.browserPeer : undefined,
+        authenticate: request => request.headers.authorization === 'Bearer fixture' ? browser : undefined,
       })
     },
   })
@@ -119,7 +123,7 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   } })
   await loaded
   assert.equal(loaded.state, 2)
-  const dispatch = (endpoint, payload = {}) => root.platformWeb.dispatch(endpoint, payload, t.signal, root.connection.browserPeer)
+  const dispatch = (endpoint, payload = {}) => root.platformWeb.dispatch(endpoint, payload, t.signal, browser)
   assert.equal((await dispatch('agents/identity')).error.code, 'unavailable')
   assert.equal((await dispatch('agents/engineering/unknown')).error.code, 'unavailable')
   assert.equal((await dispatch('agents/compute-variants/list')).error.code, 'unavailable')
@@ -140,7 +144,7 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   await engineering.dispose()
   assert.equal((await dispatch('agents/compute-variants/list')).error.code, 'unavailable')
   assert.equal((await dispatch('agents/engineering/unknown')).error.code, 'unavailable')
-  const url = `http://127.0.0.1:${root.webServer.port}/harness-platform/inventory`
+  const url = new URL(root.webServer.publicPath('/harness-platform/inventory'), root.webServer.getOrigin())
   const payload = JSON.stringify({ type: 'client-request', rpcId: 'fixture-request', method: 'inventory', payload: {} })
   const unauthenticated = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: payload })
   assert.equal(unauthenticated.status, 401)
@@ -157,8 +161,12 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   // 读取失败也不得发布“数据已变化”，否则页面收到通知后会无限重读。
   const abort = new AbortController()
   // 外壳夹具未挂载 WebApp 的共享 HTTP 载体，直接经过原生 Connection 的共享 Fetch 分发。
-  const events = await root.connection.createSharedFetchHandler('/api').fetch(new Request('http://fixture/api/harness-platform/events',
-    { signal: AbortSignal.any([abort.signal, t.signal]) }), root.connection.browserPeer)
+  const shared = root.connection.createSharedFetchHandler('/api')
+  const member = root.connection.createPeer({ principal: { kind: 'hep-platform-member', subject: 'platform-account:member-fixture' } })
+  t.after(() => member.dispose())
+  assert.equal((await shared.fetch(new Request('http://fixture/api/harness-platform/events'), member)).status, 403)
+  const events = await shared.fetch(new Request('http://fixture/api/harness-platform/events',
+    { signal: AbortSignal.any([abort.signal, t.signal]) }), browser)
   assert.equal(events.status, 200, await (events.status === 200 ? Promise.resolve('') : events.text()))
   assert.match(events.headers.get('content-type'), /^text\/event-stream/)
   const reader = events.body.getReader()
@@ -173,20 +181,23 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
     const initial = await readFrame()
     assert.ok(initial.domains.includes('agents'))
     assert.equal(watchers.length, 1)
+    root.platformWeb.notify(['catalog'], ['rpc-mount-barrier'])
+    let ready
+    do { ready = await readFrame() } while (!ready.ids.includes('rpc-mount-barrier'))
     watchers[0].stdout.end()
     watchers[0].emit('close', 1)
-    assert.deepEqual(await readFrame(), { revision: initial.revision + 1, domains: ['instances', 'agents'], ids: [] })
-    const rpc = endpoint => fetch(`http://127.0.0.1:${root.webServer.port}/harness-platform/agents/${endpoint}`, {
+    assert.deepEqual(await readFrame(), { revision: ready.revision + 1, domains: ['instances', 'agents'], ids: [] })
+    const rpc = endpoint => fetch(new URL(root.webServer.publicPath(`/harness-platform/agents/${endpoint}`), root.webServer.getOrigin()), {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
       body: JSON.stringify({ type: 'client-request', rpcId: endpoint, method: `agents/${endpoint}`, payload: {} }),
     }).then(response => { assert.equal(response.status, 200); return response.json() })
     for (const endpoint of ['business/list', 'business/detail', 'business/read']) await rpc(endpoint)
     // 已完成的读取若排入失效通知，会先到达，或与此帧合并并携带额外领域。
     root.platformWeb.notify(['mcp'], ['rpc-read-barrier'])
-    assert.deepEqual(await readFrame(), { revision: initial.revision + 2, domains: ['mcp'], ids: ['rpc-read-barrier'] },
+    assert.deepEqual(await readFrame(), { revision: ready.revision + 2, domains: ['mcp'], ids: ['rpc-read-barrier'] },
       '业务资产读取不触发失效通知')
     await rpc('business/save')
-    assert.deepEqual(await readFrame(), { revision: initial.revision + 3, domains: ['agents', 'catalog'], ids: [] },
+    assert.deepEqual(await readFrame(), { revision: ready.revision + 3, domains: ['agents', 'catalog'], ids: [] },
       '非只读 RPC 仍通知页面重新读取')
     await mountedModule.dispose()
     const unloaded = await rpc('identity')

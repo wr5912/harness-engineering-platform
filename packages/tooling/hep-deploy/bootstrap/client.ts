@@ -1,6 +1,5 @@
 import { DEFAULT_BRANDING } from '../../../host/hep-branding/contracts/defaults.ts'
 import { readFileSync } from 'node:fs'
-import { defaultAccount } from './workspace.ts'
 
 const harnessIcon = `data:image/svg+xml;base64,${readFileSync(new URL('../../../host/hep-web/assets/harness-logo.svg', import.meta.url)).toString('base64')}`
 
@@ -244,7 +243,7 @@ ${repositoryFields('business', '接入业务智能体仓库', '业务 Git 地址
 ${repositoryFields('business-plugin', '接入业务插件源码仓库', '业务插件 Git 地址', '目标目录为 manager-workspace/dsh-business-plugins。仅核对并接入源码。')}
 <div class="actions"><button id="preview" type="submit" class="secondary">检查并预览</button><span class="hint">先核对路径与将发生的写入。</span></div></section>
 <section id="plan" class="card" hidden><h2>2. 确认初始化内容</h2><p class="path" id="planned-root"></p><pre class="path" id="business-preview" style="white-space:pre-wrap" hidden></pre><pre class="path" id="business-plugin-preview" style="white-space:pre-wrap" hidden></pre><ul id="plan-checks" class="checks"></ul><h3 class="hint">将执行</h3><ul id="changes"></ul><div id="extensions-section" class="subsection" hidden><h3>工作区扩展声明</h3><ul id="extensions"></ul></div><p class="notice">只准备本次确认的源码仓库和工作区声明的扩展。第三方服务由对应配置单独接入。</p></section>
-<section id="account" class="card" hidden><h2>首次平台登录账号</h2><p>账号 <code>${defaultAccount.username}</code>，密码 <code>${defaultAccount.password}</code>。</p></section>
+<section id="account" class="card" hidden><h2>初始化平台账号</h2><p>在部署主机上分别为 <code>admin</code> 和 <code>superadmin</code> 设置密码。</p><p>运行 <code>dsh-deploy account-recover --username admin</code> 或 <code>dsh-deploy account-recover --username superadmin</code>。</p></section>
 <div id="error" class="error" role="alert" hidden></div><div id="progress" class="progress" hidden>正在准备，请勿重复提交。</div>
 <div class="actions"><button id="apply" type="button" class="primary" disabled>确认初始化并进入平台</button><span id="status" class="hint" role="status" aria-live="polite">正在读取状态…</span></div></form>
 <p class="footer">数据工作区独立保存，平台程序可单独更新。初始化完成后自动进入平台登录页面。</p>

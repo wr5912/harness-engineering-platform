@@ -1,9 +1,15 @@
 import type { PlatformAccountRole } from './platform-accounts.ts'
 
+export type PlatformMemberPrincipal = { kind: 'hep-platform-member'; subject: string }
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap { 'hep-platform-member': PlatformMemberPrincipal }
+}
+
 type Lifetime = { signal: AbortSignal }
+type PeerFlag = boolean | (() => boolean)
 export type BrowserGrant = { name: string; value: string; url: string; revoke(): Promise<void> }
 type Registration = { user: () => string | undefined; issueBrowserGrant?: (target: URL) => BrowserGrant | undefined;
-  readExistingManagementHistory?: boolean; primaryAdministrator?: boolean; platformRole?: PlatformAccountRole }
+  readExistingManagementHistory?: PeerFlag; primaryAdministrator?: PeerFlag; platformRole?: PlatformAccountRole; platformOperator?: boolean }
 const users = new WeakMap<Lifetime, Registration>()
 
 /** 由完成凭据校验的宿主传输层登记 Peer。 */
@@ -24,8 +30,12 @@ export function authenticatedPlatformRole(peer?: Lifetime) {
   return authenticatedUser(peer) && peer ? users.get(peer)?.platformRole : undefined
 }
 
+export function authenticatedPlatformOperator(peer?: Lifetime) {
+  return Boolean(peer && authenticatedUser(peer) && users.get(peer)?.platformOperator)
+}
+
 export function authenticatedPrimaryAdministrator(peer?: Parameters<typeof authenticatedManagementUser>[0]) {
-  return peer && users.get(peer)?.primaryAdministrator ? authenticatedManagementUser(peer) : undefined
+  return peer && peerFlag(users.get(peer)?.primaryAdministrator) ? authenticatedManagementUser(peer) : undefined
 }
 
 export function authenticatedBrowserGrant(peer: Lifetime, target: URL) {
@@ -33,5 +43,9 @@ export function authenticatedBrowserGrant(peer: Lifetime, target: URL) {
 }
 
 export function canReadExistingManagementHistory(peer: Lifetime) {
-  return Boolean(authenticatedUser(peer) && users.get(peer)?.readExistingManagementHistory)
+  return Boolean(authenticatedUser(peer) && peerFlag(users.get(peer)?.readExistingManagementHistory))
+}
+
+function peerFlag(value?: PeerFlag) {
+  return typeof value === 'function' ? value() : value === true
 }

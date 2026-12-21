@@ -123,7 +123,8 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   } })
   function login(user, { readExistingManagementHistory = false, platformRole } = {}) {
     const lifetime = new AbortController()
-    const peer = { id: user, ctx: host, principal: { kind: 'owner' }, signal: lifetime.signal, interactions: 'answer', async dispose() {} }
+    const principal = platformRole === 'member' ? { kind: 'hep-platform-member', subject: user } : { kind: 'owner' }
+    const peer = { id: user, ctx: host, principal, signal: lifetime.signal, interactions: 'answer', async dispose() {} }
     registerAuthenticatedUser(peer, () => user, { readExistingManagementHistory, platformRole })
     return { peer, lifetime }
   }
@@ -171,6 +172,16 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.deepEqual(attachmentReads, [])
   assert.deepEqual(await call(author.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
   assert.deepEqual(attachmentReads, [sessionId])
+  const firstMember = login('author', { platformRole: 'member' }), secondMember = login('other', { platformRole: 'member' })
+  assert.deepEqual(await call(firstMember.peer, 'events', { address }), { owner: sessionId })
+  assert.deepEqual((await call(firstMember.peer, 'list', {})).items, [{ sessionId }])
+  assert.deepEqual((await call(secondMember.peer, 'list', {})).items, [{ sessionId: secondId }])
+  assert.deepEqual((await call(firstMember.peer, 'search', { query: 'test' })).items, [{ sessionId }])
+  assert.deepEqual(await call(firstMember.peer, 'events', { address }), { owner: sessionId })
+  assert.deepEqual(await stream(firstMember.peer, 'follow', { address, activate: true }), [{ owner: sessionId, activate: false }])
+  assert.deepEqual(await call(firstMember.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
+  await assert.rejects(call(secondMember.peer, 'events', { address }), denied)
+  await assert.rejects(call(firstMember.peer, 'prompt', request), denied)
   assert.deepEqual((await call(reviewer.peer, 'list', {})).items, [{ sessionId }, { sessionId: secondId }])
   assert.deepEqual((await call(reviewer.peer, 'search', { query: 'test' })).items, [{ sessionId }, { sessionId: secondId }])
   assert.deepEqual(await call(reviewer.peer, 'events', { address }), { owner: sessionId })

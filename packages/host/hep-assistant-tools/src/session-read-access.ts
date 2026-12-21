@@ -1,5 +1,5 @@
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { authenticatedPlatformRole } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import { authenticatedPlatformOperator, authenticatedPlatformRole, authenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import { managementCwdCanWrite, workspaceIdentity, workspaceOwnsManagementCwd } from '@harness-engineering-platform/hep-context/workspace'
 import type { Peer } from './assistant-authority.ts'
@@ -39,10 +39,21 @@ function sessionReferencesImage(events: readonly SessionEvent[], id: string) {
 
 export function createSessionReadAccess(root: string, services: Services) {
   function authorize(cwd: string | undefined, owner: string | undefined, actor: Actor): ManagementSessionAccess | undefined {
+    if (authenticatedPlatformRole(actor.peer) === 'member') {
+      return owner === actor.user && workspaceOwnsManagementCwd(root, cwd) ? 'history' : undefined
+    }
     if (owner === actor.user) return managementCwdCanWrite(root, cwd) ? 'owner' : 'history'
     if (!workspaceOwnsManagementCwd(root, cwd)) return
     if (authenticatedPlatformRole(actor.peer) === 'superadmin') return 'review'
     if (!owner && services.canReadExistingManagementHistory?.(actor.peer) === true) return 'history'
+  }
+
+  function identifyReader(peer?: Peer) {
+    if (peer?.principal.kind === 'hep-platform-member' && authenticatedPlatformRole(peer) === 'member') {
+      const user = authenticatedUser(peer)
+      if (user === peer.principal.subject) return { user, peer }
+    }
+    return services.identify(peer)
   }
 
   async function audit(actor: string, action: string, targets: string[], signal: AbortSignal) {
@@ -57,11 +68,14 @@ export function createSessionReadAccess(root: string, services: Services) {
     signal.throwIfAborted()
   }
 
-  async function readTarget(id: string, attachmentId: string | undefined, peer: Peer, signal: AbortSignal) {
+  async function readTarget(id: string, attachmentId: string | undefined, peer: Peer, signal: AbortSignal, action?: string) {
     try {
       const { session, state, observedEvents } = await services.inspect(id, signal)
       signal.throwIfAborted()
-      const access = authorize(session.header.cwd, state.actor_id, services.identify(peer))
+      if (authenticatedPlatformOperator(peer)) {
+        return action === 'session/list' && workspaceOwnsManagementCwd(root, session.header.cwd) ? 'history' : undefined
+      }
+      const access = authorize(session.header.cwd, state.actor_id, identifyReader(peer))
       if (attachmentId && access && !sessionReferencesImage(observedEvents ?? session.snapshotEvents(), attachmentId)) return
       return access
     } catch (error) {
@@ -73,14 +87,14 @@ export function createSessionReadAccess(root: string, services: Services) {
   }
 
   function scope(peer: Peer | undefined, signal?: AbortSignal, action?: string): SessionScope {
-    const actor = services.identify(peer)
+    const actor = identifyReader(peer)
     const active = signal ? AbortSignal.any([signal, actor.peer.signal]) : actor.peer.signal
     active.throwIfAborted()
     const audited = new Set<string>(), pending = new Set<string>()
     return {
       signal: active,
       async access(id, attachmentId) {
-        const access = await readTarget(id, attachmentId, actor.peer, active)
+        const access = await readTarget(id, attachmentId, actor.peer, active, action)
         if (access === 'review' && !audited.has(id)) pending.add(id)
         return access
       },
