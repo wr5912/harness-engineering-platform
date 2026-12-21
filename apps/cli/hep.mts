@@ -14,6 +14,7 @@ const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || proces
 const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
 const nodeEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode }
 const effectiveEnvironment = { ...nodeEnvironment, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython }
+const workspaceMutationDomains = new Set(['agent', 'config', 'data', 'db', 'eval', 'gc', 'instance', 'mcp'])
 
 const domains: Record<Domain, { description: string; command?: string[] }> = {
   paths: { description: '解析当前程序根、数据根及派生路径', command: [effectiveNode, join(CLI_ROOT, 'paths.mts')] },
@@ -137,6 +138,23 @@ function instanceInvocation(args: string[]) {
   return [effectiveNode, join(PROJECT_ROOT, 'packages/runtime/hep-business-runtime/adapter', `managed-instance-${operation}.mts`)]
 }
 
+async function lockWorkspaceMutation(command: string) {
+  if (!workspaceMutationDomains.has(command)) return
+  const { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspaceRoot } =
+    await import('../../packages/tooling/hep-deploy/workspace-layout-lock.mts')
+  const root = sourceWorkspaceRoot(PROJECT_ROOT)
+  if (!root) return
+  const unlock = lockSourceWorkspaceLayout(root, 'use')
+  try {
+    const dataRoot = process.env.HEP_DATA_ROOT || process.env.HARNESS_ASSET_ROOT
+    if (dataRoot) checkSourceWorkspaceDataRoot(PROJECT_ROOT, dataRoot)
+    return unlock
+  } catch (error) {
+    unlock()
+    throw error
+  }
+}
+
 const argv = process.argv.slice(2)
 const jsonOutput = argv.includes('--json') || argv.some(value => value.startsWith('--json='))
 try {
@@ -190,9 +208,12 @@ try {
   const cwd = command === 'data' || command === 'mcp' ? process.cwd() : PROJECT_ROOT
   const env = command === 'platform' && ['prepare', 'start', 'restart'].includes(args[0])
     ? process.env : command === 'instance' || invocation[0] === DEPLOY ? nodeEnvironment : effectiveEnvironment
-  const result = spawnSync(invocation[0], [...invocation.slice(1), ...args], { cwd, stdio: 'inherit', env })
-  if (result.error) throw result.error
-  process.exitCode = result.status ?? 1
+  const unlock = await lockWorkspaceMutation(command)
+  try {
+    const result = spawnSync(invocation[0], [...invocation.slice(1), ...args], { cwd, stdio: 'inherit', env })
+    if (result.error) throw result.error
+    process.exitCode = result.status ?? 1
+  } finally { unlock?.() }
 } catch (error) {
   const code = (error as { code?: string }).code ?? 'command_failed'
   const message = error instanceof Error ? error.message : '命令执行失败'

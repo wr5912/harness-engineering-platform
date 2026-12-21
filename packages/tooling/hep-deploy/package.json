@@ -43,6 +43,7 @@
     "./native-package-links": "./profile/native-package-links.mts",
     "./native-profile-references": "./native-profile-references.mts",
     "./platform-lifecycle": "./platform-lifecycle.mts",
+    "./workspace-layout-lock": "./workspace-layout-lock.mts",
     "./platform-bundles": "./build/platform-bundles.mts",
     "./pnpm-lock": "./build/pnpm-lock.mts",
     "./postgres-archive": "./postgres-archive.mts",

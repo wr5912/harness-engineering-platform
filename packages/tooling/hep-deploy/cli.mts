@@ -120,7 +120,7 @@ function validateOptions(command: string, options: Options): void {
     restore: ['dry-run'],
     uninstall: ['dry-run', 'backup', 'yes', 'resume'],
     verify: [],
-    relocate: ['dry-run', 'resume'],
+    relocate: ['dry-run', 'resume', 'workspace'],
     update: ['rollback', 'dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only', 'management-only'],
     'mcp-migrate': ['dry-run'],
     'runtime-image-prune': ['dry-run'],
@@ -450,6 +450,13 @@ async function prepareLfxCommand(options: Options, command: string) {
 
 async function relocateInstallationCommand(options: Options, _command: string) {
   const prefix = text(options, 'prefix'), fromDataRoot = text(options, 'from-data-root'), ssh = text(options, 'ssh')
+  if (flag(options, 'workspace')) {
+    if (ssh || fromDataRoot || text(options, 'data-root')) throw new Error('--workspace 使用目录合同推导新旧根，仅支持本机迁移')
+    const { relocateSourceWorkspace } = await import('./workspace-layout-relocation.mts')
+    const result = relocateSourceWorkspace({ prefix: prefix ?? REPO, dryRun: flag(options, 'dry-run'), resume: flag(options, 'resume') })
+    console.log(JSON.stringify(result, null, 2))
+    return result.status === 'blocked' ? 2 : 0
+  }
   if (!prefix || !fromDataRoot) throw new Error('relocate 需要 --prefix 和 --from-data-root')
   const dataRoot = text(options, 'data-root', ssh ? undefined : defaultUserDataRoot())
   if (!dataRoot || ![prefix, fromDataRoot, dataRoot].every(path => path.startsWith('/'))) throw new Error('迁移路径须为绝对路径；SSH 执行须显式指定远端 --data-root')

@@ -141,6 +141,11 @@ export const usage = `用法：
     --resume                     目标和定位已就位时，按匹配回执恢复平台并核对
     保留原数据、会话和业务实例挂载；跨文件系统使用持久 bind 挂载，不复制全量数据。
 
+  dsh-deploy relocate --workspace [--prefix <程序仓>] [--dry-run | --resume]
+    按目录合同切换本机源码工作区的数据根，程序仓默认取当前工具所属仓。
+    --dry-run                    只读核对新旧根与占用情况
+    --resume                     恢复中断的事务，回到迁移前的布局
+
   dsh-deploy verify [选项]
     --prefix <目录>              程序安装目录，默认当前程序根
     --data-root <目录>           数据根，默认统一环境中的当前数据根

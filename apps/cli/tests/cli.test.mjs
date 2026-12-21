@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
+import { platformEnvPath } from '../../../packages/host/hep-context/contracts/environment.ts'
 import { addUnregisteredCatalogFixture, installCatalogFixture } from '../../../tests/support/mcp-catalog.mts'
 import { tmpdir } from 'node:os'
 import { installPathsCliFixture } from './fixtures/paths.mts'
@@ -56,8 +57,9 @@ test('审计与实例域迁移保留公开 CLI 的预览回执、帮助和严格
   writeFileSync(audit, source)
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   const configRoot = join(root, 'fixture program config')
-  mkdirSync(join(configRoot, 'config'), { recursive: true })
-  writeFileSync(join(configRoot, '.hep/state/config/hep-platform.env'), `HEP_DATABASE_URL_FILE=${join(root, 'never-opened.url')}\n`)
+  const config = platformEnvPath(configRoot)
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, `HEP_DATABASE_URL_FILE=${join(root, 'never-opened.url')}\n`)
   const env = { HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, HEP_OFFLINE: '1',
     HEP_DATABASE_URL_FILE: undefined, HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python') }
   const call = (entry, ...args) => run(entry, ['data', ...args], root, env)
@@ -135,7 +137,7 @@ test('业务控制迁移用隔离程序根保留文件预览、对账帮助与�
   const data = join(root, 'fixture data'), workspace = 'workspace-business-control-cli'
   const state = join(data, '.hep/state/business-control/state.json')
   const source = JSON.stringify({ schemaVersion: 1, restrictionVersion: 2, sessions: {}, restrictions: {} }) + '\n'
-  const config = join(root, 'fixture program', '.hep/state/config/hep-platform.env')
+  const config = platformEnvPath(join(root, 'fixture program'))
   mkdirSync(dirname(state), { recursive: true })
   mkdirSync(dirname(config), { recursive: true })
   writeFileSync(state, source)
@@ -168,10 +170,11 @@ test('数据库恢复从选定程序根读取业务权威合同，缺件时停�
   const toolPath = 'packages/tooling/hep-deploy'
   const tool = join(root, toolPath), owner = join(root, 'packages/host/hep-persistence-postgres')
   const data = join(root, 'data'), contracts = join(owner, 'contracts')
-  for (const path of [tool, contracts, data, join(root, 'config')]) mkdirSync(path, { recursive: true })
+  const config = platformEnvPath(root)
+  for (const path of [tool, contracts, data, dirname(config)]) mkdirSync(path, { recursive: true })
   symlinkSync(join(project, 'node_modules'), join(root, 'node_modules'), 'dir')
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-zz-test-restore-root' }))
-  writeFileSync(join(root, '.hep/state/config/hep-platform.env'), 'HEP_BUSINESS_CONTROL_PG_ENABLED=true\n')
+  writeFileSync(config, 'HEP_BUSINESS_CONTROL_PG_ENABLED=true\n')
   writeFileSync(join(tool, 'package.json'), JSON.stringify({ exports: { './postgres-projections': './postgres-projections.mts' } }))
   writeFileSync(join(owner, 'package.json'), JSON.stringify({ exports: { './business-authority-store': './contracts/business-authority-store.ts' } }))
   copyFileSync(join(project, toolPath, 'postgres-projections.mts'), join(tool, 'postgres-projections.mts'))
@@ -224,7 +227,7 @@ test('Node 管理和部署命令在没有 Python 的工具环境中进入真实 
   mkdirSync(bin)
   mkdirSync(join(program, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
   installPathsCliFixture(program)
-  for (const name of ['bash', 'dirname', 'uname']) symlinkSync(`/usr/bin/${name}`, join(bin, name))
+  for (const name of ['bash', 'dirname', 'flock', 'git', 'uname']) symlinkSync(`/usr/bin/${name}`, join(bin, name))
   const env = { PATH: bin, HEP_NODE: process.execPath, HARNESS_PROGRAM_ROOT: program, HARNESS_ASSET_ROOT: root,
     HEP_PYTHON: undefined, HARNESS_PYTHON: undefined, HEP_LFX_PYTHON: undefined, HEP_PNPM: undefined,
     HEP_DSH: undefined, HARNESS_DSH_ENTRY: undefined, HEP_OFFLINE: '1' }

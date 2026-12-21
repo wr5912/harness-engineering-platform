@@ -140,16 +140,16 @@ export function assertFullOfflineManifest(manifest: Manifest) {
   }
 }
 
-function alignSplitAssistantScope(dataRoot: string) {
-  const scopePath = join(dataRoot, 'config/assistant-workspace.json')
-  const scope = JSON.parse(readFileSync(scopePath, 'utf8'))
+export function splitAssistantWorkspaceConfig(scope: Record<string, unknown>) {
   if (scope?.schemaVersion !== 1 || scope.defaultRepositoryId !== 'manager-workspace' || !Array.isArray(scope.excludedRepositoryIds)) {
     throw new Error('分离数据根需要有效的管理助手工作区合同')
   }
-  scope.workspaceRoot = '../manager-workspace'
-  scope.allowedRepositoryIds = ['business-agents']
-  scope.excludedRepositoryIds = [...new Set([...scope.excludedRepositoryIds, 'data'])]
-  writeFileSync(scopePath, JSON.stringify(scope, null, 2) + '\n')
+  return {
+    ...scope,
+    workspaceRoot: '../manager-workspace',
+    allowedRepositoryIds: ['business-agents'],
+    excludedRepositoryIds: [...new Set([...scope.excludedRepositoryIds, 'data'])],
+  }
 }
 
 /** 保留现场配置，并对齐随包恢复的业务仓路径与本地分支。 */
@@ -169,5 +169,9 @@ export function alignBusinessRepository(manifest: Manifest, prefix: string, data
   if (plugins) plugins.path = relative(dataRoot, businessPluginRepositoryPath(workspace.root))
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
-  if (manifest.workspace?.directoryLayoutVersion === 3) alignSplitAssistantScope(dataRoot)
+  if (manifest.workspace?.directoryLayoutVersion === contract.splitWorkspace.version) {
+    const scopePath = join(dataRoot, 'config/assistant-workspace.json')
+    const scope = splitAssistantWorkspaceConfig(JSON.parse(readFileSync(scopePath, 'utf8')))
+    writeFileSync(scopePath, JSON.stringify(scope, null, 2) + '\n')
+  }
 }

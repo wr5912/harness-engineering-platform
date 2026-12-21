@@ -13,6 +13,7 @@ import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from '
 import { isListenIPv4, routeSourceIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
 import { defaultAssetRoot, defaultProgramRoot, userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
+import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspaceRoot } from './workspace-layout-lock.mts'
 
 import { httpPhase, remainingReadyTime, startupDiagnostic, stripLauncherPrefix, waitForPlatformModules } from './platform-readiness.mts'
 
@@ -27,6 +28,7 @@ const legacyAutostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
 const defaultReadyTimeoutMs = 60_000
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
+const layoutCommands = new Set(['prepare', 'start', 'restart', 'stop', 'autostart'])
 
 type RuntimeImageReadiness = import('./runtime-image.mts').RuntimeImageReadiness
 
@@ -477,6 +479,20 @@ export async function restoreManagedProcess(original: State, command: string[], 
   } finally { unlock() }
 }
 
+export async function platformCommandWithLayoutLock(args = process.argv.slice(2)): Promise<number> {
+  if (!layoutCommands.has(args[0]) || args.some(arg => arg === '-h' || arg === '--help')) return main(args)
+  const workspace = sourceWorkspaceRoot(programRoot)
+  const unlock = workspace ? lockSourceWorkspaceLayout(workspace, 'use') : undefined
+  try { return await main(args) }
+  finally { unlock?.() }
+}
+
+function selectedDataRoot(configuration: ReturnType<typeof loadEnvironment>, command: string) {
+  const root = String(configuration.HEP_DATA_ROOT?.value ?? defaultAssetRoot())
+  if (layoutCommands.has(command)) checkSourceWorkspaceDataRoot(programRoot, root)
+  return root
+}
+
 export async function main(args = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = args
   if (!command || ['-h', '--help'].includes(command)
@@ -538,7 +554,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (!['stop', 'status'].includes(command) || !(error instanceof EnvironmentError)) throw new ConfigurationError((error as Error).message)
   }
   const inheritedDataRoot = process.env.HARNESS_ASSET_ROOT
-  const dataRoot = String(configuration.HEP_DATA_ROOT?.value ?? defaultAssetRoot())
+  const dataRoot = selectedDataRoot(configuration, command)
   if (inheritedDataRoot && resolve(inheritedDataRoot) !== resolve(dataRoot)) delete process.env.HARNESS_MANAGER_DSH_HOME
   process.env.HARNESS_PROGRAM_ROOT = programRoot
   process.env.HARNESS_ASSET_ROOT = dataRoot

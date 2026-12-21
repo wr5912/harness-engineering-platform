@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 deploy_scope=--node-only
+deploy_workspace_move=0
 deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 case "${1:-}" in
+  relocate)
+    for deploy_arg in "${@:2}"; do
+      case "$deploy_arg" in --workspace|--workspace=true) deploy_workspace_move=1 ;; esac
+    done
+    ;;
   lfx-prepare) deploy_scope=all ;;
   release-prepare)
     deploy_kind=platform
@@ -26,5 +32,7 @@ if [ "$deploy_scope" = all ] && [ -z "${HEP_PYTHON:-}" ] \
 else
   . "$deploy_dir/tool-env.sh" "$deploy_scope"
 fi
-hep_command_storage "$deploy_program"
+if [ "$deploy_workspace_move" = 0 ]; then
+  hep_command_storage "$deploy_program"
+fi
 exec "$HEP_NODE" "$deploy_program/packages/tooling/hep-deploy/cli.mts" "$@"
