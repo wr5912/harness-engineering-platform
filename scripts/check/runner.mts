@@ -254,7 +254,11 @@ function applyRatchet(check: Check, findings: Finding[], { current, persisted, n
   const result = verifyRatchet(check, findings, current[id], persisted[id], initialize)
   if (id === 'C-REV-01') {
     const comparison = compareQualityFindings(findings, current[qualityFingerprintKey], persisted[qualityFingerprintKey])
-    result.failures.push(...comparison.failures)
+    const uniqueFailures = new Map<string | Finding, Finding>()
+    for (const finding of [...result.failures, ...comparison.failures]) {
+      uniqueFailures.set(finding.fingerprint ?? finding, finding)
+    }
+    result.failures = [...uniqueFailures.values()]
     if (!result.failures.length && current[qualityFingerprintKey]) next[qualityFingerprintKey] = comparison.counts
   }
   if (!result.failures.length) next[id] = result.scores

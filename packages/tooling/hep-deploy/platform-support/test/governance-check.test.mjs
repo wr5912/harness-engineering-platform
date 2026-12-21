@@ -243,18 +243,28 @@ test('C-TEST-01 拒绝套件无法到达的测试', t => {
   assert.deepEqual(result.rule.findings.map(({ path }) => path), ['platform/orphan.test.mjs'])
 })
 
+function recordReviewedQualityBaseline({ write, git, check }) {
+  const { rule } = check('C-REV-01', '--inventory')
+  const fingerprints = Object.fromEntries(rule.inventory.unexemptedFindings.map(item => [item.fingerprint, 1]))
+  write('.hep/ratchet.json', JSON.stringify({ 'C-REV-01': rule.counts, 'C-REV-01.fingerprints': fingerprints }, null, 2) + '\n')
+  git('add', '.')
+  git('commit', '-qm', '记录受审历史测试基线', '-m', '固定已知缺陷的源码快照与指纹。')
+  return rule.counts
+}
+
 test('C-REV-01 检测增加，自动下调基线，拒绝手工抬高计数', t => {
-  const { root, write, git, check } = fixture(t)
+  const repo = fixture(t)
+  const { root, write, git, check } = repo
   const nested = 'function check(value) { if (value) { if (value) { if (value) { if (value) { return true } } } } }\n'
   write('platform/service.mts', nested)
-  const seeded = check('C-REV-01', '--init-ratchet')
-  assert.equal(seeded.status, 0)
-  assert.equal(seeded.rule.counts['max-depth'], 1)
-  assert.ok(seeded.report.changedBaseline)
-  git('add', '.hep/ratchet.json')
-  git('commit', '-qm', '记录检查基线', '-m', '以单项嵌套违规建立基线。')
+  assert.equal(recordReviewedQualityBaseline(repo)['max-depth'], 1)
   write('platform/service.mts', nested + nested.replace('function check(', 'function another('))
-  assert.equal(check('C-REV-01').status, 1)
+  const increased = check('C-REV-01')
+  assert.equal(increased.status, 1)
+  assert.equal(increased.rule.counts['max-depth'], 2)
+  assert.equal(increased.rule.findings.filter(item => item.metric === 'max-depth').length, 2)
+  assert.equal(increased.rule.findings.filter(item => item.metric === 'max-depth' && item.message.includes('新增质量问题')).length, 1)
+  assert.ok(increased.rule.findings.some(item => item.path === '.hep/ratchet.json' && item.message.includes('max-depth 从基线 1 增至 2')))
   write('platform/service.mts', 'export const value = true\n')
   const reduced = check('C-REV-01')
   assert.equal(reduced.status, 0)
@@ -269,14 +279,13 @@ test('C-REV-01 检测增加，自动下调基线，拒绝手工抬高计数', t 
 })
 
 test('C-REV-01 盘点保留基线内的位置并且不更新基线', t => {
-  const { root, write, git, check } = fixture(t)
+  const repo = fixture(t)
+  const { root, write, git, check } = repo
   const nested = 'export function evaluate(value) { if (value) { if (value) { if (value) { if (value) { return true } } } } }\n'
   write('platform/first.mts', nested)
   write('platform/second.mts', nested)
-  assert.equal(check('C-REV-01', '--init-ratchet').rule.counts['max-depth'], 2)
+  assert.equal(recordReviewedQualityBaseline(repo)['max-depth'], 2)
   const baseline = readFileSync(join(root, '.hep/ratchet.json'), 'utf8')
-  git('add', '.')
-  git('commit', '-qm', '记录质量盘点测试基线', '-m', '保留两处嵌套便于验证通过时的命中位置。')
   const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
   const issues = check('C-REV-01', '--inventory').rule.inventory.unexemptedFindings
@@ -358,6 +367,9 @@ test('管理助手的质量回执只报告所选智能体并保持业务检查�
   assert.equal(report.agent_id, 'alpha')
   assert.equal(report.repository_check, 'fail')
   assert.equal(report.counts['duplicate-blocks'], 1)
+  assert.equal(report.agent_blocking_total, 1)
+  assert.equal(report.blocking_total, 1)
+  assert.equal(report.findings[0].blocking, true)
   assert.equal(report.findings[0].path, 'report.ts')
   assert.ok(report.findings[0].line)
   assert.doesNotMatch(JSON.stringify(report.findings), /bravo|other\.ts/)
@@ -366,7 +378,9 @@ test('管理助手的质量回执只报告所选智能体并保持业务检查�
   write('.hep/check-exemptions.yaml', JSON.stringify([{ id: 'C-REV-01', path: finding.path,
     findings: { [finding.metric]: [finding.fingerprint] }, reason: '限期处理重复源码', expires }]))
   const waived = await businessQuality(root, 'alpha', { offset: 0 }, signal)
-  assert.deepEqual(waived.findings, [{ ...report.findings[0], exempt_until: expires }])
+  assert.equal(waived.agent_blocking_total, 0)
+  assert.equal(waived.blocking_total, 0)
+  assert.deepEqual(waived.findings, [{ ...report.findings[0], blocking: false, exempt_until: expires }])
   assert.deepEqual(waived.counts, report.counts)
   assert.equal(readFileSync(join(root, '.hep/ratchet.json'), 'utf8'), baseline)
   write('agents/alpha/report.ts', source.replace('row.value.length', 'row.value.length + 1'))

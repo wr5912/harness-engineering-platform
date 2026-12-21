@@ -157,7 +157,7 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['compute-variants/finalize', 'request_id expected_candidate_sha256', '仅限用户已从平台发起生成的当前请求。使用刚核对的 64 位变体资产摘要，校验依赖与构建，固定到本地业务 Git 并自动登记。同一请求可回读和续做。'],
     ['business/detail', 'agent_id source', '读取 business-agents 的 Harness 路径、提交、文件和 Git tags。agent_id 读取当前工作树。读取固定父版本时传 source=business:<agent-id>@<tag或commit>，核对返回的 source_id 与实际提交。'],
     ['business/read', 'agent_id source path', '按 business/detail 的 files 读取原生 Harness 文件。当前工作树使用 agent_id，固定版本使用与详情一致的 source=business:<agent-id>@<tag或commit>。'],
-    ['business/quality', 'agent_id path offset expected_worktree_sha256', '进入指定智能体的源码开发或审查时，读取当前业务工作树的静态检查。报告规则、数量和主要文件位置给该智能体的开发者。path 可限定为相对 Harness 根的单个文件；续读使用 next_offset 和 source.worktree_sha256。检查器不可用时明确说明。'],
+    ['business/quality', 'agent_id path offset expected_worktree_sha256', '进入指定智能体的源码开发或审查时，读取当前业务工作树的静态检查。报告规则、数量和主要文件位置给该智能体的开发者。agent_blocking_total 是该智能体出现在门禁失败回执中的发现数，优先报告 blocking 为 true 的位置。path 可限定为相对 Harness 根的单个文件；续读使用 next_offset 和 source.worktree_sha256。检查器不可用时明确说明。'],
     ['engineering/inspect-migration', 'source', '固定已选来源的快照，读取逐文件清单及摘要。'],
     ['engineering/read-migration', 'source_id fingerprint path', '按此前实际清点的来源标识与指纹读取文件。'],
     ['engineering/prepare-migration', 'operation_id target donor fingerprint files', 'donor、fingerprint 取原迁入检查回执，files 每项为 donor_path 和 path。'],
