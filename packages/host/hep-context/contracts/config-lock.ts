@@ -16,7 +16,7 @@ export function tryConfigLock(descriptor: number, shared = false): boolean {
   throw new Error('配置文件锁失败')
 }
 
-type WorkspaceConfigFile = 'business-access.json' | 'external-instances.json'
+type WorkspaceConfigFile = 'business-access.json' | 'external-instances.json' | 'repositories.json'
 
 export function openWorkspaceConfigLock(root: string, file: WorkspaceConfigFile): number {
   const directory = workspaceLocalPath(root, 'config-locks')

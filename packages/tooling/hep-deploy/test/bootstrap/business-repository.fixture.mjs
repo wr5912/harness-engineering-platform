@@ -23,7 +23,7 @@ export function publish(source, message) {
   return git(source, 'rev-parse', 'HEAD')
 }
 
-export async function businessGitFixture(t) {
+export async function businessGitFixture(t, authorize = () => true) {
   const directory = temporaryDirectory(t, 'bootstrap-business-')
   const source = join(directory, 'origin'), workstation = join(directory, 'workstation')
   mkdirSync(source)
@@ -40,6 +40,7 @@ export async function businessGitFixture(t) {
     '-keyout', 'key.pem', '-out', 'cert.pem'], { cwd: directory, stdio: 'ignore' })
   const gitFiles = join(source, '.git'), cert = join(directory, 'cert.pem')
   const server = createServer({ key: readFileSync(join(directory, 'key.pem')), cert: readFileSync(cert) }, (req, res) => {
+    if (!authorize(req)) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="fixture"' }).end(); return }
     const url = new URL(req.url, 'https://fixture')
     const prefix = '/repository.git'
     const file = resolve(gitFiles, '.' + url.pathname.slice(prefix.length))

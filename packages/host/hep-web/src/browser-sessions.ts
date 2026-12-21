@@ -133,7 +133,8 @@ function createBrowserPeers(ctx: Context, credentials: ReturnType<typeof createC
     const directLogin = !browserSessions.has(digest)
     registerAuthenticatedUser(peer, () => ready() ? activeSession(digest)?.account.subject : undefined,
       directLogin ? { issueBrowserGrant: target => issueBrowser(digest, name, target),
-        readExistingManagementHistory: activeSession(digest)?.account.primary === true } : undefined)
+        readExistingManagementHistory: activeSession(digest)?.account.primary === true,
+        primaryAdministrator: activeSession(digest)?.account.primary === true } : undefined)
     authenticatedPeers.set(digest, peer)
     return peer
   }

@@ -1,6 +1,7 @@
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
 
 export const CHANNEL = '/harness-platform'
+export const BUSINESS_REPOSITORY_RPC = 'business-repository/'
 export const DATABASE_BROWSER_NAMESPACE = 'hep-database-browser'
 export const feedbackEvidenceActions = ['feedback/candidate-preview', 'feedback/selected-trace'] as const
 export const feedbackReadActions = ['feedback/list', ...feedbackEvidenceActions] as const

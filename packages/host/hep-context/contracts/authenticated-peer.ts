@@ -1,6 +1,7 @@
 type Lifetime = { signal: AbortSignal }
 export type BrowserGrant = { name: string; value: string; url: string; revoke(): Promise<void> }
-type Registration = { user: () => string | undefined; issueBrowserGrant?: (target: URL) => BrowserGrant | undefined; readExistingManagementHistory?: boolean }
+type Registration = { user: () => string | undefined; issueBrowserGrant?: (target: URL) => BrowserGrant | undefined;
+  readExistingManagementHistory?: boolean; primaryAdministrator?: boolean }
 const users = new WeakMap<Lifetime, Registration>()
 
 /** 由完成凭据校验的宿主传输层登记 Peer。 */
@@ -15,6 +16,10 @@ export function authenticatedUser(peer?: Lifetime) {
 
 export function authenticatedManagementUser(peer?: Lifetime & { principal: { kind: string } }) {
   return peer?.principal?.kind === 'owner' ? authenticatedUser(peer) : undefined
+}
+
+export function authenticatedPrimaryAdministrator(peer?: Parameters<typeof authenticatedManagementUser>[0]) {
+  return peer && users.get(peer)?.primaryAdministrator ? authenticatedManagementUser(peer) : undefined
 }
 
 export function authenticatedBrowserGrant(peer: Lifetime, target: URL) {

@@ -172,7 +172,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
     body: JSON.stringify(body),
   })
   const envelope = method => ({ type: 'client-request', rpcId: 'test-request', method, payload: {} })
-  for (const method of ['agents/create', 'instances/run', 'mcp/registerOpenApi', 'mcp/saveCompositionDraft', 'mcp/publishComposition']) {
+  for (const method of ['agents/create', 'instances/run', 'mcp/registerOpenApi', 'mcp/saveCompositionDraft', 'mcp/publishComposition', 'business-repository/apply']) {
     assert.equal((await request(`/harness-platform/${method}`, envelope(method))).status, 401)
   }
   assert.equal((await fetch(base + '/api/harness-platform/events')).status, 401)

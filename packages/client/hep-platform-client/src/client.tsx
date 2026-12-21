@@ -33,6 +33,7 @@ import { BrandingSettingsRow, useBranding, type BrandingForm } from './branding.
 import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type BrandingSettings } from '@harness-engineering-platform/hep-branding/defaults'
 import { DatabasePage } from './database/client.tsx'
 import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } from './database/settings.tsx'
+import { BusinessRepositorySettingsRow } from './business-repository-settings.tsx'
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
 import { AssistantRepositoryPicker } from './assistant/repository-sync.tsx'
 import { DeploymentNotifications } from './deployment/notifications.tsx'
@@ -476,6 +477,18 @@ function PlatformSettings({ openSettings, settingsOpen, settingsShortcut }: Sett
     aria-keyshortcuts={settingsShortcut?.aria} onClick={() => openSettings()}>设置</button>, target)
 }
 
+function registerPlatformSettings(ctx: ClientContext, databaseSettingsForm: DatabaseSettingsForm, modelChanges: Parameters<typeof ModelsSettingsFooter>[0]['changes']) {
+  ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher', priority: -1 }, PlatformSettings))
+  ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-branding', order: 20,
+    inject: () => ({ form: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), describe: ctx.configForms.describe() }) }, BrandingSettingsRow))
+  ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-database-browser', order: 21,
+    inject: () => ({ form: databaseSettingsForm }) }, DatabaseSettingsRow))
+  ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-business-repository', order: 22,
+    inject: () => ({ rpc: ctx.connection.rpc }) }, BusinessRepositorySettingsRow))
+  ctx.slots.inject('settings.models.footer', () => ctx.slots.register({ name: 'settings.models.footer', id: 'harness-model-sharing', order: 20,
+    inject: () => ({ rpc: ctx.connection.rpc, changes: modelChanges }) }, ModelsSettingsFooter))
+}
+
 export function apply(ctx: ClientContext) {
   try { sessionStorage.removeItem(LOGIN_THEME_DRAFT) } catch {}
   ctx.effect(() => ctx.theme.overrideTokens('harness-platform-dark', nativeThemeOverrides))
@@ -541,13 +554,7 @@ export function apply(ctx: ClientContext) {
     inject: () => ({ catalog, assistant, sessions: ctx.sessions, updates, theme, brandingForm: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), databaseSettingsForm, rpc: ctx.connection.rpc, enterConversation: (sidebarCollapsed?: boolean) => prepareConversation(ctx.layout, sidebarCollapsed), showNativeConversation }),
   }, PlatformPage))
   ctx.slots.inject('harness.assistant.conversation', () => ctx.slots.register({ name: 'harness.assistant.conversation' }, AssistantConversation))
-  ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher', priority: -1 }, PlatformSettings))
-  ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-branding', order: 20,
-    inject: () => ({ form: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), describe: ctx.configForms.describe() }) }, BrandingSettingsRow))
-  ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-database-browser', order: 21,
-    inject: () => ({ form: databaseSettingsForm }) }, DatabaseSettingsRow))
-  ctx.slots.inject('settings.models.footer', () => ctx.slots.register({ name: 'settings.models.footer', id: 'harness-model-sharing', order: 20,
-    inject: () => ({ rpc: ctx.connection.rpc, changes: modelChanges }) }, ModelsSettingsFooter))
+  registerPlatformSettings(ctx, databaseSettingsForm, modelChanges)
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -1 }, ({ size }: SidebarBrandMarkOwnerProps) => <PlatformLogo size={size}/>))
   ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', priority: -1 }, () => <span>管理对话</span>))
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', priority: -1 }, ConversationWelcome))

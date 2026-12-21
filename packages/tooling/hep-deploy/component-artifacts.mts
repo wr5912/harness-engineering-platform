@@ -1,14 +1,11 @@
 import { createRequire } from 'node:module'
 import { existsSync, globSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { businessExport } from '../../host/hep-assets/contracts/business-module.ts'
 import { resolveWorkspaceExtensionEntry, type WorkspaceExtension } from './extensions/entries.mts'
-import { businessSources } from '@harness-engineering-platform/hep-assets/source'
-import { verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { decode as decodeMcpConfiguration } from '../../host/hep-mcp/contracts/configuration-codec.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyTree, readJson, run } from './fsutil.mts'
-import { sha256File, type Manifest } from './manifest.mts'
+import type { Manifest } from './manifest.mts'
 
 const yaml = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))('js-yaml')
 export const extensionDirectory = bundlePaths.offline + '/component-extensions'
@@ -34,24 +31,6 @@ export function workspaceExtensionDeclarations(data: string): WorkspaceExtension
     seen.add(item.id)
   }
   return extensions
-}
-
-export function verifyBusinessCatalog(data: string, business: string) {
-  verifyBusinessAssetCatalog(business)
-  const { errors } = businessSources(data, business)
-  if (Object.keys(errors).length) throw new Error(`业务 Harness 校验失败：${Object.keys(errors).join('、')}`)
-}
-
-export function verifyBusinessImports(data: string, business: string) {
-  const descriptor = readJson(join(data, 'workspace.json'))
-  for (const item of descriptor.extensions ?? []) {
-    for (const specifier of Object.keys(item.imports ?? {})) {
-      let exported: ReturnType<typeof businessExport>
-      try { exported = businessExport(data, specifier, '.mjs', business) }
-      catch { exported = businessExport(data, specifier, '.json', business) }
-      if (sha256File(exported.file) !== exported.sha256) throw new Error(`业务导出与数据仓登记摘要不符：${specifier}`)
-    }
-  }
 }
 
 export function makeComponentExtensions(staging: string, program: string, data: string, business: string): ExtensionOutput[] {

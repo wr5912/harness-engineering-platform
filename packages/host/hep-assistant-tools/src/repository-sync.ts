@@ -8,6 +8,9 @@ import { assistantWorkspaceScope } from '@harness-engineering-platform/hep-conte
 import { sameRepositorySource, transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
 import { acquireRepositoryUpdateLock, compareRepositoryRevisions, fastForwardArguments, requireRepositoryTracking,
   requireSafeRepositoryUpdate, requireUnchangedWorktree } from '@harness-engineering-platform/hep-context/repository-fast-forward'
+import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
+import { cloneBusinessRevision, declaredBusinessRepositoryCredential, readBusinessRemoteRevision,
+  repositoryGitEnvironment } from '@harness-engineering-platform/hep-assets/business-repository'
 import type { RepositorySyncPlan } from '../contracts/repositories.ts'
 import { resolveRepository } from './repositories.ts'
 
@@ -16,6 +19,8 @@ const sources = new Map([['data', 'data'], ['business-agents', 'business_agents'
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
 const confirmationLifetime = 5 * 60_000
 const confirmationLimit = 128
+const fetchObjects = ['fetch', '--no-tags', '--no-prune', '--no-write-fetch-head',
+  '--no-recurse-submodules', '--no-auto-maintenance', '--']
 
 function gitOptions(path: string, args: string[]) {
   return ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', '-C', path, ...args]
@@ -23,13 +28,13 @@ function gitOptions(path: string, args: string[]) {
 
 function localGit(path: string, args: string[]) {
   return execFileSync('git', gitOptions(path, args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 5000, maxBuffer: 4 * 1024 * 1024 })
+    timeout: 5000, maxBuffer: 4 * 1024 * 1024, env: repositoryGitEnvironment() })
 }
 
 async function remoteGit(path: string, args: string[], signal: AbortSignal) {
   try {
     const { stdout } = await gitAsync('git', gitOptions(path, args), { encoding: 'utf8', signal, timeout: 30_000,
-      maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+      maxBuffer: 4 * 1024 * 1024, env: { ...repositoryGitEnvironment(), GIT_TERMINAL_PROMPT: '0' } })
     return stdout.trim()
   } catch {
     signal.throwIfAborted()
@@ -39,7 +44,7 @@ async function remoteGit(path: string, args: string[], signal: AbortSignal) {
 
 function safeSourceUrl(value: unknown): value is string {
   if (typeof value !== 'string' || !value || value.startsWith('-')) return false
-  if (!value.includes('://')) return /^git@[a-z0-9.-]+:[a-z0-9._/-]+$/iu.test(value)
+  if (!value.includes('://')) return /^[a-z_][a-z0-9_.-]*@[a-z0-9.-]+:[a-z0-9._/-]+$/iu.test(value)
   const url = URL.parse(value)
   return Boolean(url && !url.password && !url.search && !url.hash
     && (url.protocol === 'ssh:' || !url.username && ['https:', 'http:', 'file:'].includes(url.protocol)))
@@ -72,7 +77,9 @@ function readTarget(assetRoot: string, id: string) {
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']).trim()
   const commit = git(['rev-parse', 'HEAD']).trim()
   const dirty = Boolean(git(['--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all']).trim())
-  return { path: repository.workspace, branch: branch === 'HEAD' ? null : branch, commit, dirty, source, git }
+  const credential = id === 'business-agents' ? declaredBusinessRepositoryCredential(assetRoot) : undefined
+  if (credential && !sameRepositorySource(credential.url, source.url)) throw new Error('Git 凭据的远端与控制仓登记不一致')
+  return { path: repository.workspace, branch: branch === 'HEAD' ? null : branch, commit, dirty, source: { ...source, credential }, git }
 }
 
 type Target = ReturnType<typeof readTarget>
@@ -89,7 +96,11 @@ function checkTracking(target: Target) {
   requireRepositoryTracking(target.git, target.source.branch, sources)
 }
 
-async function readRemote(target: Target, url: string, signal: AbortSignal) {
+async function readRemote(target: Target, url: string, user: string, signal: AbortSignal) {
+  if (target.source.credential) {
+    if (target.source.credential.url !== url) throw new Error('同步远端与 Git 凭据授权不一致')
+    return readBusinessRemoteRevision({ ...target.source.credential, subject: user }, target.source.branch, signal)
+  }
   const ref = 'refs/heads/' + target.source.branch
   const configured = target.git(['ls-remote', '--get-url', '--', url]).trim()
   if (!safeSourceUrl(configured) || !sameRepositorySource(configured, target.source.url)) throw new Error('Git 有效远端与控制仓登记不一致')
@@ -99,12 +110,23 @@ async function readRemote(target: Target, url: string, signal: AbortSignal) {
   return commit
 }
 
-async function fetchPreview(target: Target, signal: AbortSignal) {
+async function fetchPreview(assetRoot: string, target: Target, user: string, signal: AbortSignal) {
+  const credential = target.source.credential
+  if (credential) {
+    const commit = await readRemote(target, credential.url, user, signal)
+    const scratch = allocatePublicationScratch(assetRoot, { deferCollection: true })
+    try {
+      // 凭据只提供给独立暂存仓的连接，现有工作树的 Git 配置不会参与。
+      const mirror = join(scratch.path, 'verified-remote.git')
+      await cloneBusinessRevision({ ...credential, subject: user }, target.source.branch, commit, mirror, { bare: true, signal })
+      await remoteGit(target.path, [...fetchObjects, mirror, commit], signal)
+      return { remote: credential.url, commit }
+    } finally { scratch.close() }
+  }
   for (const remote of transportCandidates(target.source.url)) {
     try {
-      const commit = await readRemote(target, remote, signal)
-      await remoteGit(target.path, ['fetch', '--no-tags', '--no-prune', '--no-write-fetch-head',
-        '--no-recurse-submodules', '--no-auto-maintenance', '--', remote, commit], signal)
+      const commit = await readRemote(target, remote, user, signal)
+      await remoteGit(target.path, [...fetchObjects, remote, commit], signal)
       return { remote, commit }
     } catch { signal.throwIfAborted() }
   }
@@ -124,7 +146,7 @@ export class RepositorySynchronization {
       plan.branch = current.branch
       plan.commit = current.commit
       checkTracking(current)
-      const fetched = await fetchPreview(current, signal)
+      const fetched = await fetchPreview(this.root, current, user, signal)
       const comparison = compareRepositoryRevisions(current.git, current.commit, fetched.commit)
       Object.assign(plan, { target_commit: comparison.target, paths: comparison.paths, conflicts: comparison.ignoredConflicts })
       requireSafeRepositoryUpdate(comparison)
@@ -154,7 +176,7 @@ export class RepositorySynchronization {
     this.pending.delete(confirmation)
     try {
       this.requireSameSource(prior, current)
-      if (await readRemote(current, prior.remote, signal) !== prior.target) throw new Error('远端分支已变化，请重新预览')
+      if (await readRemote(current, prior.remote, user, signal) !== prior.target) throw new Error('远端分支已变化，请重新预览')
       const final = readTarget(this.root, prior.id)
       this.requireSameSource(prior, final)
       const comparison = compareRepositoryRevisions(final.git, prior.commit, prior.target)
@@ -179,7 +201,7 @@ export class RepositorySynchronization {
   }
 
   private requireSameSource(prior: Confirmation, current: Target) {
-    if (prior.path !== current.path || prior.source.url !== current.source.url || prior.source.branch !== current.source.branch) {
+    if (prior.path !== current.path || JSON.stringify(prior.source) !== JSON.stringify(current.source)) {
       throw new Error('仓库位置或已登记来源变化，请重新预览')
     }
     requireUnchangedWorktree(prior, current)

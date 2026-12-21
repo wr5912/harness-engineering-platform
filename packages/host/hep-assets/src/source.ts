@@ -11,14 +11,35 @@ import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, bus
   BUSINESS_AGENT_ID as AGENT_ID, BUSINESS_VARIANT_ID, type BusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import { nativeHarnessHome, parseHarnessRuntime } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
-import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset, validateBusinessHarness } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset, validateBusinessHarness, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { businessExport } from '@harness-engineering-platform/hep-assets/business-module'
 import { assetText } from './asset-text.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { withPublicationScratch, publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
 import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
+import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 export { businessIdentity }
+
+export function verifyBusinessCatalog(data: string, business: string) {
+  verifyBusinessAssetCatalog(business)
+  const { errors } = businessSources(data, business)
+  if (Object.keys(errors).length) throw new Error(`业务 Harness 校验失败：${Object.keys(errors).join('、')}`)
+}
+
+export function verifyBusinessImports(data: string, business: string) {
+  const file = dataPath(data, 'workspace.json')
+  const descriptor = JSON.parse(readFileSync(file, 'utf8'))
+  for (const item of descriptor.extensions ?? []) {
+    for (const specifier of Object.keys(item.imports ?? {})) {
+      let exported: ReturnType<typeof businessExport>
+      try { exported = businessExport(data, specifier, '.mjs', business) }
+      catch { exported = businessExport(data, specifier, '.json', business) }
+      if (sha256File(exported.file) !== exported.sha256) throw new Error(`业务导出与数据仓登记摘要不符：${specifier}`)
+    }
+  }
+}
 
 type MapValue = Record<string, any>
 

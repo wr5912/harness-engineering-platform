@@ -7,9 +7,10 @@ import { background as runBackground } from '@harness-engineering-platform/hep-c
 import { platformModuleEntries, platformModuleLabels, type ModuleStatus, type PlatformModuleId,
   type PlatformModuleState } from '@harness-engineering-platform/hep-context/module-state'
 import type { PlatformStartup } from '@harness-engineering-platform/hep-context/platform-entry'
-import type { PlatformDomain } from '@harness-engineering-platform/hep-context/platform-rpc'
+import { BUSINESS_REPOSITORY_RPC, type PlatformDomain } from '@harness-engineering-platform/hep-context/platform-rpc'
 import type { PlatformModules, PlatformRoute } from '@harness-engineering-platform/hep-context/platform-web'
 import { createPlatformHandler } from './platform-rpc.ts'
+import { createRepositorySettingsHandler } from './repository-settings.ts'
 
 export { createInventoryHandler, createPlatformHandler, inventory } from './platform-rpc.ts'
 
@@ -46,6 +47,13 @@ function workspaceModuleEntries(assetRoot: string) {
       ? statusId : `extension:${entryId}`,
     entryId, label,
   }))
+}
+
+function withRepositorySettings(assetRoot: string, route: ConnectionRpcHandler, notify: PlatformModules['notify']): ConnectionRpcHandler {
+  const repository = createRepositorySettingsHandler(assetRoot, () => notify(['catalog', 'agents', 'assistant']))
+  return (endpoint, payload, signal, peer) => endpoint.startsWith(BUSINESS_REPOSITORY_RPC)
+    ? repository(endpoint.slice(BUSINESS_REPOSITORY_RPC.length), payload, signal, peer)
+    : route(endpoint, payload, signal, peer)
 }
 
 export function createPlatformModules(ctx: Context, assetRoot: string, startup: PlatformStartup, notify: PlatformModules['notify']): PlatformModules {
@@ -114,7 +122,7 @@ export function createPlatformModules(ctx: Context, assetRoot: string, startup: 
 
   return {
     assetRoot, startup, notify, snapshot,
-    dispatch: createPlatformHandler(assetRoot, domains, { snapshot }),
+    dispatch: withRepositorySettings(assetRoot, createPlatformHandler(assetRoot, domains, { snapshot }), notify),
     register(owner, route, handler) {
       if (domains[route]) throw new Error(`平台路由已登记：${route}`)
       owner.effect(() => {

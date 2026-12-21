@@ -8,8 +8,9 @@ import { defaultUserDataRoot, expandUserPath, userHome, workspaceLocalRelativePa
 import { allocatePublicationScratch, ensurePublicationParent, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { parsePlatformAdministrators } from '../../../host/hep-context/contracts/platform-accounts.ts'
 import { defaultBusinessAccess } from '../../../host/hep-business-control/contracts/configuration.ts'
-import { assertBusinessDestination, bindBusinessCheckout, businessRepositoryReceipt, prepareBusinessCheckout,
-  previewBusinessRepository, verifyBusinessCheckout, type BusinessRepositoryPlan, type BusinessRepositoryRequest } from './business-repository.ts'
+import { businessRepositoryReceipt, prepareBusinessCheckout, previewBusinessRepository, publishBusinessCheckout,
+  type BusinessRepositoryPlan, type BusinessRepositoryRequest } from '../../../host/hep-assets/contracts/business-repository.ts'
+import { verifyBusinessCheckout } from './business-repository.ts'
 
 const execute = promisify(execFile)
 export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
@@ -235,26 +236,10 @@ async function publishWorkspace(root: string, working: string, business?: { plan
     return
   }
   const { plan, checkout } = business
-  if (working !== root) bindBusinessCheckout(working, root, plan)
   ensurePublicationParent(root, plan.owner)
-  ensurePublicationParent(plan.target, plan.owner)
-  await assertBusinessDestination(plan)
-  const original = lstatSync(plan.target, { throwIfNoEntry: false })
-  let moved = false
-  try {
-    if (checkout !== plan.target) {
-      renameSync(checkout, plan.target)
-      moved = true
-    }
-    if (working === root) bindBusinessCheckout(root, root, plan)
-    else renameSync(working, root)
-  } catch (error) {
-    if (moved) {
-      renameSync(plan.target, checkout)
-      if (original) mkdirSync(plan.target, { mode: original.mode & 0o777 })
-    }
-    throw error
-  }
+  await publishBusinessCheckout(working, root, plan, checkout, { activate: () => {
+    if (working !== root) renameSync(working, root)
+  } })
 }
 
 function workspaceScratchOwner(owner: string) {

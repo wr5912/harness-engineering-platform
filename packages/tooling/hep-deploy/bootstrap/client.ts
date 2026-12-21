@@ -28,6 +28,7 @@ function bootstrapView() {
       url: get<HTMLInputElement>('business-url').value.trim(),
       baseBranch: get<HTMLInputElement>('business-base').value.trim(),
       personalBranch: get<HTMLInputElement>('business-personal').value.trim(),
+      credentialRef: get<HTMLInputElement>('business-credential').value.trim(),
     } } : {}),
   })
   function controls(state: BootstrapState) {
@@ -230,6 +231,7 @@ export function bootstrapHtml(): string {
 <label class="field"><span>业务 Git 地址</span><input id="business-url" type="text" spellcheck="false" autocomplete="off"></label>
 <label class="field"><span>远端基线分支</span><input id="business-base" type="text" spellcheck="false" autocomplete="off"></label>
 <label class="field"><span>个人本地分支（可选）</span><input id="business-personal" type="text" spellcheck="false" autocomplete="off"></label>
+<label class="field"><span>凭据引用（可选）</span><input id="business-credential" type="text" spellcheck="false" autocomplete="off"></label>
 <p class="hint">业务仓位于 manager-workspace/business-agents。私有仓使用服务器已配置的 Git 或 SSH 凭据。</p>
 </div></div>
 <div class="actions"><button id="preview" type="submit" class="secondary">检查并预览</button><span class="hint">先核对路径与将发生的写入。</span></div></section>

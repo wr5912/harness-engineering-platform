@@ -21,6 +21,7 @@
     "./business-asset-contract": "./contracts/business-asset-contract.ts",
     "./business-identity": "./contracts/business-identity.ts",
     "./business-module": "./contracts/business-module.ts",
+    "./business-repository": "./contracts/business-repository.ts",
     "./candidate-files": "./contracts/candidate-files.ts",
     "./dependency-declarations": "./contracts/dependency-declarations.ts",
     "./candidate-path": "./contracts/candidate-path.ts",
