@@ -19,7 +19,7 @@ function readCliPaths(env, cwd) {
   return JSON.parse(execFileSync(process.execPath, [pathsCli, '--json'], { cwd, env, encoding: 'utf8' }))
 }
 
-test('平台与CLI的实例状态覆盖均展开HOME并相对于显式数据根解析', t => {
+test('平台与 CLI 共用数据根内的实例目录并以同一方式解析显式覆盖', t => {
   const temporary = mkdtempSync(join(tmpdir(), 'workspace path contract '))
   const root = join(temporary, 'user data'), home = join(temporary, 'home'), cwd = join(temporary, 'program cwd')
   for (const directory of [root, home, cwd]) mkdirSync(directory)
@@ -31,8 +31,8 @@ test('平台与CLI的实例状态覆盖均展开HOME并相对于显式数据根�
     [{ HARNESS_INSTANCE_STATE_ROOT: '~/private instances' }, join(home, 'private instances')],
     [{ HARNESS_INSTANCE_STATE_ROOT: 'state/instances' }, join(root, 'state/instances')],
     [{ HARNESS_INSTANCE_STATE_ROOT: join(temporary, 'absolute') }, join(temporary, 'absolute')],
-    [{ XDG_STATE_HOME: '~/state' }, join(home, 'state/dsh-dev')],
-    [{ XDG_STATE_HOME: 'local-state' }, join(root, 'local-state/dsh-dev')],
+    [{ XDG_STATE_HOME: '~/state' }, join(root, '.hep/state/instances')],
+    [{ XDG_STATE_HOME: 'local-state' }, join(root, '.hep/state/instances')],
     [{ HARNESS_INSTANCE_STATE_ROOT: 'specific', XDG_STATE_HOME: '~/unused' }, join(root, 'specific')],
   ]
   for (const [override, expected] of cases) {
@@ -248,7 +248,7 @@ test('文件实例登记保留确定的写入格式和原始字节，环境目�
 for (const current of [false, true]) test(`受管登记复用${current ? '当前' : '历史'}协调程序入口并保留登记代次、空结果和端口冲突`, t => {
   const root = mkdtempSync(join(tmpdir(), 'managed instance registry '))
   const program = join(root, 'authority'), alias = join(root, 'authority-alias'), selected = join(root, 'sample')
-  mkdirSync(join(program, 'config'), { recursive: true })
+  mkdirSync(join(program, '.hep/state/config'), { recursive: true })
   symlinkSync(program, alias, 'dir')
   writeFileSync(join(program, '.hep/state/config/hep-platform.env'), '')
   const legacy = join(program, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts')

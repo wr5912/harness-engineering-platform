@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { splitWorkspaceForData } from '../../host/hep-context/contracts/directory-layout.ts'
@@ -29,7 +29,13 @@ const componentPath = (component: Component) => component === businessComponent 
 const installedExtensionRoot = (generation: string) => `.hep/state/mcp/build-cache/component-updates/${generation}`
 const git = (root: string, ...args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'submodule.recurse=false', '-C', root, ...args])
 const head = (root: string) => git(root, 'rev-parse', 'HEAD').trim()
-const gitRef = (root: string) => git(root, 'symbolic-ref', '-q', 'HEAD').trim()
+const gitRef = (root: string) => git(root, 'rev-parse', '--symbolic-full-name', 'HEAD').trim()
+
+function installedComponentRef(component: Component, manifest: Manifest) {
+  const branch = component === businessComponent ? manifest.workspace?.repositories.find(item => item.name === 'business')?.branch : manifest.data?.branch
+  // 早期介质缺省分支时由安装器恢复到 main。明确固定提交的安装保留游离 HEAD。
+  return branch === null ? 'HEAD' : 'refs/heads/' + (branch ?? 'main')
+}
 
 type PackOptions = { component: Component; commit: string; environment: string; out: string; programRoot: string; dataRoot: string }
 type UpdateOptions = { component: Component; prefix: string; bundle?: string; dryRun?: boolean; rollback?: boolean }
@@ -115,9 +121,9 @@ function createBundle(source: string, commit: string, file: string, scratch: str
     return
   }
   mkdirSync(scratch)
-  git(scratch, 'init', '--bare', '--quiet', '--initial-branch=main')
+  git(scratch, 'init', '--bare', '--quiet')
   git(scratch, 'fetch', '--quiet', '--no-tags', '--update-shallow', '--', source, commit)
-  git(scratch, 'update-ref', 'HEAD', commit)
+  git(scratch, 'update-ref', '--no-deref', 'HEAD', commit)
   git(scratch, 'bundle', 'create', file, 'HEAD')
   const shallow = join(scratch, 'shallow')
   if (existsSync(shallow)) copyTree(shallow, file + '.shallow')
@@ -125,7 +131,7 @@ function createBundle(source: string, commit: string, file: string, scratch: str
 
 function restore(root: string, file: string, commit: string, origin: string) {
   mkdirSync(root, { recursive: true })
-  restoreRepository(root, file, commit, origin, true)
+  restoreRepository(root, file, commit, origin, true, null)
 }
 
 function publishComponentArchive(staging: string, scratch: string, out: string) {
@@ -195,7 +201,7 @@ export async function packComponent(options: PackOptions) {
       verifyBusinessImports(selectedData, candidate)
       packWorkspaceBusinessArtifacts(staging, data, candidate)
     } else {
-      immediatelyAvailableData(candidate)
+      immediatelyAvailableData(candidate, relative(data, business))
       verifyBusinessImports(candidate, peerRoot)
       materializeFrozenCompositionSources(candidate, data)
       manifest.extensions = makeComponentExtensions(staging, program, candidate, peerRoot)
@@ -210,21 +216,21 @@ export async function packComponent(options: PackOptions) {
     manifest.files = collectEntries(staging)
     const receipt = JSON.stringify(manifest, null, 2) + '\n'
     writeFileSync(join(staging, manifestName), receipt, { mode: 0o600 })
-    verifyPayload(staging, manifest)
+    verifyPayload(staging, manifest, relative(data, business))
     if (head(program) !== programCommit || head(peerSource) !== peerCommit) throw new Error('打包期间平台或对仓提交变化，请重新打包')
     const sha256 = publishComponentArchive(staging, temporary, out)
     return { component, commit, environment, arch, archive: out, sha256, generation: sha256Text(receipt) }
   } finally { rmSync(temporary, { recursive: true, force: true }) }
 }
 
-function verifyPayload(root: string, bundle: Bundle) {
+function verifyPayload(root: string, bundle: Bundle, businessPath: string) {
   const candidate = join(root, componentPath(bundle.component))
   if (bundle.component === businessComponent) {
     const manifest = manifestFor(bundle)
     const businessArtifacts = inspectWorkspaceBusinessArtifacts(root, manifest)
     return { businessArtifacts, businessOutputs: verifyWorkspaceBusinessOutputs(root, manifest, businessArtifacts), frozen: [] }
   }
-  immediatelyAvailableData(candidate)
+  immediatelyAvailableData(candidate, businessPath)
   verifyComponentExtensions(root, candidate, bundle.files, bundle.extensions ?? [])
   return { frozen: inspectFrozenCompositions(root, manifestFor(bundle)) }
 }
@@ -258,7 +264,8 @@ function inspectMedia(root: string, component: Component, installed: Manifest) {
   const problems = verifyEntries(root, bundle.files, [manifestName])
   if (problems.length) throw new Error(`组件文件摘要或权限校验失败：${problems.slice(0, 8).join('、')}`)
   const candidate = join(root, componentPath(component))
-  return { root, bundle, candidate, generation: sha256File(receipt), artifact: verifyPayload(root, bundle) }
+  const businessPath = relative(workspaceInstallDataPath(installed.workspace?.directoryLayoutVersion), bundlePaths.business)
+  return { root, bundle, candidate, generation: sha256File(receipt), artifact: verifyPayload(root, bundle, businessPath) }
 }
 
 type Media = ReturnType<typeof inspectMedia>
@@ -470,7 +477,7 @@ function verifyPeer(component: Component, candidate: string, data: string, busin
     verifyBusinessCatalog(data, candidate)
     verifyBusinessImports(data, candidate)
   } else {
-    immediatelyAvailableData(candidate)
+    immediatelyAvailableData(candidate, relative(data, business))
     verifyBusinessImports(candidate, business)
   }
 }
@@ -535,7 +542,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   const baseline = (component === businessComponent ? installed.workspace?.repositories.find(item => item.name === 'business')?.commit : installed.data?.commit)!
   const from = head(repository)
   const ref = gitRef(repository)
-  if (ref !== 'refs/heads/main' || from !== (current?.commit ?? baseline)) {
+  if (ref !== installedComponentRef(component, installed) || from !== (current?.commit ?? baseline)) {
     throw new Error('目标组件 Git 分支或提交偏离应用记录，保留现场并停止更新')
   }
   const origin = repositoryOrigin(repository)
@@ -629,7 +636,7 @@ function undoTransaction(prefix: string, repository: string, transaction: Journa
   else if (indexDiff(from)) throw new Error('组件 Git 索引不属于本次事务')
   const remaining = git(repository, 'diff', '--name-only', '-z', from, '--').split('\0')
   if (remaining.some(path => changed.includes(path))) throw new Error('组件 Git 仍有部分文件处于切换中')
-  if (current !== from) git(repository, 'update-ref', ref, from, current)
+  if (current !== from) git(repository, 'update-ref', '--no-deref', ref, from, current)
   run('sync', ['-f', '--', repository], { timeout: 0 })
   clearTransaction(prefix)
 }
@@ -641,7 +648,7 @@ function completeTransaction(prefix: string, data: string, business: string, tra
   if (gitRef(repository) !== ref || (current !== from && current !== to)) throw new Error('恢复期间组件 Git 分支发生外部变化')
   if (current !== to) {
     git(repository, 'read-tree', '-m', '-u', from, to)
-    git(repository, 'update-ref', ref, to, from)
+    git(repository, 'update-ref', '--no-deref', ref, to, from)
   }
   if (media) restoreInlineArtifacts(media, data, business)
   verifyPeer(component, repository, data, business)
@@ -653,7 +660,7 @@ function completeTransaction(prefix: string, data: string, business: string, tra
 
 function recoverTransaction(prefix: string, data: string, business: string, installed: Manifest) {
   const transaction = readJson(journalPath(prefix)) as Journal
-  if (transaction?.schema_version !== 1 || !isComponent(transaction.component) || transaction.ref !== 'refs/heads/main'
+  if (transaction?.schema_version !== 1 || !isComponent(transaction.component) || transaction.ref !== installedComponentRef(transaction.component, installed)
     || !commitOf(transaction.from) || !commitOf(transaction.to) || !validApplied(transaction.component, transaction.next)
     || !Array.isArray(transaction.changed) || transaction.changed.some(path => typeof path !== 'string')
     || transaction.next.commit !== transaction.to) throw new Error('组件恢复记录无效')

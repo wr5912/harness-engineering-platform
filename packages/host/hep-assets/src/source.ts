@@ -285,9 +285,8 @@ function activeBusinessAgents<T>(manifest: ReturnType<typeof readBusinessManifes
   return { entries: { ...entries }, errors: { ...errors } }
 }
 
-export function businessSources(root: string) {
-  const repository = businessAgentsRoot(root)
-  const { entries: sources, errors } = activeBusinessAgents(readBusinessManifest(repository), id => businessSource(root, id))
+export function businessSources(root: string, repository = businessAgentsRoot(root)) {
+  const { entries: sources, errors } = activeBusinessAgents(readBusinessManifest(repository), id => businessSource(root, id, repository))
   return { repository, sources, errors }
 }
 

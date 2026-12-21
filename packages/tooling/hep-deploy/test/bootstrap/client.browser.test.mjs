@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
+import { defaultAccount } from '../../bootstrap/workspace.ts'
 
 // 浏览器依赖按现有本地验收环境提供；正常源码校验无需安装浏览器。
 const modulePath = process.env.HARNESS_BROWSER_MODULE
@@ -57,11 +58,6 @@ console.log(JSON.stringify({url:instance.url}))
   return { directory, root, result, page, requests, errors, url }
 }
 
-async function account(page) {
-  await page.fill('#username', 'fixture-user')
-  await page.fill('#password', 'fixture-only-password')
-  await page.fill('#password-confirm', 'fixture-only-password')
-}
 async function preview(page) {
   await page.click('#preview')
   await page.waitForFunction(() => !document.querySelector('#apply').disabled || !document.querySelector('#error').hidden)
@@ -74,12 +70,12 @@ async function entered(page) {
   catch { throw new Error(`平台尚未接续：${await page.locator('body').innerText()}`) }
 }
 
-browserTest('已有工作区完成状态检查后自动预览，填写账号即可确认初始化', async t => {
+browserTest('已有工作区完成状态检查后自动预览，确认后创建默认账号', async t => {
   const fx = await fixture(t, { existingWorkspace: true }), { page } = fx
   await page.waitForFunction(() => !document.querySelector('#plan').hidden && !document.querySelector('#apply').disabled)
   assert.match(await page.locator('#changes').innerText(), /本地账号文件/)
   await assert.rejects(stat(join(fx.root, '.hep/state/credentials/admin.json')), { code: 'ENOENT' })
-  await account(page)
+  assert.deepEqual(await page.locator('#account code').allTextContents(), [defaultAccount.username, defaultAccount.password])
   assert.equal(await page.locator('#apply').isEnabled(), true)
   await screenshot(page, 'bootstrap-existing-preview.png')
   assert.equal('account' in fx.requests.find(request => request.url.endsWith('/preview')).data, false)
@@ -92,13 +88,11 @@ browserTest('已有工作区完成状态检查后自动预览，填写账号即�
   assert.deepEqual(fx.errors, [])
 })
 
-browserTest('引导页预览、刷新失效、密码边界与空白工作区进入平台', async t => {
+browserTest('引导页预览、刷新失效和空白工作区进入平台', async t => {
   const fx = await fixture(t), { page } = fx
   assert.equal(await page.locator('input[name=action]').count(), 3)
-  assert.match(await page.locator('#initial-checks').innerText(), /首次初始化使用默认账号，也可修改/)
-  assert.equal(await page.locator('#username').inputValue(), 'admin')
-  assert.equal(await page.locator('#password').inputValue(), 'admin123')
-  assert.equal(await page.locator('#password-confirm').inputValue(), 'admin123')
+  assert.match(await page.locator('#initial-checks').innerText(), /首次初始化使用平台默认账号和密码/)
+  assert.deepEqual(await page.locator('#account code').allTextContents(), [defaultAccount.username, defaultAccount.password])
   assert.equal(await page.locator('#apply').isDisabled(), true)
   await screenshot(page, 'bootstrap-desktop.png')
   await page.setViewportSize({ width: 390, height: 844 })
@@ -106,29 +100,26 @@ browserTest('引导页预览、刷新失效、密码边界与空白工作区进�
   await screenshot(page, 'bootstrap-mobile.png')
   await page.setViewportSize({ width: 1320, height: 1120 })
   await page.check('input[value=new]')
-  await account(page)
   await page.fill('#root', join(fx.directory, 'alternate'))
   await preview(page)
   assert.equal(await page.locator('#apply').isEnabled(), true)
   const firstPreview = fx.requests.find(request => request.url.endsWith('/preview'))
   assert.equal('account' in firstPreview.data, false)
-  assert.equal(JSON.stringify(firstPreview.data).includes('fixture-only-password'), false)
   await page.click('#refresh')
   await page.waitForFunction(root => document.querySelector('#root').value === root && document.querySelector('#apply').disabled, fx.root)
   assert.equal(await page.locator('#plan').isHidden(), true)
   await preview(page)
-  await page.fill('#password-confirm', 'different')
-  await page.click('#apply')
-  assert.match(await page.locator('#error').innerText(), /不一致/)
   assert.equal(fx.requests.some(request => request.url.endsWith('/apply')), false)
-  await account(page)
   await screenshot(page, 'bootstrap-preview.png')
   await page.click('#apply')
   await entered(page)
   assert.equal(fx.requests.filter(request => request.url.endsWith('/apply')).length, 1)
   assert.equal(JSON.parse(await readFile(fx.result, 'utf8')).root, fx.root)
   assert.equal(JSON.parse(await readFile(join(fx.root, 'workspace.json'), 'utf8')).schemaVersion, 1)
-  assert.equal((await stat(join(fx.root, '.hep/state/credentials/admin.json'))).mode & 0o777, 0o600)
+  const accountFile = join(fx.root, '.hep/state/credentials/admin.json')
+  assert.equal((await stat(accountFile)).mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(await readFile(accountFile, 'utf8')), defaultAccount)
+  assert.ok(fx.requests.every(request => !('account' in request.data)))
   assert.deepEqual(fx.errors, [])
 })
 
@@ -143,11 +134,10 @@ browserTest('克隆检查不覆盖已有目录，失败后修改仓库地址可�
   assert.match(await page.locator('#error').innerText(), /不会覆盖/)
   assert.equal(await readFile(join(occupied, 'keep.txt'), 'utf8'), '保留原文件')
   await page.fill('#root', fx.root)
-  await preview(page); await account(page); await page.click('#apply')
+  await preview(page); await page.click('#apply')
   await page.waitForFunction(() => !document.querySelector('#error').hidden && document.querySelector('#error').textContent.includes('克隆失败'))
   await page.waitForFunction(() => !document.querySelector('#preview').disabled)
   assert.equal(await page.locator('#apply').isDisabled(), true)
-  assert.equal(await page.locator('#password').inputValue(), '')
   await assert.rejects(stat(fx.root), { code: 'ENOENT' })
   const source = join(fx.directory, 'source')
   await mkdir(source)
@@ -156,7 +146,7 @@ browserTest('克隆检查不覆盖已有目录，失败后修改仓库地址可�
   execFileSync('git', ['-C', source, 'add', 'source.txt'])
   execFileSync('git', ['-C', source, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'])
   await page.fill('#repository', source)
-  await preview(page); await account(page); await page.click('#apply')
+  await preview(page); await page.click('#apply')
   await entered(page)
   assert.equal(await readFile(join(fx.root, 'source.txt'), 'utf8'), '独立克隆测试')
   assert.deepEqual(fx.errors, [])
@@ -165,7 +155,7 @@ browserTest('克隆检查不覆盖已有目录，失败后修改仓库地址可�
 browserTest('初始化期间刷新页面仍显示处理中并等待真实登录入口', async t => {
   const fx = await fixture(t, { delay: 2600 }), { page } = fx
   await page.check('input[value=new]')
-  await preview(page); await account(page); await page.click('#apply')
+  await preview(page); await page.click('#apply')
   await page.waitForFunction(() => !document.querySelector('#progress').hidden)
   await page.reload()
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('正在初始化'))
@@ -186,7 +176,7 @@ browserTest('含扩展的克隆必须重新预览实际源码后才能准备平�
   execFileSync('git', ['-C', source, 'add', '.'])
   execFileSync('git', ['-C', source, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'])
   await page.check('input[value=clone]'); await page.fill('#repository', source)
-  await preview(page); await account(page); await page.click('#apply')
+  await preview(page); await page.click('#apply')
   await page.waitForFunction(() => document.querySelector('input[value=existing]').checked && document.querySelector('#error').textContent.includes('仓库已克隆'))
   assert.equal(await page.locator('#apply').isDisabled(), true)
   await assert.rejects(stat(join(fx.directory, 'prepare-started')), { code: 'ENOENT' })
@@ -203,7 +193,7 @@ browserTest('含扩展的克隆必须重新预览实际源码后才能准备平�
 browserTest('准备失败保留已初始化工作区并可从已有目录重新预览', async t => {
   const fx = await fixture(t, { failPrepareOnce: true }), { page } = fx
   await page.check('input[value=new]')
-  await preview(page); await account(page); await page.click('#apply')
+  await preview(page); await page.click('#apply')
   await page.waitForFunction(() => document.querySelector('input[value=existing]').checked && document.querySelector('#error').textContent.includes('prepare 失败'))
   const workspace = await readFile(join(fx.root, 'workspace.json'), 'utf8')
   await preview(page)
@@ -218,7 +208,7 @@ browserTest('已有工作区按 sites 配置接续自定义平台前缀', async 
   const sites = JSON.stringify({ assistant: '/assistant/', platform: '/review/' })
   await mkdir(join(fx.root, 'config'), { recursive: true })
   await writeFile(join(fx.root, 'config/sites.json'), sites)
-  await preview(page); await account(page); await page.click('#apply')
+  await preview(page); await page.click('#apply')
   await entered(page)
   assert.equal(new URL(page.url()).pathname, '/review/')
   assert.equal(await readFile(join(fx.root, 'config/sites.json'), 'utf8'), sites)

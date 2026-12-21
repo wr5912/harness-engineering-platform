@@ -154,6 +154,30 @@ test('管理工作区要求真实业务目录，目录链接不能代替迁移',
   assert.throws(() => assistantWorkspaceScope(f.root), /真实目录/)
 })
 
+test('分离目录中助手拒绝同源但未绑定的业务工作树', t => {
+  const f = fixture(t), data = join(f.lab, 'harness-engineering-platform-data'), other = join(f.lab, 'unbound-business-agents')
+  renameSync(f.root, data)
+  mkdirSync(join(f.lab, '.hep'))
+  writeFileSync(join(f.lab, '.hep/sources.json'), JSON.stringify({ directory_layout_version: 3 }))
+  const scopeFile = join(data, 'config/assistant-workspace.json')
+  const scope = JSON.parse(readFileSync(scopeFile, 'utf8'))
+  writeFileSync(scopeFile, JSON.stringify({ ...scope, workspaceRoot: '../manager-workspace', allowedRepositoryIds: ['business-agents'],
+    excludedRepositoryIds: ['data', ...scope.excludedRepositoryIds] }))
+  const registry = join(data, 'config/repositories.json')
+  const savePath = path => writeFileSync(registry, JSON.stringify({ schemaVersion: 1, repositories: [{ ...f.entry, path }] }))
+  savePath('../manager-workspace/business-agents')
+  assert.equal(resolveRepository(data, 'business-agents').workspace, f.repository)
+  execFileSync('git', ['clone', '--quiet', '--', f.repository, other])
+  execFileSync('git', ['-C', other, 'remote', 'set-url', 'origin', f.entry.url])
+  savePath('../unbound-business-agents')
+  assert.equal(assistantWorkspaceScope(data).roots.business_agents, f.repository)
+  assert.throws(() => resolveRepository(data, 'business-agents'), /实际业务仓位置不同/)
+  const unavailable = listRepositories(data).repositories.find(row => row.id === 'business-agents')
+  assert.equal(unavailable.available, false)
+  assert.equal(unavailable.workspace, undefined)
+  assert.equal(currentRepositorySource(data, 'business-agents'), null)
+})
+
 test('目标仓库预备会话只创建不投递，续接固定来源且冷恢复不随当前选择漂移', async t => {
   const f = fixture(t), ctx = new Context()
   await mountNativeSessionStorage(ctx, f.lab)
@@ -214,9 +238,13 @@ test('目标仓库预备会话只创建不投递，续接固定来源且冷恢�
   appendPluginRecord(legacy, 'plugin:harness-platform/assistant', { kind: 'actor-binding', owner_session_id: legacy.id, actor_id: 'repository-test-account' })
   sessions.set(legacy.id, legacy)
   const resumed = await call('session', { session_id: 'legacy-session', task: '继续旧任务' })
-  assert.equal(resumed.ok, true, JSON.stringify(resumed))
+  assert.equal(resumed.ok, false)
+  assert.equal(resumed.error.code, 'forbidden')
+  assert.equal(prompts.length, 2)
   assert.equal(sessions.get('legacy-session').header.cwd, oldData, '历史会话 cwd 不被改写')
-  assert.equal((await call('status', { session_id: 'legacy-session' })).value.repository.id, 'data')
+  const history = await call('status', { session_id: 'legacy-session' })
+  assert.equal(history.ok, true)
+  assert.equal(history.value.workspace.session_cwd, oldData)
 })
 
 test('原生工作区只绑定 manager，清除其他登记且仅保护绑定工作区的删除', async t => {

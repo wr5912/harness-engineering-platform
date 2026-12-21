@@ -36,33 +36,22 @@ export function workspaceExtensionDeclarations(data: string): WorkspaceExtension
   return extensions
 }
 
-function useBusinessRoot<T>(business: string, action: () => T): T {
-  const previous = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-  process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
-  try { return action() } finally {
-    if (previous === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
-    else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previous
-  }
-}
-
 export function verifyBusinessCatalog(data: string, business: string) {
   verifyBusinessAssetCatalog(business)
-  const { errors } = useBusinessRoot(business, () => businessSources(data))
+  const { errors } = businessSources(data, business)
   if (Object.keys(errors).length) throw new Error(`业务 Harness 校验失败：${Object.keys(errors).join('、')}`)
 }
 
 export function verifyBusinessImports(data: string, business: string) {
   const descriptor = readJson(join(data, 'workspace.json'))
-  useBusinessRoot(business, () => {
-    for (const item of descriptor.extensions ?? []) {
-      for (const specifier of Object.keys(item.imports ?? {})) {
-        let exported: ReturnType<typeof businessExport>
-        try { exported = businessExport(data, specifier, '.mjs') }
-        catch { exported = businessExport(data, specifier, '.json') }
-        if (sha256File(exported.file) !== exported.sha256) throw new Error(`业务导出与数据仓登记摘要不符：${specifier}`)
-      }
+  for (const item of descriptor.extensions ?? []) {
+    for (const specifier of Object.keys(item.imports ?? {})) {
+      let exported: ReturnType<typeof businessExport>
+      try { exported = businessExport(data, specifier, '.mjs', business) }
+      catch { exported = businessExport(data, specifier, '.json', business) }
+      if (sha256File(exported.file) !== exported.sha256) throw new Error(`业务导出与数据仓登记摘要不符：${specifier}`)
     }
-  })
+  }
 }
 
 export function makeComponentExtensions(staging: string, program: string, data: string, business: string): ExtensionOutput[] {
@@ -105,13 +94,23 @@ export function verifyComponentExtensions(root: string, data: string, entries: M
   }
 }
 
-export function immediatelyAvailableData(data: string): void {
+function validBusinessRepositoryRef(value: unknown): boolean {
+  if (typeof value !== 'string' || value === 'HEAD' || value.startsWith('-')) return false
+  if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value)) return true
+  const ref = value.startsWith('refs/') ? value : `refs/heads/${value}`
+  if (!/^refs\/(?:heads|tags)\/.+/u.test(ref)) return false
+  try { run('git', ['check-ref-format', ref]); return true }
+  catch { return false }
+}
+
+export function immediatelyAvailableData(data: string, businessPath: string): void {
   workspaceExtensionDeclarations(data)
   const managers = join(data, 'mcp/manager.json')
   if (existsSync(managers)) decodeMcpConfiguration(readJson(managers))
   const repositories = readJson(join(data, 'config/repositories.json'))
-  const business = repositories?.repositories?.filter((record: { id?: string }) => record.id === 'business-agents')
-  if (business?.length !== 1 || business[0].path !== '../business-agents' || business[0].ref !== 'main') {
-    throw new Error('数据仓必须登记同一部署中的独立业务 Git 仓')
+  const business = Array.isArray(repositories?.repositories)
+    ? repositories.repositories.filter((record: { id?: string } | null) => record?.id === 'business-agents') : []
+  if (business.length !== 1 || business[0].path !== businessPath || !validBusinessRepositoryRef(business[0].ref)) {
+    throw new Error(`数据仓必须登记当前布局中的独立业务 Git 仓 ${businessPath} 及有效 Git 引用`)
   }
 }
