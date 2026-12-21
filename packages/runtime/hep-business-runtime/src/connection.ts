@@ -108,7 +108,7 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
   private constructor(ctx: Context, readonly businessConfig: BusinessRuntimeConfig, readonly control: BusinessControl) {
     super(ctx, (ctx.get('webStartup' as never) as { trustedHosts?: string[] } | undefined)?.trustedHosts ?? [])
     const admission = new AsyncLocalStorage<Extract<BusinessAdmission, { peer: PeerScope }>>()
-    ctx['connection.authentication'].register({ authenticate: () => admission.getStore()?.peer })
+    ctx['connection.authentication'].register({ authenticate: request => this.authenticateCarrier(request, () => admission.getStore()?.peer) })
     ctx.on('webserver/request', async (request, response, next) => {
       const path = new URL(request.url || '/', 'http://runtime').pathname
       const publicPath = ctx.webServer.publicPath('/')
@@ -189,6 +189,18 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
         && current.scope.workspaceId === context.scope.workspaceId && current.scope.agentId === context.scope.agentId
         && current.scope.instanceId === context.scope.instanceId) (ctx as any).remoteAccess.invalidate(peer.principal)
     }
+  }
+  private authenticateCarrier(request: ConnectionTrustRequest, pagePeer: () => PeerScope | undefined): PeerScope | undefined {
+    if (!('transport' in request) || request.transport !== 'upgrade') return pagePeer()
+    const { signal } = request
+    const pathname = requestAddress(request).path.split('?', 1)[0]
+    if (!signal || signal.aborted || pathname !== this.ctx.webServer.publicPath('/api/remote.mux')) return
+    const admission = this.admit(request)
+    if ('rejection' in admission) return
+    const release = () => { void background('释放业务 WebSocket Peer', admission.release) }
+    if (signal.aborted) { release(); return }
+    signal.addEventListener('abort', release, { once: true })
+    return admission.peer
   }
   private assertion(request: ConnectionTrustRequest): RuntimeAssertion {
     const { method, path: logicalPath } = requestAddress(request)

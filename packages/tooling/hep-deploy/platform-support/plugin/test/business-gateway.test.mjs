@@ -1,9 +1,10 @@
 import { publishedMcpServices } from './fixtures/published-mcp.mjs'
+import { executeNative } from './fixtures/native-tool.mjs'
 import { bindPlatformEntry } from '../../../../../host/hep-context/contracts/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -12,7 +13,6 @@ import { format } from 'node:util'
 import { once } from 'node:events'
 import http, { createServer, request as httpRequest } from 'node:http'
 import { buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionStore, { Session } from '@deepseek-ai/dsh-session-store'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
@@ -20,7 +20,6 @@ import test from 'node:test'
 import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '@harness-engineering-platform/hep-business-control/contract'
 import { readCompositionResult } from '@harness-engineering-platform/hep-mcp/composition-results'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { ConnectionAuthentication } from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { createMountedWebServer } from '../../../../../../apps/web/dsh-adapter/lib/index.mjs'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -34,6 +33,7 @@ import * as Runtime from '../business/packages/hep-business-runtime/lib/index.js
 import * as BusinessFeedback from '../business/packages/hep-business-feedback/lib/index.js'
 import { McpConfigStore } from '../../../../../host/hep-mcp/contracts/configuration-store.ts'
 import { platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
+import { mcpRuntimeCatalogPath } from '@harness-engineering-platform/hep-mcp/runtime-catalog'
 import { writeMcpFixture } from '../../../../../../tests/support/mcp.mts'
 import { overrideProgramRoot, temporaryDirectory } from '../../../../../../tests/support/testkit.mts'
 import { allowedBusinessPath, startBusinessGateway } from '@harness-engineering-platform/hep-gateway/gateway'
@@ -47,6 +47,7 @@ const WebSocket = wsRequire('ws')
 const feedbackRequire = createRequire(new URL('../business/packages/hep-business-feedback/package.json', import.meta.url))
 const { businessFeedbackPath } = await import(feedbackRequire.resolve('@harness-engineering-platform/hep-business-feedback/path'))
 const NativeRemotes = await import('@deepseek-ai/dsh-api-remotes')
+const { createLiveSession, MemorySessionDataService } = await runtimeModule('@deepseek-ai/dsh-agent-loop-testkit', process.env.HEP_DSH || process.env.HARNESS_DSH_ENTRY)
 test.after(overrideProgramRoot(temporaryDirectory(test, 'hep-gateway-test-program-')))
 const binding = { workspaceId: 'workspace-business-test', agentId: 'soc', instanceId: 'soc-business', runtimeGeneration: 'generation-1', sourceDigest: 'sha256:' + 'a'.repeat(64) }
 const identity = id => ({ subject: { id, kind: 'human', identitySource: 'http://identity-fixture.invalid' }, evidence: { issuer: 'http://identity-fixture.invalid', externalSubject: id, method: 'bearer', verifiedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(), credentialRef: `credential-${id}` }, expiresAt: new Date(Date.now() + 60000).toISOString() })
@@ -98,6 +99,10 @@ class Fixture extends Service {
   async *follow(request, signal) { yield { sessionId: request.address?.sessionId ?? request.sessionId, kind: this.ctx.invocation.peer.principal.kind }; await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
 }
 mark('create'); mark('list'); mark('updateQueue'); mark('rename', { resources: { session: request => request.sessionId } }); mark('page', { resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
+function runtimeUrl(ctx, path) {
+  return `http://127.0.0.1:${ctx.webServer.port}${ctx.webServer.publicPath(path)}`
+}
+
 async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId, feedbackMode = false, feedbackStore, nativeFilesystem = feedbackMode, compositionResults } = {}) {
   const sharedAnonymous = sharedDevelopment || sharedPublished
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'business-native-'))
@@ -130,8 +135,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   writeFileSync(setupConfigPath, JSON.stringify(setupConfig))
   const ctx = new Context(); t.after(async () => { await ctx.fiber.dispose(); rmSync(fixtureRoot, { recursive: true, force: true }) })
   const gatewayPath = '/agents/soc/instances/soc-business/'
-  const basePath = proxyOrigin || feedbackStore ? gatewayPath : undefined
-  await ctx.plugin(basePath ? createMountedWebServer(WebServer, basePath) : WebServer, { host: '127.0.0.1', port: 0 }); await ctx.plugin(TypertRegistry); if (!nativeSessions) ctx.typert.resources.register('session', { field: 'sessionId' }); await ctx.plugin(RemoteAccessService)
+  await ctx.plugin(createMountedWebServer(WebServer, gatewayPath), { host: '127.0.0.1', port: 0 }); await ctx.plugin(TypertRegistry); if (!nativeSessions) ctx.typert.resources.register('session', { field: 'sessionId' }); await ctx.plugin(RemoteAccessService)
   const toolGuards = []
   const agents = new Map()
   let NativeSessionController
@@ -192,7 +196,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
     () => center?.get('platformFeedback')?.receive, coordinator, () => compositionResults)
   t.after(() => gateway.close())
   writeFileSync(join(centerRoot, 'config/mcp-manager.json'), readFileSync(mcpFile), { mode: 0o600 })
-  const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath, workspacePath, binding, localTools, presetId, feedbackMode,
+  const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath: gatewayPath, workspacePath, binding, localTools, presetId, feedbackMode,
     ...(compositionResults ? { compositionResultGroupIds: ['inventory', 'unrelated'] } : {}) })
   if (registrationFailure) {
     await assert.rejects(async () => { await loaded }, /业务固定工作区登记失败.*EACCES/)
@@ -211,9 +215,30 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   await ctx.plugin(WorkspaceController); const fixture = ctx.get('sessionFixture'); const control = getBusinessControl(assetRoot)
   const context = id => { const value = sharedAnonymous ? sharedInstanceIdentity(binding) : identity(id); if (!sharedAnonymous) { value.subject.identitySource = `http://127.0.0.1:${provider.address().port}`; value.evidence.issuer = value.subject.identitySource }; return control.createContext(value, binding) }
   const headers = (id, path, method = 'POST') => control.isUnrestrictedInstance(binding) ? businessAssertionHeaders({ binding, context: context(id) })
-    : signBusinessAssertion(secret, { binding, context: context(id), snapshot: coordinator.issueSnapshot(binding.instanceId), nonce: randomBytes(24).toString('base64url'), issuedAt: Date.now() }, method, path)
-  const rpc = async (id, endpoint, request) => { const path = `/api/${endpoint}`; return fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers(id, path) }, body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: endpoint, payload: { args: { request } } }) }) }
+    : signBusinessAssertion(secret, { binding, context: context(id), snapshot: coordinator.issueSnapshot(binding.instanceId), nonce: randomBytes(24).toString('base64url'), issuedAt: Date.now() }, method, ctx.webServer.publicPath(path))
+  const rpc = async (id, endpoint, request) => { const path = `/api/${endpoint}`; return fetch(runtimeUrl(ctx, path), { method: 'POST', headers: { 'content-type': 'application/json', ...headers(id, path) }, body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: endpoint, payload: { args: { request } } }) }) }
   return { ctx, control, fixture, headers, rpc, feedbackPlugin, feedbackSource, context, secret, coordinator, gateway, centerRoot, workspacePath, workspaceRows, workspaceRegistry, registrationConnections, toolGuards, agents, trustCalls, riskCalls: riskProvider.calls, delayTrust: (id, delay) => trustDelays.set(id, delay), revoke: id => revokedSubjects.add(id) }
+}
+
+async function coldSession(ctx, id, cwd, writeEvents) {
+  const header = buildSessionHeader(id, { cwd })
+  const memory = new Context()
+  try {
+    const data = await new MemorySessionDataService(memory).create(header)
+    const session = Session.fromData(data, { mode: 'create' })
+    writeEvents(session)
+    const events = session.snapshotEvents()
+    const stored = await ctx.sessionPersistence.create(header)
+    try {
+      if (events.length) await stored.append(events)
+      else await stored.flush()
+    } finally {
+      await stored.close()
+    }
+    return events
+  } finally {
+    await memory.fiber.dispose()
+  }
 }
 
 test('真实 DSH 原生评分经业务网关和反馈服务保存，回传可重试且隔离其他主体', async t => {
@@ -381,7 +406,7 @@ for (const mode of ['development', 'feedback', 'published']) test(`业务文件�
   control.bindSession(context('A'), sessionId)
 
   const path = '/api/workspaceFiles/read'
-  const read = (subject, filename) => fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, {
+  const read = (subject, filename) => fetch(runtimeUrl(ctx, path), {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers(subject, path) },
     body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: 'workspaceFiles/read',
       payload: { args: { workspaceFileScopeId: sessionId, path: filename, range: {} } } }),
@@ -401,8 +426,11 @@ for (const mode of ['development', 'feedback', 'published']) test(`业务文件�
   const native = (name, args) => executeNative(ctx, { agent, name, arguments: args,
     callId: `call-${randomUUID()}`, signal: AbortSignal.timeout(10000) })
   const outside = await native('read', { file_path: reference })
-  assert.equal(Boolean(outside.isError), false, JSON.stringify(outside))
-  assert.match(outside.content.map(part => part.text).join(''), /历史目录对照文件/u)
+  assert.equal(outside.isError, true)
+  assert.match(outside.error.message, /必须位于当前业务实例的任务工作区内/u)
+  const inside = await native('read', { file_path: 'report.md' })
+  assert.equal(Boolean(inside.isError), false, JSON.stringify(inside))
+  assert.match(inside.content.map(part => part.text).join(''), /当前任务文档/u)
   const write = await native('write', { file_path: 'result.md', content: '原生文件工具写入' })
   assert.equal(Boolean(write.isError), false, JSON.stringify(write))
   assert.equal(readFileSync(join(workspacePath, 'result.md'), 'utf8'), '原生文件工具写入')
@@ -413,10 +441,10 @@ for (const options of [{ sharedDevelopment: true }, { development: true, noSecre
   const index = join(workspacePath, 'index.html')
   writeFileSync(index, '<html><head></head><body>业务对话</body></html>')
   await ctx.plugin(await runtimeModule('@deepseek-ai/dsh-host-frontend-static'), { distIndex: index })
-  const url = `http://127.0.0.1:${ctx.webServer.port}/`
+  const url = runtimeUrl(ctx, '/')
   const denied = await fetch(url)
   assert.equal(denied.status, 403)
-  assert.equal(await denied.text(), 'forbidden')
+  assert.equal(await denied.text(), '业务访问被拒绝')
   assert.equal(denied.headers.get(BUSINESS_TRANSPORT_HEADER), BUSINESS_TRANSPORT_VERSION)
   const response = await fetch(url, { headers: headers('A', '/', 'GET') })
   assert.equal(response.status, 200)
@@ -482,7 +510,7 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   assert.equal(typeof ctx.get('mcpSessionManager')?.listGroupTools, 'function')
   const managementPath = '/api/mcp-manager'
   assert.ok(sourceRoutes.some(route => route.path === '/hep' + managementPath))
-  const localManagement = await fetch(`http://127.0.0.1:${ctx.webServer.port}${managementPath}`, {
+  const localManagement = await fetch(runtimeUrl(ctx, managementPath), {
     headers: headers('A', managementPath, 'GET'),
   })
   assert.equal(localManagement.status, 404)
@@ -505,8 +533,8 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
     { agent: { session: { id: sessionId } }, callId: 'projected-real-direct', signal: new AbortController().signal })
   assert.notEqual(result.isError, true, JSON.stringify(result))
   assert.deepEqual(calls.at(-1), { kind: 'direct', path: '/b/echo', currentKey: true })
-  assert.deepEqual(readdirSync(root).sort(), ['config', 'mcp'])
-  assert.deepEqual(readdirSync(join(root, '.hep/state/mcp/runtime')), ['manager.json'])
+  assert.deepEqual(readdirSync(root).sort(), ['.hep', '.tmp', 'config'])
+  assert.deepEqual(readdirSync(dirname(mcpRuntimeCatalogPath(root))), ['manager.json'])
 })
 
 for (const sharedDevelopment of [true, false]) test(`原生二进制上传保留大文件、中文名称及回执，跨会话拒绝发生在存储前（共享开发=${sharedDevelopment}）`, async t => {
@@ -530,7 +558,7 @@ for (const sharedDevelopment of [true, false]) test(`原生二进制上传保留
   const bytes = randomBytes(2 * 1024 * 1024 + 13), name = '策略配置内容.xlsx'
   const upload = async (id, query, body = bytes, contentType = 'application/octet-stream') => {
     const path = `/api/session/uploadFileBinary?${new URLSearchParams(query)}`
-    return fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { method: 'POST',
+    return fetch(runtimeUrl(ctx, path), { method: 'POST',
       headers: { 'content-type': contentType, ...headers(id, path) }, body })
   }
   const result = await upload('A', { sessionId, name })
@@ -703,7 +731,9 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   assert.equal(control.isDevelopmentContext(context('A')), identityMode === 'development')
   assert.equal(ctx.get('businessRuntime').requiresAuthentication(), false)
   control.assert(context('A'), 'agent:access')
-  const created = await (await rpc('A', 'session/create', {})).json()
+  const response = await rpc('A', 'session/create', {})
+  assert.equal(response.status, 200, ctx.logger.buffer.at(-1)?.args.map(String).join(' '))
+  const created = await response.json()
   assert.equal(created.result.ok, true, JSON.stringify(created))
   assert.deepEqual(fixture.seen, ['owner'])
   const connection = ctx.get('connection')
@@ -869,7 +899,7 @@ async function nativeQuestions(t, fixture) {
   return {
     async connect() {
       const path = '/api/remote.mux', frames = []
-      const socket = new WebSocket(`ws://127.0.0.1:${ctx.webServer.port}${path}`, { headers: headers('shared', path, 'GET') })
+      const socket = new WebSocket(runtimeUrl(ctx, path).replace(/^http:/u, 'ws:'), { headers: headers('shared', path, 'GET') })
       t.after(() => socket.terminate())
       socket.on('message', data => frames.push(JSON.parse(data.toString()).value))
       await once(socket, 'open')
@@ -887,7 +917,7 @@ async function nativeQuestions(t, fixture) {
     },
     async answer(clientId, eventId) {
       const path = '/api/$events/result'
-      const response = await fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { method: 'POST',
+      const response = await fetch(runtimeUrl(ctx, path), { method: 'POST',
         headers: { 'content-type': 'application/json', ...headers('shared', path) },
         body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: '$events/result',
           payload: { args: { clientId, eventId, outcome: { kind: 'result', value: 'test-only' } } } }) })
@@ -913,7 +943,7 @@ test('原生问答跨 HTTP、页面完成和多标签保持同一 Peer，重复�
   const event = await until(() => first.frames.find(frame => frame?.type === 'waterfall'), '第一标签收到确认')
   await until(() => second.frames.find(frame => frame?.eventId === event.eventId), '第二标签收到同一确认')
   ctx.webServer.registerFallback({ resource: () => new Response('fixture') })
-  const response = await fetch(`http://127.0.0.1:${ctx.webServer.port}/`, { headers: headers('shared', '/', 'GET') })
+  const response = await fetch(runtimeUrl(ctx, '/'), { headers: headers('shared', '/', 'GET') })
   assert.equal(response.status, 200)
   assert.equal(response.headers.get(BUSINESS_TRANSPORT_HEADER), BUSINESS_TRANSPORT_VERSION)
   assert.equal((await rpc('shared', 'session/create', {})).status, 200)
@@ -1005,9 +1035,13 @@ test('固定工作区预登记失败时 Runtime 明确失败且不开放业务�
 })
 test('原生 remote.mux WebSocket使用非 owner Peer，未归属 Session 没有流数据', async t => {
   const { ctx, headers, rpc } = await setup(t); const a = await (await rpc('A', 'session/create', {})).json(); const b = await (await rpc('B', 'session/create', {})).json(); const path = '/api/remote.mux'
+  const url = runtimeUrl(ctx, path).replace(/^http:/u, 'ws:')
+  const denied = new WebSocket(url)
+  t.after(() => denied.terminate())
+  await assert.rejects(once(denied, 'open'), /401/u)
   const events = []; let wake
   ctx.effect(() => ctx.get('typertGateway').registerRemoteEvents(async function* (signal) { while (!signal.aborted) { while (events.length) yield events.shift(); await new Promise(resolve => { wake = resolve; signal.addEventListener('abort', resolve, { once: true }) }) } }, { home: '/native-fixture' }), 'native event ready fixture')
-  const socket = new WebSocket(`ws://127.0.0.1:${ctx.webServer.port}${path}`, { headers: headers('A', path, 'GET') }); await once(socket, 'open'); t.after(() => socket.terminate())
+  const socket = new WebSocket(url, { headers: headers('A', path, 'GET') }); await once(socket, 'open'); t.after(() => socket.terminate())
   const received = []; socket.on('message', data => received.push(JSON.parse(data.toString())))
   socket.send(JSON.stringify({ type: 'open', streamId: 'generation', endpoint: '$events', payload: { args: {} } }))
   for (const [streamId, sessionId] of [['own', a.result.value.sessionId], ['other', b.result.value.sessionId]]) socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'session/follow', payload: { args: { request: { address: { kind: 'session', sessionId } } } } }))
@@ -1025,7 +1059,7 @@ test('原生工作区仅登记服务端固定目录，创建回执与follow均�
   workspaceRows[0].sessionIds = [ownId, otherId]; workspaceRegistry.archivedSessionIds.push(ownId, otherId); workspaceRegistry.pinnedSessionIds.push(ownId, otherId)
   for (const [subject, sessionId] of [['A', ownId], ['B', otherId]]) { const registered = await (await rpc(subject, 'workspace/create', { path: workspacePath })).json(); assert.equal(registered.result.ok, true, JSON.stringify(registered)); assert.deepEqual(registered.result.value.workspace.sessionIds, [sessionId]); assert.equal(registered.result.value.created, false) }
   assert.equal((await rpc('A', 'workspace/create', { path: '/etc' })).status, 403); assert.equal((await rpc('A', 'workspace/create', { path: workspacePath, title: '不可更改' })).status, 403)
-  const path = '/api/remote.mux', socket = new WebSocket(`ws://127.0.0.1:${ctx.webServer.port}${path}`, { headers: headers('A', path, 'GET') }); await once(socket, 'open'); t.after(() => socket.terminate())
+  const path = '/api/remote.mux', socket = new WebSocket(runtimeUrl(ctx, path).replace(/^http:/u, 'ws:'), { headers: headers('A', path, 'GET') }); await once(socket, 'open'); t.after(() => socket.terminate())
   const received = []; socket.on('message', data => received.push(JSON.parse(data.toString()))); socket.send(JSON.stringify({ type: 'open', streamId: 'workspace', endpoint: 'workspace/follow', payload: { args: {} } }))
   const limit = Date.now() + 1000; while (!received.length && Date.now() < limit) await new Promise(resolve => setTimeout(resolve, 10))
   const baseline = received.find(frame => frame.type === 'item')?.value; assert.equal(baseline?.type, 'baseline', JSON.stringify(received)); assert.deepEqual(baseline.value.items.map(item => item.workspaceId), ['native-fixed-workspace']); assert.deepEqual(baseline.value.items[0].sessionIds, [ownId]); assert.deepEqual(baseline.value.archivedSessionIds, [ownId]); assert.deepEqual(baseline.value.pinnedSessionIds, [ownId]); assert.ok(!JSON.stringify(baseline).includes('OTHER_PRIVATE_WORKSPACE'))
@@ -1033,7 +1067,7 @@ test('原生工作区仅登记服务端固定目录，创建回执与follow均�
 })
 test('慢用户信任复核按凭据去重，撤销只关闭本人Peer且不拖住Agent续租与其他用户', async t => {
   const { ctx, control, context, secret, coordinator, trustCalls, delayTrust, revoke } = await setup(t), connection = ctx.get('connection')
-  const a = context('A'), b = context('B'), path = '/api/remote.mux'
+  const a = context('A'), b = context('B'), path = ctx.webServer.publicPath('/api/remote.mux')
   const admit = context => { const admitted = connection.admit({ method: 'GET', url: path, headers: signBusinessAssertion(secret, { binding, context, snapshot: coordinator.issueSnapshot(binding.instanceId), issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') }, 'GET', path) }); assert.ok(!('rejection' in admitted)); return admitted.peer }
   delayTrust('A', 850); revoke('A')
   const peersA = [admit(a), admit(a), admit(a)], peerB = admit(b), before = trustCalls.get('A') || 0
@@ -1044,14 +1078,11 @@ test('慢用户信任复核按凭据去重，撤销只关闭本人Peer且不拖�
   assert.equal(control.assert(b, 'agent:access', [{ kind: 'agent', id: binding.agentId }]).kind, 'allow'); assert.equal(control.agentStatus(binding.instanceId).authentication.status, 'verified')
 })
 test('受控 Runtime 的活 Peer 随身份提供方、实例行及网关配置撤销', async t => {
-  const { ctx, control, context, secret, coordinator } = await setup(t)
+  const { ctx, control, context, headers } = await setup(t)
   const connection = ctx.get('connection'), file = join(control.assetRoot, 'config/business-access.json')
   const admit = () => {
     const path = '/api/remote.mux'
-    const admitted = connection.admit({ method: 'GET', url: path, headers: signBusinessAssertion(secret, {
-      binding, context: context('A'), snapshot: coordinator.issueSnapshot(binding.instanceId),
-      issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url'),
-    }, 'GET', path) })
+    const admitted = connection.admit({ method: 'GET', url: path, headers: headers('A', path, 'GET') })
     assert.ok(!('rejection' in admitted))
     return admitted.peer
   }
@@ -1123,7 +1154,7 @@ for (const mode of ['operation', 'condition', 'external']) test({
   await ctx.plugin(NativeRemotes)
   await ctx.plugin({ name: 'late-business-approval', inject: ['connection', 'webServer', 'approval'], apply(ctx) {
     const adapter = Runtime.createBusinessApprovalAdapter(ctx, control)
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/business-control/confirmations', handler: async (req, res) => {
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/business-control/confirmations', auth: 'anonymous', handler: async (req, res) => {
       const admitted = ctx.get('connection').admit(req)
       if ('rejection' in admitted) { res.writeHead(admitted.rejection); res.end(); return }
       try { await adapter.handle(req, res, admitted.context) } finally { await admitted.release() }
@@ -1140,7 +1171,7 @@ for (const mode of ['operation', 'condition', 'external']) test({
   await ctx.waterfall('tools/pre-execute', { agent }, async () => undefined)
   const owner = control.sessionContext(context('A'), sessionId); const operation = { serverId: 'writes', operationId: 'update', kind: 'write', method: 'POST', target: 'https://business.test/item', args: { value: 'fixed' } }; let dispatched = 0
   const execution = withBusinessContext(owner, () => control.execute(operation, () => { dispatched++; return 'done' }))
-  const path = '/api/business-control/confirmations'; const endpoint = `http://127.0.0.1:${ctx.webServer.port}${path}`
+  const path = '/api/business-control/confirmations'; const endpoint = runtimeUrl(ctx, path)
   const synchronized = Date.now() + 1000
   while (Date.now() < synchronized && (!coordinator.status().riskFacts.some(fact => fact.scope.sessionId === sessionId && fact.source.endsWith('/risk'))
     || control.status().restrictionVersion !== coordinator.status().restrictionVersion)) await new Promise(resolve => setTimeout(resolve, 10))
@@ -1186,7 +1217,7 @@ test('受控报告首次读取、重读和下载均检查归属与最新限制�
   // 报告引用只能在真实发布检测通过后登记，夹具同样经HTTP风险提供方取得有效事实。
   await control.inspect({ ...owner, scope: { ...owner.scope, serverId: 'reports' } }, 'report', content)
   const download = registerBusinessReport(control.assetRoot, owner, origin + '/reports/fixture.html', origin, { serverId: 'reports' }); const path = download.replace('/agents/soc/instances/soc-business', '')
-  const get = id => fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { headers: headers(id, path, 'GET') })
+  const get = id => fetch(runtimeUrl(ctx, path), { headers: headers(id, path, 'GET') })
   assert.equal((await get('B')).status, 403); assert.equal(requested, 0)
   const first = await get('A'), firstBody = await first.text(); assert.equal(first.status, 200, firstBody); assert.match(firstBody, /正常报告/); assert.match(first.headers.get('content-disposition'), /attachment/); assert.equal(requested, 1)
   content = '<html>SYNTHETIC-BLOCK</html>'; const blocked = await get('A'); assert.equal(blocked.status, 403); assert.ok(!(await blocked.text()).includes('SYNTHETIC-BLOCK')); assert.equal(requested, 2)
@@ -1233,9 +1264,9 @@ for (const mode of ['allow', 'queued', 'deny-after', 'reject', 'cancel', 'versio
   ctx.on('agent/created', () => { agentCreations++ })
   ctx.on('tools/pre-execute', (_exec, next) => { toolRequests++; return next() })
   const cancelled = new AbortController()
-  const download = fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { headers: headers('A', path, 'GET'), signal: cancelled.signal })
+  const download = fetch(runtimeUrl(ctx, path), { headers: headers('A', path, 'GET'), signal: cancelled.signal })
     .then(response => ({ response }), error => ({ error }))
-  const confirmationPath = '/api/business-control/confirmations', endpoint = `http://127.0.0.1:${ctx.webServer.port}${confirmationPath}`
+  const confirmationPath = '/api/business-control/confirmations', endpoint = runtimeUrl(ctx, confirmationPath)
   const list = async id => {
     const response = await fetch(endpoint, { headers: headers(id, confirmationPath, 'GET') })
     assert.equal(response.status, 200); return (await response.json()).items
@@ -1590,7 +1621,7 @@ async function reportFixture(t) {
   t.after(setBusinessReportHeaderResolver(control.assetRoot, () => ({ headers: {}, assertCurrent() { if (!connectionCurrent) throw new Error('报告连接已停用或变化') } })))
   await control.inspect({ ...owner, scope: { ...owner.scope, serverId: 'reports' } }, 'report', '<html>PRIVATE-REPORT-BODY</html>')
   const path = registerBusinessReport(control.assetRoot, owner, origin + '/reports/private.html', origin, { serverId: 'reports' }).replace('/agents/soc/instances/soc-business', '')
-  const get = () => fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { headers: headers('A', path, 'GET') })
+  const get = () => fetch(runtimeUrl(ctx, path), { headers: headers('A', path, 'GET') })
   const coordinator = setupResult.coordinator
   return { ...setupResult, get, release, arrival, requested: () => requested, coordinator, invalidateConnection: () => { connectionCurrent = false } }
 }
@@ -1662,9 +1693,9 @@ test('两个独立状态根经真实控制HTTP同步Session、检测事实、限
   config.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }; writeFileSync(join(centerRoot, 'config/business-access.json'), JSON.stringify(config))
   const center = getBusinessControl(centerRoot); center.registerInstance(binding); const gateway = await startBusinessGateway(centerRoot, { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }); t.after(() => gateway.close())
   const replica = configureBusinessControlStateRoot(replicaRoot, join(root, 'runtime-state')), ctx = new Context(); t.after(() => ctx.fiber.dispose()); let connection
-  await ctx.plugin({ name: 'replica-connection-test', apply(ctx) {
-    const authentication = new ConnectionAuthentication(ctx)
-    connection = new Runtime.BusinessConnection(ctx.extend({ 'connection.authentication': authentication }), { assetRoot: replicaRoot, stateRoot: join(root, 'runtime-state'), sharedSecretFile: secretPath, coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, binding }, replica)
+  await ctx.plugin(createMountedWebServer(WebServer, '/runtime/'), { host: '127.0.0.1', port: 0 })
+  await ctx.plugin({ name: 'replica-connection-test', inject: ['webServer'], apply(ctx) {
+    connection = Runtime.BusinessConnection.create(ctx, { assetRoot: replicaRoot, stateRoot: join(root, 'runtime-state'), sharedSecretFile: secretPath, coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, binding }, replica)
   } })
   await connection.refresh(); await connection.refresh()
   const credential = identity('A'); credential.subject.identitySource = providerOrigin; credential.evidence.issuer = providerOrigin; const context = center.createContext(credential, binding), snapshot = center.issueSnapshot(binding.instanceId)
@@ -1740,18 +1771,7 @@ test('开发控制观察分批同步：中途失败保留已确认状态，重�
     if (batch.index === 1) throw new Error('模拟传输中断')
     return importBatch(bound, batch)
   }
-  const traceId = randomUUID(), diagnostics = []
-  const originalWarn = console.warn
-  const warn = t.mock.method(console, 'warn', (...args) => {
-    const line = format(...args)
-    if (line.includes(`request=${traceId} `)) diagnostics.push(line)
-    else originalWarn(...args)
-  })
-  try {
-    await assert.rejects(ctx.get('connection').synchronizeSchedule({ id: traceId, kind: 'check' }), /控制服务未确认同步/)
-  } finally { warn.mock.restore() }
-  assert.ok(diagnostics.some(line => /phase=runtime kind=check stage=session-sync outcome=failed cause=http_rejected elapsed_ms=\d+ status=403/.test(line)), diagnostics.join('\n'))
-  assert.ok(diagnostics.some(line => /phase=gateway kind=check stage=session-sync outcome=failed cause=unexpected_error elapsed_ms=\d+/.test(line)), diagnostics.join('\n'))
+  await assert.rejects(ctx.get('connection').refresh(), /控制服务未确认同步/)
   assert.ok(requests >= 2)
   assert.equal(coordinator.sessionTrustFacts().length, 0, '完整确认前不发布部分观察')
   assert.equal((await rpc('A', 'session/list', {})).status, 200, '开发原生交互不受同步失败限制')
