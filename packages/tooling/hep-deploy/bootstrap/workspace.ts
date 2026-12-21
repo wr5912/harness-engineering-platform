@@ -1,19 +1,22 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { resolveWorkspaceExtensionEntry, workspaceExtensionPaths, type WorkspaceExtension } from '../extensions/entries.mts'
 import { defaultUserDataRoot, expandUserPath, userHome, workspaceLocalRelativePath, workspaceLocator } from '../../../host/hep-context/contracts/paths.ts'
-import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { allocatePublicationScratch, ensurePublicationParent, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { parsePlatformAdministrators } from '../../../host/hep-context/contracts/platform-accounts.ts'
 import { defaultBusinessAccess } from '../../../host/hep-business-control/contracts/configuration.ts'
+import { assertBusinessDestination, bindBusinessCheckout, businessRepositoryReceipt, prepareBusinessCheckout,
+  previewBusinessRepository, verifyBusinessCheckout, type BusinessRepositoryPlan, type BusinessRepositoryRequest } from './business-repository.ts'
 
 const execute = promisify(execFile)
 export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
 export const defaultAccount = Object.freeze({ username: 'admin', password: 'admin123' })
 export type Check = { id: string; label: string; status: 'ok' | 'missing' | 'invalid'; detail: string }
-export type SetupRequest = { action: 'existing' | 'clone' | 'new'; root: string; repositoryUrl?: string; previewRevision?: string; account?: { username: string; password: string } }
+export type SetupRequest = { action: 'existing' | 'clone' | 'new'; root: string; repositoryUrl?: string; previewRevision?: string;
+  account?: { username: string; password: string }; businessRepository?: BusinessRepositoryRequest }
 function configurations(root: string): Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> { return {
   'workspace.json': { label: '工作区身份', value: () => ({ schemaVersion: 1, id: `workspace-${randomUUID()}`, legacyRoots: [], extensions: [] }), valid: v => v?.schemaVersion === 1 && typeof v.id === 'string' && /^workspace-[a-zA-Z0-9-]+$/.test(v.id) && Array.isArray(v.legacyRoots ?? []) && (v.legacyRoots ?? []).every((p: unknown) => typeof p === 'string' && isAbsolute(p)) },
   'config/sites.json': { label: '站点配置', value: () => ({ assistant: '/assistant/', platform: '/hep/' }), valid: v => ['assistant', 'platform'].every(k => typeof v?.[k] === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(v[k])) },
@@ -149,31 +152,57 @@ function missingIgnoreRules(root: string) {
   return { content, missing }
 }
 
-export async function previewWorkspace(input: SetupRequest) {
+function checkDataSelection(input: SetupRequest, root: string) {
+  readable(root, root)
+  if (existsSync(root) && !lstatSync(root).isDirectory()) throw new Error('目标路径不是目录')
+  const populated = existsSync(root) && readdirSync(root).length > 0
+  if (input.action !== 'existing') {
+    if (populated) throw new Error('克隆或新建只能使用不存在或空的目录，不会覆盖已有内容')
+    return input.action === 'clone' ? repositoryUrl(input.repositoryUrl) : undefined
+  }
+  if (!populated || !['workspace.json', 'config', 'agents'].some(path => existsSync(join(root, path)))) {
+    throw new Error('请选择已有数据工作区；空目录请使用新建或克隆')
+  }
+}
+
+function plannedWorkspaceChanges(action: SetupRequest['action'], state: Awaited<ReturnType<typeof inspectWorkspace>>,
+  ignore: ReturnType<typeof missingIgnoreRules>, business?: BusinessRepositoryPlan) {
+  const { root } = state
+  const plannedChanges = action === 'clone' ? ['克隆完整 Git 历史到临时目录，检查结构后移动到目标位置'] : []
+  if (state.checks.find(c => c.id === 'repository')?.status !== 'ok' && action !== 'clone') plannedChanges.push('在目标数据目录执行 git init，不添加或提交已有文件')
+  for (const c of state.checks) if (c.status === 'missing' && c.id in configurations(root)) plannedChanges.push(`仅在不存在时创建 ${c.id}`)
+  if (action === 'new') plannedChanges.push(`创建 ${mcpManagerFile}`)
+  if (ignore.missing.length) plannedChanges.push(`保留已有 .gitignore，追加必要忽略规则：${ignore.missing.join('、')}`)
+  if (state.needsAccount) plannedChanges.push(`仅在不存在时创建本地账号文件 ${accountFile}（权限 0600）`)
+  if (business) plannedChanges.push(business.occupancy === 'existing'
+    ? '核对并登记现有业务 Git 工作树'
+    : '暂存业务 Git 仓，核对提交和资产后迁入并登记')
+  plannedChanges.push('运行平台 prepare，构建并装载工作区明确声明的扩展，然后启动平台')
+  return plannedChanges
+}
+
+async function workspacePlan(input: SetupRequest) {
   if (!input || !['existing', 'clone', 'new'].includes(input.action)) throw new Error('请选择已有工作区、克隆仓库或新建工作区')
   if (input.account !== undefined && (input.account?.username !== defaultAccount.username || input.account?.password !== defaultAccount.password)) {
     throw new Error('首次初始化统一使用平台默认账号和密码')
   }
   const state = await inspectWorkspace(input.root)
   const { root } = state
-  readable(root, root)
-  if (existsSync(root) && !lstatSync(root).isDirectory()) throw new Error('目标路径不是目录')
-  const populated = existsSync(root) && readdirSync(root).length > 0
-  if (input.action !== 'existing' && populated) throw new Error('克隆或新建只能使用不存在或空的目录，不会覆盖已有内容')
-  if (input.action === 'existing' && (!populated || !existsSync(join(root, 'workspace.json')) && !existsSync(join(root, 'config')) && !existsSync(join(root, 'agents')))) throw new Error('请选择已有数据工作区；空目录请使用新建或克隆')
-  if (input.action === 'clone') repositoryUrl(input.repositoryUrl)
-  const plannedChanges = input.action === 'clone' ? ['克隆完整 Git 历史到临时目录，检查结构后移动到目标位置'] : []
-  if (state.checks.find(c => c.id === 'repository')?.status !== 'ok' && input.action !== 'clone') plannedChanges.push('在目标数据目录执行 git init，不添加或提交已有文件')
-  for (const c of state.checks) if (c.status === 'missing' && c.id in configurations(root)) plannedChanges.push(`仅在不存在时创建 ${c.id}`)
-  if (input.action === 'new') plannedChanges.push(`创建 ${mcpManagerFile}`)
+  const dataRepository = checkDataSelection(input, root)
   const ignore = missingIgnoreRules(root)
-  if (ignore.missing.length) plannedChanges.push(`保留已有 .gitignore，追加必要忽略规则：${ignore.missing.join('、')}`)
-  if (state.needsAccount) plannedChanges.push(`仅在不存在时创建本地账号文件 ${accountFile}（权限 0600）`)
-  plannedChanges.push('运行平台 prepare，构建并装载工作区明确声明的扩展，然后启动平台')
+  const business = input.businessRepository === undefined ? undefined : await previewBusinessRepository(root, input.businessRepository)
+  const businessRepository = business && businessRepositoryReceipt(business)
+  const plannedChanges = plannedWorkspaceChanges(input.action, state, ignore, business)
   const extensionsDigest = extensionDigest(root, state.extensions)
-  const revision = createHash('sha256').update(JSON.stringify({ root, action: input.action, repositoryUrl: input.action === 'clone' ? repositoryUrl(input.repositoryUrl) : undefined,
-    checks: state.checks, normalUrl: state.normalUrl, extensionsDigest, gitignore: ignore.content, workspace: existsSync(join(root, 'workspace.json')) ? readFileSync(join(root, 'workspace.json'), 'utf8') : null })).digest('hex')
-  return { ...state, action: input.action, plannedChanges, revision, extensionsDigest, canApply: state.checks.every(c => c.status !== 'invalid') && state.checks.find(c => c.id === 'git')?.status === 'ok' }
+  const revision = createHash('sha256').update(JSON.stringify({ root, action: input.action, repositoryUrl: dataRepository,
+    checks: state.checks, normalUrl: state.normalUrl, extensionsDigest, gitignore: ignore.content, business,
+    workspace: existsSync(join(root, 'workspace.json')) ? readFileSync(join(root, 'workspace.json'), 'utf8') : null })).digest('hex')
+  const canApply = state.checks.every(c => c.status !== 'invalid') && state.checks.find(c => c.id === 'git')?.status === 'ok'
+  return { business, dataRepository, preview: { ...state, action: input.action, plannedChanges, revision, extensionsDigest, canApply, businessRepository } }
+}
+
+export async function previewWorkspace(input: SetupRequest) {
+  return (await workspacePlan(input)).preview
 }
 
 function writeMissing(root: string, relative: string, value: unknown) {
@@ -194,40 +223,91 @@ export function initializeLocalAccount(root: string) {
   writeMissing(root, accountFile, defaultAccount)
 }
 
-export async function initializeWorkspace(input: SetupRequest) {
-  const plan = await previewWorkspace(input)
-  if (!plan.canApply) throw new Error('已有文件无效或 Git 不可用；请修复后重新预览')
-  const { root } = plan
-  let working = root, staging: string | undefined
-  try {
-    if (input.action === 'clone') {
-      mkdirSync(dirname(root), { recursive: true })
-      staging = mkdtempSync(join(dirname(root), '.harness-clone-'))
-      working = join(staging, 'workspace')
-      try { await git(['clone', '--', repositoryUrl(input.repositoryUrl), working]) } catch { throw new Error('克隆失败；请检查仓库地址、网络与本机 Git 认证，原目标未改动') }
-      const cloned = await inspectWorkspace(working)
-      if (cloned.checks.find(c => c.id === 'repository')?.status !== 'ok' || cloned.checks.some(c => c.status === 'invalid')) throw new Error('克隆内容不符合工作区结构；原目标未改动')
-    } else {
-      mkdirSync(root, { recursive: true })
-      if (plan.checks.find(c => c.id === 'repository')?.status !== 'ok') await git(['init', '--', root])
-    }
-    for (const [relative, spec] of Object.entries(configurations(working))) writeMissing(working, relative, spec.value())
-    writeMissing(working, 'config/business-access.json', defaultBusinessAccess())
-    if (input.action === 'new') writeMissing(working, mcpManagerFile, {
-      schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },
-    })
-    const ignore = missingIgnoreRules(working)
-    if (ignore.missing.length) appendFileSync(join(working, '.gitignore'), `${ignore.content && !ignore.content.endsWith('\n') ? '\n' : ''}${ignore.missing.join('\n')}\n`)
-    initializeLocalAccount(working)
-    const prepared = await inspectWorkspace(working)
-    if (!prepared.ready) throw new Error('初始化后的工作区仍不完整，请修复后重试')
-    if (staging) {
-      // rename 只允许替换空目录；若预览后目标已出现内容，保留双方数据并拒绝。
-      if (existsSync(root) && readdirSync(root).length) throw new Error('目标目录在预览后已有内容，已停止克隆迁入')
+async function publishWorkspace(root: string, working: string, business?: { plan: BusinessRepositoryPlan; checkout: string }) {
+  if (working !== root && existsSync(root) && readdirSync(root).length) {
+    throw new Error('目标目录在预览后已有内容，已停止克隆迁入')
+  }
+  if (!business) {
+    if (working !== root) {
+      ensurePublicationParent(root)
       renameSync(working, root)
     }
+    return
+  }
+  const { plan, checkout } = business
+  if (working !== root) bindBusinessCheckout(working, root, plan)
+  ensurePublicationParent(root, plan.owner)
+  ensurePublicationParent(plan.target, plan.owner)
+  await assertBusinessDestination(plan)
+  const original = lstatSync(plan.target, { throwIfNoEntry: false })
+  let moved = false
+  try {
+    if (checkout !== plan.target) {
+      renameSync(checkout, plan.target)
+      moved = true
+    }
+    if (working === root) bindBusinessCheckout(root, root, plan)
+    else renameSync(working, root)
+  } catch (error) {
+    if (moved) {
+      renameSync(plan.target, checkout)
+      if (original) mkdirSync(plan.target, { mode: original.mode & 0o777 })
+    }
+    throw error
+  }
+}
+
+function workspaceScratchOwner(owner: string) {
+  let directory = owner
+  while (!lstatSync(directory, { throwIfNoEntry: false })) directory = dirname(directory)
+  return directory
+}
+
+async function cloneDataWorkspace(url: string, target: string) {
+  try { await git(['clone', '--', url, target]) }
+  catch { throw new Error('克隆失败；请检查仓库地址、网络与本机 Git 认证，原目标未改动') }
+  const cloned = await inspectWorkspace(target)
+  if (cloned.checks.find(c => c.id === 'repository')?.status !== 'ok' || cloned.checks.some(c => c.status === 'invalid')) {
+    throw new Error('克隆内容不符合工作区结构；原目标未改动')
+  }
+}
+
+async function initializeDataFiles(root: string, action: SetupRequest['action'], hasRepository: boolean) {
+  if (action !== 'clone') {
+    mkdirSync(root, { recursive: true })
+    if (!hasRepository) await git(['init', '--', root])
+  }
+  for (const [relative, spec] of Object.entries(configurations(root))) writeMissing(root, relative, spec.value())
+  writeMissing(root, 'config/business-access.json', defaultBusinessAccess())
+  if (action === 'new') writeMissing(root, mcpManagerFile, {
+    schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },
+  })
+  const ignore = missingIgnoreRules(root)
+  if (ignore.missing.length) appendFileSync(join(root, '.gitignore'), `${ignore.content && !ignore.content.endsWith('\n') ? '\n' : ''}${ignore.missing.join('\n')}\n`)
+  initializeLocalAccount(root)
+  if (!(await inspectWorkspace(root)).ready) throw new Error('初始化后的工作区仍不完整，请修复后重试')
+}
+
+export async function initializeWorkspace(input: SetupRequest, confirmedRevision?: string) {
+  const { preview: plan, business, dataRepository } = await workspacePlan(input)
+  if (confirmedRevision !== undefined && confirmedRevision !== plan.revision) {
+    throw new Error('初始化内容已变化，请重新预览后执行')
+  }
+  if (!plan.canApply) throw new Error('已有文件无效或 Git 不可用；请修复后重新预览')
+  const { root } = plan
+  const stageData = Boolean(dataRepository || business && input.action === 'new')
+  const scratch = business || stageData ? allocatePublicationScratch(workspaceScratchOwner(business?.owner ?? dirname(root)), { deferCollection: true }) : undefined
+  const working = stageData && scratch ? join(scratch.path, 'data') : root
+  try {
+    const checkout = business && scratch ? await prepareBusinessCheckout(business, join(scratch.path, 'business')) : undefined
+    if (dataRepository) await cloneDataWorkspace(dataRepository, working)
+    if (checkout) await verifyBusinessCheckout(working, checkout)
+    await initializeDataFiles(working, input.action, plan.checks.some(c => c.id === 'repository' && c.status === 'ok'))
+    await publishWorkspace(root, working, business && checkout ? { plan: business, checkout } : undefined)
     return root
-  } finally { if (staging) rmSync(staging, { recursive: true, force: true }) }
+  } finally {
+    scratch?.close()
+  }
 }
 
 export function rememberWorkspace(root: string) {

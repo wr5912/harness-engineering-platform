@@ -206,7 +206,7 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
       'packages/host/hep-context/contracts/runtime-environment.ts',
       'apps/cli/manager-start.mts', 'apps/cli/manager-process.mts', 'apps/cli/manager-initialize.mts',
       `${tooling}/bootstrap-preflight.mts`,
-      `${tooling}/bootstrap/server.mts`, `${tooling}/bootstrap/workspace.ts`, `${tooling}/bootstrap/client.ts`,
+      `${tooling}/bootstrap/server.mts`, `${tooling}/bootstrap/workspace.ts`, `${tooling}/bootstrap/client.ts`, `${tooling}/bootstrap/business-repository.ts`,
       'packages/host/hep-context/contracts/listen-address.ts',
       'packages/runtime/hep-business-runtime/adapter/instance-startup.json',
       'packages/runtime/hep-business-runtime/adapter/managed-instance-runtime-image-audit.mts']

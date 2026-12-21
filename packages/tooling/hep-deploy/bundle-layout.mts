@@ -198,7 +198,11 @@ function checkManagerInitialization(program: string) {
   const file = (path: string) => lstatSync(join(program, path), { throwIfNoEntry: false })
   const deploy = 'packages/tooling/hep-deploy'
   const initializer = 'apps/cli/manager-initialize.mts'
-  const dependencies = ['bootstrap-preflight.mts', 'bootstrap/server.mts', 'bootstrap/client.ts', 'bootstrap/workspace.ts']
+  const workspace = 'bootstrap/workspace.ts'
+  const dependencies = ['bootstrap-preflight.mts', 'bootstrap/server.mts', 'bootstrap/client.ts', workspace]
+  if (file(`${deploy}/${workspace}`)?.isFile() && readFileSync(join(program, deploy, workspace), 'utf8').includes('./business-repository.ts')) {
+    dependencies.push('bootstrap/business-repository.ts')
+  }
   const manager = `${deploy}/manager-launch.mts`
   const routesInitialization = file(manager)?.isFile() && readFileSync(join(program, manager), 'utf8').includes(initializer)
   if (!routesInitialization && !file(initializer) && !dependencies.some(path => file(`${deploy}/${path}`))) return

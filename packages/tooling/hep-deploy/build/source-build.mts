@@ -42,14 +42,20 @@ function buildCommand(label: string, command: string, args: string[], options: {
   }
 }
 
-export function buildSourceArtifacts(programRoot: string, dataRoot: string, offline: boolean) {
+function workspaceBuildBindings(dataRoot: string) {
+  return {
+    DSH_HOME: managerHome(dataRoot), HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: businessAgentsRoot(dataRoot),
+    HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace(dataRoot), HARNESS_SITES_CONFIG: join(dataRoot, 'config/sites.json'),
+  }
+}
+
+export function buildSourceArtifacts(programRoot: string, dataRoot: string, offline: boolean, options: { platformOnly?: boolean } = {}) {
   if (existsSync(dataRoot)) dataRoot = realpathSync(dataRoot)
-  const declared = extensions(programRoot, dataRoot)
+  const declared = options.platformOnly ? [] : extensions(programRoot, dataRoot)
   const plugin = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   const pnpm = process.env.HEP_PNPM || 'pnpm'
-  const environment = { ...process.env, DSH_HOME: managerHome(dataRoot),
-    HARNESS_PROGRAM_ROOT: programRoot, HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: businessAgentsRoot(dataRoot),
-    HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace(dataRoot), HARNESS_SITES_CONFIG: join(dataRoot, 'config/sites.json'),
+  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: programRoot,
+    ...(options.platformOnly ? {} : workspaceBuildBindings(dataRoot)),
     ...(offline ? { HEP_OFFLINE: '1', pnpm_config_verify_deps_before_run: 'false' } : {}),
   }
   if (!existsSync(join(plugin, 'pnpm-lock.yaml'))) console.error(`警告：缺少插件依赖锁：${join(plugin, 'pnpm-lock.yaml')}。`)
@@ -77,7 +83,8 @@ export function buildSourceArtifacts(programRoot: string, dataRoot: string, offl
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const result = buildSourceArtifacts(defaultProgramRoot(), defaultAssetRoot(), process.argv.includes('--offline') || process.env.HEP_OFFLINE === '1')
+    const result = buildSourceArtifacts(defaultProgramRoot(), defaultAssetRoot(), process.argv.includes('--offline') || process.env.HEP_OFFLINE === '1',
+      { platformOnly: process.argv.includes('--platform-only') })
     process.stdout.write(JSON.stringify(result) + '\n')
   } catch (error) {
     console.error(`dsh-platform: ${(error as Error).message}`)

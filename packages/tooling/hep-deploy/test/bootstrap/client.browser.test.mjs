@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { defaultAccount } from '../../bootstrap/workspace.ts'
+import { baseBranch, branch, businessGitFixture, git } from './business-repository.fixture.mjs'
 
 // 浏览器依赖按现有本地验收环境提供；正常源码校验无需安装浏览器。
 const modulePath = process.env.HARNESS_BROWSER_MODULE
@@ -69,6 +70,35 @@ async function entered(page) {
   try { await page.getByRole('heading', { name: '平台已就绪' }).waitFor({ timeout: 10_000 }) }
   catch { throw new Error(`平台尚未接续：${await page.locator('body').innerText()}`) }
 }
+
+browserTest('首次向导预览并接入独立业务仓，显示所选提交和分支', async t => {
+  const business = await businessGitFixture(t), fx = await fixture(t)
+  const { page } = fx
+  await page.locator('input[value=new]').check()
+  await page.locator('#root').fill(business.root)
+  await page.getByRole('checkbox', { name: '接入业务智能体仓库' }).check()
+  await page.getByLabel('业务 Git 地址').fill(business.request.businessRepository.url)
+  await page.getByLabel('远端基线分支').fill('missing-branch')
+  await preview(page)
+  assert.match(await page.locator('#error').innerText(), /无法读取所选业务远端分支/)
+  await assert.rejects(stat(business.root), { code: 'ENOENT' })
+  await page.getByLabel('远端基线分支').fill(baseBranch)
+  await page.getByLabel('个人本地分支（可选）').fill(branch)
+  await preview(page)
+  const result = await page.locator('#business-preview').innerText()
+  assert.ok(result.includes(business.commit))
+  assert.ok(result.includes(business.business))
+  assert.ok(result.includes(branch))
+  await assert.rejects(stat(business.business), { code: 'ENOENT' })
+  await page.click('#apply')
+  await entered(page)
+  assert.equal(JSON.parse(await readFile(fx.result, 'utf8')).root, business.root)
+  assert.equal(git(business.business, 'rev-parse', 'HEAD'), business.commit)
+  assert.equal(git(business.business, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/' + baseBranch)
+  const registry = JSON.parse(await readFile(join(business.root, 'config/repositories.json'), 'utf8'))
+  assert.equal(registry.repositories[0].path, '../business-agents')
+  assert.deepEqual(fx.errors, [])
+})
 
 browserTest('已有工作区完成状态检查后自动预览，确认后创建默认账号', async t => {
   const fx = await fixture(t, { existingWorkspace: true }), { page } = fx

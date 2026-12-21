@@ -4,34 +4,42 @@ import { defaultAccount } from './workspace.ts'
 
 const harnessIcon = `data:image/svg+xml;base64,${readFileSync(new URL('../../../host/hep-web/assets/harness-logo.svg', import.meta.url)).toString('base64')}`
 
-/** 首次启动页面独立于平台构建依赖；后端负责工作区与写入检查。 */
-function bootstrapClient() {
+type BootstrapState = {
+  plan: any; planRequest: string; checking: boolean; applying: boolean; entering: boolean; needsAccount: boolean
+  normalUrl: string; poll?: ReturnType<typeof setInterval>
+}
+
+function bootstrapView() {
   const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
   const form = get<HTMLFormElement>('setup'), root = get<HTMLInputElement>('root')
-  const repository = get<HTMLInputElement>('repository')
-  const previewButton = get<HTMLButtonElement>('preview'), applyButton = get<HTMLButtonElement>('apply')
-  const statusText = get<HTMLElement>('status'), errorBox = get<HTMLElement>('error')
-  let plan: any = null, planRequest = '', checking = false, applying = false, entering = false, needsAccount = false
-  let normalUrl = '/hep/'
-  let poll: ReturnType<typeof setInterval> | undefined
+  const repository = get<HTMLInputElement>('repository'), businessEnabled = get<HTMLInputElement>('business-enabled')
+  const preview = get<HTMLButtonElement>('preview'), apply = get<HTMLButtonElement>('apply')
+  const status = get<HTMLElement>('status'), error = get<HTMLElement>('error'), progress = get<HTMLElement>('progress')
   const action = () => (form.querySelector('input[name=action]:checked') as HTMLInputElement).value
-  const message = (text = '') => { errorBox.textContent = text; errorBox.hidden = !text }
-  const values = () => ({ action: action(), root: root.value.trim(), ...(action() === 'clone' ? { repositoryUrl: repository.value.trim() } : {}) })
-  function controls() {
-    for (const field of Array.from(form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button'))) field.disabled = applying || entering
-    previewButton.disabled = checking || applying || entering
-    applyButton.disabled = checking || applying || entering || !plan?.canApply
-    get<HTMLButtonElement>('refresh').disabled = checking || applying || entering
+  const message = (text = '') => { error.textContent = text; error.hidden = !text }
+  const useExisting = (path: string) => {
+    root.value = path
+    form.querySelector<HTMLInputElement>('input[value=existing]')!.checked = true
+  }
+  const values = () => ({
+    action: action(), root: root.value.trim(),
+    ...(action() === 'clone' ? { repositoryUrl: repository.value.trim() } : {}),
+    ...(businessEnabled.checked ? { businessRepository: {
+      url: get<HTMLInputElement>('business-url').value.trim(),
+      baseBranch: get<HTMLInputElement>('business-base').value.trim(),
+      personalBranch: get<HTMLInputElement>('business-personal').value.trim(),
+    } } : {}),
+  })
+  function controls(state: BootstrapState) {
+    const busy = state.applying || state.entering
+    for (const field of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button')) field.disabled = busy
+    preview.disabled = state.checking || busy
+    apply.disabled = state.checking || busy || !state.plan?.canApply
+    get<HTMLButtonElement>('refresh').disabled = state.checking || busy
     get<HTMLElement>('repository-field').hidden = action() !== 'clone'
     repository.required = action() === 'clone'
-    get<HTMLElement>('account').hidden = !needsAccount
-  }
-  function invalidate() {
-    plan = null
-    planRequest = ''
-    get<HTMLElement>('plan').hidden = true
-    message()
-    controls()
+    get<HTMLElement>('business-fields').hidden = !businessEnabled.checked
+    get<HTMLElement>('account').hidden = !state.needsAccount
   }
   function checks(items: any[], target: string) {
     const list = get<HTMLElement>(target)
@@ -47,129 +55,160 @@ function bootstrapClient() {
   function list(items: string[], target: string) {
     get<HTMLElement>(target).replaceChildren(...items.map(value => { const item = document.createElement('li'); item.textContent = value; return item }))
   }
-  async function request(endpoint: string, body?: any) {
-    const response = await fetch(`bootstrap/${endpoint}`, { credentials: 'same-origin', cache: 'no-store', ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) })
-    let result: any
-    try { result = await response.json() } catch { throw new Error('服务未返回有效响应，请核对启动终端。') }
-    if (!response.ok || result.error && endpoint !== 'status') throw new Error(result.error || `请求失败（${response.status}）`)
-    if (endpoint === 'status' && !['idle', 'applying', 'ready'].includes(result.phase)) throw new Error('初始化状态不可用，请核对启动终端。')
-    return result
+  function renderPlan(result: any) {
+    checks(result.checks, 'plan-checks')
+    list(result.plannedChanges ?? [], 'changes')
+    const binding = result.businessRepository, receipt = get<HTMLElement>('business-preview')
+    receipt.hidden = !binding
+    receipt.textContent = binding
+      ? `${binding.path}\n基线 ${binding.baseBranch} · ${binding.baseCommit}\n本地 ${binding.branch} · ${binding.commit} · 上游 ${binding.upstream}`
+      : ''
+    list((result.extensions ?? []).map((item: any) => `${item.id} · ${item.path}`), 'extensions')
+    get<HTMLElement>('extensions-section').hidden = !result.extensions?.length
+    get<HTMLElement>('planned-root').textContent = result.root
+    get<HTMLElement>('plan').hidden = false
+    if (!result.canApply) message('当前检查未通过，请按上方提示调整后重试。')
+    status.textContent = result.canApply ? '检查完成。请核对将写入的内容。' : '当前条件尚不满足初始化。'
   }
+  return { get, form, root, repository, apply, status, progress, action, message, useExisting, values, controls, checks, renderPlan }
+}
+
+async function bootstrapRequest(endpoint: string, body?: any) {
+  const response = await fetch(`bootstrap/${endpoint}`, { credentials: 'same-origin', cache: 'no-store', ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) })
+  let result: any
+  try { result = await response.json() } catch { throw new Error('服务未返回有效响应，请核对启动终端。') }
+  if (!response.ok || result.error && endpoint !== 'status') throw new Error(result.error || `请求失败（${response.status}）`)
+  if (endpoint === 'status' && !['idle', 'applying', 'ready'].includes(result.phase)) throw new Error('初始化状态不可用，请核对启动终端。')
+  return result
+}
+
+function bootstrapLifecycle(view: ReturnType<typeof bootstrapView>, state: BootstrapState, request: typeof bootstrapRequest, invalidate: () => void) {
   function acceptNormalUrl(value: unknown) {
-    if (!entering && typeof value === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(value)) normalUrl = value
+    if (!state.entering && typeof value === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(value)) state.normalUrl = value
   }
-  async function loginReady(target = normalUrl) {
+  async function loginReady(target = state.normalUrl) {
     const response = await fetch(`${target}login`, { credentials: 'same-origin', cache: 'no-store' })
     return response.ok && response.headers.get('x-harness-bootstrap') !== '1' && !(await response.text()).includes('data-harness-bootstrap')
   }
-  async function enterPlatform() {
-    if (entering) return
-    entering = true; applying = false
-    const target = normalUrl
-    if (poll) clearInterval(poll)
-    controls(); message()
-    statusText.textContent = '工作区已准备，正在等待平台登录入口…'
-    get<HTMLElement>('progress').hidden = false
+  function stopPolling() {
+    if (state.poll) clearInterval(state.poll)
+    state.poll = undefined
+  }
+  function enterPlatform() {
+    if (state.entering) return
+    state.entering = true; state.applying = false
+    const target = state.normalUrl
+    stopPolling()
+    view.controls(state); view.message()
+    view.status.textContent = '工作区已准备，正在等待平台登录入口…'
+    view.progress.hidden = false
     const started = Date.now()
     const probe = async () => {
       try {
         if (await loginReady(target)) { window.location.assign(target); return }
       } catch { /* 启动器切换服务期间短暂断开，继续等待实际登录入口。 */ }
-      if (Date.now() - started > 120_000) statusText.textContent = '工作区已初始化，平台仍在启动。可查看启动终端；本页继续等待登录入口。'
+      if (Date.now() - started > 120_000) view.status.textContent = '工作区已初始化，平台仍在启动。可查看启动终端；本页继续等待登录入口。'
       setTimeout(probe, 1500)
     }
     void probe()
   }
+  function showStatus(current: any, initial: boolean) {
+    acceptNormalUrl(current.normalUrl)
+    if (initial) {
+      invalidate()
+      view.root.value = current.root || ''
+      view.repository.value = current.repositoryUrl || ''
+      view.get<HTMLElement>('default-root').textContent = current.root || ''
+    }
+    state.needsAccount = current.needsAccount === true
+    view.checks(current.checks, 'initial-checks')
+    if (current.phase === 'ready') { enterPlatform(); return }
+    const wasApplying = state.applying
+    state.applying = current.phase === 'applying'
+    const initialized = current.checks?.some((item: any) => item.id === 'workspace.json' && item.status === 'ok')
+    if (wasApplying && !state.applying && current.error && initialized) {
+      view.useExisting(current.root)
+      invalidate()
+    }
+    if (state.applying && !state.poll) state.poll = setInterval(() => { void refresh() }, 1200)
+    if (!state.applying) stopPolling()
+    view.progress.hidden = !state.applying
+    view.status.textContent = state.applying ? '正在初始化工作区并准备平台，请保留此页面…' : '先检查工作区，再确认初始化。'
+    if (current.error) view.message(current.error)
+    view.controls(state)
+    if (initial && view.action() === 'existing' && !state.applying && !current.error && initialized) view.form.requestSubmit()
+  }
   async function refresh(initial = false) {
-    try {
-      const state = await request('status')
-      acceptNormalUrl(state.normalUrl)
-      if (initial) {
-        invalidate()
-        root.value = state.root || ''
-        repository.value = state.repositoryUrl || ''
-        get<HTMLElement>('default-root').textContent = state.root || ''
-      }
-      needsAccount = state.needsAccount === true
-      checks(state.checks, 'initial-checks')
-      if (state.phase === 'ready') { void enterPlatform(); return }
-      const wasApplying = applying
-      applying = state.phase === 'applying'
-      if (wasApplying && !applying && state.error && state.checks?.some((item: any) => item.id === 'workspace.json' && item.status === 'ok')) {
-        root.value = state.root
-        ;(form.querySelector('input[value=existing]') as HTMLInputElement).checked = true
-        invalidate()
-      }
-      if (applying && !poll) poll = setInterval(() => { void refresh() }, 1200)
-      if (!applying && poll) { clearInterval(poll); poll = undefined }
-      get<HTMLElement>('progress').hidden = !applying
-      statusText.textContent = applying ? '正在初始化工作区并准备平台，请保留此页面…' : '先检查工作区，再确认初始化。'
-      if (state.error) message(state.error)
-      controls()
-      if (initial && action() === 'existing' && !applying && !state.error && state.checks?.some((item: any) => item.id === 'workspace.json' && item.status === 'ok')) form.requestSubmit()
-    } catch (error) {
-      try { if (await loginReady()) { window.location.assign(normalUrl); return } } catch { /* 平台接续前登录入口可能尚未监听。 */ }
-      if (applying) {
-        statusText.textContent = '暂未收到完整初始化状态，正在继续核对，请勿重复提交。'
-      } else if (!entering) message(error instanceof Error ? error.message : String(error))
+    try { showStatus(await request('status'), initial) }
+    catch (error) {
+      try { if (await loginReady()) { window.location.assign(state.normalUrl); return } } catch { /* 平台接续前登录入口可能尚未监听。 */ }
+      if (state.applying) {
+        view.status.textContent = '暂未收到完整初始化状态，正在继续核对，请勿重复提交。'
+      } else if (!state.entering) view.message(error instanceof Error ? error.message : String(error))
     }
   }
-  form.addEventListener('change', invalidate)
-  root.addEventListener('input', invalidate)
-  repository.addEventListener('input', invalidate)
-  form.addEventListener('submit', async event => {
+  return { acceptNormalUrl, enterPlatform, refresh, stopPolling }
+}
+
+/** 首次启动页面独立于平台构建依赖；后端负责工作区与写入检查。 */
+function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof bootstrapRequest, lifecycle: typeof bootstrapLifecycle) {
+  const state: BootstrapState = { plan: null, planRequest: '', checking: false, applying: false, entering: false, needsAccount: false, normalUrl: '/hep/' }
+  function invalidate() {
+    state.plan = null
+    state.planRequest = ''
+    view.get<HTMLElement>('plan').hidden = true
+    view.message()
+    view.controls(state)
+  }
+  const { acceptNormalUrl, enterPlatform, refresh, stopPolling } = lifecycle(view, state, request, invalidate)
+  view.form.addEventListener('change', invalidate)
+  view.form.addEventListener('input', invalidate)
+  view.form.addEventListener('submit', async event => {
     event.preventDefault()
-    if (checking || applying || entering) return
-    if (!root.value.trim() || action() === 'clone' && !repository.value.trim()) { message('请填写数据目录；克隆时还需填写 Git 地址。'); return }
-    const requested = JSON.stringify(values())
-    checking = true; plan = null; controls(); message()
-    get<HTMLElement>('plan').hidden = true
-    statusText.textContent = '正在检查目录与初始化条件…'
+    if (state.checking || state.applying || state.entering) return
+    const input = view.values()
+    if (!input.root || input.action === 'clone' && !input.repositoryUrl) { view.message('请填写数据目录；克隆时还需填写 Git 地址。'); return }
+    const requested = JSON.stringify(input)
+    state.checking = true
+    invalidate()
+    view.status.textContent = '正在检查目录与初始化条件…'
     try {
-      const result = await request('preview', values())
-      if (requested !== JSON.stringify(values())) { message('填写内容已变化，请重新检查。'); return }
-      plan = result; planRequest = requested; needsAccount = result.needsAccount === true
+      const result = await request('preview', input)
+      if (requested !== JSON.stringify(view.values())) { view.message('填写内容已变化，请重新检查。'); return }
+      state.plan = result; state.planRequest = requested; state.needsAccount = result.needsAccount === true
       acceptNormalUrl(result.normalUrl)
-      checks(result.checks, 'plan-checks')
-      list(result.plannedChanges ?? [], 'changes')
-      list((result.extensions ?? []).map((item: any) => `${item.id} · ${item.path}`), 'extensions')
-      get<HTMLElement>('extensions-section').hidden = !result.extensions?.length
-      get<HTMLElement>('planned-root').textContent = result.root
-      get<HTMLElement>('plan').hidden = false
-      if (!result.canApply) message('当前检查未通过，请按上方提示调整后重试。')
-      statusText.textContent = result.canApply ? '检查完成。请核对将写入的内容。' : '当前条件尚不满足初始化。'
-    } catch (error) { message(error instanceof Error ? error.message : String(error)); statusText.textContent = '检查失败，可以调整后重新检查。' }
-    finally { checking = false; controls() }
+      view.renderPlan(result)
+    } catch (error) { view.message(error instanceof Error ? error.message : String(error)); view.status.textContent = '检查失败，可以调整后重试。' }
+    finally { state.checking = false; view.controls(state) }
   })
-  applyButton.addEventListener('click', async () => {
-    if (!plan?.canApply || applying || entering || checking) return
-    if (JSON.stringify(values()) !== planRequest) { invalidate(); message('填写内容已变化，请重新检查。'); return }
-    const payload = { ...values(), previewRevision: plan.revision }
-    applying = true; controls(); message(); get<HTMLElement>('progress').hidden = false
-    statusText.textContent = '正在初始化工作区并准备平台，请保留此页面…'
-    poll = setInterval(() => { void refresh() }, 1200)
+  view.apply.addEventListener('click', async () => {
+    if (!state.plan?.canApply || state.applying || state.entering || state.checking) return
+    const input = view.values()
+    if (JSON.stringify(input) !== state.planRequest) { invalidate(); view.message('填写内容已变化，请重新检查。'); return }
+    state.applying = true; view.controls(state); view.message(); view.progress.hidden = false
+    view.status.textContent = '正在初始化工作区并准备平台，请保留此页面…'
+    state.poll = setInterval(() => { void refresh() }, 1200)
     try {
-      const result = await request('apply', payload)
+      const result = await request('apply', { ...input, previewRevision: state.plan.revision })
       acceptNormalUrl(result.normalUrl)
       if (result.requiresReview) {
-        applying = false
-        if (poll) { clearInterval(poll); poll = undefined }
-        root.value = result.root
-        ;(form.querySelector('input[value=existing]') as HTMLInputElement).checked = true
+        state.applying = false
+        stopPolling()
+        view.useExisting(result.root)
         invalidate()
         await refresh()
-        message('仓库已克隆到所选目录。检测到工作区扩展，请重新检查并预览实际扩展，确认后再准备平台。')
+        view.message('仓库已克隆到所选目录。检测到工作区扩展，请重新检查并预览实际扩展，确认后再准备平台。')
         return
       }
-      void enterPlatform()
+      enterPlatform()
     } catch (error) {
-      message(error instanceof Error ? error.message : String(error))
-      plan = null; get<HTMLElement>('plan').hidden = true
-      await refresh(); controls()
+      invalidate()
+      view.message(error instanceof Error ? error.message : String(error))
+      await refresh(); view.controls(state)
     }
   })
-  get<HTMLButtonElement>('refresh').addEventListener('click', () => { invalidate(); void refresh(true) })
-  controls(); void refresh(true)
+  view.get<HTMLButtonElement>('refresh').addEventListener('click', () => { invalidate(); void refresh(true) })
+  view.controls(state); void refresh(true)
 }
 
 export function bootstrapHtml(): string {
@@ -185,11 +224,21 @@ export function bootstrapHtml(): string {
 <label class="option"><input type="radio" name="action" value="new"><span><strong>创建空白工作区</strong><span>初始化目录，随后创建自己的智能体。</span></span></label></div>
 <label class="field"><span>数据目录</span><input id="root" type="text" spellcheck="false" autocomplete="off" required><p class="hint">填写服务器上的目录路径。检查失败可以重试，已有非空目录不会被覆盖。</p></label>
 <label id="repository-field" class="field" hidden><span>Git 仓库地址</span><input id="repository" type="text" spellcheck="false" autocomplete="off"><p class="hint">私有 SSH 仓库需要服务器已具备 Git 访问权限。此处不收集 PAT 或其他访问凭据。</p></label>
+<div class="subsection">
+<label><input id="business-enabled" type="checkbox"> 接入业务智能体仓库</label>
+<div id="business-fields" hidden>
+<label class="field"><span>业务 Git 地址</span><input id="business-url" type="text" spellcheck="false" autocomplete="off"></label>
+<label class="field"><span>远端基线分支</span><input id="business-base" type="text" spellcheck="false" autocomplete="off"></label>
+<label class="field"><span>个人本地分支（可选）</span><input id="business-personal" type="text" spellcheck="false" autocomplete="off"></label>
+<p class="hint">业务仓位于 manager-workspace/business-agents。私有仓使用服务器已配置的 Git 或 SSH 凭据。</p>
+</div></div>
 <div class="actions"><button id="preview" type="submit" class="secondary">检查并预览</button><span class="hint">先核对路径与将发生的写入。</span></div></section>
-<section id="plan" class="card" hidden><h2>2. 确认初始化内容</h2><p class="path" id="planned-root"></p><ul id="plan-checks" class="checks"></ul><h3 class="hint">将执行</h3><ul id="changes"></ul><div id="extensions-section" class="subsection" hidden><h3>工作区扩展声明</h3><ul id="extensions"></ul></div><p class="notice">不会自动拉取外部插件或接入第三方服务。扩展缺失时按检查结果另行准备。</p></section>
+<section id="plan" class="card" hidden><h2>2. 确认初始化内容</h2><p class="path" id="planned-root"></p><pre class="path" id="business-preview" style="white-space:pre-wrap" hidden></pre><ul id="plan-checks" class="checks"></ul><h3 class="hint">将执行</h3><ul id="changes"></ul><div id="extensions-section" class="subsection" hidden><h3>工作区扩展声明</h3><ul id="extensions"></ul></div><p class="notice">不会自动拉取外部插件或接入第三方服务。扩展缺失时按检查结果另行准备。</p></section>
 <section id="account" class="card" hidden><h2>首次平台登录账号</h2><p>账号 <code>${defaultAccount.username}</code>，密码 <code>${defaultAccount.password}</code>。</p></section>
 <div id="error" class="error" role="alert" hidden></div><div id="progress" class="progress" hidden>正在准备，请勿重复提交。</div>
 <div class="actions"><button id="apply" type="button" class="primary" disabled>确认初始化并进入平台</button><span id="status" class="hint" role="status" aria-live="polite">正在读取状态…</span></div></form>
 <p class="footer">数据工作区独立保存，平台程序可单独更新。初始化完成后自动进入平台登录页面。</p>
-</main><script>(${bootstrapClient.toString()})();</script></body></html>`
+</main><script>
+(${bootstrapClient.toString()})((${bootstrapView.toString()})(), ${bootstrapRequest.toString()}, ${bootstrapLifecycle.toString()});
+</script></body></html>`
 }

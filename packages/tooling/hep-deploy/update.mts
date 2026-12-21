@@ -273,7 +273,7 @@ function sourceSnapshot(options: UpdateOptions) {
     'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/native-profile-references.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
     'packages/tooling/hep-deploy/bootstrap/server.mts', 'packages/tooling/hep-deploy/bootstrap/workspace.ts',
-    'packages/tooling/hep-deploy/bootstrap/client.ts', 'packages/host/hep-web/assets/harness-logo.svg',
+    'packages/tooling/hep-deploy/bootstrap/client.ts', 'packages/tooling/hep-deploy/bootstrap/business-repository.ts', 'packages/host/hep-web/assets/harness-logo.svg',
     'tsconfig.base.json', 'tsconfig.types.json',
     'tsconfig.platform.json', 'scripts/check/types/js-yaml.d.ts']) {
     selected.push(join(options.programRoot, name))

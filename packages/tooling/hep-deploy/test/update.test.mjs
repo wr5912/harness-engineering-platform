@@ -1124,7 +1124,7 @@ test('客户端构建后拒绝装配、资源或启动诊断源码已变化的�
     'packages/host/hep-evaluation/src/review-state.ts',
     platformBuilder, 'packages/tooling/hep-deploy/business-readiness.mts', 'apps/cli/manager-initialize.mts',
     deployManifest, 'packages/tooling/hep-deploy/bootstrap-preflight.mts', 'packages/tooling/hep-deploy/bootstrap/server.mts',
-    'packages/tooling/hep-deploy/bootstrap/workspace.ts', 'packages/tooling/hep-deploy/bootstrap/client.ts',
+    'packages/tooling/hep-deploy/bootstrap/workspace.ts', 'packages/tooling/hep-deploy/bootstrap/client.ts', 'packages/tooling/hep-deploy/bootstrap/business-repository.ts',
     'packages/host/hep-web/assets/harness-logo.svg']
   for (const sourceInput of sourceInputs) {
     const f = fixture(t, { target: nativeClient }), build = f.services.build
