@@ -65,7 +65,16 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
   function render() { let count = 0; do { if (++count > 30) throw new Error('render loop'); cursor = 0; effects = []; changed = false; tree = module.exports.InstancesPage(props); effects.forEach(effect => effect()) } while (changed); return tree }
   async function settle() { for (let index = 0; index < 5; index++) { await new Promise(resolve => setImmediate(resolve)); render() } }
   function nodes(value) { if (!arguments.length) value = tree; if (Array.isArray(value)) return value.flatMap(nodes); if (!value || typeof value !== 'object' || value.props?.hidden) return []; if (value.type?.name === 'SearchSelect') return [{ ...value, props: { ...value.props, role: 'combobox', 'aria-label': value.props.label, onChange: event => { const typed = typeof event === 'string' ? event : event.target.value; const option = value.props.options.find(item => [item.value, item.label, `${item.label} · ${item.value}`].includes(typed)); value.props.onChange(option?.value ?? typed) } } }]; if (value.type?.name === 'DetailDrawer') return [value, ...nodes(value.props.children)]; if (value.type?.name === 'SdkDebugDialog') return [value]; if (typeof value.type === 'function') return nodes(value.type(value.props)); return [value, ...(value.props?.children === undefined ? [] : nodes(value.props.children))] }
-  function text(value) { if (!arguments.length) value = tree; if (Array.isArray(value)) return value.map(text).join(''); return value && typeof value === 'object' ? value.props?.hidden ? '' : text(value.props?.children) : String(value ?? '') }
+  function text(value) {
+    if (!arguments.length) value = tree
+    if (Array.isArray(value)) return value.map(text).join('')
+    if (!value || typeof value !== 'object') return String(value ?? '')
+    if (value.props?.hidden) return ''
+    if (typeof value.type === 'function' && !['SearchSelect', 'DetailDrawer', 'SdkDebugDialog'].includes(value.type.name)) {
+      return text(value.type(value.props))
+    }
+    return text(value.props?.children)
+  }
   const button = name => nodes().find(node => node.type === 'button' && text(node) === name && !node.props.disabled)
   const buttons = name => nodes().filter(node => node.type === 'button' && text(node) === name)
   const tab = name => nodes().find(node => node.props?.role === 'tab' && text(node) === name)
@@ -662,28 +671,35 @@ test('实时刷新后的显式取消仍关闭预览，不执行实例操作', as
   assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
-test('从实例页或智能体重新发起创建时，访问方式默认无需登录', async () => {
-  const ui = page()
-  const accessMode = () => ui.nodes().find(node => node.type === 'select' && node.props['aria-label'] === '访问方式')
-  const cancelAuthenticatedCreation = () => {
-    accessMode().props.onChange({ target: { value: 'authenticated' } })
-    ui.render()
-    assert.equal(accessMode().props.value, 'authenticated')
-    ui.button('取消').props.onClick()
-    ui.render()
-    assert.equal(accessMode(), undefined)
+test('从实例页或智能体重新发起创建时，默认 HTTP 且无需登录', async () => {
+  const source = 'business:basic-agent'
+  const ui = page({ respond(endpoint) {
+    if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: true, business_https_available: true,
+      sources: [{ source_id: source, experiment_id: source, agent_id: 'basic-agent', profile: 'web', selectable: true, reason: '已登记' }] } }
+  } })
+  const field = label => ui.nodes().find(node => node.type === 'select' && node.props['aria-label'] === label)
+  const change = (label, value) => { field(label).props.onChange({ target: { value } }); ui.render() }
+  const assertDefaults = () => {
+    assert.equal(field('访问方式').props.value, 'anonymous')
+    assert.equal(field('访问协议').props.value, 'http')
+  }
+  const cancelCreation = () => {
+    change('访问协议', 'https-only')
+    assert.equal(field('访问方式').props.value, 'anonymous')
+    change('访问方式', 'authenticated')
+    assert.equal(field('访问协议').props.value, 'https-only')
+    ui.button('取消').props.onClick(); ui.render()
+    assert.equal(field('访问方式'), undefined)
   }
   await ui.settle()
-  openCreate(ui)
-  ui.render()
-  assert.equal(accessMode().props.value, 'anonymous')
-  cancelAuthenticatedCreation()
-  openCreate(ui)
-  ui.render()
-  assert.equal(accessMode().props.value, 'anonymous')
-  cancelAuthenticatedCreation()
-  ui.setTarget({ page: 'instances', agent_id: 'basic-agent', source_id: 'experiment:EXP-basic-001' })
-  assert.equal(accessMode().props.value, 'anonymous')
+  openCreate(ui); await ui.settle()
+  assertDefaults()
+  cancelCreation()
+  openCreate(ui); ui.render()
+  assertDefaults()
+  cancelCreation()
+  ui.setTarget({ page: 'instances', agent_id: 'basic-agent', source_id: source })
+  assertDefaults()
 })
 
 test('创建弹窗填写后只请求预览，返回修改与关闭均不创建实例', async () => {
@@ -705,7 +721,7 @@ test('创建弹窗填写后只请求预览，返回修改与关闭均不创建�
   chooseAgent(ui, '基础助手 · basic-agent')
   select('选择来源版本').props.onChange({ target: { value: 'experiment:EXP-basic-001' } }); await ui.settle()
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
-  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/preview').payload)), { operation: 'create', name: 'new-instance', source: 'experiment:EXP-basic-001', port: 3088, business_control: true, access_mode: 'anonymous', identity_mode: 'development', model_selection: defaultModel })
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/preview').payload)), { operation: 'create', name: 'new-instance', source: 'experiment:EXP-basic-001', port: 3088, business_control: true, access_mode: 'anonymous', access_protocol: 'http', identity_mode: 'development', model_selection: defaultModel })
   assert.match(ui.text(), /确认创建业务实例.*来源版本.*EXP-basic-001.*验证范围.*3 项已选用例.*最近 Run：最近评测未通过.*内部 Runtime 端口.*127\.0\.0\.1:3088.*经统一网关路径/)
   assert.match(ui.text(), /现有 1 个运行中业务实例保持当前状态.*创建不代表业务验证通过/)
   assert.ok(ui.button('确认创建'))
@@ -944,7 +960,7 @@ test('创建自动端口从预览冻结到执行请求，失效预览不能执�
   assert.match(ui.text(), /内部 Runtime 端口.*3199/)
   await ui.button('确认创建').props.onClick(); await ui.settle()
   assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/start-operation').payload, (key, value) => key === 'operation_id' ? undefined : value)), {
-    operation: 'create', name: 'new-auto', source: 'experiment:EXP-basic-001', business_control: true, access_mode: 'anonymous', identity_mode: 'development', model_selection: defaultModel, expected_model_policy_hash: previewHash, expected_source_id: 'experiment:EXP-basic-001', port: 3199, expected_source_digest: 'sha256:' + 'a'.repeat(64),
+    operation: 'create', name: 'new-auto', source: 'experiment:EXP-basic-001', business_control: true, access_mode: 'anonymous', access_protocol: 'http', identity_mode: 'development', model_selection: defaultModel, expected_model_policy_hash: previewHash, expected_source_id: 'experiment:EXP-basic-001', port: 3199, expected_source_digest: 'sha256:' + 'a'.repeat(64),
   })
 
   const invalid = page({ respond(endpoint, payload) {
@@ -986,22 +1002,23 @@ test('资产预检失败显示准确恢复动作并保留创建表单，不自�
   assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
-test('受控实例创建预览、列表、详情和回执显示网关深链与无需登录语义', async () => {
+test('创建仅 HTTPS 实例时确认协议，回执采用后端网关地址，旧实例保留 HTTP', async () => {
+  const accessUrl = 'https://192.168.1.20/agents/basic-agent/instances/new-guest/'
   const rows = [{ name: 'existing-guest', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084,
     business_gateway: true, access_mode: 'anonymous', identity_mode: 'development', access_url: 'http://business.example:53105/agents/basic-agent/instances/existing-guest/', model_policy: { default: defaultModel } }]
   const ui = page({ instances: rows, respond(endpoint, payload) {
-    if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: true, sources: [
+    if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: true, business_https_available: true, sources: [
       { source_id: 'experiment:EXP-basic-001', experiment_id: 'EXP-basic-001', agent_id: 'basic-agent', selectable: true, reason: '已登记' },
     ] } }
     if (endpoint === 'instances/preview' && payload.operation === 'create') return { ok: true, value: {
-      operation: 'create', name: payload.name, access_mode: payload.access_mode, identity_mode: payload.identity_mode, model_selection: payload.model_selection,
+      operation: 'create', name: payload.name, access_mode: payload.access_mode, access_protocol: payload.access_protocol,
+      identity_mode: payload.identity_mode, model_selection: payload.model_selection,
       model_policy_hash: previewHash, plan: { source_id: payload.source, port: payload.port ?? 3199,
         business_control: { source_digest: 'sha256:' + 'a'.repeat(64) } },
     } }
     if (endpoint === 'instances/start-operation' && payload.operation === 'create') {
-      rows.push({ ...rows[0], name: payload.name, port: payload.port,
-        access_url: `http://business.example:53105/agents/basic-agent/instances/${payload.name}/` })
-      return { ok: true, value: { name: payload.name, operation: 'create', ok: true, value: { value: { port: payload.port } } } }
+      rows.push({ ...rows[0], name: payload.name, port: payload.port, access_protocol: payload.access_protocol, access_url: accessUrl })
+      return { ok: true, value: { name: payload.name, operation: 'create', ok: true, access_url: accessUrl, value: { value: { port: payload.port } } } }
     }
   } })
   await ui.settle()
@@ -1013,15 +1030,19 @@ test('受控实例创建预览、列表、详情和回执显示网关深链与�
   ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '实例名').props.onChange({ target: { value: 'new-guest' } }); ui.render()
   chooseAgent(ui, '基础助手 · basic-agent')
   ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === '选择来源版本').props.onChange({ target: { value: 'experiment:EXP-basic-001' } }); await ui.settle()
+  ui.nodes().find(node => node.type === 'select' && node.props['aria-label'] === '访问协议').props.onChange({ target: { value: 'https-only' } }); ui.render()
   assert.equal(ui.nodes().find(node => node.type === 'select' && node.props['aria-label'] === '访问方式').props.value, 'anonymous')
   assert.equal(ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === '实例阶段').props.value, 'development')
   assert.match(ui.text(), /内部 Runtime 端口（可选）/)
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
   assert.equal(ui.calls.find(call => call.endpoint === 'instances/preview').payload.identity_mode, 'development')
   assert.match(ui.text(), /开发调试 · 不要求发布身份签名/)
-  assert.match(ui.text(), /访问方式.*经过网关，无需认证\（共享数据和会话\）.*内部 Runtime 端口.*127\.0\.0\.1:3199.*经统一网关路径.*\/agents\/basic-agent\/instances\/new-guest\//)
+  assert.match(ui.text(), /访问方式.*经过网关，无需认证\（共享数据和会话\）.*访问协议仅 HTTPS.*内部 Runtime 端口.*127\.0\.0\.1:3199.*经统一网关路径.*\/agents\/basic-agent\/instances\/new-guest\//)
   await ui.button('确认创建').props.onClick(); await ui.settle()
-  assert.match(ui.text(), /已登记网关入口：http:\/\/business\.example:53105\/agents\/basic-agent\/instances\/new-guest\/；无需登录，共享实例数据和会话/)
+  const submitted = ui.calls.find(call => call.endpoint === 'instances/start-operation').payload
+  assert.equal(submitted.access_protocol, 'https-only')
+  assert.equal(submitted.access_mode, 'anonymous')
+  assert.match(ui.text(), /访问地址 https:\/\/192\.168\.1\.20\/agents\/basic-agent\/instances\/new-guest\//)
 })
 
 test('创建回执到达后等待登记回读，并展示实际登记来源而非提交来源', async () => {

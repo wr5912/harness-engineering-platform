@@ -19,7 +19,9 @@ export function readPrivateJson<T>(path: string): T | undefined {
   if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || info.size > 128 * 1024) {
     throw new Error('网关证书状态须为平台服务用户独占的普通文件')
   }
-  return JSON.parse(readFileSync(path, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }))
+  const text = readFileSync(path, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW })
+  try { return JSON.parse(text) }
+  catch { throw new SyntaxError('网关证书状态文件格式无效') }
 }
 
 export function inspectCertificate(pair: Certificate, ip: string) {

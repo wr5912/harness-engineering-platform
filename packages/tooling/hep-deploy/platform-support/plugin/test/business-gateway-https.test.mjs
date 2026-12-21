@@ -165,6 +165,32 @@ test('更换固定 IP 后由首次创建触发签发，旧证书不会进入续�
   assert.equal(leaf.checkIP(https.ip), undefined)
 })
 
+test('重启后损坏的入口证书由创建请求重新签发，保留内部 CA', { timeout: 15_000 }, async t => {
+  const reserve = createServer().listen(0, '127.0.0.1')
+  await once(reserve, 'listening')
+  const https = { ip: '127.0.0.1', listenPort: reserve.address().port, issuer: { kind: 'internal' } }
+  await new Promise(resolve => reserve.close(resolve))
+  const { restartGateway, centerRoot } = await setup(t, { https })
+  const root = gatewayTlsDirectory(centerRoot), certFile = join(root, 'certificate.json')
+  await prepareGatewayHttps(centerRoot, https)
+  const ca = readFileSync(join(root, 'ca.crt'))
+  const url = await businessGatewayEntry(centerRoot, 'soc', 'soc-business')
+
+  for (const damage of [() => '{', pair => JSON.stringify({ ...pair, key: undefined })]) {
+    const previous = await entryStatus(url, { ca })
+    const damaged = damage(JSON.parse(readFileSync(certFile, 'utf8')))
+    writeFileSync(certFile, damaged)
+    await restartGateway()
+    assert.equal(JSON.parse(readFileSync(join(root, 'status.json'), 'utf8')).state, 'awaiting-creation')
+    assert.equal(readFileSync(certFile, 'utf8'), damaged)
+    await prepareGatewayHttps(centerRoot, https)
+    const recovered = await entryStatus(url, { ca })
+    assert.equal(recovered.status, 200)
+    assert.notEqual(recovered.fingerprint, previous.fingerprint)
+    assert.deepEqual(readFileSync(join(root, 'ca.crt')), ca)
+  }
+})
+
 test('IP HTTPS 签发和加载失败保留具体原因，入口可在修复后重试', { timeout: 15_000 }, async t => {
   const blocker = createServer().listen(0, '127.0.0.1')
   await once(blocker, 'listening')

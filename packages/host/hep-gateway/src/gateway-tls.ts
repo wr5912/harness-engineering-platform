@@ -1,5 +1,4 @@
 import { lstatSync, rmSync } from 'node:fs'
-import { X509Certificate } from 'node:crypto'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer, request, type Server as HttpsServer } from 'node:https'
 import type { Server } from 'node:net'
@@ -166,10 +165,21 @@ export class GatewayTls {
     }
   }
 
+  private readSavedCertificate() {
+    let saved: SavedCertificate | undefined
+    try { saved = readPrivateJson<SavedCertificate>(this.certificateFile) }
+    catch (error) {
+      if (error instanceof SyntaxError) return undefined
+      throw error
+    }
+    if (saved?.issuer !== this.issuer.identity) return undefined
+    try { return this.inspect(saved) }
+    catch { return undefined }
+  }
+
   private async restore() {
-    const saved = readPrivateJson<SavedCertificate>(this.certificateFile)
-    if (!saved || saved.issuer !== this.issuer.identity || !new X509Certificate(saved.cert).checkIP(this.gateway.settings.ip)) return
-    const pair = this.inspect(saved)
+    const pair = this.readSavedCertificate()
+    if (!pair) return
     this.renewalEnabled = true
     if (this.available(pair)) await this.activate(pair, false)
   }
