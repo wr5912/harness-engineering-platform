@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
@@ -38,7 +38,9 @@ async function setup(t, { https, proxyOrigin, tlsTiming }) {
   const home = join(centerRoot, '.hep/state/instances/soc-business')
   mkdirSync(home, { recursive: true })
   writeFileSync(join(centerRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
-  writeFileSync(join(centerRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, gateway: config, agents: [] }))
+  const writeConfiguration = () => writeFileSync(join(centerRoot, 'config/business-access.json'),
+    JSON.stringify({ schemaVersion: 1, enabled: true, gateway: config, agents: [] }))
+  writeConfiguration()
   writeFileSync(join(home, 'instance.json'), JSON.stringify({ workspace_id: workspaceId, asset_root: centerRoot, agent_id: 'soc',
     web_base_path: '/agents/soc/instances/soc-business/', source_id: 'business:soc',
     business_control: { runtime_generation: 'fixture-tls-runtime', source_digest: 'sha256:' + 'a'.repeat(64),
@@ -48,8 +50,10 @@ async function setup(t, { https, proxyOrigin, tlsTiming }) {
   const gateway = await start()
   let running = gateway
   t.after(() => running.close())
-  const restartGateway = async () => {
+  const restartGateway = async (nextHttps = config.https) => {
     await running.close()
+    config.https = nextHttps
+    writeConfiguration()
     running = await start()
   }
   return { gateway, restartGateway, centerRoot, proxyProof }
@@ -129,6 +133,36 @@ test('IP HTTPS 首次签发、并发复用、原生 WSS、重启复用和自动�
   assert.notEqual(renewed.fingerprint, signed.fingerprint)
   assert.deepEqual(readFileSync(join(tlsRoot, 'ca.crt')), ca)
   assert.equal(await businessGatewayEntry(centerRoot, 'soc', 'soc-business'), url)
+})
+
+test('更换固定 IP 后由首次创建触发签发，旧证书不会进入续期', { timeout: 15_000 }, async t => {
+  const reserve = createServer().listen(0, '127.0.0.1')
+  await once(reserve, 'listening')
+  const https = { ip: '127.0.0.1', listenPort: reserve.address().port, issuer: { kind: 'internal' } }
+  await new Promise(resolve => reserve.close(resolve))
+  const observed = Promise.withResolvers()
+  let watchRenewal = false, ticks = 0
+  const { restartGateway, centerRoot } = await setup(t, { https, tlsTiming: { intervalMs: 120, clock: () => {
+    if (watchRenewal && ++ticks === 3) observed.resolve()
+    return Date.now()
+  } } })
+  await prepareGatewayHttps(centerRoot, https)
+  const tlsRoot = gatewayTlsDirectory(centerRoot)
+  const statusFile = join(tlsRoot, 'status.json'), certFile = join(tlsRoot, 'certificate.json')
+  const originalCert = readFileSync(certFile, 'utf8')
+  const updated = { ...https, ip: '127.0.0.2' }
+  await restartGateway(updated)
+  const awaiting = readFileSync(statusFile, 'utf8')
+  assert.equal(JSON.parse(awaiting).ip, updated.ip)
+  assert.equal(JSON.parse(awaiting).state, 'awaiting-creation')
+  watchRenewal = true
+  await observed.promise
+  assert.equal(readFileSync(statusFile, 'utf8'), awaiting)
+  assert.equal(readFileSync(certFile, 'utf8'), originalCert)
+  await prepareGatewayHttps(centerRoot, updated)
+  const leaf = new X509Certificate(JSON.parse(readFileSync(certFile, 'utf8')).cert)
+  assert.equal(leaf.checkIP(updated.ip), updated.ip)
+  assert.equal(leaf.checkIP(https.ip), undefined)
 })
 
 test('IP HTTPS 签发和加载失败保留具体原因，入口可在修复后重试', { timeout: 15_000 }, async t => {

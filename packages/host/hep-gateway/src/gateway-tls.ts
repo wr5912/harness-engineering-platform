@@ -76,6 +76,7 @@ export class GatewayTls {
   private active?: ActiveCertificate
   private inflight?: Promise<void>
   private retryAt = 0
+  private renewalEnabled = false
 
   constructor(assetRoot: string, host: string, settings: GatewayTlsSettings, services: GatewayTlsServices) {
     this.gateway = { assetRoot, host, settings }
@@ -157,6 +158,7 @@ export class GatewayTls {
       if (persist) writeMigrationFile(this.gateway.assetRoot, this.certificateFile, JSON.stringify({ issuer: pair.issuer,
         cert: pair.cert, key: pair.key }) + '\n')
       this.active = pair
+      this.renewalEnabled = true
     } catch (error) {
       if (this.httpsServer && this.available(previous)) await this.serveCertificate(previous)
       else await this.dropHttps()
@@ -168,6 +170,7 @@ export class GatewayTls {
     const saved = readPrivateJson<SavedCertificate>(this.certificateFile)
     if (!saved || saved.issuer !== this.issuer.identity || !new X509Certificate(saved.cert).checkIP(this.gateway.settings.ip)) return
     const pair = this.inspect(saved)
+    this.renewalEnabled = true
     if (this.available(pair)) await this.activate(pair, false)
   }
 
@@ -232,8 +235,7 @@ export class GatewayTls {
 
   private async renewWhenDue() {
     const now = this.now()
-    if (now < this.retryAt || this.active && now < this.active.renewAt) return
-    if (!this.active && !lstatSync(this.certificateFile, { throwIfNoEntry: false })) return
+    if (!this.renewalEnabled || now < this.retryAt || this.active && now < this.active.renewAt) return
     await this.prepare(true)
   }
 
@@ -244,8 +246,15 @@ export class GatewayTls {
     const old = lstatSync(control.socketPath, { throwIfNoEntry: false })
     if (old && !old.isSocket()) throw new Error('业务网关证书控制路径已被非套接字文件占用')
     if (old) rmSync(control.socketPath)
-    try { await this.restore(); if (this.active) this.updateStatus('ready') }
-    catch (error) { this.services.report((error as Error).message) }
+    try {
+      await this.restore()
+      if (this.active) this.updateStatus('ready')
+      else if (!this.renewalEnabled) this.updateStatus('awaiting-creation')
+    } catch (error) {
+      const message = (error as Error).message
+      this.updateStatus('failed', message)
+      this.services.report(message)
+    }
     const server = this.controlServer = createHttpServer((req, res) => this.controlResponse(req, res))
     await listen(server, ready => server.listen(control.socketPath, ready))
     this.timer = setInterval(() => {
