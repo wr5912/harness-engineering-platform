@@ -18,6 +18,14 @@ export const agentPreviewActions = new Map([
 ])
 
 export const instanceStartActions = new Set(['create', 'start', 'restart', 'reload'])
+const compositionWrites = new Set(['saveCompositionDraft', 'publishComposition', 'withdrawComposition', 'deleteComposition'])
+
+export function assertCompositionWriteScope(state: AssistantState, action: string, input: OperationData) {
+  const selected = state.task_context.composition_id
+  if (typeof selected === 'string' && compositionWrites.has(action) && input.compositionId !== selected) {
+    throw new Error('当前操作只能修改任务选中的编排')
+  }
+}
 
 export function assertNoCredentials(domain: AssistantDomain, action: string, input: OperationData) {
   const secretPath = domain === 'mcp' && action === 'saveConfiguration'

@@ -8,12 +8,12 @@ import { managerTasksRoot, taskFiles, withManagerTaskLock } from '@harness-engin
 import { writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { loadLfxBundle } from '../src/lfx-assets.ts'
-import { readCompositions, selectedComposition, writeCompositions } from './composition-catalog.ts'
+import { readCompositions, requireOwnedLfxDraft, selectedComposition, writeCompositions } from './composition-catalog.ts'
 import { validateCompositionContract } from './composition-contract.ts'
 import { flowChildren, validateLfxFlow } from './lfx-bundle.ts'
 import { lfxDigest } from './lfx-bundle-digest.ts'
 import { validateLfxPythonBundle } from './lfx-python-assets.ts'
-import { lfxPythonModulePath } from './lfx-python-path.ts'
+import { editableLfxPythonModule } from './lfx-python-path.ts'
 import { compositionTestFiles, runCompositionSourceTests } from './composition-development-tests.ts'
 
 type Selection = { id: string; version?: 'draft' | 'published'; versionId?: string }
@@ -45,6 +45,7 @@ function current(assetRoot: string, selection: Selection) {
   if (config.engine !== 'lfx' || !config.workflow || version === 'published' && !config.flowDigest) {
     throw new Error('请选择具有完整 Python 源码的 LFX 草稿或当前发布')
   }
+  if (version === 'draft') requireOwnedLfxDraft(catalog, selection.id)
   const bundle = loadLfxBundle(assetRoot, config.workflow, config, catalog)
   const selected = { id: selection.id, version, ...(version === 'published' && { versionId: found?.publishedVersionId }) }
   return { catalog, revision, bundle, config, selected }
@@ -65,7 +66,8 @@ export function prepareCompositionDevelopment(assetRoot: string, taskId: string,
   const id = randomUUID()
   const flow = checkedSource(`composition-${id}.flow.json`, json(root.bundle.flow))
   const declared = root.bundle.flow.metadata?.hep?.modules ?? {}
-  const editable = Object.entries(root.bundle.modules).filter(([name]) => !String(declared[name]).startsWith('@mcp/shared/'))
+  const dir = 'mcp/compositions/' + root.config.workflow
+  const editable = Object.entries(root.bundle.modules).filter(([name]) => editableLfxPythonModule(dir, name, declared[name]))
   const modules = Object.fromEntries(editable.map(([name, content]) => [name, checkedSource(`composition-${id}-${name}.py`, content)]))
   const files = [flow, ...Object.values(modules)]
   const directory = taskFiles('open', { dataRoot: assetRoot, taskId })
@@ -251,11 +253,13 @@ export function applyCompositionDevelopment(assetRoot: string, receipt: Composit
   const { baseline, candidate, bundle } = inspectCandidate(assetRoot, receipt, signal)
   if (candidate !== expected) throw new Error('候选源码已变化，请核对并重新确认摘要')
   const flow = bundle.flow, currentFlow = baseline.bundle.flow
-  const directory = 'mcp/compositions/' + baseline.config.workflow
+  const directory = 'mcp/compositions/' + receipt.selection.id
   const changed = Object.entries(bundle.modules).filter(([name, text]) => baseline.bundle.modules[name] !== text)
-  const edits = changed.map(([name, text]) => draftEdit(assetRoot,
-    lfxPythonModulePath(directory, name, currentFlow.metadata?.hep?.modules?.[name]), text,
-    before => before === baseline.bundle.modules[name]))
+  const edits = changed.map(([name, text]) => {
+    const path = editableLfxPythonModule(directory, name, currentFlow.metadata?.hep?.modules?.[name])
+    if (!path) throw new Error('候选修改了只读的编排源码')
+    return draftEdit(assetRoot, path, text, before => before === baseline.bundle.modules[name])
+  })
   if (!isDeepStrictEqual(flow, currentFlow)) {
     edits.push(draftEdit(assetRoot, directory + '/flow.json', json(flow), before =>
       isDeepStrictEqual(JSON.parse(before), currentFlow)))

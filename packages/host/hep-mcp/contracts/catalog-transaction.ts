@@ -5,10 +5,10 @@ import { dataPath, sha256 } from '../../hep-assets/contracts/asset-files.ts'
 import { tryConfigLock } from '../../hep-context/contracts/config-lock.ts'
 import { writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
 import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
-import { readCompositions, type Catalog } from './composition-catalog.ts'
+import { readCompositions, requireOwnedLfxDraft, type Catalog } from './composition-catalog.ts'
 import { frozenBundlePath, frozenSourceLockPath, frozenVersionRefs } from './lfx-source-lock.ts'
 import { retireFrozenLfxBundle } from './lfx-frozen-assets.ts'
-import { lfxPythonModulePath } from './lfx-python-path.ts'
+import { editableLfxPythonModule } from './lfx-python-path.ts'
 
 type Ref = { id: string; flowDigest: string }
 type SourceEdit = { path: string; sha256: string; content: string }
@@ -78,17 +78,15 @@ function readDraftSource(root: string, path: string) {
 
 function stageDraftEdits(root: string, catalog: Catalog, draft: PublicationFiles['draft']) {
   if (!draft) return []
-  const entry = catalog.compositions.find(item => item.id === draft.compositionId)
-  const workflow = entry?.draft?.workflow
-  if (!entry?.draft || entry.published || entry.draft.engine !== 'lfx' || !workflow
-    || catalog.compositions.some(item => item.id !== entry.id && item.draft?.workflow === workflow)) {
-    throw new Error('源码写回要求独占当前 LFX 草稿')
-  }
-  const directory = 'mcp/compositions/' + workflow
+  requireOwnedLfxDraft(catalog, draft.compositionId)
+  const directory = 'mcp/compositions/' + draft.compositionId
   const flow = directory + '/flow.json'
   const declared = JSON.parse(readDraftSource(root, flow).toString('utf8')).metadata?.hep?.modules ?? {}
   const allowed = new Set([flow, ...Object.entries(declared)
-    .map(([name, value]) => lfxPythonModulePath(directory, name, value)).filter(safeDraftSource)])
+    .flatMap(([name, value]) => {
+      const path = editableLfxPythonModule(directory, name, value)
+      return path && safeDraftSource(path) ? [path] : []
+    })])
   return draft.edits.map(edit => {
     if (!allowed.delete(edit.path)) throw new Error('写回文件超出当前草稿绑定的源码范围')
     const original = readDraftSource(root, edit.path)

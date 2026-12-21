@@ -3,7 +3,7 @@ import test from 'node:test'
 import { coldMcpPackage } from './cold-source-fixture.mjs'
 
 function coldCatalogPackage(t) {
-  return coldMcpPackage(t, ['composition-catalog', 'composition-config', 'composition-contract', 'composition-queries', 'connections', 'json-canonical'])
+  return coldMcpPackage(t, ['composition-catalog'], { catalog: true })
 }
 
 test('H03 冷目录读取已有编排，写入时只接受一份当前状态', t => {

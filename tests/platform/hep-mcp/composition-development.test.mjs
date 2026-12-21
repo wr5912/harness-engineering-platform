@@ -64,6 +64,24 @@ test('任务内修改 Python 后按候选摘要写回当前草稿，源码原件
   assert.throws(() => applyCompositionDevelopment(f.dataRoot, f.task.receipt, candidate.candidate_sha256, f.signal), /当前版本或源码已变化/)
 })
 
+test('复用其他编排工作流的草稿无法创建源码工作区', t => {
+  const f = fixture(t)
+  const definition = join(f.directory, 'composition.json')
+  const source = join(f.directory, 'src/report_tools.py')
+  const owner = join(f.dataRoot, 'mcp/compositions/source-owner')
+  const ownedSource = join(owner, 'src/report_tools.py')
+  mkdirSync(join(owner, 'src'), { recursive: true })
+  writeFileSync(join(owner, 'flow.json'), JSON.stringify(f.flow))
+  writeFileSync(ownedSource, 'title = "owned"\n')
+  const config = JSON.parse(readFileSync(definition, 'utf8'))
+  config.draft.workflow = 'source-owner'
+  writeFileSync(definition, JSON.stringify(config))
+  const before = [source, ownedSource].map(path => readFileSync(path))
+  assert.throws(() => prepareCompositionDevelopment(f.dataRoot, randomUUID(), { id: 'local-report', version: 'draft' }, f.signal),
+    /源码归属/)
+  assert.deepEqual([source, ownedSource].map(path => readFileSync(path)), before)
+})
+
 test('同一管理会话在暂存清除后能恢复未完成源码及测试，已验证候选只写回一次', async t => {
   const f = fixture(t), id = f.task.receipt.taskId, original = join(f.directory, 'src/report_tools.py')
   let state = { session_id: 'fixture-session', task_context: { context_id: `ctx-${id}`, composition_id: 'local-report', version: 'draft' } }

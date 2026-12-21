@@ -324,6 +324,15 @@ export function selectedComposition(catalog: Catalog, selection: any): Compositi
   return config
 }
 
+export function requireOwnedLfxDraft(catalog: Catalog, id: string) {
+  const entry = catalog.compositions.find(item => item.id === id)
+  if (entry?.published || entry?.draft?.engine !== 'lfx') throw new Error('源码写回要求当前 LFX 草稿')
+  if (entry.draft.workflow !== id) throw new Error('该草稿复用其他编排的工作流，请在源码归属的编排中编辑')
+  if (catalog.compositions.some(item => item.id !== id && item.draft?.workflow === id)) {
+    throw new Error('源码写回要求独占当前 LFX 草稿')
+  }
+}
+
 type Dependencies = (config: CompositionConfig) => { compositionId: string; versionId: string }[]
 export function assertPublishedDependencies(catalog: Catalog, config: CompositionConfig, path = new Set<string>(), dependencies: Dependencies = config => config.steps ?? []) {
   for (const step of dependencies(config)) {

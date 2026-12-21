@@ -181,7 +181,8 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   void pending.catch(() => {})
   const active = await entered.promise
   try {
-    const switched = await domains.get('assistant')('session', { session_id: sessionId, request_id: 'next-task', task: '查看新任务' },
+    const switched = await domains.get('assistant')('session', { session_id: sessionId, request_id: 'next-task',
+      task: '编辑本地报告', context: { composition_id: 'local-report', version: 'draft' } },
       AbortSignal.timeout(5000), author.peer)
     assert.equal(switched.ok, true, JSON.stringify(switched.error))
     assert.equal(active.aborted, true)
@@ -191,6 +192,18 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.equal(writes, 0)
   await tools.get('platform_instances').execute({ action: 'list', input: {} }, { agent: agents.get(sessionId), signal: author.peer.signal })
   assert.equal(dispatched.length, 2)
+  const compositionTool = (action, input) => tools.get('platform_mcp').execute({ action, input },
+    { agent: agents.get(sessionId), signal: author.peer.signal })
+  const draft = { kind: 'workflow', engine: 'lfx', workflow: 'local-report', toolName: 'local_report', title: '本地报告', description: '' }
+  for (const action of ['saveCompositionDraft', 'publishComposition', 'withdrawComposition', 'deleteComposition']) {
+    await assert.rejects(compositionTool(action, { compositionId: 'another-report', ...(action === 'saveCompositionDraft' && { draft }) }),
+      /任务选中的编排/)
+  }
+  await assert.rejects(compositionTool('saveCompositionDraft', { newId: 'other-draft', draft }), /任务选中的编排/)
+  assert.equal(dispatched.length, 2)
+  await compositionTool('publishComposition', { compositionId: 'local-report' })
+  assert.equal(dispatched.at(-1).endpoint, 'mcp/publishComposition')
+  assert.equal(dispatched.at(-1).subject.id, 'author')
   author.lifetime.abort()
   await assert.rejects(call(author.peer, 'prompt', { ...request, requestId: 'browser-next' }))
   assert.throws(() => managementRequest(assetRoot, author.peer, () => assert.fail('撤销身份不进入业务请求处理')))

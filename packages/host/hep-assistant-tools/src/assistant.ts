@@ -28,7 +28,7 @@ import type { NativeSessionRequest } from './native-session.ts'
 import { AssistantAutomaticSave, automaticWorkflow } from './assistant-automatic-save.ts'
 import { RepositorySynchronization } from './repository-sync.ts'
 import { exportTaskResearchEvidence } from './assistant-evidence.ts'
-import { agentPreviewActions, assertNoCredentials, bindAgentPreview, confirmedOperationInput, describeToolAction, extractionReceipt,
+import { agentPreviewActions, assertCompositionWriteScope, assertNoCredentials, bindAgentPreview, confirmedOperationInput, describeToolAction, extractionReceipt,
   instanceStartActions, operationFailure, publishedCompositionAction, scopedAgentToolInput, validateConfirmedOperation } from './assistant-operation.ts'
 
 type MapValue = Record<string, any>
@@ -287,6 +287,7 @@ class Assistant {
     if (proposal.owner_session_id !== id) throw new Error('提案只能由发起它的原会话确认')
     if (proposal.state !== 'awaiting_confirmation') return this.readRecordedOperation(id, proposalId, state.inherited_event_count, signal)
     validateConfirmedOperation(proposal)
+    if (proposal.domain === 'mcp') assertCompositionWriteScope(state, proposal.action, proposal.input)
     const settlement = { ...await this.runOperation(id, proposal, signal), continuation: 'requires_user_message' }
     await this.record(id, settlement)
     return settlement
@@ -673,6 +674,7 @@ class Assistant {
     if (action === 'context') return this.describeToolContext(id, domain, state, signal)
     if (!actions[domain].includes(action)) throw new Error('未知的领域操作')
     const input = { ...object(args.input) }
+    if (domain === 'mcp') assertCompositionWriteScope(state, action, input)
     const specialized = await this.executeSpecializedTool(domain, action, input, exec, state, signal)
     if (specialized !== undefined) return specialized
     const scoped = domain === 'agents' ? scopedAgentToolInput(action, state, input) : input
