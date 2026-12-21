@@ -121,6 +121,17 @@ export function mountId(fd: number) {
   return match[1]
 }
 
+export type MountEntry = { path: string; root: string; device: string; type: string; readOnly: boolean }
+const mountPath = (value: string) => value.replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
+
+export function readMountEntries(): MountEntry[] {
+  return readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean).map(line => {
+    const fields = line.split(' ')
+    return { path: mountPath(fields[4]), root: mountPath(fields[3]), device: fields[2],
+      type: fields[fields.indexOf('-') + 1], readOnly: fields[5].split(',').includes('ro') }
+  })
+}
+
 /** Linux 原子 rename 和 link 要求同一挂载。绑定挂载可以共享设备号。 */
 export function sameDirectoryMount(left: string, right: string) {
   if (process.platform !== 'linux') return statSync(left).dev === statSync(right).dev

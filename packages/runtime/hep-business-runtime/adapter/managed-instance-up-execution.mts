@@ -2,7 +2,8 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { synchronizeInheritedRuntimeImageReferences } from '@harness-engineering-platform/hep-deploy/runtime-image'
-import { preflightGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
+import { businessAccess, preflightGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
+import { prepareGatewayHttps } from '../../../host/hep-business-control/contracts/gateway-https-control.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { prepareRuntimeConfiguration, registerStartedBusinessInstance, syncSourceMcp } from './business.ts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
@@ -182,8 +183,9 @@ async function preflightUp(program: string, dataRoot: string, launch: Up, signal
   const previousDigest = previousGatewayDigest(dataRoot, launch), business = contract.business_control
   if (business) await preflightGatewayRegistration(dataRoot, { agentId: contract.agent_id, instanceId: name,
     sourceId: contract.source_id, sourceDigest: business.source_digest, accessMode: business.access_mode,
-    identityMode: business.identity_mode }, false, previousDigest)
+    identityMode: business.identity_mode, accessProtocol: business.access_protocol }, false, previousDigest)
   if (contract.model_policy) assertModelPolicyCurrent(contract.model_policy, dataRoot, contract)
+  if (business?.access_protocol === 'https-only') await prepareGatewayHttps(dataRoot, (await businessAccess(dataRoot)).gateway.https, signal)
   signal.throwIfAborted()
   prepareConfiguration(dataRoot, launch)
   let digest: string | undefined

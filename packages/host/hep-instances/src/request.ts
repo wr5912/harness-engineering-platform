@@ -1,5 +1,6 @@
 import { readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import type { InstanceProviderBindings, BusinessProviderKind } from '@harness-engineering-platform/hep-business-control/contract'
+import { validAccessProtocol } from '@harness-engineering-platform/hep-business-control/gateway-https'
 import type { InstanceActionRequest, InstanceOperation, ModelSelection } from '../contracts/actions.ts'
 import { instanceState as normalizeInstanceState } from '../contracts/state.ts'
 
@@ -62,6 +63,12 @@ function providerBindings(value: unknown, operation: InstanceOperation) {
     bindings[kind as BusinessProviderKind] = id as string | null
   }
   return bindings
+}
+
+function requestedAccessProtocol(operation: unknown, value: unknown) {
+  if (value === undefined) return
+  if (operation !== 'create' || !validAccessProtocol(value)) throw new Error('创建业务实例时可选择 HTTP 或仅 HTTPS')
+  return value
 }
 
 function launchIdentity(request: InstanceActionRequest, object: Record<string, unknown>) {
@@ -174,6 +181,7 @@ export function actionRequest(payload: unknown): InstanceActionRequest {
     port: optionalPort(object.port),
     allow_missing_env: optionalBoolean(object.allow_missing_env, 'allow_missing_env'),
     business_control: optionalBoolean(object.business_control, 'business_control'),
+    access_protocol: requestedAccessProtocol(operation, object.access_protocol),
   }
   launchIdentity(request, object)
   confirmationDigests(request, object)

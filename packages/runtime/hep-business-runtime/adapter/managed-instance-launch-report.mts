@@ -56,6 +56,7 @@ function businessFields(business?: Json) {
   if (!business) return {}
   return { business_control: { runtime_generation: business.runtime_generation, source_digest: business.source_digest,
     ...(business.access_mode ? { access_mode: business.access_mode } : {}),
+    ...(business.access_protocol ? { access_protocol: business.access_protocol } : {}),
     ...(business.feedback_mode ? { feedback_mode: true } : {}),
     ...(business.provider_bindings != null ? { provider_bindings: business.provider_bindings } : {}), scheduling_supported: true } }
 }

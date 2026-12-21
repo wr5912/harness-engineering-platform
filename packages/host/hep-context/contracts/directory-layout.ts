@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util'
 
 import manifest from '../resources/directory-layout.json' with { type: 'json' }
 import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json' }
-import { sameDirectoryMount } from './paths.ts'
+import { readMountEntries, sameDirectoryMount, type MountEntry } from './paths.ts'
 
 export type LayoutIssue = { code: string; path: string; message: string }
 type Segment = string | RegExp
@@ -23,12 +23,14 @@ type Rule = {
   requiredChildren?: string[]
   packageName?: string
 }
-type Layout = { rules: Rule[]; roots: Rule[]; files: Segment[][] }
+type FileRule = { pattern: Segment[]; kind: 'file' | 'socket' }
+type Layout = { rules: Rule[]; roots: Rule[]; files: FileRule[] }
 type LayoutDefinition = {
   directories?: string[]
   owned?: Record<string, string>
   strictFiles?: string[]
   files?: string[]
+  sockets?: string[]
   forbiddenChildren?: Record<string, string[]>
   requiredChildren?: Record<string, string[]>
   include?: Record<string, string | string[]>
@@ -165,7 +167,7 @@ function addPluginDirectories(add: (path: string) => Rule) {
 
 function compile(name: string, includes: [string, string][], gc = contract.gc): Layout {
   const declared = new Map<string, Rule>()
-  const files: Segment[][] = []
+  const files: FileRule[] = []
   function add(path: string) {
     const parts = segments(path)
     for (let i = 1; i <= parts.length; i++) {
@@ -184,7 +186,9 @@ function compile(name: string, includes: [string, string][], gc = contract.gc): 
     for (const path of layout.directories ?? []) add(pathAt(path))
     for (const [path, owner] of Object.entries(layout.owned ?? {})) add(pathAt(path)).owner = owner
     for (const path of layout.strictFiles ?? []) add(pathAt(path)).strictFiles = true
-    for (const path of layout.files ?? []) files.push(pattern(pathAt(path)))
+    for (const [kind, paths] of [['file', layout.files], ['socket', layout.sockets]] as const) {
+      for (const path of paths ?? []) files.push({ pattern: pattern(pathAt(path)), kind })
+    }
     for (const [path, names] of Object.entries(layout.forbiddenChildren ?? {})) add(pathAt(path)).forbiddenChildren = names
     for (const [path, names] of Object.entries(layout.requiredChildren ?? {})) add(pathAt(path)).requiredChildren = names
     for (const [path, children] of Object.entries(layout.include ?? {})) {
@@ -195,9 +199,9 @@ function compile(name: string, includes: [string, string][], gc = contract.gc): 
   if (name === 'workspace') addPluginDirectories(add)
   const staging = gc.stagingDirectories[name]
   add(staging).strictFiles = true
-  files.push(pattern(`${staging}/<gc-stage-file>`))
+  files.push({ pattern: pattern(`${staging}/<gc-stage-file>`), kind: 'file' })
   const marker = name === 'workspace' ? 'manager-workspace/.manager-workspace' : 'harness/harness.yaml'
-  files.push(pattern(marker))
+  files.push({ pattern: pattern(marker), kind: 'file' })
   const rules = [...declared.values()].sort(compareRules)
   const roots = []
   for (const rule of rules) {
@@ -242,7 +246,7 @@ function getLayout(name: string, root?: string) {
 }
 
 const findRule = (layout: Layout, parts: string[]) => layout.rules.find(rule => matches(rule.pattern, parts))
-const findFile = (layout: Layout, parts: string[]) => layout.files.some(rule => matches(rule, parts))
+const findFile = (layout: Layout, parts: string[]) => layout.files.find(rule => matches(rule.pattern, parts))
 
 /** 仅匹配显式登记的目录，用于核对边界和目录树。 */
 export function isDeclaredDirectory(relativePath: string, name = 'workspace', root?: string) {
@@ -277,9 +281,11 @@ function checkDirectory(path: string) {
   return info
 }
 
-function checkFile(path: string) {
+function checkFile(path: string, kind: FileRule['kind'] = 'file') {
   const info = stat(path)
-  if (!info?.isFile() || realpathSync(path) !== path) fail('invalid_file', path, '须为已就位的普通文件')
+  if (kind === 'socket') {
+    if (info && !info.isSocket()) fail('invalid_socket', path, '须为登记的本机套接字')
+  } else if (!info?.isFile() || realpathSync(path) !== path) fail('invalid_file', path, '须为已就位的普通文件')
   return path
 }
 
@@ -519,7 +525,7 @@ export function inspectLayout(root: string, name = 'workspace') {
       if (entry.name === '.git' && entry.isFile() && directoryRule?.owner === 'Git') continue
       collect(() => {
         const path = join(parent, entry.name)
-        if (fileRule && (entry.isFile() || !directoryRule)) return checkFile(path)
+        if (fileRule && (entry.isFile() || !directoryRule)) return checkFile(path, fileRule.kind)
         if (!entry.isDirectory()) fail('invalid_directory_entry', relativePath, '登记目录须为实体目录，受管文件须在指定位置')
         if (!directoryRule) fail('undeclared_directory', relativePath, '目录未在合同登记')
         if (!inspectDirectoryEntry(base, path, relativePath, name)) return
@@ -622,19 +628,6 @@ export function gcDirectory(root: string, relativePath: string, name = 'workspac
 
 function within(path: string, parent: string) {
   return path === parent || path.startsWith(parent + sep)
-}
-
-type MountEntry = { path: string; root: string; device: string; type: string; readOnly: boolean }
-const mountPath = (value: string) => value.replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
-
-function readMountEntries(): MountEntry[] {
-  return readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
-    .filter(Boolean)
-    .map(line => {
-      const fields = line.split(' ')
-      return { path: mountPath(fields[4]), root: mountPath(fields[3]), device: fields[2],
-        type: fields[fields.indexOf('-') + 1], readOnly: fields[5].split(',').includes('ro') }
-    })
 }
 
 function temporaryMountEntries(base: string) {

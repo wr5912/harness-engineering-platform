@@ -150,6 +150,7 @@ export async function startRegisteredManagedInstance(program: string, request: R
       await stopFailedStart(program, target, generation, signal)
       throw new Error('业务网关登记失败，已停止本次实例并保留 HOME；修复登记后以同名重试')
     }
+    report.access_url = report.base_url
     report.business_control = request.business
   }
   if (expected) report.asset_status = await finishAssets(program, target, registry, request, generation, expected, signal)

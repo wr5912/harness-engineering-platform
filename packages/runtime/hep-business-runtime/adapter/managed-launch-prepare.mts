@@ -24,6 +24,7 @@ export type ManagedLaunchPrepareOptions = {
   mcp_fixture?: string | null; model_policy?: string | null; workspace_mode?: string | null
   business_control?: string | null; feedback_mode?: boolean; business_runtime_bundle?: string | null
   business_access_mode?: 'anonymous' | 'authenticated' | null; business_identity_mode?: 'development' | 'published' | null
+  business_access_protocol?: 'http' | 'https-only' | null
   business_provider_bindings?: string | null; expected_provider_config_sha256?: string | null
   migrate_home?: boolean; lan_access?: boolean; unsafe_no_auth?: boolean; trusted_host?: string | null
   plugin_node_modules?: string | null
@@ -34,7 +35,7 @@ type BusinessInput = Parameters<typeof prepareManagedBusinessLaunch>[0]
 
 function launchRequest(options: ManagedLaunchPrepareOptions, analysis: string | null) {
   return prepareManagedLaunchRequest({ analysis, pluginModules: options.plugin_node_modules, businessFile: options.business_control,
-    feedbackMode: options.feedback_mode, accessMode: options.business_access_mode, identityMode: options.business_identity_mode,
+    feedbackMode: options.feedback_mode, accessMode: options.business_access_mode, accessProtocol: options.business_access_protocol, identityMode: options.business_identity_mode,
     providerBindings: options.business_provider_bindings, providerDigest: options.expected_provider_config_sha256,
     migrateHome: options.migrate_home, lanAccess: options.lan_access, unsafeNoAuth: options.unsafe_no_auth, trustedHost: options.trusted_host })
 }
@@ -96,7 +97,7 @@ function launchModel(dataRoot: string, contract: JsonMap, current: Current, poli
 function businessPlan(dataRoot: string, directory: string, name: string, contract: JsonMap, request: LaunchRequest,
   current: Current, managed: string | null, options: ManagedLaunchPrepareOptions) {
   return prepareManagedBusinessLaunch({ dataRoot, directory, name, businessFile: request.businessFile!, agentId: contract.agent_id,
-    accessMode: options.business_access_mode, identityMode: options.business_identity_mode, feedbackMode: request.feedbackMode,
+    accessMode: options.business_access_mode, accessProtocol: options.business_access_protocol, identityMode: options.business_identity_mode, feedbackMode: request.feedbackMode,
     providerBindings: request.providerBindings as BusinessInput['providerBindings'], providerDigest: request.providerDigest,
     runtimeBundle: options.business_runtime_bundle, recorded: current?.manifest.business_control,
     sourceCandidate: managed ?? undefined, sourceRef: contract.source_ref, sourcePath: contract.source_path, profileManifest: contract.profile_manifest,

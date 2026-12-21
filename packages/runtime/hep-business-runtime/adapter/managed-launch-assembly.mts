@@ -267,7 +267,7 @@ export function renderManagedBusinessLaunch(input: Pick<ManagedLaunchAssemblyInp
   'repository' | 'directory' | 'name' | 'port' | 'basePath' | 'workspacePath' | 'contract'>, compose: string, materialize = false) {
   const { repository, directory, name, port, basePath, workspacePath, contract } = input
   const business = contract.business_control
-  const fields = { identity_mode: 'identityMode', access_mode: 'accessMode', provider_bindings: 'providerBindings',
+  const fields = { identity_mode: 'identityMode', access_mode: 'accessMode', access_protocol: 'accessProtocol', provider_bindings: 'providerBindings',
     expected_provider_config_sha256: 'expectedProviderConfigSha256', feedback_mode: 'feedbackMode',
     runtime_bundle: 'runtimeBundle', expected_runtime_bundle: 'expectedRuntimeBundle' }
   const options = Object.fromEntries(Object.entries(fields).filter(([key]) => business[key] != null && business[key] !== false && business[key] !== '')

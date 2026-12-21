@@ -1,4 +1,4 @@
-import type { InstanceProviderBindings } from '@harness-engineering-platform/hep-business-control/contract'
+import type { BusinessAccessProtocol, InstanceProviderBindings } from '@harness-engineering-platform/hep-business-control/contract'
 import type { InstanceActionReceipt, InstanceOperation } from '@harness-engineering-platform/hep-persistence-postgres/instance-operations'
 
 export type { InstanceActionReceipt, InstanceOperation }
@@ -27,6 +27,7 @@ export interface InstanceActionRequest {
   workspace_mode?: 'read-only' | 'workspace-write'
   business_control?: boolean
   access_mode?: 'authenticated' | 'anonymous'
+  access_protocol?: BusinessAccessProtocol
   identity_mode?: 'development' | 'published'
   provider_bindings?: InstanceProviderBindings
   expected_provider_config_sha256?: string

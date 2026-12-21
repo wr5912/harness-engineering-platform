@@ -217,6 +217,13 @@ export interface GatewayProviderRegistration extends ProviderConfig {
   id: string; kind: BusinessProviderKind; name?: string; description?: string; scope?: string[]
 }
 export type InstanceProviderBindings = Partial<Record<BusinessProviderKind, string | null>>
+export type BusinessAccessProtocol = 'http' | 'https-only'
+export interface BusinessGatewayHttps {
+  ip: string
+  listenPort?: number
+  publicPort?: number
+  issuer: { kind: 'internal' } | { kind: 'acme'; email: string; directoryUrl?: string }
+}
 export interface BusinessGatewayInstance {
   agentId: string
   instanceId: string
@@ -224,6 +231,7 @@ export interface BusinessGatewayInstance {
   sourceDigest?: string
   runtimeGeneration?: string
   accessMode?: 'authenticated' | 'anonymous'
+  accessProtocol?: BusinessAccessProtocol
   identityMode?: 'development' | 'published'
   providerBindings?: InstanceProviderBindings
 }
@@ -233,6 +241,8 @@ export interface BusinessGatewayConfig {
   publicOrigin: string
   sharedSecretFile?: string
   proxyOrigin?: string
+  trustedProxy?: { addresses: string[]; secretFile: string }
+  https?: BusinessGatewayHttps
   instances: BusinessGatewayInstance[]
   providerRegistrations?: GatewayProviderRegistration[]
 }

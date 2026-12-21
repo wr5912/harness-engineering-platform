@@ -6,12 +6,14 @@ import { bindBusinessCommandAuthority, businessStartupFailure, previewBusinessLa
 
 type RecordedBusiness = {
   access_mode?: BusinessPreviewInput['accessMode']; identity_mode?: BusinessPreviewInput['identityMode']
+  access_protocol?: BusinessPreviewInput['accessProtocol']
   feedback_mode?: boolean; provider_bindings?: BusinessPreviewInput['providerBindings'] | null
   runtime_bundle?: string; runtime_generation?: string; source_digest?: string
 }
 export type ManagedBusinessLaunch = {
   dataRoot: string; directory: string; businessFile: string; name: string; agentId: string
   recorded?: RecordedBusiness | null; accessMode?: BusinessPreviewInput['accessMode'] | null
+  accessProtocol?: BusinessPreviewInput['accessProtocol'] | null
   identityMode?: BusinessPreviewInput['identityMode'] | null; feedbackMode?: boolean | null
   providerBindings?: BusinessPreviewInput['providerBindings'] | null; providerDigest?: string | null; runtimeBundle?: string | null
   sourcePaths: BusinessPreviewInput['sourcePaths']; profileManifest?: string; profileSeed?: string
@@ -47,9 +49,9 @@ function checkRetainedHome(home: string, input: ManagedBusinessLaunch, registere
 }
 
 function previewInput(input: ManagedBusinessLaunch, home: string, runtimeBundle: string | undefined, feedbackMode: boolean): BusinessPreviewInput {
-  const { name, agentId, recorded, accessMode, identityMode, providerDigest, sourceCandidate, sourceRef, sourcePath, sourcePaths } = input
+  const { name, agentId, recorded, accessMode, accessProtocol, identityMode, providerDigest, sourceCandidate, sourceRef, sourcePath, sourcePaths } = input
   const startupModes = recorded && (Object.hasOwn(recorded, 'access_mode') || Object.hasOwn(recorded, 'identity_mode'))
-    ? { access_mode: recorded.access_mode, identity_mode: recorded.identity_mode } : undefined
+    ? { access_mode: recorded.access_mode, access_protocol: recorded.access_protocol, identity_mode: recorded.identity_mode } : undefined
   const providerBindings = recorded && Object.hasOwn(recorded, 'provider_bindings') ? recorded.provider_bindings : input.providerBindings
   const freshHome = !recorded && !accessMode && (
     !lstatSync(home, { throwIfNoEntry: false }) || hasNoStoredFiles(input.directory)
@@ -57,6 +59,7 @@ function previewInput(input: ManagedBusinessLaunch, home: string, runtimeBundle:
   return { name, agentId, feedbackMode, profileManifest: input.profileManifest === undefined ? defaultProfile : input.profileManifest,
     runtimeSettings: join(home, 'profiles/web/cordis.patch.yml'), profileSeed: input.profileSeed, sourcePaths,
     ...(runtimeBundle ? { runtimeBundle } : {}), ...(identityMode ? { identityMode } : {}), ...(accessMode ? { accessMode } : {}),
+    ...(accessProtocol ? { accessProtocol } : {}),
     ...(freshHome ? { defaultAccessMode: 'anonymous' } : {}),
     ...(startupModes ? { startupModes } : {}), ...(providerBindings != null ? { providerBindings } : {}),
     ...(providerDigest ? { expectedProviderConfigSha256: providerDigest } : {}),
@@ -93,7 +96,7 @@ export function prepareManagedBusinessLaunch(input: ManagedBusinessLaunch) {
     ...(runtimeBundle ? { runtime_bundle: runtimeBundle } : {}),
     ...(launch.runtimeBundleSha256 ? { expected_runtime_bundle: launch.runtimeBundleSha256 } : {}),
     runtime_generation: recorded?.runtime_generation ?? randomBytes(16).toString('hex'),
-    identity_mode: launch.development ? 'development' : 'published', access_mode: launch.accessMode,
+    identity_mode: launch.development ? 'development' : 'published', access_mode: launch.accessMode, access_protocol: launch.accessProtocol,
     ...(feedbackMode ? { feedback_mode: true } : {}),
     ...(launch.providerBindings != null ? { provider_bindings: launch.providerBindings } : {}),
     ...(launch.providerConfigSha256 ? { provider_config_sha256: launch.providerConfigSha256 } : {}),

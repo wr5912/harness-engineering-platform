@@ -203,7 +203,7 @@ export async function runProviderRebindTransaction(target: SwitchTarget, request
   const receipt = { name, instanceId: manifest.instance_id, agentId: manifest.agent_id, previousBindings: business.provider_bindings ?? null,
     bindings, digest, changed, sourceDigest: business.source_digest ?? null, imageId: manifest.image_id,
     previousRevision: business.runtime_generation, providerConfigSha256: providerDigest ?? null,
-    accessMode: business.access_mode, identityMode: business.identity_mode }
+    accessMode: business.access_mode, identityMode: business.identity_mode, accessProtocol: business.access_protocol }
   if (request.kind === 'preview') return { ...receipt, status: 'preview' }
   if (!sha256.test(request.expected) || !timingSafeEqual(Buffer.from(request.expected), Buffer.from(digest))) {
     throw new Error('提供方绑定预览已失效，请重新预览；本次未执行')
@@ -259,7 +259,8 @@ function operations(programRoot: string, target: SwitchTarget, registry: Instanc
       const business = manifest.business_control
       const input = { ...artifacts, agentId: manifest.agent_id, name, previousGeneration: business.runtime_generation, generation,
         providerBindings: bindings, sourceDigest: business.source_digest, workspaceId: manifest.workspace_id, identityMode: business.identity_mode,
-        accessMode: business.access_mode, startupModes: { identity_mode: business.identity_mode, access_mode: business.access_mode } }
+        accessMode: business.access_mode, accessProtocol: business.access_protocol,
+        startupModes: { identity_mode: business.identity_mode, access_mode: business.access_mode, access_protocol: business.access_protocol } }
       const { stdout } = execute(process.execPath, [join(import.meta.dirname, 'business.ts'), '--provider-rebind',
         join(dataRoot, 'config/business-access.json')], { input: JSON.stringify(input), stage: '提供方绑定合同' })
       const rendered = parseStrictJson(stdout, '提供方绑定合同输出')

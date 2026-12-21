@@ -6,6 +6,7 @@ import { workspaceOwnsInstance } from './registration-identity.ts'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../hep-persistence-postgres/contracts/instance-registration.ts'
 import { readGatewayProjection } from './route-projection.ts'
 import { nativeMcpGroupIds } from '../../hep-business-control/contracts/runtime-transport.ts'
+import { validAccessProtocol } from '../../hep-business-control/contracts/gateway-https.ts'
 import type { BusinessGatewayInstance, InstanceBinding } from '../../hep-business-control/contracts/contract.ts'
 
 export type { BusinessGatewayInstance } from '../../hep-business-control/contracts/contract.ts'
@@ -37,10 +38,12 @@ export function registeredGatewayRoute(assetRoot: string, manifest: Record<strin
   if (manifest.profile === 'sdk') return
   const control = manifest.business_control
   if (!['anonymous', 'authenticated'].includes(control?.access_mode)
-    || !['development', 'published'].includes(control?.identity_mode)) return
+    || !['development', 'published'].includes(control?.identity_mode)
+    || control.access_protocol !== undefined && !validAccessProtocol(control.access_protocol)) return
   const registration: BusinessGatewayInstance = { agentId: manifest.agent_id, instanceId: manifest.name,
     sourceId: manifest.source_id, sourceDigest: control.source_digest, runtimeGeneration: control.runtime_generation,
     accessMode: control.access_mode, identityMode: control.identity_mode,
+    ...(control.access_protocol === undefined ? {} : { accessProtocol: control.access_protocol }),
     ...(control.provider_bindings && typeof control.provider_bindings === 'object' && !Array.isArray(control.provider_bindings) ? { providerBindings: control.provider_bindings } : {}) }
   validateBusinessInstance(assetRoot, registration, manifest)
   return registration
@@ -75,6 +78,7 @@ function validateBusinessInstance(assetRoot: string, selected: BusinessGatewayIn
   if (!workspaceOwnsInstance(assetRoot, manifest) || manifest.agent_id !== selected.agentId) throw new Error('业务实例归属不匹配')
   const registration = manifest.business_control
   if (!registration || typeof registration.runtime_generation !== 'string' || !registration.runtime_generation || typeof registration.source_digest !== 'string' || !registration.source_digest) throw new Error('实例没有已核对的业务接入登记')
+  if ((registration.access_protocol ?? 'http') !== (selected.accessProtocol ?? 'http')) throw new Error('实例与网关登记的访问协议不一致')
   if (selected.sourceId && manifest.source_id !== selected.sourceId || selected.sourceDigest && registration.source_digest !== selected.sourceDigest) throw new Error('业务实例来源与网关登记不一致')
   const url = new URL(registration.origin)
   if (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('业务实例接入地址无效')

@@ -1,5 +1,5 @@
 import { runningPlatformAddress } from '../../hep-context/contracts/platform-entry.ts'
-import type { BusinessGatewayInstance } from './contract.ts'
+import type { BusinessGatewayConfig, BusinessGatewayInstance } from './contract.ts'
 
 export const DEFAULT_BUSINESS_GATEWAY_PORT = 53105
 
@@ -8,7 +8,7 @@ export function isPlatformGroupTarget(target: unknown): target is string {
 }
 
 type Access = {
-  gateway?: { host?: string; publicOrigin?: string; publicOriginMode?: string; port?: number; sharedSecretFile?: string; instances?: BusinessGatewayInstance[] }
+  gateway?: Partial<BusinessGatewayConfig> & { publicOriginMode?: string }
   operations?: Array<{ target: string }>
 }
 

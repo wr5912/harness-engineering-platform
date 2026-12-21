@@ -59,7 +59,7 @@ function variantSource(variant: InstanceVariantSource): RegisteredSource {
 }
 
 export async function listSources(assetRoot: string, signal?: AbortSignal, directory?: ProviderDirectorySource,
-  variantDirectory?: VariantSourceDirectory): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean; provider_registrations?: ProviderRegistration[] }> {
+  variantDirectory?: VariantSourceDirectory): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean; business_https_available: boolean; provider_registrations?: ProviderRegistration[] }> {
   signal?.throwIfAborted()
   const business = businessSources(assetRoot)
   const versions = await businessVersionCatalogAsync(assetRoot, Object.keys(business.sources), signal)
@@ -75,5 +75,6 @@ export async function listSources(assetRoot: string, signal?: AbortSignal, direc
   return { sources: sources.sort((a, b) => a.agent_id.localeCompare(b.agent_id)
       || Number(b.source_id.startsWith('business:')) - Number(a.source_id.startsWith('business:'))
       || b.experiment_id.localeCompare(a.experiment_id, 'en', { numeric: true })),
-    business_gateway_available: businessGatewayAvailable, ...(providerRegistrations ? { provider_registrations: installed ?? providerRegistrations.map(({ id, kind, name, description }) => ({ id, kind, ...(name ? { name } : {}), ...(description ? { description } : {}), ...(directory ? { available: false } : {}) })) } : {}) }
+    business_gateway_available: businessGatewayAvailable, business_https_available: !!access?.gateway.https,
+    ...(providerRegistrations ? { provider_registrations: installed ?? providerRegistrations.map(({ id, kind, name, description }) => ({ id, kind, ...(name ? { name } : {}), ...(description ? { description } : {}), ...(directory ? { available: false } : {}) })) } : {}) }
 }

@@ -15,7 +15,7 @@
 
 1. 在业务网关所在主机打开 `hep-lab/manager-workspace/harness-engineering-platform-data/config/business-access.json`。独立安装使用 `<实际数据根>/config/business-access.json`。若目录不明确，用 `<程序安装目录>/packages/tooling/hep-deploy/platform-support/dsh-platform status --json` 查看运行中的 `dataRoot`。五仓工作区的程序入口为 `hep-lab/harness-engineering-platform/packages/tooling/hep-deploy/platform-support/dsh-platform`。
 2. 在已有的 `gateway` 对象中添加或修正 `proxyOrigin`，填入浏览器地址栏里的门户来源。只填协议、主机和非默认端口。例如门户页面为 `https://172.16.138.232:18060/iframe/1` 时，填写 `"proxyOrigin": "https://172.16.138.232:18060"`。`gateway.publicOrigin` 继续使用业务网关的直连来源，本例为 `http://172.16.138.228:53106`。门户来源缺失或不匹配时，匿名请求会用直连来源重建 `X-Forwarded-Host`，与浏览器 `Origin` 的主机和端口不符。
-3. 核对门户路由保留 `/agents/<agent-id>/instances/<instance-id>/` 路径，并把浏览器访问门户使用的主机和协议分别通过 `Host` 和 `X-Forwarded-Proto` 转给业务网关。`Host` 可以省略端口，`proxyOrigin` 需要登记浏览器使用的完整来源。HTTPS 门户对应 `X-Forwarded-Proto: https`。
+3. 核对门户路由保留 `/agents/<agent-id>/instances/<instance-id>/` 路径和 `Host`，覆盖写入固定的 `X-Forwarded-Proto` 与代理凭据头。核对网关配置中的代理源 IP、凭据文件和门户公开来源。[受信代理配置](platform-design/02_系统架构与部署设计.md#business-access-architecture)
 4. 用 `<程序安装目录>/packages/tooling/hep-deploy/platform-support/dsh-platform restart` 重启同一个平台，再用 `<程序安装目录>/packages/tooling/hep-deploy/platform-support/dsh-platform status --json` 确认恢复运行。五仓工作区从 `hep-lab/` 的上一级目录可执行 `hep-lab/harness-engineering-platform/packages/tooling/hep-deploy/platform-support/dsh-platform restart`。
 
 **怎么确认恢复？** 刷新门户 iframe，打开一个会话，再次点击进入语音模式。检查 `/voice-mode/toggle` 的响应，然后确认页面实际进入语音模式。若仍返回相同的 403，核对失败请求的浏览器 `Origin`、重启实例所用的数据根，以及门户实际转发的 `Host` 和 `X-Forwarded-Proto`。若接口已成功但语音仍不可用，继续核对门户页面的麦克风权限和语音服务状态。

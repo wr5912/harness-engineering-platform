@@ -1,3 +1,4 @@
+import { runtimeUrl, trustedBusinessProxy } from './fixtures/business-gateway.mjs'
 import { publishedMcpServices } from './fixtures/published-mcp.mjs'
 import { executeNative } from './fixtures/native-tool.mjs'
 import { bindPlatformEntry } from '../../../../../host/hep-context/contracts/platform-entry.ts'
@@ -99,10 +100,6 @@ class Fixture extends Service {
   async *follow(request, signal) { yield { sessionId: request.address?.sessionId ?? request.sessionId, kind: this.ctx.invocation.peer.principal.kind }; await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
 }
 mark('create'); mark('list'); mark('updateQueue'); mark('rename', { resources: { session: request => request.sessionId } }); mark('page', { resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
-function runtimeUrl(ctx, path) {
-  return `http://127.0.0.1:${ctx.webServer.port}${ctx.webServer.publicPath(path)}`
-}
-
 async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId, feedbackMode = false, feedbackStore, nativeFilesystem = feedbackMode, compositionResults } = {}) {
   const sharedAnonymous = sharedDevelopment || sharedPublished
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'business-native-'))
@@ -128,7 +125,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   writeMcpFixture(mcpFile, { sharedToken: 'fixture-token', servers: [], groups: [] })
   const setupConfigPath = join(assetRoot, 'config/business-access.json'), setupConfig = JSON.parse(readFileSync(setupConfigPath, 'utf8'))
   setupConfig.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }
-  if (proxyOrigin) setupConfig.gateway.proxyOrigin = proxyOrigin
+  const proxyProof = proxyOrigin ? trustedBusinessProxy(join(fixtureRoot, 'center-assets'), setupConfig.gateway, proxyOrigin) : undefined
   if (sharedAnonymous) Object.assign(setupConfig.gateway.instances[0], { accessMode: 'anonymous', identityMode: sharedPublished ? 'published' : 'development', sourceDigest: binding.sourceDigest })
   if (development) Object.assign(setupConfig.gateway.instances[0], { identityMode: 'development', sourceDigest: binding.sourceDigest })
   if (disabled) setupConfig.enabled = false
@@ -217,7 +214,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const headers = (id, path, method = 'POST') => control.isUnrestrictedInstance(binding) ? businessAssertionHeaders({ binding, context: context(id) })
     : signBusinessAssertion(secret, { binding, context: context(id), snapshot: coordinator.issueSnapshot(binding.instanceId), nonce: randomBytes(24).toString('base64url'), issuedAt: Date.now() }, method, ctx.webServer.publicPath(path))
   const rpc = async (id, endpoint, request) => { const path = `/api/${endpoint}`; return fetch(runtimeUrl(ctx, path), { method: 'POST', headers: { 'content-type': 'application/json', ...headers(id, path) }, body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: endpoint, payload: { args: { request } } }) }) }
-  return { ctx, control, fixture, headers, rpc, feedbackPlugin, feedbackSource, context, secret, coordinator, gateway, centerRoot, workspacePath, workspaceRows, workspaceRegistry, registrationConnections, toolGuards, agents, trustCalls, riskCalls: riskProvider.calls, delayTrust: (id, delay) => trustDelays.set(id, delay), revoke: id => revokedSubjects.add(id) }
+  return { ctx, control, fixture, headers, rpc, feedbackPlugin, feedbackSource, context, secret, coordinator, gateway, proxyProof, centerRoot, workspacePath, workspaceRows, workspaceRegistry, registrationConnections, toolGuards, agents, trustCalls, riskCalls: riskProvider.calls, delayTrust: (id, delay) => trustDelays.set(id, delay), revoke: id => revokedSubjects.add(id) }
 }
 
 async function coldSession(ctx, id, cwd, writeEvents) {
@@ -577,9 +574,9 @@ for (const sharedDevelopment of [true, false]) test(`原生二进制上传保留
 })
 
 test('门户代理保留路径并使用 HTTPS 来源连接原生 API 与 WebSocket，直连入口仍可用', { timeout: 5000 }, async t => {
-  const { gateway } = await setup(t, { sharedDevelopment: true, proxyOrigin: 'https://portal.localhost:18060' })
+  const { gateway, proxyProof } = await setup(t, { sharedDevelopment: true, proxyOrigin: 'https://portal.localhost:18060' })
   const target = `http://127.0.0.1:${gateway.server.address().port}`, base = '/agents/soc/instances/soc-business/'
-  const portalHeaders = { host: 'portal.localhost', 'x-forwarded-proto': 'https', origin: 'https://portal.localhost:18060' }
+  const portalHeaders = { host: 'portal.localhost', 'x-forwarded-proto': 'https', origin: 'https://portal.localhost:18060', 'x-hep-forwarded-secret': proxyProof }
   const frontFetch = (path, options = {}) => new Promise((resolve, reject) => {
     const request = httpRequest(target + path, options, response => {
       const chunks = []; response.on('data', data => chunks.push(data))

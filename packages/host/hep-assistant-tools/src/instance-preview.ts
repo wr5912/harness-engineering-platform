@@ -15,12 +15,16 @@ function launchModel(input: Input, value: Input) {
 function businessIdentity(input: Input, value: Input) {
   if (!['authenticated', 'anonymous'].includes(value.access_mode)) throw new Error('业务实例预览缺少访问方式，请重新核对')
   if (!['development', 'published'].includes(value.identity_mode)) throw new Error('业务实例预览缺少身份验证阶段，请重新核对')
+  const accessProtocol = value.access_protocol ?? 'http'
+  if (!['http', 'https-only'].includes(accessProtocol) || input.access_protocol && input.access_protocol !== accessProtocol) {
+    throw new Error('业务实例预览访问协议与请求不一致，请重新核对')
+  }
   const providerDigest = value.provider_config_sha256
   if (Object.values(input.provider_bindings ?? {}).some(Boolean) && (typeof providerDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(providerDigest))) {
     throw new Error('业务实例预览缺少提供方配置摘要，请重新核对')
   }
   if (input.feedback_mode === true && value.plan?.business_control?.feedback_mode !== true) throw new Error('业务实例预览缺少评测反馈模式，请重新核对')
-  return { access_mode: value.access_mode, identity_mode: value.identity_mode,
+  return { access_mode: value.access_mode, access_protocol: accessProtocol, identity_mode: value.identity_mode,
     ...(providerDigest ? { expected_provider_config_sha256: providerDigest } : {}) }
 }
 

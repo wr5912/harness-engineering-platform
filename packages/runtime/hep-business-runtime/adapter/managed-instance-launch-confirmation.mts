@@ -8,7 +8,7 @@ type Options = { name: string; port: number; mode: string; replace?: boolean; ex
 type LaunchConfirmation = { options: Options; contract: Json; current: Json | null }
 const keyPattern = /^[a-f0-9]{64}$/
 const digestPattern = /^sha256:[a-f0-9]{64}$/
-const bindingFields = ['source_digest', 'access_mode', 'identity_mode', 'feedback_mode', 'provider_bindings',
+const bindingFields = ['source_digest', 'access_mode', 'access_protocol', 'identity_mode', 'feedback_mode', 'provider_bindings',
   'provider_config_sha256', 'expected_runtime_bundle']
 const invalidPreview = '启动预览已失效，请重新预览；本次未执行'
 const changedPreview = '启动输入与预览不一致，请重新预览；本次未执行'

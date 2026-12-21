@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { parseStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
+import { validAccessProtocol } from '../../../host/hep-business-control/contracts/gateway-https.ts'
 
 type Input = {
   analysis?: string | null; pluginModules?: string | null; businessFile?: string | null; feedbackMode?: boolean;
-  accessMode?: string | null; identityMode?: string | null; providerBindings?: string | null; providerDigest?: string | null;
+  accessMode?: string | null; accessProtocol?: string | null; identityMode?: string | null; providerBindings?: string | null; providerDigest?: string | null;
   migrateHome?: boolean; lanAccess?: boolean; unsafeNoAuth?: boolean; trustedHost?: string | null;
 }
 
@@ -35,13 +36,14 @@ function validateRequestedAccess({ analysis, pluginModules, lanAccess, unsafeNoA
 
 export function prepareManagedLaunchRequest(input: Input) {
   validateRequestedAccess(input)
-  const { businessFile, analysis, accessMode, identityMode, providerDigest, feedbackMode, migrateHome, lanAccess, unsafeNoAuth, trustedHost } = input
+  const { businessFile, analysis, accessMode, accessProtocol, identityMode, providerDigest, feedbackMode, migrateHome, lanAccess, unsafeNoAuth, trustedHost } = input
   const providerBindings = parseProviderBindings(input.providerBindings)
   if (providerDigest && (!businessFile || !providerBindings || !Object.keys(providerBindings).length || providerDigest.length !== 71 || !/^sha256:[a-f0-9]{64}$/.test(providerDigest))) {
     throw new Error('业务实例提供方预览摘要无效')
   }
   if (!businessFile && providerBindings !== null) throw new Error('只能为业务网关实例选择提供方绑定')
   if ((accessMode || identityMode) && (!businessFile || !accessMode || !identityMode)) throw new Error('创建访问方式与身份阶段必须同时提供，且仅用于业务控制模式')
+  if (accessProtocol != null && (!businessFile || !validAccessProtocol(accessProtocol))) throw new Error('只有业务网关实例可选择 HTTP 或仅 HTTPS')
   if (businessFile && (analysis || migrateHome || lanAccess || unsafeNoAuth)) throw new Error('业务控制模式不能与归因、HOME 迁移、LAN 直连或免认证开关并用')
   validateTrustedHost(trustedHost)
   const direct = !analysis && !businessFile

@@ -225,6 +225,7 @@ function configuration(contract: RecordValue, manifest: RecordValue) {
       runtime_generation: manifest.business_control.runtime_generation,
       ...(manifest.business_control.runtime_bundle ? { runtime_bundle: manifest.business_control.runtime_bundle } : {}),
       access_mode: manifest.business_control.access_mode, identity_mode: manifest.business_control.identity_mode,
+      ...(manifest.business_control.access_protocol === 'https-only' ? { access_protocol: 'https-only' } : {}),
     } : null,
   }
 }

@@ -5,15 +5,15 @@ import { programRoot, workspaceConfigPath } from '@harness-engineering-platform/
 import { postgresInstanceRegistry, readInstanceRegistration } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { stageBusinessAccessFile, validateBusinessGateway, validateBusinessProviderBindings } from '@harness-engineering-platform/hep-business-control/configuration'
 import { readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
-import type { GatewayProviderRegistration, InstanceProviderBindings } from '@harness-engineering-platform/hep-business-control/contract'
+import type { BusinessAccessProtocol, BusinessGatewayConfig, GatewayProviderRegistration, InstanceProviderBindings } from '@harness-engineering-platform/hep-business-control/contract'
 import { effectiveBusinessAccess } from './business-access.ts'
 import { registeredGatewayRoute } from './business-instance.ts'
 
 export function businessAccessPath(assetRoot: string): string { return workspaceConfigPath(assetRoot, 'business-access.json') }
 
-type GatewayRegistrationInput = { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
+type GatewayRegistrationInput = { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; accessProtocol?: BusinessAccessProtocol; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
 
-type BusinessAccessRegistration = Record<string, unknown> & { gateway: Record<string, unknown> & { providerRegistrations?: GatewayProviderRegistration[] } }
+type BusinessAccessRegistration = Record<string, unknown> & { gateway: Record<string, unknown> & { https?: BusinessGatewayConfig['https']; providerRegistrations?: GatewayProviderRegistration[] } }
 
 type ReadOptions = { recoverInstances?: boolean }
 
@@ -44,7 +44,8 @@ function assertMatchingRegistration(instances: Record<string, unknown>[], input:
     || existing.sourceDigest && existing.sourceDigest !== input.sourceDigest
       && !previousMatches && !sameUnpinnedSourceForDelete
     || input.accessMode && (existing.accessMode ?? 'authenticated') !== input.accessMode
-    || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖')
+    || input.accessProtocol && (existing.accessProtocol ?? 'http') !== input.accessProtocol
+    || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式、协议或实例阶段不一致，拒绝覆盖')
 }
 
 export async function preflightGatewayRegistration(assetRoot: string, input: GatewayRegistrationInput, remove = false, previousSourceDigest?: string): Promise<void> {
@@ -67,6 +68,17 @@ async function acquireGatewayLock(assetRoot: string, signal?: AbortSignal): Prom
     closeSync(descriptor)
     throw error
   }
+}
+
+function updatedRoutes(instances: Record<string, unknown>[], input: GatewayRegistrationInput, remove: boolean) {
+  const others = instances.filter(row => row.instanceId !== input.instanceId)
+  if (remove) return others
+  const existing = instances.find(row => row.instanceId === input.instanceId)
+  const updated = { ...input } as Record<string, unknown>
+  for (const key of ['accessMode', 'accessProtocol', 'identityMode', 'providerBindings'] as const) {
+    if (updated[key] === undefined && existing?.[key]) updated[key] = existing[key]
+  }
+  return [...others, updated]
 }
 
 export async function updateGatewayRegistration(assetRoot: string, input: GatewayRegistrationInput, remove = false, previousSourceDigest?: string, beforeCommit?: () => Promise<void>, signal?: AbortSignal): Promise<void> {
@@ -92,12 +104,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
     const instances = access.gateway.instances as Record<string, unknown>[]
     assertMatchingRegistration(instances, input, previousSourceDigest, remove)
     if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
-    const existing = instances.find(row => row.instanceId === input.instanceId)
-    const next = remove ? instances.filter(row => row.instanceId !== input.instanceId)
-      : [...instances.filter(row => row.instanceId !== input.instanceId), { ...input,
-        ...(input.accessMode ? {} : existing?.accessMode ? { accessMode: existing.accessMode } : {}),
-        ...(input.identityMode ? {} : existing?.identityMode ? { identityMode: existing.identityMode } : {}),
-        ...(input.providerBindings === undefined && existing?.providerBindings ? { providerBindings: existing.providerBindings } : {}) }]
+    const next = updatedRoutes(instances, input, remove)
     if (JSON.stringify(instances) !== JSON.stringify(next)) {
       stored.gateway ??= {}
       stored.gateway.instances = next

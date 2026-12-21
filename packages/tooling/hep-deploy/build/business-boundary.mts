@@ -98,6 +98,7 @@ const roleInputs = {
     'packages/host/hep-business-control/src/mcp-operation.ts',
     'packages/host/hep-business-control/src/mcp-sessions.ts',
     'packages/host/hep-business-control/contracts/configuration.ts',
+    'packages/host/hep-business-control/contracts/gateway-https.ts',
     'packages/host/hep-business-control/contracts/runtime-address.ts',
     'packages/host/hep-business-control/contracts/secret-file.ts',
     'packages/host/hep-business-control/contracts/authorization-binding.ts',

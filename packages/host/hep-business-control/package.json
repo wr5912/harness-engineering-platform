@@ -13,6 +13,8 @@
     "./authorization-binding": "./contracts/authorization-binding.ts",
     "./configuration": "./contracts/configuration.ts",
     "./contract": "./contracts/contract.ts",
+    "./gateway-https": "./contracts/gateway-https.ts",
+    "./gateway-https-control": "./contracts/gateway-https-control.ts",
     "./http-assessment-wire": "./contracts/http-assessment-wire.ts",
     "./http-identity-wire": "./contracts/http-identity-wire.ts",
     "./http-policy-wire": "./contracts/http-policy-wire.ts",

@@ -15,6 +15,7 @@ export interface InstanceActionReceipt {
   value?: unknown
   error?: { code: string, message: string, details?: unknown }
   requested_source_id?: string
+  access_url?: string
 }
 
 type OperationStore = Pick<PostgresStore, 'sql'>

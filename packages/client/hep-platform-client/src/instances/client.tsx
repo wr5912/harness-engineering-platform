@@ -16,6 +16,9 @@ import { HelpTooltip } from '../components/help-tooltip.tsx'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import { DistributionChart } from '../components/overview-charts.tsx'
 import { instanceState, instanceStateSegments, matchesInstanceState } from './overview.tsx'
+import { InstanceProtocolField, protocolAvailable, protocolLabel, type AccessProtocol } from './access-protocol.tsx'
+import { confirmInstancePreviews, sameModel } from './preview-confirmation.ts'
+import { InstanceReceipts, registrationMatchesReceipt } from './operation-receipts.tsx'
 import { SdkDebugDialog } from '../agents/sdk-client.tsx'
 import { ExternalInstancesPage } from './external-client.tsx'
 import { externalInstanceTheme } from './external-style.ts'
@@ -41,6 +44,7 @@ interface InstanceRow {
   port?: number
   business_gateway?: boolean
   access_mode?: 'authenticated' | 'anonymous'
+  access_protocol?: AccessProtocol
   identity_mode?: 'development' | 'published'
   access_url?: string
   lan_access?: boolean
@@ -106,7 +110,7 @@ function runtimeImageArchiveLabel(image: RuntimeImageRow): string {
 type ModelRef = Pick<ModelSelection, 'provider' | 'model'>
 type ModelList = { catalog: ModelCatalog; business_allowed: ModelRef[]; business_default: ModelSelection | null; migration_required?: boolean }
 
-interface ActionRequest {
+export interface ActionRequest {
   operation: Operation
   name: string
   source?: string
@@ -122,6 +126,7 @@ interface ActionRequest {
   port?: number
   business_control?: boolean
   access_mode?: 'authenticated' | 'anonymous'
+  access_protocol?: AccessProtocol
   identity_mode?: 'development' | 'published'
   provider_bindings?: Partial<Record<ProviderKind, string | null>>
   model_selection?: ModelSelection
@@ -134,7 +139,7 @@ interface Detail {
   session_scope: { home_volume?: unknown, preserved?: unknown, note: string }
 }
 
-interface Receipt {
+export interface Receipt {
   name: string
   operation: Operation
   ok: boolean
@@ -142,8 +147,9 @@ interface Receipt {
   status?: 'success' | 'failed' | 'unknown' | 'not_dispatched' | 'running' | 'queued'
   operation_id?: string
   requested_source_id?: string
+  access_url?: string
   model_selection?: ModelSelection
-  registration?: { status: 'checking' | 'verified' | 'unknown'; observed?: Pick<InstanceRow, 'source_id' | 'state' | 'business_gateway' | 'access_mode' | 'identity_mode' | 'access_url' | 'asset_status'> | null; checked_at?: string }
+  registration?: { status: 'checking' | 'verified' | 'unknown'; observed?: Pick<InstanceRow, 'source_id' | 'state' | 'business_gateway' | 'access_mode' | 'access_protocol' | 'identity_mode' | 'access_url' | 'asset_status'> | null; checked_at?: string }
   value?: unknown
   error?: { code?: string; message: string; details?: { stage?: string; path?: string; reason?: string; next_action?: string } }
 }
@@ -222,11 +228,11 @@ function businessVersionLabel(source: string, sourceRef?: string) {
 type ProviderKind = 'authentication' | 'identityTrust' | 'riskAssessment' | 'accessAuthorization'
 interface ProviderRegistrationOption { available?: boolean; providerPluginId?: string; providerMode?: 'local' | 'http'; version?: string; stages?: string[]; id: string; kind: ProviderKind; name?: string; description?: string; endpoint?: string; endpointHidden?: boolean }
 
-interface OperationPreview {
+export interface OperationPreview {
   name: string
   operation: Operation
   ok: boolean
-  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; instance_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published'; provider_config_sha256?: string; workspace_capability?: Pick<InstanceRow, 'workspace_mode' | 'workspace_path' | 'project_workspace_path' | 'project_workspace_persistent' | 'project_workspace_host_sha256'> }
+  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; instance_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; access_protocol?: AccessProtocol; identity_mode?: 'development' | 'published'; provider_config_sha256?: string; workspace_capability?: Pick<InstanceRow, 'workspace_mode' | 'workspace_path' | 'project_workspace_path' | 'project_workspace_persistent' | 'project_workspace_host_sha256'> }
   error?: Receipt['error']
 }
 
@@ -254,8 +260,6 @@ const stateLabels: Record<string, string> = { running: '运行中', stopped: '�
 const assetLabels = { current: '资产已生效', pending_reload: '资产已变化需重载', unknown: '未知 / 未核验' }
 const assetState = (item: InstanceRow) => item.asset_status?.status || 'unknown'
 const modelKey = (value: ModelRef) => JSON.stringify([value.provider, value.model])
-const sameModel = (left?: ModelSelection | null, right?: ModelSelection | null) =>
-  left === right || Boolean(left && right && left.provider === right.provider && left.model === right.model && left.reasoningEffort === right.reasoningEffort)
 const modelRoute = (catalog: ModelCatalog, value: ModelRef) => catalog.groups.find(group => group.id === value.provider)?.models.find(model => model.id === value.model)
 const modelLabel = (catalog: ModelCatalog | undefined, value?: ModelRef | null) => {
   if (!value) return '未设置'
@@ -334,6 +338,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const [deleteInBackground, setDeleteInBackground] = useState(false)
   const canBackgroundDelete = actionDialog === 'delete' && (actionPhase === 'execute' || actionPhase === 'readback')
   const [creationAccessMode, setCreationAccessMode] = useState<'anonymous' | 'authenticated' | null>(null)
+  const [creationAccessProtocol, setCreationAccessProtocol] = useState<AccessProtocol>('http')
   const [sdkOpen, setSdkOpen] = useState(false)
   const [sdkTarget, setSdkTarget] = useState<{ source: string; agentId: string; label: string; initialInstance?: string; tab: 'debug' | 'guide'; initialEnrollment?: boolean } | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
@@ -346,6 +351,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const runtimeImageOpener = useRef<HTMLElement | null>(null)
   const [form, setForm] = useState<{ name: string; source: string; port: string; identity_mode: 'development' | 'published'; feedback_mode: boolean; provider_bindings: Partial<Record<ProviderKind, string | null>> }>({ name: '', source: '', port: '', identity_mode: 'development', feedback_mode: false, provider_bindings: {} })
   const [businessGatewayAvailable, setBusinessGatewayAvailable] = useState(false)
+  const [businessHttpsAvailable, setBusinessHttpsAvailable] = useState(false)
   const [sources, setSources] = useState<SourceOption[]>([])
   const [agents, setAgents] = useState<AgentOption[]>([])
   const [providerRegistrations, setProviderRegistrations] = useState<ProviderRegistrationOption[]>([])
@@ -565,10 +571,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       if (request === sourceRequest.current && result.ok) setAgents((result.value as { agents: AgentOption[] }).agents)
     })
     try {
-      const value = await withUiRequestTimeout(call<{ sources: SourceOption[]; business_gateway_available?: boolean; provider_registrations?: ProviderRegistrationOption[] }>('sources', {}), '来源读取')
+      const value = await withUiRequestTimeout(call<{ sources: SourceOption[]; business_gateway_available?: boolean; business_https_available?: boolean; provider_registrations?: ProviderRegistrationOption[] }>('sources', {}), '来源读取')
       if (request !== sourceRequest.current) return
       setSources(value.sources)
       setBusinessGatewayAvailable(value.business_gateway_available === true)
+      setBusinessHttpsAvailable(value.business_https_available === true)
       setProviderRegistrations(value.provider_registrations ?? [])
       setSourcesLoaded(true)
       setSourceError('')
@@ -873,6 +880,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       port: form.port ? Number(form.port) : undefined,
       business_control: true,
       access_mode: creationAccessMode ?? 'anonymous',
+      access_protocol: creationAccessProtocol,
       identity_mode: form.identity_mode,
       ...(form.identity_mode === 'development' && form.feedback_mode ? { feedback_mode: true } : {}),
       ...(Object.keys(providers).length ? { provider_bindings: providers } : {}),
@@ -962,85 +970,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         ? [{ name: items[0].name, operation, ok: true, value: await withUiRequestTimeout(call<OperationPreview['value']>('preview', items[0]), '实例创建预览', previewTimeoutMs) }]
         : (await withUiRequestTimeout(call<{ previews: OperationPreview[] }>('batch-preview', { items }), '实例批量预览', previewTimeoutMs)).previews
       if (request !== actionPreviewRequest.current) return
-      const frozen: ActionRequest[] = []
-      const skipped: Receipt[] = []
-      const shown = results.map((result, index) => {
-        const item = items[index]
-        if (!result.ok || !result.value) {
-          skipped.push({ ...item, ok: false, status: 'not_dispatched', error: result.error || { message: '预览失败' } })
-          return result
-        }
-        const source = result.value.plan?.source_id ?? result.value.source_id
-        if (typeof source !== 'string' || !source || (operation === 'create' && source !== item.source)) {
-          const message = operation === 'create' ? '实际预览来源与所选来源不一致，请重新选择。' : '预览缺少实例来源，请刷新后重新预览。'
-          skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-          return { ...result, ok: false, error: { message } }
-        }
-        const plannedPort = result.value.plan?.port
-        const launchDigest = result.value.plan?.launch_digest
-        const launchConfirmation = typeof launchDigest === 'string' && /^sha256:[a-f0-9]{64}$/.test(launchDigest)
-          ? { expected_launch_digest: launchDigest } : {}
-        const missing = result.value.plan?.missing_env_names
-        if (Array.isArray(missing) && missing.length) {
-          const message = `缺少必需的运行环境变量（${missing.join('、')}），请补齐配置后重新预览。`
-          skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-          return { ...result, ok: false, error: { message } }
-        }
-        if (['create', 'start', 'restart'].includes(operation) && (typeof plannedPort !== 'number' || !Number.isInteger(plannedPort) || plannedPort < 1 || plannedPort > 65535)) {
-          const message = '预览缺少有效端口，请重新预览；本项不会执行。'
-          skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-          return { ...result, ok: false, error: { message } }
-        }
-        if (['create', 'start', 'restart'].includes(operation)) {
-          const selected = result.value.model_selection
-          const hash = result.value.model_policy_hash
-          if (!selected || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash) || (item.model_selection && !sameModel(item.model_selection, selected))) {
-            const message = '预览未确认所选模型及配置摘要，请重新预览；本项不会执行。'
-            skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-            return { ...result, ok: false, error: { message } }
-          }
-          const business = result.value.plan?.business_control as { source_digest?: unknown } | undefined
-          const sourceDigest = business?.source_digest
-          if ((operation === 'create' || business) && (typeof sourceDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(sourceDigest))) {
-            const message = '预览缺少受控实例来源摘要，请重新预览；本项不会执行。'
-            skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-            return { ...result, ok: false, error: { message } }
-          }
-          frozen.push({ ...item, ...launchConfirmation, model_selection: selected, expected_model_policy_hash: hash, expected_source_id: source,
-            ...(result.value.provider_config_sha256 ? { expected_provider_config_sha256: result.value.provider_config_sha256 } : {}),
-            ...(typeof sourceDigest === 'string' ? { expected_source_digest: sourceDigest } : {}), port: plannedPort as number })
-        } else if (operation === 'reload') {
-          const asset = result.value.plan?.current_asset_digest
-          const generation = result.value.plan?.generation_digest
-          const hash = result.value.model_policy_hash
-          if (result.name !== item.name || result.value.name !== item.name || result.value.operation !== operation
-            || typeof asset !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(asset)
-            || typeof generation !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(generation)
-            || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
-            const message = '预览未核实目标、资产或运行代次，请刷新后重新预览；本项不会执行。'
-            skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-            return { ...result, ok: false, error: { message } }
-          }
-          frozen.push({ ...item, ...launchConfirmation, expected_source_id: source, expected_asset_digest: asset, expected_generation_digest: generation, expected_model_policy_hash: hash })
-        } else if (operation === 'stop') {
-          const state = instanceState(result.value.observed_state)
-          if (state === 'unknown' || !result.value.observed_at) {
-            const message = '预览缺少当前实例状态，请重新预览；本项不会执行。'
-            skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-            return { ...result, ok: false, error: { message } }
-          }
-          frozen.push({ ...item, expected_source_id: source, expected_state: state })
-        } else {
-          const identity = result.value.instance_id
-          if (!identity) {
-            const message = '预览缺少实例标识，请重新预览。'
-            skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
-            return { ...result, ok: false, error: { message } }
-          }
-          frozen.push({ ...item, expected_source_id: source, expected_instance_id: identity })
-        }
-        return result
-      })
+      const { shown, frozen, skipped } = confirmInstancePreviews(items, results)
       setPreviews(shown)
       if (frozen.length) setPending({ operation, items: frozen, selectedCount: items.length, skipped, modelChange: Boolean(modelSelection) })
     } catch (err) {
@@ -1221,7 +1151,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   async function webUrl(name: string) {
-    const result = await withUiRequestTimeout(call<{ url: string, lan_access: boolean }>('url', { name }), '实例地址读取')
+    const result = await withUiRequestTimeout(call<{ url: string, access_url?: string, lan_access: boolean }>('url', { name }), '实例地址读取')
     return instanceWebUrl(result, window.location.hostname)
   }
 
@@ -1309,43 +1239,6 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const needsRegistrationReadback = receipts.some(item => item.operation_id && item.status === 'unknown' || item.registration?.status === 'unknown'
     || item.registration?.status === 'verified' && !registrationMatchesReceipt(item))
 
-  function registrationMatchesReceipt(item: Receipt) {
-    const observed = item.registration?.observed
-    if (item.registration?.status !== 'verified') return false
-    if (item.operation === 'delete') return !observed
-    if (!observed) return false
-    if (item.requested_source_id && observed.source_id !== item.requested_source_id) return false
-    if (item.operation === 'reload') {
-      const loaded = (item.value as { value?: { asset_status?: InstanceRow['asset_status'] } })?.value?.asset_status?.loaded
-      return observed.state === 'running' && observed.asset_status?.status === 'current' && Boolean(loaded)
-        && loaded!.digest === observed.asset_status.loaded?.digest && loaded!.container_id === observed.asset_status.loaded?.container_id
-        && loaded!.started_at === observed.asset_status.loaded?.started_at
-    }
-    return item.operation === 'stop' ? observed.state === 'absent' : observed.state === 'running'
-  }
-
-  function receiptItems(items: Receipt[]) {
-    return <div className="instance-receipt-items">{items.map((item, index) => {
-      const status = item.status || (item.ok ? 'success' : 'failed')
-      const registration = item.registration
-      const command = item.value && typeof item.value === 'object' ? (item.value as { value?: Record<string, unknown> }).value : undefined
-      return <div key={`${item.operation}-${item.name}-${index}`} className={status === 'success' || status === 'running' || status === 'queued' ? 'instance-receipt-ok' : 'instance-receipt-bad'}>
-        <strong>{item.name}</strong> · {labels[item.operation]} · {status === 'success' ? '成功' : status === 'failed' ? '失败' : status === 'unknown' ? '结果未知，请查询回执' : status === 'running' ? '正在执行，等待回执' : status === 'queued' ? '排队中' : '未派发'}
-        {item.error?.message && <div>{item.error.message}</div>}
-        {item.error?.details?.stage && <div>失败阶段：{item.error.details.stage === 'candidate-assets' ? '来源资产预检' : item.error.details.stage}；路径：<code>{item.error.details.path}</code></div>}
-        {item.error?.details?.reason && <div>{item.error.details.reason}</div>}
-        {status === 'failed' && <div>{item.error?.details?.next_action || '请查看失败说明并刷新实例状态，处理后重新预览再执行。'}</div>}
-        {item.port && <div className="instance-muted">{registration?.observed?.business_gateway ? '内部 Runtime ' : ''}预览端口：{item.port}；执行回执端口：{typeof command?.port === 'number' ? command.port : '尚未确认'}</div>}
-        {item.model_selection && <div className="instance-muted">提交默认模型：{modelLabel(models?.catalog, item.model_selection)}；当前实例登记与实际模型调用请分别核对。</div>}
-        {item.requested_source_id && <div className="instance-muted">提交来源：<code>{item.requested_source_id}</code>；当前登记来源{registration?.checked_at ? `（核对于 ${new Date(registration.checked_at).toLocaleString('zh-CN')}）` : ''}：{registration?.status === 'checking' ? '正在核对…' : registration?.status === 'unknown' ? '未知，登记读取未完成' : registration?.status === 'verified' ? registration.observed?.source_id ? <code>{registration.observed.source_id}</code> : registration.observed ? '登记未记录来源' : '未找到此实例登记' : '等待操作完成后核对'}{registration?.status === 'verified' && registration.observed && `；登记状态：${stateLabels[registration.observed.state || 'unknown'] || '状态待核对'}`}</div>}
-        {status === 'success' && !item.requested_source_id && registration && <div className="instance-muted">当前登记状态{registration.checked_at ? `（核对于 ${new Date(registration.checked_at).toLocaleString('zh-CN')}）` : ''}：{registration.status === 'checking' ? '正在核对…' : registration.status === 'unknown' ? '未知，登记读取未完成' : registration.observed ? stateLabels[registration.observed.state || 'unknown'] || '状态待核对' : '未找到此实例登记'}{registration.status === 'verified' && registration.observed?.source_id && <>；登记来源：<code>{registration.observed.source_id}</code></>}</div>}
-        {status === 'success' && registration?.status === 'unknown' && <div role="alert">操作回执已成功，但当前实例登记未知。请重新读取登记核对；不会再次执行操作。</div>}
-        {status === 'success' && registration?.status === 'verified' && !registrationMatchesReceipt(item) && <div role="alert">操作回执已成功，但当前登记与本次操作预期不一致。请重新读取登记核对。</div>}
-        {status === 'success' && item.operation === 'create' && registration?.status === 'verified' && registration.observed?.business_gateway && <div className="instance-muted">已登记网关入口：{registration.observed.access_url ? <code>{registration.observed.access_url}</code> : '尚未核对，请刷新实例登记'}；{registration.observed.access_mode === 'anonymous' ? '无需登录' : '需要个人登录'}，{registration.observed.access_mode === 'anonymous' ? '共享实例数据和会话' : registration.observed.identity_mode === 'development' ? '开发调试，不要求发布身份签名' : '对外服务，验证智能体身份签名'}。</div>}
-      </div>
-    })}</div>
-  }
-
   return (
     <main className="harness-instances-page" aria-label="实例管理">
       <style>{instanceTheme}</style>
@@ -1398,6 +1291,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <label className="instance-field">访问方式<select aria-label="访问方式" value={creationAccessMode} onChange={event => { setCreationAccessMode(event.target.value as typeof creationAccessMode); setPreviews([]); setPending(null) }} className="instance-field-input">
           <option value="authenticated">经过网关，需要登录</option><option value="anonymous">经过网关，无需认证（共享数据和会话）</option>
         </select><span className="instance-field-hint">无需登录时，所有访问者共享此实例的历史会话、任务与工作区数据。风险评估和访问控制按实例所选服务执行。</span></label>
+        <InstanceProtocolField protocol={creationAccessProtocol} available={businessHttpsAvailable} onChange={protocol => {
+          setCreationAccessProtocol(protocol); setPreviews([]); setPending(null)
+        }} />
         <div className="instance-create-model" aria-label="设置新实例默认模型">
           <div className="instance-create-model-heading"><strong>此实例默认模型</strong>{modelError && <button type="button" className="instance-button" disabled={modelLoading} onClick={() => { background('instances/client/loadModels', loadModels) }}>刷新模型{modelLoading ? <LoadingIndicator label="读取业务模型目录" /> : null}</button>}</div>
           <p className="instance-field-hint">{chosenSource?.model_binding && createModelDraft === undefined ? '使用所选版本的主角色模型绑定；此实例也可另选已配置模型。' : '版本未绑定模型时使用“设置 → 模型”的业务统一默认；此实例也可另选已配置模型。'}</p>
@@ -1423,7 +1319,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <footer className="instance-dialog-actions"><button type="button" onClick={() => setCreationAccessMode(null)} className="instance-button">取消</button>{chosenSource?.profile === 'sdk' ? <>
           <button type="button" className={enrollmentSource ? 'instance-button' : 'harness-primary'} disabled={!canOpenSdk} onClick={() => openNewSdk()}>前往 SDK 调试</button>
           {enrollmentSource && <button type="button" className="harness-primary" disabled={!canOpenSdk} onClick={() => openNewSdk(true)}>登记受控 SDK 实例</button>}
-        </> : <button type="button" className="harness-primary" disabled={busy || runtimeImageMissing || !businessGatewayAvailable || !form.name || !form.source || Boolean(sourceFieldError) || !sourcesLoaded || modelLoading || Boolean(createModelIssue)} onClick={() => prepare('create', [])}>查看创建预览</button>}</footer>
+        </> : <button type="button" className="harness-primary" disabled={busy || runtimeImageMissing || !businessGatewayAvailable || !protocolAvailable(creationAccessProtocol, businessHttpsAvailable) || !form.name || !form.source || Boolean(sourceFieldError) || !sourcesLoaded || modelLoading || Boolean(createModelIssue)} onClick={() => prepare('create', [])}>查看创建预览</button>}</footer>
         </>}
       </dialog>
       <dialog ref={runtimeImageDialog} id="runtime-image-picker" aria-labelledby="runtime-image-picker-title" className="instance-dialog runtime-image-dialog" onCancel={event => { event.preventDefault(); setRuntimeImageOpen(false) }}>
@@ -1459,7 +1355,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <label className="instance-filter-field">资产生效<select aria-label="资产生效筛选" value={assetFilter} onChange={event => setAssetFilter(event.target.value)} className="instance-field-input"><option value="all">全部资产状态</option>{Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <button type="button" className="instance-clear-filter" onClick={() => { setQuery(''); setFilter('existing'); setSourceFilter(''); setAssetFilter('all'); onNavigate?.({ page: 'instances' }) }}>清除筛选</button>
           <div className="instance-toolbar-actions"><button type="button" onClick={() => { background('instances/client/manual-refresh', refresh) }} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
-        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={Boolean(creationAccessMode)} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh({ quiet: true })); background('instances/client/loadModels', loadModels); background('instances/client/loadSources', loadSources); setCreationAccessMode('anonymous') }}>新建实例</button></div>
+        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={Boolean(creationAccessMode)} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh({ quiet: true })); background('instances/client/loadModels', loadModels); background('instances/client/loadSources', loadSources); setCreationAccessMode('anonymous'); setCreationAccessProtocol('http') }}>新建实例</button></div>
         </div>
         {!creationAccessMode && missingRuntimeImageNotice}
         {listLoaded && <div className="instance-state-overview" aria-busy={loading}><DistributionChart title="实例状态分布" description={`${refreshError ? '上次观察；当前状态待核对。' : ''}当前搜索、来源与资产筛选下共 ${scopedInstances.length} 项登记；状态仅筛选下方列表。`} variant="bars" totalLabel="项登记" emptyText="当前搜索、来源与资产筛选范围没有实例登记。"
@@ -1595,7 +1491,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
               {[
                 ['智能体', detail.instance.agent_id || '未记录'],
                 ...(isSdk(detail.instance) ? [['使用方式', '官方 TypeScript SDK · 同容器调用']] : [[detail.instance.business_gateway ? '内部 Web 端口' : '访问端口', detail.instance.port || '未记录']]),
-                ...(detail.instance.business_gateway ? [['实例阶段', detail.instance.identity_mode === 'development' ? '开发调试' : detail.instance.access_mode === 'anonymous' ? '对外服务，无需身份签名' : '对外服务，验证智能体身份签名'], ['访问方式', detail.instance.access_mode === 'anonymous' ? '经过网关，无需认证（共享数据和会话）' : '经统一网关，需要个人登录'], ['已登记网关入口', detail.instance.access_url || '尚未核对，请刷新实例登记']] : []),
+                ...(detail.instance.business_gateway ? [['实例阶段', detail.instance.identity_mode === 'development' ? '开发调试' : detail.instance.access_mode === 'anonymous' ? '对外服务，无需身份签名' : '对外服务，验证智能体身份签名'], ['访问方式', detail.instance.access_mode === 'anonymous' ? '经过网关，无需认证（共享数据和会话）' : '经统一网关，需要个人登录'], ['访问协议', protocolLabel(detail.instance.access_protocol)], ['已登记网关入口', detail.instance.access_url || '尚未核对，请刷新实例登记']] : []),
               ].map(([label, value]) => <div key={label} className="instance-fact"><dt className="instance-muted">{label}</dt><dd className="instance-fact-value">{value}</dd></div>)}
             </dl>
             <p className="instance-muted">容器状态来自当前观察；来源和镜像为实例登记记录。当前 Session 的实际装载需通过运行观察核对。</p>
@@ -1679,7 +1575,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <section id="instance-panel-receipts" role="tabpanel" aria-labelledby="instance-tab-receipts" hidden={detailTab !== 'receipts'} className="instance-detail-body">
             <h3 className="instance-section-title">本页操作回执</h3>
             <p className="instance-muted">仅展示本次打开页面期间对此实例确认过的操作。刷新页面后不保留；实例当前状态请重新读取核对。</p>
-            {detailReceipts.length ? receiptItems(detailReceipts) : <p role="status">本页尚无此实例的操作回执。</p>}
+            {detailReceipts.length ? <InstanceReceipts items={detailReceipts} operations={labels} stateLabels={stateLabels}
+              modelLabel={value => modelLabel(models?.catalog, value)} /> : <p role="status">本页尚无此实例的操作回执。</p>}
           </section>
         </section>
       ) : null}
@@ -1718,6 +1615,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                   {item.operation === 'create' && <div><dt>实例默认模型</dt><dd>{modelLabel(models?.catalog, value?.model_selection)}</dd></div>}
                   {item.operation === 'create' && businessCreate && <div><dt>实例阶段</dt><dd>{value?.identity_mode === 'published' ? value?.access_mode === 'anonymous' ? '对外服务 · 无需身份签名' : '对外服务 · 验证智能体身份签名' : '开发调试 · 不要求发布身份签名'}</dd></div>}
                   {item.operation === 'create' && <div><dt>访问方式</dt><dd>{value?.access_mode === 'anonymous' ? '经过网关，无需认证（共享数据和会话）' : value?.access_mode === 'authenticated' ? '经统一网关，需要个人登录' : '按实例配置'}</dd></div>}
+                  {item.operation === 'create' && businessCreate && <div><dt>访问协议</dt><dd>{protocolLabel(value?.access_protocol)}</dd></div>}
                   {item.operation === 'create' && value?.workspace_capability?.workspace_path && <div><dt>任务工作区</dt><dd>
                     {value.workspace_capability.workspace_mode === 'workspace-write' ? '持久可读写' : '只读'} · <code>{value.workspace_capability.workspace_path}</code>
                     {value.workspace_capability.project_workspace_persistent && <small className="instance-muted">{value.workspace_capability.project_workspace_path ? `来源种子 ${value.workspace_capability.project_workspace_path}` : '空目录初始化'}</small>}
@@ -1754,7 +1652,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         {receipts.length ? <section aria-live="polite" aria-label="操作回执">
           <strong>操作回执：成功 {receipts.filter(item => item.status === 'success' || (!item.status && item.ok)).length} 项，失败 {receipts.filter(item => item.status === 'failed').length} 项，结果未知 {receipts.filter(item => item.status === 'unknown').length} 项，未派发 {receipts.filter(item => item.status === 'not_dispatched').length} 项</strong>
           {(queuedCount > 0 || runningCount > 0) && <p role="status">{queuedCount > 0 && `排队中 ${queuedCount} 项。 `}{runningCount > 0 && `正在执行 ${runningCount} 项。 `}连接中断后会继续查询同一回执。</p>}
-          {receiptItems(receipts)}
+          <InstanceReceipts items={receipts} operations={labels} stateLabels={stateLabels} modelLabel={value => modelLabel(models?.catalog, value)} />
           {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy || queuedCount > 0 || runningCount > 0} onClick={() => { background('instances/client/retryRegistrationReadback', retryRegistrationReadback) }}>{receipts.some(item => item.status === 'unknown') ? '查询操作回执' : '重新读取实例登记'}</button>}
         </section> : null}
         </div>

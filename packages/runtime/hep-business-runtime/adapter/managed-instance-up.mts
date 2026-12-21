@@ -31,7 +31,7 @@ const program = resolve(import.meta.dirname, '../../../..')
 const help = '用法：hep instance [--repo 数据根] up --source business:<agent-id>[@<tag>] --mode eval [--name 实例] [--port 端口]\n'
   + '  [--dry-run | --expected-launch-digest SHA256] [--replace] [--source-ref git:COMMIT] [--mcp-fixture FILE]\n'
   + '  [--model-policy FILE] [--business-control FILE] [--workspace-mode read-only|workspace-write]\n'
-  + '  [--business-access-mode anonymous|authenticated] [--business-identity-mode development|published]\n'
+  + '  [--business-access-mode anonymous|authenticated] [--business-access-protocol http|https-only] [--business-identity-mode development|published]\n'
   + '  [--business-provider-bindings JSON] [--expected-provider-config-sha256 SHA256] [--business-runtime-bundle SHA256|current]\n'
   + '  [--feedback-mode] [--retain-runtime-env NAME] [--expected-source-switch-from SOURCE] [--expected-native-mcp-home-digest SHA256]\n'
   + '  [--image-tag TAG] [--image-id ID] [--image-fingerprint SHA256] [--image-platform PLATFORM]\n'
@@ -40,7 +40,7 @@ const help = '用法：hep instance [--repo 数据根] up --source business:<age
 const stringOptions = [
   'source', 'mode', 'name', 'port', 'source-ref', 'mcp-fixture', 'expected-launch-digest', 'expected-source-switch-from',
   'expected-native-mcp-home-digest', 'image-tag', 'image-id', 'image-fingerprint', 'image-platform', 'trusted-host',
-  'analysis-workspace', 'plugin-node-modules', 'model-policy', 'business-control', 'business-access-mode', 'business-identity-mode',
+  'analysis-workspace', 'plugin-node-modules', 'model-policy', 'business-control', 'business-access-mode', 'business-access-protocol', 'business-identity-mode',
   'business-provider-bindings', 'expected-provider-config-sha256', 'business-runtime-bundle', 'workspace-mode',
   'plugin-release', 'expected-plugin-profile',
 ] as const
@@ -50,6 +50,7 @@ const booleanOptions = [
 ] as const
 const choices = {
   'business-access-mode': ['anonymous', 'authenticated'],
+  'business-access-protocol': ['http', 'https-only'],
   'business-identity-mode': ['development', 'published'],
   'workspace-mode': ['read-only', 'workspace-write'],
 }

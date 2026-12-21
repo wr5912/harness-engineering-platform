@@ -1,11 +1,13 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
 import { withPhysicalDirectory } from '../../hep-context/contracts/directory-layout.ts'
 import { allocatePublicationScratch, ensurePublicationParent } from '../../hep-context/contracts/migration-file.ts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { validateLocalControl } from './local-provider-settings.ts'
 import { controlProviderSelection, type BusinessGatewayConfig, type BusinessProviderKind, type GatewayProviderRegistration, type InstanceProviderBindings } from './contract.ts'
+import { gatewayHttps, validAccessProtocol } from './gateway-https.ts'
 
 const providerKinds: BusinessProviderKind[] = ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization']
 export function validateProviderRegistrations(value: unknown): asserts value is GatewayProviderRegistration[] | undefined {
@@ -63,11 +65,25 @@ export function validateBusinessGateway(value: unknown): asserts value is Busine
     throw new Error('业务网关配置不完整，请核对 config/business-access.json 后重新启动平台')
   }
   if (gateway.instances.some(item => item.identityMode !== undefined && !['development', 'published'].includes(item.identityMode))) throw new Error('业务实例身份模式无效')
+  if (gateway.instances.some(item => item.accessProtocol !== undefined && !validAccessProtocol(item.accessProtocol))) throw new Error('业务实例访问协议无效')
   validateProviderRegistrations((gateway as unknown as Record<string, unknown>).providerRegistrations)
   for (const item of gateway.instances) validateBusinessProviderBindings(item.providerBindings, (gateway as unknown as Record<string, unknown>).providerRegistrations as GatewayProviderRegistration[] | undefined)
   const origin = new URL(gateway.publicOrigin)
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.href !== `${origin.origin}/`) {
     throw new Error('业务网关 publicOrigin 必须是无路径和凭据的 HTTP(S) 地址')
+  }
+  const https = gatewayHttps(gateway.https)
+  if (https && (https.listenPort === gateway.port || origin.protocol !== 'http:')) {
+    throw new Error('启用 IP HTTPS 时，业务网关须保留独立的 HTTP publicOrigin 和监听端口')
+  }
+  if (gateway.trustedProxy !== undefined) {
+    const proxy = gateway.trustedProxy
+    if (!proxy || !Array.isArray(proxy.addresses) || !proxy.addresses.length
+      || proxy.addresses.some(address => typeof address !== 'string' || !isIP(address) || address.includes('%'))
+      || typeof proxy.secretFile !== 'string' || !/^\.hep\/state\/credentials\/[a-z0-9][a-z0-9.-]*$/u.test(proxy.secretFile)
+      || resolve(proxy.secretFile) === resolve(gateway.sharedSecretFile ?? '') || proxy.secretFile.endsWith('.')) {
+      throw new Error('业务网关受信代理必须登记源 IP 和独立的本机凭据文件')
+    }
   }
 }
 

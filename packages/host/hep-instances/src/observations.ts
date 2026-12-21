@@ -75,6 +75,7 @@ export async function listInstances(assetRoot: string, signal?: AbortSignal, tar
     instances: await Promise.all((parsed.instances || []).map(async instance => ({ observed_at: observedAt, ...instance, state: normalizeInstanceState(instance.state),
       ...(instance.business_gateway ? {
         access_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.accessMode ?? instance.access_mode,
+        access_protocol: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.accessProtocol ?? instance.access_protocol ?? 'http',
         identity_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.identityMode ?? instance.identity_mode,
         access_url: await gatewayUrl(instance),
       } : {}) }) as InstanceRecord)),
@@ -156,12 +157,12 @@ export async function instanceUrl(assetRoot: string, payload: unknown, signal: A
     if (typeof manifest.agent_id !== 'string') throw new Error('业务实例缺少 Agent 登记')
     const entry = await businessGatewayEntry(assetRoot, manifest.agent_id, name)
     if (url.href !== entry) throw new Error('实例返回的业务网关地址与登记入口不一致')
-    return ok({ url: entry, lan_access: false })
+    return ok({ url: entry, access_url: entry, lan_access: false })
   }
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || Number(url.port || 80) !== port || url.username || url.password) {
     throw new Error('实例返回的 Web 地址与登记端口不一致')
   }
-  return ok({ url: url.href, lan_access: manifest.lan_access === true })
+  return ok({ url: url.href, access_url: url.href, lan_access: manifest.lan_access === true })
 }
 
 export async function instanceLogs(assetRoot: string, payload: unknown, signal: AbortSignal) {

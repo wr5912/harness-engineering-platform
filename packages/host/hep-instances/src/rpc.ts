@@ -6,6 +6,8 @@ import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { businessIdentity, businessSelector, readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessProviderBindingDigest } from '@harness-engineering-platform/hep-business-control/configuration'
+import { gatewayHttps, validAccessProtocol } from '@harness-engineering-platform/hep-business-control/gateway-https'
+import { prepareGatewayHttps } from '@harness-engineering-platform/hep-business-control/gateway-https-control'
 import { instanceModelSelection } from '@harness-engineering-platform/hep-context/business-default'
 import { instanceStateRoot } from '@harness-engineering-platform/hep-context/paths'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
@@ -183,7 +185,7 @@ function selectedLaunchSource(assetRoot: string, request: InstanceActionRequest,
   return { manifest, requestedSource, sourceSwitchFrom, runtime }
 }
 
-type RecordedBusiness = { launch_config_file?: unknown; config_file?: unknown; access_mode?: string; identity_mode?: string }
+type RecordedBusiness = { launch_config_file?: unknown; config_file?: unknown; access_mode?: string; identity_mode?: string; access_protocol?: unknown }
 
 function recordedLaunchModes(manifest: Record<string, unknown> | undefined | null, registered?: Record<string, unknown>, recorded?: RecordedBusiness) {
   if (!manifest) return { accessMode: 'anonymous', identityMode: 'development' } as const
@@ -207,9 +209,12 @@ function launchAccessIdentity(request: InstanceActionRequest, manifest: Record<s
   const recordedModes = recordedLaunchModes(manifest, registered, recordedBusiness)
   const accessMode = request.access_mode ?? recordedModes.accessMode
   const identityMode = request.identity_mode ?? recordedModes.identityMode
+  const accessProtocol = request.access_protocol ?? registered?.accessProtocol ?? recordedBusiness?.access_protocol ?? 'http'
+  if (!validAccessProtocol(accessProtocol)) throw new Error('业务实例登记的访问协议无效')
+  if (accessProtocol === 'https-only' && !gatewayHttps(access?.gateway.https)) throw new Error('业务网关未配置固定 IP 和 HTTPS 签发方式')
   if (request.feedback_mode && identityMode !== 'development') throw new Error('评测反馈模式仅用于开发调试实例')
   if (businessControl && access?.enabled !== true && accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
-  return { accessMode, identityMode, registered }
+  return { accessMode, identityMode, accessProtocol, registered }
 }
 
 function launchProviderBindings(request: InstanceActionRequest, access: Awaited<ReturnType<typeof businessAccess>> | undefined, accessMode: string) {
@@ -229,12 +234,12 @@ async function launchGateway(assetRoot: string, request: InstanceActionRequest, 
   }
   const businessControl = manifest ? Boolean(manifest.business_control) : true
   const access = businessControl ? await businessAccess(assetRoot) : undefined
-  const { accessMode, identityMode, registered } = launchAccessIdentity(request, manifest, access, businessControl)
+  const { accessMode, identityMode, accessProtocol, registered } = launchAccessIdentity(request, manifest, access, businessControl)
   const { providerBindings, providerConfigSha256 } = launchProviderBindings(request, access, accessMode)
   const reloadStatus = (manifest?.asset_reload_attempt as { status?: string } | undefined)?.status
   const interruptedReload = reloadStatus === 'running' || reloadStatus === 'unknown'
   const registeredSourceDigest = interruptedReload && typeof registered?.sourceDigest === 'string' ? registered.sourceDigest : undefined
-  return { businessControl, accessMode, identityMode, providerBindings, providerConfigSha256, registeredSourceDigest }
+  return { businessControl, accessMode, identityMode, accessProtocol, providerBindings, providerConfigSha256, registeredSourceDigest }
 }
 
 function workspaceForUp(request: InstanceActionRequest, manifest: Record<string, unknown> | undefined | null,
@@ -259,13 +264,14 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   if (requireRecordedModel && manifest && !selectedModel && registeredDefault == null) {
     throw new Error('此实例未记录默认模型，请先明确选择模型并重新预览；本次未执行。')
   }
-  const { businessControl, accessMode, identityMode, providerBindings, providerConfigSha256, registeredSourceDigest } = await launchGateway(assetRoot, request, manifest)
+  const { businessControl, accessMode, identityMode, accessProtocol, providerBindings, providerConfigSha256, registeredSourceDigest } = await launchGateway(assetRoot, request, manifest)
   return {
     ...request, manifest, source_switch_from: sourceSwitchFrom,
     ...workspaceForUp(request, manifest, runtime, businessControl),
     business_control: businessControl,
     ...(businessControl ? {
       access_mode: accessMode,
+      access_protocol: accessProtocol,
       identity_mode: identityMode,
       ...(providerBindings !== undefined ? { provider_bindings: providerBindings } : {}),
       ...(registeredSourceDigest !== undefined ? { registered_source_digest: registeredSourceDigest } : {}),
@@ -279,7 +285,7 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
 
 function appendCreateGatewayArgs(args: string[], request: InstanceActionRequest) {
   if (request.business_control && request.operation === 'create') {
-    args.push('--business-access-mode', request.access_mode!, '--business-identity-mode', request.identity_mode!)
+    args.push('--business-access-mode', request.access_mode!, '--business-access-protocol', request.access_protocol!, '--business-identity-mode', request.identity_mode!)
     if (request.provider_bindings) args.push('--business-provider-bindings', JSON.stringify(request.provider_bindings))
     if (request.expected_provider_config_sha256) args.push('--expected-provider-config-sha256', request.expected_provider_config_sha256)
     if (request.feedback_mode) args.push('--feedback-mode')
@@ -346,7 +352,7 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
     const plan = JSON.parse(projected.result.stdout)
     return { operation: request.operation, name, plan, retention: retention(request.operation),
       workspace_capability: observedWorkspace(plan) ?? prepared.workspace_capability,
-      ...(prepared.business_control ? { access_mode: prepared.access_mode, identity_mode: prepared.identity_mode } : {}),
+      ...(prepared.business_control ? { access_mode: prepared.access_mode, access_protocol: prepared.access_protocol, identity_mode: prepared.identity_mode } : {}),
       ...(prepared.provider_config_sha256 ? { provider_config_sha256: prepared.provider_config_sha256 } : {}),
       model_selection: projected.model_selection, model_policy_hash: projected.model_policy_hash }
   }
@@ -456,7 +462,9 @@ async function inspectGatewayBeforeLaunch(assetRoot: string, request: InstanceAc
   }
   await preflightGatewayRegistration(assetRoot, { agentId, instanceId: name, sourceId: source,
     sourceDigest: request.expected_source_digest,
-    accessMode: prepared.access_mode, identityMode: prepared.identity_mode, providerBindings: prepared.provider_bindings }, false, previousSourceDigest)
+    accessMode: prepared.access_mode, accessProtocol: prepared.access_protocol, identityMode: prepared.identity_mode,
+    providerBindings: prepared.provider_bindings }, false, previousSourceDigest)
+  if (prepared.access_protocol === 'https-only') await prepareGatewayHttps(assetRoot, (await businessAccess(assetRoot)).gateway.https, signal)
 }
 
 async function verifyGatewayAfterLaunch(assetRoot: string, request: InstanceActionRequest, source: string, agentId: string, workspace: WorkspaceCapability | undefined) {
@@ -469,8 +477,8 @@ async function verifyGatewayAfterLaunch(assetRoot: string, request: InstanceActi
       || !sourceDigest || sourceDigest !== request.expected_source_digest) {
       throw new Error('受控实例启动后来源登记与预览不一致')
     }
-    await businessGatewayEntry(assetRoot, agentId, name)
-    return observedWorkspace(manifest) ?? workspace
+    const access_url = await businessGatewayEntry(assetRoot, agentId, name)
+    return { workspace: observedWorkspace(manifest) ?? workspace, access_url }
   } catch (error) {
     try { await runDsh(assetRoot, ['stop', name]) }
     catch { throw new Error(`实例已启动但网关登记失败，回退状态未知；请刷新实例与网关配置。${(error as Error).message}`) }
@@ -493,9 +501,10 @@ async function executeLaunch(assetRoot: string, request: InstanceActionRequest, 
     modelPolicy, prepared.model_selection, request.expected_model_policy_hash, registeredModelSnapshot(prepared.manifest))
   const output = parseCommandOutput(projected.result.stdout, projected.result.stderr)
   const observed = observedWorkspace(output.value)
-  const workspace = prepared.business_control ? await verifyGatewayAfterLaunch(assetRoot, request, source, agentId, observed) : observed
+  const verified = prepared.business_control ? await verifyGatewayAfterLaunch(assetRoot, request, source, agentId, observed) : undefined
   return { name, operation: request.operation, ok: true, requested_source_id: source,
-    value: { ...output, workspace_capability: workspace ?? prepared.workspace_capability } }
+    ...(verified ? { access_url: verified.access_url } : {}),
+    value: { ...output, workspace_capability: verified?.workspace ?? observed ?? prepared.workspace_capability } }
 }
 
 async function dispatchMutation(assetRoot: string, request: InstanceActionRequest, name: string, signal?: AbortSignal, modelPolicy?: ModelPolicyProvider): Promise<InstanceActionReceipt> {

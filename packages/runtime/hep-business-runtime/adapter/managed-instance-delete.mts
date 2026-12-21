@@ -33,7 +33,8 @@ function gatewayIdentity(state: State) {
   if ([agentId, sourceId, sourceDigest].some(value => typeof value !== 'string' || !value)) {
     throw new Error('受控实例来源登记不完整，拒绝删除；请先核对实例与网关配置')
   }
-  return { agentId, instanceId: state.target.name, sourceId, sourceDigest, accessMode: control.access_mode, identityMode: control.identity_mode }
+  return { agentId, instanceId: state.target.name, sourceId, sourceDigest, accessMode: control.access_mode,
+    identityMode: control.identity_mode, accessProtocol: control.access_protocol }
 }
 
 function setupStage(evaluation: boolean, phase: string) {

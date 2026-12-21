@@ -187,7 +187,8 @@
         "mcp/docs": "MCP 文档",
         "mcp/tests": "MCP 合同测试",
         "mcp/node_modules": "数据仓 MCP 包管理器",
-        ".hep/state/credentials": "平台账号及本机凭据"
+        ".hep/state/credentials": "平台账号及本机凭据",
+        ".hep/state/gateway-tls/acme": "Certbot 账号与证书签发状态"
       },
       "directories": [
         ".hep/state/artifacts/host-plugin-profiles/<plugin-profile-id>/archives",
@@ -207,7 +208,9 @@
         ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
-        ".hep/state/platform-service/operation.lock"
+        ".hep/state/platform-service/operation.lock",
+        ".hep/state/platform-service/tls-control",
+        ".hep/state/gateway-tls"
       ],
       "strictFiles": [
         ".hep/state/artifacts/host-plugin-profiles",
@@ -233,7 +236,9 @@
         ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
-        ".hep/state/platform-service/operation.lock"
+        ".hep/state/platform-service/operation.lock",
+        ".hep/state/platform-service/tls-control",
+        ".hep/state/gateway-tls"
       ],
       "files": [
         "mcp/compositions/README.md",
@@ -265,8 +270,13 @@
         ".hep/state/platform-service/business-control.observations.json",
         ".hep/state/platform-service/business-control.reports.json",
         ".hep/state/platform-service/public/entry.json",
-        ".hep/state/platform-service/operation.lock/owner.json"
+        ".hep/state/platform-service/operation.lock/owner.json",
+        ".hep/state/gateway-tls/internal-ca.json",
+        ".hep/state/gateway-tls/ca.crt",
+        ".hep/state/gateway-tls/certificate.json",
+        ".hep/state/gateway-tls/status.json"
       ],
+      "sockets": [".hep/state/platform-service/tls-control/prepare.sock"],
       "requiredChildren": {
         ".hep/state/artifacts/host-plugin-profiles/<plugin-profile-id>": ["archives", "node_modules"],
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>": ["archives", "node_modules"]

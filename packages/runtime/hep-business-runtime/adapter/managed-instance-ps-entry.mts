@@ -93,6 +93,7 @@ export function managedInstancePsEntry(target: string, root: string, manifest: M
     agent_id: manifest.agent_id ?? null, model_policy: manifest.model_policy ?? null,
     target_preset: manifest.target_preset ?? null, session_preset: manifest.session_preset ?? null,
     profile: Object.hasOwn(manifest, 'profile') ? manifest.profile : 'web', business_gateway: business,
+    ...(business ? { access_protocol: manifest.business_control.access_protocol ?? 'http' } : {}),
     ...(sdkBinding ? { sdk_provider_binding: sdkBinding,
       provider_rebind_available: sdkRebindTerminalStates.has(manifest.status) && ['absent', 'stopped', 'failed'].includes(state)
         && sdkOperationSettled(root, manifest) } : {}),
