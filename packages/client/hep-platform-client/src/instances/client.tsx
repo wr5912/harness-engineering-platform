@@ -333,7 +333,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const [actionDialog, setActionDialog] = useState<Operation | null>(null)
   const [deleteInBackground, setDeleteInBackground] = useState(false)
   const canBackgroundDelete = actionDialog === 'delete' && (actionPhase === 'execute' || actionPhase === 'readback')
-  const [creating, setCreating] = useState(false)
+  const [creationAccessMode, setCreationAccessMode] = useState<'anonymous' | 'authenticated' | null>(null)
   const [sdkOpen, setSdkOpen] = useState(false)
   const [sdkTarget, setSdkTarget] = useState<{ source: string; agentId: string; label: string; initialInstance?: string; tab: 'debug' | 'guide'; initialEnrollment?: boolean } | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
@@ -344,7 +344,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const actionOpener = useRef<HTMLElement | null>(null)
   const createOpener = useRef<HTMLElement | null>(null)
   const runtimeImageOpener = useRef<HTMLElement | null>(null)
-  const [form, setForm] = useState<{ name: string; source: string; port: string; access_mode: 'authenticated' | 'anonymous'; identity_mode: 'development' | 'published'; feedback_mode: boolean; provider_bindings: Partial<Record<ProviderKind, string | null>> }>({ name: '', source: '', port: '', access_mode: 'anonymous', identity_mode: 'development', feedback_mode: false, provider_bindings: {} })
+  const [form, setForm] = useState<{ name: string; source: string; port: string; identity_mode: 'development' | 'published'; feedback_mode: boolean; provider_bindings: Partial<Record<ProviderKind, string | null>> }>({ name: '', source: '', port: '', identity_mode: 'development', feedback_mode: false, provider_bindings: {} })
   const [businessGatewayAvailable, setBusinessGatewayAvailable] = useState(false)
   const [sources, setSources] = useState<SourceOption[]>([])
   const [agents, setAgents] = useState<AgentOption[]>([])
@@ -444,7 +444,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const canOpenSdk = Boolean(chosenSource?.selectable && form.name && sourcesLoaded && !busy)
   function openNewSdk(enroll = false) {
     if (!chosenSource) return
-    setCreating(false)
+    setCreationAccessMode(null)
     openSdk({ name: form.name, source_id: enroll ? enrollmentSource : form.source, agent_id: chosenSource.agent_id }, 'debug', enroll)
   }
   const currentSourceRun = sourceRun?.source === form.source && sourceRun.sourceRef === chosenSource?.source_ref ? sourceRun : null
@@ -749,7 +749,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     lastTargetPage.current = target?.page
     if (target?.page !== 'instances' || target.instance_name || !target.source_id || (!entering && target.source_id === lastPreselectedSource.current)) return
     lastPreselectedSource.current = target.source_id
-    setCreating(true)
+    setCreationAccessMode('anonymous')
     setForm(current => ({ ...current, source: target.source_id! }))
     setSelectedAgent(target.agent_id || sourceById.get(target.source_id)?.agent_id || '')
     setCreateModelDraft(undefined)
@@ -807,14 +807,14 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   useEffect(() => {
     const element = createDialog.current
     if (!element) return
-    const show = creating && !actionDialog && !runtimeImageOpen && active && instanceView === 'managed'
+    const show = creationAccessMode && !actionDialog && !runtimeImageOpen && active && instanceView === 'managed'
     if (show && !element.open) element.showModal()
     if (!show && element.open) element.close()
-    if (!creating && !actionDialog) {
+    if (!creationAccessMode && !actionDialog) {
       createOpener.current?.focus?.({ preventScroll: true })
       createOpener.current = null
     }
-  }, [creating, actionDialog, runtimeImageOpen, active, instanceView])
+  }, [creationAccessMode, actionDialog, runtimeImageOpen, active, instanceView])
   useEffect(() => {
     const element = runtimeImageDialog.current
     if (!element) return
@@ -830,7 +830,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     if ((!runtimeImageOpen || unavailable) && element.open) element.close()
     if (!runtimeImageOpen && !unavailable) {
       const opener = runtimeImageOpener.current
-      if (opener?.isConnected === false && creating) createNameInput.current?.focus({ preventScroll: true })
+      if (opener?.isConnected === false && creationAccessMode) createNameInput.current?.focus({ preventScroll: true })
       else opener?.focus({ preventScroll: true })
       runtimeImageOpener.current = null
     }
@@ -865,14 +865,14 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
 
   function createRequest(): ActionRequest {
     const providers = Object.fromEntries(Object.entries(form.provider_bindings).filter(([kind, value]) =>
-      value && (form.access_mode === 'authenticated' || (kind !== 'authentication' && kind !== 'identityTrust'))))
+      value && (creationAccessMode === 'authenticated' || (kind !== 'authentication' && kind !== 'identityTrust'))))
     return {
       operation: 'create',
       name: form.name,
       source: form.source,
       port: form.port ? Number(form.port) : undefined,
       business_control: true,
-      access_mode: form.access_mode,
+      access_mode: creationAccessMode ?? 'anonymous',
       identity_mode: form.identity_mode,
       ...(form.identity_mode === 'development' && form.feedback_mode ? { feedback_mode: true } : {}),
       ...(Object.keys(providers).length ? { provider_bindings: providers } : {}),
@@ -1091,7 +1091,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       const checking = all.map(item => item.status === 'success' ? { ...item, registration: { status: 'checking' as const } } : item)
       setReceipts(checking)
       setPending(null)
-      if (pending.operation === 'create' && all.some(item => item.status === 'success')) setCreating(false)
+      if (pending.operation === 'create' && all.some(item => item.status === 'success')) setCreationAccessMode(null)
       setActionPhase('readback')
       const observed = await refresh({ afterMutation: true })
       const checked = checkRegistrations(checking, observed)
@@ -1373,9 +1373,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       </section>}
 
 
-      <dialog ref={createDialog} id="instance-create" aria-labelledby="instance-create-title" className="instance-dialog instance-create-dialog" onCancel={event => { event.preventDefault(); setCreating(false) }}>
-        {creating && !actionDialog && <>
-        <header className="instance-dialog-heading instance-create-heading"><h2 id="instance-create-title">创建业务实例</h2><button type="button" onClick={() => setCreating(false)} className="instance-dialog-close" aria-label="关闭创建实例">×</button></header>
+      <dialog ref={createDialog} id="instance-create" aria-labelledby="instance-create-title" className="instance-dialog instance-create-dialog" onCancel={event => { event.preventDefault(); setCreationAccessMode(null) }}>
+        {creationAccessMode && !actionDialog && <>
+        <header className="instance-dialog-heading instance-create-heading"><h2 id="instance-create-title">创建业务实例</h2><button type="button" onClick={() => setCreationAccessMode(null)} className="instance-dialog-close" aria-label="关闭创建实例">×</button></header>
         <div className="instance-dialog-content instance-create-content">
         <div className="instance-source-picker" aria-label="选择实例来源">
           {sourceError && <p role="alert" className="instance-error">来源读取失败：{sourceError}{sourcesLoaded && ' 当前显示上次读取结果，预览会核对实际可用来源。'} <button type="button" className="instance-button" disabled={sourceLoading} onClick={() => { background('instances/client/loadSources', loadSources) }}>重新读取来源</button></p>}
@@ -1395,7 +1395,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <label className="instance-field">实例阶段<select aria-label="实例阶段" value={form.identity_mode} onChange={event => updateForm({ ...form, identity_mode: event.target.value as 'development' | 'published' })} className="instance-field-input">
           <option value="development">开发调试 · 不要求发布身份签名</option><option value="published">对外服务 · 验证智能体身份签名</option>
         </select></label>
-        <label className="instance-field">访问方式<select aria-label="访问方式" value={form.access_mode} onChange={event => updateForm({ ...form, access_mode: event.target.value as 'authenticated' | 'anonymous' })} className="instance-field-input">
+        <label className="instance-field">访问方式<select aria-label="访问方式" value={creationAccessMode} onChange={event => { setCreationAccessMode(event.target.value as typeof creationAccessMode); setPreviews([]); setPending(null) }} className="instance-field-input">
           <option value="authenticated">经过网关，需要登录</option><option value="anonymous">经过网关，无需认证（共享数据和会话）</option>
         </select><span className="instance-field-hint">无需登录时，所有访问者共享此实例的历史会话、任务与工作区数据。风险评估和访问控制按实例所选服务执行。</span></label>
         <div className="instance-create-model" aria-label="设置新实例默认模型">
@@ -1412,7 +1412,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           {providerKinds.map(kind => {
             const options = providerRegistrations.filter(item => item.kind === kind)
             const login = kind === 'authentication' || kind === 'identityTrust'
-            if (login && form.access_mode === 'anonymous') return null
+            if (login && creationAccessMode === 'anonymous') return null
             return <label className="instance-field" key={kind}>{providerKindLabels[kind]}<select aria-label={providerKindLabels[kind]} value={form.provider_bindings[kind] ?? ''} onChange={event => updateForm({ ...form, provider_bindings: { ...form.provider_bindings, [kind]: event.target.value || undefined } })}>
               <option value="">{login ? '使用网关默认' : '不绑定'}</option>{options.map(item => <option key={item.id} value={item.id} disabled={item.available === false}>{item.name || item.id}{item.available === false ? ' · 实现未装载' : item.providerPluginId ? ' · ' + item.providerPluginId + '@' + item.version : ''}{item.providerMode ? ` · ${item.providerMode === 'local' ? '内置' : 'HTTP'}` : ''}{item.description ? ` · ${item.description}` : ''}</option>)}
             </select>{!options.length && <span className="instance-field-hint">网关尚未登记此类服务。</span>}</label>
@@ -1420,7 +1420,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </div></details>
         </>}
         </div>
-        <footer className="instance-dialog-actions"><button type="button" onClick={() => setCreating(false)} className="instance-button">取消</button>{chosenSource?.profile === 'sdk' ? <>
+        <footer className="instance-dialog-actions"><button type="button" onClick={() => setCreationAccessMode(null)} className="instance-button">取消</button>{chosenSource?.profile === 'sdk' ? <>
           <button type="button" className={enrollmentSource ? 'instance-button' : 'harness-primary'} disabled={!canOpenSdk} onClick={() => openNewSdk()}>前往 SDK 调试</button>
           {enrollmentSource && <button type="button" className="harness-primary" disabled={!canOpenSdk} onClick={() => openNewSdk(true)}>登记受控 SDK 实例</button>}
         </> : <button type="button" className="harness-primary" disabled={busy || runtimeImageMissing || !businessGatewayAvailable || !form.name || !form.source || Boolean(sourceFieldError) || !sourcesLoaded || modelLoading || Boolean(createModelIssue)} onClick={() => prepare('create', [])}>查看创建预览</button>}</footer>
@@ -1459,9 +1459,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <label className="instance-filter-field">资产生效<select aria-label="资产生效筛选" value={assetFilter} onChange={event => setAssetFilter(event.target.value)} className="instance-field-input"><option value="all">全部资产状态</option>{Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <button type="button" className="instance-clear-filter" onClick={() => { setQuery(''); setFilter('existing'); setSourceFilter(''); setAssetFilter('all'); onNavigate?.({ page: 'instances' }) }}>清除筛选</button>
           <div className="instance-toolbar-actions"><button type="button" onClick={() => { background('instances/client/manual-refresh', refresh) }} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
-        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={creating} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh({ quiet: true })); background('instances/client/loadModels', loadModels); background('instances/client/loadSources', loadSources); setCreating(true) }}>新建实例</button></div>
+        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={Boolean(creationAccessMode)} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh({ quiet: true })); background('instances/client/loadModels', loadModels); background('instances/client/loadSources', loadSources); setCreationAccessMode('anonymous') }}>新建实例</button></div>
         </div>
-        {!creating && missingRuntimeImageNotice}
+        {!creationAccessMode && missingRuntimeImageNotice}
         {listLoaded && <div className="instance-state-overview" aria-busy={loading}><DistributionChart title="实例状态分布" description={`${refreshError ? '上次观察；当前状态待核对。' : ''}当前搜索、来源与资产筛选下共 ${scopedInstances.length} 项登记；状态仅筛选下方列表。`} variant="bars" totalLabel="项登记" emptyText="当前搜索、来源与资产筛选范围没有实例登记。"
           segments={stateSegments} selectedKey={filter} onSelect={key => setFilter(current => current === key ? 'all' : key)} /></div>}
         <div className="instance-filter-summary"><span>{lastListAt ? `${refreshError ? '上次成功观察' : '观察于'} ${lastListAt}${refreshError ? ' · 当前状态待核对' : ''}` : loading ? '' : '实例状态尚未读取'}</span></div>
@@ -1759,7 +1759,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </section> : null}
         </div>
         <footer className="instance-dialog-actions">
-          <button type="button" disabled={actionDialogLocked && !canBackgroundDelete} onClick={dismissAction} className="instance-button">{canBackgroundDelete ? '转到后台' : actionDialog === 'create' && creating ? '返回修改' : pending?.operation === 'stop' ? '保持运行' : pending ? '取消' : '关闭'}</button>
+          <button type="button" disabled={actionDialogLocked && !canBackgroundDelete} onClick={dismissAction} className="instance-button">{canBackgroundDelete ? '转到后台' : actionDialog === 'create' && creationAccessMode ? '返回修改' : pending?.operation === 'stop' ? '保持运行' : pending ? '取消' : '关闭'}</button>
           {previews.length && pending ? <button type="button" onClick={execute} disabled={busy} className={pending.operation === 'stop' ? 'instance-danger-button' : 'harness-primary'}>{pending.items.length === 1 && pending.operation === 'create' ? '确认创建' : pending.items.length === 1 && pending.operation === 'stop' ? '确认停止' : `确认${labels[pending.operation]} ${pending.items.length} 项`}</button> : null}
         </footer>
         </>}

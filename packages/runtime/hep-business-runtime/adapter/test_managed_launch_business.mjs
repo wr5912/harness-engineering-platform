@@ -156,8 +156,12 @@ test('公开业务预览关闭直连开关，原生调度和回环网络实际�
   assert.equal(plan.network, 'private bridge (host port 127.0.0.1 only)')
   assert.equal(plan.lan_access, false)
   assert.equal(plan.unsafe_no_auth, false)
+  assert.equal(plan.business_control.access_mode, 'anonymous')
   assert.equal(plan.skip_testing_notice, true)
   assert.equal(plan.business_control.scheduling_supported, true)
+  const authenticated = f.call([...business, '--business-identity-mode', 'published', '--business-access-mode', 'authenticated'])
+  assert.equal(authenticated.status, 0, authenticated.stderr)
+  assert.equal(JSON.parse(authenticated.stdout).business_control.access_mode, 'authenticated')
   for (const option of ['--unsafe-no-auth', '--lan-access', '--migrate-home']) {
     const refused = f.call([...business, option])
     assert.equal(refused.status, 1, refused.stderr)
@@ -281,7 +285,7 @@ test('业务预览恢复停止记录的模式、空绑定及原有 Session，不
 
 test('已有来源与 HOME 只按同一身份和发布模式复用，固定 Runtime 摘要不随插件变化', t => {
   const f = fixture(t), { dataRoot } = f.plan
-  const initial = f.preview()
+  const initial = f.preview({ accessMode: 'authenticated' })
   const pinned = bindRuntimeBundle(dataRoot, f.config.pluginRoot, { control: true, feedback: false, mcp: true },
     undefined, true, initial.expected_runtime_bundle)
   const recorded = { identity_mode: 'published', access_mode: 'authenticated', source_digest: initial.source_digest,
@@ -330,8 +334,9 @@ test('私有预览进程只输出安全类别和登记字段，不回显启动�
   assert.equal(result.status, 0, result.stderr)
   const receipt = JSON.parse(result.stdout)
   assert.match(receipt.source_digest, /^sha256:/)
+  assert.equal(receipt.access_mode, 'anonymous')
   assert.ok(!JSON.stringify(receipt).includes(f.config.sharedSecretFile))
-  const established = run({ ...f.plan, previewRuntimeBundle: true, runtimeSettings: join(f.home, 'profiles/web/cordis.patch.yml') },
+  const established = run({ ...f.plan, accessMode: 'anonymous', previewRuntimeBundle: true, runtimeSettings: join(f.home, 'profiles/web/cordis.patch.yml') },
     [new URL('./business.ts', import.meta.url).pathname, f.file])
   assert.equal(established.status, 0, established.stderr)
   const legacyReceipt = JSON.parse(established.stdout)

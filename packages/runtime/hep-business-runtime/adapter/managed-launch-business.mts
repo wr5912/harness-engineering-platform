@@ -50,9 +50,11 @@ function previewInput(input: ManagedBusinessLaunch, home: string, runtimeBundle:
   const startupModes = recorded && (Object.hasOwn(recorded, 'access_mode') || Object.hasOwn(recorded, 'identity_mode'))
     ? { access_mode: recorded.access_mode, identity_mode: recorded.identity_mode } : undefined
   const providerBindings = recorded && Object.hasOwn(recorded, 'provider_bindings') ? recorded.provider_bindings : input.providerBindings
+  const freshHome = !recorded && !lstatSync(home, { throwIfNoEntry: false })
   return { name, agentId, feedbackMode, profileManifest: input.profileManifest === undefined ? defaultProfile : input.profileManifest,
     runtimeSettings: join(home, 'profiles/web/cordis.patch.yml'), profileSeed: input.profileSeed, sourcePaths,
     ...(runtimeBundle ? { runtimeBundle } : {}), ...(identityMode ? { identityMode } : {}), ...(accessMode ? { accessMode } : {}),
+    ...(freshHome ? { defaultAccessMode: 'anonymous' } : {}),
     ...(startupModes ? { startupModes } : {}), ...(providerBindings != null ? { providerBindings } : {}),
     ...(providerDigest ? { expectedProviderConfigSha256: providerDigest } : {}),
     ...(sourceCandidate ? { sourceCandidate, sourceRef, sourcePath } : {}) }

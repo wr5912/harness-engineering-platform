@@ -159,6 +159,7 @@ export interface BusinessRenderInput {
 interface BusinessTarget {
   runtimeBundle?: string
   agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
+  defaultAccessMode?: 'anonymous'
   startupModes?: { identity_mode?: 'development' | 'published'; access_mode?: 'anonymous' | 'authenticated' }
 }
 
@@ -289,7 +290,7 @@ function businessLaunchModes(access: any, target?: Partial<BusinessTarget>) {
   if ([previous?.accessMode, target?.accessMode].some(mode => mode !== undefined && !accessModes.has(mode))
     || previous && target?.accessMode && previous.accessMode !== target.accessMode) throw new Error('业务实例访问方式无效')
   const identityMode = previous?.identityMode ?? target?.identityMode ?? 'published'
-  const accessMode = previous?.accessMode ?? target?.accessMode ?? 'authenticated'
+  const accessMode = previous?.accessMode ?? target?.accessMode ?? target?.defaultAccessMode ?? 'authenticated'
   const providerBindings: InstanceProviderBindings | undefined = target?.providerBindings ?? selected?.providerBindings
   const providerDigest = providerBindings && businessProviderBindingDigest(providerBindings, access.gateway?.providerRegistrations)
   if (target?.expectedProviderConfigSha256 && target.expectedProviderConfigSha256 !== providerDigest) throw new Error('提供方绑定或配置与预览不一致，请重新预览；本次未执行')

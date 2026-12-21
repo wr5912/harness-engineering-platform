@@ -662,6 +662,30 @@ test('实时刷新后的显式取消仍关闭预览，不执行实例操作', as
   assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
+test('从实例页或智能体重新发起创建时，访问方式默认无需登录', async () => {
+  const ui = page()
+  const accessMode = () => ui.nodes().find(node => node.type === 'select' && node.props['aria-label'] === '访问方式')
+  const cancelAuthenticatedCreation = () => {
+    accessMode().props.onChange({ target: { value: 'authenticated' } })
+    ui.render()
+    assert.equal(accessMode().props.value, 'authenticated')
+    ui.button('取消').props.onClick()
+    ui.render()
+    assert.equal(accessMode(), undefined)
+  }
+  await ui.settle()
+  openCreate(ui)
+  ui.render()
+  assert.equal(accessMode().props.value, 'anonymous')
+  cancelAuthenticatedCreation()
+  openCreate(ui)
+  ui.render()
+  assert.equal(accessMode().props.value, 'anonymous')
+  cancelAuthenticatedCreation()
+  ui.setTarget({ page: 'instances', agent_id: 'basic-agent', source_id: 'experiment:EXP-basic-001' })
+  assert.equal(accessMode().props.value, 'anonymous')
+})
+
 test('创建弹窗填写后只请求预览，返回修改与关闭均不创建实例', async () => {
   const ui = page()
   const input = label => ui.nodes().find(node => (node.type === 'input' || node.props.role === 'combobox') && node.props['aria-label'] === label)
