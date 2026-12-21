@@ -115,7 +115,8 @@ export async function discoverDocker(location: InstallationLocation): Promise<Do
   const networks = inspect<Network>('network', scopedIds('network', location.workspaceId, [...legacyProjects]),
     '{"id":{{json .Id}},"name":{{json .Name}},"driver":{{json .Driver}},"labels":{{json .Labels}},"endpoints":{{json .Containers}}}').filter(resource => belongs(resource.labels))
   assertExclusiveDockerResources(owned, volumes, networks)
-  const image = owned[0]?.image ?? readManifest(workspaceLocalPath(location.prefix, 'installation.json')).image?.id
+  const manifest = workspaceLocalPath(location.prefix, 'installation.json')
+  const image = owned[0]?.image ?? (lstatSync(manifest, { throwIfNoEntry: false }) ? readManifest(manifest).image?.id : undefined)
   return { image, containers: owned, volumes, networks, instances: runningInstances(owned, installations) }
 }
 
@@ -221,8 +222,8 @@ function mountsInstallation(container: Container, root: string) {
     && (containedBy(root, mount.Source) || containedBy(mount.Source, root))) ?? []
 }
 
-function assertReplaceableMounts(location: InstallationLocation, state: DockerState, container: Container, registered: boolean, stopped: boolean) {
-  const root = location.roots[0].path
+function assertReplaceableMounts(location: InstallationLocation, state: DockerState, container: Container, registered: boolean,
+  stopped: boolean, root: string) {
   const mounts = mountsInstallation(container, root)
   if (!mounts.length) return
   const parent = mounts.find(mount => !containedBy(root, mount.Source))
@@ -248,7 +249,7 @@ function inspectCurrentMounts() {
   }
 }
 
-export function assertRelocationMountOwnership(location: InstallationLocation, state: DockerState, stopped = false) {
+export function assertRelocationMountOwnership(location: InstallationLocation, state: DockerState, stopped = false, root = location.roots[0].path) {
   const ids = new Set(state.containers.map(item => item.id))
   const projects = new Set(state.containers.map(item => item.labels?.[projectLabel]).filter(Boolean))
   for (const container of inspectCurrentMounts()) {
@@ -256,7 +257,7 @@ export function assertRelocationMountOwnership(location: InstallationLocation, s
     if (!registered && projects.has(container.labels?.[projectLabel] ?? '')) {
       throw new Error(`Compose 项目包含未登记为本安装资源的容器 ${container.name}`)
     }
-    assertReplaceableMounts(location, state, container, registered, stopped)
+    assertReplaceableMounts(location, state, container, registered, stopped, root)
   }
 }
 
@@ -283,7 +284,8 @@ function retiredInstallationPath(source: InstallationLocation, target: Installat
   if (source.dataRoot !== target.dataRoot) return source.dataRoot
 }
 
-export async function verifyRelocatedDocker(source: InstallationLocation, target: InstallationLocation, before: DockerState, backup?: string) {
+export async function verifyRelocatedDocker(source: InstallationLocation, target: InstallationLocation, before: DockerState,
+  backup?: string, replacedRoot = source.roots[0].path) {
   const after = await discoverDocker(target)
   for (const instance of before.instances) {
     if (!after.instances.some(item => item.name === instance.name && item.profile === instance.profile && item.running === instance.running)) {
@@ -296,5 +298,5 @@ export async function verifyRelocatedDocker(source: InstallationLocation, target
       throw new Error(`切换后仍有业务容器绑定旧安装目录：${path}`)
     }
   }
-  for (const container of before.containers) verifyReplacementContainer(container, after.containers, source.roots[0].path)
+  for (const container of before.containers) verifyReplacementContainer(container, after.containers, replacedRoot)
 }

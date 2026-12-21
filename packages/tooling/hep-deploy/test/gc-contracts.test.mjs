@@ -7,6 +7,7 @@ import { withGcAudit } from '@harness-engineering-platform/hep-deploy/gc-audit'
 import { mentions, postgresRunReferences, releaseLocks, runReferences, runtimeSelections } from '@harness-engineering-platform/hep-deploy/gc-references'
 import { postgresRunReferences as persistedRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
 import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
+import { inspectStorageReferences } from '../../../host/hep-context/contracts/temporary-gc.ts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-gc-contracts-'))
@@ -23,6 +24,28 @@ function write(path, value) {
 function receiptRows(path) {
   return readFileSync(path, 'utf8').trimEnd().split('\n').map(row => JSON.parse(row))
 }
+
+test('卷退出后重读完整挂载清单，保留现行卷的宿主绑定', t => {
+  const { controlRoot } = fixture(t)
+  const device = join(controlRoot, '.tmp/work/live-device')
+  const source = join(controlRoot, '.tmp/work/live-source')
+  mkdirSync(device, { recursive: true })
+  mkdirSync(source, { recursive: true })
+  let scans = 0
+  const references = inspectStorageReferences(controlRoot, 'workspace', { docker(args) {
+    if (args[0] === 'ps') return ++scans === 1 ? 'retired' : 'current'
+    if (args[0] === 'inspect') return JSON.stringify([
+      { Type: 'bind', Source: source }, { Type: 'volume', Name: scans === 1 ? 'retired-volume' : 'current-volume' },
+    ])
+    assert.equal(args[0], 'volume')
+    if (scans === 1) throw Object.assign(new Error('卷已退出'), { stderr: 'Error response from daemon: get retired-volume: no such volume' })
+    return JSON.stringify({ device, o: 'bind' })
+  } })
+  assert.equal(scans, 2)
+  assert.equal(references.docker(source), true)
+  assert.equal(references.fixedDocker(source), false)
+  assert.equal(references.fixedDocker(device), true)
+})
 
 test('文件回执先登记清理候选，再记录实际结果和私有权限', async t => {
   const roots = fixture(t), scope = 'workspace-fixture:control-files', candidates = [{ path: 'fixture.json' }]

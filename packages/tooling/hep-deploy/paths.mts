@@ -108,26 +108,31 @@ function visitConfigPaths(file: string, source: string, roots: string[], replace
   return updated + source.slice(offset)
 }
 
-export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[], include: (path: string) => boolean = () => true): RewriteReport {
+export function planKnownPathRewrites(dataRoot: string, mappings: PathMapping[], include: (path: string) => boolean = () => true,
+  read = (file: string) => readFileSync(file, 'utf8')) {
   const normalized = mappings.map(normalizeMapping).sort((a, b) => b.from.length - a.from.length)
   const replacements = new Map<string, string>()
   for (const mapping of normalized) {
     if (replacements.has(mapping.from) && replacements.get(mapping.from) !== mapping.to) throw new Error('同一路径不能映射到不同目标')
     replacements.set(mapping.from, mapping.to)
   }
-  const report: RewriteReport = { changed: [], oldReferences: [] }
-  if (!replacements.size) return report
-  const entries = new Map<string, string>()
+  if (!replacements.size) return []
   const roots = [...replacements.keys()]
-  for (const file of knownPathFiles(dataRoot).filter(include)) {
-    const original = readFileSync(file, 'utf8')
-    const updated = visitConfigPaths(file, original, roots, root => replacements.get(root)!)
-    if (updated !== original) entries.set(file, updated)
-  }
-  for (const [file, updated] of entries) {
-    writeFileSync(file, updated, { encoding: 'utf8', mode: 0o600 })
+  return knownPathFiles(dataRoot).filter(include).flatMap(file => {
+    const before = read(file)
+    const after = visitConfigPaths(file, before, roots, root => replacements.get(root)!)
+    return after === before ? [] : [{ file, before, after }]
+  })
+}
+
+export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[], include: (path: string) => boolean = () => true): RewriteReport {
+  const report: RewriteReport = { changed: [], oldReferences: [] }
+  if (!mappings.length) return report
+  for (const { file, after } of planKnownPathRewrites(dataRoot, mappings, include)) {
+    writeFileSync(file, after, { encoding: 'utf8', mode: 0o600 })
     report.changed.push(file)
   }
+  const normalized = mappings.map(normalizeMapping)
   report.oldReferences = scanKnownOldPaths(dataRoot, normalized.filter(mapping => mapping.from !== mapping.to).map(mapping => mapping.from), normalized.map(mapping => mapping.to), include)
   return report
 }

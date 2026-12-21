@@ -454,7 +454,7 @@ async function relocateInstallationCommand(options: Options, _command: string) {
   if (flag(options, 'workspace')) {
     if (ssh || fromDataRoot || text(options, 'data-root')) throw new Error('--workspace 使用目录合同推导新旧根，仅支持本机迁移')
     const { relocateSourceWorkspace } = await import('./workspace-layout-relocation.mts')
-    const result = relocateSourceWorkspace({ prefix: prefix ?? REPO, dryRun: flag(options, 'dry-run'), resume: flag(options, 'resume') })
+    const result = await relocateSourceWorkspace({ prefix: prefix ?? REPO, dryRun: flag(options, 'dry-run'), resume: flag(options, 'resume') })
     console.log(JSON.stringify(result, null, 2))
     return result.status === 'blocked' ? 2 : 0
   }

@@ -9,7 +9,7 @@ export type RegisteredInstance = { id: string; payload: InstancePayload }
 export type InstanceStore = ReturnType<typeof createStore>
 export type InstanceScope = ReturnType<typeof workspaceIdentity>
 
-export function lockInstanceRoutes(db: InstanceStore, workspace: InstanceScope) {
+export function lockInstanceRoutes(db: InstanceStore, workspace: Pick<InstanceScope, 'id'>) {
   return sql`select pg_advisory_xact_lock(hashtextextended(${'hep:gateway-projection:' + workspace.id},0))`.execute(db)
 }
 

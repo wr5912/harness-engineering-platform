@@ -45,7 +45,7 @@ function discoverUnit(location: InstallationLocation): UnitState | undefined {
   }
 }
 
-function discoverLocator(location: InstallationLocation): HostState['locator'] {
+export function discoverLocator(location: InstallationLocation): HostState['locator'] {
   const path = workspaceLocator()
   if (existsSync(path) && lstatSync(path).isFile()) {
     const content = readFileSync(path, 'utf8'), value = JSON.parse(content)

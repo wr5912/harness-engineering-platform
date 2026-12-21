@@ -101,7 +101,7 @@ function canonicalMountSources(source: string, managedVolume = false) {
 
 function dockerMountSources(docker: DockerCommand) {
   const ids = docker('ps', '-aq').split('\n').filter(Boolean)
-  if (!ids.length) return []
+  if (!ids.length) return { mounts: [], fixed: [] }
   const rows = docker('inspect', '--format', '{{json .Mounts}}', ...ids).split('\n')
   if (rows.length !== ids.length) throw new Error('Docker 挂载清单缺少容器')
   const mounts = rows.flatMap(line => {
@@ -109,20 +109,28 @@ function dockerMountSources(docker: DockerCommand) {
     if (!Array.isArray(entries)) throw new Error('Docker 挂载清单格式无效')
     return entries
   })
-  const paths = mounts.flatMap(({ Type, Source }) => Source && isAbsolute(Source) ? canonicalMountSources(Source, Type === 'volume') : [])
+  const paths: string[] = []
+  const fixed: string[] = []
+  for (const { Type, Source } of mounts) {
+    if (!Source || !isAbsolute(Source)) continue
+    const aliases = canonicalMountSources(Source, Type === 'volume')
+    paths.push(...aliases)
+    if (Type !== 'bind' || aliases.some(alias => alias !== Source)) fixed.push(...aliases)
+  }
   const names = [...new Set(mounts.filter(mount => mount.Type === 'volume').map(mount => mount.Name ?? ''))]
-  if (!names.length) return paths
+  if (!names.length) return { mounts: paths, fixed }
   if (names.some(name => !/^[a-z0-9][a-z0-9_.-]*$/iu.test(name))) throw new Error('Docker 卷名称无效')
   const volumes = docker('volume', 'inspect', '--format', '{{json .Options}}', ...names).split('\n')
   if (volumes.length !== names.length) throw new Error('Docker 挂载卷定义不完整')
-  return paths.concat(volumes.flatMap(line => {
+  const devices = volumes.flatMap(line => {
     const options = JSON.parse(line)
     if (typeof options?.device === 'string' && isAbsolute(options.device)) return canonicalMountSources(options.device)
     if (typeof options?.o === 'string' && /(?:^|,)(?:bind|rbind)(?:,|$)/u.test(options.o)) {
       throw new Error('Docker 本地绑定卷缺少可核对的设备路径')
     }
     return []
-  }))
+  })
+  return { mounts: paths.concat(devices), fixed: fixed.concat(devices) }
 }
 
 function recordProcessPaths(processRoot: string, occupied: string[], includeExecutable: boolean) {
@@ -166,26 +174,40 @@ function inspectDocker(args: string[]) {
 }
 
 function checkedDockerMounts(allowMissingDocker: boolean, docker: (args: string[]) => string) {
-  try { return dockerMountSources((...args) => docker(args).trim()) }
-  catch (error) {
-    if (allowMissingDocker && errorCode(error) === 'ENOENT') return []
-    throw new Error('无法核实 Docker 挂载', { cause: error })
+  for (let attempt = 1; ; attempt++) {
+    try { return dockerMountSources((...args) => docker(args).trim()) }
+    catch (error) {
+      if (allowMissingDocker && errorCode(error) === 'ENOENT') return { mounts: [], fixed: [] }
+      const diagnostic = (error as { stderr?: string | Buffer }).stderr?.toString() ?? ''
+      // 容器和卷可能在枚举与检查之间被其他事务正常回收，重新检查完整清单。
+      if (attempt === 3 || !/no such (?:container|object|volume)\b/iu.test(diagnostic)) {
+        throw new Error('无法核实 Docker 挂载', { cause: error })
+      }
+    }
   }
 }
 
-export function inspectStorageOccupancy(root: string, layout: string, {
+export function inspectStorageReferences(root: string, layout: string, {
   skipOwnExecutable = false, allowMissingDocker = false, docker = inspectDocker,
-} = {}): Occupancy {
+} = {}) {
   const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
     .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
   const platform = layout === 'workspace'
     ? readJson<{ pid?: number }>(join(root, workspaceDirectoryLayout(root).repositories.data, '.hep/state/platform-service/state.json')) : undefined
   const occupied = occupiedProcessPaths(root, platform?.pid, skipOwnExecutable ? String(process.pid) : undefined)
   // 已停止容器的挂载声明也可能用于重启。数据磁盘本身可挂载在候选上层。
-  const dockerMounts = checkedDockerMounts(allowMissingDocker, docker)
-  return path => mounted.some(source => inside(source, path))
-    || occupied.some(handle => inside(handle, path))
-    || dockerMounts.some(source => inside(source, path) || inside(path, source))
+  const { mounts, fixed } = checkedDockerMounts(allowMissingDocker, docker)
+  const contains = (sources: string[], path: string) => sources.some(source => inside(source, path) || inside(path, source))
+  return {
+    host: (path: string) => mounted.some(source => inside(source, path)) || occupied.some(handle => inside(handle, path)),
+    docker: (path: string) => contains(mounts, path),
+    fixedDocker: (path: string) => contains(fixed, path),
+  }
+}
+
+export function inspectStorageOccupancy(root: string, layout: string, options?: Parameters<typeof inspectStorageReferences>[2]): Occupancy {
+  const { host, docker } = inspectStorageReferences(root, layout, options)
+  return path => host(path) || docker(path)
 }
 
 function gitTracked(path: string) {
