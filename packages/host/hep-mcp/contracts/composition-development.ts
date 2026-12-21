@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
 import { assetText } from '@harness-engineering-platform/hep-assets/assets'
@@ -18,6 +18,7 @@ import { compositionTestFiles, runCompositionSourceTests } from './composition-d
 
 type Selection = { id: string; version?: 'draft' | 'published'; versionId?: string }
 type File = { name: string; sha256: string }
+type SourceFile = File & { content: string }
 export type CompositionDevelopment = {
   id: string
   taskId: string
@@ -28,7 +29,10 @@ export type CompositionDevelopment = {
   modules: Record<string, File>
 }
 
+export type CompositionDevelopmentCheckpoint = { developmentId: string; sources: SourceFile[]; tests: SourceFile[]; changed: File[] }
+
 const maxFileBytes = 1024 * 1024
+const sourceName = /^composition-[a-f0-9-]{36}(?:\.flow\.json|-[A-Za-z_][A-Za-z0-9_]*\.py)$/u
 const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex')
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 
@@ -89,7 +93,7 @@ function writeSourceFiles(assetRoot: string, directory: string, files: { name: s
 }
 
 function readTaskSource(directory: string, name: string) {
-  if (!/^composition-[a-f0-9-]{36}(?:\.flow\.json|-[A-Za-z_][A-Za-z0-9_]*\.py)$/u.test(name)) throw new Error('候选文件身份无效')
+  if (!sourceName.test(name)) throw new Error('候选文件身份无效')
   return readTaskFile(directory, name)
 }
 
@@ -124,6 +128,66 @@ function fixedBaseline(assetRoot: string, receipt: CompositionDevelopment) {
   return baseline
 }
 
+function developmentFiles(receipt: CompositionDevelopment) {
+  return [receipt.flow, ...Object.values(receipt.modules)]
+}
+
+function developmentCheckpoint(receipt: CompositionDevelopment, sources: SourceFile[], tests: SourceFile[]): CompositionDevelopmentCheckpoint {
+  const original = new Map(developmentFiles(receipt).map(file => [file.name, file.sha256]))
+  const changed = sources.filter(file => file.sha256 !== original.get(file.name)).map(keepFile)
+  return { developmentId: receipt.id, sources, tests, changed }
+}
+
+export function checkpointCompositionDevelopment(assetRoot: string, receipt: CompositionDevelopment, signal: AbortSignal, testFiles?: unknown) {
+  signal.throwIfAborted()
+  const task = taskFiles('inspect', { dataRoot: assetRoot, taskId: receipt.taskId })
+  return withManagerTaskLock(managerTasksRoot(assetRoot)!, true, () => { throw new Error('任务暂存正在使用，请重试') }, () => {
+    signal.throwIfAborted()
+    const files = developmentFiles(receipt).map(file => readTaskSource(task.tmp, file.name))
+    const tests = compositionTestFiles(testFiles).map(file => readTaskFile(task.tmp, file))
+    if ([...files, ...tests].some(file => readTaskFile(task.tmp, file.name).sha256 !== file.sha256)) {
+      throw new Error('保存期间源码或测试文件已变化，请重新保存')
+    }
+    return developmentCheckpoint(receipt, files, tests)
+  })
+}
+
+function checkpointContent(receipt: CompositionDevelopment, checkpoint: CompositionDevelopmentCheckpoint) {
+  const names = new Set(checkpoint.sources.map(file => file.name))
+  const expected = developmentFiles(receipt)
+  if (checkpoint.developmentId !== receipt.id || names.size !== checkpoint.sources.length
+    || names.size !== expected.length || expected.some(file => !names.has(file.name))) {
+    throw new Error('编排续作存档与任务不一致')
+  }
+  if (checkpoint.tests.length) compositionTestFiles(checkpoint.tests.map(file => file.name))
+  return [...checkpoint.sources, ...checkpoint.tests]
+}
+
+export function resumeCompositionDevelopment(assetRoot: string, receipt: CompositionDevelopment, checkpoint: CompositionDevelopmentCheckpoint | undefined,
+  signal: AbortSignal) {
+  signal.throwIfAborted()
+  const writable = developmentFiles(receipt).map(file => file.name)
+  if (writable.some(name => !sourceName.test(name))) throw new Error('候选文件身份无效')
+  const saved = checkpoint ? checkpointContent(receipt, checkpoint) : []
+  const task = taskFiles(checkpoint ? 'open' : 'inspect', { dataRoot: assetRoot, taskId: receipt.taskId })
+  return withManagerTaskLock(managerTasksRoot(assetRoot)!, false, () => { throw new Error('任务暂存正在使用，请重试') }, verify => {
+    const names = checkpoint ? saved.map(file => file.name) : writable
+    const missing = withPhysicalDirectory(task.tmp, anchor => names.filter(name => {
+      const file = lstatSync(join(anchor, name), { throwIfNoEntry: false })
+      if (file && (!file.isFile() || file.nlink !== 1)) throw new Error('候选需要本任务内的普通文件')
+      return !file
+    }))
+    if (!checkpoint && missing.length) throw new Error('任务暂存已缺失且没有续作存档，请重新发起源码任务')
+    const restore = saved.filter(file => missing.includes(file.name)).map(file => {
+      const source = checkedSource(file.name, file.content)
+      if (source.sha256 !== file.sha256) throw new Error('编排续作存档的文件摘要不一致')
+      return source
+    })
+    writeSourceFiles(assetRoot, task.tmp, restore, verify, signal)
+    return { directory: task.tmp, writable, restored_files: missing }
+  })
+}
+
 function inspectCandidate(assetRoot: string, receipt: CompositionDevelopment, signal: AbortSignal) {
   signal.throwIfAborted()
   const baseline = fixedBaseline(assetRoot, receipt)
@@ -142,12 +206,10 @@ function inspectCandidate(assetRoot: string, receipt: CompositionDevelopment, si
 export async function verifyCompositionDevelopment(assetRoot: string, receipt: CompositionDevelopment, signal: AbortSignal, testFiles?: unknown) {
   const { baseline, candidate, flow, bundle, modules, flowFile, task } = inspectCandidate(assetRoot, receipt, signal)
   const path = join(task.out, `composition-${receipt.id}.candidate.json`)
-  const previous = new Map([receipt.flow, ...Object.values(receipt.modules)].map(file => [file.name, file.sha256]))
   const sources = [flowFile, ...modules.map(([, file]) => file)]
-  const change = sources
-    .filter(file => file.sha256 !== previous.get(file.name))
-    .map(keepFile)
   const tests = compositionTestFiles(testFiles).map(file => readTaskFile(task.tmp, file))
+  const checkpoint = developmentCheckpoint(receipt, sources, tests)
+  const change = checkpoint.changed
   const execution = tests.length ? await runCompositionSourceTests(assetRoot, [{ name: 'flow.json', content: flowFile.content },
     ...Object.entries(bundle.modules).map(([name, content]) => checkedSource(`${name}.py`, content))], tests, signal) : undefined
   const testEvidence = execution && { ...execution, files: tests.map(keepFile) }
@@ -163,7 +225,7 @@ export async function verifyCompositionDevelopment(assetRoot: string, receipt: C
       candidate, changed: change, flow, modules: Object.fromEntries(modules.map(([name, file]) => [name, file.content])),
       ...(testEvidence && { tests: testEvidence }) }), 0o600, false, verify)
   })
-  return { path, candidate_sha256: candidate, baseline_sha256: receipt.baseline, changed: change,
+  return { path, candidate_sha256: candidate, baseline_sha256: receipt.baseline, changed: change, checkpoint,
     ...(testEvidence && { tests: { count: testEvidence.count, files: testEvidence.files } }) }
 }
 
@@ -173,6 +235,15 @@ function draftEdit(assetRoot: string, path: string, content: string, matches: (c
   const original = readFileSync(file)
   if (!matches(original.toString('utf8'))) throw new Error('草稿源码已变化，请重新验证候选')
   return { path, content, sha256: digest(original) }
+}
+
+export function observeCompositionDevelopment(assetRoot: string, receipt: CompositionDevelopment, expected: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (receipt.selection.version !== 'draft') return undefined
+  const live = current(assetRoot, receipt.selection)
+  if (live.revision !== receipt.revision && lfxDigest(live.bundle) === expected) {
+    return { state: 'unchanged', revision: live.revision, candidate_sha256: expected, files: [] }
+  }
 }
 
 export function applyCompositionDevelopment(assetRoot: string, receipt: CompositionDevelopment, expected: string, signal: AbortSignal) {
@@ -199,5 +270,5 @@ export function applyCompositionDevelopment(assetRoot: string, receipt: Composit
     } },
   })
   return { state: 'saved', revision: saved.revision, candidate_sha256: candidate,
-    files: edits.map(edit => edit.path), cleanup_error: saved.cleanupError }
+    files: edits.map(edit => edit.path), ...(saved.cleanupError !== undefined && { cleanup_error: saved.cleanupError }) }
 }

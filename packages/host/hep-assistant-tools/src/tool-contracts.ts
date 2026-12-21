@@ -15,7 +15,7 @@ export const assistantActions: Record<AssistantDomain, readonly string[]> = {
   instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch',
     'runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
     'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune'],
-  mcp: ['development/prepare', 'development/verify', 'list', 'connectionGet', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
+  mcp: ['development/prepare', 'development/checkpoint', 'development/verify', 'list', 'connectionGet', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
   browser: ['inspect'],
 }
 
@@ -108,8 +108,9 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['runtime-images/prune', 'environment dry_run image_ids', '默认预览清理候选及保护原因；dry_run=false 使用原生 Docker 删除候选。默认镜像、实例和容器引用、回退及进行中切换引用均保留，不强制删除。'],
   ],
   mcp: [
-    ['development/prepare', '', '把当前任务选中的 LFX 源码准备到任务暂存。编辑回执中的 flow.json 和 Python 模块，固定依赖按返回的版本核对。'],
-    ['development/verify', 'test_files', '复核当前草稿或发布与准备时的版本、源码和依赖，校验 Python 语法，并生成可审查的任务候选。可选 test_files 为任务暂存中的 test_*.py 文件名，使用无外部网络的 Python unittest 执行。'],
+    ['development/prepare', '', '把当前任务选中的 LFX 源码准备到任务暂存。续作时从本会话存档恢复缺失文件，按 restored_files 核对。编辑回执中的流程和模块，固定依赖按返回的版本核对。'],
+    ['development/checkpoint', 'test_files', '把当前未验编辑和选定的 test_*.py 存入原管理会话，供同一任务续作。暂停前使用。源码或测试变更后再次校验才可确认写回。'],
+    ['development/verify', 'test_files', '复核当前草稿或发布与准备时的版本、源码和依赖，校验 Python 语法，并在本会话保留可审查的候选。test_files 为任务暂存中的 test_*.py 文件名，使用无外部网络的 Python unittest 执行。省略时沿用已选测试，空列表只做静态校验。'],
     ['list', 'section idPrefix cursor limit', '用于发现或盘点，默认每页 20 项。section 取 compositions 或 connections。可按 ID 前缀筛选，续页原样传 nextCursor，全部范围核对时读至无游标。游标过期按原筛选重新开始。已知对象直接读取 compositionGet 或 connectionGet。'],
     ['connectionGet', 'serverId', '读取单个连接的登记及最近观测状态。要主动验证发现或实际 Schema 时使用 test。'],
     ['compositionGet', 'compositionId toolName', '按编排 ID 或工具名读取草稿、发布状态、当前发布版本和字符串 revision。流程、源码、配置分别按 compositionGraph、compositionSource、compositionDefinition 阅读。'],

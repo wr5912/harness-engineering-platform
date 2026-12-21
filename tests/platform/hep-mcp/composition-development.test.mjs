@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import fs, { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, unlinkSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -11,6 +11,7 @@ import { inspectLayout } from '../../../packages/host/hep-context/contracts/dire
 import { createMcpHandler } from '../../../packages/host/hep-mcp/src/composition-handler.ts'
 import { custom, edge, flow as graph, node, renderNativeFlow } from '../../../packages/host/hep-mcp/tests/lfx/native-engine.mts'
 import { createGitWorkspaceFixture, temporaryDirectory } from '../../support/testkit.mts'
+import { applyDevelopment, developComposition } from '../../../packages/host/hep-assistant-tools/src/assistant-composition-development.ts'
 
 function component(id, output = false) {
   return { id, position: { x: 20, y: 20 }, data: { id, type: output ? 'TestComponent' : 'HepInput', node: {
@@ -61,6 +62,50 @@ test('任务内修改 Python 后按候选摘要写回当前草稿，源码原件
   assert.equal(JSON.parse(readFileSync(join(f.directory, 'flow.json'), 'utf8')).data.nodes[1].data.node.template.code.value, 'value = "approved"')
   assert.equal(readCompositions(f.manifest).catalog.compositions[0].published, undefined)
   assert.throws(() => applyCompositionDevelopment(f.dataRoot, f.task.receipt, candidate.candidate_sha256, f.signal), /当前版本或源码已变化/)
+})
+
+test('同一管理会话在暂存清除后能恢复未完成源码及测试，已验证候选只写回一次', async t => {
+  const f = fixture(t), id = f.task.receipt.taskId, original = join(f.directory, 'src/report_tools.py')
+  let state = { session_id: 'fixture-session', task_context: { context_id: `ctx-${id}`, composition_id: 'local-report', version: 'draft' } }
+  const invoke = async (action, testFiles) => {
+    const { value, record } = await developComposition(f.dataRoot, state, action, f.signal, testFiles)
+    if (record) state = JSON.parse(JSON.stringify({ ...state, composition_development: record }))
+    return value
+  }
+  const workbench = await invoke('development/prepare')
+  const module = workbench.writable.find(name => name.endsWith('report_tools.py'))
+  const testFile = 'test_report.py'
+  writeFileSync(join(workbench.directory, module), 'title = "unfinished\n')
+  writeFileSync(join(workbench.directory, testFile), 'import unittest\nfrom report_tools import title\nclass Report(unittest.TestCase):\n def test_title(self):\n  self.assertEqual(title, "saved")\n')
+  writeFileSync(original, 'title = "parallel"\n')
+  await invoke('development/checkpoint', [testFile])
+  rmSync(join(workbench.directory, '..'), { recursive: true })
+
+  const resumed = await invoke('development/prepare')
+  assert.equal(readFileSync(join(resumed.directory, module), 'utf8'), 'title = "unfinished\n')
+  assert.ok(existsSync(join(resumed.directory, testFile)))
+  await assert.rejects(invoke('development/verify'), /当前版本或源码已变化/)
+  assert.equal(readFileSync(original, 'utf8'), 'title = "parallel"\n')
+  writeFileSync(original, 'title = "initial"\n')
+  await assert.rejects(invoke('development/verify'), /模块 report_tools 第 1 行/)
+  writeFileSync(join(resumed.directory, module), 'title = "saved"\n')
+  unlinkSync(join(resumed.directory, testFile))
+  const partiallyRestored = await invoke('development/prepare')
+  assert.deepEqual(partiallyRestored.restored_files, [testFile])
+  assert.equal(readFileSync(join(resumed.directory, module), 'utf8'), 'title = "saved"\n')
+  const reviewed = await invoke('development/verify')
+  assert.equal(reviewed.tests.count, 1)
+  assert.equal(readFileSync(original, 'utf8'), 'title = "initial"\n')
+  rmSync(join(resumed.directory, '..'), { recursive: true })
+
+  const applied = applyDevelopment(f.dataRoot, state, reviewed.candidate_sha256, f.signal)
+  assert.equal(applied.value.state, 'saved')
+  assert.equal(readFileSync(original, 'utf8'), 'title = "saved"\n')
+  const interrupted = applyDevelopment(f.dataRoot, state, reviewed.candidate_sha256, f.signal)
+  assert.equal(interrupted.value.state, 'unchanged')
+  assert.equal(interrupted.value.revision, applied.value.revision)
+  const reloaded = JSON.parse(JSON.stringify({ ...state, composition_development: applied.record }))
+  assert.deepEqual(applyDevelopment(f.dataRoot, reloaded, reviewed.candidate_sha256, f.signal).value, applied.value)
 })
 
 test('拒绝跨任务链接、依赖范围变化和未通过 Python 校验的候选', async t => {

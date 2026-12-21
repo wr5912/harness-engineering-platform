@@ -54,8 +54,10 @@ function applyLocalRecord(state: AssistantState, data: MapValue, sequence: numbe
         [data.request_id]: { ...state.submissions[data.request_id], ...data } } }
     case 'automatic-save':
       return { ...state, automatic_save: data }
-    case 'composition-development':
-      return { ...state, composition_development: data }
+    case 'composition-development': {
+      const { checkpoint: _checkpoint, ...summary } = data
+      return { ...state, composition_development: summary }
+    }
     default:
       return state
   }
@@ -103,7 +105,7 @@ function toolInputRetry(event: { type: string; data: unknown }) {
 }
 
 export const assistantProjection = {
-  key: projectionKey, stateVersion: 13, stateSchema: assistantStateSchema,
+  key: projectionKey, stateVersion: 14, stateSchema: assistantStateSchema,
   wire: { viewSchema: assistantViewSchema, view: state => ({ session_id: state.session_id,
     ...(state.workspace_id ? { workspace_id: state.workspace_id } : {}),
     pending_proposals: state.proposals.filter(item => item.state === 'awaiting_confirmation').length,

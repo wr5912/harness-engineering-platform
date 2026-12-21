@@ -10,7 +10,7 @@ const execute = promisify(execFile)
 
 export function compositionTestFiles(value: unknown): string[] {
   if (value === undefined) return []
-  if (!Array.isArray(value) || value.length < 1 || value.length > 12
+  if (!Array.isArray(value) || value.length > 12
     || value.some(name => typeof name !== 'string' || !/^test_[a-z][a-z0-9_]{0,70}\.py$/u.test(name))
     || new Set(value).size !== value.length) {
     throw new Error('请选择本任务暂存中的 test_*.py 文件，最多 12 个且不能重复')

@@ -7,7 +7,7 @@ import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import { createInstancesHandler } from '../../../../../host/hep-instances/tests/fixtures/entrypoints.mjs'
-import { overrideProgramRoot } from '../../../../../../tests/support/testkit.mts'
+import { createGitWorkspaceFixture, overrideProgramRoot, temporaryDirectory } from '../../../../../../tests/support/testkit.mts'
 import { createAssistant } from '../../../../../host/hep-assistant-tools/src/assistant.ts'
 import { redactAssistant } from '../../../../../host/hep-assistant-tools/src/assistant-output.ts'
 import { managementSkills } from '../../../../../host/hep-assistant-tools/src/business-assets.ts'
@@ -28,12 +28,12 @@ const { SystemPrompt } = await runtimeModule('@deepseek-ai/dsh-system-prompt', r
 const { apply: applyNativeToolExecutor } = await runtimeModule('@deepseek-ai/dsh-tool-registry-native', runtime)
 
 const expressionFixture = '先说明结果、影响和用户需要采取的行动。保留失败与未知事实。'
-function fixture(t, responder, root) {
+function fixture(t, responder, root, scope = {}) {
   const ownsRoot = !root
   const scratch = ownsRoot ? mkdtempSync(join(tmpdir(), 'assistant-data-')) : dirname(root)
   if (!root) root = join(scratch, 'data')
   mkdirSync(root, { recursive: true })
-  const home = join(scratch, 'platform-manager-dsh-home')
+  const home = scope.home ?? join(scratch, 'platform-manager-dsh-home')
   mkdirSync(home, { recursive: true })
   if (!existsSync(join(home, 'AGENTS.md'))) writeFileSync(join(home, 'AGENTS.md'), '你是 Harness 工程平台管理助手。业务工作由数据工作区原则和技能指导。')
   for (const name of managementSkills) {
@@ -42,7 +42,7 @@ function fixture(t, responder, root) {
     if (!existsSync(path)) writeFileSync(path, `---\nname: ${name}\ndescription: 测试技能\n---\n${name === 'user-facing-output' ? expressionFixture : `测试 ${name} 业务技能`}`)
   }
   const skills = { async get(name, options) {
-    assert.equal(options.cwd, root)
+    assert.equal(options.cwd, scope.workspace ?? root)
     const path = join(home, 'skills', name, 'SKILL.md')
     if (!existsSync(path)) return undefined
     return { name, path, content: readFileSync(path, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, ''), invocation: { modelInvocable: true } }
@@ -562,6 +562,38 @@ test('原生权限后的工具直接返回真实回执，不生成额外待确�
   assert.equal(f.calls.filter(call => call.endpoint === 'instances/run').length, 1)
   assert.equal(f.calls.find(call => call.endpoint === 'instances/run').input.confirmed, true)
   assert.equal(f.prompts.length, 1)
+})
+
+test('原生会话冷恢复能读回源码存档，状态投影与分支会话不携带存档内容', async t => {
+  const workspace = temporaryDirectory(t, 'assistant-composition-checkpoint-')
+  const { dataRoot } = createGitWorkspaceFixture(workspace)
+  const scope = { home: join(workspace, 'platform-manager-dsh-home'), workspace: join(workspace, 'manager-workspace') }
+  const f = fixture(t, undefined, dataRoot, scope)
+  const opened = await f.rpc('session', { task: '续作本地报告', context: { page: 'mcp', composition_id: 'local-report', version: 'draft' } })
+  assert.equal(opened.ok, true, JSON.stringify(opened))
+  const id = opened.value.session_id, session = f.sessions.get(id).session
+  const taskId = (await f.status(id)).task_context.context_id.slice(4)
+  const developmentId = randomUUID(), checkpointId = randomUUID()
+  const name = `composition-${developmentId}.flow.json`, content = '{"fixture":"native-resume-content"}\n'
+  const flow = { name, sha256: sha256(content) }
+  f.services.record(session, 'plugin:harness-platform/assistant', { kind: 'composition-development', owner_session_id: id, task_id: taskId,
+    receipt: { id: developmentId, taskId, selection: { id: 'local-report', version: 'draft' }, revision: 'fixture-revision', baseline: 'fixture-baseline', flow, modules: {} },
+    workbench: { directory: '/previous/temporary-directory', writable: [name], dependencies: [] },
+    checkpoint_id: checkpointId, checkpoint: { developmentId, sources: [{ ...flow, content }], tests: [], changed: [flow] } })
+  assert.equal((await f.status(id)).composition_development.checkpoint_id, checkpointId)
+  assert.doesNotMatch(JSON.stringify(checkpointRowsOf(f.ctx, session)), /native-resume-content/)
+
+  const history = JSON.parse(JSON.stringify(session.snapshotEvents()))
+  const restored = fixture(t, undefined, dataRoot, scope)
+  await restored.addSession(id, session.header.cwd, history)
+  await restored.prompt(id)
+  const prepared = await restored.rawExecute(id, 'mcp', 'development/prepare')
+  assert.equal(prepared.ok, true)
+  assert.deepEqual(prepared.value.restored_files, [name])
+  assert.equal(readFileSync(join(prepared.value.directory, name), 'utf8'), content)
+  await restored.openNative('composition-fork', restored.sessions.get(id).session.snapshotEvents(), id)
+  assert.equal((await restored.status('composition-fork')).composition_development, undefined)
+  assert.equal((await restored.rpc('status', { session_id: id }, undefined, restored.other)).ok, false)
 })
 
 test('已结束操作投影只保留摘要，完整回执可从原生历史冷恢复且不重放', async t => {

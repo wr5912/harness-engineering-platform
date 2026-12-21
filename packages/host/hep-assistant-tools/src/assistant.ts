@@ -8,7 +8,8 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle, SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { compositionConfig } from '@harness-engineering-platform/hep-mcp/composition-config'
-import { applyDevelopment, developComposition, type CompositionDevelopmentUpdate } from './assistant-composition-development.ts'
+import { applyDevelopment, compositionDevelopmentActions, compositionDevelopmentRecord, compositionDevelopmentState,
+  developComposition, type CompositionDevelopmentUpdate } from './assistant-composition-development.ts'
 import { assistantConfiguration, normalizeManagementContext, type NativeSkills } from './business-assets.ts'
 import { assistantActions, compactMcpActions, feedbackEvidenceActions, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
 import type { DocumentReader } from './documents.ts'
@@ -33,7 +34,6 @@ import { agentPreviewActions, assertNoCredentials, bindAgentPreview, confirmedOp
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
 const actions = assistantActions
-const compositionDevelopmentActions = new Set(['development/prepare', 'development/verify'])
 export interface AssistantServices {
   authenticatedUser?: (peer: Peer) => string | undefined
   canReadExistingManagementHistory?: (peer: Peer) => boolean
@@ -709,10 +709,11 @@ class Assistant {
   private async updateCompositionDevelopment(id: string, signal: AbortSignal,
     update: (state: AssistantState) => CompositionDevelopmentUpdate | Promise<CompositionDevelopmentUpdate>) {
     return this.locked(`composition-development:${id}`, async () => {
-      const { state } = await this.inspect(id, signal, true)
+      const { state, session } = await this.inspect(id, signal, true)
       this.requireSessionOwner(state)
-      const { value, record } = await update(state)
-      if (record) await this.record(id, record)
+      const current = await compositionDevelopmentState(state, () => this.services.sessionEvents?.(id, signal) ?? session.snapshotEvents(), signal)
+      const { value, record } = await update(current)
+      if (record) await this.record(id, compositionDevelopmentRecord(record))
       return value
     })
   }
