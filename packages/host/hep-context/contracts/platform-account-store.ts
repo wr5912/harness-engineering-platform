@@ -159,8 +159,12 @@ export function recoverPlatformAdministrator(root: string, username: string, nex
   })
 }
 
-export function issuePlatformAccountCode(root: string, issuer: string, username: string, purpose: Purpose) {
+export function validatePlatformMemberUsername(username: string) {
   if (!usernamePattern.test(username)) throw new Error('用户名需为 3 至 64 位小写字母、数字或连字符')
+}
+
+export function issuePlatformAccountCode(root: string, issuer: string, username: string, purpose: Purpose) {
+  validatePlatformMemberUsername(username)
   if (reservedMemberNames.has(username)) throw new Error('该账号属于平台管理范围')
   if (!Object.hasOwn(codeAges, purpose)) throw new Error('该凭据用途无效')
   const secret = token()

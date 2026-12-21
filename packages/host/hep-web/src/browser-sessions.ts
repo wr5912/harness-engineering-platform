@@ -205,6 +205,10 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string) {
     const value = sessionValue(req), session = value && peers.activeSession(hash(value))
     return session && session.authority === authority(req) ? session : undefined
   }
+  const accountSessionOf = (req: ConnectionTrustRequest) => {
+    const session = sessionOf(req)
+    return session && session.account.role !== 'operator' && !peers.hasBrowser(session.digest) ? session : undefined
+  }
   const fence = (req: ConnectionTrustRequest) => {
     const admission = connection.admit(req)
     return 'rejection' in admission && admission.rejection === 403
@@ -229,7 +233,7 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string) {
   })
   await credentials.update()
   return {
-    authority, header, cookieName, cookieHeader, sessionOf, sessionValue, fence,
+    authority, header, cookieName, cookieHeader, sessionOf, accountSessionOf, sessionValue, fence,
     ready: () => active,
     activate() { active = true },
     authenticate: credentials.authenticate,

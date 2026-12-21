@@ -2,13 +2,16 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import { changePlatformPassword, issuePlatformAccountCode, platformAccountCodePurpose,
-  redeemPlatformAccountCode } from '@harness-engineering-platform/hep-context/platform-account-store'
+  redeemPlatformAccountCode, validatePlatformMemberUsername } from '@harness-engineering-platform/hep-context/platform-account-store'
 import type { Authentication } from './auth.ts'
 
 const roles = { admin: '管理员', superadmin: '超级管理员', member: '普通成员' }
 type ReadForm = (request: IncomingMessage) => Promise<string>
 type RecordAudit = (event: PlatformAuditEvent) => Promise<void>
-type Account = NonNullable<ReturnType<Authentication['sessionOf']>>['account']
+type AccountSession = NonNullable<ReturnType<Authentication['accountSessionOf']>>
+type Account = AccountSession['account']
+
+class AccountSessionExpired extends Error {}
 
 function html(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
@@ -86,12 +89,17 @@ function signedOut(ctx: Context, auth: Authentication, req: IncomingMessage, res
 }
 
 async function submitAccount(ctx: Context, root: string, auth: Authentication, req: IncomingMessage,
-  res: ServerResponse, account: Account, form: URLSearchParams, audit: RecordAudit) {
+  res: ServerResponse, { account, digest }: AccountSession, form: URLSearchParams, audit: RecordAudit) {
+  const write = <T>(target: string, action: string, operation: () => T) =>
+    accountAudit(audit, account.subject, target, action, () => {
+      if (auth.accountSessionOf(req)?.digest !== digest) throw new AccountSessionExpired('登录已失效，请重新登录')
+      return operation()
+    })
   const action = field(form, 'action')
   if (action === 'change') {
     const current = field(form, 'currentPassword'), next = newPassword(form)
     try {
-      await accountAudit(audit, account.subject, account.username, 'account/password-change', () =>
+      await write(account.username, 'account/password-change', () =>
         changePlatformPassword(root, account.username, current, next))
     } finally { await auth.refreshAccounts() }
     return signedOut(ctx, auth, req, res)
@@ -99,7 +107,8 @@ async function submitAccount(ctx: Context, root: string, auth: Authentication, r
   if (action !== 'issue' || account.role !== 'admin') { res.writeHead(403).end(); return }
   const username = field(form, 'username'), purpose = field(form, 'purpose')
   if (purpose !== 'invite' && purpose !== 'reset') throw new Error('该凭据用途无效')
-  const receipt = await accountAudit(audit, account.subject, username, `account/${purpose}-issue`, () =>
+  validatePlatformMemberUsername(username)
+  const receipt = await write(username, `account/${purpose}-issue`, () =>
     issuePlatformAccountCode(root, account.username, username, purpose))
   const redeem = html(ctx.webServer.publicPath('/account/redeem'))
   show(res, 200, '账号设置', accountPage(ctx, account,
@@ -126,9 +135,9 @@ export function registerAccountRoutes(ctx: Context, root: string, auth: Authenti
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', async handler(req, res) {
       if (!auth.ready()) { res.writeHead(503).end(); return }
       if (auth.fence(req)) { res.writeHead(403).end(); return }
-      const account = auth.sessionOf(req)?.account
-      if (!redemption && (!account || account.role === 'operator')) { res.writeHead(401).end(); return }
-      const page = (notice?: string) => redemption ? redemptionPage(ctx, notice) : accountPage(ctx, account!, notice)
+      const session = auth.accountSessionOf(req)
+      if (!redemption && !session) { res.writeHead(401).end(); return }
+      const page = (notice?: string) => redemption ? redemptionPage(ctx, notice) : accountPage(ctx, session!.account, notice)
       if (req.method === 'GET') return show(res, 200, title, page())
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'GET, POST' }).end(); return }
       if (req.headers.origin?.toLowerCase() !== auth.authority(req)) { res.writeHead(403).end(); return }
@@ -136,8 +145,9 @@ export function registerAccountRoutes(ctx: Context, root: string, auth: Authenti
       try {
         const form = new URLSearchParams(await readForm(req))
         if (redemption) await submitRedemption(ctx, root, auth, req, res, form, audit)
-        else await submitAccount(ctx, root, auth, req, res, account!, form, audit)
+        else await submitAccount(ctx, root, auth, req, res, session!, form, audit)
       } catch (error) {
+        if (error instanceof AccountSessionExpired) { res.writeHead(401).end(); return }
         const notice = `<p role="alert">${html(error instanceof Error ? error.message : '账号操作失败')}</p>`
         show(res, 400, title, page(notice))
       }

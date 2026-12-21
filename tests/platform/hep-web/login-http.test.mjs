@@ -49,10 +49,17 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   const resetPassword = 'Fixture reset member 5'
   const { root, assetRoot, accountPath, installAuth, origin, loginUrl } = await browserHost(t, initial)
   const audit = []
+  const requestRecorded = Promise.withResolvers(), continueIssue = Promise.withResolvers()
   await root.plugin({ name: 'account-audit-fixture', apply(ctx) {
     ctx.provide('settingsController', { describe: () => ({ namespaces: [] }) })
   } })
-  await installAuth(undefined, async entry => { audit.push(entry) })
+  await installAuth(undefined, async entry => {
+    audit.push(entry)
+    if (entry.objectId === 'revoked-test' && entry.outcome === 'requested') {
+      requestRecorded.resolve()
+      await continueIssue.promise
+    }
+  })
   const post = (url, fields, cookie) => fetch(url, { method: 'POST', redirect: 'manual', headers: {
     'content-type': 'application/x-www-form-urlencoded', origin, ...(cookie && { cookie }),
   }, body: new URLSearchParams(fields) })
@@ -78,6 +85,26 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
     headers: { host: new URL(origin).host, cookie: cookie(operator) } })
   assert.ok(authenticatedUser(admitOperator('/api/session/list').peer))
   assert.equal(authenticatedUser(admitOperator('/api/session/events').peer), undefined)
+
+  const admit = session => root.connection.admit({ headers: { host: new URL(origin).host, cookie: session } }).peer
+  const grant = authenticatedBrowserGrant(admit(cookie(admin)), new URL(origin))
+  const delegated = `${grant.name}=${grant.value}`
+  const { currentAccount } = await import('../../../packages/host/hep-web/src/account.ts')
+  assert.equal(currentAccount(admit(delegated)), undefined)
+  assert.equal((await openAccount(delegated)).status, 401)
+  assert.equal((await post(accountUrl, { action: 'issue', username: 'delegated-test', purpose: 'invite' }, delegated)).status, 401)
+  assert.equal((await post(accountUrl, { action: 'issue', username: firstPassword, purpose: 'invite' }, cookie(admin))).status, 400)
+  assert.equal(audit.length, 0)
+
+  const toRevoke = cookie(await login('admin', adminPassword))
+  const pending = post(accountUrl, { action: 'issue', username: 'revoked-test', purpose: 'invite' }, toRevoke)
+  try {
+    await Promise.race([requestRecorded.promise, pending.then(() => assert.fail('操作没有先登记审计'))])
+    assert.equal((await post(origin + root.webServer.publicPath('/logout'), {}, toRevoke)).status, 303)
+  } finally { continueIssue.resolve() }
+  assert.equal((await pending).status, 401)
+  assert.ok(audit.some(row => row.objectId === 'revoked-test' && row.outcome === 'rejected'))
+  assert.ok(!JSON.parse(readFileSync(accountPath, 'utf8')).codes.some(row => row.username === 'revoked-test'))
 
   const issue = async (username, purpose, session = cookie(admin)) => {
     const response = await post(accountUrl, { action: 'issue', purpose, username }, session)

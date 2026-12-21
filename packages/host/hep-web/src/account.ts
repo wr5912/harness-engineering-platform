@@ -57,5 +57,6 @@ export function loginDirectory(assetRoot: string) {
 export function currentAccount(peer: Parameters<typeof authenticatedUser>[0]) {
   const subject = authenticatedUser(peer)
   const username = subject?.startsWith(subjectPrefix) ? subject.slice(subjectPrefix.length) : undefined
-  return username ? { username, role: authenticatedPlatformRole(peer) ?? 'admin' } : undefined
+  const role = authenticatedPlatformRole(peer)
+  return username && role ? { username, role } : undefined
 }
