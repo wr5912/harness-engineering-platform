@@ -6,6 +6,8 @@ import { readRunEvidenceFile, redactRunText } from '../src/run-files.ts'
 export type ResearchRunScope = { agentId?: string; runId?: string; caseId?: string }
 export type ResearchRunSelection = { run_id: string; artifacts: { path: string; source_sha256?: string }[] }
 type Artifact = { path: string; source_sha256: string; exported_sha256: string; content: string }
+type ArtifactSource = Omit<Artifact, 'content'>
+type ItemRange = { start: number; end: number }
 
 const sealedStatuses = new Set(['completed', 'failed', 'cancelled'])
 const maxFileBytes = 512 * 1024
@@ -49,7 +51,7 @@ async function readArtifact(root: string, runId: string, scope: ResearchRunScope
   return { path: local, source_sha256: source.source_sha256, exported_sha256: digest(content), content }
 }
 
-async function verifySnapshot(root: string, runId: string, manifestSha: string, artifacts: Artifact[], signal: AbortSignal) {
+async function verifySnapshot(root: string, runId: string, manifestSha: string, artifacts: ArtifactSource[], signal: AbortSignal) {
   const manifest = await readRunEvidenceFile(root, runId, 'run.yaml', signal, maxFileBytes)
   if (manifest.source_sha256 !== manifestSha) throw new Error('Run 快照已变化，请重新选择')
   for (const artifact of artifacts) {
@@ -58,24 +60,47 @@ async function verifySnapshot(root: string, runId: string, manifestSha: string, 
   }
 }
 
-export async function readScopedResearchRuns(root: string, scope: ResearchRunScope, selection: ResearchRunSelection[], signal: AbortSignal) {
-  const runs = []
-  let total = 0
-  for (const selected of selection) {
-    requireRunScope(scope, selected.run_id)
-    const { manifest, files, manifestSha256 } = await openRunRecord(root, selected.run_id, signal)
-    if (scope.agentId && manifest.agent_id !== scope.agentId) throw new Error('所选 Run 超出当前任务的授权范围')
-    if (files.pending || !sealedStatuses.has(manifest.status)) throw new Error('请在 Run 封存后导出证据')
-    const artifacts: Artifact[] = []
-    for (const requested of selected.artifacts) {
-      const artifact = await readArtifact(root, selected.run_id, scope, requested, signal)
-      total += Buffer.byteLength(artifact.content)
-      if (total > maxExportBytes) throw new Error('本批证据超过导出上限，请缩小范围后分批读取')
-      artifacts.push(artifact)
-    }
-    await verifySnapshot(root, selected.run_id, manifestSha256, artifacts, signal)
-    runs.push({ run_id: files.id, agent_id: manifest.agent_id, source_id: manifest.source_id,
-      status: manifest.status, source_sha256: manifestSha256, artifacts })
+async function readResearchRun(root: string, scope: ResearchRunScope, selected: ResearchRunSelection,
+  signal: AbortSignal, include: (index: number) => boolean) {
+  requireRunScope(scope, selected.run_id)
+  const { manifest, files, manifestSha256 } = await openRunRecord(root, selected.run_id, signal)
+  if (scope.agentId && manifest.agent_id !== scope.agentId) throw new Error('所选 Run 超出当前任务的授权范围')
+  if (files.pending || !sealedStatuses.has(manifest.status)) throw new Error('请在 Run 封存后导出证据')
+  const identity = { run_id: files.id, agent_id: manifest.agent_id, source_id: manifest.source_id,
+    status: manifest.status, source_sha256: manifestSha256 }
+  const artifacts: Artifact[] = [], sources: ArtifactSource[] = []
+  const paths = new Set<string>()
+  for (const [index, requested] of selected.artifacts.entries()) {
+    const { content, ...source } = await readArtifact(root, selected.run_id, scope, requested, signal)
+    if (paths.has(source.path)) throw new Error('同一 Run 制品在证据选择中重复')
+    paths.add(source.path)
+    sources.push(source)
+    if (include(index)) artifacts.push({ ...source, content })
   }
-  return runs
+  await verifySnapshot(root, selected.run_id, manifestSha256, sources, signal)
+  return { source: { ...identity, artifacts: sources }, run: { ...identity, artifacts } }
+}
+
+/** 校验整批来源，正文只保留当前页。页间摘要据此捕捉尚未读取的制品变化。 */
+export async function readScopedResearchRunPage(root: string, scope: ResearchRunScope, selection: ResearchRunSelection[],
+  range: ItemRange, signal: AbortSignal) {
+  const runs = []
+  const sources = []
+  let total = 0, bytes = 0
+  if (new Set(selection.map(item => item.run_id)).size !== selection.length) throw new Error('证据选择中的 Run 重复')
+  for (const selected of selection) {
+    const begin = total
+    const { source, run } = await readResearchRun(root, scope, selected, signal,
+      index => begin + index >= range.start && begin + index < range.end)
+    total += source.artifacts.length
+    bytes += run.artifacts.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0)
+    if (bytes > maxExportBytes) throw new Error('本页证据超过导出上限，请减小每页条数后重新导出')
+    sources.push(source)
+    if (run.artifacts.length) runs.push(run)
+  }
+  return { runs, sources, total }
+}
+
+export async function readScopedResearchRuns(root: string, scope: ResearchRunScope, selection: ResearchRunSelection[], signal: AbortSignal) {
+  return (await readScopedResearchRunPage(root, scope, selection, { start: 0, end: Infinity }, signal)).runs
 }

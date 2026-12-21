@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from
 import { join } from 'node:path'
 import test from 'node:test'
 import { exportTaskResearchEvidence } from '../../../packages/host/hep-assistant-tools/src/assistant-evidence.ts'
+import { assistantActionContract } from '../../../packages/host/hep-assistant-tools/src/tool-contracts.ts'
 import { readRunReport } from '../../../packages/host/hep-evaluation/src/run-files.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { createGitWorkspaceFixture, linkPlatformFixtureModules, temporaryDirectory } from '../../support/testkit.mts'
@@ -16,7 +17,18 @@ function fixture(t) {
   const root = temporaryDirectory(t, 'research-evidence-')
   const { dataRoot } = createGitWorkspaceFixture(root)
   const signal = new AbortController().signal
-  const feedback = async id => ({ ok: true, value: { feedback_id: id, status: 'archived', messages: [{ content: 'Bearer feedback-secret' }] } })
+  const feedback = async (action, input) => {
+    const id = input.feedback_id
+    if (id === 'missing-feedback') return { ok: true, value: action === 'feedback/list' ? { items: [] } : { feedback_id: id, status: 'unavailable' } }
+    if (action === 'feedback/selected-trace') return { ok: true, value: {
+      feedback_id: id, status: 'archived', messages: [{ content: 'Bearer feedback-secret' }],
+    } }
+    const agent = id === 'beta-secret' ? 'agent-two' : 'agent-one'
+    const record = { id, agent_id: agent, source_id: `business:${agent}`, source_digest: 'sealed-origin',
+      instance_id: 'fixture-instance', runtime_generation: 'generation-1', session_id: `business-${id}`,
+      message_id: `message-${id}`, native_version: 'v1', selected_turn_ids: [`turn-${id}`], applied_case_id: 'U-001' }
+    return { ok: true, value: { items: !input.agent_id || input.agent_id === agent ? [record] : [] } }
+  }
 
   function createRun(agent) {
     const id = 'run-' + randomUUID()
@@ -76,7 +88,7 @@ pathlib.Path(sys.argv[3]).write_text(json.dumps(dict(counts)), encoding='utf-8')
   execFileSync('/usr/bin/python3', ['-I', '-B', script, exportReceipt.path, exportReceipt.sha256, report],
     { timeout: 3000, env: { LANG: 'C.UTF-8' } })
   const independentlyCounted = {}
-  for (const { artifacts } of snapshot.runs) for (const { content } of artifacts) {
+  for (const { content } of snapshot.runs.flatMap(run => run.artifacts)) {
     for (const line of content.trim().split('\n')) {
       const { result, reason } = JSON.parse(line)
       if (result === 'failed') independentlyCounted[reason] = (independentlyCounted[reason] ?? 0) + 1
@@ -128,4 +140,77 @@ test('拒绝其他主体、跨 Agent、未选反馈、越用例路径及已替�
   const authorized = await f.exportFor(bob, 'bob', selection(other.id))
   assert.equal(authorized.run_count, 1)
   assert.deepEqual(readdirSync(join(f.root, 'manager-workspace/.tmp')).filter(path => path === alice.task_context.context_id.slice(4)), [])
+})
+
+test('研究工具公布分页合同，同一快照跨页覆盖多个 Run、日志与原反馈轮次', async t => {
+  const f = fixture(t)
+  const runs = Array.from({ length: 10 }, () => f.createRun('agent-one'))
+  const state = f.task('alice', 'agent-one')
+  delete state.task_context.feedback_id
+  const files = runs.map(run => ({ run_id: run.id, artifacts: [{ path: 'cases/U-001/trace.jsonl' }] }))
+  files[0].artifacts.push({ path: 'cases/U-001/worker.log' })
+  writeFileSync(join(runs[0].directory, 'cases/U-001/worker.log'), 'worker diagnostic\n')
+  const feedback = ['feedback-first', 'feedback-second', 'feedback-third']
+  const properties = assistantActionContract('agents', 'evidence/export').input_schema.properties
+  assert.equal(properties.page.properties.limit.maximum, 16)
+  assert.equal(properties.feedback_ids.type, 'array')
+
+  const seen = { runs: [], paths: [], feedback: [], replies: [] }
+  const selection = { runs: files, feedback_ids: feedback }
+  let offset = 0, snapshot
+  do {
+    const receipt = await f.exportFor(state, 'alice', { ...selection, page: { offset, limit: 4, snapshot_sha256: snapshot } })
+    const raw = readFileSync(receipt.path, 'utf8')
+    assert.equal(createHash('sha256').update(raw).digest('hex'), receipt.sha256)
+    assert.doesNotMatch(raw, /fixture-password|feedback-secret/)
+    const page = JSON.parse(raw)
+    assert.equal(page.schema_version, 2)
+    assert.deepEqual(page.page, receipt.page)
+    snapshot ??= page.page.snapshot_sha256
+    assert.equal(page.page.snapshot_sha256, snapshot)
+    assert.equal(page.page.total, 14)
+    assert.equal(page.page.offset, offset)
+    for (const run of page.runs) for (const artifact of run.artifacts) {
+      seen.runs.push(run.run_id)
+      seen.paths.push(artifact.path)
+    }
+    for (const original of page.feedback_items) {
+      seen.feedback.push(original.feedback_id)
+      seen.replies.push(original.binding.message_id)
+      assert.deepEqual(original.binding.selected_turn_ids, [`turn-${original.feedback_id}`])
+      assert.equal(original.binding.source_id, 'business:agent-one')
+    }
+    offset = page.page.next_offset
+    assert.equal(page.page.complete, offset === null)
+  } while (offset !== null)
+
+  assert.equal(seen.runs.length, 11)
+  assert.deepEqual(new Set(seen.runs), new Set(runs.map(run => run.id)))
+  assert.equal(seen.paths.filter(path => path.endsWith('worker.log')).length, 1)
+  assert.deepEqual(seen.feedback, feedback)
+  assert.deepEqual(seen.replies, feedback.map(id => `message-${id}`))
+})
+
+test('续页拒绝未读原件改动、任务身份变化、跨 Agent 反馈与缺失轨迹', async t => {
+  const f = fixture(t), one = f.createRun('agent-one'), two = f.createRun('agent-one')
+  const alice = f.task('alice', 'agent-one')
+  delete alice.task_context.feedback_id
+  const selection = { runs: [one, two].map(run => ({ run_id: run.id, artifacts: [{ path: 'cases/U-001/trace.jsonl' }] })),
+    feedback_ids: ['feedback-first', 'feedback-second'] }
+  const first = await f.exportFor(alice, 'alice', { ...selection, page: { limit: 1 } })
+  const more = { ...selection, page: { offset: 1, limit: 1, snapshot_sha256: first.page.snapshot_sha256 } }
+  const otherPath = join(two.directory, 'cases/U-001/trace.jsonl')
+  writeFileSync(otherPath, two.content + '{"result":"changed"}\n')
+  await assert.rejects(f.exportFor(alice, 'alice', more), /快照已变化/)
+  writeFileSync(otherPath, two.content)
+
+  const bob = { ...alice, actor_id: 'bob' }
+  await assert.rejects(f.exportFor(alice, 'bob', more), /真实发起人/)
+  await assert.rejects(f.exportFor(bob, 'bob', more), /快照已变化/)
+  await assert.rejects(f.exportFor(alice, 'alice', { ...more, page: { offset: 1, limit: 1 } }), /续页须使用快照摘要/)
+  await assert.rejects(f.exportFor(alice, 'alice', { feedback_ids: ['beta-secret'], page: {} }), /匹配的反馈来源/)
+  await assert.rejects(f.exportFor(f.task('alice', 'agent-one'), 'alice', { feedback_ids: ['feedback-first'], page: {} }), /授权范围/)
+  const pending = { ...alice, task_context: { ...alice.task_context, feedback_id: 'missing-feedback' } }
+  await assert.rejects(f.exportFor(pending, 'alice', { feedback_id: 'missing-feedback' }), /缺少已封存的所选轮次/)
+  assert.equal((await f.exportFor(alice, 'alice', more)).page.offset, 1)
 })

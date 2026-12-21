@@ -727,7 +727,7 @@ class Assistant {
 
   private async exportResearchEvidence(state: AssistantState, input: MapValue, signal: AbortSignal) {
     const value = await exportTaskResearchEvidence(this.root, state, this.authority.current().user, input,
-      (feedbackId, active) => this.dispatch('agents', 'feedback/selected-trace', { feedback_id: feedbackId }, active), signal)
+      (action, payload, active) => this.dispatch('agents', action, payload, active), signal)
     return wireValue({ ok: true, value })
   }
 

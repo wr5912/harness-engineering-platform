@@ -90,6 +90,12 @@ const fields: MapValue = {
   dry_run: { type: 'boolean', description: 'Runtime 镜像清理默认仅预览候选及保护原因；显式 false 执行未被引用镜像的清理。' },
   agents: { type: 'array', items: object }, scope: object, deniedActions: strings,
   runs: { type: 'array', items: { type: 'object', required: ['run_id', 'artifacts'], properties: { run_id: string, artifacts: { type: 'array', items: { type: 'object', required: ['path'], properties: { path: string, source_sha256: string } } } } } },
+  feedback_ids: { ...strings, description: '当前 Agent 任务授权的反馈编号，批量请求须使用 page。与 feedback_id 二选一。' },
+  page: { type: 'object', additionalProperties: false, properties: {
+    offset: { type: 'integer', minimum: 0, description: '首页为 0，续页沿用上一页的 next_offset。' },
+    limit: { type: 'integer', minimum: 1, maximum: 16, description: '每页制品和反馈的合计条数，默认 8。' },
+    snapshot_sha256: { ...string, description: '续页必填，取首页回执的快照摘要。' },
+  } },
   sessionId: string, restrictionId: string, reason: string, action: string, instanceName: string, instance_name: string, compositionIds: strings,
 }
 type Hint = [actions: string, input: string, note?: string]
@@ -142,7 +148,7 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['control/release', 'restrictionId sessionId action', '重新评估后仅解除所选限制，其他约束保留；未知副作用先查实际结果，不能以恢复操作补发业务。'],
   ],
   agents: [
-    ['evidence/export', 'runs feedback_id', '导出当前任务授权的已封存 Run 文本制品和已选反馈轮次。先用 runs/files 核对制品路径，回执包含暂存路径和摘要。用原生 Shell 或 Python 读取该路径分析，把交付结果保存到返回的 output_directory。'],
+    ['evidence/export', 'runs feedback_id feedback_ids page', '先用 runs/files 和 feedback/list 核对所选证据。批量导出时保持 runs、feedback_ids 和 page.limit 相同，按回执的 page.next_offset 和 page.snapshot_sha256 续读。收齐同一快照的全部页并校验文件摘要，再用原生 Shell 或 Python 统计，把结果保存到 output_directory。'],
     ['repositories/sync-preview', '', '预览当前任务所选业务仓库的分支、远端提交和变更文件；由操作者在目标仓库旁核对并确认快进。'],
     ['business/list', '', '读取业务仓当前主线 Harness 清单及 Git 提交、资产摘要。'],
     ['compute-variants/list', '', '读取已登记算力变体的名称、编号、固定业务 Git 来源和父版。'],
