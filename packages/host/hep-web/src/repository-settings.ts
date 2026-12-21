@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import {
   businessRepositoryInfo, businessRepositoryLocation, businessRepositoryReceipt, prepareBusinessCheckout, previewBusinessRepository,
-  publishBusinessCheckout, type BusinessRepositoryRequest, type BusinessRepositoryPlan,
+  publishBusinessCheckout, type BusinessRepositoryId, type BusinessRepositoryRequest, type BusinessRepositoryPlan,
 } from '@harness-engineering-platform/hep-assets/business-repository'
 import { verifyBusinessCatalog, verifyBusinessImports } from '@harness-engineering-platform/hep-assets/source'
 import { authenticatedManagementUser, authenticatedPrimaryAdministrator } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import { businessPluginRepositoryId } from '@harness-engineering-platform/hep-context/business-plugin-source'
 import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
 import { failure } from '@harness-engineering-platform/hep-context/rpc-result'
-import { declaredBusinessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
+import { declaredBusinessAgentsRoot, managerWorkspaceRoot } from '@harness-engineering-platform/hep-context/workspace'
 
 const previewLifetime = 5 * 60_000
 type Peer = Parameters<ConnectionRpcHandler>[3]
@@ -22,38 +23,48 @@ function record(value: unknown, keys: string[]) {
   return value as Record<string, unknown>
 }
 
-function selection(value: unknown): BusinessRepositoryRequest {
-  const input = record(value, ['url', 'baseBranch', 'personalBranch', 'credentialRef'])
+function repositoryId(value: unknown): BusinessRepositoryId {
+  if (value === undefined || value === 'business-agents') return 'business-agents'
+  if (value === businessPluginRepositoryId) return value
+  throw new Error('请选择业务智能体仓库或业务插件仓库')
+}
+
+function selection(value: unknown) {
+  const { repositoryId: requested, ...input } = record(value, ['repositoryId', 'url', 'baseBranch', 'personalBranch', 'credentialRef'])
   if (typeof input.url !== 'string' || input.url.length > 1024 || typeof input.baseBranch !== 'string'
     || input.baseBranch.length > 256 || [input.personalBranch, input.credentialRef].some(value => value !== undefined
       && (typeof value !== 'string' || value.length > 256))) throw new Error('请核对业务远端、分支和凭据引用')
-  return input as BusinessRepositoryRequest
+  return { id: repositoryId(requested), input: input as BusinessRepositoryRequest }
 }
 
-function assertLiveBinding(data: string) {
-  const { target } = businessRepositoryLocation(data)
-  const declared = declaredBusinessAgentsRoot(data)
-  if (declared && declared !== target) throw new Error('平台的实际业务仓绑定与工作区目录合同不一致')
+function assertLiveBinding(data: string, id: BusinessRepositoryId) {
+  const { target } = businessRepositoryLocation(data, id)
+  const actual = id === businessPluginRepositoryId ? managerWorkspaceRoot(data) : declaredBusinessAgentsRoot(data)
+  const expected = id === businessPluginRepositoryId ? dirname(target) : target
+  if (actual && actual !== expected) throw new Error('平台的实际业务仓绑定与工作区目录合同不一致')
 }
 
 async function repositorySettingsStatus(data: string, payload: unknown, writable: boolean) {
-  record(payload, [])
-  assertLiveBinding(data)
-  const info = await businessRepositoryInfo(data)
+  const id = repositoryId(record(payload, ['repositoryId']).repositoryId)
+  assertLiveBinding(data, id)
+  const info = await businessRepositoryInfo(data, id)
   return { ...info, credentialRef: writable ? info.credentialRef : '', writable }
 }
 
 async function applyRepository(data: string, pending: Pending, signal: AbortSignal, authorize: () => void) {
-  assertLiveBinding(data)
-  const plan = await previewBusinessRepository(data, pending.input, pending.actor, signal)
+  const id = pending.plan.id
+  assertLiveBinding(data, id)
+  const plan = await previewBusinessRepository(data, pending.input, pending.actor, signal, id)
   if (JSON.stringify(plan) !== JSON.stringify(pending.plan)) throw new Error('业务仓来源或工作树在预览后变化，请重新预览')
   authorize()
   const scratch = allocatePublicationScratch(plan.owner, { deferCollection: true })
   try {
     const checkout = await prepareBusinessCheckout(plan, join(scratch.path, 'business'), signal)
-    verifyBusinessCatalog(data, checkout)
-    verifyBusinessImports(data, checkout)
-    await publishBusinessCheckout(data, data, plan, checkout, { signal, authorize })
+    if (id === 'business-agents') {
+      verifyBusinessCatalog(data, checkout)
+      verifyBusinessImports(data, checkout)
+    }
+    await publishBusinessCheckout(data, data, plan, checkout, { signal, authorize: () => { authorize(); assertLiveBinding(data, id) } })
     return businessRepositoryReceipt(plan)
   } finally { scratch.close() }
 }
@@ -70,7 +81,6 @@ export function createRepositorySettingsHandler(data: string, onApplied: () => v
     const authorize = () => {
       operationSignal.throwIfAborted()
       if (!actor || authenticatedPrimaryAdministrator(peer) !== actor) throw new Error('主管理员授权已失效，请重新登录')
-      assertLiveBinding(data)
     }
     try {
       if (endpoint === 'status') {
@@ -80,9 +90,10 @@ export function createRepositorySettingsHandler(data: string, onApplied: () => v
       if (applying) return failure('conflict', '业务仓接入正在执行，请等待结果')
       if (endpoint === 'preview') {
         pending = undefined
-        const input = selection(payload)
+        const { id, input } = selection(payload)
         authorize()
-        const plan = await previewBusinessRepository(data, input, actor, operationSignal)
+        assertLiveBinding(data, id)
+        const plan = await previewBusinessRepository(data, input, actor, operationSignal, id)
         authorize()
         const token = randomUUID()
         pending = { token, input, plan, peer, actor, expires: Date.now() + previewLifetime }

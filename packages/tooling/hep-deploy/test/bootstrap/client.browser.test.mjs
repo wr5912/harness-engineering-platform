@@ -71,25 +71,33 @@ async function entered(page) {
   catch { throw new Error(`平台尚未接续：${await page.locator('body').innerText()}`) }
 }
 
-browserTest('首次向导预览并接入独立业务仓，显示所选提交和分支', async t => {
+browserTest('首次向导分别预览并接入业务仓和可选业务插件仓', async t => {
   const business = await businessGitFixture(t), fx = await fixture(t)
+  const plugins = business.addBusinessPlugins()
+  const pluginRoot = join(business.workstation, 'manager-workspace/dsh-business-plugins')
   const { page } = fx
   await page.locator('input[value=new]').check()
   await page.locator('#root').fill(business.root)
   await page.getByRole('checkbox', { name: '接入业务智能体仓库' }).check()
   await page.getByLabel('业务 Git 地址').fill(business.request.businessRepository.url)
-  await page.getByLabel('远端基线分支').fill('missing-branch')
+  await page.locator('#business-base').fill('missing-branch')
   await preview(page)
   assert.match(await page.locator('#error').innerText(), /无法读取所选业务远端分支/)
   await assert.rejects(stat(business.root), { code: 'ENOENT' })
-  await page.getByLabel('远端基线分支').fill(baseBranch)
-  await page.getByLabel('个人本地分支（可选）').fill(branch)
+  await page.locator('#business-base').fill(baseBranch)
+  await page.locator('#business-personal').fill(branch)
+  await page.getByRole('checkbox', { name: '接入业务插件源码仓库' }).check()
+  await page.getByLabel('业务插件 Git 地址').fill(plugins.request.url)
+  await page.locator('#business-plugin-base').fill(baseBranch)
   await preview(page)
   const result = await page.locator('#business-preview').innerText()
   assert.ok(result.includes(business.commit))
   assert.ok(result.includes(business.business))
   assert.ok(result.includes(branch))
+  const pluginPreview = await page.locator('#business-plugin-preview').innerText()
+  assert.ok(pluginPreview.includes(plugins.commit) && pluginPreview.includes(pluginRoot))
   await assert.rejects(stat(business.business), { code: 'ENOENT' })
+  await assert.rejects(stat(pluginRoot), { code: 'ENOENT' })
   await page.click('#apply')
   await entered(page)
   assert.equal(JSON.parse(await readFile(fx.result, 'utf8')).root, business.root)
@@ -97,6 +105,8 @@ browserTest('首次向导预览并接入独立业务仓，显示所选提交和�
   assert.equal(git(business.business, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/' + baseBranch)
   const registry = JSON.parse(await readFile(join(business.root, 'config/repositories.json'), 'utf8'))
   assert.equal(registry.repositories[0].path, '../business-agents')
+  assert.equal(registry.repositories[1].path, '../dsh-business-plugins')
+  assert.equal(git(pluginRoot, 'rev-parse', 'HEAD'), plugins.commit)
   assert.deepEqual(fx.errors, [])
 })
 

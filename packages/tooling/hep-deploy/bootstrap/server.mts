@@ -93,7 +93,7 @@ export async function createBootstrapServer(options: BootstrapOptions) {
         if (input.action === 'clone' && current.extensions.length) {
           phase = 'idle'
           reply(200, { ok: false, requiresReview: true, root, extensions: current.extensions, normalUrl: current.normalUrl,
-            businessRepository: plan.businessRepository })
+            businessRepository: plan.businessRepository, businessPluginRepository: plan.businessPluginRepository })
           return
         }
         if (extensionDigest(root, current.extensions) !== plan.extensionsDigest) throw new Error('扩展源码在预览后变化，请重新预览后装载')
@@ -109,7 +109,8 @@ export async function createBootstrapServer(options: BootstrapOptions) {
         else {
           res.once('finish', handoff)
           res.once('close', handoff)
-          reply(200, { ok: true, root, normalUrl: current.normalUrl, businessRepository: plan.businessRepository })
+          reply(200, { ok: true, root, normalUrl: current.normalUrl, businessRepository: plan.businessRepository,
+            businessPluginRepository: plan.businessPluginRepository })
         }
       } catch (failure) {
         phase = 'idle'; error = failure instanceof Error ? failure.message : '初始化失败，请检查输入后重试'

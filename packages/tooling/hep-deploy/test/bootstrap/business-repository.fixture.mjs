@@ -38,11 +38,14 @@ export async function businessGitFixture(t, authorize = () => true) {
   execFileSync('openssl', ['req', '-config', '/dev/null', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
     '-nodes', '-subj', '/CN=fixture', '-addext', 'subjectAltName=IP:127.0.0.1', '-days', '1',
     '-keyout', 'key.pem', '-out', 'cert.pem'], { cwd: directory, stdio: 'ignore' })
-  const gitFiles = join(source, '.git'), cert = join(directory, 'cert.pem')
+  const sources = new Map([['/repository.git', join(source, '.git')]])
+  const cert = join(directory, 'cert.pem')
   const server = createServer({ key: readFileSync(join(directory, 'key.pem')), cert: readFileSync(cert) }, (req, res) => {
     if (!authorize(req)) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="fixture"' }).end(); return }
     const url = new URL(req.url, 'https://fixture')
-    const prefix = '/repository.git'
+    const prefix = url.pathname.slice(0, url.pathname.indexOf('/', 1))
+    const gitFiles = sources.get(prefix)
+    if (!gitFiles) { res.writeHead(404).end(); return }
     const file = resolve(gitFiles, '.' + url.pathname.slice(prefix.length))
     if (!url.pathname.startsWith(prefix + '/') || !file.startsWith(gitFiles + '/')
       || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) res.writeHead(404).end()
@@ -60,7 +63,21 @@ export async function businessGitFixture(t, authorize = () => true) {
   const manager = join(workstation, 'manager-workspace'), root = join(manager, 'harness-engineering-platform-data')
   const url = `https://127.0.0.1:${server.address().port}/`
   return { workstation, source, commit, root, business: join(manager, 'business-agents'),
-    request: { action: 'new', root, businessRepository: { url: url + 'repository.git', baseBranch, personalBranch: branch } } }
+    request: { action: 'new', root, businessRepository: { url: url + 'repository.git', baseBranch, personalBranch: branch } },
+    addBusinessPlugins(options) { return createBusinessPluginFixture(directory, sources, url, options) } }
+}
+
+function createBusinessPluginFixture(directory, sources, url, { scope = '@hep-business' } = {}) {
+  const source = join(directory, 'plugin-origin'), packagePath = 'packages/bundle/example'
+  mkdirSync(source)
+  git(source, 'init', '--initial-branch=' + baseBranch)
+  json(join(source, 'pnpm-workspace.yaml'), { packages: ['packages/*/*'] })
+  json(join(source, 'pnpm-lock.yaml'), { lockfileVersion: '9.0', importers: { [packagePath]: {} } })
+  json(join(source, packagePath, 'package.json'), { name: scope + '/example', version: '1.0.0', exports: './index.mjs' })
+  writeFileSync(join(source, packagePath, 'index.mjs'), 'export const fixture = true\n')
+  const commit = publish(source, 'initial plugins')
+  sources.set('/plugins.git', join(source, '.git'))
+  return { source, commit, packagePath, request: { url: url + 'plugins.git', baseBranch } }
 }
 
 export function validRelease(source) {

@@ -9,10 +9,11 @@ import { sameRepositorySource, transportCandidates } from '@harness-engineering-
 import { acquireRepositoryUpdateLock, compareRepositoryRevisions, fastForwardArguments, requireRepositoryTracking,
   requireSafeRepositoryUpdate, requireUnchangedWorktree } from '@harness-engineering-platform/hep-context/repository-fast-forward'
 import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
+import { businessPluginRepositoryId } from '@harness-engineering-platform/hep-context/business-plugin-source'
 import { cloneBusinessRevision, declaredBusinessRepositoryCredential, readBusinessRemoteRevision,
-  repositoryGitEnvironment } from '@harness-engineering-platform/hep-assets/business-repository'
+  repositoryGitEnvironment, verifyBusinessPluginRevision } from '@harness-engineering-platform/hep-assets/business-repository'
 import type { RepositorySyncPlan } from '../contracts/repositories.ts'
-import { resolveRepository } from './repositories.ts'
+import { resolveBusinessPluginSyncRepository, resolveRepository } from './repositories.ts'
 
 const gitAsync = promisify(execFile)
 const sources = new Map([['data', 'data'], ['business-agents', 'business_agents']])
@@ -66,20 +67,32 @@ function trustedSource(assetRoot: string, id: string) {
   return { url: entry.url as string, branch: entry.ref as string }
 }
 
-function readTarget(assetRoot: string, id: string) {
+function configuredTarget(assetRoot: string, id: string) {
   const repository = resolveRepository(assetRoot, id)
   const source = trustedSource(assetRoot, id)
   const expectedRoot = id === 'data' ? resolve(assetRoot) : assistantWorkspaceScope(assetRoot).roots.business_agents
   if (repository.workspace !== expectedRoot || !repository.url || !sameRepositorySource(repository.url, source.url)) {
     throw new Error('实际工作树或远端与控制仓登记不一致')
   }
+  const credential = id === 'business-agents' ? declaredBusinessRepositoryCredential(assetRoot) : undefined
+  if (credential && !sameRepositorySource(credential.url, source.url)) throw new Error('Git 凭据的远端与控制仓登记不一致')
+  return { repository, source: { ...source, credential, businessPlugin: false } }
+}
+
+function pluginTarget(assetRoot: string) {
+  const repository = resolveBusinessPluginSyncRepository(assetRoot)
+  const url = repository.url!
+  return { repository, source: { url, branch: repository.baseline, businessPlugin: true,
+    credential: declaredBusinessRepositoryCredential(assetRoot, businessPluginRepositoryId) } }
+}
+
+function readTarget(assetRoot: string, id: string) {
+  const { repository, source } = id === businessPluginRepositoryId ? pluginTarget(assetRoot) : configuredTarget(assetRoot, id)
   const git = (args: string[]) => localGit(repository.workspace, args)
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']).trim()
   const commit = git(['rev-parse', 'HEAD']).trim()
   const dirty = Boolean(git(['--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all']).trim())
-  const credential = id === 'business-agents' ? declaredBusinessRepositoryCredential(assetRoot) : undefined
-  if (credential && !sameRepositorySource(credential.url, source.url)) throw new Error('Git 凭据的远端与控制仓登记不一致')
-  return { path: repository.workspace, branch: branch === 'HEAD' ? null : branch, commit, dirty, source: { ...source, credential }, git }
+  return { path: repository.workspace, branch: branch === 'HEAD' ? null : branch, commit, dirty, source, git }
 }
 
 type Target = ReturnType<typeof readTarget>
@@ -97,9 +110,10 @@ function checkTracking(target: Target) {
 }
 
 async function readRemote(target: Target, url: string, user: string, signal: AbortSignal) {
-  if (target.source.credential) {
-    if (target.source.credential.url !== url) throw new Error('同步远端与 Git 凭据授权不一致')
-    return readBusinessRemoteRevision({ ...target.source.credential, subject: user }, target.source.branch, signal)
+  if (target.source.credential || target.source.businessPlugin) {
+    const remote = target.source.credential?.url ?? target.source.url
+    if (remote !== url) throw new Error('同步远端与 Git 凭据授权不一致')
+    return readBusinessRemoteRevision({ url, credentialRef: target.source.credential?.credentialRef, subject: user }, target.source.branch, signal)
   }
   const ref = 'refs/heads/' + target.source.branch
   const configured = target.git(['ls-remote', '--get-url', '--', url]).trim()
@@ -111,16 +125,19 @@ async function readRemote(target: Target, url: string, user: string, signal: Abo
 }
 
 async function fetchPreview(assetRoot: string, target: Target, user: string, signal: AbortSignal) {
-  const credential = target.source.credential
-  if (credential) {
-    const commit = await readRemote(target, credential.url, user, signal)
+  const { credential, businessPlugin } = target.source
+  if (credential || businessPlugin) {
+    const remote = credential?.url ?? target.source.url
+    const commit = await readRemote(target, remote, user, signal)
     const scratch = allocatePublicationScratch(assetRoot, { deferCollection: true })
     try {
       // 凭据只提供给独立暂存仓的连接，现有工作树的 Git 配置不会参与。
-      const mirror = join(scratch.path, 'verified-remote.git')
-      await cloneBusinessRevision({ ...credential, subject: user }, target.source.branch, commit, mirror, { bare: true, signal })
+      const mirror = join(scratch.path, 'verified-remote')
+      await cloneBusinessRevision({ url: remote, credentialRef: credential?.credentialRef, subject: user }, target.source.branch, commit, mirror,
+        { bare: !businessPlugin, signal })
+      if (businessPlugin) await verifyBusinessPluginRevision(mirror)
       await remoteGit(target.path, [...fetchObjects, mirror, commit], signal)
-      return { remote: credential.url, commit }
+      return { remote, commit }
     } finally { scratch.close() }
   }
   for (const remote of transportCandidates(target.source.url)) {

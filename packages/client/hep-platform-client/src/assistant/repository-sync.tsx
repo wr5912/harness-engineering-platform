@@ -5,7 +5,7 @@ import type { RepositoryChoice, RepositorySyncPlan } from '@harness-engineering-
 import { CompositionDraftConfirmation, type CompositionDevelopmentView } from './composition-development.tsx'
 
 function repositoryLabel(id: string) {
-  return id === 'data' ? '平台数据仓库' : id
+  return { data: '平台数据仓库', 'dsh-business-plugins': '业务插件源码仓库' }[id] ?? id
 }
 
 export function AssistantRepositoryPicker({ rpc, repositories, repositoryId, disabled, busy, onSelect, onApplied,
@@ -21,7 +21,7 @@ export function AssistantRepositoryPicker({ rpc, repositories, repositoryId, dis
   refresh(): Promise<void>
 }) {
   const [requestedSync, setRequestedSync] = useState('')
-  const eligible = repositories.filter(item => item.available && ['data', 'business-agents'].includes(item.id))
+  const eligible = repositories.filter(item => item.available && (item.sync_only || ['data', 'business-agents'].includes(item.id)))
   const syncId = eligible.find(item => item.id === requestedSync)?.id
     ?? eligible.find(item => item.id === repositoryId)?.id ?? eligible[0]?.id
   return <>
@@ -31,7 +31,7 @@ export function AssistantRepositoryPicker({ rpc, repositories, repositoryId, dis
         try { onSelect(event.currentTarget.value) }
         catch (error) { window.alert(error instanceof Error ? error.message : '目标仓库选择失败') }
       }}>
-        {(repositories ?? []).filter(item => item.available).map(item =>
+        {(repositories ?? []).filter(item => item.available && !item.sync_only).map(item =>
           <option key={item.id} value={item.id}>{repositoryLabel(item.id)}</option>)}
       </select>
     </label>

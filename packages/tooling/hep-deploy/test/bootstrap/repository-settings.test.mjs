@@ -6,6 +6,7 @@ import test from 'node:test'
 import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { createRepositorySettingsHandler } from '../../../../host/hep-web/src/repository-settings.ts'
 import { RepositorySynchronization } from '../../../../host/hep-assistant-tools/src/repository-sync.ts'
+import { listRepositories, resolveRepository } from '../../../../host/hep-assistant-tools/src/repositories.ts'
 import { initializeWorkspace } from '../../bootstrap/workspace.ts'
 import { temporaryDirectory } from '../../../../../tests/support/testkit.mts'
 import { businessGitFixture, git, json, publish } from './business-repository.fixture.mjs'
@@ -132,4 +133,53 @@ test('登记凭据的同步预览与确认使用当前发起人和获准远端',
   assert.equal(receipt.commit, updated)
   assert.equal(git(f.business, 'rev-parse', 'HEAD'), updated)
   assert.equal(readFileSync(join(f.business, '.git/config'), 'utf8').includes(secret), false)
+})
+
+test('可选业务插件仓使用专属来源与凭据，只进入已确认的同步路径', async t => {
+  const secret = randomUUID(), header = 'Basic ' + Buffer.from('reader:' + secret).toString('base64')
+  const f = await businessGitFixture(t, req => !req.url.startsWith('/plugins.git/') || req.headers.authorization === header)
+  const plugins = f.addBusinessPlugins()
+  const id = 'dsh-business-plugins', subject = 'platform-account:workspace-admin'
+  const input = { ...plugins.request, repositoryId: id, credentialRef: 'read-plugins' }
+  const target = join(f.workstation, 'manager-workspace', id)
+  grant(t, input.credentialRef, input.url, subject, secret)
+  scopedEnvironment(t, { HARNESS_MANAGER_WORKSPACE_ROOT: undefined })
+  await initializeWorkspace(f.request)
+  const primary = peer(subject, true), other = peer('platform-account:developer', true)
+  const settings = createRepositorySettingsHandler(f.root, () => {})
+  const call = (action, payload, actor = primary) => settings(action, payload, actor.signal, actor)
+  assert.equal((await call('status', { repositoryId: id })).value.configured, false)
+  const preview = await call('preview', input)
+  assert.equal(preview.ok, true, preview.error?.message)
+  assert.equal(preview.value.path, target)
+  assert.equal(existsSync(target), false)
+  assert.equal((await call('apply', { token: preview.value.token }, other)).error.code, 'conflict')
+  const attached = await call('apply', { token: preview.value.token })
+  assert.equal(attached.ok, true, attached.error?.message)
+  assert.equal((await call('status', { repositoryId: id })).value.commit, plugins.commit)
+  assert.equal(git(f.business, 'rev-parse', 'HEAD'), f.commit)
+  const choice = listRepositories(f.root).repositories.find(item => item.id === id)
+  assert.deepEqual([choice.available, choice.sync_only, choice.workspace], [true, true, target])
+  assert.throws(() => resolveRepository(f.root, id), /不在管理助手业务工作区/)
+
+  const sync = new RepositorySynchronization(f.root)
+  json(join(plugins.source, plugins.packagePath, 'package.json'), { name: '@hep-platform/example', version: '1.0.1' })
+  publish(plugins.source, 'wrong plugin domain')
+  const bad = await sync.preview(subject, id, primary.signal)
+  assert.equal(bad.action, 'blocked')
+  assert.match(bad.message, /业务插件包名称或依赖锁无效/)
+  assert.equal(git(target, 'rev-parse', 'HEAD'), plugins.commit)
+
+  json(join(plugins.source, plugins.packagePath, 'package.json'), { name: '@hep-business/example', version: '1.0.2', exports: './index.mjs' })
+  const updated = publish(plugins.source, 'valid business plugin')
+  const denied = await sync.preview('platform-account:developer', id, primary.signal)
+  assert.equal(denied.action, 'blocked')
+  assert.match(denied.message, /未授权/)
+  const plan = await sync.preview(subject, id, primary.signal)
+  assert.equal(plan.action, 'would-pull', plan.message)
+  assert.equal(plan.target_commit, updated)
+  assert.equal(git(target, 'rev-parse', 'HEAD'), plugins.commit)
+  assert.equal((await sync.apply(subject, plan.confirmation, primary.signal)).commit, updated)
+  assert.equal(git(target, 'rev-parse', 'HEAD'), updated)
+  assert.equal(git(f.business, 'rev-parse', 'HEAD'), f.commit)
 })

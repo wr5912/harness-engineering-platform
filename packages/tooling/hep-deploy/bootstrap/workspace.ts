@@ -8,8 +8,9 @@ import { defaultUserDataRoot, expandUserPath, userHome, workspaceLocalRelativePa
 import { allocatePublicationScratch, ensurePublicationParent, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { parsePlatformAdministrators } from '../../../host/hep-context/contracts/platform-accounts.ts'
 import { defaultBusinessAccess } from '../../../host/hep-business-control/contracts/configuration.ts'
-import { businessRepositoryReceipt, prepareBusinessCheckout, previewBusinessRepository, publishBusinessCheckout,
-  type BusinessRepositoryPlan, type BusinessRepositoryRequest } from '../../../host/hep-assets/contracts/business-repository.ts'
+import { businessRepositoryReceipt, prepareBusinessCheckout, previewBusinessRepository, publishBusinessCheckouts,
+  type BusinessRepositoryPlan, type BusinessRepositoryRequest, type PreparedBusinessCheckout } from '../../../host/hep-assets/contracts/business-repository.ts'
+import { businessPluginRepositoryId } from '../../../host/hep-context/contracts/business-plugin-source.ts'
 import { verifyBusinessCheckout } from './business-repository.ts'
 
 const execute = promisify(execFile)
@@ -17,7 +18,7 @@ export const defaultRepository = 'git@github.com:wr5912/harness-engineering-plat
 export const defaultAccount = Object.freeze({ username: 'admin', password: 'admin123' })
 export type Check = { id: string; label: string; status: 'ok' | 'missing' | 'invalid'; detail: string }
 export type SetupRequest = { action: 'existing' | 'clone' | 'new'; root: string; repositoryUrl?: string; previewRevision?: string;
-  account?: { username: string; password: string }; businessRepository?: BusinessRepositoryRequest }
+  account?: { username: string; password: string }; businessRepository?: BusinessRepositoryRequest; businessPluginRepository?: BusinessRepositoryRequest }
 function configurations(root: string): Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> { return {
   'workspace.json': { label: '工作区身份', value: () => ({ schemaVersion: 1, id: `workspace-${randomUUID()}`, legacyRoots: [], extensions: [] }), valid: v => v?.schemaVersion === 1 && typeof v.id === 'string' && /^workspace-[a-zA-Z0-9-]+$/.test(v.id) && Array.isArray(v.legacyRoots ?? []) && (v.legacyRoots ?? []).every((p: unknown) => typeof p === 'string' && isAbsolute(p)) },
   'config/sites.json': { label: '站点配置', value: () => ({ assistant: '/assistant/', platform: '/hep/' }), valid: v => ['assistant', 'platform'].every(k => typeof v?.[k] === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(v[k])) },
@@ -167,7 +168,7 @@ function checkDataSelection(input: SetupRequest, root: string) {
 }
 
 function plannedWorkspaceChanges(action: SetupRequest['action'], state: Awaited<ReturnType<typeof inspectWorkspace>>,
-  ignore: ReturnType<typeof missingIgnoreRules>, business?: BusinessRepositoryPlan) {
+  ignore: ReturnType<typeof missingIgnoreRules>, repositories: BusinessRepositoryPlan[]) {
   const { root } = state
   const plannedChanges = action === 'clone' ? ['克隆完整 Git 历史到临时目录，检查结构后移动到目标位置'] : []
   if (state.checks.find(c => c.id === 'repository')?.status !== 'ok' && action !== 'clone') plannedChanges.push('在目标数据目录执行 git init，不添加或提交已有文件')
@@ -175,9 +176,9 @@ function plannedWorkspaceChanges(action: SetupRequest['action'], state: Awaited<
   if (action === 'new') plannedChanges.push(`创建 ${mcpManagerFile}`)
   if (ignore.missing.length) plannedChanges.push(`保留已有 .gitignore，追加必要忽略规则：${ignore.missing.join('、')}`)
   if (state.needsAccount) plannedChanges.push(`仅在不存在时创建本地账号文件 ${accountFile}（权限 0600）`)
-  if (business) plannedChanges.push(business.occupancy === 'existing'
-    ? '核对并登记现有业务 Git 工作树'
-    : '暂存业务 Git 仓，核对提交和资产后迁入并登记')
+  for (const repository of repositories) plannedChanges.push(repository.occupancy === 'existing'
+    ? `核对并登记现有 ${repository.id} 工作树`
+    : `暂存 ${repository.id}，核对提交和资产后迁入并登记`)
   plannedChanges.push('运行平台 prepare，构建并装载工作区明确声明的扩展，然后启动平台')
   return plannedChanges
 }
@@ -192,14 +193,19 @@ async function workspacePlan(input: SetupRequest) {
   const dataRepository = checkDataSelection(input, root)
   const ignore = missingIgnoreRules(root)
   const business = input.businessRepository === undefined ? undefined : await previewBusinessRepository(root, input.businessRepository)
+  const plugins = input.businessPluginRepository === undefined ? undefined
+    : await previewBusinessRepository(root, input.businessPluginRepository, 'bootstrap', undefined, businessPluginRepositoryId)
+  const repositories = [business, plugins].filter(repository => repository !== undefined)
   const businessRepository = business && businessRepositoryReceipt(business)
-  const plannedChanges = plannedWorkspaceChanges(input.action, state, ignore, business)
+  const businessPluginRepository = plugins && businessRepositoryReceipt(plugins)
+  const plannedChanges = plannedWorkspaceChanges(input.action, state, ignore, repositories)
   const extensionsDigest = extensionDigest(root, state.extensions)
   const revision = createHash('sha256').update(JSON.stringify({ root, action: input.action, repositoryUrl: dataRepository,
-    checks: state.checks, normalUrl: state.normalUrl, extensionsDigest, gitignore: ignore.content, business,
+    checks: state.checks, normalUrl: state.normalUrl, extensionsDigest, gitignore: ignore.content, repositories,
     workspace: existsSync(join(root, 'workspace.json')) ? readFileSync(join(root, 'workspace.json'), 'utf8') : null })).digest('hex')
   const canApply = state.checks.every(c => c.status !== 'invalid') && state.checks.find(c => c.id === 'git')?.status === 'ok'
-  return { business, dataRepository, preview: { ...state, action: input.action, plannedChanges, revision, extensionsDigest, canApply, businessRepository } }
+  return { repositories, dataRepository, preview: { ...state, action: input.action, plannedChanges, revision, extensionsDigest, canApply,
+    businessRepository, businessPluginRepository } }
 }
 
 export async function previewWorkspace(input: SetupRequest) {
@@ -224,20 +230,19 @@ export function initializeLocalAccount(root: string) {
   writeMissing(root, accountFile, defaultAccount)
 }
 
-async function publishWorkspace(root: string, working: string, business?: { plan: BusinessRepositoryPlan; checkout: string }) {
+async function publishWorkspace(root: string, working: string, repositories: PreparedBusinessCheckout[]) {
   if (working !== root && existsSync(root) && readdirSync(root).length) {
     throw new Error('目标目录在预览后已有内容，已停止克隆迁入')
   }
-  if (!business) {
+  if (!repositories.length) {
     if (working !== root) {
       ensurePublicationParent(root)
       renameSync(working, root)
     }
     return
   }
-  const { plan, checkout } = business
-  ensurePublicationParent(root, plan.owner)
-  await publishBusinessCheckout(working, root, plan, checkout, { activate: () => {
+  ensurePublicationParent(root, repositories[0]!.plan.owner)
+  await publishBusinessCheckouts(working, root, repositories, { activate: () => {
     if (working !== root) renameSync(working, root)
   } })
 }
@@ -274,21 +279,27 @@ async function initializeDataFiles(root: string, action: SetupRequest['action'],
 }
 
 export async function initializeWorkspace(input: SetupRequest, confirmedRevision?: string) {
-  const { preview: plan, business, dataRepository } = await workspacePlan(input)
+  const { preview: plan, repositories, dataRepository } = await workspacePlan(input)
   if (confirmedRevision !== undefined && confirmedRevision !== plan.revision) {
     throw new Error('初始化内容已变化，请重新预览后执行')
   }
   if (!plan.canApply) throw new Error('已有文件无效或 Git 不可用；请修复后重新预览')
   const { root } = plan
-  const stageData = Boolean(dataRepository || business && input.action === 'new')
-  const scratch = business || stageData ? allocatePublicationScratch(workspaceScratchOwner(business?.owner ?? dirname(root)), { deferCollection: true }) : undefined
+  const stageData = Boolean(dataRepository || repositories.length && input.action === 'new')
+  const scratch = repositories.length || stageData
+    ? allocatePublicationScratch(workspaceScratchOwner(repositories[0]?.owner ?? dirname(root)), { deferCollection: true }) : undefined
   const working = stageData && scratch ? join(scratch.path, 'data') : root
   try {
-    const checkout = business && scratch ? await prepareBusinessCheckout(business, join(scratch.path, 'business')) : undefined
+    const selected: PreparedBusinessCheckout[] = []
+    if (scratch) for (const plan of repositories) {
+      const checkout = await prepareBusinessCheckout(plan, join(scratch.path, plan.id))
+      selected.push({ plan, checkout })
+    }
     if (dataRepository) await cloneDataWorkspace(dataRepository, working)
-    if (checkout) await verifyBusinessCheckout(working, checkout)
+    const business = selected.find(item => item.plan.id === 'business-agents')
+    if (business) await verifyBusinessCheckout(working, business.checkout)
     await initializeDataFiles(working, input.action, plan.checks.some(c => c.id === 'repository' && c.status === 'ok'))
-    await publishWorkspace(root, working, business && checkout ? { plan: business, checkout } : undefined)
+    await publishWorkspace(root, working, selected)
     return root
   } finally {
     scratch?.close()

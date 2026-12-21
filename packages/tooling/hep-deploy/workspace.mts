@@ -11,6 +11,7 @@ import { copyWorkspaceBusinessOutputs } from './business-build.mts'
 import { assertManagerWorkspaceHistory, isControlWorkingFile, managerWorkspaceMarker, managerWorkspaceRoot } from './manager-workspace-state.mts'
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 import { contract, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
+import { businessPluginRepositoryId, businessPluginRepositoryPath } from '../../host/hep-context/contracts/business-plugin-source.ts'
 
 export function workspaceInstallDataPath(layoutVersion?: number) {
   if (layoutVersion === undefined || layoutVersion === contract.schemaVersion) return bundlePaths.data
@@ -164,6 +165,8 @@ export function alignBusinessRepository(manifest: Manifest, prefix: string, data
   const ref = business.branch === null ? business.commit : business.branch ?? 'main'
   Object.assign(entry, { path: relative(dataRoot, workspace.business), ref })
   delete entry.commit
+  const plugins = config.repositories.find((item: { id: string }) => item.id === businessPluginRepositoryId)
+  if (plugins) plugins.path = relative(dataRoot, businessPluginRepositoryPath(workspace.root))
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
   if (manifest.workspace?.directoryLayoutVersion === 3) alignSplitAssistantScope(dataRoot)

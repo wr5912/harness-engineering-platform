@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util'
 import manifest from '../resources/directory-layout.json' with { type: 'json' }
 import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json' }
 import { readMountEntries, sameDirectoryMount, type MountEntry } from './paths.ts'
+import { businessPluginRepositoryPath, declaredBusinessPluginSource } from './business-plugin-source.ts'
 
 export type LayoutIssue = { code: string; path: string; message: string }
 type Segment = string | RegExp
@@ -140,8 +141,11 @@ export function workspaceDirectoryLayout(root: string) {
     fail('invalid_layout_version', root, '工作区来源与安装清单的目录合同版本无效或不一致')
   }
   const plugins = developmentPluginSources(sources, version, installation)
-  return version === splitVersion ? { version, repositories: plugins ? sourceRepositories : splitRepositories, gc: splitGc, plugins }
-    : { version, repositories: contract.repositories, gc: contract.gc, plugins }
+  const split = version === splitVersion
+  const repositories = split ? splitRepositories : contract.repositories
+  const optionalBusinessPlugin = !plugins && !!stat(businessPluginRepositoryPath(root)) && !!declaredBusinessPluginSource(join(root, repositories.data), root)
+  const checked = optionalBusinessPlugin ? { ...repositories, businessPlugins: contract.splitWorkspace.pluginRepositories.businessPlugins } : repositories
+  return { version, repositories: plugins ? sourceRepositories : checked, gc: split ? splitGc : contract.gc, plugins, optionalBusinessPlugin }
 }
 
 export function splitWorkspaceForData(dataRoot: string) {
@@ -212,19 +216,12 @@ function compile(name: string, includes: [string, string][], gc = contract.gc): 
   return { rules, roots, files }
 }
 
-function workspaceRules(repositories: LayoutContract['repositories'], gc = contract.gc) {
+function workspaceRules(repositories: LayoutContract['repositories'], gc = contract.gc, plugins: string[] = []) {
   return compile('workspace', [
     ...Object.entries(repositories).map(([name, path]): [string, string] => [path, name]),
     ['manager-workspace', 'managerWorkspace'],
+    ...plugins.map((path): [string, string] => [path, 'pluginSource']),
   ], gc)
-}
-
-function pluginWorkspaceRules() {
-  return compile('workspace', [
-    ...Object.entries(splitRepositories).map(([name, path]): [string, string] => [path, name]),
-    ['manager-workspace', 'managerWorkspace'],
-    ...Object.values(contract.splitWorkspace.pluginRepositories).map((path): [string, string] => [path, 'pluginSource']),
-  ], splitGc)
 }
 
 const layouts = new Map<string, Layout>([
@@ -232,12 +229,16 @@ const layouts = new Map<string, Layout>([
   ['standalone', compile('standalone', [['.', 'standalone']])],
 ])
 const splitWorkspaceRules = workspaceRules(splitRepositories, splitGc)
-const pluginSourceRules = pluginWorkspaceRules()
+const pluginSourceRules = workspaceRules(splitRepositories, splitGc, Object.values(contract.splitWorkspace.pluginRepositories))
+const optionalPluginSources = [contract.splitWorkspace.pluginRepositories.businessPlugins]
+const optionalBusinessPluginRules = workspaceRules(contract.repositories, contract.gc, optionalPluginSources)
+const splitOptionalBusinessPluginRules = workspaceRules(splitRepositories, splitGc, optionalPluginSources)
 
 function getLayout(name: string, root?: string) {
   if (name === 'workspace' && root) {
     const selected = workspaceDirectoryLayout(root)
     if (selected.plugins) return pluginSourceRules
+    if (selected.optionalBusinessPlugin) return selected.version === splitVersion ? splitOptionalBusinessPluginRules : optionalBusinessPluginRules
     if (selected.version === splitVersion) return splitWorkspaceRules
   }
   const layout = layouts.get(name)

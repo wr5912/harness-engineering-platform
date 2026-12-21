@@ -12,7 +12,7 @@ export interface RepositorySnapshot {
   transport_candidates?: string[]
   warnings?: string[]
 }
-export type RepositoryChoice = Partial<RepositorySnapshot> & { id: string; available: boolean; error?: string }
+export type RepositoryChoice = Partial<RepositorySnapshot> & { id: string; available: boolean; error?: string; sync_only?: boolean }
 
 export interface RepositorySyncPlan {
   repository_id: string

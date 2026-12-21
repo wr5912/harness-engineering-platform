@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { BusinessRepositoryReceipt, BusinessRepositoryRequest, businessRepositoryInfo } from '@harness-engineering-platform/hep-assets/business-repository'
+import type { BusinessRepositoryId, BusinessRepositoryReceipt, BusinessRepositoryRequest, businessRepositoryInfo } from '@harness-engineering-platform/hep-assets/business-repository'
 import { background } from '@harness-engineering-platform/hep-context/background'
 import { BUSINESS_REPOSITORY_RPC, CHANNEL, type PlatformPageProps } from '@harness-engineering-platform/hep-context/platform-rpc'
 
@@ -35,7 +35,9 @@ function repositoryDraft(status: Status): BusinessRepositoryRequest {
     personalBranch: status.branch === status.baseBranch ? '' : status.branch }
 }
 
-function RepositoryAttachment({ rpc, status, onSaved }: { rpc: Rpc; status: Status; onSaved(value: BusinessRepositoryReceipt): void }) {
+function RepositoryAttachment({ rpc, id, action, status, onSaved }: {
+  rpc: Rpc; id: BusinessRepositoryId; action: string; status: Status; onSaved(value: BusinessRepositoryReceipt): void
+}) {
   const [draft, setDraft] = useState(() => repositoryDraft(status))
   const [plan, setPlan] = useState<Preview>()
   const [busy, setBusy] = useState(false)
@@ -53,7 +55,7 @@ function RepositoryAttachment({ rpc, status, onSaved }: { rpc: Rpc; status: Stat
         const saved = await readRepository<BusinessRepositoryReceipt>(rpc, 'apply', { token }, active.signal)
         if (!active.signal.aborted) onSaved(saved)
       } else {
-        const next = await readRepository<Preview>(rpc, 'preview', draft, active.signal)
+        const next = await readRepository<Preview>(rpc, 'preview', { ...draft, repositoryId: id }, active.signal)
         if (!active.signal.aborted) setPlan(next)
       }
     } catch (failure) {
@@ -64,7 +66,7 @@ function RepositoryAttachment({ rpc, status, onSaved }: { rpc: Rpc; status: Stat
     }
   }
 
-  return <details><summary>接入业务仓</summary>
+  return <details><summary>{action}</summary>
     <form onSubmit={event => { event.preventDefault(); background('预览业务仓接入', () => confirm()) }}>
       {fields.map(({ key, label, required }) => <label key={key}>{label}<input type="text" value={draft[key] ?? ''}
         required={required} disabled={busy} autoComplete="off" spellCheck={false}
@@ -81,7 +83,7 @@ function RepositoryAttachment({ rpc, status, onSaved }: { rpc: Rpc; status: Stat
   </details>
 }
 
-export function BusinessRepositorySettingsRow({ rpc }: Pick<PlatformPageProps, 'rpc'>) {
+function RepositorySettingsCard({ rpc, id, title, action }: { rpc: Rpc; id: BusinessRepositoryId; title: string; action: string }) {
   const [status, setStatus] = useState<Status>()
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -91,17 +93,31 @@ export function BusinessRepositorySettingsRow({ rpc }: Pick<PlatformPageProps, '
     setError(''); setSaved(false)
     background('读取业务仓设置', async () => {
       try {
-        const value = await readRepository<Status>(rpc, 'status', {}, active.signal)
+        const value = await readRepository<Status>(rpc, 'status', { repositoryId: id }, active.signal)
         if (!active.signal.aborted) setStatus(value)
       } catch (failure) { if (!active.signal.aborted) setError(failure instanceof Error ? failure.message : '业务仓状态暂不可用') }
     })
     return () => active.abort()
-  }, [rpc, attempt])
+  }, [rpc, id, attempt])
   const attached = (value: BusinessRepositoryReceipt) => {
     setSaved(true)
     setStatus({ ...value, configured: true, writable: true, credentialRef: value.credentialRef ?? '' })
   }
-  return <section className="harness-repository-settings" aria-label="业务智能体仓库">
+  const registration = status?.configured ? status.commit ? '已登记' : '已登记，尚未检出' : '待接入'
+  return <section className="harness-repository-settings" aria-label={title}>
+    <h3>{title}</h3>
+    {!status && !error && <p role="status">正在读取业务仓设置…</p>}
+    {error && <div><p role="alert">{error}</p><button type="button" onClick={() => setAttempt(value => value + 1)}>重新读取</button></div>}
+    {status && <p>{registration}{status.branch && <> · <code>{status.branch}</code></>}
+      {status.commit && <> · <code>{status.commit}</code></>}</p>}
+    {saved && <p role="status">已接入并登记业务仓。</p>}
+    {status && !status.writable && <p>主管理员可接入业务仓。</p>}
+    {status?.writable && !error && <RepositoryAttachment key={attempt} rpc={rpc} id={id} action={action} status={status} onSaved={attached}/>}
+  </section>
+}
+
+export function BusinessRepositorySettingsRow({ rpc }: Pick<PlatformPageProps, 'rpc'>) {
+  return <>
     <style>{`
       .harness-repository-settings{display:grid;gap:12px;color:var(--hep-text);font-size:14px}
       .harness-repository-settings h3,.harness-repository-settings p{margin:0;overflow-wrap:anywhere}
@@ -119,13 +135,7 @@ export function BusinessRepositorySettingsRow({ rpc }: Pick<PlatformPageProps, '
       .harness-repository-settings :is(summary,input,button):focus-visible{outline:2px solid var(--hep-focus);outline-offset:2px}
       @media(pointer:coarse){.harness-repository-settings :is(input,button){min-height:44px}}
     `}</style>
-    <h3>业务智能体仓库</h3>
-    {!status && !error && <p role="status">正在读取业务仓设置…</p>}
-    {error && <div><p role="alert">{error}</p><button type="button" onClick={() => setAttempt(value => value + 1)}>重新读取</button></div>}
-    {status && <p>{status.configured ? '已登记' : '待接入'}{status.branch && <> · <code>{status.branch}</code></>}
-      {status.commit && <> · <code>{status.commit}</code></>}</p>}
-    {saved && <p role="status">已接入并登记业务仓。</p>}
-    {status && !status.writable && <p>主管理员可接入业务仓。</p>}
-    {status?.writable && !error && <RepositoryAttachment key={attempt} rpc={rpc} status={status} onSaved={attached}/>}
-  </section>
+    <RepositorySettingsCard rpc={rpc} id="business-agents" title="业务智能体仓库" action="接入业务仓"/>
+    <RepositorySettingsCard rpc={rpc} id="dsh-business-plugins" title="业务插件源码仓库" action="接入业务插件仓"/>
+  </>
 }

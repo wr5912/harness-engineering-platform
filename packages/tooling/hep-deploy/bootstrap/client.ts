@@ -12,7 +12,7 @@ type BootstrapState = {
 function bootstrapView() {
   const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
   const form = get<HTMLFormElement>('setup'), root = get<HTMLInputElement>('root')
-  const repository = get<HTMLInputElement>('repository'), businessEnabled = get<HTMLInputElement>('business-enabled')
+  const repository = get<HTMLInputElement>('repository')
   const preview = get<HTMLButtonElement>('preview'), apply = get<HTMLButtonElement>('apply')
   const status = get<HTMLElement>('status'), error = get<HTMLElement>('error'), progress = get<HTMLElement>('progress')
   const action = () => (form.querySelector('input[name=action]:checked') as HTMLInputElement).value
@@ -21,16 +21,16 @@ function bootstrapView() {
     root.value = path
     form.querySelector<HTMLInputElement>('input[value=existing]')!.checked = true
   }
-  const values = () => ({
-    action: action(), root: root.value.trim(),
-    ...(action() === 'clone' ? { repositoryUrl: repository.value.trim() } : {}),
-    ...(businessEnabled.checked ? { businessRepository: {
-      url: get<HTMLInputElement>('business-url').value.trim(),
-      baseBranch: get<HTMLInputElement>('business-base').value.trim(),
-      personalBranch: get<HTMLInputElement>('business-personal').value.trim(),
-      credentialRef: get<HTMLInputElement>('business-credential').value.trim(),
-    } } : {}),
-  })
+  const enabled = (prefix: string) => get<HTMLInputElement>(`${prefix}-enabled`).checked
+  const repositoryInput = (prefix: string) => enabled(prefix) ? {
+    url: get<HTMLInputElement>(`${prefix}-url`).value.trim(),
+    baseBranch: get<HTMLInputElement>(`${prefix}-base`).value.trim(),
+    personalBranch: get<HTMLInputElement>(`${prefix}-personal`).value.trim(),
+    credentialRef: get<HTMLInputElement>(`${prefix}-credential`).value.trim(),
+  } : undefined
+  const values = () => ({ action: action(), root: root.value.trim(),
+    repositoryUrl: action() === 'clone' ? repository.value.trim() : undefined,
+    businessRepository: repositoryInput('business'), businessPluginRepository: repositoryInput('business-plugin') })
   function controls(state: BootstrapState) {
     const busy = state.applying || state.entering
     for (const field of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button')) field.disabled = busy
@@ -39,7 +39,7 @@ function bootstrapView() {
     get<HTMLButtonElement>('refresh').disabled = state.checking || busy
     get<HTMLElement>('repository-field').hidden = action() !== 'clone'
     repository.required = action() === 'clone'
-    get<HTMLElement>('business-fields').hidden = !businessEnabled.checked
+    for (const prefix of ['business', 'business-plugin']) get<HTMLElement>(`${prefix}-fields`).hidden = !enabled(prefix)
     get<HTMLElement>('account').hidden = !state.needsAccount
   }
   function checks(items: any[], target: string) {
@@ -56,14 +56,18 @@ function bootstrapView() {
   function list(items: string[], target: string) {
     get<HTMLElement>(target).replaceChildren(...items.map(value => { const item = document.createElement('li'); item.textContent = value; return item }))
   }
-  function renderPlan(result: any) {
-    checks(result.checks, 'plan-checks')
-    list(result.plannedChanges ?? [], 'changes')
-    const binding = result.businessRepository, receipt = get<HTMLElement>('business-preview')
+  function renderRepository(target: string, binding: any) {
+    const receipt = get<HTMLElement>(target)
     receipt.hidden = !binding
     receipt.textContent = binding
       ? `${binding.path}\n基线 ${binding.baseBranch} · ${binding.baseCommit}\n本地 ${binding.branch} · ${binding.commit} · 上游 ${binding.upstream}`
       : ''
+  }
+  function renderPlan(result: any) {
+    checks(result.checks, 'plan-checks')
+    list(result.plannedChanges ?? [], 'changes')
+    renderRepository('business-preview', result.businessRepository)
+    renderRepository('business-plugin-preview', result.businessPluginRepository)
     list((result.extensions ?? []).map((item: any) => `${item.id} · ${item.path}`), 'extensions')
     get<HTMLElement>('extensions-section').hidden = !result.extensions?.length
     get<HTMLElement>('planned-root').textContent = result.root
@@ -212,6 +216,17 @@ function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof
   view.controls(state); void refresh(true)
 }
 
+function repositoryFields(prefix: string, title: string, urlLabel: string, hint: string) {
+  return `<div class="subsection">
+<label><input id="${prefix}-enabled" type="checkbox"> ${title}</label>
+<div id="${prefix}-fields" hidden>
+<label class="field"><span>${urlLabel}</span><input id="${prefix}-url" type="text" spellcheck="false" autocomplete="off"></label>
+<label class="field"><span>远端基线分支</span><input id="${prefix}-base" type="text" spellcheck="false" autocomplete="off"></label>
+<label class="field"><span>个人本地分支（可选）</span><input id="${prefix}-personal" type="text" spellcheck="false" autocomplete="off"></label>
+<label class="field"><span>凭据引用（可选）</span><input id="${prefix}-credential" type="text" spellcheck="false" autocomplete="off"></label>
+<p class="hint">${hint}</p></div></div>`
+}
+
 export function bootstrapHtml(): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/svg+xml" href="${harnessIcon}"><title>初始化工作区 · ${DEFAULT_BRANDING.name}</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#17233c;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}[hidden]{display:none!important}main{max-width:1000px;padding:40px 28px 64px;margin:auto}.brand{display:flex;align-items:center;gap:12px;font-size:14px;font-weight:650;color:#364762}.logo{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:#0075ca;color:white;font-weight:800;font-size:19px}.intro{margin:28px 0 24px}h1{font-size:29px;letter-spacing:-.5px;margin:0 0 8px}h2{font-size:18px;margin:0 0 14px}p{margin:6px 0}.muted,.hint{color:#65738c}.hint{font-size:13px}.card{background:white;border:1px solid #dfe5ee;border-radius:14px;padding:24px;margin-top:18px;box-shadow:0 3px 16px #15395804}.options{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.option{display:flex;align-items:flex-start;gap:10px;border:1px solid #d9e0ea;padding:16px;border-radius:10px;cursor:pointer}.option:has(input:checked){border-color:#0075ca;background:#f1f8ff;box-shadow:0 0 0 1px #0075ca}.option input{margin:5px 0 0;accent-color:#0075ca}.option strong{display:block;font-size:15px}.option span span{display:block;font-size:13px;color:#65738c;margin-top:5px}.field{display:block;margin-top:18px}.field>span{display:block;font-weight:600;margin-bottom:7px}input[type=text],input[type=password],input[type=url]{display:block;width:100%;padding:10px 12px;border:1px solid #cbd5e3;border-radius:8px;color:#17233c;background:white}input:focus{outline:2px solid #79b8e8;outline-offset:1px}.path,code{overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px}.checks{list-style:none;padding:0;margin:10px 0}.checks li{display:flex;gap:10px;padding:5px 0;font-size:13px}.checks strong{color:#8e601d;min-width:130px}.checks [data-status=ok] strong{color:#22734d}.checks span{color:#65738c;overflow-wrap:anywhere}.actions{display:flex;align-items:center;gap:14px;margin-top:20px}.primary,.secondary{border-radius:8px;padding:10px 18px;font-weight:600}.primary{background:#0075ca;color:white;border:1px solid #0075ca}.primary:hover:not(:disabled){background:#0063ad}.secondary{background:white;color:#245c85;border:1px solid #bdcfdf}.error{padding:14px 18px;border:1px solid #efc3bd;background:#fff5f3;color:#9b352d;border-radius:10px;margin-top:18px;white-space:pre-wrap}.progress{color:#0066af;background:#eef7ff;border:1px solid #bbd9ef;padding:12px 16px;border-radius:10px;margin-top:18px}.progress:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:#0075ca;margin-right:9px;animation:pulse 1.4s infinite}@keyframes pulse{50%{opacity:.25}}.footer{font-size:13px;color:#65738c;margin-top:20px}.subsection{border-top:1px solid #e7ecf2;padding-top:16px;margin-top:18px}.subsection h3{font-size:14px;margin:0 0 8px}ul{padding-left:20px}.notice{padding:12px 16px;background:#f5f8fc;border-radius:8px;margin-top:16px;font-size:13px;color:#52647d}@media(max-width:700px){main{padding:24px 16px}.card{padding:18px}.options,.checks li{display:block}.checks span{display:block}.actions{align-items:stretch;flex-direction:column}h1{font-size:25px}}@media(prefers-reduced-motion:reduce){.progress:before{animation:none}}
@@ -225,17 +240,10 @@ export function bootstrapHtml(): string {
 <label class="option"><input type="radio" name="action" value="new"><span><strong>创建空白工作区</strong><span>初始化目录，随后创建自己的智能体。</span></span></label></div>
 <label class="field"><span>数据目录</span><input id="root" type="text" spellcheck="false" autocomplete="off" required><p class="hint">填写服务器上的目录路径。检查失败可以重试，已有非空目录不会被覆盖。</p></label>
 <label id="repository-field" class="field" hidden><span>Git 仓库地址</span><input id="repository" type="text" spellcheck="false" autocomplete="off"><p class="hint">私有 SSH 仓库需要服务器已具备 Git 访问权限。此处不收集 PAT 或其他访问凭据。</p></label>
-<div class="subsection">
-<label><input id="business-enabled" type="checkbox"> 接入业务智能体仓库</label>
-<div id="business-fields" hidden>
-<label class="field"><span>业务 Git 地址</span><input id="business-url" type="text" spellcheck="false" autocomplete="off"></label>
-<label class="field"><span>远端基线分支</span><input id="business-base" type="text" spellcheck="false" autocomplete="off"></label>
-<label class="field"><span>个人本地分支（可选）</span><input id="business-personal" type="text" spellcheck="false" autocomplete="off"></label>
-<label class="field"><span>凭据引用（可选）</span><input id="business-credential" type="text" spellcheck="false" autocomplete="off"></label>
-<p class="hint">业务仓位于 manager-workspace/business-agents。私有仓使用服务器已配置的 Git 或 SSH 凭据。</p>
-</div></div>
+${repositoryFields('business', '接入业务智能体仓库', '业务 Git 地址', '目标目录为 manager-workspace/business-agents。')}
+${repositoryFields('business-plugin', '接入业务插件源码仓库', '业务插件 Git 地址', '目标目录为 manager-workspace/dsh-business-plugins。仅核对并接入源码。')}
 <div class="actions"><button id="preview" type="submit" class="secondary">检查并预览</button><span class="hint">先核对路径与将发生的写入。</span></div></section>
-<section id="plan" class="card" hidden><h2>2. 确认初始化内容</h2><p class="path" id="planned-root"></p><pre class="path" id="business-preview" style="white-space:pre-wrap" hidden></pre><ul id="plan-checks" class="checks"></ul><h3 class="hint">将执行</h3><ul id="changes"></ul><div id="extensions-section" class="subsection" hidden><h3>工作区扩展声明</h3><ul id="extensions"></ul></div><p class="notice">不会自动拉取外部插件或接入第三方服务。扩展缺失时按检查结果另行准备。</p></section>
+<section id="plan" class="card" hidden><h2>2. 确认初始化内容</h2><p class="path" id="planned-root"></p><pre class="path" id="business-preview" style="white-space:pre-wrap" hidden></pre><pre class="path" id="business-plugin-preview" style="white-space:pre-wrap" hidden></pre><ul id="plan-checks" class="checks"></ul><h3 class="hint">将执行</h3><ul id="changes"></ul><div id="extensions-section" class="subsection" hidden><h3>工作区扩展声明</h3><ul id="extensions"></ul></div><p class="notice">只准备本次确认的源码仓库和工作区声明的扩展。第三方服务由对应配置单独接入。</p></section>
 <section id="account" class="card" hidden><h2>首次平台登录账号</h2><p>账号 <code>${defaultAccount.username}</code>，密码 <code>${defaultAccount.password}</code>。</p></section>
 <div id="error" class="error" role="alert" hidden></div><div id="progress" class="progress" hidden>正在准备，请勿重复提交。</div>
 <div class="actions"><button id="apply" type="button" class="primary" disabled>确认初始化并进入平台</button><span id="status" class="hint" role="status" aria-live="polite">正在读取状态…</span></div></form>

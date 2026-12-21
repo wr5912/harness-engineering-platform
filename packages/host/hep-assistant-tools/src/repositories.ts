@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { businessPluginRepositoryId, declaredBusinessPluginSource } from '@harness-engineering-platform/hep-context/business-plugin-source'
 import { sameRepositorySource, transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
 import { assistantWorkspaceScope } from '@harness-engineering-platform/hep-context/workspace'
 
@@ -68,7 +69,9 @@ function physicalRepository(data: string, scope: ReturnType<typeof assistantWork
   if (!path) throw new Error('业务仓登记路径与平台实际业务仓位置不同')
   let workspace: string
   try { workspace = realpathSync(path) } catch { throw new Error('目标仓库目录不存在') }
-  if (entry.id === scope.business_repository_id && workspace !== path) throw new Error('业务仓登记路径必须指向平台绑定的真实目录')
+  if ((entry.id === scope.business_repository_id || entry.id === businessPluginRepositoryId) && workspace !== path) {
+    throw new Error('业务仓登记路径必须指向平台绑定的真实目录')
+  }
   if (inside(data, workspace) || inside(workspace, data)) throw new Error('目标仓库必须与数据仓库独立')
   if (realpathSync(git(workspace, ['rev-parse', '--show-toplevel'])) !== workspace) throw new Error('目标必须是 Git 工作树根目录')
   return workspace
@@ -102,6 +105,16 @@ export function resolveRepository(root: string, requestedId?: string): Repositor
   return registeredSnapshot(entry, physicalRepository(data, scope, entry))
 }
 
+export function resolveBusinessPluginSyncRepository(root: string) {
+  const data = realpathSync(root)
+  const scope = assistantWorkspaceScope(data)
+  const registration = declaredBusinessPluginSource(data, dirname(scope.manager_workspace_root))
+  if (!registration || dirname(registration.target) !== scope.manager_workspace_root) throw new Error('业务插件仓未接入当前管理工作区')
+  const entry = { id: businessPluginRepositoryId, url: registration.url, ref: registration.branch, path: registration.target }
+  const workspace = physicalRepository(data, scope, entry)
+  return { ...registeredSnapshot(entry, workspace), baseline: registration.baseBranch }
+}
+
 export function currentRepositorySource(root: string, requestedId = 'business-agents') {
   const data = realpathSync(root)
   const scope = assistantWorkspaceScope(data)
@@ -114,6 +127,20 @@ export function currentRepositorySource(root: string, requestedId = 'business-ag
   const entry = declarations(data).find(item => item.id === requestedId)
   return entry && registeredWorkspace(data, scope, entry) ? { repository_id: requestedId, ...sourceFields(entry.url) } : null
 }
+
+function repositoryChoice(root: string, scope: ReturnType<typeof assistantWorkspaceScope>, entry: Declaration): RepositoryChoice {
+  const syncOnly = entry.id === businessPluginRepositoryId
+  const flags = syncOnly ? { sync_only: true } : {}
+  try {
+    const snapshot = syncOnly ? resolveBusinessPluginSyncRepository(root) : resolveRepository(root, entry.id)
+    return { ...snapshot, ...flags, available: true }
+  } catch (error) {
+    const workspace = syncOnly ? undefined : registeredWorkspace(root, scope, entry)
+    return { id: entry.id, ...(workspace ? { workspace, ...sourceFields(entry.url) } : {}), ...flags,
+      available: false, error: error instanceof Error ? error.message : '目标仓库不可用' }
+  }
+}
+
 export function listRepositories(root: string): { repositories: RepositoryChoice[]; default_repository_id: string } {
   const scope = assistantWorkspaceScope(root)
   const defaultRepository = resolveRepository(root)
@@ -121,13 +148,6 @@ export function listRepositories(root: string): { repositories: RepositoryChoice
   if (defaultRepository.id !== 'data' && scope.allowed_repository_ids.includes('data')) {
     repositories.push({ ...resolveRepository(root, 'data'), available: true })
   }
-  for (const entry of declarations(root)) {
-    try { repositories.push({ ...resolveRepository(root, entry.id), available: true }) }
-    catch (error) {
-      const workspace = registeredWorkspace(root, scope, entry)
-      repositories.push({ id: entry.id, ...(workspace ? { workspace, ...sourceFields(entry.url) } : {}),
-        available: false, error: error instanceof Error ? error.message : '目标仓库不可用' })
-    }
-  }
+  repositories.push(...declarations(root).map(entry => repositoryChoice(root, scope, entry)))
   return { repositories, default_repository_id: defaultRepository.id }
 }

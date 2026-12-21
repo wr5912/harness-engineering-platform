@@ -6,6 +6,7 @@
   "type": "module",
   "main": "lib/index.js",
   "exports": {
+    "./business-plugin-source": "./contracts/business-plugin-source.ts",
     ".": "./lib/index.js",
     "./background": "./contracts/background.ts",
     "./authenticated-peer": "./contracts/authenticated-peer.ts",

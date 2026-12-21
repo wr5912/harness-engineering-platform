@@ -7,11 +7,14 @@ import { ensurePublicationParent, writeMigrationFile } from '../../hep-context/c
 import { withWorkspaceConfigLockSync } from '../../hep-context/contracts/config-lock.ts'
 import { resolveWorkspaceLocation } from '../../hep-context/contracts/paths.ts'
 import { sameRepositorySource } from '../../hep-context/contracts/repository-remotes.ts'
+import { businessPluginRepositoryId, businessPluginRepositoryPath } from '../../hep-context/contracts/business-plugin-source.ts'
+import { verifyBusinessPluginCheckout } from './business-plugin-checkout.ts'
 import { repositoryCredentialReference, repositoryGitAuthentication, repositoryGitEnvironment } from './repository-credentials.ts'
 export { repositoryGitEnvironment }
 
 export type BusinessRepositoryRequest = { url: string; baseBranch: string; personalBranch?: string; credentialRef?: string }
 export type BusinessRepositoryConnection = { url: string; subject: string; credentialRef?: string }
+export type BusinessRepositoryId = 'business-agents' | typeof businessPluginRepositoryId
 type Checkout = { commit: string; tracking: string }
 
 const execute = promisify(execFile)
@@ -58,13 +61,13 @@ async function branchName(value: unknown) {
   return branch
 }
 
-export function businessRepositoryLocation(data: string) {
+export function businessRepositoryLocation(data: string, id: BusinessRepositoryId = 'business-agents') {
   const split = splitWorkspaceForData(data)
   const owner = split?.root ?? resolve(data, '../..')
   if (!split && data !== join(owner, contract.repositories.data)) {
     throw new Error('业务仓接入要求数据目录符合 hep-lab 工作区布局')
   }
-  const target = split?.business ?? join(owner, contract.repositories.business)
+  const target = id === businessPluginRepositoryId ? businessPluginRepositoryPath(owner) : split?.business ?? join(owner, contract.repositories.business)
   if (resolveWorkspaceLocation(data) !== data || resolveWorkspaceLocation(target) !== target) {
     throw new Error('数据目录和业务仓目标须为实体目录')
   }
@@ -81,19 +84,22 @@ function readRegistry(data: string) {
   try { value = text === null ? { schemaVersion: 1, repositories: [] } : JSON.parse(text) }
   catch { throw new Error('仓库登记格式无效') }
   if (value?.schemaVersion !== 1 || !Array.isArray(value.repositories)) throw new Error('仓库登记格式无效')
-  const entries = value.repositories.filter((item: { id?: string } | null) => item?.id === 'business-agents')
-  if (entries.length > 1) throw new Error('业务仓登记重复')
-  return { text, value, entry: entries[0] }
+  return { text, value }
 }
 
-function currentRegistry(data: string, target: string, url: string, destinationData = data) {
-  const state = readRegistry(data)
-  const { entry } = state
+function registryEntry(state: ReturnType<typeof readRegistry>, id: BusinessRepositoryId) {
+  const entries = state.value.repositories.filter((item: { id?: string } | null) => item?.id === id)
+  if (entries.length > 1) throw new Error('业务仓登记重复')
+  return entries[0]
+}
+
+function currentRegistryEntry(state: ReturnType<typeof readRegistry>, id: BusinessRepositoryId, target: string, url: string, data: string) {
+  const entry = registryEntry(state, id)
   if (entry && (typeof entry.url !== 'string' || !sameRepositorySource(sourceUrl(entry.url), url)
-    || typeof entry.path !== 'string' || resolve(destinationData, entry.path) !== target)) {
+    || typeof entry.path !== 'string' || resolve(data, entry.path) !== target)) {
     throw new Error('已有业务仓登记的来源或目录与本次选择不同')
   }
-  return state
+  return entry
 }
 
 export async function readBusinessRemoteRevision(connection: BusinessRepositoryConnection, baseBranch: string, signal?: AbortSignal) {
@@ -138,19 +144,21 @@ function credentialChoice(value: unknown) {
   return value.trim()
 }
 
-export async function previewBusinessRepository(data: string, input: BusinessRepositoryRequest, subject = 'bootstrap', signal?: AbortSignal) {
-  const { owner, target } = businessRepositoryLocation(data)
+export async function previewBusinessRepository(data: string, input: BusinessRepositoryRequest, subject = 'bootstrap', signal?: AbortSignal,
+  id: BusinessRepositoryId = 'business-agents') {
+  const { owner, target } = businessRepositoryLocation(data, id)
   const url = sourceUrl(input?.url)
   const baseBranch = await branchName(input?.baseBranch)
   const branch = input.personalBranch === undefined || input.personalBranch === '' ? baseBranch : await branchName(input.personalBranch)
   const credentialRef = credentialChoice(input.credentialRef)
-  const { text: originalRegistry } = currentRegistry(data, target, url)
+  const state = readRegistry(data)
+  currentRegistryEntry(state, id, target, url, data)
   const occupancy = targetState(target)
   const connection = { url, subject, credentialRef }
   const baseCommit = await readBusinessRemoteRevision(connection, baseBranch, signal)
   const checkout = occupancy === 'existing' ? await inspectCheckout(target, url, branch, baseBranch, baseCommit)
     : { commit: baseCommit, tracking: 'origin/' + baseBranch }
-  return { owner, target, url, baseBranch, branch, baseCommit, occupancy, checkout, originalRegistry, connection }
+  return { id, owner, target, url, baseBranch, branch, baseCommit, occupancy, checkout, originalRegistry: state.text, connection }
 }
 
 export type BusinessRepositoryPlan = Awaited<ReturnType<typeof previewBusinessRepository>>
@@ -175,7 +183,17 @@ export async function cloneBusinessRevision(connection: BusinessRepositoryConnec
 export async function prepareBusinessCheckout(plan: BusinessRepositoryPlan, staging: string, signal?: AbortSignal) {
   await assertBusinessDestination(plan)
   signal?.throwIfAborted()
-  if (plan.occupancy === 'existing') return plan.target
+  const checkout = plan.occupancy === 'existing' ? plan.target : await stageBusinessCheckout(plan, staging, signal)
+  if (plan.id === businessPluginRepositoryId) await verifyBusinessPluginRevision(checkout)
+  return checkout
+}
+
+export async function verifyBusinessPluginRevision(checkout: string) {
+  const tracked = await git(['ls-files', '-z'], checkout, '无法核对业务插件仓的已提交文件')
+  verifyBusinessPluginCheckout(checkout, tracked.split('\0').filter(Boolean))
+}
+
+async function stageBusinessCheckout(plan: BusinessRepositoryPlan, staging: string, signal?: AbortSignal) {
   await cloneBusinessRevision(plan.connection, plan.baseBranch, plan.baseCommit, staging, { signal })
   if (plan.branch !== plan.baseBranch) await git(['switch', '-c', plan.branch, '--track', 'origin/' + plan.baseBranch], staging,
     '无法从选定基线建立个人业务分支')
@@ -183,18 +201,17 @@ export async function prepareBusinessCheckout(plan: BusinessRepositoryPlan, stag
   return staging
 }
 
-export function declaredBusinessRepositoryCredential(data: string) {
-  const { entry } = readRegistry(data)
+export function declaredBusinessRepositoryCredential(data: string, id: BusinessRepositoryId = 'business-agents') {
+  const entry = registryEntry(readRegistry(data), id)
   if (entry?.credential_ref === undefined) return
   const credentialRef = credentialChoice(entry.credential_ref)
   if (!credentialRef) throw new Error('业务仓登记的 Git 凭据引用无效')
   return { url: sourceUrl(entry.url), credentialRef }
 }
 
-function bindBusinessCheckout(data: string, destinationData: string, plan: BusinessRepositoryPlan) {
-  const state = currentRegistry(data, plan.target, plan.url, destinationData)
-  if (data === destinationData && state.text !== plan.originalRegistry) throw new Error('业务仓登记在预览后变化，请重新预览')
-  const entry = state.entry ?? { id: 'business-agents' }
+function bindBusinessCheckout(state: ReturnType<typeof readRegistry>, destinationData: string, plan: BusinessRepositoryPlan) {
+  const existing = currentRegistryEntry(state, plan.id, plan.target, plan.url, destinationData)
+  const entry = existing ?? { id: plan.id }
   Object.assign(entry, {
     url: plan.url, path: relative(destinationData, plan.target), ref: plan.branch,
     base_ref: plan.baseBranch, base_commit: plan.baseCommit,
@@ -202,8 +219,7 @@ function bindBusinessCheckout(data: string, destinationData: string, plan: Busin
   delete entry.commit
   if (plan.connection.credentialRef) entry.credential_ref = plan.connection.credentialRef
   else delete entry.credential_ref
-  if (!state.entry) state.value.repositories.push(entry)
-  writeMigrationFile(data, join(data, registry), JSON.stringify(state.value, null, 2) + '\n')
+  if (!existing) state.value.repositories.push(entry)
 }
 
 async function assertBusinessDestination(plan: BusinessRepositoryPlan) {
@@ -225,20 +241,41 @@ function installBusinessTarget(plan: BusinessRepositoryPlan, checkout: string, f
   }
 }
 
-export async function publishBusinessCheckout(data: string, destinationData: string, plan: BusinessRepositoryPlan,
-  checkout: string, options: { activate?: () => void; authorize?: () => void; signal?: AbortSignal } = {}) {
-  await assertBusinessDestination(plan)
+export type PreparedBusinessCheckout = { plan: BusinessRepositoryPlan; checkout: string }
+type CheckoutPublication = { activate?: () => void; authorize?: () => void; signal?: AbortSignal }
+
+function publishCheckouts(items: PreparedBusinessCheckout[], finalize: () => void) {
+  const [item, ...rest] = items
+  if (item) return installBusinessTarget(item.plan, item.checkout, () => publishCheckouts(rest, finalize))
+  finalize()
+}
+
+export async function publishBusinessCheckouts(data: string, destinationData: string, items: PreparedBusinessCheckout[], options: CheckoutPublication = {}) {
+  for (const { plan } of items) await assertBusinessDestination(plan)
   options.signal?.throwIfAborted()
   options.authorize?.()
   withWorkspaceConfigLockSync(data, 'repositories.json', () => { throw new Error('业务仓登记正在更新，请重新预览') }, () => {
-    ensurePublicationParent(plan.target, plan.owner)
-    installBusinessTarget(plan, checkout, () => { bindBusinessCheckout(data, destinationData, plan); options.activate?.() })
+    const state = readRegistry(data)
+    for (const { plan } of items) {
+      if (data === destinationData && state.text !== plan.originalRegistry) throw new Error('业务仓登记在预览后变化，请重新预览')
+      bindBusinessCheckout(state, destinationData, plan)
+      ensurePublicationParent(plan.target, plan.owner)
+    }
+    publishCheckouts(items, () => {
+      writeMigrationFile(data, join(data, registry), JSON.stringify(state.value, null, 2) + '\n')
+      options.activate?.()
+    })
   })
 }
 
-export async function businessRepositoryInfo(data: string) {
-  const { target: path } = businessRepositoryLocation(data)
-  const { entry } = readRegistry(data)
+export function publishBusinessCheckout(data: string, destinationData: string, plan: BusinessRepositoryPlan,
+  checkout: string, options?: CheckoutPublication) {
+  return publishBusinessCheckouts(data, destinationData, [{ plan, checkout }], options)
+}
+
+export async function businessRepositoryInfo(data: string, id: BusinessRepositoryId = 'business-agents') {
+  const { target: path } = businessRepositoryLocation(data, id)
+  const entry = registryEntry(readRegistry(data), id)
   const repo = targetState(path) === 'existing' && await git(['rev-parse', '--show-toplevel'], path).catch(() => '') === path
   const branch = repo ? await git(['branch', '--show-current'], path) : ''
   const commit = repo ? await git(['rev-parse', 'HEAD'], path).catch(() => '') : ''
