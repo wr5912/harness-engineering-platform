@@ -23,12 +23,15 @@ test.after(() => {
 })
 
 const { Context } = await import('@deepseek-ai/cordis')
-const { Session, SESSION_FORMAT_VERSION, appendPluginRecord } = await import('@deepseek-ai/dsh-session')
+const { Session, SESSION_FORMAT_VERSION } = await import('@deepseek-ai/dsh-session')
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
 const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
 const { bindNewConversation, prepareConversation } = await import('../../../packages/client/hep-platform-client/src/conversation.ts')
 const { bindConversationWorkspace, relocateManagementSession } = await import('../../../packages/host/hep-web/src/conversation-workspace.ts')
 const { createAssistant } = await import('../../../packages/host/hep-assistant-tools/src/assistant.ts')
+const { runtimeModule } = await import('@harness-engineering-platform/hep-context/dsh-runtime')
+const { MemorySessionDataService, createLiveSession } = await runtimeModule('@deepseek-ai/dsh-agent-loop-testkit')
+const { SessionStore, appendPluginRecord } = await runtimeModule('@deepseek-ai/dsh-session-store')
 
 test('新建会话忽略当前历史工作区，保留原生选项并可卸载恢复', () => {
   const calls = [], options = { agentPreset: 'standard' }
@@ -163,24 +166,35 @@ test('助手写操作直接执行并写入原生记录，失败回执不标记�
   new SessionStore(root)
   const projections = new SessionProjectionRegistry(root)
   const session = await createLiveSession(root, { id: 'session-platform-test', meta: { cwd: assetRoot } })
+  const signal = new AbortController().signal
+  const peer = { principal: { kind: 'owner' }, signal }
   const calls = []
   const tools = new Map()
   const assistant = createAssistant(assetRoot, async (endpoint, input) => {
     calls.push({ endpoint, input })
     return { ok: false, error: { code: 'fixture_failure', message: '模拟操作失败', details: {} } }
   }, {
-    controller: { resolveAgent: async () => ({ agent: { session } }) },
+    authenticatedUser: candidate => candidate === peer ? 'platform-account:conversation-fixture' : undefined,
+    controller: {
+      create: async () => ({ sessionId: session.id }),
+      resolveAgent: async () => ({ agent: { session } }),
+      prompt: async request => {
+        session.append('user/message', { id: request.requestId, role: 'user', content: request.content,
+          source: { kind: 'user', rpcId: request.requestId } }, { surfaceOp: 'append' })
+        return { accepted: true }
+      },
+    },
     projections, skills,
     record: (target, type, value) => appendPluginRecord(target, type, value),
     notify() {},
   })
   t.after(async () => { await assistant.dispose(); await root.fiber.dispose(); rmSync(assetRoot, { recursive: true, force: true }) })
   assistant.registerTools({ register: tool => tools.set(tool.name, tool) })
-  appendPluginRecord(session, 'plugin:harness-platform/assistant', { kind: 'workspace' })
-  const controller = new AbortController()
+  const admitted = await assistant.handler('session', { task: '保存示例编排' }, signal, peer)
+  assert.equal(admitted.ok, true, JSON.stringify(admitted))
   const draft = { toolName: 'basic_read', title: '基础查询', description: '仅基础模拟数据', connectionId: 'mock-basic' }
-  const execution = tools.get('platform_mcp').execute({ action: 'saveCompositionDraft', input: { draft } }, { agent: { id: session.id, session }, signal: controller.signal })
-  const status = async () => (await assistant.handler('status', { session_id: session.id }, controller.signal)).value
+  const execution = tools.get('platform_mcp').execute({ action: 'saveCompositionDraft', input: { draft } }, { agent: { id: session.id, session }, signal })
+  const status = async () => (await assistant.handler('status', { session_id: session.id }, signal, peer)).value
   assert.equal((await execution).state, 'failed')
   assert.equal((await status()).proposals[0].state, 'failed')
   assert.equal((await status()).proposals.some(item => item.state === 'awaiting_confirmation'), false)

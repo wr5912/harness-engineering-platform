@@ -25,9 +25,8 @@ const sources = registerProgramPluginSources(programRoot)
 test.after(() => { sources.deregister(); nativeDependencies.deregister() })
 
 const { Context } = await import('@deepseek-ai/cordis')
-const { HostConnectionService } = await import('@deepseek-ai/dsh-client-connection')
-const { default: WebServer } = await import('@deepseek-ai/dsh-host-webserver')
-const { SessionStore, appendPluginRecord } = await import('@deepseek-ai/dsh-session')
+const { ConnectionAuthentication, HostConnectionService } = await import('@deepseek-ai/dsh-client-connection')
+const { default: WebServer } = await import('../../../apps/web/dsh-adapter/lib/platform-webserver.mjs')
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
 const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
 const { ApprovalService } = await import('@deepseek-ai/dsh-user-approval')
@@ -35,13 +34,20 @@ const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
 const { registerShell } = await import('../../../packages/host/hep-web/src/register-shell.ts')
 const assistantModule = await import('@harness-engineering-platform/hep-assistant-tools')
 const platformContext = await import('@harness-engineering-platform/hep-context')
+const { runtimeModule, runtimePackageManifest } = await import('@harness-engineering-platform/hep-context/dsh-runtime')
+const { registerAuthenticatedUser } = await import('@harness-engineering-platform/hep-context/authenticated-peer')
+const { apply: mountWebApp } = await runtimeModule('@deepseek-ai/dsh-web-app')
 const { createMcpHandler } = await import('../../../packages/host/hep-mcp/src/composition-handler.ts')
+const { executeNative } = await import('../../../packages/tooling/hep-deploy/platform-support/plugin/test/fixtures/native-tool.mjs')
+const sessionRuntime = runtimePackageManifest('@deepseek-ai/dsh-agent-loop-testkit')
+const { MemorySessionDataService, createLiveSession } = await runtimeModule('@deepseek-ai/dsh-agent-loop-testkit', sessionRuntime)
+const { SessionStore, appendPluginRecord } = await runtimeModule('@deepseek-ai/dsh-session-store', sessionRuntime)
+const { apply: applyNativeToolExecutor } = await runtimeModule('@deepseek-ai/dsh-tool-registry-native')
 
 const require = createRequire(platformDependencies)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
-const [{ ToolRuntime }, { NativeToolRegistry }, { createScope }, { createUserMessage }, { SkillRegistry }, { FileSystemSkillProvider }, { SessionQueryEngine }, { WorkingDirectoryService }] = await Promise.all([
+const [{ ToolRuntime }, { createScope }, { createUserMessage }, { SkillRegistry }, { FileSystemSkillProvider }, { SessionQueryEngine }, { WorkingDirectoryService }] = await Promise.all([
   import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-tools')).href),
-  import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-tools/pipeline')).href),
   import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-scope')).href),
   import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-llm')).href),
   import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-skill')).href),
@@ -63,7 +69,8 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   process.env.HARNESS_ASSET_ROOT = assetRoot
   process.env.HARNESS_PROGRAM_ROOT = join(assetRoot, 'program')
   process.env.HARNESS_MANAGER_DSH_HOME = home
-  process.env.HARNESS_DSH_ENTRY = fileURLToPath(platformDependencies)
+  const previousRuntime = process.env.HARNESS_DSH_ENTRY
+  process.env.HARNESS_DSH_ENTRY = sessionRuntime
   const agents = new Map(), scopes = [], calls = [], prompts = []
   const observers = []
   const spawn = childProcess.spawn
@@ -89,6 +96,8 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
       syncBuiltinESMExports()
       for (const observer of observers) observer.stdout.destroy()
       rmSync(assetRoot, { recursive: true, force: true })
+      if (previousRuntime === undefined) delete process.env.HARNESS_DSH_ENTRY
+      else process.env.HARNESS_DSH_ENTRY = previousRuntime
     }
   })
   mkdirSync(home, { recursive: true })
@@ -104,12 +113,15 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-scope-switch', extensions: [{ id: 'basic', path: 'extensions/basic' }] }))
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   const origin = `http://127.0.0.1:${ctx.webServer.port}`
+  const base = origin + '/hep/'
   await ctx.plugin({ name: 'scope-switch-services', apply(inner) {
     const authentication = new ConnectionAuthentication(inner)
     const connection = new HostConnectionService(inner.extend({ 'connection.authentication': authentication }), [])
+    registerAuthenticatedUser(connection.browserPeer, () => 'platform-account:scope-fixture')
     authentication.register({ authenticate: request => request.headers.authorization === 'Bearer fixture' ? connection.browserPeer : undefined })
     new MemorySessionDataService(inner)
     new SessionStore(inner)
+    inner.provide('sessionPersistence', { async list() { return [] } })
     new ScopeSessionQuery(inner)
     new SessionProjectionRegistry(inner)
     new SystemPrompt(inner, SystemPrompt.Config({}))
@@ -118,7 +130,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
       dshHome: home, agentsHome: join(home, 'shared-agents'), watch: false,
     }))
     new ToolRuntime(inner)
-    inner.tools.setRoot(new NativeToolRegistry())
+    applyNativeToolExecutor(inner)
     new ApprovalService(inner, { policy: 'never' })
     for (const name of ['skill', 'bash', 'read', 'write', 'spawn_agent']) inner.tools.register({
       name, description: '作用域回归工具', parameters: { type: 'object', additionalProperties: true },
@@ -161,7 +173,8 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
       async prompt(request) {
         prompts.push(request)
         const agent = agents.get(request.sessionId)
-        agent.session.append('user/message', createUserMessage({ content: request.content, source: { kind: 'user' } }), { surfaceOp: 'append' })
+        agent.session.append('user/message', createUserMessage({ content: request.content,
+          source: { kind: 'user', rpcId: request.requestId } }), { surfaceOp: 'append' })
         await inner.systemPrompt.assemble({ scope: agent, agent })
         return { accepted: true }
       },
@@ -173,6 +186,9 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   } })
   await loaded
   assert.equal(loaded.state, 2)
+  await ctx.plugin({ inject: ['platformWeb', 'webServer'], apply(inner) {
+    return mountWebApp(inner, { openBrowser: false, printUrl: false, surfaceContext: false, publicUrl: base })
+  } })
   await ctx.plugin(platformContext)
   const mountedModule = ctx.plugin(assistantModule)
   await mountedModule
@@ -181,15 +197,18 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   await ctx.plugin({ inject: ['platformWeb', 'platformMcp'], apply(inner) {
     inner.platformWeb.register(inner, 'mcp', inner.platformMcp.compositionHandler)
   } })
-  const rpc = async (method, payload) => {
-    const response = await fetch(`${origin}/harness-platform/assistant/${method}`, {
+  const request = async (method, payload) => {
+    const response = await fetch(`${base}harness-platform/assistant/${method}`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
       body: JSON.stringify({ type: 'client-request', rpcId: `scope-${method}`, method: `assistant/${method}`, payload }),
     })
     assert.equal(response.status, 200)
-    const envelope = await response.json()
-    assert.equal(envelope.result.ok, true, JSON.stringify(envelope.result))
-    return envelope.result.value
+    return (await response.json()).result
+  }
+  const rpc = async (method, payload) => {
+    const result = await request(method, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return result.value
   }
   const created = await rpc('session', { task: '检查算力变体', context: { skill: 'compute-variant-research' } })
   const id = created.session_id, agent = agents.get(id)
@@ -226,8 +245,8 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   const ordinary = agents.get((await ctx.sessionController.create()).sessionId)
   assert.ok((await ctx.systemPrompt.assemble({ scope: ordinary, agent: ordinary })).tools.some(tool => tool.name === 'read'))
   for (const name of ['bash', 'read', 'write']) assert.equal((await execute(name, {}, ordinary)).isError, false, '未激活管理身份的原生Session保持原能力')
-  assert.equal((await execute('platform_mcp', { action: 'context', input: {} }, ordinary)).isError, false, '普通原生Session无需平台激活即可调用业务工具')
-  assert.equal((await execute('platform_mcp', { action: 'context', input: {} }, { ...ordinary, id })).isError, false, '业务回执归属以原生Session为准，不按Agent显示ID鉴权')
+  assert.equal((await execute('platform_mcp', { action: 'context', input: {} }, ordinary)).isError, true, '普通原生 Session 缺少当前管理任务授权')
+  assert.equal((await execute('platform_mcp', { action: 'context', input: {} }, { ...ordinary, id })).isError, true, '管理任务授权绑定原生 Session')
   assert.equal((await execute('platform_mcp', { action: 'context', input: {} })).isError, false, '管理Session保持MCP工具访问')
   const listed = JSON.parse((await execute('platform_mcp', { action: 'list', input: {} })).content[0].text).result
   assert.equal(listed.ok, true, JSON.stringify(listed))
@@ -299,8 +318,10 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   ctx.emit('agent/created', { agent: child })
   assert.equal(childSession.header.parentSession, id)
   assert.equal(childSession.inheritedEventCount, 0)
-  assert.equal((await execute('platform_agents', { action: 'context', input: {} }, child)).isError, false, '真实原生新子会话无需平台激活即可调用平台工具')
-  assert.equal((await rpc('status', { session_id: child.id })).session_id, child.id)
+  assert.equal((await execute('platform_agents', { action: 'context', input: {} }, child)).isError, true, '父会话的当前任务授权不会转移给原生子会话')
+  const childStatus = await request('status', { session_id: child.id })
+  assert.equal(childStatus.ok, false)
+  assert.equal(childStatus.error.code, 'forbidden')
   ctx.emit('agent/disposed', { agent })
   assert.ok(ctx.tools.get('bash', agent), 'agent disposed不改写原生工具')
   assert.ok(agent.ctx.tools.get('bash', agent), 'rc2 原生工具注册保持可读')
