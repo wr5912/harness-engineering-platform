@@ -523,7 +523,7 @@ async function deploymentSeedForCommand(input: AgentPackageInput, options: Optio
 async function agentPackageCommand(options: Options, command: string) {
   const { prepareBuildEnvironment } = await import('./build/build-env.mts')
   const agentId = text(options, 'agent-id'), source = text(options, 'source')
-  if (!agentId || !source?.startsWith('business:')) throw new Error('独立包需要 --agent-id 和 --source business:<智能体ID>[@<Git tag>]')
+  if (!agentId || !source?.startsWith('business:')) throw new Error('独立包需要 --agent-id 和 --source business:<智能体ID>[@<Git tag 或 commit>]')
   const mode = text(options, 'mode', 'online')
   if (mode !== 'online' && mode !== 'offline') throw new Error('--mode 只能是 online 或 offline')
   const assetRoot = resolve(text(options, 'data-root', defaultAssetRoot())!)

@@ -81,7 +81,7 @@ export const usage = `用法：
 
   dsh-deploy agent-preview|agent-pack|agent-prepare [选项]
     --agent-id <智能体>          明确的业务智能体
-    --source business:<ID>[@<tag>]  业务仓当前 Harness 或固定 Git tag
+    --source business:<ID>[@<tag或commit>]  业务仓当前 Harness 或固定 Git 版本
     --arch amd64|arm64          独立包须与平台默认标准 Runtime 架构一致，省略时沿用平台默认
     --mode online|offline      部署方式，默认 online
     --resources-dir <目录>      目标运行资源，默认 .hep/state/deploy-assets/<arch>
