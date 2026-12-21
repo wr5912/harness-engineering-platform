@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { runtimeArchiveFixture } from './base-image-fixture.mjs'
+import { readPlatformAccountFile } from '../../../host/hep-context/contracts/platform-account-store.ts'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -403,7 +404,16 @@ test('全新离线安装在 prepare 前创建首次账号并收紧 HOME 凭据�
   const credential = join(managerHome, '.credentials.yaml')
   write(credential, 'fixture-secret')
   chmodSync(credential, 0o644)
-  writeLauncher(path, 'import json, os, stat\ndata = os.environ["HARNESS_ASSET_ROOT"]\naccount = json.load(open(os.path.join(data, ".hep/state/credentials/admin.json")))\nassert account["username"] and account["password"]\nassert stat.S_IMODE(os.stat(os.path.join(os.environ["HARNESS_MANAGER_DSH_HOME"], ".credentials.yaml")).st_mode) == 0o600\n')
+  writeLauncher(path, `import json, os, stat
+data = os.environ["HARNESS_ASSET_ROOT"]
+account = json.load(open(os.path.join(data, ".hep/state/credentials/admin.json")))
+if account.get("schemaVersion") == 2:
+    assert len(account["password"]) == 43
+    assert account["accounts"] == [{"username": "admin", "role": "admin"}, {"username": "superadmin", "role": "superadmin"}]
+else:
+    assert account["username"] == "existing-owner" and account["password"]
+assert stat.S_IMODE(os.stat(os.path.join(os.environ["HARNESS_MANAGER_DSH_HOME"], ".credentials.yaml")).st_mode) == 0o600
+`)
   manifest(path)
   const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
   recorded.data = { sensitive: false }
@@ -415,7 +425,9 @@ test('全新离线安装在 prepare 前创建首次账号并收紧 HOME 凭据�
   const installedIdentity = JSON.parse(readFileSync(join(prefix + '-data', 'workspace.json'), 'utf8')).id
   assert.match(installedIdentity, /^workspace-[0-9a-f-]{36}$/)
   assert.notEqual(installedIdentity, 'workspace-first-account')
-  assert.deepEqual(JSON.parse(readFileSync(file)), { username: 'admin', password: 'admin123' })
+  const { managed } = readPlatformAccountFile(prefix + '-data')
+  assert.equal(managed.primaryAdministrator, 'admin')
+  assert.deepEqual(managed.accounts, [{ username: 'admin', role: 'admin' }, { username: 'superadmin', role: 'superadmin' }])
   assert.equal(statSync(file).mode & 0o777, 0o600)
   assert.equal(readFileSync(credential, 'utf8'), 'fixture-secret')
   const preserved = '{"username":"existing-owner","password":"existing-private"}\n'

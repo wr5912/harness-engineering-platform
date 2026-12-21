@@ -159,25 +159,30 @@ function occupiedProcessPaths(root: string, platformPid: number | undefined, omi
   return occupied
 }
 
-function checkedDockerMounts(allowMissingDocker: boolean) {
-  const docker = (...args: string[]) => execFileSync('docker', args, {
+function inspectDocker(args: string[]) {
+  return execFileSync('docker', args, {
     encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim()
-  try { return dockerMountSources(docker) }
+  })
+}
+
+function checkedDockerMounts(allowMissingDocker: boolean, docker: (args: string[]) => string) {
+  try { return dockerMountSources((...args) => docker(args).trim()) }
   catch (error) {
     if (allowMissingDocker && errorCode(error) === 'ENOENT') return []
     throw new Error('无法核实 Docker 挂载', { cause: error })
   }
 }
 
-export function inspectStorageOccupancy(root: string, layout: string, { skipOwnExecutable = false, allowMissingDocker = false } = {}): Occupancy {
+export function inspectStorageOccupancy(root: string, layout: string, {
+  skipOwnExecutable = false, allowMissingDocker = false, docker = inspectDocker,
+} = {}): Occupancy {
   const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
     .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
   const platform = layout === 'workspace'
     ? readJson<{ pid?: number }>(join(root, workspaceDirectoryLayout(root).repositories.data, '.hep/state/platform-service/state.json')) : undefined
   const occupied = occupiedProcessPaths(root, platform?.pid, skipOwnExecutable ? String(process.pid) : undefined)
   // 已停止容器的挂载声明也可能用于重启。数据磁盘本身可挂载在候选上层。
-  const dockerMounts = checkedDockerMounts(allowMissingDocker)
+  const dockerMounts = checkedDockerMounts(allowMissingDocker, docker)
   return path => mounted.some(source => inside(source, path))
     || occupied.some(handle => inside(handle, path))
     || dockerMounts.some(source => inside(source, path) || inside(path, source))
