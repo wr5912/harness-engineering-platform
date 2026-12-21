@@ -231,7 +231,24 @@ zip_member() {
   if command -v unzip >/dev/null && unzip -p "$archive" "$1" > "$2" 2>/dev/null && [ -s "$2" ]; then
     return 0
   fi
-  command -v bsdtar >/dev/null && bsdtar -xOf "$archive" --include "$1" > "$2" 2>/dev/null && [ -s "$2" ]
+  if command -v bsdtar >/dev/null && bsdtar -xOf "$archive" --include "$1" > "$2" 2>/dev/null && [ -s "$2" ]; then
+    return 0
+  fi
+  command -v python3 >/dev/null || return 1
+  python3 -I -S - "$archive" "$1" > "$2" 2>/dev/null <<'HEP_ZIP_MEMBER' && [ -s "$2" ]
+import fnmatch
+import shutil
+import stat
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    matches = [entry for entry in archive.infolist() if fnmatch.fnmatchcase(entry.filename, sys.argv[2])]
+    if len(matches) != 1 or matches[0].is_dir() or stat.S_IFMT(matches[0].external_attr >> 16) not in (0, stat.S_IFREG):
+        raise SystemExit(1)
+    with archive.open(matches[0]) as payload:
+        shutil.copyfileobj(payload, sys.stdout.buffer)
+HEP_ZIP_MEMBER
 }
 if zip_member '${nodeEntry}' "$bundled"; then
   chmod 700 "$bundled"; node="$bundled"
@@ -240,7 +257,7 @@ ${platformNodeArchive}elif [ -n "\${HEP_NODE:-}" ] && [ -x "$HEP_NODE" ]; then
 elif command -v node >/dev/null; then
   node=$(command -v node)
 else
-  echo '请使用支持 ZIP64 的 unzip 或 bsdtar 提取随包 Node，也可先手动解包再运行包内安装入口。' >&2; exit 2
+  echo '请使用支持 ZIP64 的 unzip、bsdtar 或 Python 3 提取随包 Node，也可先手动解包再运行包内安装入口。' >&2; exit 2
 fi
 cat > "$scratch/zip.mjs" <<'HEP_ZIP_CODE'
 ${zipBootstrap}HEP_ZIP_CODE

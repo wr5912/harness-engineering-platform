@@ -186,10 +186,11 @@ test('ZIP 中的未压缩镜像内容变化时按原条目 CRC32 拒绝解包', 
   assert.throws(() => zipExtract(archive, join(root, 'target')), /CRC32 校验失败/)
 })
 
-test('无宿主 Node、Python 和 unzip 时用现有 bsdtar 装载独立包和平台 tar.xz 中的 Node', t => {
-  const bsdtar = spawnSync('bash', ['-c', 'command -v bsdtar'], { encoding: 'utf8' }).stdout.trim()
-  if (!bsdtar) { t.skip('系统未安装 bsdtar'); return }
-  const root = mkdtempSync(join(tmpdir(), 'hep zip bsdtar-'))
+function verifyZipInstallerWithExtractor(t, extractor) {
+  const lookup = extractor === 'python3' ? 'command -p -v "$1"' : 'command -v "$1"'
+  const executable = spawnSync('bash', ['-c', lookup, 'fixture', extractor], { encoding: 'utf8' }).stdout.trim()
+  if (!executable) { t.skip(`系统未安装 ${extractor}`); return }
+  const root = mkdtempSync(join(tmpdir(), `hep zip ${extractor}-`))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const outside = join(root, 'bin'), source = join(root, 'source')
   mkdirSync(outside)
@@ -197,9 +198,9 @@ test('无宿主 Node、Python 和 unzip 时用现有 bsdtar 装载独立包和�
     const path = run('bash', ['-c', 'command -v "$1"', 'fixture', tool]).trim()
     symlinkSync(path, join(outside, tool))
   }
-  symlinkSync(bsdtar, join(outside, 'bsdtar'))
+  symlinkSync(executable, join(outside, extractor))
   const parent = join(root, '.tmp', 'work')
-  const temp = join(parent, 'operation-archive-bsdtar')
+  const temp = join(parent, `operation-archive-${extractor}`)
   const linked = join(parent, 'operation-archive-linked')
   mkdirSync(temp, { recursive: true })
   symlinkSync(temp, linked, 'dir')
@@ -229,6 +230,14 @@ test('无宿主 Node、Python 和 unzip 时用现有 bsdtar 装载独立包和�
     const result = run(join(root, 'install.sh'), ['--archive', archive, ...args], { env })
     assert.deepEqual(result.trim().split('\n'), kind === 'agent' ? ['install', ...args] : args)
   }
+}
+
+test('无宿主 Node、Python 和 unzip 时用现有 bsdtar 装载独立包和平台 tar.xz 中的 Node', t => {
+  verifyZipInstallerWithExtractor(t, 'bsdtar')
+})
+
+test('ZIP 安装器在仅有 Python ZIP 工具时装载独立包和平台 tar.xz 中的 Node', t => {
+  verifyZipInstallerWithExtractor(t, 'python3')
 })
 
 test('完整包安装采用账户规范五仓路径，拒绝覆盖普通目录和符号链接', t => {
