@@ -345,6 +345,8 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   console.error('pack: 正在打包机编译已冻结的程序快照')
   const extensions = compileProgramArtifacts(stagedProgram, dataRoot ? join(staging, bundlePaths.data) : undefined)
   const frozenCompositions = frozen?.publishFrozenCompositions(staging) ?? []
+  // 构建器在包的暂存程序树中分配工作目录。发布前收回这些暂存文件。
+  removeTree(join(stagedProgram, '.tmp'))
   return { programRepository, dataRepository, version, cliLayout, deployLayout, workspace, browserTools, knowledge, extensions, frozenCompositions, pluginMedia }
 }
 

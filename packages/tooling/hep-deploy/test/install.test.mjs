@@ -1341,6 +1341,9 @@ const plugin = new URL('../platform-support/plugin/', import.meta.url);
 for(const name of ${JSON.stringify(outputs)}) {
 const path = new URL(name,plugin); mkdirSync(new URL('./',path),{recursive:true}); writeFileSync(path,'{}');
 }
+const scratch = new URL('../../../../.tmp/work/', import.meta.url);
+mkdirSync(scratch, { recursive: true });
+writeFileSync(new URL('build-witness', scratch), '仅供构建阶段使用');
 writeRuntimeProjection(fileURLToPath(new URL('../../../../', import.meta.url)));`,
     'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js': 'export {}\n' })
   writeRuntimeProjection(program)
@@ -1637,6 +1640,7 @@ test('五仓 ZIP 交付固定业务制品，任务文件与回滚目录的摘要
   }
   const legacy = publish('inline-media')
   assert.equal(existsSync(join(legacy.media, medium)), false)
+  assert.equal(existsSync(join(legacy.media, bundlePaths.program, '.tmp')), false)
   const keys = generateKeyPairSync('ed25519'), privateKey = join(root, 'inline-release.key'), publicKey = join(root, 'inline-release.pub')
   writeFileSync(privateKey, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
   writeFileSync(publicKey, keys.publicKey.export({ type: 'spki', format: 'pem' }))
