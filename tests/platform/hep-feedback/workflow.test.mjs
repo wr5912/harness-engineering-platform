@@ -17,8 +17,8 @@ const binding = { workspaceId: 'workspace-fixture', agentId: 'agent-a', instance
 const sourceId = 'business:agent-a'
 const item = { messageId: 'reply-2', version: 'version-1', rating: 'negative', category: 'other', note: '正常反馈\n需要人工复核', createdAt: 1732500000000, updatedAt: 1732500001000 }
 
-function turn(turnNumber) {
-  const seq = turnNumber * 10
+function turn(turnNumber, reason = { kind: 'completed' }) {
+  const seq = 10 + (turnNumber - 1) * 7
   const message = (id, source, text) => ({ id, source: { kind: source }, content: [{ type: 'text', text }] })
   return [
     { type: 'turn/start', seq, data: { turn: turnNumber } },
@@ -27,7 +27,7 @@ function turn(turnNumber) {
     { type: 'tool/result', seq: seq + 3, data: { turn: turnNumber, message: { toolCallId: 'tool-' + turnNumber, content: [{ type: 'text', text: '完成' }] } } },
     { type: 'assistant/message', seq: seq + 4, surfaceOp: 'append', data: { turn: turnNumber, message: message(`reply-${turnNumber}`, 'model', '示例表格有一行') } },
     { type: 'assistant/message', seq: seq + 5, surfaceOp: 'append', data: { turn: turnNumber, message: message(`later-${turnNumber}`, 'model', '之后的说明') } },
-    { type: 'turn/end', seq: seq + 6, data: { turn: turnNumber } },
+    { type: 'turn/end', seq: seq + 6, data: { turn: turnNumber, reason } },
   ]
 }
 
@@ -131,7 +131,7 @@ test('原生反馈登记实际固定变体，拒绝草稿或其他智能体来�
 
 test('旧回复只选同分支向前的连续完整轮次，排除锚点之后的回复及下一个轮次', t => {
   const { selection } = fixture(t)
-  assert.deepEqual(selection.turns.map(value => value.id), ['turn-10', 'turn-20'])
+  assert.deepEqual(selection.turns.map(value => value.id), ['turn-10', 'turn-17'])
   assert.deepEqual(selection.turns[1].replies.map(value => value.id), ['reply-2'])
   assert.equal(selection.turns[1].inputs[0].text, '请核对示例表格')
   assert.equal(selection.turns[1].tools[0].failed, false)
@@ -140,6 +140,24 @@ test('旧回复只选同分支向前的连续完整轮次，排除锚点之后�
   assert.throws(() => projectFeedbackSelection(redactText, turn(2).slice(0, -1), item.messageId, 1), { status: 404 })
   assert.throws(() => projectFeedbackSelection(redactText, turn(2), 'reply-1', 1), { status: 404 })
   assert.equal(feedbackSelectionRequest({ session_id: 'session-fixture', message_id: item.messageId }).turn_count, 1)
+})
+
+test('反馈拒绝尚未完成、被中断或失败的回复，也不跨过中止轮次拼接证据', () => {
+  for (const kind of ['aborted', 'interrupted', 'error']) {
+    const events = [...turn(1), ...turn(2, { kind }), ...turn(3)]
+    assert.throws(() => projectFeedbackSelection(redactText, events, 'reply-2', 1), { status: 404 })
+    assert.throws(() => projectFeedbackSelection(redactText, events, 'reply-3', 2), { status: 422 })
+    const result = projectFeedbackSelection(redactText, events, 'reply-1', 1, true)
+    assert.deepEqual(result, projectFeedbackSelection(redactText, turn(1), 'reply-1', 1, true))
+  }
+})
+
+test('原轮事件有缺口时拒绝取证，并保持后续完整回复独立可选', () => {
+  const events = [...turn(1).filter(event => event.type !== 'tool/result'), ...turn(2)]
+  assert.throws(() => projectFeedbackSelection(redactText, events, 'reply-1', 1), { status: 404 })
+  assert.throws(() => projectFeedbackSelection(redactText, events, 'reply-2', 2), { status: 422 })
+  assert.deepEqual(projectFeedbackSelection(redactText, events, 'reply-2', 1),
+    projectFeedbackSelection(redactText, turn(2), 'reply-2', 1))
 })
 
 test('仅管理方可按反馈 ID 读取封存原生轨迹，截止被评回复并校验摘要', async t => {
@@ -153,7 +171,7 @@ test('仅管理方可按反馈 ID 读取封存原生轨迹，截止被评回复�
   const { value } = await f.call('feedback/selected-trace', args)
   assert.equal(value.status, 'archived')
   assert.match(value.trace_sha256, /^sha256:[a-f0-9]{64}$/)
-  assert.deepEqual(value.trace.turns.map(turn => turn.id), ['turn-10', 'turn-20'])
+  assert.deepEqual(value.trace.turns.map(turn => turn.id), ['turn-10', 'turn-17'])
   assert.equal(value.trace.turns[1].events.at(-1).id, item.messageId)
   assert.doesNotMatch(JSON.stringify(value), /later-2|reply-3/)
   assert.equal(JSON.stringify(await f.call('feedback/list', {})).includes('selected_trace'), false)

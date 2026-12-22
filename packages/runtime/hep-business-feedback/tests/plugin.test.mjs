@@ -10,7 +10,7 @@ test('反馈插件只从宿主授权的 Session 获取原生证据', async () =>
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
     { type: 'user/message', seq: 2, surfaceOp: 'append', data: message('prompt', 'user', '示例输入') },
     { type: 'assistant/message', seq: 3, surfaceOp: 'append', data: { turn: 1, message: message('reply', 'model', '示例答复') } },
-    { type: 'turn/end', seq: 4, data: { turn: 1 } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
   ]
   const source = {
     businessRuntime: { redactEvidence: value => value, withReadableSession(id, execute) {
@@ -33,6 +33,8 @@ test('反馈插件只从宿主授权的 Session 获取原生证据', async () =>
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal((await response.json()).turns[0].replies[0].text, '示例答复')
+  events.at(-1).data.reason = { kind: 'interrupted' }
+  assert.equal((await service.capture(JSON.stringify({ session_id: 'owned-session', message_id: 'reply' }), signal)).status, 404)
 })
 
 test('公开反馈合同校验选轮和确认字段，原生取证使用同一异常类型', () => {

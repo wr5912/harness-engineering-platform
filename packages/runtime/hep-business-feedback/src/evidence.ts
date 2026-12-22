@@ -92,10 +92,25 @@ function selectedTurns(redactText: RedactEvidence, completed: CompletedTurn[], e
   return selection
 }
 
+function breaksFeedbackSequence(event: SessionEvent, previous: SessionEvent | undefined, open: OpenTurn | undefined): boolean {
+  if (previous && event.seq !== previous.seq + 1) return true
+  return event.type === 'turn/start' && open !== undefined
+}
+
+function finishFeedbackTurn(open: OpenTurn, event: SessionEvent<'turn/end'>, index: number): CompletedTurn | undefined {
+  if (event.data.turn !== open.turn || event.data.reason?.kind !== 'completed') return
+  const { turn, start, value, anchored } = open
+  return { turn, start, value: anchored?.value ?? value, stop: anchored?.stop ?? index }
+}
+
 export function projectFeedbackSelection(redactText: RedactEvidence, events: readonly SessionEvent[], target: string, count: number, archive = false): FeedbackSelection {
   const completed: CompletedTurn[] = []
   let open: OpenTurn | undefined
   for (const [index, event] of events.entries()) {
+    if (breaksFeedbackSequence(event, events[index - 1], open)) {
+      completed.length = 0
+      open = undefined
+    }
     if (event.type === 'turn/start') {
       open = { turn: event.data.turn, start: index, value: { id: `turn-${event.seq}`, inputs: [], replies: [], tools: [] } }
       continue
@@ -105,10 +120,14 @@ export function projectFeedbackSelection(redactText: RedactEvidence, events: rea
       collectTurnEvent(redactText, open, event, index, target)
       continue
     }
-    const { turn, start, value, anchored } = open
+    const { anchored } = open
+    const finished = finishFeedbackTurn(open, event, index)
     open = undefined
-    if (turn !== event.data.turn) continue
-    completed.push({ turn, start, value: anchored?.value ?? value, stop: anchored?.stop ?? index })
+    if (!finished) {
+      completed.length = 0
+      continue
+    }
+    completed.push(finished)
     if (completed.length > count) completed.shift()
     if (anchored) return selectedTurns(redactText, completed, events, target, count, archive)
   }
