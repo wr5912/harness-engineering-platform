@@ -13,7 +13,7 @@
 
 **怎么修复？**
 
-1. 在业务网关所在主机打开 `hep-lab/manager-workspace/harness-engineering-platform-data/config/business-access.json`。独立安装使用 `<实际数据根>/config/business-access.json`。若目录不明确，用 `<程序安装目录>/packages/tooling/hep-deploy/platform-support/dsh-platform status --json` 查看运行中的 `dataRoot`。五仓工作区的程序入口为 `hep-lab/harness-engineering-platform/packages/tooling/hep-deploy/platform-support/dsh-platform`。
+1. 在业务网关所在主机运行 `<程序安装目录>/packages/tooling/hep-deploy/platform-support/dsh-platform status --json`，取运行中的 `dataRoot`，打开 `<dataRoot>/config/business-access.json`。工作区的程序目录为 `hep-lab/harness-engineering-platform/`。
 2. 在已有的 `gateway` 对象中添加或修正 `proxyOrigin`，填入浏览器地址栏里的门户来源。只填协议、主机和非默认端口。例如门户页面为 `https://172.16.138.232:18060/iframe/1` 时，填写 `"proxyOrigin": "https://172.16.138.232:18060"`。`gateway.publicOrigin` 继续使用业务网关的直连来源，本例为 `http://172.16.138.228:53106`。门户来源缺失或不匹配时，匿名请求会用直连来源重建 `X-Forwarded-Host`，与浏览器 `Origin` 的主机和端口不符。
 3. 核对门户路由保留 `/agents/<agent-id>/instances/<instance-id>/` 路径和 `Host`，覆盖写入固定的 `X-Forwarded-Proto` 与代理凭据头。核对网关配置中的代理源 IP、凭据文件和门户公开来源。[受信代理配置](platform-design/02_系统架构与部署设计.md#business-access-architecture)
 4. 用 `<程序安装目录>/packages/tooling/hep-deploy/platform-support/dsh-platform restart` 重启同一个平台，再用 `<程序安装目录>/packages/tooling/hep-deploy/platform-support/dsh-platform status --json` 确认恢复运行。五仓工作区从 `hep-lab/` 的上一级目录可执行 `hep-lab/harness-engineering-platform/packages/tooling/hep-deploy/platform-support/dsh-platform restart`。
