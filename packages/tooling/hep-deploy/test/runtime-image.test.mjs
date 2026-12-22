@@ -159,7 +159,9 @@ process.exit(2)
 }
 
 test('镜像目录只列本机 Runtime 候选，显示大小、时间与校验状态', t => {
-  const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint), metadata('b', 'other/runtime:v1', identity.fingerprint, 'arm64'), metadata('c')])
+  const image = metadata('a', identity.tag, identity.fingerprint)
+  image.RepoTags.push('local/hep_standard_image:retained')
+  const f = fixture(t, [image, metadata('b', 'other/runtime:v1', identity.fingerprint, 'arm64'), metadata('c')])
   const report = f.call('runtime-image-list', ['--arch', 'amd64'])
   assert.equal(report.items.length, 1)
   const [standard] = report.items
@@ -168,6 +170,9 @@ test('镜像目录只列本机 Runtime 候选，显示大小、时间与校验�
   assert.equal(standard.size, 123456)
   assert.equal(standard.created, '2026-11-15T00:00:00Z')
   assert.equal(standard.source.kind, 'current-build')
+  assert.deepEqual(standard.tags, image.RepoTags)
+  assert.deepEqual(f.calls().filter(args => args[0] === 'image' && args[1] === 'inspect').map(args => args[2]),
+    [image.Id, id('b'), id('c')])
   assert.equal(report.selected, null)
 })
 
@@ -708,6 +713,12 @@ test('显式构建证据固定旧标准版本，选择不受当前源码指纹�
   assert.equal(report.items[0].exportable, true)
   assert.equal(report.items[0].source.commit, '1'.repeat(40))
   assert.equal(JSON.parse(readFileSync(f.registry)).selected.id, old.Id)
+  const dockerState = JSON.parse(readFileSync(f.docker))
+  writeFileSync(f.docker, JSON.stringify({ ...dockerState, images: [] }))
+  const cold = f.call('runtime-image-list', ['--arch', 'amd64'])
+  assert.equal(cold.selected.local, false)
+  assert.equal(cold.selected.exportable, true)
+  writeFileSync(f.docker, JSON.stringify(dockerState))
   writeFileSync(retained, 'broken')
   assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).selected.exportable, false)
   unlinkSync(retained)

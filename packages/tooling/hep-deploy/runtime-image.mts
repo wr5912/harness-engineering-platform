@@ -324,16 +324,16 @@ function registrationWarnings(info: ImageInfo, arch: Arch, state: RuntimeImageSt
 export function selectedRuntimeImage(dataRoot: string, environment = 'lab'): RuntimeImageRecord | null {
   return readState(dataRoot, environment).selected ?? null
 }
-function exportAvailable(dataRoot: string, info: ImageInfo, arch: Arch, fingerprint: string | undefined,
-  compatibility: RuntimeImageRecord['compatibility'], warnings: string[]) {
-  let exportable = false
-  if (compatibility && fingerprint) {
-    try {
-      platformRuntimeArchive(dataRoot, { id: info.id, arch, fingerprint })
-      exportable = true
-    } catch (error) { warnings.push(redactText((error as Error).message)) }
+function exportAvailable(dataRoot: string, image: RuntimeImageRecord, arch: Arch, warnings?: string[]) {
+  const { id, fingerprint, compatibility } = image
+  if (image.arch !== arch || image.role || !compatibility || !fingerprint) return false
+  try {
+    platformRuntimeArchive(dataRoot, { id, arch, fingerprint })
+    return true
+  } catch (error) {
+    warnings?.push(redactText((error as Error).message))
+    return false
   }
-  return exportable
 }
 
 function runtimeImageCandidate(info: ImageInfo, arch: Arch, state: RuntimeImageState, dataRoot: string,
@@ -344,30 +344,29 @@ function runtimeImageCandidate(info: ImageInfo, arch: Arch, state: RuntimeImageS
   const compatibility = state.verifiedById?.[info.id]?.compatibility ?? (state.selected?.id === info.id ? state.selected.compatibility : undefined)
   const shared = !Object.hasOwn(info.labels ?? {}, runtimeRoleLabel)
   const standard = shared && warnings.length === 0
-  const exportable = shared && exportAvailable(dataRoot, info, arch, fingerprint, compatibility, warnings)
-  return { ...record(info, arch, fingerprint, displayTag), source, compatibility, tags: visibleTags(info), standard, registrable: true, warnings, local: true as const, exportable }
+  const image = { ...record(info, arch, fingerprint, displayTag), source, compatibility }
+  const exportable = shared && exportAvailable(dataRoot, image, arch, warnings)
+  return { ...image, tags: visibleTags(info), standard, registrable: true, warnings, local: true as const, exportable }
 }
 
 export function listRuntimeImages(programRoot: string, dataRoot: string, environment = 'lab', arch: Arch = nativeRuntimeArch()) {
   if (arch !== nativeRuntimeArch()) throw new Error(`Runtime 候选架构须与平台一致：${nativeRuntimeArch()}`)
   const state = readState(dataRoot, environment)
-  const output = run('docker', ['image', 'ls', '--format', '{{json .}}'])
+  const output = run('docker', ['image', 'ls', '--no-trunc', '--format', '{{json .}}'])
   const identity = expected(programRoot, arch)
   const seen = new Set<string>(), items: Array<RuntimeImageRecord & { tags: string[], standard: boolean, registrable: boolean, warnings: string[], local: true, exportable: boolean }> = []
   for (const line of output.split('\n').filter(Boolean)) {
-    const row = JSON.parse(line) as { Repository?: string, Tag?: string, ID?: string }
-    const tag = row.Repository && row.Tag && row.Tag !== '<none>' ? `${row.Repository}:${row.Tag}` : undefined
-    const target = tag ?? row.ID
-    if (!target) continue
+    const { ID: id } = JSON.parse(line) as { ID?: string }
+    if (!id || seen.has(id)) continue
+    seen.add(id)
     let info: ImageInfo
-    try { info = inspectImage(target) } catch { continue }
-    if (seen.has(info.id)) continue
-    seen.add(info.id)
+    try { info = inspectImage(id) } catch { continue }
     if (registrationWarnings(info, arch, state, dataRoot).length) continue
     items.push(runtimeImageCandidate(info, arch, state, dataRoot, identity))
   }
   const current = items.find(item => item.id === state.selected?.id)
-  const selected = state.selected ? { ...state.selected, local: !!current, exportable: current?.exportable ?? false } : null
+  const selected = state.selected ? { ...state.selected, local: !!current,
+    exportable: current?.exportable ?? exportAvailable(dataRoot, state.selected, arch) } : null
   return { schemaVersion: 1, environment, registry_environment: state.environment, expected: identity, selected, items }
 }
 export function inspectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {

@@ -84,7 +84,7 @@ interface RuntimeImageRow {
   role?: 'managed' | 'standalone'
   source?: { kind?: string; commit?: string; tree?: string; repository?: string; version?: string; scope?: string; evidence_sha256?: string }
   local?: boolean
-  archive?: string | boolean
+  exportable?: boolean
   compatibility?: { checkedAt: string }
   standard: boolean
   registrable?: boolean
@@ -105,7 +105,7 @@ function runtimeImageLocalLabel(image: RuntimeImageRow): string {
 }
 
 function runtimeImageArchiveLabel(image: RuntimeImageRow): string {
-  return image.archive === true || typeof image.archive === 'string' ? '归档：可用' : '归档：未提供'
+  return image.exportable === true ? '归档：可导出' : '归档：不可导出'
 }
 
 type ModelRef = Pick<ModelSelection, 'provider' | 'model'>
@@ -1330,7 +1330,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           {runtimeImageMessage && <p role="status" className="instance-muted">{runtimeImageMessage}</p>}
           {runtimeImageLoading && <LoadingIndicator label="读取标准 Runtime 镜像" block />}
           {runtimeImages && <>
-            <div className="runtime-image-current-card"><span className="instance-muted">新建实例的默认镜像</span><strong>{runtimeImages.selected?.tag || runtimeImages.selected?.id || '未选择'}</strong>{runtimeImages.selected && <><small>{runtimeImages.selected.arch} · Image ID {runtimeImages.selected.id} · 指纹 {runtimeImages.selected.fingerprint || '未记录'}</small>{runtimeImages.selected.local === false && <small>默认登记存在 · 本地：不可用</small>}</>}{runtimeImageReference && <code>新建实例使用：{runtimeImageReference}</code>}</div>
+            <div className="runtime-image-current-card"><span className="instance-muted">新建实例的默认镜像</span><strong>{runtimeImages.selected?.tag || runtimeImages.selected?.id || '未选择'}</strong>{runtimeImages.selected && <><small>{runtimeImages.selected.arch} · Image ID {runtimeImages.selected.id} · 指纹 {runtimeImages.selected.fingerprint || '未记录'}</small>{runtimeImages.selected.local === false && <small>{runtimeImageLocalLabel(runtimeImages.selected)} · {runtimeImageArchiveLabel(runtimeImages.selected)}</small>}</>}{runtimeImageReference && <code>新建实例使用：{runtimeImageReference}</code>}</div>
             {runtimeImageCandidates.length === 0
               ? <div className="instance-embed-empty">{runtimeImageMissing && runtimeImageReference
                   ? <>本机缺少新建实例所需的镜像 <code>{runtimeImageReference}</code>。可从服务器选择其他 Runtime 镜像，或导入所需归档。</>

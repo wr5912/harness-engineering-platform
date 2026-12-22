@@ -1904,13 +1904,14 @@ test('无tag标准Runtime镜像展示Image ID且可真正设为默认', async ()
 })
 
 test('标准 Runtime 镜像展示角色与独立包资格，托管镜像不冒充 standalone', async () => {
+  let exportable = true
   const ui = page({ respond(endpoint) {
     if (endpoint === 'instances/runtime-images/list') return { ok: true, value: {
       expected: { tag: 'hep:expected' },
       selected: null,
       items: [
         { id: 'sha256:managed', tag: 'hep:managed', arch: 'amd64', role: 'managed', registrable: true, fingerprint: 'sha256:managed-fingerprint', standard: true, warnings: [] },
-        { id: 'sha256:standalone', tag: 'hep:standalone', arch: 'amd64', role: 'standalone', registrable: true, compatibility: { checkedAt: '2026-12-04T00:00:00Z' }, fingerprint: 'sha256:standalone-fingerprint', standard: true, warnings: [] },
+        { id: 'sha256:standalone', tag: 'hep:standalone', arch: 'amd64', role: 'standalone', registrable: true, compatibility: { checkedAt: '2026-12-04T00:00:00Z' }, fingerprint: 'sha256:standalone-fingerprint', standard: true, exportable, warnings: [] },
       ],
     } }
   } })
@@ -1920,6 +1921,15 @@ test('标准 Runtime 镜像展示角色与独立包资格，托管镜像不冒�
   assert.doesNotMatch(text, /角色：managed/)
   assert.match(text, /角色：standalone/)
   assert.match(text, /本地：可用/)
-  assert.match(text, /归档：未提供/)
+  assert.match(text, /归档：可导出/)
   assert.match(text, /基础校验通过/)
+  exportable = false
+  ui.nodes().find(node => node.props['aria-label'] === '关闭标准 Runtime 镜像选择').props.onClick()
+  await ui.settle()
+  await ui.button('标准 Runtime 镜像').props.onClick({ currentTarget: { focus() {} } }); await ui.settle()
+  assert.match(ui.text(), /归档：不可导出/)
+  assert.doesNotMatch(ui.text(), /归档：可导出/)
+  await ui.button('查看详情').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /镜像详情：.*归档：不可导出/)
+  ui.unmount()
 })
