@@ -48,6 +48,11 @@ export function withPublicationScratch<T>(owner: string, use: (path: string) => 
   try { return use(scratch.path) } finally { scratch.close() }
 }
 
+/** 通过已打开的实体父目录访问已发布文件。 */
+export function withPublishedFile<T>(target: string, operation: (file: string) => T): T {
+  return withPhysicalDirectory(dirname(target), parent => operation(join(parent, basename(target))))
+}
+
 function createPhysicalDirectory(path: string, mode?: number) {
   const current = lstatSync(path, { throwIfNoEntry: false })
   if (current) {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, 
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
@@ -13,6 +13,7 @@ import { createPlatformContext } from '@harness-engineering-platform/hep-context
 import { setEnvironment } from '@harness-engineering-platform/hep-context/environment'
 import { contractDigest } from '@harness-engineering-platform/hep-mcp/contract-catalog'
 import { encode } from '@harness-engineering-platform/hep-mcp/configuration-codec'
+import { mcpAuthorityProjectionPath } from '@harness-engineering-platform/hep-mcp/credential-projection'
 import { saveDraftBinding, withDraftInstance } from '@harness-engineering-platform/hep-mcp/draft-bindings'
 
 const appRequire = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
@@ -85,8 +86,8 @@ async function publicationFixture(t, root, routes) {
   const sharedToken = '1'.repeat(64)
   const servers = ['inventory', 'other'].map(id => ({ id, serverName: id, enabled: true, specUrl: `${upstream}/openapi.json`,
     authType: 'credential', apiKey: 'fixture-upstream-only', tools: { mode: 'selected', names: ['read_inventory'] } }))
-  const projection = join(root, '.hep/state/cache/mcp-authority.json')
-  mkdirSync(join(root, '.hep/state/cache'), { recursive: true })
+  const projection = mcpAuthorityProjectionPath(root)
+  mkdirSync(dirname(projection), { recursive: true })
   const project = grants => {
     const revision = createHash('sha256').update(JSON.stringify(grants)).digest('hex')
     writeFileSync(projection + '.tmp', JSON.stringify({ schemaVersion: 2, workspaceId, root, host: hostname(), revision,

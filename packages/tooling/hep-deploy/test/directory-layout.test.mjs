@@ -25,6 +25,7 @@ import { taskFiles } from '@harness-engineering-platform/hep-context/manager-tas
 import { assistantWorkspaceScope, managementCwdCanWrite, workspaceOwnsManagementCwd } from '@harness-engineering-platform/hep-context/workspace'
 import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 import { stageBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
+import { invalidateMcpAuthorityProjection, readMcpAuthorityProjection, writeMcpAuthorityProjection } from '@harness-engineering-platform/hep-mcp/credential-projection'
 import { assertFixtureScratchCollected } from '../../../../tests/support/testkit.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
@@ -528,6 +529,29 @@ test('MCP 迁移仅登记固定的锁和回执路径，回执不属于受管暂�
   assert.equal(inspectLayout(root).ok, true)
   assert.throws(() => ensureDirectory(root, state + '/mcp-migrations/unknown'))
   assert.throws(() => assertTemporaryFile(root, receipt + '/receipt.json'))
+})
+
+test('MCP 登记投影在目录合同规定的缓存下保存并读回', t => {
+  const root = workspace(t)
+  const dataRoot = join(root, contract.repositories.data)
+  writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-mcp-layout' }))
+  const projection = { revision: 'a'.repeat(64), servers: [], sharedToken: 'fixture-local-token' }
+  writeMcpAuthorityProjection(dataRoot, projection)
+  assert.equal(statSync(join(dataRoot, '.hep/state/mcp/cache/mcp-authority.json')).mode & 0o777, 0o600)
+  assert.deepEqual(readMcpAuthorityProjection(dataRoot), projection)
+  assert.equal(existsSync(join(dataRoot, '.hep/state/cache')), false)
+  assert.equal(inspectLayout(root).ok, true)
+  const cache = join(dataRoot, '.hep/state/mcp/cache')
+  const previous = join(dirname(cache), 'cache-fixture')
+  renameSync(cache, previous)
+  symlinkSync(previous, cache, 'dir')
+  assert.throws(() => readMcpAuthorityProjection(dataRoot), /投影缺失或无效/)
+  assert.throws(() => invalidateMcpAuthorityProjection(dataRoot))
+  assert.equal(existsSync(join(previous, 'mcp-authority.json')), true)
+  unlinkSync(cache)
+  renameSync(previous, cache)
+  invalidateMcpAuthorityProjection(dataRoot)
+  assert.equal(existsSync(join(cache, 'mcp-authority.json')), false)
 })
 
 test('托管 MCP 投影固定到实例修订，预览不写文件，核对时拒绝被替换的内容', t => {
