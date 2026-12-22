@@ -16,6 +16,7 @@ const codeAges = { invite: 86_400_000, reset: 900_000 } as const
 
 type Purpose = keyof typeof codeAges
 export type StoredPlatformAccount = { username: string; role: PlatformAccountRole; verifier?: string; legacyPassword?: string }
+export class PlatformAccountPermissionError extends Error {}
 type Redeemable = { username: string; purpose: Purpose; sha256: string; expires: number }
 type ManagedAccounts = {
   schemaVersion: 2
@@ -146,12 +147,14 @@ export function changePlatformPassword(root: string, username: string, current: 
   })
 }
 
-export function recoverPlatformAdministrator(root: string, username: string, next: string) {
+export function recoverPlatformAdministrator(root: string, username: string, next: string,
+  { initializeOnly = false }: { initializeOnly?: boolean } = {}) {
   const verifier = securePassword(next)
   return updateAccountFile(root, state => {
     const account = state.accounts.find(item => item.username === username)
     if (!account || account.role === 'member') throw new Error('本机恢复仅用于已登记的管理员账号')
     const initialized = Boolean(account.verifier || account.legacyPassword)
+    if (initialized && initializeOnly) throw new Error('管理员改密需要配置平台 PostgreSQL 审计连接')
     if (initialized && verifyStoredPassword(next, account)) throw new Error('请输入不同的新密码')
     passwordChanged(account, verifier)
     state.codes = state.codes.filter(code => code.username !== username)
@@ -165,20 +168,22 @@ export function validatePlatformMemberUsername(username: string) {
 
 export function issuePlatformAccountCode(root: string, issuer: string, username: string, purpose: Purpose) {
   validatePlatformMemberUsername(username)
-  if (reservedMemberNames.has(username)) throw new Error('该账号属于平台管理范围')
   if (!Object.hasOwn(codeAges, purpose)) throw new Error('该凭据用途无效')
-  const secret = token()
-  const expires = Date.now() + codeAges[purpose]
-  updateAccountFile(root, state => {
-    if (state.accounts.find(account => account.username === issuer)?.role !== 'admin') throw new Error('仅平台管理员可以管理成员账号')
-    const account = state.accounts.find(item => item.username === username)
-    if (purpose === 'invite' && account || purpose === 'reset' && account?.role !== 'member') {
-      throw new Error(purpose === 'invite' ? '该用户名已登记' : '仅普通成员可由平台管理员重置密码')
+  return updateAccountFile(root, state => {
+    if (state.accounts.find(account => account.username === issuer)?.role !== 'admin') {
+      throw new PlatformAccountPermissionError('仅平台管理员可以管理成员账号')
     }
+    const account = state.accounts.find(item => item.username === username)
+    if (reservedMemberNames.has(username) || purpose === 'reset' && account?.role !== 'member') {
+      throw new PlatformAccountPermissionError('管理员只能为普通成员签发邀请或重置凭据')
+    }
+    if (purpose === 'invite' && account) throw new Error('该用户名已登记')
+    const secret = token()
+    const expires = Date.now() + codeAges[purpose]
     state.codes = state.codes.filter(code => code.username !== username)
     state.codes.push({ username, purpose, sha256: sha256(secret), expires })
+    return { secret, expires }
   })
-  return { secret, expires }
 }
 
 export function platformAccountCodePurpose(root: string, username: string, secret: string) {

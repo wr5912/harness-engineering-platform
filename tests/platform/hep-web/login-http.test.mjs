@@ -69,8 +69,10 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   const enrollmentUrl = origin + root.webServer.publicPath('/account/redeem')
   const openAccount = session => fetch(accountUrl, { redirect: 'manual', headers: { cookie: session } })
   assert.equal((await login('admin', adminPassword)).status, 401)
-  recoverPlatformAdministrator(assetRoot, 'admin', adminPassword)
-  recoverPlatformAdministrator(assetRoot, 'superadmin', reviewerPassword)
+  recoverPlatformAdministrator(assetRoot, 'admin', adminPassword, { initializeOnly: true })
+  assert.throws(() => recoverPlatformAdministrator(assetRoot, 'admin', reviewerPassword, { initializeOnly: true }),
+    /管理员改密需要配置平台 PostgreSQL 审计连接/)
+  recoverPlatformAdministrator(assetRoot, 'superadmin', reviewerPassword, { initializeOnly: true })
   const [admin, superadmin, operator] = await Promise.all([
     login('admin', adminPassword), login('superadmin', reviewerPassword), login(initial.username, initial.password),
   ])
@@ -127,7 +129,12 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   ])
   for (const signedIn of [alice, second, bob]) assert.equal(signedIn.status, 303)
   assert.equal((await post(accountUrl, { action: 'issue', username: 'bob-test', purpose: 'reset' }, cookie(alice))).status, 403)
-  assert.equal((await post(accountUrl, { action: 'issue', username: 'superadmin', purpose: 'reset' }, cookie(admin))).status, 400)
+  assert.equal((await post(accountUrl, { action: 'issue', username: 'superadmin', purpose: 'reset' }, cookie(admin))).status, 403)
+  for (const [actor, target] of [['alice-test', 'bob-test'], ['admin', 'superadmin']]) {
+    assert.ok(audit.some(row => row.actor === `platform-account:${actor}` && row.action === 'account/reset-issue'
+      && row.objectId === target && row.outcome === 'rejected'))
+    assert.ok(!JSON.parse(readFileSync(accountPath, 'utf8')).codes.some(row => row.username === target))
+  }
   assert.equal((await post(accountUrl, { action: 'change', currentPassword: firstPassword,
     newPassword: changedPassword, confirmation: changedPassword }, cookie(alice))).status, 303)
   assert.equal((await openAccount(cookie(alice))).status, 401)
