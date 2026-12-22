@@ -146,18 +146,19 @@ async function inspectUpdateActivity(options: UpdateOptions, source: Installatio
 
 async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }: ReturnType<typeof inspectBundle>) {
   const locations = selectUpdateLocations(options, manifest, report)
-  report.storage = installationDiskBudget(locations.target.roots, options, manifest, { action: '全量更新' })
   const { source, targets, previousRoot, relocating } = locations
-  if (relocating) report.migratedFrom = { root: previousRoot, prefix: source.prefix, dataRoot: source.dataRoot }
   const managerWorkspace = targets && join(targets.root, managerWorkspaceRoot)
   const previousManagerWorkspace = targets && join(previousRoot, managerWorkspaceRoot)
+  const preserveFrom = { prefix: source.prefix, dataRoot: source.dataRoot, managerHome: source.home, managerWorkspace: previousManagerWorkspace }
+  report.storage = installationDiskBudget(locations.target.roots, options, manifest, { action: '全量更新', preserveFrom })
+  if (relocating) report.migratedFrom = { root: previousRoot, prefix: source.prefix, dataRoot: source.dataRoot }
   const tasks = previousManagerWorkspace ? assertLiveManagerWorkspace(previousManagerWorkspace) : undefined
   if (tasks) report.managerTasks = tasks
   if (!existsSync(workspaceLocalPath(source.prefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
   inspectMcpUpgradeSources(source.dataRoot)
   const activity = await inspectUpdateActivity(options, source)
   const suffix = `.backup-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
-  return { ...locations, ...activity, report: { ...report, backups: backupPaths(source, suffix) }, manifest, managerWorkspace, previousManagerWorkspace, tasks, suffix }
+  return { ...locations, ...activity, report: { ...report, backups: backupPaths(source, suffix) }, manifest, managerWorkspace, previousManagerWorkspace, tasks, suffix, preserveFrom }
 }
 
 type BundleUpdatePlan = Awaited<ReturnType<typeof inspectBundleUpdate>>
@@ -387,7 +388,7 @@ async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan)
   const progress: SwitchProgress = { stopped: false, modifying: false, installing: false }
   let transaction: BundleUpdateTransaction | undefined
   progress.replacement = await prepareBundleSwitch(options, plan, () => { if (transaction) saveBundleTransaction(transaction) })
-  installationDiskBudget(plan.target.roots, options, plan.manifest, { action: '全量更新' })
+  installationDiskBudget(plan.target.roots, options, plan.manifest, { action: '全量更新', preserveFrom: plan.preserveFrom })
   if (progress.replacement) transaction = beginBundleTransaction(options, plan, progress.replacement, restoreWithoutHealthEndpoints)
   const recover = () => transaction ? recoverBundleTransaction(transaction, report)
     : rollBackBundleSwitch(plan, progress, backups, previousRules, restoreWithoutHealthEndpoints)

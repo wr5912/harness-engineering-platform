@@ -2,11 +2,14 @@ import { lstatSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
+import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { ownsPort } from './platform-lifecycle.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationLocation } from './installation-files.mts'
 import type { FileEntry, Manifest } from './manifest.mts'
 import { bundledPlatformArchiveProof } from './runtime-image-archive.mts'
+import { dataStateSources, programStateSource, type StateCopySource } from './state.mts'
+import { managerStateSources } from './workspace.mts'
 import type { DockerState } from './installation-docker.mts'
 import type { HostState } from './installation-host.mts'
 import type { InstallOptions } from './install.mts'
@@ -14,9 +17,12 @@ import type { InstallOptions } from './install.mts'
 const below = (path: string, directory: string) => path === directory || path.startsWith(directory + '/')
 type InstallRoots = InstallationLocation['roots']
 type Root = InstallRoots[number]['id']
-type MediaFile = Pick<FileEntry, 'path' | 'type'> & { bytes?: number }
+type MediaFile = Pick<FileEntry, 'path'> & { type: FileEntry['type'] | 'directory'; bytes?: number }
 type InstallStorageOptions = Pick<InstallOptions, 'bundleRoot' | 'skipImage'>
 type Volume = { paths: string[]; requiredBytes: number; availableBytes: number }
+type StorageTarget = { allocationUnit: number; volume: Volume }
+type PreservedState = NonNullable<InstallOptions['preserveFrom']> & { managerWorkspace?: string }
+type StateDemand = StateCopySource & { root: Root; replacedMedia?: string; bundledBytes: number }
 
 function payloadRoot(path: string): Root | undefined {
   if (path === bundlePaths.manifest) return 'program'
@@ -46,24 +52,60 @@ export function* installationPayload(manifest: Manifest, skipImage = false, file
   }
 }
 
-function* unpackedMedia(root: string, path = ''): Generator<MediaFile> {
-  // 手工解包后允许编辑普通资产，按安装时实际存在的文件计量。
-  for (const entry of readdirSync(join(root, path), { withFileTypes: true })) {
-    const file = path ? path + '/' + entry.name : entry.name
-    if (entry.isDirectory()) yield* unpackedMedia(root, file)
-    else if (entry.isFile()) yield { path: file, type: 'file', bytes: lstatSync(join(root, file)).size }
+function* copyTreeEntries(root: string, filter?: StateCopySource['filter'], path = ''): Generator<MediaFile> {
+  const file = join(root, path)
+  if (filter && !filter(file)) return
+  const info = lstatSync(file, { throwIfNoEntry: false })
+  if (info?.isDirectory()) {
+    yield { path, type: 'directory' }
+    for (const name of readdirSync(file)) yield* copyTreeEntries(root, filter, join(path, name))
+  } else if (info?.isFile() || info?.isSymbolicLink()) {
+    yield { path, type: info.isFile() ? 'file' : 'symlink', bytes: info.size }
   }
 }
 
-function sumInstallationPayload(roots: InstallRoots, options: InstallStorageOptions, manifest: Manifest) {
-  const required = new Map(roots.map(root => [root.id, 0]))
-  const bundled = required.has('workspace')
-  for (const file of installationPayload(manifest, options.skipImage, unpackedMedia(options.bundleRoot))) {
-    const target = bundled ? 'workspace' : file.root
-    const current = required.get(target)
-    if (current !== undefined) required.set(target, current + (file.bytes ?? 0))
+function allocatedBytes(entry: MediaFile, unit: number) {
+  return entry.type === 'directory' ? unit : Math.ceil((entry.bytes ?? 0) / unit) * unit
+}
+
+function preservedStateDemands(previous: PreservedState | undefined, bundled: boolean): StateDemand[] {
+  if (!previous) return []
+  const program = programStateSource(previous.prefix)
+  const demands: StateDemand[] = dataStateSources(previous.dataRoot).map(entry => ({
+    ...entry, root: 'data', replacedMedia: join(bundlePaths.data, entry.path), bundledBytes: 0,
+  }))
+  if (program) demands.push({ ...program, root: 'program', replacedMedia: join(bundlePaths.program, program.path), bundledBytes: 0 })
+  if (bundled && previous.managerHome) {
+    demands.push(...managerStateSources(previous.managerHome, 'update').map(entry => ({ ...entry, root: 'workspace' as const, bundledBytes: 0 })))
   }
-  return required
+  if (bundled && previous.managerWorkspace) demands.push({
+    root: 'workspace', path: managerTasksRelativePath, source: join(previous.managerWorkspace, managerTasksRelativePath), bundledBytes: 0,
+  })
+  return demands
+}
+
+function estimateInstallationWrites(targets: Map<Root, StorageTarget>, options: InstallStorageOptions, manifest: Manifest,
+  previous?: PreservedState) {
+  const bundled = targets.get('workspace')
+  const demands = preservedStateDemands(previous, Boolean(bundled))
+  const replacements = demands.filter(entry => entry.replacedMedia !== undefined)
+  // 按解包后实际存在的目录和文件计量，普通资产可能已在介质中调整。
+  for (const entry of installationPayload(manifest, options.skipImage, copyTreeEntries(options.bundleRoot))) {
+    const target = bundled ?? targets.get(entry.root)
+    if (!target) continue
+    const bytes = allocatedBytes(entry, target.allocationUnit)
+    const replaced = replacements.find(copy => below(entry.path, copy.replacedMedia!))
+    if (replaced) replaced.bundledBytes += bytes
+    else target.volume.requiredBytes += bytes
+  }
+  for (const copy of demands) {
+    const target = bundled ?? targets.get(copy.root)
+    if (!target) continue
+    let copied = 0
+    for (const entry of copyTreeEntries(copy.source, copy.filter)) copied += allocatedBytes(entry, target.allocationUnit)
+    // 安装器先移除介质中的同一状态目录，再恢复现场副本。
+    target.volume.requiredBytes += Math.max(copy.bundledBytes, copied)
+  }
 }
 
 function filesystemForTarget(path: string) {
@@ -72,7 +114,8 @@ function filesystemForTarget(path: string) {
     if (!info) continue
     if (!info.isDirectory() || realpathSync(existing) !== existing) throw new Error(`安装目标须位于实体目录：${existing}`)
     const fs = statfsSync(existing)
-    return { device: info.dev, availableBytes: fs.bavail * fs.bsize }
+    const allocationUnit = fs.frsize || fs.bsize
+    return { device: info.dev, allocationUnit, availableBytes: fs.bavail * allocationUnit }
   }
 }
 
@@ -84,24 +127,25 @@ function reclaimableBytes(path: string, device: number): number {
   return entry.isFile() && entry.nlink === 1 ? entry.blocks * 512 : 0
 }
 
-/** 按随包内容估算各目标盘的写入量。仅覆盖安装可以计入待清除文件的空间。 */
+/** 按目标文件系统估算新安装和现场状态副本的写入量。覆盖安装可计入待清除文件。 */
 export function installationDiskBudget(roots: InstallRoots, options: InstallStorageOptions, manifest: Manifest,
-  { reclaimExisting = false, action = '安装' } = {}) {
-  const required = sumInstallationPayload(roots, options, manifest)
+  { reclaimExisting = false, action = '安装', preserveFrom }: { reclaimExisting?: boolean; action?: string; preserveFrom?: PreservedState } = {}) {
   const devices = new Map<number, Volume>()
+  const targets = new Map<Root, StorageTarget>()
   for (const root of roots) {
-    const { device, availableBytes } = filesystemForTarget(root.path)
+    const { device, allocationUnit, availableBytes } = filesystemForTarget(root.path)
     const volume = devices.get(device) ?? { paths: [], requiredBytes: 0, availableBytes }
     volume.paths.push(root.path)
-    volume.requiredBytes += required.get(root.id) ?? 0
     volume.availableBytes = Math.min(volume.availableBytes, availableBytes)
     devices.set(device, volume)
+    targets.set(root.id, { allocationUnit, volume })
   }
+  estimateInstallationWrites(targets, options, manifest, preserveFrom)
   return [...devices].map(([device, volume]) => {
     const reclaimedBytes = reclaimExisting && volume.requiredBytes > volume.availableBytes
       ? volume.paths.reduce((sum, path) => sum + reclaimableBytes(path, device), 0) : 0
     if (volume.requiredBytes > volume.availableBytes + reclaimedBytes) {
-      throw new Error(`${action}目标空间不足：${volume.paths.join('、')} 随包内容估算需要 ${volume.requiredBytes} 字节，当前可用 ${volume.availableBytes} 字节，可回收 ${reclaimedBytes} 字节`)
+      throw new Error(`${action}目标空间不足：${volume.paths.join('、')} 预计写入 ${volume.requiredBytes} 字节，当前可用 ${volume.availableBytes} 字节，可回收 ${reclaimedBytes} 字节`)
     }
     return { ...volume, reclaimedBytes }
   })

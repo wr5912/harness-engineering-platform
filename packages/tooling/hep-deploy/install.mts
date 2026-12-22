@@ -19,7 +19,7 @@ import { validatePlatformEntryUrl } from '../../host/hep-context/contracts/platf
 import { initializeBusinessAccess } from '../../host/hep-business-control/contracts/configuration.ts'
 import { platformAddressFromEnvironment } from './platform-lifecycle.mts'
 import { DEFAULT_BUSINESS_GATEWAY_PORT } from '../../host/hep-business-control/contracts/runtime-address.ts'
-import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
+import { copyDataState, initializeDeploymentInstanceState, programStateSource } from './state.mts'
 import { alignBusinessRepository, assertRealInstallationDirectory, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
 import { ensurePlatformEnvironment, loadEnvironment, platformEnvPath, readEnv, setEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { readBusinessDefault } from '../../host/hep-context/contracts/business-default.ts'
@@ -327,13 +327,11 @@ function restorePreservedState({ options, manifest, report, bundleRoot, previous
   const source = options.preserveFrom
   if (!source) return
   // 现场运行数据随目标安装恢复，业务资产采用包内快照。
-  const previousState = workspaceLocalPath(source.prefix)
-  if (existsSync(previousState)) {
-    const targetState = workspaceLocalPath(prefix)
+  const previousState = programStateSource(source.prefix)
+  if (previousState) {
+    const targetState = join(prefix, previousState.path)
     rmSync(targetState, { recursive: true, force: true })
-    const generated = new Set(['installation.json', 'applied-platform.json', 'applied-components.json', 'component-updates', 'sdk-control']
-      .map(name => join(previousState, name)))
-    copyTree(previousState, targetState, path => !generated.has(path))
+    copyTree(previousState.source, targetState, previousState.filter)
   }
   copyDataState(source.dataRoot, dataRoot)
   if (manifest.runtime.knowledge?.path === `${bundlePaths.data}/${platformKnowledgeDirectory}/index.json`) {
@@ -560,7 +558,8 @@ export function install(options: InstallOptions): InstallReport {
   const { prefix, dataRoot } = report
   const bundleRoot = resolve(options.bundleRoot)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
-  report.storage = installationDiskBudget(installationRoots(prefix, dataRoot, workspace?.root), { ...options, bundleRoot }, manifest)
+  report.storage = installationDiskBudget(installationRoots(prefix, dataRoot, workspace?.root), { ...options, bundleRoot }, manifest,
+    { preserveFrom: options.preserveFrom })
   if (options.dryRun) return report
 
   const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))

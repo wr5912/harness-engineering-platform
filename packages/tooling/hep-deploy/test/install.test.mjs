@@ -196,7 +196,9 @@ test('离线安装留存随包 Docker 资源，移走介质后仍可核验和导
   const resources = join(media, bundlePaths.hostResources)
   const cached = workspaceLocalPath(deployment.prefix, 'docker-resources', arch)
   const manifestFile = join(media, bundlePaths.manifest)
-  const initialManifestBytes = statSync(manifestFile).size
+  const allocationUnit = fs.statfsSync(media).frsize || fs.statfsSync(media).bsize
+  const allocated = size => Math.ceil(size / allocationUnit) * allocationUnit
+  const initialManifestBytes = allocated(statSync(manifestFile).size)
   const initialPlan = await installDeployment({ ...deployment, dryRun: true })
   const { docker: version, compose: composeVersion } = dockerResourceVersions
   write(join(resources, `docker-${version}.tgz`), 'engine fixture')
@@ -211,8 +213,8 @@ test('离线安装留存随包 Docker 资源，移走介质后仍可核验和导
   const expected = verifyDockerResourceFiles(resources, arch)
   const planned = await installDeployment({ ...deployment, dryRun: true })
   assert.equal(existsSync(cached), false)
-  const resourcesBytes = expected.files.reduce((sum, file) => sum + statSync(join(resources, file.path)).size, 0)
-  const manifestBytes = statSync(manifestFile).size - initialManifestBytes
+  const resourcesBytes = collectEntries(resources).reduce((sum, file) => sum + allocated(statSync(join(resources, file.path)).size), allocationUnit)
+  const manifestBytes = allocated(statSync(manifestFile).size) - initialManifestBytes
 
   const installed = await installDeployment(deployment)
   renameSync(media, join(root, 'install-host-resources-removed'))
@@ -242,7 +244,7 @@ test('首次安装和全量更新在写盘前核对随包原始 Runtime 归档�
 
   const actualStatfs = fs.statfsSync
   let available = statSync(archive).size - 1
-  const mock = t.mock.method(fs, 'statfsSync', path => ({ ...actualStatfs(path), bsize: 1, bavail: available }))
+  const mock = t.mock.method(fs, 'statfsSync', path => ({ ...actualStatfs(path), frsize: 1, bavail: available }))
   syncBuiltinESMExports()
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
   await assert.rejects(installDeployment({ ...fresh, dryRun: true }), /安装.*空间不足/)
@@ -261,6 +263,50 @@ test('首次安装和全量更新在写盘前核对随包原始 Runtime 归档�
   rmSync(removed)
   const afterEdit = await installDeployment({ ...fresh, dryRun: true })
   assert.equal(afterEdit.storage[0].requiredBytes - withArchive.storage[0].requiredBytes, statSync(edited).size - removedBytes)
+})
+
+test('全量更新以分配块预检介质和保留状态，空间不足时保留现有安装', async t => {
+  const media = bundle('update-state-budget')
+  write(join(media, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-update-space"}')
+  manifest(media)
+  const metadata = join(media, bundlePaths.manifest)
+  write(metadata, JSON.stringify({ ...readManifest(metadata), data: { sensitive: false } }))
+  const existing = { ...options(media, join(root, 'update-state-budget-existing')), skipImage: true, skipPrepare: true }
+  install(existing)
+
+  const unit = 4096
+  let availableBlocks = 10000
+  const actualStatfs = fs.statfsSync
+  const mock = t.mock.method(fs, 'statfsSync', path => ({ ...actualStatfs(path), bsize: 65536, frsize: unit, bavail: availableBlocks }))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const preview = async () => (await updateBundle({ ...existing, dryRun: true })).storage[0]
+
+  const baseline = await preview()
+  for (const file of ['first', 'second', 'third']) write(join(media, bundlePaths.program, 'small-files', file), 'x')
+  const smallFiles = await preview()
+  assert.equal(smallFiles.requiredBytes - baseline.requiredBytes, 4 * unit)
+  assert.equal(smallFiles.availableBytes, availableBlocks * unit)
+
+  write(join(media, bundlePaths.data, 'config/package.txt'), Buffer.alloc(128 * 1024))
+  const packageConfig = await preview()
+  const original = join(existing.dataRoot, 'config/site.txt')
+  write(original, Buffer.alloc(64 * 1024))
+  write(workspaceLocalPath(existing.dataRoot, 'build-cache', 'generated.js'), Buffer.alloc(256 * 1024))
+  write(workspaceLocalPath(existing.prefix, 'sdk-control', 'generated.json'), Buffer.alloc(256 * 1024))
+  assert.equal((await preview()).requiredBytes, packageConfig.requiredBytes)
+
+  const archive = workspaceLocalPath(existing.dataRoot, 'artifacts/runtime-images/archives', 'a'.repeat(64), 'b'.repeat(64) + '.tar')
+  const content = Buffer.alloc(512 * 1024, 17)
+  write(archive, content)
+  const withState = await preview()
+  assert.ok(withState.requiredBytes >= packageConfig.requiredBytes + content.length)
+
+  availableBlocks = withState.requiredBytes / unit - 1
+  await assert.rejects(updateBundle(existing), /全量更新目标空间不足/)
+  assert.deepEqual(readFileSync(archive), content)
+  assert.ok(existsSync(original))
+  assert.ok(!readdirSync(root).some(name => name.startsWith('update-state-budget-existing.backup-')))
 })
 
 test('平台离线安装先校验插件归档再按摘要留存，在已安装清单中保留消费选择', () => {

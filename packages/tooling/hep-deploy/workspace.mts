@@ -12,6 +12,7 @@ import { assertManagerWorkspaceHistory, isControlWorkingFile, managerWorkspaceMa
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 import { contract, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { businessPluginRepositoryId, businessPluginRepositoryPath } from '../../host/hep-context/contracts/business-plugin-source.ts'
+import type { StateCopySource } from './state.mts'
 
 export function workspaceInstallDataPath(layoutVersion?: number) {
   if (layoutVersion === undefined || layoutVersion === contract.schemaVersion) return bundlePaths.data
@@ -48,13 +49,18 @@ export function restrictManagerCredentialPermissions(home: string): void {
   if (lstatSync(credentials, { throwIfNoEntry: false })?.isFile()) chmodSync(credentials, 0o600)
 }
 
+export function managerStateSources(source: string, purpose: 'package' | 'update'): StateCopySource[] {
+  const transient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs', '.cache', '__pycache__', 'runtime', 'backups', '.local', '.hep', '.tmp'])
+  const filter = (file: string) => !relative(source, file).split('/').some(part => transient.has(part))
+  const paths = ['sessions', 'attachments', 'storages', 'state', 'indexes', 'office-kit/outputs',
+    'llm-deepseek/files-v3.json', '.anonymous-user-id', ...(purpose === 'update' ? [managerSubscriptionsState, '.credentials.yaml'] : [])]
+  return paths.map(path => ({ path, source: join(source, path), filter })).filter(entry => existsSync(entry.source))
+}
+
 /** 只追加未入库的原生状态，不能覆盖选定提交中的 Harness 文件。 */
 export function copyManagerState(source: string, target: string, purpose: 'package' | 'update'): void {
-  const transient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs', '.cache', '__pycache__', 'runtime', 'backups', '.local', '.hep', '.tmp'])
-  for (const path of ['sessions', 'attachments', 'storages', 'state', 'indexes', 'office-kit/outputs',
-    'llm-deepseek/files-v3.json', '.anonymous-user-id', ...(purpose === 'update' ? [managerSubscriptionsState, '.credentials.yaml'] : [])]) {
-    const from = join(source, path)
-    if (existsSync(from)) copyTree(from, join(target, path), file => !relative(source, file).split('/').some(part => transient.has(part)))
+  for (const entry of managerStateSources(source, purpose)) {
+    copyTree(entry.source, join(target, entry.path), entry.filter)
   }
   restrictManagerCredentialPermissions(target)
 }

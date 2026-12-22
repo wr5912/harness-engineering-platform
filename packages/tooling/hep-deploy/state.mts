@@ -12,6 +12,16 @@ export const dataStatePaths = ['config', '.hep/state', 'mcp/manager.json'] as co
 export const isDataState = (path: string) => path === 'workspace.json'
   || dataStatePaths.some(root => path === root || path.startsWith(root + '/'))
 
+export type StateCopySource = { path: string; source: string; filter?: (file: string) => boolean }
+
+export function programStateSource(prefix: string): StateCopySource | undefined {
+  const source = workspaceLocalPath(prefix)
+  if (!existsSync(source)) return
+  const regenerated = new Set(['installation.json', 'applied-platform.json', 'applied-components.json', 'component-updates', 'sdk-control']
+    .map(name => join(source, name)))
+  return { path: workspaceLocalRelativePath(), source, filter: file => !regenerated.has(file) }
+}
+
 const regenerated = ['.hep/state/build-cache', '.hep/state/business-sources', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
 export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state/deployment-firewall.json'] as const
 
@@ -195,28 +205,37 @@ export function initializeDeploymentInstanceState(target: string): void {
   preservePortableControlState(workspaceLocalPath(target, 'business-control', 'state.json'))
 }
 
+function inPaths(path: string, roots: readonly string[]) {
+  return roots.some(root => path === root || path.startsWith(root + '/'))
+}
+
+export function dataStateSources(source: string, excluded: readonly string[] = [], excludeStandaloneDeployments = false): StateCopySource[] {
+  const omitted = [...regenerated, managerTasksRelativePath, '.hep/state/platform-home', legacySdkOperationsRelative, ...excluded]
+  function include(file: string) {
+    const name = relative(source, file).split('\\').join('/')
+    if (inPaths(name, omitted) || inPaths(relocatedStatePath(name), excluded)) return false
+    // 独立部署仅在现场更新时保留。
+    if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
+      let manifest: any
+      try { manifest = JSON.parse(readFileSync(join(file, 'manifest.json'), 'utf8')) } catch { /* 其他数据按原路径处理。 */ }
+      return manifest?.kind !== 'standalone-agent'
+    }
+    return true
+  }
+  return dataStatePaths.map(path => ({ path, source: join(source, path), filter: include }))
+    .filter(entry => existsSync(entry.source))
+}
+
 export function copyDataState(source: string, target: string, excluded: readonly string[] = [], excludeStandaloneDeployments = false): void {
-  const isExcluded = (name: string) => excluded.some(root => name === root || name.startsWith(root + '/'))
-  for (const path of dataStatePaths) {
-    if (!existsSync(join(source, path))) continue
-    rmSync(join(target, path), { recursive: true, force: true })
-    copyTree(join(source, path), join(target, path), file => {
-      const name = relative(source, file).split('\\').join('/')
-      if (isExcluded(name) || isExcluded(relocatedStatePath(name)) || name === managerTasksRelativePath || name.startsWith(managerTasksRelativePath + '/')) return false
-      if (name === legacySdkOperationsRelative) return false
-      // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
-      if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
-        let manifest: any
-        try { manifest = JSON.parse(readFileSync(join(file, 'manifest.json'), 'utf8')) } catch { /* 其他数据文件由原有复制流程处理。 */ }
-        if (manifest?.kind === 'standalone-agent') return false
-      }
-      if (name === '.hep/state/platform-home' || name.startsWith('.hep/state/platform-home/')) return false
-      if (regenerated.some(root => name === root || name.startsWith(root + '/'))) return false
-      return true
-    })
+  for (const entry of dataStateSources(source, excluded, excludeStandaloneDeployments)) {
+    const destination = join(target, entry.path)
+    rmSync(destination, { recursive: true, force: true })
+    copyTree(entry.source, destination, entry.filter)
   }
   migrateRuntimeImageRecords(target)
   migrateBusinessState(target)
   migrateSiteRuntimeFiles(source, target)
-  if (!isExcluded(legacySdkOperationsRelative) && !isExcluded(sdkOperationsRelative)) migrateSdkOperationHistory(target, { sourceRoot: source })
+  if (!inPaths(legacySdkOperationsRelative, excluded) && !inPaths(sdkOperationsRelative, excluded)) {
+    migrateSdkOperationHistory(target, { sourceRoot: source })
+  }
 }
