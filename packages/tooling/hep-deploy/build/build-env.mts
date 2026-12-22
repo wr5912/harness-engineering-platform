@@ -1,15 +1,16 @@
 import { userHome, workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { preparedBuildNpm } from './build-npm.mts'
 import { pnpmInstalledLockMatches } from './pnpm-lock.mts'
 import { platformBuildEntry } from './platform-build-entry.mts'
 
 const buildCommands = new Set(['release-prepare', 'pack', 'agent-preview', 'agent-prepare', 'lfx-prepare'])
+const execVersion = promisify(execFile)
 
 async function execute(command: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, phase = '构建依赖准备'): Promise<void> {
   await new Promise<void>((done, fail) => {
@@ -19,9 +20,14 @@ async function execute(command: string, args: string[], cwd: string, environment
   })
 }
 
-function pnpmVersion(candidate: string, root: string, environment: NodeJS.ProcessEnv): string | undefined {
+function isPnpmShim(candidate: string, root: string) {
   const shim = join(root, 'packages/tooling/hep-deploy/platform-support/bin/pnpm')
-  try { if (existsSync(shim) && realpathSync(candidate) === realpathSync(shim)) return undefined } catch { /* PATH 名称由 spawn 查找。 */ }
+  try { return existsSync(shim) && realpathSync(candidate) === realpathSync(shim) }
+  catch { return false }
+}
+
+function pnpmVersion(candidate: string, root: string, environment: NodeJS.ProcessEnv): string | undefined {
+  if (isPnpmShim(candidate, root)) return undefined
   const result = spawnSync(candidate, ['--version'], { env: environment, encoding: 'utf8', timeout: 15_000 })
   return result.status === 0 ? result.stdout.trim() : undefined
 }
@@ -100,21 +106,24 @@ function collectablePnpm(executable: string, version: string): string | undefine
   try { return installedPnpm(pnpmPackageRoot(executable), version) } catch { return undefined }
 }
 
-function findNativePnpm(root: string, version: string, environment: NodeJS.ProcessEnv, collect = false): string | undefined {
+function nativePnpmCandidates(root: string, version: string, environment: NodeJS.ProcessEnv, collect: boolean) {
   const selected = environment.HEP_PNPM
   const explicit = selected && isAbsolute(selected) ? (collect ? collectablePnpm(selected, version) : selected) : undefined
   const corepackHome = environment.COREPACK_HOME || join(environment.XDG_CACHE_HOME || join(userHome(environment), '.cache'), 'node/corepack')
   const discovered = (environment.PATH ?? '').split(delimiter).filter(isAbsolute)
     .map(directory => join(directory, 'pnpm')).filter(existsSync)
-  const candidates = new Set([
+  return new Set([
     installedPnpm(join(root, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm'), version),
     privatePnpm(root, version),
     explicit,
     installedPnpm(join(corepackHome, 'v1/pnpm', version), version),
     ...discovered.map(path => collect ? collectablePnpm(path, version) : path),
   ])
+}
+
+function findNativePnpm(root: string, version: string, environment: NodeJS.ProcessEnv, collect = false): string | undefined {
   const probe = offlinePnpmEnvironment(environment)
-  for (const candidate of candidates) {
+  for (const candidate of nativePnpmCandidates(root, version, environment, collect)) {
     if (candidate && pnpmVersion(candidate, root, probe) === version) return candidate
   }
   return undefined
@@ -124,6 +133,20 @@ function findNativePnpm(root: string, version: string, environment: NodeJS.Proce
 export function preparedNativePnpm(programRoot: string, environment: NodeJS.ProcessEnv = process.env): string | undefined {
   const root = resolve(programRoot)
   try { return findNativePnpm(root, lockedPnpmVersion(root), environment) } catch { return undefined }
+}
+
+/** 启动器可并行核对相同候选的锁定版本，无需阻塞其他启动检查。 */
+export async function preparedNativePnpmAsync(programRoot: string, environment: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const root = resolve(programRoot)
+  try {
+    const version = lockedPnpmVersion(root)
+    const env = offlinePnpmEnvironment(environment)
+    for (const candidate of nativePnpmCandidates(root, version, environment, false)) {
+      if (!candidate || isPnpmShim(candidate, root)) continue
+      const result = await execVersion(candidate, ['--version'], { env, encoding: 'utf8', timeout: 15_000 }).catch(() => undefined)
+      if (result?.stdout.trim() === version) return candidate
+    }
+  } catch { /* 工具缺失由启动器按来源锁报告。 */ }
 }
 
 async function installPrivatePnpm(root: string, version: string, environment: NodeJS.ProcessEnv): Promise<string> {

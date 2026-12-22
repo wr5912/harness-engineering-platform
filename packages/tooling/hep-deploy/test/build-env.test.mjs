@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { prepareBuildEnvironment, prepareNativePnpm, preparedNativePnpm } from '../build/build-env.mts'
+import { prepareBuildEnvironment, prepareNativePnpm, preparedNativePnpm, preparedNativePnpmAsync } from '../build/build-env.mts'
 import { preparedBuildNpm } from '../build/build-npm.mts'
 
 const cli = new URL('../cli.mts', import.meta.url).pathname
@@ -324,15 +324,19 @@ console.log('${lockedVersion}')
   assert.equal(preparedNativePnpm(f.root, env), cached)
   const bundled = installedPnpm(packaged)
   assert.equal(preparedNativePnpm(f.root, env), bundled)
+  assert.equal(await preparedNativePnpmAsync(f.root, env), bundled)
+  write(bundled, `#!${process.execPath}\nconsole.log('10.30.3')\n`, 0o755)
+  assert.equal(await preparedNativePnpmAsync(f.root, env), cached)
   assert.deepEqual(f.rows(), [])
 })
 
-test('只读发现展开 Corepack 默认 HOME 路径，拒绝版本和入口错配', t => {
+test('只读发现展开 Corepack 默认 HOME 路径，拒绝版本和入口错配', async t => {
   const f = fixture(t), home = join(f.directory, 'private-home')
   const directory = join(home, '.cache/node/corepack/v1/pnpm', lockedVersion)
   const outside = installedPnpm(join(f.directory, 'outside'))
   write(join(directory, 'package.json'), JSON.stringify({ name: 'pnpm', version: lockedVersion, bin: { pnpm: outside } }))
   assert.equal(preparedNativePnpm(f.root, { ...f.env, HOME: home }), undefined)
+  assert.equal(await preparedNativePnpmAsync(f.root, { ...f.env, HOME: home }), undefined)
   installedPnpm(directory, '10.30.3')
   assert.equal(preparedNativePnpm(f.root, { ...f.env, HOME: home }), undefined)
   const cached = installedPnpm(directory)

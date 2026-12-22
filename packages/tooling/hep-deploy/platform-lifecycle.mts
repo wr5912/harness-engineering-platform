@@ -79,10 +79,11 @@ export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.e
 
 /** 只有启动原生管理进程时才加载包管理器发现逻辑。 */
 export async function nativePlatformRuntimeEnvironment(root: string, source: NodeJS.ProcessEnv = process.env,
-  initializing: boolean | (() => Promise<boolean>) = false): Promise<NodeJS.ProcessEnv> {
+  initializing: boolean | (() => Promise<boolean>) = false,
+  toolDiscovery?: Pick<typeof import('./build/build-env.mts'), 'lockedPnpmVersion' | 'preparedNativePnpmAsync'>): Promise<NodeJS.ProcessEnv> {
   const environment = platformRuntimeEnvironment(source)
-  const { lockedPnpmVersion, preparedNativePnpm } = await import('./build/build-env.mts')
-  const nativePnpm = preparedNativePnpm(root, environment)
+  const { lockedPnpmVersion, preparedNativePnpmAsync } = toolDiscovery ?? await import('./build/build-env.mts')
+  const nativePnpm = await preparedNativePnpmAsync(root, environment)
   if (!nativePnpm) {
     if (typeof initializing === 'function' ? await initializing() : initializing) return environment
     throw new ConfigurationError(`原生 DSH 缺少锁定的 pnpm@${lockedPnpmVersion(root)}；请运行 ./packages/tooling/hep-deploy/platform-support/dsh-platform prepare 准备工具`)
@@ -357,6 +358,19 @@ async function lock(dataRoot: string, directory: string): Promise<() => void> {
     await delay(100)
   }
   throw new Error('另一个启停操作仍在执行，请稍后重试')
+}
+
+async function lockForLaunch(dataRoot: string, directory: string, recover: boolean) {
+  if (!recover) return { unlock: await lock(dataRoot, directory), environment: undefined }
+  const tools = await import('./build/build-env.mts')
+  const runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, false, tools)
+  const [guard, recovery] = await Promise.allSettled([lock(dataRoot, directory), runtime])
+  if (guard.status === 'rejected') throw guard.reason
+  if (recovery.status === 'rejected') {
+    guard.value()
+    throw recovery.reason
+  }
+  return { unlock: guard.value, environment: recovery.value }
 }
 
 export function serviceOwner(dataRoot: string): boolean {
@@ -694,7 +708,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     console.log(`平台已启动（systemd）：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：journalctl --user -u ${autostartService}`)
     return 0
   }
-  const unlock = await lock(dataRoot, join(service, 'operation.lock'))
+  const { unlock, environment: recoveryEnvironment } = await lockForLaunch(dataRoot, join(service, 'operation.lock'), recover)
   try {
     let startup: Awaited<ReturnType<typeof checkStart>> | undefined
     if (command === 'restart') {
@@ -725,8 +739,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       return 0
     }
     // systemd 恢复直接执行已应用制品的启动校验，避免先用同一参数再跑一次 Python 预检。
-    const launch = startup ?? (recover
-      ? { environment: await nativePlatformRuntimeEnvironment(programRoot), checked: undefined }
+    const launch = startup ?? (recoveryEnvironment
+      ? { environment: recoveryEnvironment, checked: undefined }
       : await checkStart(startArgs))
     rmSync(join(service, 'explicit-stop'), { force: true })
     if (launch.checked) console.log(preflightSummary(launch.checked, dataRoot))
