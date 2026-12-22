@@ -29,18 +29,6 @@ type RepositoryCheckOptions = {
 const checkerVersion = () => JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version as string
 
 function checkSource(context: Context) {
-  return { commit: context.git(['rev-parse', 'HEAD']).trim(),
-    dirty: Boolean(context.git(['--no-optional-locks', 'status', '--porcelain']).trim()) }
-}
-
-function sourceEvidence(context: Context, source: ReturnType<typeof checkSource> | undefined, now: Date, changedOnly: boolean) {
-  if (!source) return
-  const finished = checkSource(context)
-  if (finished.commit !== source.commit || finished.dirty !== source.dirty) throw Error('检查期间仓库来源或工作树状态变化')
-  return { source: { ...source, changedOnly }, startedAt: now.toISOString(), finishedAt: new Date().toISOString() }
-}
-
-function inventorySource(context: Context) {
   const status = context.git(['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'])
   const hash = createHash('sha256').update(status)
   for (const path of [...context.allFiles].sort()) {
@@ -53,10 +41,10 @@ function inventorySource(context: Context) {
   return { commit, dirty, worktreeSha256: hash.digest('hex') }
 }
 
-function inventoryEvidence(context: Context, source: ReturnType<typeof inventorySource> | undefined, now: Date, changedOnly: boolean) {
+function sourceEvidence(context: Context, source: ReturnType<typeof checkSource> | undefined, now: Date, changedOnly: boolean) {
   if (!source) return
-  const finished = inventorySource(repositoryContext(context.root, 'L', changedOnly, false))
-  if (finished.worktreeSha256 !== source.worktreeSha256) throw Error('盘点期间工作树内容变化，请重新扫描')
+  const finished = checkSource(repositoryContext(context.root, context.point, changedOnly, false))
+  if (finished.worktreeSha256 !== source.worktreeSha256) throw Error('检查期间工作树内容变化，请重新检查')
   return { source: { ...source, changedOnly }, startedAt: now.toISOString(), finishedAt: new Date().toISOString() }
 }
 
@@ -357,8 +345,7 @@ export async function checkRepository(root: string, options: RepositoryCheckOpti
   const point = options.point ?? 'L'
   if (options.inventory && (point !== 'L' || options.initialize)) throw Error('--inventory 只在 L 执行点盘点，不能初始化基线')
   const context = repositoryContext(root, point, !!options.changed, !!options.messagePath)
-  const source = options.recordSource ? checkSource(context) : undefined
-  const observedSource = options.inventory ? inventorySource(context) : undefined
+  const source = options.recordSource || options.inventory ? checkSource(context) : undefined
   if (options.messagePath) context.commitMessage = readCommitMessage(context, options.messagePath)
   const { checks, activeExemptions, expiredExemptions, limit } = await applicableChecks(root, context, point, options, now)
   const ratchet = readRatchetState(context, checks)
@@ -371,8 +358,7 @@ export async function checkRepository(root: string, options: RepositoryCheckOpti
   const ok = !results.some(item => item.status === 'fail' || item.status === 'error')
   const changedBaseline = recordRatchet(root, point === 'L' && !options.changed && !options.inventory, ratchet, results)
   return { root, point, ok, graceEnds, grace, changedBaseline, expiredExemptions, checks: results,
-    ...sourceEvidence(context, source, now, Boolean(options.changed)),
-    ...inventoryEvidence(context, observedSource, now, Boolean(options.changed)) }
+    ...sourceEvidence(context, source, now, Boolean(options.changed)) }
 }
 
 const args = parseArgs({ options: {
