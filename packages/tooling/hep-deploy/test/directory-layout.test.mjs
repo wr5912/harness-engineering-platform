@@ -29,6 +29,8 @@ import { assertFixtureScratchCollected } from '../../../../tests/support/testkit
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
 const errorCode = code => error => error.issues?.some(issue => issue.code === code)
+const temporaryGcCommand = (root, ...args) => spawnSync(process.execPath,
+  ['--experimental-transform-types', join(program, 'apps/cli/gc.mts'), 'gc', '--tmp', '--control-root', root, ...args], { encoding: 'utf8' })
 
 function area(t) {
   mkdirSync(scratch, { recursive: true, mode: 0o700 })
@@ -98,6 +100,15 @@ test('分离数据根使用同一份实体路径、任务权限和定期清理�
   assert.equal(managementCwdCanWrite(current, current), false)
   assert.equal(taskFiles('open', { dataRoot: current }).task_root.startsWith(join(manager, '.tmp') + '/'), true)
 
+  const preview = (...args) => temporaryGcCommand(root, '--dry-run', ...args)
+  for (const result of [preview(), preview('--root', join(root, contract.repositories.program), '--data-root', current)]) {
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout).mode, 'dry-run')
+  }
+  const rejected = preview('--data-root', legacy)
+  assert.equal(rejected.status, 2)
+  assert.match(rejected.stderr, /须归属同一工作区目录合同/)
+
   const name = `${contract.splitWorkspace.data}/.tmp/work/test-retired`
   const path = allocateTemporaryDirectory(root, name)
   writeFileSync(assertTemporaryFile(root, name + '/scratch'), 'example')
@@ -135,12 +146,17 @@ test('声明两类插件来源后严格检查七个实体仓，单仓声明与�
   sources.repositories.business_plugins = { url: 'https://example.invalid/business.git' }
   writeFileSync(marker, JSON.stringify(sources))
   assert.throws(() => requireLayoutIdentity(root), errorCode('required_directory_missing'))
+  const refused = temporaryGcCommand(root, '--apply', '--automatic')
+  assert.equal(refused.status, 2)
+  assert.match(refused.stderr, /缺少仓库根/)
   for (const path of Object.values(contract.splitWorkspace.pluginRepositories)) {
     const source = join(root, path)
     mkdirSync(source)
     execFileSync('git', ['-C', source, '-c', 'init.templateDir=', 'init', '-q'])
   }
   assert.equal(inspectLayout(root).ok, true)
+  const preview = temporaryGcCommand(root, '--dry-run')
+  assert.equal(preview.status, 0, preview.stderr)
   const platformPlugins = contract.splitWorkspace.pluginRepositories.platformPlugins
   const checkConfig = ensureDirectory(root, `${platformPlugins}/.hep`)
   writeFileSync(join(checkConfig, 'checks.json'), '{}\n')
