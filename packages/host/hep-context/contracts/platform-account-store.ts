@@ -13,6 +13,7 @@ const verifierPattern = /^scrypt:[A-Za-z0-9_-]{22}:[A-Za-z0-9_-]{43}$/u
 const passwordCost = { N: 32_768, r: 8, p: 3, maxmem: 48 * 1024 * 1024 }
 const roles = new Set<PlatformAccountRole>(['superadmin', 'admin', 'member'])
 const codeAges = { invite: 86_400_000, reset: 900_000 } as const
+export const platformPasswordMinLength = 6
 
 type Purpose = keyof typeof codeAges
 export type StoredPlatformAccount = { username: string; role: PlatformAccountRole; verifier?: string; legacyPassword?: string }
@@ -101,8 +102,8 @@ function updateAccountFile<T>(root: string, update: (state: ManagedAccounts) => 
 }
 
 function securePassword(password: string) {
-  if ([...password].length < 15 || Buffer.byteLength(password) > 512 || !password.trim()) {
-    throw new Error('密码至少需 15 个字符，最多 512 字节')
+  if ([...password].length < platformPasswordMinLength || Buffer.byteLength(password) > 512 || !password.trim()) {
+    throw new Error(`密码至少需 ${platformPasswordMinLength} 个字符，最多 512 字节`)
   }
   const salt = randomBytes(16).toString('base64url')
   return `scrypt:${salt}:${scryptSync(password, salt, 32, passwordCost).toString('base64url')}`

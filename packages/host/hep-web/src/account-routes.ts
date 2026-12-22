@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import { changePlatformPassword, issuePlatformAccountCode, PlatformAccountPermissionError, platformAccountCodePurpose,
-  redeemPlatformAccountCode, validatePlatformMemberUsername } from '@harness-engineering-platform/hep-context/platform-account-store'
+  platformPasswordMinLength, redeemPlatformAccountCode, validatePlatformMemberUsername } from '@harness-engineering-platform/hep-context/platform-account-store'
 import type { Authentication } from './auth.ts'
 
 const roles = { admin: '管理员', superadmin: '超级管理员', member: '普通成员' }
@@ -35,8 +35,8 @@ function showFormError(res: ServerResponse, title: string, page: (notice: string
 }
 
 function passwordFields() {
-  return '<label>新密码<input type="password" name="newPassword" autocomplete="new-password" minlength="15" required></label>' +
-    '<label>再次输入新密码<input type="password" name="confirmation" autocomplete="new-password" minlength="15" required></label>'
+  return `<label>新密码<input type="password" name="newPassword" autocomplete="new-password" minlength="${platformPasswordMinLength}" required></label>
+    <label>再次输入新密码<input type="password" name="confirmation" autocomplete="new-password" minlength="${platformPasswordMinLength}" required></label>`
 }
 
 function accountPage(ctx: Context, account: Account, notice = '') {

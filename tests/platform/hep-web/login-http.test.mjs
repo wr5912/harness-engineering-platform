@@ -45,8 +45,8 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   const adminPassword = 'Fixture admin password 1'
   const reviewerPassword = 'Fixture reviewer password 2'
   const firstPassword = 'Fixture member password 3'
-  const changedPassword = 'Fixture updated member 4'
-  const resetPassword = 'Fixture reset member 5'
+  const changedPassword = 'qZ4!7n'
+  const resetPassword = 'p8!Z4q'
   const { root, assetRoot, accountPath, installAuth, origin, loginUrl } = await browserHost(t, initial)
   const audit = []
   const requestRecorded = Promise.withResolvers(), continueIssue = Promise.withResolvers()
@@ -82,7 +82,11 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   assert.equal(reviewerAccount.status, 200)
   // 浏览器表单必须携带同源 Origin，才能通过服务端的提交校验。
   assert.equal(reviewerAccount.headers.get('referrer-policy'), 'same-origin')
-  assert.equal((await fetch(enrollmentUrl)).headers.get('referrer-policy'), 'same-origin')
+  const enrollment = await fetch(enrollmentUrl)
+  assert.equal(enrollment.headers.get('referrer-policy'), 'same-origin')
+  for (const page of [reviewerAccount, enrollment]) {
+    assert.equal((await page.text()).match(/minlength="6"/g)?.length, 2)
+  }
   const admitOperator = path => root.connection.admit({ method: 'POST', url: root.webServer.publicPath(path),
     headers: { host: new URL(origin).host, cookie: cookie(operator) } })
   assert.ok(authenticatedUser(admitOperator('/api/session/list').peer))
@@ -136,6 +140,11 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
       && row.objectId === target && row.outcome === 'rejected'))
     assert.ok(!JSON.parse(readFileSync(accountPath, 'utf8')).codes.some(row => row.username === target))
   }
+  const shortPassword = changedPassword.slice(0, -1)
+  const rejected = await post(accountUrl, { action: 'change', currentPassword: firstPassword,
+    newPassword: shortPassword, confirmation: shortPassword }, cookie(alice))
+  assert.equal(rejected.status, 400)
+  assert.match(await rejected.text(), /密码至少需 6 个字符/)
   assert.equal((await post(accountUrl, { action: 'change', currentPassword: firstPassword,
     newPassword: changedPassword, confirmation: changedPassword }, cookie(alice))).status, 303)
   assert.equal((await openAccount(cookie(alice))).status, 401)
