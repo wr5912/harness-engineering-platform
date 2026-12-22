@@ -5,13 +5,14 @@ import { authenticatedUser, canReadExistingManagementHistory } from '@harness-en
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import type { PlatformComputeVariants } from '@harness-engineering-platform/hep-compute-variants'
 import { PLATFORM_DOMAINS, type PlatformDomain } from '@harness-engineering-platform/hep-web/realtime'
-import { createAssistant } from './assistant.ts'
+import { assistantToolNames, createAssistant } from './assistant.ts'
 import { createBrowserInspector } from './browser.ts'
 import { createDocumentReader } from './documents.ts'
 import { prepareAssistantHistory } from './history-cache.ts'
 import { assistantMcp } from './mcp.ts'
-import { bindNativeSessionAccess } from './native-session.ts'
+import { bindNativeSessionAccess, bindNativeTerminalAccess } from './native-session.ts'
 import { bindNativeSessionDownloads } from './native-session-download.ts'
+import { bindManagementExecution } from './management-execution.ts'
 
 export const name = 'hep-assistant-tools'
 export const inject = ['platformWeb', 'platformContext', 'webServer', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
@@ -48,7 +49,9 @@ export async function apply(ctx: Context) {
     notify: (domains, ids) => notify(domains.filter((domain): domain is PlatformDomain => PLATFORM_DOMAINS.includes(domain as PlatformDomain)), ids),
   })
   await assistant.ready
+  await bindManagementExecution(ctx, assetRoot, agent => assistant.executionTaskId(agent.session), assistantToolNames)
   await bindNativeSessionAccess(ctx, assistant)
+  await bindNativeTerminalAccess(ctx, assistant)
   bindNativeSessionDownloads(ctx, assistant.nativeSessionScope)
   ctx.provide('authorizeManagementTool', assistant.withToolAuthorization)
   ctx.inject(['platformMcp'], child => {

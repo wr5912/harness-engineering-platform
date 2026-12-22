@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { assistantWorkspaceScope, programRoot, requireWritableManagementCwd, workspaceIdentity, workspaceOwnsCwd } from '@harness-engineering-platform/hep-context/workspace'
+import { isManagerTaskId } from '@harness-engineering-platform/hep-context/manager-task-files'
 import { currentRepositorySource, listRepositories, resolveRepository } from './repositories.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -35,6 +36,7 @@ import { agentPreviewActions, assertCompositionWriteScope, assertNoCredentials, 
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
 const actions = assistantActions
+export const assistantToolNames = Object.keys(actions).map(domain => `platform_${domain}`)
 export interface AssistantServices {
   authenticatedUser?: (peer: Peer) => string | undefined
   canReadExistingManagementHistory?: (peer: Peer) => boolean
@@ -98,6 +100,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     registerTools: assistant.registerTools.bind(assistant),
     nativeSessionScope: assistant.nativeSessionScope.bind(assistant),
     nativeSessionWrite: assistant.nativeSessionWrite.bind(assistant),
+    executionTaskId: assistant.executionTaskId.bind(assistant),
     withToolAuthorization: assistant.withToolAuthorization.bind(assistant),
     finishTurn: assistant.authority.finishTurn,
     setMcp: (mcp: AssistantServices['mcp']) => { services.mcp = mcp },
@@ -769,6 +772,7 @@ class Assistant {
     const assistant = this
     for (const domain of Object.keys(actions) as Domain[]) registry.register({
       name: `platform_${domain}`,
+      host: 'independent',
       description: domain === 'browser'
         ? '验证实际页面加载、控件交互、布局或截图时使用 inspect。同一页面的相关步骤可合在一次 actions 中。实例状态、来源和地址用 platform_instances，MCP 配置和连接用 platform_mcp，评测和 Run 用 platform_agents。describe 可读取 inspect 的参数合同。'
         : `平台${domain}工具。context 读取固定任务与页面上下文${domain === 'agents' ? '，普通管理会话还返回 model_catalog 中业务可选的实际 provider/model 和推理档位' : ''}；describe(input.action=操作名)读取单个操作的参数合同。优先查已有对象和能力，再执行；工具权限遵循 DSH 原生设置，写入前核对预览与目标。`,
@@ -788,6 +792,12 @@ class Assistant {
         return assistant.withToolAuthorization(id, exec.signal, (_peer, signal, state) => assistant.executeAuthorizedTool(id, domain, args, exec, state, signal))
       },
     })
+  }
+
+  async executionTaskId(session: Session) {
+    const state = (await this.projectionRegistration).stateOf(session)
+    const id = state.task_context.context_id?.slice(4)
+    return isManagerTaskId(id) ? id : undefined
   }
 
   async withToolAuthorization<T>(id: string, signal: AbortSignal | undefined,

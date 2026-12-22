@@ -20,13 +20,16 @@ async function rebaseInstanceRegistrations(db: InstanceStore, id: string, from: 
   await lockInstanceRoutes(db, { id })
   const { rows } = await sql<{ id: string; payload: string }>`select id, payload::text as payload from hep.instances
     where workspace_id = ${id} and deleted_at is null for update`.execute(db)
+  let updated = 0
   for (const row of rows) {
     const payload = rebaseRegistrationPaths(row.payload, from, to)
     if (payload !== row.payload) {
       await sql`update hep.instances set payload = ${payload}::jsonb, updated_at = now() where id = ${row.id}
         and workspace_id = ${id} and deleted_at is null`.execute(db)
+      updated++
     }
   }
+  return updated
 }
 
 export async function relocatePostgresWorkspace(urlFile: string, id: string, from: string, to: string, apply = false,
@@ -41,11 +44,12 @@ export async function relocatePostgresWorkspace(urlFile: string, id: string, fro
       if (!owner || owner.host !== hostname() || ![from, to].includes(owner.root)) {
         throw new Error('PostgreSQL 工作区登记与迁移源、目标或当前主机不一致')
       }
-      if (!apply || owner.root === to) return true
-      if (rewriteInstances) await rebaseInstanceRegistrations(transaction, id, from, to)
-      await sql`update hep.workspaces set root = ${to} where id = ${id}`.execute(transaction)
+      if (!apply) return true
+      const rewritten = rewriteInstances && from !== to ? await rebaseInstanceRegistrations(transaction, id, from, to) : 0
+      if (owner.root === to && !rewritten) return true
+      if (owner.root !== to) await sql`update hep.workspaces set root = ${to} where id = ${id}`.execute(transaction)
       await appendAuditEvent(transaction, id, { actor: 'local-operator', action: 'relocate', objectKind: 'postgres-workspace',
-        objectId: id, outcome: 'succeeded', detail: { from, to } })
+        objectId: id, outcome: 'succeeded', detail: { from, to, rewritten_instances: rewritten } })
       return true
     })
   } finally { await db.destroy() }

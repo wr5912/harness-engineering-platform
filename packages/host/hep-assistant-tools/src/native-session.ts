@@ -20,6 +20,8 @@ const writes = new Set(['create', 'prompt', 'cancel', 'updateQueue', 'selectMode
 const query = ['list', 'search', 'attachment', 'page', 'events', 'state', 'wait', 'projections']
 const streams = new Set(['observeEvent', 'observeProjections', 'observeState', 'follow', 'control'])
 const memberReadActions = [...query, ...streams].map(method => `session/${method}`)
+const terminalStreams = ['watch', 'retain', 'attach']
+const terminalMethods = ['environment', 'shells', 'list', 'create', 'rename', 'handBack', 'close', ...terminalStreams]
 
 function sessionTarget(request: NativeSessionRequest) {
   if (request.address?.kind === 'subagent') return request.address.parentSessionId
@@ -38,6 +40,43 @@ async function requireTarget(request: NativeSessionRequest, scope: SessionScope,
   const access = id && await scope.access(id, attachmentId)
   if (!access) throw denied()
   return access
+}
+
+function terminalSession(target: string | { session?: { header: { id: string; parentSession?: string; origin?: string } } }) {
+  if (typeof target === 'string') return target
+  const header = target?.session?.header
+  return header?.origin === 'subagent' ? header.parentSession : header?.id
+}
+
+export async function bindNativeTerminalAccess(ctx: Context, authorize: Pick<SessionAccess, 'nativeSessionScope'>) {
+  const { RemoteError } = await runtimeModule('@deepseek-ai/dsh-typert-protocol')
+  ctx.inject(['terminalController'], child => child.effect(() => {
+    const controller = Reflect.get(child, 'terminalController')
+    return wrapNativeMethods(controller, terminalMethods, (method, original) => {
+      async function verify(receiver: Invocation, args: unknown[]) {
+        const invocation = receiver.ctx?.invocation
+        if (invocation?.request.namespace !== 'terminal') return
+        try {
+          const scope = authorize.nativeSessionScope(invocation.peer, undefined, `terminal/${method}`)
+          const session = terminalSession(args[0] as Parameters<typeof terminalSession>[0])
+          if (!session || await scope.access(session) !== 'owner') throw denied()
+          scope.signal.throwIfAborted()
+        } catch (error) {
+          if ((error as { code?: string }).code !== 'forbidden') throw error
+          throw new RemoteError('remote-access/denied', (error as Error).message,
+            { action: `terminal/${method}`, reason: 'session-owner-required' })
+        }
+      }
+      if (terminalStreams.includes(method)) return async function* (this: Invocation, ...args: unknown[]) {
+        await verify(this, args)
+        yield* Reflect.apply(original, this, args)
+      }
+      return async function (this: Invocation, ...args: unknown[]) {
+        await verify(this, args)
+        return Reflect.apply(original, this, args)
+      }
+    })
+  }))
 }
 
 async function scopedItems<T>(items: readonly T[], id: (item: T) => string, scope: SessionScope): Promise<T[]> {
@@ -112,14 +151,13 @@ async function* scopedControl(source: AsyncIterable<ControlFrame>, scope: Sessio
 
 type SessionMethodWrapper = (method: string, original: Function) => Function
 
-function wrapSessionMethods(controller: Context['sessionController'], unary: SessionMethodWrapper, stream: SessionMethodWrapper) {
+function wrapNativeMethods(controller: object, methods: Iterable<string>, wrap: SessionMethodWrapper) {
   const originals = new Map<string, PropertyDescriptor | undefined>()
-  for (const method of [...writes, ...query, ...streams]) {
+  for (const method of methods) {
     const original = Reflect.get(controller, method)
     if (typeof original !== 'function') continue
     originals.set(method, Object.getOwnPropertyDescriptor(controller, method))
-    const value = streams.has(method) ? stream(method, original) : unary(method, original)
-    Object.defineProperty(controller, method, { configurable: true, value })
+    Object.defineProperty(controller, method, { configurable: true, value: wrap(method, original) })
   }
   return () => {
     for (const [method, descriptor] of originals) {
@@ -197,7 +235,8 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
   }
 
   ctx.effect(() => {
-    const restore = wrapSessionMethods(ctx.sessionController, unary, stream)
+    const restore = wrapNativeMethods(ctx.sessionController, [...writes, ...query, ...streams],
+      (method, original) => streams.has(method) ? stream(method, original) : unary(method, original))
     membersCanRead = true
     refreshMemberAccess?.()
     return () => {

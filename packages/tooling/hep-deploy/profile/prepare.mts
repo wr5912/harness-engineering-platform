@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { delimiter, join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeAppliedPlatform } from './applied-platform-prepare.mts'
-import { requireLayout, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { requireLayout, requirePlatformLayout, splitWorkspaceForData } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { prepareSdkOperationHistory } from '../layout/sdk-operation-history.mts'
 import { executablePath, runtimeEnvironment, type RuntimeRequest } from '../../../host/hep-context/contracts/runtime-environment.ts'
 import { workspaceExtensionPaths, type WorkspaceExtensionPaths } from '../extensions/entries.mts'
@@ -92,6 +92,7 @@ function rendered(programRoot: string, dataRoot: string, extensions: ProfileExte
   const knowledge = join(dataRoot, platformKnowledgeDirectory, 'index.json')
   return renderProfile({ templates,
     webserverPath: join(targetProgramRoot, 'apps/web/dsh-adapter/lib/platform-webserver.mjs'),
+    managementExecutionPackages: splitWorkspaceForData(dataRoot) && join(targetProgramRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai'),
     extensions: extensions.map(({ id, output }) => ({ id, path: join(output, 'plugin.js') })),
     knowledgeIndex: isFile(knowledge) ? knowledge : null,
     manifestSource: manifestPath === undefined ? undefined : existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : null,

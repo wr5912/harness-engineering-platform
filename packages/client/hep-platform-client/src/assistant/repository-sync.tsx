@@ -11,7 +11,7 @@ function repositoryLabel(id: string) {
 export function AssistantRepositoryPicker({ rpc, repositories, repositoryId, disabled, busy, onSelect, onApplied,
   sessionId, development, refresh }: Pick<PlatformPageProps, 'rpc'> & {
   repositories: RepositoryChoice[]
-  repositoryId: string
+  repositoryId?: string
   disabled: boolean
   busy: boolean
   onSelect(id: string): void
@@ -27,7 +27,7 @@ export function AssistantRepositoryPicker({ rpc, repositories, repositoryId, dis
   return <>
     <label className="harness-assistant-context-row" htmlFor="harness-assistant-repository">
       <span>目标仓库</span>
-      <select id="harness-assistant-repository" value={repositoryId} disabled={disabled} onChange={event => {
+      <select id="harness-assistant-repository" value={repositoryId ?? ''} disabled={disabled || !repositoryId} onChange={event => {
         try { onSelect(event.currentTarget.value) }
         catch (error) { window.alert(error instanceof Error ? error.message : '目标仓库选择失败') }
       }}>

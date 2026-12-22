@@ -206,6 +206,11 @@
   },
   "dependencies": {
     "@apidevtools/json-schema-ref-parser": "16.0.3",
+    "@deepseek-ai/dsh-exec-host": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-fs-exec-host": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subprocess": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-exec-host": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-util-ripgrep": "0.3.0-rc.1",
     "@deepseek-ai/dsh-util-workspace-path": "0.3.0-rc.1",
     "@deepseek-ai/dsh-web-fetch-http": "0.3.0-rc.1",
     "@deepseek-ai/schemastery": "3.20.0",

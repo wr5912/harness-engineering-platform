@@ -71,7 +71,7 @@ test('每个新任务使用独立 Session；融合确认可以续接原任务，
   const feedbackTask = calls.find(([, endpoint, body]) => endpoint === 'assistant/session' && body.task === '提炼验收用例草稿')[2]
   assert.equal(feedbackTask.session_id, 'session-2', '来源业务会话独立于新建的管理会话')
   assert.deepEqual(JSON.parse(JSON.stringify(feedbackTask.context)), feedbackContext, '按原顺序保留准确的选轮范围')
-  assert.deepEqual(f.preparedSessions, [{ repository_id: 'data' }, { repository_id: 'data' }])
+  assert.deepEqual(f.preparedSessions, [{}, {}])
   assert.deepEqual(f.workspaceCreates, [])
   assert.deepEqual(f.nativeCreates, [])
   assert.equal(calls[0][2].session_id, 'session-1')
@@ -86,6 +86,31 @@ test('每个新任务使用独立 Session；融合确认可以续接原任务，
   assert.equal(calls.some(([channel]) => channel !== '/harness-platform'), false)
   f.assistant.dispose()
   assert.ok(f.references.every(item => item.released === 1))
+})
+
+test('未加载仓库目录时使用服务端缺省值，收到分离布局后采用已登记目标', async () => {
+  const manager = { id: 'manager-workspace', workspace: '/manager-workspace', available: true }
+  const business = { id: 'business-agents', workspace: '/manager-workspace/business-agents', available: true }
+  const sync = { id: 'dsh-business-plugins', available: true, sync_only: true }
+  const f = fixture(async (_channel, endpoint, body) => {
+    if (endpoint === 'assistant/repositories') {
+      return { ok: true, value: { repositories: [manager, business, sync], default_repository_id: manager.id } }
+    }
+    if (endpoint === 'assistant/session') return { ok: true, value: { session_id: body.session_id } }
+    return { ok: true, value: { proposals: [] } }
+  })
+  await f.assistant.create('新任务')
+  assert.deepEqual(f.preparedSessions, [{}])
+  await f.assistant.refreshRepositories()
+  assert.equal(f.assistant.getSnapshot().repositoryId, manager.id)
+  assert.throws(() => f.assistant.selectRepository('data'), /不可用/)
+  assert.throws(() => f.assistant.selectRepository(sync.id), /不可用/)
+  await f.assistant.create('默认工作区')
+  f.assistant.selectRepository(business.id)
+  await f.assistant.refreshRepositories()
+  await f.assistant.create('已选仓库')
+  assert.deepEqual(f.preparedSessions, [{}, { repository_id: manager.id }, { repository_id: business.id }])
+  f.assistant.dispose()
 })
 
 test('状态刷新串行合并，重连恢复同会话，不创建或投递任务', async () => {
@@ -225,7 +250,7 @@ test('列表通知未到时先完成原生登记与绑定，再向同一Session�
   assert.deepEqual(calls.filter(([endpoint]) => endpoint === 'assistant/session'), [
     ['assistant/session', { task: '你好', context: { page: 'home' }, session_id: 'session-race', request_id: calls.find(([endpoint]) => endpoint === 'assistant/session')[1].request_id }],
   ])
-  assert.deepEqual(f.preparedSessions, [{ repository_id: 'data' }])
+  assert.deepEqual(f.preparedSessions, [{}])
   assert.deepEqual(f.nativeCreates, [])
   assert.deepEqual(f.workspaceCreates, [])
   assert.equal(f.assistant.getSnapshot().sessionId, 'session-race')
@@ -500,7 +525,7 @@ test('业务目标保留仓库身份，新任务始终使用管理工作区且�
   const rows = {}
   const f = fixture(async (_channel, endpoint, body) => {
     calls.push({ endpoint, body })
-    if (endpoint === 'assistant/repositories') return { ok: true, value: { repositories: [{ id: 'data', workspace: '/repo', available: true }, target] } }
+    if (endpoint === 'assistant/repositories') return { ok: true, value: { repositories: [{ id: 'data', workspace: '/repo', available: true }, target], default_repository_id: 'data' } }
     if (endpoint === 'assistant/session') return { ok: true, value: { session_id: body.session_id } }
     return { ok: true, value: { proposals: [], repository: target } }
   }, undefined, rows, {
@@ -529,7 +554,7 @@ test('业务目标保留仓库身份，新任务始终使用管理工作区且�
   f.assistant.dispose()
 })
 
-test('默认数据任务使用管理工作区，仓库列表不可用时仍能跟随原生会话', async () => {
+test('仓库列表不可用时由服务端选择工作区，客户端仍能跟随原生会话', async () => {
   const managerRoot = '/manager-workspace'
   const calls = []
   const f = fixture(async (_channel, endpoint, body) => {
@@ -538,7 +563,7 @@ test('默认数据任务使用管理工作区，仓库列表不可用时仍能�
     return { ok: true, value: endpoint === 'assistant/session' ? { session_id: body.session_id } : { proposals: [] } }
   }, undefined, {}, { managerRoot, managementRoots: [managerRoot, '/repo'] })
   await f.assistant.create('检查业务登记')
-  assert.deepEqual(f.preparedSessions, [{ repository_id: 'data' }])
+  assert.deepEqual(f.preparedSessions, [{}])
   assert.deepEqual(f.workspaceCreates, [])
   assert.deepEqual(f.nativeCreates, [])
   f.setSelection('session-1')
@@ -562,7 +587,7 @@ test('服务端预备失败直接显示错误，不在浏览器创建工作区�
     prepareSession: () => ({ ok: false, error: { message: '管理工作区不可用' } }),
   })
   await assert.rejects(f.assistant.create('检查业务登记'), /管理工作区不可用/)
-  assert.deepEqual(f.preparedSessions, [{ repository_id: 'data' }])
+  assert.deepEqual(f.preparedSessions, [{}])
   assert.deepEqual(f.workspaceCreates, [])
   assert.deepEqual(f.nativeCreates, [])
   assert.equal(calls.includes('assistant/session'), false)

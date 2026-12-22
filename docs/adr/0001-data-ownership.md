@@ -16,6 +16,8 @@
 
 管理会话的默认 cwd 为 `manager-workspace/`。任务中间文件与一次性交付件分别落在 `manager-workspace/.tmp/<任务ID>/tmp/` 和同级 `out/`。`packages/tooling/hep-deploy/platform-support/hep data task-files open|inspect|close` 分配目录、回读文件并记录任务状态，`inspect` 返回 `expires_at`。续作用原任务 ID，用户通过 DSH 原生文件入口领取交付件。完成后保留 7 天，其他任务自最后一次打开、收尾或文件修改中的最近时刻起保留 30 天。编排任务存档由原 DSH Session 保存，暂存回收后可在同一任务恢复已保存的源码与测试。
 
+管理工作区的业务仓库和 `.tmp/` 文件对获授权的开发者共享。终端和助手使用各自已登记的暂存位置写入临时文件。原生会话与附件按会话归属授权，数据仓运行状态与凭据由宿主维护。浏览器文件预览、终端和助手工具按同一工作区范围访问文件。
+
 `packages/tooling/hep-deploy/platform-support/hep data task-files prune` 只读列出到期目录，`prune --apply` 在在线平台空闲且目录锁、进程占用与挂载核对通过后删除。受管平台在启动后及每小时复用该入口。任务身份、路径与活动记录遵循 H01 管理任务文件合同，部署工具使用同一合同核对现场保留内容。见[管理任务文件合同](../../packages/host/hep-context/contracts/manager-task-files.ts)。
 
 正式业务说明随其对象归入业务仓 `agents/<id>/docs/`，现有验收和 Harness 保持其各自装载合同。可复用管理方法归管理 HOME，数据定义和共享资料归数据仓，通用研发内容归程序仓，五仓来源、公共研发规则和发布编排归控制仓。允许有实际消费者的研发草稿、测试夹具及资产随分支迭代。生成物按真实生产者和可重建性判断，提交检查使用 C-SSOT-06。
