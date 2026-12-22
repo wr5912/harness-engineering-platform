@@ -125,7 +125,7 @@ function checkedPackage(root: string, file: string, files: string[], domain: Dom
     files: files.filter(path => path.startsWith(directory + '/')) }
 }
 
-function sourcePackages(base: string, domain: Domain, source: Source) {
+export function readPluginSourcePackages(base: string, domain: Domain, source: Source) {
   const { root, identity, files } = checkedGitSource(base, domain, source)
   const workspace = parse(strictFile(root, 'pnpm-workspace.yaml'))
   const lock = parse(strictFile(root, 'pnpm-lock.yaml'))
@@ -359,7 +359,7 @@ export function verifyPluginSources(root: string, lock: PluginSourcesLock) {
     || !Array.isArray(lock.publicPlatformPackages) || sameRepositorySource(lock.platform.origin, lock.business.origin)) {
     throw new Error('须锁定两个独立插件仓的来源、包命名空间和公共包范围')
   }
-  const platform = sourcePackages(root, 'platform', lock.platform), business = sourcePackages(root, 'business', lock.business)
+  const platform = readPluginSourcePackages(root, 'platform', lock.platform), business = readPluginSourcePackages(root, 'business', lock.business)
   if (platform.identity === business.identity) throw new Error('平台和业务插件须有独立 Git 事实源')
   const packages = new Map<string, Package>()
   for (const pkg of [...platform.packages, ...business.packages]) {

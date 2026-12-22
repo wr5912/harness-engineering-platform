@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { join, relative } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
+import { verifiedBrowserArtifacts } from './quality-browser-artifacts.mts'
 import type { Context } from './types.mts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
@@ -47,6 +48,92 @@ export async function verifiedManagedBuildArtifact(context: Pick<Context, 'root'
       },
     })
     return bytes.equals(built.artifact)
+  } catch {
+    return false
+  }
+}
+
+const scriptLoaders = {
+  '.tsx': 'tsx', '.ts': 'ts', '.jsx': 'jsx', '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.mts': 'ts', '.cts': 'ts',
+} as const
+type BrowserInput = { contents: Buffer; loader: typeof scriptLoaders[keyof typeof scriptLoaders] | 'dataurl' }
+
+function browserDataLoaders(read: Context['read'], source: string, output: string) {
+  const manifest = read(join(dirname(source), 'package.json'))
+  if (!manifest) return
+  const { scripts } = JSON.parse(manifest.toString('utf8'))
+  if (typeof scripts?.build !== 'string') return
+  const [tool, entry, ...flags] = scripts.build.trim().replace(/^npm run typecheck\s*&&\s*/u, '').split(/\s+/u)
+  const remaining = new Set(flags)
+  if (tool !== 'esbuild' || entry !== basename(source) || remaining.size !== flags.length) return
+  const fixed = ['--bundle', '--platform=browser', '--format=iife', '--target=es2022', `--outfile=${basename(output)}`]
+  if (!fixed.every(flag => remaining.delete(flag))) return
+  const loaders = new Set<string>()
+  for (const flag of remaining) {
+    const data = /^--loader:(\.gif|\.webp)=dataurl$/u.exec(flag)
+    if (!data) return
+    loaders.add(data[1])
+  }
+  return loaders
+}
+
+function browserSnapshot(context: Pick<Context, 'root' | 'read' | 'allFiles'>, inputs: ReadonlyMap<string, Buffer | undefined>,
+  agent: string, directory: string, output: string, dataLoaders: ReadonlySet<string>) {
+  const snapshots = new Map<string, BrowserInput>()
+  const inPackage = (path: string) => path !== output && path.startsWith(directory + '/')
+  for (const [path, contents] of inputs) {
+    const loader = scriptLoaders[extname(path) as keyof typeof scriptLoaders]
+    if (inPackage(path) && contents && loader) snapshots.set(resolve(context.root, path), { contents, loader })
+  }
+  for (const [path, contents] of verifiedBrowserArtifacts(context, agent, directory)) {
+    const loader = scriptLoaders[extname(path) as keyof typeof scriptLoaders]
+    if (loader && inPackage(path) && !inputs.has(path)) snapshots.set(resolve(context.root, path), { contents, loader })
+  }
+  for (const path of context.allFiles) {
+    if (!inPackage(path) || !dataLoaders.has(extname(path))) continue
+    const contents = context.read(path)
+    if (contents) snapshots.set(resolve(context.root, path), { contents, loader: 'dataurl' })
+  }
+  return snapshots
+}
+
+function browserModule(snapshot: ReadonlyMap<string, BrowserInput>, directory: string, name: string) {
+  if (!/^\.{1,2}\//u.test(name)) return
+  const path = resolve(directory, name)
+  return ['', '.tsx', '.ts', '.jsx', '.js'].map(extension => path + extension).find(candidate => snapshot.has(candidate))
+}
+
+/** 浏览器制品只用当前检查纳入的源码和资源重建，同一快照仍检查所有可执行输入。 */
+export async function verifiedBrowserBuildArtifact(context: Pick<Context, 'root' | 'read' | 'allFiles'>,
+  output: string, inputs: ReadonlyMap<string, Buffer | undefined>) {
+  if (!output.endsWith('.js')) return false
+  const source = output.slice(0, -3) + '.tsx', bytes = inputs.get(output), directory = dirname(source)
+  const agent = managedTypeScript.exec(source)?.[1]
+  if (!agent || !bytes || !inputs.get(source)) return false
+  try {
+    const dataLoaders = browserDataLoaders(context.read, source, output)
+    if (!dataLoaders) return false
+    const configPath = join(directory, 'tsconfig.json')
+    const config = context.allFiles.includes(configPath) ? context.read(configPath) : undefined
+    const tsconfigRaw = config ? JSON.parse(config.toString('utf8')) : {}
+    if (tsconfigRaw.extends !== undefined) return false
+    const snapshot = browserSnapshot(context, inputs, agent, directory, output, dataLoaders)
+    const { assetCompiler } = await import('@harness-engineering-platform/hep-engineering/asset-compiler')
+    const result = await assetCompiler(program).esbuild.build({
+      absWorkingDir: resolve(context.root, directory), entryPoints: [basename(source)], outfile: basename(output),
+      bundle: true, platform: 'browser', format: 'iife', target: 'es2022', write: false, tsconfigRaw, logLevel: 'silent',
+      plugins: [{ name: 'quality-browser-snapshot', setup(build) {
+        build.onResolve({ filter: /.*/ }, args => {
+          const path = args.kind === 'entry-point' ? resolve(context.root, source) : browserModule(snapshot, args.resolveDir, args.path)
+          return path ? { path } : { errors: [{ text: '浏览器构建输入未纳入检查快照' }] }
+        })
+        build.onLoad({ filter: /.*/ }, args => {
+          const file = snapshot.get(args.path)
+          return file ? { ...file, resolveDir: dirname(args.path) } : { errors: [{ text: '浏览器构建输入未纳入检查快照' }] }
+        })
+      } }],
+    })
+    return result.outputFiles.length === 1 && bytes.equals(result.outputFiles[0].contents)
   } catch {
     return false
   }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { Context, Finding } from './types.mts'
 import { additionalMetrics, extraQuality, isQualitySource, pythonSource } from './quality-tools.mts'
-import { verifiedManagedBuildArtifact } from './quality-build-artifact.mts'
+import { verifiedBrowserBuildArtifact, verifiedManagedBuildArtifact } from './quality-build-artifact.mts'
 import { floatingPromiseMetrics } from './isolation.mts'
 
 export const metrics = ['max-depth', 'max-lines', 'max-lines-per-function', 'sonarjs/cognitive-complexity', 'floating-promise', ...additionalMetrics]
@@ -28,7 +28,8 @@ export async function quality(context: Context): Promise<Finding[]> {
     import('eslint'), import('typescript-eslint'), import('eslint-plugin-sonarjs'), import('typescript'),
   ])
   const inputs = new Map(candidates.map(path => [path, context.read(path)]))
-  const generated = await Promise.all(candidates.filter(path => path.endsWith('.mjs')).map(async path => {
+  const generated = await Promise.all(candidates.filter(path => /\.(?:mjs|js)$/u.test(path)).map(async path => {
+    if (path.endsWith('.js')) return await verifiedBrowserBuildArtifact(context, path, inputs) ? path : undefined
     if (isCompiledModule(path, inputs, ts)) return path
     const source = path.slice(0, -4) + '.ts'
     if (inputs.has(source) && await verifiedManagedBuildArtifact(context, path, source, inputs.get(path))) return path

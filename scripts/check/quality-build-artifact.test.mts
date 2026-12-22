@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { compileManagedAsset } from '@harness-engineering-platform/hep-engineering/asset-compiler'
+import { assetCompiler, compileManagedAsset } from '@harness-engineering-platform/hep-engineering/asset-compiler'
 import type { Context } from './types.mts'
-import { verifiedManagedBuildArtifact } from './quality-build-artifact.mts'
+import { verifiedBrowserBuildArtifact, verifiedManagedBuildArtifact } from './quality-build-artifact.mts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
 const source = 'dsh-home/profiles/web/harness-bundle/plugins/example.ts'
@@ -38,4 +38,36 @@ test('生成制品只在能用本次检查的 TypeScript 输入重现时免于�
   const changed = Buffer.concat([actual, Buffer.from('\n// 更改后的输出\n')])
   writeReceipt(changed)
   assert.equal(await verify(changed), false)
+})
+
+test('从检查快照复建浏览器 Bundle，源文件、资源或产物不对应时继续度量', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-browser-build-quality-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = 'agents/zz-test-quality/dsh-home/profiles/web/harness-bundle/plugins/browser'
+  const browser = join(root, directory)
+  mkdirSync(join(browser, 'assets'), { recursive: true })
+  const browserSource = join(directory, 'client.tsx'), browserOutput = join(directory, 'client.js')
+  const manifest = join(directory, 'package.json'), asset = join(directory, 'assets/icon.webp'), helper = join(directory, 'label.ts')
+  const values = new Map([
+    [browserSource, Buffer.from("import icon from './assets/icon.webp'\nimport { label } from './label'\nObject.assign(globalThis, { icon, label })\n")],
+    [helper, Buffer.from("export const label = '例行检查'\n")],
+    [asset, Buffer.from('browser-artifact-fixture')],
+    [manifest, Buffer.from(JSON.stringify({ scripts: {
+      build: 'npm run typecheck && esbuild client.tsx --bundle --platform=browser --format=iife --target=es2022 --loader:.webp=dataurl --outfile=client.js',
+    } }))],
+  ])
+  for (const [path, content] of values) writeFileSync(join(root, path), content)
+  const built = await assetCompiler(program).esbuild.build({ absWorkingDir: browser, entryPoints: ['client.tsx'], outfile: 'client.js',
+    bundle: true, platform: 'browser', format: 'iife', target: 'es2022', loader: { '.webp': 'dataurl' }, write: false })
+  const bytes = Buffer.from(built.outputFiles[0].contents)
+  const context = { root, allFiles: [browserOutput, ...values.keys()], read: (path: string) => values.get(path) }
+  const snapshot = new Map([[browserSource, values.get(browserSource)], [helper, values.get(helper)], [browserOutput, bytes]])
+  // 构建只能消费检查快照，工作树里后来替换的文件不参与重建。
+  writeFileSync(join(root, helper), "export const label = '磁盘文件'\n")
+  assert.equal(await verifiedBrowserBuildArtifact(context, browserOutput, snapshot), true)
+  assert.equal(await verifiedBrowserBuildArtifact(context, browserOutput, new Map([...snapshot, [browserOutput, Buffer.from('手工修改')]])), false)
+  assert.equal(await verifiedBrowserBuildArtifact(context, browserOutput, new Map([...snapshot, [helper, Buffer.from('export const label = 1')]])), false)
+  assert.equal(await verifiedBrowserBuildArtifact({ ...context, allFiles: context.allFiles.filter(path => path !== asset) }, browserOutput, snapshot), false)
+  values.set(asset, Buffer.from('changed-image'))
+  assert.equal(await verifiedBrowserBuildArtifact(context, browserOutput, snapshot), false)
 })
