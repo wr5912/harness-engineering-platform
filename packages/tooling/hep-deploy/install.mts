@@ -36,7 +36,7 @@ import type { FreshDatabaseReport } from './fresh-database.mts'
 import { verifyPluginReleaseMedia } from '../../host/hep-context/contracts/plugin-release-media.ts'
 import { retainPluginReleaseMedia } from './plugin-release-media.mts'
 import { installationRoots } from './installation-files.mts'
-import { installationDiskBudget } from './installation-preflight.mts'
+import { installationDiskBudget, verifyInstallationManagerMount } from './installation-preflight.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
 
 export interface InstallOptions {
@@ -556,6 +556,7 @@ export function install(options: InstallOptions): InstallReport {
   const inspection = inspectBundle(options)
   const { manifest, report } = inspection
   const { prefix, dataRoot } = report
+  verifyInstallationManagerMount(options, manifest)
   const bundleRoot = resolve(options.bundleRoot)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   report.storage = installationDiskBudget(installationRoots(prefix, dataRoot, workspace?.root), { ...options, bundleRoot }, manifest,

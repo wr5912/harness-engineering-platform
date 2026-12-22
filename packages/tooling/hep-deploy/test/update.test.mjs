@@ -1476,6 +1476,24 @@ test('停止命令失败但原进程仍可核验时保持旧制品，不重复�
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, ['build', 'stop', 'verify'])
 })
 
+test('源码更新需要重启时，私有挂载失败会保留原平台和已装载制品', async t => {
+  const f = fixture(t)
+  const manager = join(f.programRoot, 'manager-workspace')
+  const bin = join(f.programRoot, 'mount-test-bin')
+  mkdirSync(manager)
+  mkdirSync(join(f.programRoot, '.git'))
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'bwrap'), '#!/bin/sh\necho "fixture: 私有挂载不可用" >&2\nexit 1\n', { mode: 0o700 })
+  const inspect = f.services.inspect
+  f.services.inspect = async options => {
+    const state = await inspect(options)
+    return { ...state, environment: { ...state.environment, PATH: bin, HARNESS_MANAGER_WORKSPACE_ROOT: manager } }
+  }
+  await assert.rejects(updatePlatform(f.options, f.services), /bubblewrap 无法建立管理工作区私有挂载：fixture: 私有挂载不可用/)
+  assert.deepEqual(f.events, ['build'])
+  assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+})
+
 async function activityFixture(t, responses) {
   const f = fixture(t)
   mkdirSync(join(f.options.dataRoot, '.hep/state/credentials'), { recursive: true })

@@ -19,7 +19,7 @@ import { acquireInstallationGuard, installationOperationPath as operationPath } 
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { createWorkspaceOperation, workspaceLocalPath, writeWorkspaceFile } from '../../host/hep-context/contracts/paths.ts'
-import { installationDiskBudget, verifyRequestedPorts } from './installation-preflight.mts'
+import { installationDiskBudget, verifyInstallationManagerMount, verifyRequestedPorts } from './installation-preflight.mts'
 
 export class InstallUsageError extends Error { readonly exitCode = 2 }
 interface MaintenanceOptions {
@@ -448,6 +448,7 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   if (operationsRoot(location) !== root) throw new Error('安装介质与已有安装的目录布局不同')
   const value = await snapshot(location)
   const storage = installationDiskBudget(location.roots, options, verified.manifest, { reclaimExisting: true, action: '覆盖安装' })
+  verifyInstallationManagerMount(options, verified.manifest)
   await verifyRequestedPorts(options, value.host, value.docker)
   const choice = options.overwrite ?? 'ask'
   const preview = { ...plan(value, choice === 'purge' ? undefined : options.backupDir ?? defaultBackupDir()), storage }
@@ -459,6 +460,7 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
     const refreshed = await snapshot(location)
     if (JSON.stringify(refreshed) !== JSON.stringify(value)) throw new Error('安装资源在确认后已变化，请重新预览')
     if (JSON.stringify(repositoryState(location)) !== JSON.stringify(preview.repositories)) throw new Error('Git 状态在确认后已变化，请重新预览')
+    verifyInstallationManagerMount(options, verified.manifest)
     await verifyRequestedPorts(options, refreshed.host, refreshed.docker)
     writeJson(path, transaction)
     return maintain(options, transaction, path, options)
@@ -482,8 +484,9 @@ function privateZipMedia(bundleRoot: string, temporary = process.env.TMPDIR) {
 function freshInstallation(options: EngineOptions, root: string) {
   const path = operationPath(root)
   if (existsSync(path)) throw new Error(`存在未完成覆盖安装事务：${path}；使用 --resume`)
-  inspectBundle(options)
   if (options.dryRun) return install(options)
+  const { manifest } = inspectBundle(options)
+  verifyInstallationManagerMount(options, manifest)
   mkdirSync(dirname(root), { recursive: true })
   return lock(root, false, async () => install({ ...options, privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) }))
 }

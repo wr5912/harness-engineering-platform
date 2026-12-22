@@ -32,7 +32,7 @@ import { businessMcpManagerArtifact, nativeMcpManifestSource } from '../../host/
 
 import { connectUpdateRpc, readUpdateActivity, type BusyItem } from './update-activity.mts'
 import { collectManagementArtifacts } from './update-build-artifacts.mts'
-import { acquireUpdateLock, finishUpdate, restoreBusinessRuntimeBackups, restoreUpdateArtifacts, verifyUpdateScratch,
+import { acquireUpdateLock, finishUpdate, prepareManagedUpdateRestart, restoreBusinessRuntimeBackups, restoreUpdateArtifacts, verifyUpdateScratch,
   writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
 import { businessRuntimeSha, planBusinessRuntimeProjection, runtimeProjectionMatches } from './business-runtime-projection.mts'
 
@@ -263,6 +263,7 @@ function sourceSnapshot(options: UpdateOptions) {
     'packages/tooling/hep-deploy/workspace-extension-artifact.mts',
     'apps/cli/manager-start.mts', 'apps/cli/manager-process.mts', 'apps/cli/manager-initialize.mts', 'apps/cli/agent-access-connector.mts',
     'packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/manager-launch.mts', 'packages/tooling/hep-deploy/bootstrap-preflight.mts',
+    'packages/tooling/hep-deploy/manager-workspace-mount.mts',
     'packages/tooling/hep-deploy/platform-support/runtime-env.sh', 'platform/paths-cli.mts', 'apps/cli/paths.mts', 'apps/cli/package.json',
     'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/native-profile-references.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
@@ -715,7 +716,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
       verifyExtensionOnDisk(extensionPlan, 'before')
       if (extensionPlan.updates.some(item => sha(backups.find(backup => backup.target === item.path)!.path) !== hash(item.before))) throw new Error('扩展装载记录备份摘要不符，未应用')
     }
-    if (report.activation === 'managed-restart') {
+    if (prepareManagedUpdateRestart(report.activation, observed.environment)) {
       stopped = true
       await services.lifecycle('stop', options, observed)
       const actualRetiring = retiringOutputs(options)

@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep-context/contracts/applied-platform.ts'
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
+import { verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { allocateCommandTemporaryDirectory } from './layout/temporary-gc.mts'
@@ -59,6 +60,7 @@ function startPlan(request: RuntimeRequest, options: StartOptions, workspace: Wo
   const { programRoot, dataRoot, home } = request
   requireLayout(requirePlatformLayout(programRoot, dataRoot, home))
   assertDurableRuntimePaths([programRoot, dataRoot], [home, request.managerRoot, request.businessRoot, request.python])
+  verifyManagerWorkspaceMount(request.managerRoot)
   const artifacts = inspectManagementArtifacts(programRoot, { required: true })
   const executable = dshExecutable(process.env)
   assertDurableRuntimePaths([programRoot, dataRoot], [executable])

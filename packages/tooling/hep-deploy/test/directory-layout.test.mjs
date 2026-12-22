@@ -14,6 +14,7 @@ import {
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
 import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, inspectTemporaryRegistration, trackGcDirectory } from '../layout/temporary-gc.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
+import { verifyManagerWorkspaceMount } from '../manager-workspace-mount.mts'
 import { pack } from '../pack.mts'
 import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
 import { ensurePublicationParent, publishStagedDirectory, publishStagedFile, withPublicationScratch,
@@ -499,6 +500,7 @@ test('网关配置草稿已登记，取消时保留原配置，确认后才发�
 
 test('开发平台的真实管理挂载隐藏控制仓 Git，仍可按五仓合同创建暂存', t => {
   const root = workspace(t), manager = join(root, 'manager-workspace')
+  verifyManagerWorkspaceMount(manager)
   const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
   const launch = join(program, 'apps/cli/manager-process.mts')
   const temporary = `${contract.repositories.data}/.tmp/work`

@@ -39,6 +39,7 @@
     "./manifest": "./manifest.mts",
     "./manager-launch": "./manager-launch.mts",
     "./manager-skill-profile": "./manager-skill-profile.mts",
+    "./manager-workspace-mount": "./manager-workspace-mount.mts",
     "./mcp-registry-maintenance": "./mcp-registry-maintenance.mts",
     "./native-package-links": "./profile/native-package-links.mts",
     "./native-profile-references": "./native-profile-references.mts",

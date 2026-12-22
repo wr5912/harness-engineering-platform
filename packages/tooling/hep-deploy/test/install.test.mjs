@@ -813,6 +813,34 @@ ${failAttach ? 'if [ "$1" = up ]; then exit 27; fi' : ''}
 
 const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
 
+test('管理工作区无法私有挂载时，直接安装和全量更新在修改现场前失败', async () => {
+  const media = replacementMedia('manager-mount-unavailable')
+  const fresh = join(root, 'manager-mount-fresh', 'hep-lab')
+  const current = join(root, 'manager-mount-current', 'hep-lab')
+  const target = site => ({ ...options(media, join(site, bundlePaths.program)),
+    dataRoot: join(site, basename(bundlePaths.data)), skipImage: true, start: true })
+  const installed = target(current)
+  await installDeployment({ ...installed, start: false, skipPrepare: true })
+  const descriptor = join(installed.dataRoot, 'workspace.json')
+  const original = { inode: statSync(current).ino, data: readFileSync(descriptor, 'utf8'),
+    siblings: readdirSync(dirname(current)).sort() }
+  const fixtureBin = join(root, 'manager-mount-test-bin')
+  write(join(fixtureBin, 'bwrap'), '#!/bin/sh\necho "fixture: 私有挂载不可用" >&2\nexit 1\n', true)
+  const previousPath = process.env.PATH
+  process.env.PATH = fixtureBin + ':' + previousPath
+  try {
+    const expected = /bubblewrap 无法建立管理工作区私有挂载：fixture: 私有挂载不可用/
+    for (const dryRun of [true, false]) {
+      await assert.rejects(installDeployment({ ...target(fresh), dryRun }), expected)
+      await assert.rejects(installDeployment({ ...installed, update: true, dryRun }), expected)
+    }
+  } finally { process.env.PATH = previousPath }
+  assert.equal(existsSync(dirname(fresh)), false)
+  assert.equal(statSync(current).ino, original.inode)
+  assert.equal(readFileSync(descriptor, 'utf8'), original.data)
+  assert.deepEqual(readdirSync(dirname(current)).sort(), original.siblings)
+})
+
 test('当前离线介质的预检核对全部 Git 来源，并在不一致时保护旧安装', async () => {
   const media = replacementMedia('offline-repository-identity')
   const site = join(root, 'offline-repository-identity-target')

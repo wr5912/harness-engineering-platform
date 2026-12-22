@@ -204,13 +204,17 @@ function checkManagerInitialization(program: string) {
     dependencies.push('bootstrap/business-repository.ts')
   }
   const manager = `${deploy}/manager-launch.mts`
-  const routesInitialization = file(manager)?.isFile() && readFileSync(join(program, manager), 'utf8').includes(initializer)
+  const launcher = file(manager)?.isFile() ? readFileSync(join(program, manager), 'utf8') : ''
+  const routesInitialization = launcher.includes(initializer)
+  const managerMount = launcher.includes('./manager-workspace-mount.mts')
+  if (managerMount) dependencies.push('manager-workspace-mount.mts')
   if (!routesInitialization && !file(initializer) && !dependencies.some(path => file(`${deploy}/${path}`))) return
   const manifest = `${deploy}/package.json`
   const metadata = file(manifest)?.isFile() ? JSON.parse(readFileSync(join(program, manifest), 'utf8')) : {}
   if (!routesInitialization || !file(initializer)?.isFile() || !dependencies.every(path => file(`${deploy}/${path}`)?.isFile())
     || metadata.exports?.['./bootstrap-preflight'] !== './bootstrap-preflight.mts'
     || metadata.exports?.['./bootstrap-server'] !== './bootstrap/server.mts'
+    || managerMount && metadata.exports?.['./manager-workspace-mount'] !== './manager-workspace-mount.mts'
     || ['start.mts', 'inspection.mts', 'server.ts', 'client.ts', 'workspace.ts'].some(path => file(`platform/bootstrap/${path}`))) {
     throw new Error('管理首次初始化入口或部署依赖缺失、声明无效或含退役路径')
   }

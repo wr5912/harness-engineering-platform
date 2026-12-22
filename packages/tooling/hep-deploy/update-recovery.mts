@@ -5,6 +5,7 @@ import { sameDirectoryMount, workspaceLocalPath, workspaceScratchDirectory } fro
 import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionPlan } from './workspace-extension-artifact.mts'
 import { businessRuntimeSha, type planBusinessRuntimeProjection } from './business-runtime-projection.mts'
+import { verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
 import type { UpdateReport } from './update.mts'
 
 export { acquireUpdateLock } from './platform-update-lock.mts'
@@ -12,6 +13,13 @@ export { acquireUpdateLock } from './platform-update-lock.mts'
 export type UpdateBackup = { target: string; path: string; mode: number; existed: boolean; workspaceRoot: string }
 type ProfileEntry = { source: string; target: string }
 type RetiredBackup = { target: string; backup: string }
+
+export function prepareManagedUpdateRestart(activation: UpdateReport['activation'], environment: NodeJS.ProcessEnv) {
+  if (activation !== 'managed-restart') return false
+  const workspace = environment.HARNESS_MANAGER_WORKSPACE_ROOT
+  if (workspace) verifyManagerWorkspaceMount(workspace, environment)
+  return true
+}
 
 export function verifyUpdateScratch(workspaceRoot: string, target: string) {
   let parent = dirname(target)
