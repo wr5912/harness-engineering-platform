@@ -154,9 +154,12 @@ function auditSourceCheck(root: string, workspace: string, digest: string, rows:
     const source = legacyAudit(root)
     if (!source.present) return { state: 'absent' } as const
     if (source.issues.length) return { state: 'invalid' } as const
-    if (source.source_digest !== digest) return { state: 'changed' } as const
     const recorded = new Map(rows.map(row => [row.id, row.legacy]))
     const differences = source.events.filter(event => !isDeepStrictEqual(event, recorded.get(legacyEventKey(workspace, event.id)))).length
+    // 导入回执固定原始文件摘要。接管后以完整审计事件核对仍留存的旧源。
+    if (source.source_digest !== digest && (source.events.length !== rows.length || differences > 0)) {
+      return { state: 'changed' } as const
+    }
     return { state: 'matched', differences } as const
   } catch {
     return { state: 'invalid' } as const

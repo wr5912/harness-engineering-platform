@@ -5,6 +5,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
+import { workspaceLocalPath } from '../../../packages/host/hep-context/contracts/paths.ts'
 import { legacyEventKey } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
 import { platformPluginTypeSources } from '../../../packages/host/hep-context/contracts/plugin-catalog.ts'
@@ -80,7 +81,7 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     assert.deepEqual(await rows(), [])
     const batch = { id: 'ab12cd34-1234-4321-abcd-ab12cd34ef56', count: 1, index: 0,
       observation: observation([event, { ...event, id: 'lifecycle-only', action: 'session-observed' }]) }
-    const observationsPath = join(root, '.hep/state/business-control/observations.json')
+    const observationsPath = workspaceLocalPath(root, 'platform-service', 'business-control.observations.json')
     const readModel = readFileSync(observationsPath)
     const missing = join(root, 'no-database.url')
     writeFileSync(missing, 'postgresql://hep_fixture@localhost/postgres?host=' + join(root, 'absent') + '\n', { mode: 0o600 })

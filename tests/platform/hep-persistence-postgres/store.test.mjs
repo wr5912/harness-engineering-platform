@@ -3,10 +3,10 @@ import { overrideProgramRoot } from '../../support/testkit.mts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -18,11 +18,11 @@ import { listInstances } from '@harness-engineering-platform/hep-persistence-pos
 import { readInstanceRegistration } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection } from '@harness-engineering-platform/hep-business-control/authority-projection'
 import { loadBusinessAuthorityStore } from '@harness-engineering-platform/hep-business-control/postgres-authority'
-import { readGatewayProjection } from '../../../packages/host/hep-instances/contracts/route-projection.ts'
+import { gatewayProjectionPath, readGatewayProjection } from '../../../packages/host/hep-instances/contracts/route-projection.ts'
 import { activateBusinessControl, importBusinessControl, planBusinessControlImport, reconcileBusinessAuthority }
   from '@harness-engineering-platform/hep-business-control/postgres-maintenance'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
-import { instanceStateRoot } from '../../../packages/host/hep-context/contracts/paths.ts'
+import { instanceStateRoot, workspaceLocalPath } from '../../../packages/host/hep-context/contracts/paths.ts'
 import { businessAccess, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
 import { importAudit, listWorkspaceAudit, planAuditImport, recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { restoreAuthoritativePostgres } from '@harness-engineering-platform/hep-deploy/postgres-projections'
@@ -45,6 +45,10 @@ const instanceIo = new URL('../../../apps/cli/instance-io.mts', import.meta.url)
 const registry = createPostgresRegistry(program)
 const { loadBusinessAuthority, persistBusinessRestriction, persistBusinessSessions, refreshBusinessProjection } =
   await loadBusinessAuthorityStore(program)
+
+function sameProjectionPath(path, destination) {
+  return typeof path === 'string' && basename(path) === basename(destination) && realpathSync(dirname(path)) === dirname(destination)
+}
 
 test('实例域缺少数据库连接时仅能预览文件登记', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-reconcile-'))
@@ -87,7 +91,7 @@ test('历史三参数实例删除后端拒绝 finish-delete，保留普通 delet
   mkdirSync(data)
   symlinkSync(join(program, 'node_modules'), join(root, 'node_modules'), 'dir')
   copyFileSync(instanceIo, cli)
-  writeFileSync(legacy, "import { runInstanceIO } from '../../apps/cli/instance-io.mts'\n\nawait runInstanceIO()\n")
+  writeFileSync(legacy, `import { runInstanceIO } from ${JSON.stringify(relative(directory, cli))}\n\nawait runInstanceIO()\n`)
   const configuration = join(root, 'command-configuration'), file = join(configuration, 'fixture-only.url')
   setEnvironment({ root: configuration, entries: ['HEP_DATABASE_URL_FILE=' + file, 'HEP_INSTANCE_PG_ENABLED=true'] })
   writeFileSync(join(directory, 'instances.mts'), `
@@ -142,7 +146,7 @@ async function verifyBusinessRestrictionRollback(t, authority, db, data, file, w
   await assert.rejects(authority.persistBusinessRestriction(data, file, released, original), /限制已变化/)
   assert.deepEqual(readBusinessAuthorityProjection(data), snapshot)
 
-  const destination = join(data, '.hep/state/cache/business-control.cache.json'), unlink = fs.rmSync
+  const destination = workspaceLocalPath(data, 'platform-service', 'business-control.cache.json'), unlink = fs.rmSync
   const fault = t.mock.method(fs, 'rmSync', (path, options) => {
     unlink(path, options)
     if (path === destination) throw new Error('投影已失效，模拟提交前中断')
@@ -279,7 +283,7 @@ test('实例登记事务回滚、提交后路由恢复及同名新实例保护',
     values (${workspace}, 'business-control', ${'2'.repeat(64)}, 0, now(), true, true, true)`.execute(db)
   await sql`insert into hep.business_control_epochs (workspace_id, restriction_version) values (${workspace}, 1)`.execute(db)
   const authority = await loadBusinessAuthorityStore(program)
-  const name = 'zz-test-instance', cache = join(data, '.hep/state/cache/gateway-routes.json')
+  const name = 'zz-test-instance', cache = gatewayProjectionPath(data)
   const record = generation => ({ name, asset_root: data, agent_id: 'zz-test-example', profile: 'web', port: 18001,
     status: 'running', route_ready: true, source_id: 'business:zz-test-example', workspace_id: workspace,
     web_base_path: `/agents/zz-test-example/instances/${name}/`,
@@ -293,7 +297,7 @@ test('实例登记事务回滚、提交后路由恢复及同名新实例保护',
   async function failCacheWrite(method, pathIndex, mutation, expected) {
     const original = fs[method]
     const failure = t.mock.method(fs, method, (...args) => {
-      if (args[pathIndex] === cache) throw new Error('合成路由文件操作失败')
+      if (sameProjectionPath(args[pathIndex], cache)) throw new Error('合成路由文件操作失败')
       return original(...args)
     })
     syncBuiltinESMExports()
@@ -411,6 +415,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
   const { activateInstanceDatabase, confirmInstanceLifecycle, deleteInstanceRegistration,
     importInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } = registry
   const container = 'hep-store-test-' + process.pid + '-' + Date.now()
+  const network = container + '-network'
   const run = (...args) => {
     const result = spawnSync('docker', args, { encoding: 'utf8', timeout: 20000 })
     assert.equal(result.status, 0, result.stderr)
@@ -420,10 +425,14 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
   let app
   let admin
   let created = false
+  let networkCreated = false
   try {
-    run('run', '-d', '--pull', 'never', '--name', container, '-p', '127.0.0.1::5432',
+    run('network', 'create', '--label', 'io.hep.retention=ephemeral', network)
+    networkCreated = true
+    run('create', '--pull', 'never', '--name', container, '--network', network, '-p', '127.0.0.1::5432',
       '--label', 'io.hep.retention=ephemeral', '-e', 'POSTGRES_PASSWORD=' + fixture, image)
     created = true
+    run('start', container)
     const port = run('port', container, '5432/tcp').split(':').at(-1)
     const urlFile = join(root, 'admin')
     writeFileSync(urlFile, `postgresql://postgres:${fixture}@127.0.0.1:${port}/postgres\n`, { mode: 0o600 })
@@ -672,12 +681,21 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const healthyDoctor = dataCommand('doctor')
     assert.equal(healthyDoctor.status, 0, healthyDoctor.stderr)
     assert.deepEqual(healthyDoctor.json.value.audit.issues, [])
-    writeFileSync(businessPath, before + '\n')
-    const changedSource = dataCommand('doctor')
-    assert.equal(changedSource.status, 1)
-    assert.equal(changedSource.json.error.code, 'audit_reconcile_failed')
-    assert.deepEqual(changedSource.json.audit.issues.map(issue => issue.code), ['audit_source_changed'])
-    assert.deepEqual(changedSource.json.domains.audit, { authority: 'postgres', status: 'discrepancy' })
+    const legacyState = JSON.parse(before)
+    writeFileSync(businessPath, JSON.stringify({ ...legacyState, restrictionVersion: 99 }, null, 2) + '\n')
+    assert.notEqual(planAuditImport(data).source_digest, auditPreview.source_digest)
+    assert.deepEqual(dataCommand('reconcile', 'audit').json, importedAudit.json)
+    assert.equal(dataCommand('doctor').status, 0)
+    const changedEvents = [{ ...legacyState.events[0], outcome: 'changed-source' }]
+    const addedEvents = [...legacyState.events, { ...legacyState.events[0], id: 'additional-legacy-event' }]
+    for (const events of [changedEvents, addedEvents, []]) {
+      writeFileSync(businessPath, JSON.stringify({ ...legacyState, events }))
+      const changedSource = dataCommand('doctor')
+      assert.equal(changedSource.status, 1)
+      assert.equal(changedSource.json.error.code, 'audit_reconcile_failed')
+      assert.deepEqual(changedSource.json.audit.issues.map(issue => issue.code), ['audit_source_changed'])
+      assert.deepEqual(changedSource.json.domains.audit, { authority: 'postgres', status: 'discrepancy' })
+    }
     writeFileSync(businessPath, before)
     await sql`update hep.audit_events set outcome = 'modified-fixture' where detail->>'workspaceId' = ${workspace}
       and object_id = 'legacy-read'`.execute(admin)
@@ -729,7 +747,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       access_mode: 'anonymous', identity_mode: 'development', private_fixture: 'excluded',
     } }
     await saveInstance(data, appFile, projected)
-    const routeCache = join(data, '.hep/state/cache/gateway-routes.json')
+    const routeCache = gatewayProjectionPath(data)
     assert.equal(statSync(routeCache).mode & 0o777, 0o400)
     assert.equal(JSON.parse(readFileSync(routeCache, 'utf8')).cache, true)
     assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'first')
@@ -868,10 +886,10 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
         assert.equal(cached().restrictionVersion, 7)
         assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
       }
-      const rename = fs.renameSync, destination = join(data, '.hep/state/cache/business-control.cache.json')
+      const rename = fs.renameSync, destination = workspaceLocalPath(data, 'platform-service', 'business-control.cache.json')
       async function writeFailure(operation) {
         const fault = t.mock.method(fs, 'renameSync', (from, to) => {
-          if (to === destination) throw new Error('合成投影写入失败')
+          if (sameProjectionPath(to, destination)) throw new Error('合成投影写入失败')
           return rename(from, to)
         })
         syncBuiltinESMExports()
@@ -903,9 +921,10 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       await assertCache(['stable'])
       await assert.rejects(finish('stable-fixture'), /同名实例已重新登记/)
       assert.equal((await listInstances(data, appFile, 'stable-fixture')).length, 1)
-      rmSync(join(data, '.hep/state/cache/gateway-routes.json'), { force: true })
+      const sessionRouteCache = gatewayProjectionPath(data)
+      rmSync(sessionRouteCache, { force: true })
       assert.deepEqual(await finish('changing-fixture'), { deleted: false })
-      assert.equal(JSON.parse(readFileSync(join(data, '.hep/state/cache/gateway-routes.json'), 'utf8')).cache, true)
+      assert.equal(JSON.parse(readFileSync(sessionRouteCache, 'utf8')).cache, true)
       const deleted = await sql`select count(*)::integer as count from hep.instance_events e join hep.instances i on i.id = e.instance_id
         where i.workspace_id = ${workspace} and i.name = 'changing-fixture' and e.kind = 'registration_deleted'`.execute(app)
       assert.equal(deleted.rows[0].count, 1)
@@ -939,9 +958,13 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     await assert.rejects(readInstanceRegistration(root, data, 'saved-instance'))
     assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'second')
   } finally {
-    await app?.destroy()
-    await admin?.destroy()
-    if (created) run('rm', '--force', '-v', container)
-    rmSync(root, { recursive: true, force: true })
+    try {
+      await app?.destroy()
+      await admin?.destroy()
+      if (created) run('rm', '--force', '-v', container)
+    } finally {
+      try { if (networkCreated) run('network', 'rm', network) }
+      finally { rmSync(root, { recursive: true, force: true }) }
+    }
   }
 })
