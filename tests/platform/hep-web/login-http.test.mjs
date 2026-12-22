@@ -50,8 +50,19 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   const { root, assetRoot, accountPath, installAuth, origin, loginUrl } = await browserHost(t, initial)
   const audit = []
   const requestRecorded = Promise.withResolvers(), continueIssue = Promise.withResolvers()
+  const conversation = '@deepseek-ai/dsh-client-ui-conversation'
+  const cordis = ['@deepseek-ai/dsh-cordis-client-runner', '@deepseek-ai/dsh-client-ui-cordis']
+  const graph = {
+    rev: 'fixture', entries: [conversation, ...cordis].map(id => ({ id })),
+    batches: [{ url: './conversation.js', entries: [conversation, cordis[0]] }, { url: './cordis.js', entries: [cordis[1]] }],
+  }
   await root.plugin({ name: 'account-audit-fixture', apply(ctx) {
     ctx.provide('settingsController', { describe: () => ({ namespaces: [] }) })
+    const modules = { graphFor: () => graph }
+    ctx.provide('clientModules', modules)
+    ctx.on('webserver/index-inject', (table, peer) => {
+      table.push({ kind: 'global', name: '__DSH_BOOT__', value: modules.graphFor(peer.principal) })
+    })
   } })
   await installAuth(undefined, async entry => {
     audit.push(entry)
@@ -133,6 +144,16 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   ])
   for (const signedIn of [alice, second, bob]) assert.equal(signedIn.status, 303)
   const [alicePeer, secondPeer, bobPeer] = [alice, second, bob].map(session => admit(cookie(session)))
+  const bootFor = peer => root.webServer.collectIndexInjections(peer).find(row => row.name === '__DSH_BOOT__').value
+  const memberBoot = bootFor(alicePeer)
+  assert.deepEqual(memberBoot.entries.map(({ id }) => id), [conversation])
+  assert.deepEqual(memberBoot.batches, [{ url: './conversation.js', entries: [conversation] }])
+  assert.notEqual(memberBoot.rev, graph.rev)
+  for (const signedIn of [admin, superadmin]) {
+    const administratorBoot = bootFor(admit(cookie(signedIn)))
+    assert.deepEqual(administratorBoot.entries.map(({ id }) => id), [conversation, ...cordis])
+    assert.equal(administratorBoot, graph)
+  }
   assert.equal((await post(accountUrl, { action: 'issue', username: 'bob-test', purpose: 'reset' }, cookie(alice))).status, 403)
   assert.equal((await post(accountUrl, { action: 'issue', username: 'superadmin', purpose: 'reset' }, cookie(admin))).status, 403)
   for (const [actor, target] of [['alice-test', 'bob-test'], ['admin', 'superadmin']]) {

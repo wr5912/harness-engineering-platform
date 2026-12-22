@@ -6,6 +6,7 @@ import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-conte
 import { DEFAULT_BRANDING, type Branding } from '@harness-engineering-platform/hep-branding/defaults'
 import { createBrowserSessions, hash, LEGACY_COOKIE, MAX_AGE } from './browser-sessions.ts'
 import { registerAccountRoutes } from './account-routes.ts'
+import { bindMemberClientGraph } from './member-client-graph.ts'
 import { recordPlatformAudit } from './host-services.ts'
 import { loginBrandingScriptHash, loginCarouselScriptHash, loginThemeScriptHash, loginPage } from './login.tsx'
 
@@ -156,6 +157,7 @@ function registerLoginRoutes(ctx: Context, auth: Authentication, branding: () =>
 export async function applyAuthentication(ctx: Context, assetRoot: string, branding: () => Branding = () => DEFAULT_BRANDING,
   audit = (event: PlatformAuditEvent) => recordPlatformAudit(assetRoot, event)) {
   const auth = await createBrowserSessions(ctx, assetRoot)
+  bindMemberClientGraph(ctx)
   registerEntryRoutes(ctx, auth)
   registerBranding(ctx, auth, branding)
   registerLoginRoutes(ctx, auth, branding)
