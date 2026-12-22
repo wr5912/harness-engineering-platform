@@ -11,6 +11,7 @@ import manifest from '../resources/directory-layout.json' with { type: 'json' }
 import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json' }
 import { readMountEntries, sameDirectoryMount, type MountEntry } from './paths.ts'
 import { businessPluginRepositoryPath, declaredBusinessPluginSource } from './business-plugin-source.ts'
+import { readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
 
 export type LayoutIssue = { code: string; path: string; message: string }
 type Segment = string | RegExp
@@ -114,15 +115,15 @@ const splitGc: LayoutContract['gc'] = {
   temporary: contract.gc.temporary.map(rule => ({ ...rule, directory: splitDataPath(rule.directory) })),
 }
 
-function developmentPluginSources(sources: any, version: number, installation?: { path: string; manifest: any }) {
+function developmentPluginSources(sources: any, version: number, installation?: { path: string; identity: InstalledWorkspaceIdentity }) {
   const platform = sources?.repositories?.platform_plugins, business = sources?.repositories?.business_plugins
   if (platform === undefined && business === undefined) return false
   if (version !== splitVersion || typeof platform?.url !== 'string' || !platform.url || typeof business?.url !== 'string' || !business.url) {
     fail('invalid_plugin_sources', '.hep/sources.json', '分离布局需要同时登记平台和业务插件仓来源')
   }
   if (!installation) return true
-  verifyWorkspaceInstallation(installation.path, installation.manifest)
-  if (installation.manifest.workspace.directoryLayoutVersion !== splitVersion) {
+  verifyWorkspaceInstallation(installation.path, installation.identity)
+  if (installation.identity.directoryLayoutVersion !== splitVersion) {
     fail('invalid_layout_version', installation.path, '七仓安装清单须声明分离目录合同版本')
   }
   return false
@@ -132,9 +133,9 @@ export function workspaceDirectoryLayout(root: string) {
   const sourcesPath = join(root, '.hep/sources.json')
   const installationPath = join(root, contract.repositories.program, '.hep/state/installation.json')
   const sources = stat(sourcesPath) ? readIdentity(sourcesPath) : undefined
-  const installation = stat(installationPath) ? { path: installationPath, manifest: readIdentity(installationPath) } : undefined
+  const installation = stat(installationPath) ? { path: installationPath, identity: readInstalledWorkspaceIdentity(installationPath) } : undefined
   const declared = sources?.directory_layout_version
-  const installed = installation?.manifest?.workspace?.directoryLayoutVersion
+  const installed = installation?.identity.directoryLayoutVersion
   const version = declared ?? installed ?? contract.schemaVersion
   if (![contract.schemaVersion, splitVersion].includes(version)
     || declared !== undefined && installed !== undefined && declared !== installed) {
@@ -337,17 +338,14 @@ export function managerControlGitMasked(root: string) {
 }
 
 const sha256 = /^[a-f0-9]{64}$/u
-const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 
-function verifyWorkspaceInstallation(path: string, manifest = readIdentity(path)) {
-  const repo = [
-    ['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business],
-  ]
-  const declared = manifest?.workspace?.repositories
-  if (manifest?.schemaVersion !== 1 || !commit.test(manifest.package?.commit ?? '') || !manifest.data
-      || !manifest.source?.programOrigin || !manifest.source?.dataOrigin || !Array.isArray(declared)
-      || declared.length !== repo.length || !repo.every(([name, directory]) => declared.some((entry: { name: string; path: string; commit: string; origin: string }) =>
-        entry.name === name && entry.path === directory && commit.test(entry.commit ?? '') && entry.origin))) {
+function readInstalledWorkspaceIdentity(path: string) {
+  try { return readInstallationIdentity(path) }
+  catch (error) { fail('invalid_manifest', path, `无法核对安装清单 ${(error as Error).message}`) }
+}
+
+function verifyWorkspaceInstallation(path: string, identity = readInstalledWorkspaceIdentity(path)) {
+  if (!identity.validSources) {
     fail('invalid_manifest', path, '完整安装清单须声明五仓来源和对应的相对路径')
   }
 }

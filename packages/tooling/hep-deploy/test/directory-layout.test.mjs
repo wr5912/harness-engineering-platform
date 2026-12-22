@@ -169,6 +169,54 @@ test('声明两类插件来源后严格检查七个实体仓，单仓声明与�
   assert.ok(inspectLayout(root).issues.some(issue => issue.code === 'forbidden_path'))
 })
 
+test('复用未变化的安装清单，替换、原址改写和链接需要重新校验', t => {
+  const root = workspace(t)
+  const version = contract.splitWorkspace.version, sha = 'a'.repeat(40)
+  renameSync(join(root, contract.repositories.data), join(root, contract.splitWorkspace.data))
+  mkdirSync(join(root, '.hep'))
+  writeFileSync(join(root, '.hep/sources.json'), JSON.stringify({ directory_layout_version: version, repositories: {
+    platform_plugins: { url: 'https://example.invalid/platform.git' }, business_plugins: { url: 'https://example.invalid/business.git' },
+  } }))
+  const installation = join(root, contract.repositories.program, '.hep/state/installation.json')
+  mkdirSync(dirname(installation), { recursive: true })
+  const origin = 'https://example.invalid/repo.git'
+  const body = JSON.stringify({ schemaVersion: 1, package: { commit: sha }, data: {}, source: { programOrigin: origin, dataOrigin: origin },
+    workspace: { directoryLayoutVersion: version, repositories: [['control', '.'], ['manager-home', contract.repositories.managerHome],
+      ['business', contract.repositories.business]].map(([name, path]) => ({ name, path, commit: sha, origin })) } })
+  writeFileSync(installation, body)
+  const fs = createRequire(import.meta.url)('node:fs')
+  const read = fs.readFileSync
+  let reads = 0
+  const mocked = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === installation) reads++
+    return read(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal(requireLayoutIdentity(root), root)
+    assert.equal(requireLayoutIdentity(root), root)
+    assert.equal(reads, 1)
+
+    const replacement = join(allocateTemporaryDirectory(root, '.tmp/work/test-installation-identity'), 'installation.json')
+    const time = statSync(installation)
+    writeFileSync(installation, body.replace(sha, 'z'.repeat(40)))
+    utimesSync(installation, time.atime, time.mtime)
+    assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_manifest'))
+
+    writeFileSync(replacement, body)
+    renameSync(replacement, installation)
+    assert.equal(requireLayoutIdentity(root), root)
+    assert.equal(reads, 3)
+    unlinkSync(installation)
+    writeFileSync(replacement, body)
+    symlinkSync(replacement, installation)
+    assert.throws(() => requireLayoutIdentity(root), errorCode('invalid_manifest'))
+  } finally {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
 test('分离布局从当前仓库角色分配命令暂存、缓存与 GC 租约', t => {
   const root = workspace(t)
   const data = contract.splitWorkspace.data
