@@ -1,16 +1,56 @@
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
-import { instanceStateRoot } from '@harness-engineering-platform/hep-context/paths'
+import { instanceStateRoot, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { appendAuditEvent } from './audit.ts'
 import { backupDigest, readCutoverTarget, reject } from './cutover-evidence.ts'
 import { assertInstanceAuthority, type InstancePayload, type InstanceScope, type InstanceStore } from './instance-database.ts'
 import { legacyInstances, type LegacyRecord } from './instance-import-source.ts'
+import { InstanceOperationError, readLegacyInstanceOperationHistory } from './instance-operation-history.ts'
+import { adoptInstanceOperationHistory, planInstanceOperationHistory } from './instance-operations.ts'
 import { projectInstanceGateway, type InstanceProjections } from './instance-mutations.ts'
 import { createStore, readDatabaseUrl, sql } from './postgres-store.ts'
 
 export type InstanceCutover = { archive: string; program: string }
 type InstanceImportReceipt = { source_digest: string; row_count: number; activated_at: Date | null }
+
+export async function previewInstanceOperationRecovery(dataRoot: string, urlFile: string) {
+  const workspace = workspaceIdentity(dataRoot)
+  const db = createStore(readDatabaseUrl(urlFile))
+  try {
+    return await db.transaction().setAccessMode('read only').setIsolationLevel('repeatable read').execute(async transaction => {
+      await assertInstanceAuthority(transaction, workspace)
+      const plan = await planInstanceOperationHistory(transaction, workspace.id, readLegacyInstanceOperationHistory(dataRoot))
+      return { status: 'planned', workspace_id: workspace.id, ...plan }
+    })
+  } finally { await db.destroy() }
+}
+
+export async function recoverInstanceOperations(dataRoot: string, urlFile: string, expectedDigest: string, cutover: InstanceCutover) {
+  const workspace = workspaceIdentity(dataRoot)
+  const backup = backupDigest(cutover.archive)
+  const db = createStore(readDatabaseUrl(urlFile))
+  try {
+    return await db.transaction().execute(async transaction => {
+      await assertInstanceAuthority(transaction, workspace)
+      const target = await readCutoverTarget(transaction, workspace, 'instances', cutover.program, backup, { replay: true })
+      const history = readLegacyInstanceOperationHistory(dataRoot)
+      const adopted = await adoptInstanceOperationHistory(transaction, workspace.id, history, expectedDigest)
+      const current = await planInstanceOperationHistory(transaction, workspace.id, readLegacyInstanceOperationHistory(dataRoot))
+      if (history.length !== current.legacy_count || current.missing.length || current.conflicts.length
+        || (history.length && current.legacy_sha256 !== adopted.current)) {
+        reject('operation_cutover_conflict', '对账期间旧实例操作回执发生变化，事务已取消')
+      }
+      const detail = { imported: adopted.imported, previous_legacy_sha256: adopted.previous, legacy_sha256: adopted.current,
+        backup_sha256: backup, backup_audit_id: target.backup_audit_id }
+      if (adopted.changed) await appendAuditEvent(transaction, workspace.id, {
+        actor: 'local-operator', action: 'migrate', objectKind: 'instance-operation-history', objectId: expectedDigest,
+        outcome: 'adopted', detail,
+      })
+      return { status: adopted.changed ? 'reconciled' : 'unchanged', workspace_id: workspace.id, ...detail }
+    })
+  } finally { await db.destroy() }
+}
 
 function checkedInstanceSources(dataRoot: string, workspace: InstanceScope, expectedDigest: string, failure: string) {
   const source = legacyInstances(dataRoot)
@@ -111,6 +151,14 @@ function stagedInstanceDifferences(db: InstanceStore, workspace: InstanceScope, 
     where legacy is distinct from staged order by name`.execute(db)
 }
 
+async function recordInstanceActivation(db: InstanceStore, dataRoot: string, workspace: InstanceScope,
+  sourceDigest: string, backup?: { backup_sha256: string; backup_audit_id: string }) {
+  const history = readLegacyInstanceOperationHistory(dataRoot)
+  if (history.length) await adoptInstanceOperationHistory(db, workspace.id, history)
+  if (backup) await appendAuditEvent(db, workspace.id, { actor: 'local-operator', action: 'migrate',
+    objectKind: 'instance-domain', objectId: sourceDigest, outcome: 'activated', detail: backup })
+}
+
 export async function activateInstanceDatabase(dataRoot: string, urlFile: string, expectedDigest: string,
   publish: InstanceProjections['routes']['publish'], cutover?: InstanceCutover) {
   const workspace = workspaceIdentity(dataRoot)
@@ -139,10 +187,7 @@ export async function activateInstanceDatabase(dataRoot: string, urlFile: string
         and d.row_count = ${records.length} returning d.workspace_id`.execute(transaction)
       if (!applied.rows.length) throw new Error('数据库导入回执与现场登记不一致')
       checkedInstanceSources(dataRoot, workspace, expectedDigest, '数据库导入回执与现场登记不一致')
-      if (previous?.activated_at === null && backup) {
-        await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
-          objectKind: 'instance-domain', objectId: expectedDigest, outcome: 'activated', detail: backup })
-      }
+      if (previous?.activated_at === null) await recordInstanceActivation(transaction, dataRoot, workspace, expectedDigest, backup)
       return backup
     })
     await assertInstanceAuthority(db, workspace)
@@ -156,6 +201,37 @@ export async function activateInstanceDatabase(dataRoot: string, urlFile: string
 type RouteReconciliation = Pick<InstanceProjections['routes'], 'project'> & {
   read(dataRoot: string): InstancePayload[]
   path(dataRoot: string): string
+}
+
+async function instanceOperationHistoryIssue(db: InstanceStore, dataRoot: string, workspace: InstanceScope) {
+  try {
+    const history = readLegacyInstanceOperationHistory(dataRoot)
+    if (!history.length) return
+    const plan = await planInstanceOperationHistory(db, workspace.id, history)
+    if (plan.missing.length || plan.conflicts.length || plan.legacy_sha256 !== plan.recorded_legacy_sha256) {
+      return '旧实例操作回执与 PostgreSQL 不一致，请使用 hep data migrate-domain instances --operation-history 预览对账'
+    }
+  } catch (error) {
+    if (error instanceof InstanceOperationError) return error.message
+    throw error
+  }
+}
+
+async function reconcileActiveInstances(db: InstanceStore, dataRoot: string, workspace: InstanceScope,
+  routes: RouteReconciliation, rows: { payload: InstancePayload }[]) {
+  const issues: { path: string; reason: string }[] = []
+  const historyIssue = await instanceOperationHistoryIssue(db, dataRoot, workspace)
+  if (historyIssue) issues.push({ path: workspaceLocalPath(dataRoot, 'instance-operations'), reason: historyIssue })
+  const pending = await sql<{ name: string; status: string }>`select name, status from hep.instances
+    where workspace_id = ${workspace.id} and deleted_at is null
+      and status in ('creating', 'starting', 'stopping', 'deleting')
+      and updated_at < now() - interval '10 minutes' order by name`.execute(db)
+  for (const item of pending.rows) issues.push({ path: item.name, reason: `生命周期停留在 ${item.status} 超过 10 分钟，请核对容器实况` })
+  const expected = rows.map(row => routes.project(row.payload)).filter(route => route !== null)
+  if (JSON.stringify(expected) !== JSON.stringify(routes.read(dataRoot))) {
+    issues.push({ path: routes.path(dataRoot), reason: '路由投影与当前 PostgreSQL 登记不同' })
+  }
+  return issues
 }
 
 export async function reconcileInstanceRegistrations(dataRoot: string, urlFile: string, routes: RouteReconciliation) {
@@ -184,15 +260,7 @@ export async function reconcileInstanceRegistrations(dataRoot: string, urlFile: 
       where workspace_id = ${workspace.id} and (${!active} or deleted_at is null) order by name`.execute(db)
     report.database_count = rows.length
     if (active) {
-      const pending = await sql<{ name: string; status: string }>`select name, status from hep.instances
-        where workspace_id = ${workspace.id} and deleted_at is null
-          and status in ('creating', 'starting', 'stopping', 'deleting')
-          and updated_at < now() - interval '10 minutes' order by name`.execute(db)
-      for (const item of pending.rows) issues.push({ path: item.name, reason: `生命周期停留在 ${item.status} 超过 10 分钟，请核对容器实况` })
-      const expected = rows.map(row => routes.project(row.payload)).filter(route => route !== null)
-      if (JSON.stringify(expected) !== JSON.stringify(routes.read(dataRoot))) {
-        issues.push({ path: routes.path(dataRoot), reason: '路由投影与当前 PostgreSQL 登记不同' })
-      }
+      issues.push(...await reconcileActiveInstances(db, dataRoot, workspace, routes, rows))
     } else {
       const differences = await stagedInstanceDifferences(db, workspace, records)
       for (const row of differences.rows) issues.push({ path: row.name, reason: '旧登记与数据库暂存内容不一致' })

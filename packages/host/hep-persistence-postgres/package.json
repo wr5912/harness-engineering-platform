@@ -36,6 +36,7 @@
     "./instance-database": "./contracts/instance-database.ts",
     "./instance-import-source": "./contracts/instance-import-source.ts",
     "./instance-mutations": "./contracts/instance-mutations.ts",
+    "./instance-operation-history": "./contracts/instance-operation-history.ts",
     "./instance-operations": "./contracts/instance-operations.ts",
     "./instance-registration": "./contracts/instance-registration.ts",
     "./local-application-role": "./contracts/local-application-role.ts",

@@ -14,9 +14,9 @@ import { programRoot } from '@harness-engineering-platform/hep-context/workspace
 import { businessGatewayEntry } from '@harness-engineering-platform/hep-instances/business-access'
 import { createAgentAccessManagement, createExternalInstancesHandler } from '@harness-engineering-platform/hep-instances/instance-access'
 import type { InstanceOperationRepository } from '@harness-engineering-platform/hep-persistence-postgres/instance-operations'
+import { sanitizeInstanceOperationReceipt } from '@harness-engineering-platform/hep-persistence-postgres/instance-operation-history'
 import { checkInstanceRegistrationAvailable, postgresInstanceRegistry, readInstanceRegistration,
   type InstanceRegistrationReader } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
-import { redactInstanceText as redact } from '@harness-engineering-platform/hep-context/redaction'
 import type { InstanceActionReceipt, InstanceActionRequest, InstanceOperation, ModelSelection } from '../contracts/actions.ts'
 import { businessAccess, businessAccessPath, preflightGatewayRegistration } from '../contracts/gateway-registration.ts'
 import { instanceDesiredSource } from './desired-source.ts'
@@ -619,9 +619,8 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
   const external = createExternalInstancesHandler(assetRoot)
   const agentAccess = createAgentAccessManagement(assetRoot)
   const enrollSdk = sdkEnrollmentHandler(assetRoot, directory)
-  const sanitize = (receipt: InstanceActionReceipt) => JSON.parse(redact(JSON.stringify(receipt))) as InstanceActionReceipt
-  const fileOperations = createInstanceOperationStore(assetRoot, sanitize)
-  const postgresOperations = createPostgresInstanceOperationStore(assetRoot, () => reader?.operationReceipts?.(), sanitize)
+  const fileOperations = createInstanceOperationStore(assetRoot, sanitizeInstanceOperationReceipt)
+  const postgresOperations = createPostgresInstanceOperationStore(assetRoot, () => reader?.operationReceipts?.(), sanitizeInstanceOperationReceipt)
   const operations = () => postgresInstanceRegistry(programRoot()) ? postgresOperations : fileOperations
   const preview = (request: InstanceActionRequest, signal: AbortSignal) => {
     validateInstalledBindings(directory, request.provider_bindings)

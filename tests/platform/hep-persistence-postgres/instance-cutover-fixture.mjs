@@ -124,6 +124,19 @@ export async function verifyInstanceCutover({ admin, adminFile, appFile, postgre
     blocked(change(current, '--activate', digest, alias), /后序域 evaluation 已激活/)
     assert.deepEqual(await state(current), { registered: true, instances: 1, active: false })
     await sql`delete from hep.domain_imports where workspace_id = ${current.id} and domain = 'evaluation'`.execute(admin)
+    const operationDir = join(current.data, '.hep/state/instance-operations')
+    mkdirSync(operationDir, { recursive: true })
+    const writeOperation = (id, status, ok = true) => {
+      const time = '2026-12-16T00:00:00.000Z'
+      writeFileSync(join(operationDir, id + '.json'), JSON.stringify({ operation_id: id, workspace_id: current.id,
+        name: current.name, operation: 'stop', request_sha256: 'a'.repeat(64), state: status, created_at: time, updated_at: time,
+        ...(status === 'responded' ? { result: { name: current.name, operation: 'stop', ok } } : {}) }))
+    }
+    const firstOperation = randomUUID(), laterOperation = randomUUID()
+    writeOperation(firstOperation, 'running')
+    blocked(change(current, '--activate', digest, alias), /尚未确认终态/)
+    assert.equal((await state(current)).active, false)
+    writeOperation(firstOperation, 'responded')
     const projection = gatewayProjectionPath(current.data)
     mkdirSync(projection, { recursive: true })
     blocked(change(current, '--activate', digest, alias), /EISDIR|ENOTEMPTY/)
@@ -138,6 +151,38 @@ export async function verifyInstanceCutover({ admin, adminFile, appFile, postgre
     assert.equal(events[0].sha, own.sha256)
     assert.ok(events[0].backup)
     assert.deepEqual(events[1], { ...events[0], outcome: 'activated' })
+
+    const operationPreview = () => migration(current, '--operation-history', '--url-file', appFile)
+    const operationCount = async () => (await sql`select count(*)::int as n from hep.instance_operations
+      where workspace_id = ${current.id}`.execute(admin)).rows[0].n
+    assert.deepEqual(success(operationPreview()).missing, [])
+    assert.equal(await operationCount(), 1)
+    writeOperation(laterOperation, 'responded')
+    const recoveryArchive = backup(current, 'before-operation-history-recovery.dump')
+    const plan = success(operationPreview())
+    assert.deepEqual(plan.missing, [laterOperation])
+    assert.deepEqual(plan.conflicts, [])
+    const report = invoke(current, 'data', 'reconcile', 'instances', '--url-file', appFile)
+    assert.equal(report.status, 1, report.stderr)
+    assert.match(JSON.parse(report.stdout).issues[0].reason, /旧实例操作回执与 PostgreSQL 不一致/)
+    const recover = sourceDigest => migration(current, '--operation-history', '--apply', '--source-digest', sourceDigest,
+      '--backup-file', recoveryArchive.archive, '--url-file', adminFile)
+    writeOperation(firstOperation, 'responded', false)
+    const conflict = operationPreview()
+    assert.equal(conflict.status, 1, conflict.stderr)
+    const conflicting = JSON.parse(conflict.stdout)
+    assert.deepEqual(conflicting.conflicts, [firstOperation])
+    blocked(recover(plan.source_digest), /回执.*变化.*冲突/)
+    blocked(recover(conflicting.source_digest), /回执.*变化.*冲突/)
+    assert.equal(await operationCount(), 1)
+    writeOperation(firstOperation, 'responded')
+    assert.equal(success(recover(plan.source_digest)).imported, 1)
+    assert.equal(await operationCount(), 2)
+    assert.equal(success(recover(success(operationPreview()).source_digest)).status, 'unchanged')
+    assert.equal(success(invoke(current, 'data', 'reconcile', 'instances', '--url-file', appFile)).status, 'reconciled')
+    const recoveryEvents = await sql`select object_id from hep.audit_events where detail->>'workspaceId' = ${current.id}
+      and action = 'migrate' and object_kind = 'instance-operation-history'`.execute(admin)
+    assert.deepEqual(recoveryEvents.rows.map(event => event.object_id), [plan.source_digest])
 
     const legacy = workspace('legacy', 18214)
     const oldDigest = preview(legacy)

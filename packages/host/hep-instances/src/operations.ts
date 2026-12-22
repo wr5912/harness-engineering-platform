@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
+import { InstanceOperationError, instanceOperationIdPattern, readLegacyInstanceOperationHistory,
+  unknownOperationMessage, unknownOperationReceipt } from '@harness-engineering-platform/hep-persistence-postgres/instance-operation-history'
 import type { InstanceOperationRecord, InstanceOperationRepository, StoredInstanceOperation } from '@harness-engineering-platform/hep-persistence-postgres/instance-operations'
 import type { InstanceActionReceipt, InstanceActionRequest, InstanceOperation } from '../contracts/actions.ts'
 
 type SavedOperation = StoredInstanceOperation
+export { InstanceOperationError }
 const active = new Set<string>()
 let lifecycleTail = Promise.resolve()
 
@@ -15,27 +18,31 @@ function enqueue<T>(run: () => Promise<T>): Promise<T> {
   lifecycleTail = work.then(() => {}, () => {})
   return work
 }
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const canonical = (value: any): any => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value
 const project = ({ request_sha256: _request, ...value }: SavedOperation): InstanceOperationRecord => value
 const requestDigest = (request: InstanceActionRequest) => createHash('sha256').update(JSON.stringify(canonical(request))).digest('hex')
-const unknownMessage = '原操作未留下完整回执；请核对实例状态，平台不会自动重新执行'
 
-function unknownReceipt({ result: _result, ...value }: SavedOperation): SavedOperation {
-  return { ...value, state: 'unknown', message: unknownMessage }
-}
-
-export class InstanceOperationError extends Error {
-  code: string
-  constructor(code: string, message: string) { super(message); this.code = code }
+function observedFileOperation(value: SavedOperation, inProcess: boolean): SavedOperation {
+  if (value.state === 'responded') {
+    const result = value.result
+    return result?.name === value.name && result?.operation === value.operation && typeof result?.ok === 'boolean'
+      ? value : unknownOperationReceipt(value)
+  }
+  if (value.state === 'unknown' || value.result !== undefined) return unknownOperationReceipt(value)
+  if (inProcess) return value
+  if (value.state === 'queued') return { ...value, state: 'responded', result: {
+    name: value.name, operation: value.operation, ok: false, status: 'not_dispatched',
+    error: { code: 'not_dispatched', message: '平台在执行本项操作前已重启，可以重新预览后提交。' },
+  } }
+  return unknownOperationReceipt(value)
 }
 
 export function createInstanceOperationStore(root: string, sanitize: (receipt: InstanceActionReceipt) => InstanceActionReceipt = value => value) {
   const workspace = workspaceIdentity(root).id
   const directory = workspaceLocalPath(root, 'instance-operations')
   const file = (id: unknown) => {
-    if (typeof id !== 'string' || !UUID.test(id)) throw new InstanceOperationError('invalid_request', '实例操作标识必须是 UUID')
+    if (typeof id !== 'string' || !instanceOperationIdPattern.test(id)) throw new InstanceOperationError('invalid_request', '实例操作标识必须是 UUID')
     return join(directory, `${id}.json`)
   }
   const save = (path: string, value: SavedOperation) => writeWorkspaceFile(root, path, JSON.stringify(value, null, 2) + '\n', 0o600)
@@ -53,18 +60,7 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
     if (!['queued', 'running', 'responded', 'unknown'].includes(value.state) || typeof value.request_sha256 !== 'string') {
       throw new InstanceOperationError('unknown', '原操作回执不完整；请核对实例状态，不要重新派发')
     }
-    if (value.state === 'responded') {
-      const result = value.result
-      return result?.name === value.name && result?.operation === value.operation && typeof result?.ok === 'boolean'
-        ? value : unknownReceipt(value)
-    }
-    if (value.state === 'unknown' || value.result !== undefined) return unknownReceipt(value)
-    if (active.has(path)) return value
-    if (value.state === 'queued') return { ...value, state: 'responded', result: {
-      name: value.name, operation: value.operation, ok: false, status: 'not_dispatched',
-      error: { code: 'not_dispatched', message: '平台在执行本项操作前已重启，可以重新预览后提交。' },
-    } }
-    return unknownReceipt(value)
+    return observedFileOperation(value, active.has(path))
   }
   function read(id: unknown, target: { name: string; operation: InstanceOperation }): InstanceOperationRecord | undefined {
     const saved = readSaved(id)
@@ -105,7 +101,7 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
         save(path, { ...record, state: 'responded', result: sanitize(result), updated_at: new Date().toISOString() })
       } catch {
         if (record.state !== 'queued') {
-          try { save(path, unknownReceipt({ ...record, updated_at: new Date().toISOString() })) }
+          try { save(path, unknownOperationReceipt({ ...record, updated_at: new Date().toISOString() })) }
           catch {   }
         }
       }
@@ -115,41 +111,12 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
   return { read, start, enqueue }
 }
 
-function legacyHistory(root: string, sanitize: (receipt: InstanceActionReceipt) => InstanceActionReceipt): SavedOperation[] {
-  const workspace = workspaceIdentity(root).id
-  const directory = workspaceLocalPath(root, 'instance-operations')
-  const blocked = (message: string) => new InstanceOperationError('operation_cutover_blocked', message)
-  let entries: Dirent[]
-  try { entries = readdirSync(directory, { withFileTypes: true }) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw blocked('旧实例操作回执目录无法核对，暂不能启用 PostgreSQL 操作派发')
-  }
-  return entries.sort((left, right) => left.name.localeCompare(right.name)).flatMap(entry => {
-    const id = entry.name.split('.')[0]
-    if (!UUID.test(id)) return []
-    if (entry.name !== `${id}.json` || !entry.isFile()) throw blocked(`旧实例操作 ${id} 有未完成的文件暂存或异常路径，请先核对原操作`)
-    let item: SavedOperation
-    try { item = JSON.parse(readFileSync(join(directory, entry.name), 'utf8')) }
-    catch { throw blocked(`旧实例操作 ${id} 的回执无法读取，请先核对原操作`) }
-    if (item?.operation_id !== id || item.workspace_id !== workspace || !/^[a-f0-9]{64}$/.test(item.request_sha256)
-      || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(item.name) || !['create', 'start', 'stop', 'restart', 'reload', 'delete'].includes(item.operation)
-      || !Number.isFinite(Date.parse(item.created_at)) || !Number.isFinite(Date.parse(item.updated_at))) {
-      throw blocked(`旧实例操作 ${id} 的身份或回执不完整，请先核对原操作`)
-    }
-    if (!['responded', 'unknown'].includes(item.state)) throw blocked(`旧实例操作 ${id} 尚未确认终态，请先核对原操作`)
-    const result = item.result
-    return item.state === 'responded' && result?.name === item.name && result.operation === item.operation && typeof result.ok === 'boolean'
-      ? [{ ...item, result: sanitize(result) }] : [unknownReceipt(item)]
-  })
-}
-
 const pendingPostgres = new Map<string, Promise<InstanceActionReceipt>>()
 
 function unavailable() { return new InstanceOperationError('postgres_unavailable', 'PostgreSQL 实例操作回执不可用，请核对原操作后重试查询') }
 
 function checkedOperationId(id: unknown): string {
-  if (typeof id !== 'string' || !UUID.test(id)) throw new InstanceOperationError('invalid_request', '实例操作标识必须是 UUID')
+  if (typeof id !== 'string' || !instanceOperationIdPattern.test(id)) throw new InstanceOperationError('invalid_request', '实例操作标识必须是 UUID')
   return id
 }
 
@@ -159,7 +126,7 @@ function verifyTarget(saved: SavedOperation, target: { name: string; operation: 
   }
 }
 
-function unresolved(id: string, target: Pick<InstanceActionRequest, 'operation' | 'name'>, message = unknownMessage): InstanceActionReceipt {
+function unresolved(id: string, target: Pick<InstanceActionRequest, 'operation' | 'name'>, message = unknownOperationMessage): InstanceActionReceipt {
   return { operation_id: id, name: target.name, operation: target.operation, ok: false, status: 'unknown', error: { code: 'unknown', message } }
 }
 
@@ -187,6 +154,18 @@ async function dispatchPostgresOperation(storage: InstanceOperationRepository, r
   return unresolved(id, record)
 }
 
+async function verifyLegacyOperations(root: string, storage: InstanceOperationRepository,
+  sanitize: (receipt: InstanceActionReceipt) => InstanceActionReceipt) {
+  const history = readLegacyInstanceOperationHistory(root, sanitize)
+  try { await storage.adopt(history) }
+  catch (error) {
+    if ((error as { code?: string }).code === 'operation_cutover_conflict') {
+      throw new InstanceOperationError('operation_cutover_blocked', '旧实例操作回执与 PostgreSQL 不一致，请先对账')
+    }
+    throw unavailable()
+  }
+}
+
 export function createPostgresInstanceOperationStore(root: string, resolveRepository: () => InstanceOperationRepository | undefined,
   sanitize: (receipt: InstanceActionReceipt) => InstanceActionReceipt = value => value) {
   const workspace = workspaceIdentity(root).id
@@ -198,17 +177,8 @@ export function createPostgresInstanceOperationStore(root: string, resolveReposi
     return storage
   }
   const observed = (record: SavedOperation) => project(record.state === 'running' && !pendingPostgres.has(activeKey(record.operation_id))
-    ? unknownReceipt(record) : record)
-  const adopt = async (storage: InstanceOperationRepository) => {
-    const history = legacyHistory(root, sanitize)
-    try { await storage.adopt(history) }
-    catch (error) {
-      if ((error as { code?: string }).code === 'operation_cutover_conflict') {
-        throw new InstanceOperationError('operation_cutover_blocked', '旧实例操作回执在切换后变化，或与 PostgreSQL 同 ID 记录冲突，请先对账')
-      }
-      throw unavailable()
-    }
-  }
+    ? unknownOperationReceipt(record) : record)
+  const adopt = (storage: InstanceOperationRepository) => verifyLegacyOperations(root, storage, sanitize)
   async function read(id: unknown, target: { name: string; operation: InstanceOperation }): Promise<InstanceOperationRecord | undefined> {
     const storage = repository(), key = checkedOperationId(id)
     const lookup = () => storage.read(key).catch(() => { throw unavailable() })
