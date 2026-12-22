@@ -1322,6 +1322,9 @@ exec ${quote(process.execPath)} "$(dirname "$0")/platform-update-fixture.mjs" "$
     [deployToolDirectory + '/install.sh']: '#!/bin/sh\n',
     [deployToolDirectory + '/cli.mts']: 'export {}\n',
     [deployToolDirectory + '/package.json']: JSON.stringify({ name: deployPackage, private: true, exports }),
+    [deployToolDirectory + '/platform-support/profile/package.json']: '{}\n',
+    [deployToolDirectory + '/platform-support/profile/cordis.patch.yml']: '# 候选托管 Profile\n[]\n',
+    [deployToolDirectory + '/platform-support/profile/pnpm-workspace.yaml']: '{}\n',
     ...Object.fromEntries(buildTools.map(name => [`${deployToolDirectory}/build/${name}.mts`, 'export {}\n'])),
     [deployToolDirectory + '/frozen-compositions.mts']: `export { materializeFrozenCompositionSources, publishFrozenCompositions } from ${JSON.stringify(new URL('../frozen-compositions.mts', import.meta.url).href)}\n`,
     'packages/tooling/hep-deploy/platform-support/plugin/catalog.json': JSON.stringify({
@@ -1466,6 +1469,14 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   const statePath = join(service, 'state.json')
   const programSource = 'packages/host/hep-context/src/index.ts'
   const seed = join(dirname(programRoot), bundlePaths.managerHome, 'skills/example/SKILL.md')
+  const profile = join(dirname(programRoot), bundlePaths.managerHome, 'profiles/harness-platform')
+  const overlay = join(profile, 'harness-platform.patch.yml')
+  const projection = join(profile, 'harness-platform.sources.json')
+  const oldOverlay = '# 旧托管 Profile\n[]\n'
+  const digest = text => createHash('sha256').update(text).digest('hex')
+  const oldProjection = JSON.stringify({ schemaVersion: 1, overlaySha256: digest(oldOverlay), extensions: [] })
+  write(overlay, oldOverlay)
+  write(projection, oldProjection)
   const oldCommit = git(programRoot, 'rev-parse', 'HEAD')
   const oldSource = readFileSync(join(programRoot, programSource), 'utf8')
   const oldSeed = readFileSync(seed, 'utf8')
@@ -1522,6 +1533,14 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
     assert.equal(gitStatus(), expectedBusiness)
     assert.deepEqual(businessFiles.map(name => sha256File(join(business, name))), sourceDigests)
     assert.equal(readFileSync(managerIdentity, 'utf8'), '现场管理身份')
+    if (newer) {
+      const text = readFileSync(overlay, 'utf8')
+      assert.match(text, /候选托管 Profile/u)
+      assert.equal(JSON.parse(readFileSync(projection, 'utf8')).overlaySha256, digest(text))
+    } else {
+      assert.equal(readFileSync(overlay, 'utf8'), oldOverlay)
+      assert.equal(readFileSync(projection, 'utf8'), oldProjection)
+    }
   }
   write(accountPath, '{"username":"fixture","password":"fixture"}')
   chmodSync(accountPath, 0o600)
@@ -1551,6 +1570,7 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
     write(marker('pause'), '')
     assert.equal(apply('--bundle', archive).status, 'queued')
     const interrupted = await waitFor('verifying')
+    assert.match(readFileSync(overlay, 'utf8'), /候选托管 Profile/u)
     assert.equal(interrupted.worker.birth, processBirth(interrupted.worker.pid))
     process.kill(interrupted.worker.pid, 'SIGKILL')
     for (let n = 0; n < 125 && processBirth(interrupted.worker.pid); n++) await delay(25)

@@ -1,10 +1,16 @@
-import { constants, copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { readAppliedPlatform } from '../../host/hep-context/contracts/applied-platform.ts'
 import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.ts'
+import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { assertSafeArchive, isSubpath, run, tarExtract } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry } from './manifest.mts'
 import { platformLayoutResource, type verifyPlatformUpdate } from './platform-update-manifest.mts'
-import { inventoryName, planPlatformAssets } from './platform-update-preview.mts'
+import { inventoryName, observed, planPlatformAssets, type UpdateChange } from './platform-update-preview.mts'
+import { managerProfileProject } from './program-dependencies.mts'
+import { managerWorkspaceDescriptor } from './profile/manager-context.mts'
+import { overlayName, profileSourcesName, readManagementProjection } from './profile/management-projection.mts'
+import { renderPreparedProfileProjection } from './profile/prepare.mts'
 import { validateBundledBranch } from './repository.mts'
 
 const migrationRoots = ['packages/host/hep-persistence-postgres/resources/migrations', 'platform/store/migrations']
@@ -47,8 +53,38 @@ function combineProgram(program: string, plugins: string, files: FileEntry[]) {
   }
 }
 
+function stageManagementProjection(programRoot: string, dataRoot: string, home: string, candidateProgram: string,
+  candidateHome: string, version: string): UpdateChange[] {
+  const profile = join(home, managerProfileProject)
+  const paths = [overlayName, profileSourcesName].map(file => join(managerProfileProject, file))
+  const originals = paths.map(path => observed(home, path))
+  // 尚未准备 Profile 的检出无需派生装配。已安装的平台必须核对原投影并生成同一安装位置的新投影。
+  if (originals.every(item => item === undefined) && !readAppliedPlatform(programRoot, dataRoot)) return []
+  if (!originals.every((item): item is FileEntry => !!item && item !== 'occupied' && item.type === 'file')) {
+    throw new Error(`管理 Profile 投影须使用两份已准备的实体文件：${profile}`)
+  }
+  const previous = readManagementProjection(profile, programRoot)
+  const workspace = managerWorkspaceDescriptor(dataRoot)
+  const extensions = workspaceExtensionPaths(programRoot, dataRoot, workspace.extensions ?? [], { records: previous.extensions })
+    .flatMap(({ id, output }) => output ? [{ id, output }] : [])
+  const { overlay, sources } = renderPreparedProfileProjection(candidateProgram, dataRoot, version,
+    previous.extensions, extensions, programRoot, previous.publishedPlugins)
+  const candidateProfile = join(candidateHome, managerProfileProject)
+  mkdirSync(candidateProfile, { recursive: true })
+  if (realpathSync(candidateProfile) !== candidateProfile) throw new Error('升级制品中的管理 Profile 须为实体目录')
+  return paths.map((path, index) => {
+    const before = originals[index]
+    const target = join(candidateHome, path)
+    writeFileSync(target, index === 0 ? overlay : sources, { flag: 'wx', mode: before.mode })
+    chmodSync(target, before.mode ?? 0o600)
+    const after = observed(candidateHome, path)
+    if (!after || after === 'occupied' || after.type !== 'file') throw new Error(`待激活的管理 Profile 投影不完整：${path}`)
+    return { scope: 'managerHome', path, before, after }
+  })
+}
+
 export function stagePlatformUpdate(media: string, verified: ReturnType<typeof verifyPlatformUpdate>, scratch: string,
-  programRoot: string, dataRoot: string) {
+  programRoot: string, dataRoot: string, home: string) {
   const plan = planPlatformAssets(media, verified, programRoot, dataRoot)
   if (plan.preview.status === 'conflict') throw new Error('平台程序有现场冲突，请先处理预览列出的路径')
   if (plan.changes.some(({ scope, path }) => scope === 'program' && programMigrationPath(path))) {
@@ -76,5 +112,6 @@ export function stagePlatformUpdate(media: string, verified: ReturnType<typeof v
     || sha256File(join(checkout, platformLayoutResource)) !== verified.compatibility.dataLayoutSha256) {
     throw new Error('平台升级制品的 DSH 锁或目录合同与目标不一致')
   }
-  return { ...plan, bundle }
+  const generated = stageManagementProjection(programRoot, dataRoot, home, checkout, managerHome, verified.compatibility.dshVersion)
+  return { ...plan, bundle, changes: [...plan.changes, ...generated] }
 }

@@ -20,6 +20,7 @@ function compileWorker() {
   const result = esbuild.buildSync({
     entryPoints: [fileURLToPath(new URL('./platform-update-worker.mts', import.meta.url))],
     bundle: true, platform: 'node', format: 'esm', target: 'node24', write: false, logLevel: 'silent',
+    define: { 'import.meta.main': 'false' },
     external: ['pg-native', '*.node'],
     banner: { js: "import { createRequire as requireForUpdate } from 'node:module'; const require = requireForUpdate(import.meta.url);" },
     legalComments: 'inline',
@@ -67,7 +68,7 @@ export async function applyPlatformUpdate(source: PlatformUpdateSource, key: str
       const staging = basename(scratch.path)
       recordActivationPhase(location, { ...input, pendingStage: staging }, 'preparing-activation')
       try {
-        const payload = stagePlatformUpdate(media, verified, scratch.path, programRoot, dataRoot)
+        const payload = stagePlatformUpdate(media, verified, scratch.path, programRoot, dataRoot, location.home)
         const executable = compileWorker()
         const transaction = preparePlatformSwitch(location, scratch.path, payload, verified.programCommit,
           verified.components.program.commit, activationAttempt)
