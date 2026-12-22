@@ -5,7 +5,7 @@
 | 数据 | 所有者 | 保存方式 |
 | --- | --- | --- |
 | Harness、业务设计、需求、验收和插件源码 | business-agents | Git 文件 |
-| Agent 来源登记、MCP 分组、站点与部署定义 | 数据仓 | Git 文件 |
+| Agent 来源登记、MCP 分组、组合定义及当前制品、站点与部署定义 | 数据仓 | Git 文件 |
 | 实例、端口、Run、评测、MCP 服务登记与凭据、探针和审计 | `@hep/store` | PostgreSQL |
 | Session、HOME、附件及原生设置 | DSH | 原生文件或卷 |
 | 轨迹、截图、规范快照和报告 | `@hep/artifacts` | 文件系统，数据库存摘要、大小与保留类 |

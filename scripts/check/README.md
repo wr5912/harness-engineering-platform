@@ -8,14 +8,14 @@
 
 ```bash
 tools/hep-lab platform check --strict --id C-LFX-01 \
-  --root "$PWD/manager-workspace/harness-engineering-platform-data" --json
+  --root "$PWD/harness-engineering-platform-data" --json
 ```
 
-在五仓工作区根目录复查数据仓与业务智能体仓。
+在集成工作区根目录复查数据仓与业务智能体仓。
 
 ```bash
 tools/hep-lab platform check --inventory --strict --id C-REV-01 \
-  --root "$PWD/manager-workspace/harness-engineering-platform-data" \
+  --root "$PWD/harness-engineering-platform-data" \
   --root "$PWD/manager-workspace/business-agents" --json
 ```
 

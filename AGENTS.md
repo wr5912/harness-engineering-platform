@@ -23,7 +23,7 @@
 
 【判断】插件迁移从实际 CLI、Loader、Runtime 和部署入口查直接依赖及反向消费者，含仍加载旧路径的制品。先在当前工作树复现和通过最小的入口、装载或行为测试，共享依赖收口后运行全仓门禁。影响 18120 时，按共同依赖成组预检、`prepare` 和 `restart`。现场核对监听 PID 与启动时间、实际装载路径和候选摘要、readiness 及受影响功能。
 
-【判断】工作区 ID、程序根、数据根、管理 HOME 与业务来源分别按实际入口解析。管理助手仅绑定 `manager-workspace/`，其中 data 和 business-agents 是独立 Git 工作树。DSH Session、HOME、附件及缓存按运行生命周期管理，业务资产回到所属 Harness。Git 的来源锁见 C-SSOT-01，环境与端口见 C-CFG-01、C-CFG-05、C-PORT-01。
+【判断】工作区 ID、程序根、数据根、管理 HOME 与业务来源分别按实际入口解析。管理助手仅绑定 `manager-workspace/`，使用其中获授权的业务工作树。数据仓位于集成根，由宿主维护，管理助手通过平台接口查阅编排及其他授权数据。DSH Session、HOME、附件及缓存按运行生命周期管理，业务资产回到所属 Harness。Git 的来源锁见 C-SSOT-01，环境与端口见 C-CFG-01、C-CFG-05、C-PORT-01。
 
 ## 研究演进
 
