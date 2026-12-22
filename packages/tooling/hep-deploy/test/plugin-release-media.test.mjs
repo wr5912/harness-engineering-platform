@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
 import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { pluginArchiveName, verifyPluginReleaseMedia } from '../../../host/hep-context/contracts/plugin-release-media.ts'
 import { readRetainedPluginRelease, retainPluginReleaseMedia, stageInstalledPluginReleaseMedia, stagePluginReleaseMedia, verifyPluginReleaseArchive } from '../plugin-release-media.mts'
@@ -57,6 +58,39 @@ test('平台原件经安装保留并用于普通独立出包，独立介质限�
   assert.equal(stageInstalledPluginReleaseMedia(ordinary, program, data, 'unselected'), undefined)
   assert.equal(selectManagedPublishedRelease(program, data, 'unselected', undefined, undefined, false), undefined)
   assert.throws(() => stageInstalledPluginReleaseMedia(join(root, 'late'), program, data, 'fixture'), /保留的插件发布清单.*缺失/)
+})
+
+test('保留插件批次时拒绝同名同版本的不同归档，允许独立版本和原件回退', t => {
+  const { root, snapshot, binding } = fixture(t)
+  const first = join(root, 'first'), data = join(root, 'data')
+  const media = stagePluginReleaseMedia(first, snapshot)
+  const receipt = retainPluginReleaseMedia(first, data, media)
+  const artifacts = dirname(join(data, receipt))
+  const previous = readdirSync(artifacts).sort()
+  const bytes = Buffer.from('另一份归档\n')
+  const sha = sha256(bytes)
+  put(join(dirname(snapshot), 'evidence', `${sha}.tgz`), bytes)
+  const changed = { ...binding, indexSha256: 'c'.repeat(64), packages: binding.packages.map((item, index) =>
+    index === 2 ? { ...item, bytes: bytes.length, sha256: sha } : item) }
+  put(snapshot, json({ sourceMode: 'committed', pluginSourceRepositories: true, pluginPublications: changed }))
+  const conflict = join(root, 'conflict')
+  const candidate = stagePluginReleaseMedia(conflict, snapshot)
+  assert.throws(() => retainPluginReleaseMedia(conflict, data, candidate), /同名同版本插件的发布摘要变化.*task@1\.0\.0/u)
+  assert.deepEqual(readdirSync(artifacts).sort(), previous)
+
+  changed.packages[2] = { ...changed.packages[2], version: '1.1.0' }
+  put(snapshot, json({ sourceMode: 'committed', pluginSourceRepositories: true, pluginPublications: changed }))
+  const later = join(root, 'later')
+  const updated = stagePluginReleaseMedia(later, snapshot)
+  const lock = openSync(artifacts, constants.O_RDONLY | constants.O_DIRECTORY)
+  try {
+    assert.ok(tryConfigLock(lock))
+    assert.throws(() => retainPluginReleaseMedia(later, data, updated), /同一数据根的插件制品正在发布/u)
+    assert.deepEqual(readdirSync(artifacts).sort(), previous)
+  } finally { closeSync(lock) }
+  assert.notEqual(retainPluginReleaseMedia(later, data, updated), receipt)
+  assert.equal(retainPluginReleaseMedia(first, data, media), receipt)
+  assert.deepEqual(JSON.parse(readFileSync(join(data, receipt), 'utf8')), media)
 })
 
 test('签发流式核对真实 ZIP，拒绝只列清单、替换字节和夹带未选择包', async t => {

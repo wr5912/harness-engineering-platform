@@ -34,7 +34,7 @@ import { migrateMcpForUpgrade } from './mcp-migrate.mts'
 import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './manager-workspace-state.mts'
 import type { FreshDatabaseReport } from './fresh-database.mts'
 import { verifyPluginReleaseMedia } from '../../host/hep-context/contracts/plugin-release-media.ts'
-import { retainPluginReleaseMedia } from './plugin-release-media.mts'
+import { assertPluginReleaseHistory, retainPluginReleaseMedia } from './plugin-release-media.mts'
 import { installationRoots } from './installation-files.mts'
 import { installationDiskBudget, verifyInstallationManagerMount } from './installation-preflight.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
@@ -557,6 +557,7 @@ export function install(options: InstallOptions): InstallReport {
   const { manifest, report } = inspection
   const { prefix, dataRoot } = report
   verifyInstallationManagerMount(options, manifest)
+  assertPluginReleaseHistory(options.preserveFrom?.dataRoot ?? dataRoot, manifest.pluginMedia)
   const bundleRoot = resolve(options.bundleRoot)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   report.storage = installationDiskBudget(installationRoots(prefix, dataRoot, workspace?.root), { ...options, bundleRoot }, manifest,

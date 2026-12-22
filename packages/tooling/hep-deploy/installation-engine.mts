@@ -20,6 +20,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { createWorkspaceOperation, workspaceLocalPath, writeWorkspaceFile } from '../../host/hep-context/contracts/paths.ts'
 import { installationDiskBudget, verifyInstallationManagerMount, verifyRequestedPorts } from './installation-preflight.mts'
+import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 
 export class InstallUsageError extends Error { readonly exitCode = 2 }
 interface MaintenanceOptions {
@@ -446,6 +447,7 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   const path = operationPath(root)
   const location = installedLocation(options.prefix, options.dataRoot)
   if (operationsRoot(location) !== root) throw new Error('安装介质与已有安装的目录布局不同')
+  assertPluginReleaseHistory(location.dataRoot, verified.manifest.pluginMedia)
   const value = await snapshot(location)
   const storage = installationDiskBudget(location.roots, options, verified.manifest, { reclaimExisting: true, action: '覆盖安装' })
   verifyInstallationManagerMount(options, verified.manifest)
@@ -460,6 +462,7 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
     const refreshed = await snapshot(location)
     if (JSON.stringify(refreshed) !== JSON.stringify(value)) throw new Error('安装资源在确认后已变化，请重新预览')
     if (JSON.stringify(repositoryState(location)) !== JSON.stringify(preview.repositories)) throw new Error('Git 状态在确认后已变化，请重新预览')
+    assertPluginReleaseHistory(location.dataRoot, verified.manifest.pluginMedia)
     verifyInstallationManagerMount(options, verified.manifest)
     await verifyRequestedPorts(options, refreshed.host, refreshed.docker)
     writeJson(path, transaction)

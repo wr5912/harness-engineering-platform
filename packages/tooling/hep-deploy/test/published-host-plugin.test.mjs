@@ -81,20 +81,19 @@ function retainFixture(data, role, version, { shared, ...settings } = {}) {
   } finally { scratch.close() }
 }
 
-test('预览限定消费方和实际变化，拒绝跨消费方的同名同版本异摘要', t => {
+test('预览限定消费方和实际变化，保留时拒绝跨消费方的同名同版本异摘要', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-host-plugin-preview-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const data = join(root, 'data'), program = join(root, 'program')
   mkdirSync(data)
   mkdirSync(program)
   const first = retainFixture(data, 'platform', '1.0.0')
-  const other = retainFixture(data, 'management', '1.0.0')
+  assert.throws(() => retainFixture(data, 'management', '1.0.0'), /同名同版本插件的发布摘要变化/u)
   const next = retainFixture(data, 'management', '2.0.0')
   const pin = { release: first, generation: 'f'.repeat(64) }
   const preview = (role, release, previous = { platform: pin }) =>
     hostPluginReleasePreview(program, data, 'workspace-preview', role, release, previous, 'd'.repeat(64))
   assert.throws(() => preview('management', first), /缺少 management 的直接选装/u)
-  assert.throws(() => preview('management', other), /同名同版本插件的发布摘要变化/u)
   const choice = preview('management', next)
   assert.deepEqual(choice.roots, [name])
   assert.deepEqual(choice.changes, [{ name, before: null, after: choice.packages[0] }])

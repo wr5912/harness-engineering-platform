@@ -309,7 +309,7 @@ test('全量更新以分配块预检介质和保留状态，空间不足时保�
   assert.ok(!readdirSync(root).some(name => name.startsWith('update-state-budget-existing.backup-')))
 })
 
-test('平台离线安装先校验插件归档再按摘要留存，在已安装清单中保留消费选择', () => {
+test('平台离线安装留存插件原件，更新和覆盖安装预检拒绝同版本不同归档', async () => {
   const path = bundle('published-plugins'), input = options(path, join(root, 'published-plugins-program'))
   write(join(path, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-plugin-fixture"}')
   const contents = Buffer.from('fixture plugin archive\n')
@@ -332,7 +332,23 @@ test('平台离线安装先校验插件归档再按摘要留存，在已安装�
   const receipt = join(installed.dataRoot, installed.pluginRelease)
   assert.deepEqual(JSON.parse(readFileSync(receipt)), metadata.pluginMedia)
   assert.deepEqual(readFileSync(join(dirname(receipt), archive)), contents)
-  assert.deepEqual(readManifest(workspaceLocalPath(input.prefix, 'installation.json')).pluginMedia, metadata.pluginMedia)
+  const installation = workspaceLocalPath(input.prefix, 'installation.json')
+  const original = readFileSync(installation)
+  assert.deepEqual(readManifest(installation).pluginMedia, metadata.pluginMedia)
+
+  const different = Buffer.from('fixture plugin replacement archive\n')
+  const conflicting = createHash('sha256').update(different).digest('hex')
+  rmSync(source)
+  write(join(path, bundlePaths.offline, pluginArchiveName(conflicting)), different)
+  metadata.pluginMedia.packages[0] = { ...metadata.pluginMedia.packages[0], sha256: conflicting, bytes: different.length }
+  metadata.files = collectEntries(path).filter(file => file.path !== bundlePaths.manifest)
+  write(metadataPath, JSON.stringify(metadata))
+  const problem = /同名同版本插件的发布摘要变化.*example@1\.0\.0/u
+  await assert.rejects(updateBundle({ ...input, dryRun: true }), problem)
+  await assert.rejects(installDeployment({ ...input, dryRun: true, overwrite: 'backup' }), problem)
+  assert.deepEqual(readFileSync(installation), original)
+  assert.deepEqual(readFileSync(join(dirname(receipt), archive)), contents)
+  assert.equal(existsSync(join(dirname(receipt), pluginArchiveName(conflicting))), false)
 })
 
 test('安装引擎遇到已有安装要求明确覆盖方式，保持现场字节及锁状态', async () => {

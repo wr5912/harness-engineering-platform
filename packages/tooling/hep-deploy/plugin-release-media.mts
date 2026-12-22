@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix, resolve } from 'node:path'
 import { isPluginReleaseArchive, pluginArchiveName, validatePluginReleaseMedia, verifyPluginObject, verifyPluginReleaseMedia,
   type PluginReleaseMedia, type PluginReleasePackage } from '../../host/hep-context/contracts/plugin-release-media.ts'
 import { ensurePublicationParent, publishStagedFile, withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
+import { tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { offlineManifestByteLimit, sha256Text } from './manifest.mts'
@@ -65,6 +66,7 @@ function stageMedia(staging: string, media: PluginReleaseMedia, archive: (item: 
 const recordBody = (media: PluginReleaseMedia) => JSON.stringify(media) + '\n'
 const recordName = (body: string) => `plugin-release-${sha256Text(body)}.json`
 const releaseDigestPattern = /^sha256:[a-f0-9]{64}$/u
+const releaseRecordPattern = /^plugin-release-([a-f0-9]{64})\.json$/u
 
 export type RetainedPluginRelease = { digest: string; archives: string; media: PluginReleaseMedia }
 
@@ -82,18 +84,42 @@ function installedPluginMedia(program: string) {
   return (JSON.parse(readFileSync(installation, 'utf8')) as { pluginMedia?: PluginReleaseMedia }).pluginMedia
 }
 
+function readRetainedMedia(archives: string, digest: string): PluginReleaseMedia {
+  const path = join(archives, `plugin-release-${digest.slice(7)}.json`)
+  const info = lstatSync(path, { throwIfNoEntry: false })
+  assert.ok(info?.isFile() && realpathSync(path) === path && info.size < offlineManifestByteLimit, '已保留的插件发布回执缺失或路径无效')
+  const body = readFileSync(path, 'utf8')
+  assert.equal(`sha256:${sha256Text(body)}`, digest, '已保留的插件发布回执摘要不符')
+  const media = JSON.parse(body) as PluginReleaseMedia
+  validatePluginReleaseMedia(media)
+  return media
+}
+
+/** 以保留的发布回执为准，核对同名同版本的原始归档。 */
+export function assertPluginReleaseHistory(data: string, media: PluginReleaseMedia | undefined) {
+  if (!media?.packages.length) return
+  const archives = join(data, artifactDirectory)
+  const info = lstatSync(archives, { throwIfNoEntry: false })
+  if (!info) return
+  assert.ok(info.isDirectory() && realpathSync(archives) === archives, '插件制品目录须为实体目录')
+  const identity = ({ name, version }: PluginReleasePackage) => `${name}@${version}`
+  const requested = new Map(media.packages.map(item => [identity(item), item.sha256]))
+  for (const file of readdirSync(archives).sort()) {
+    const digest = releaseRecordPattern.exec(file)?.[1]
+    if (!digest) continue
+    for (const item of readRetainedMedia(archives, `sha256:${digest}`).packages) {
+      const candidate = requested.get(identity(item))
+      if (candidate !== undefined) assert.equal(candidate, item.sha256, `同名同版本插件的发布摘要变化：${identity(item)}`)
+    }
+  }
+}
+
 /** 指定摘要时只读取已保留的发布回执。未指定时使用安装清单中已登记的批次。 */
 export function readRetainedPluginRelease(program: string, data: string, digest?: string, consumer?: string): RetainedPluginRelease | undefined {
   const archives = join(data, artifactDirectory)
   if (digest !== undefined) {
     assert.match(digest, releaseDigestPattern, '插件发布回执需要完整 SHA-256')
-    const path = join(archives, `plugin-release-${digest.slice(7)}.json`)
-    const info = lstatSync(path, { throwIfNoEntry: false })
-    assert.ok(info?.isFile() && realpathSync(path) === path && info.size < offlineManifestByteLimit, '已保留的插件发布回执缺失或路径无效')
-    const body = readFileSync(path, 'utf8')
-    assert.equal(`sha256:${sha256Text(body)}`, digest, '已保留的插件发布回执摘要不符')
-    const media: PluginReleaseMedia = JSON.parse(body)
-    validatePluginReleaseMedia(media)
+    const media = readRetainedMedia(archives, digest)
     if (consumer && !Object.hasOwn(media.consumers, consumer)) return undefined
     return { digest, archives, media }
   }
@@ -123,21 +149,27 @@ export function retainPluginReleaseMedia(bundle: string, data: string, media: Pl
   const target = join(destination, record)
   ensurePublicationParent(target, data)
   return withPublicationScratch(data, scratch => {
-    for (const item of media.packages) {
-      const name = pluginArchiveName(item.sha256), target = join(destination, name)
-      if (!lstatSync(target, { throwIfNoEntry: false })) {
-        publishStagedFile(scratch, target, pending => {
-          copyFileSync(join(source, name), pending, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
-          verifyPluginObject(realpathSync(pending), item)
-        }, linkIfMissing)
+    const lock = openSync(destination, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    try {
+      assert.ok(tryConfigLock(lock), '同一数据根的插件制品正在发布，请重试')
+      assert.equal(realpathSync(`/proc/self/fd/${lock}`), destination, '锁定的插件制品目录已变化')
+      assertPluginReleaseHistory(data, media)
+      for (const item of media.packages) {
+        const name = pluginArchiveName(item.sha256), target = join(destination, name)
+        if (!lstatSync(target, { throwIfNoEntry: false })) {
+          publishStagedFile(scratch, target, pending => {
+            copyFileSync(join(source, name), pending, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+            verifyPluginObject(realpathSync(pending), item)
+          }, linkIfMissing)
+        }
+        verifyPluginObject(target, item)
       }
-      verifyPluginObject(target, item)
-    }
-    if (!lstatSync(target, { throwIfNoEntry: false })) {
-      publishStagedFile(scratch, target, pending => writeFileSync(pending, body, { flag: 'wx', mode: 0o600 }), linkIfMissing)
-    }
-    verifyInstalledReceipt(target, body)
-    return `${artifactDirectory}/${record}`
+      if (!lstatSync(target, { throwIfNoEntry: false })) {
+        publishStagedFile(scratch, target, pending => writeFileSync(pending, body, { flag: 'wx', mode: 0o600 }), linkIfMissing)
+      }
+      verifyInstalledReceipt(target, body)
+      return `${artifactDirectory}/${record}`
+    } finally { closeSync(lock) }
   })
 }
 

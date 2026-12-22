@@ -24,6 +24,7 @@ import { installationDiskBudget, verifyInstallationManagerMount } from './instal
 import { installationStdio, withInstallationChildLeases } from './fsutil.mts'
 import { sha256File } from './manifest.mts'
 import { describeBundleTransaction, readBundleTransaction, sameDirectory, saveBundleTransaction, stampDirectory, type BundleUpdateTransaction } from './bundle-update-transaction.mts'
+import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 
 type UpdateOptions = InstallOptions & { fromPrefix?: string; fromDataRoot?: string; canonical?: boolean; resume?: boolean; noRollback?: boolean }
 type Replacement = Awaited<ReturnType<typeof prepareInstallationReplacement>>
@@ -148,6 +149,7 @@ async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }:
   const locations = selectUpdateLocations(options, manifest, report)
   verifyInstallationManagerMount(options, manifest)
   const { source, targets, previousRoot, relocating } = locations
+  assertPluginReleaseHistory(source.dataRoot, manifest.pluginMedia)
   const managerWorkspace = targets && join(targets.root, managerWorkspaceRoot)
   const previousManagerWorkspace = targets && join(previousRoot, managerWorkspaceRoot)
   const preserveFrom = { prefix: source.prefix, dataRoot: source.dataRoot, managerHome: source.home, managerWorkspace: previousManagerWorkspace }
@@ -382,6 +384,7 @@ async function failBundleUpdate(error: unknown, report: InstallReport, progress:
 
 async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan): Promise<InstallReport> {
   const { report, source, state } = plan
+  assertPluginReleaseHistory(source.dataRoot, plan.manifest.pluginMedia)
   // 早期五仓安装没有两个探针，回退到同一份原安装时按原接口确认进程和会话。
   const restoreWithoutHealthEndpoints = Boolean(state && await platformHealthEndpointsMissing(state.url))
   const previousRules = new Set(deploymentFirewall(source.dataRoot).filter(rule => rule.added).map(firewallRuleIdentity))
