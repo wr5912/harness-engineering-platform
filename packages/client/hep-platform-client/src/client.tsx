@@ -146,6 +146,7 @@ type PlatformProps = PlatformPageProps & PropsRuntime<'shell.overlay'> & PropsRe
   theme: ThemeControls
   brandingForm: BrandingForm
   databaseSettingsForm: DatabaseSettingsForm
+  setSettingsLauncherTarget: (element: HTMLElement | null) => void
   enterConversation: (sidebarCollapsed?: boolean) => void
   showNativeConversation: (visible: boolean, afterHidden?: () => void) => void
 }
@@ -453,7 +454,12 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
 
 function PlatformSite(props: PlatformProps) {
   const role = useWorkspaceRole(props.rpc)
-  const { catalog, updates } = props
+  const { catalog, updates, setSettingsLauncherTarget } = props
+  useLayoutEffect(() => {
+    if (!role || role === 'member') return
+    setSettingsLauncherTarget(document.getElementById('harness-settings'))
+    return () => setSettingsLauncherTarget(null)
+  }, [role, setSettingsLauncherTarget])
   useEffect(() => {
     if (!role || role === 'member') return
     background('读取平台资产', () => catalog.refresh())
@@ -484,15 +490,34 @@ function NativeConversationHidden({ onReady }: { onReady: () => void }) {
   return null
 }
 
-function PlatformSettings({ openSettings, settingsOpen, settingsShortcut }: SettingsLauncherOwnerProps) {
-  const [target, setTarget] = useState<HTMLElement | null>(null)
-  useEffect(() => { setTarget(document.getElementById('harness-settings')) }, [])
+function createSettingsLauncherTarget() {
+  // 两个插槽独立挂载，原生设置启动时平台账号仍可能在加载。
+  let element: HTMLElement | null = null
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => element,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    setElement(node: HTMLElement | null) {
+      if (element === node) return
+      element = node
+      listeners.forEach(listener => listener())
+    },
+  }
+}
+
+type SettingsLauncherTarget = ReturnType<typeof createSettingsLauncherTarget>
+
+function PlatformSettings({ openSettings, settingsOpen, settingsShortcut, launcherTarget }: SettingsLauncherOwnerProps & { launcherTarget: SettingsLauncherTarget }) {
+  const target = useSyncExternalStore(launcherTarget.subscribe, launcherTarget.getSnapshot)
   return target && createPortal(<button type="button" aria-haspopup="dialog" aria-expanded={settingsOpen}
     aria-keyshortcuts={settingsShortcut?.aria} onClick={() => openSettings()}>设置</button>, target)
 }
 
-function registerPlatformSettings(ctx: ClientContext, databaseSettingsForm: DatabaseSettingsForm, modelChanges: Parameters<typeof ModelsSettingsFooter>[0]['changes']) {
-  ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher', priority: -1 }, PlatformSettings))
+function registerPlatformSettings(ctx: ClientContext, databaseSettingsForm: DatabaseSettingsForm, modelChanges: Parameters<typeof ModelsSettingsFooter>[0]['changes'], launcherTarget: SettingsLauncherTarget) {
+  ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher', priority: -1, inject: () => ({ launcherTarget }) }, PlatformSettings))
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-branding', order: 20,
     inject: () => ({ form: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), describe: ctx.configForms.describe() }) }, BrandingSettingsRow))
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-database-browser', order: 21,
@@ -531,6 +556,7 @@ export function apply(ctx: ClientContext) {
   })))
   const updates = createPlatformUpdates(ctx.connection)
   const databaseSettingsForm = ctx.configForms.get<DatabaseBrowserSettings>(DATABASE_BROWSER_NAMESPACE)
+  const launcherTarget = createSettingsLauncherTarget()
   const catalog = createCatalog(ctx.connection.rpc, updates)
   ctx.effect(() => () => catalog.dispose())
   const assistant = createAssistant(ctx, ctx.connection.rpc, () => catalog.getSnapshot().inventory?.root,
@@ -564,10 +590,10 @@ export function apply(ctx: ClientContext) {
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'harness-platform', order: -100,
     children: { 'harness.assistant.conversation': { kind: 'single', scope: 'session-maybe' } },
-    inject: () => ({ catalog, assistant, sessions: ctx.sessions, updates, theme, brandingForm: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), databaseSettingsForm, rpc: ctx.connection.rpc, enterConversation: (sidebarCollapsed?: boolean) => prepareConversation(ctx.layout, sidebarCollapsed), showNativeConversation }),
+    inject: () => ({ catalog, assistant, sessions: ctx.sessions, updates, theme, brandingForm: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), databaseSettingsForm, setSettingsLauncherTarget: launcherTarget.setElement, rpc: ctx.connection.rpc, enterConversation: (sidebarCollapsed?: boolean) => prepareConversation(ctx.layout, sidebarCollapsed), showNativeConversation }),
   }, PlatformSite))
   ctx.slots.inject('harness.assistant.conversation', () => ctx.slots.register({ name: 'harness.assistant.conversation' }, AssistantConversation))
-  registerPlatformSettings(ctx, databaseSettingsForm, modelChanges)
+  registerPlatformSettings(ctx, databaseSettingsForm, modelChanges, launcherTarget)
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -1 }, ({ size }: SidebarBrandMarkOwnerProps) => <PlatformLogo size={size}/>))
   ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', priority: -1 }, () => <span>管理对话</span>))
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', priority: -1 }, ConversationWelcome))
