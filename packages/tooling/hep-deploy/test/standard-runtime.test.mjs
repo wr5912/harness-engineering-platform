@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage, runtimeDependencyProbe } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 import { assertOfflineProgramDependencies } from '../program-dependencies.mts'
 import { releasePlan } from '../release-config.mts'
 import { pnpmLockCheck } from '../../../../scripts/check/dependency-rules.mts'
@@ -282,9 +283,24 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   const explicit = process.env.HEP_DSH_DECLARATIONS_ROOT
   delete process.env.HEP_DSH_DECLARATIONS_ROOT
   t.after(() => { if (explicit !== undefined) process.env.HEP_DSH_DECLARATIONS_ROOT = explicit })
+  const plugin = join(f.candidate, 'dsh/managed/package.json')
+  write(plugin, JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4' } }))
+
+  const packaged = { root: join(f.root, 'platform-media'), gitRepository: f.business }
+  const offline = join(packaged.root, bundlePaths.offline)
+  mkdirSync(offline, { recursive: true })
+  symlinkSync(runtime, join(offline, 'dsh'))
+  cpSync(f.business, join(packaged.root, bundlePaths.business), { recursive: true })
+  const packagedDependencies = () => assertStandardRuntimeDependencies(f.program, f.data, { packagedSources: packaged })
+  assert.deepEqual(packagedDependencies().agents, ['alpha'])
+  write(join(runtime, 'pnpm-lock.yaml'), lock + '# invalid\n')
+  assert.throws(packagedDependencies, /DSH 声明目录.*锁摘要不匹配/)
+  write(join(runtime, 'pnpm-lock.yaml'), lock)
+
   mkdirSync(join(f.program, '.hep/toolchain/installed'), { recursive: true })
   symlinkSync(runtime, join(f.program, '.hep/toolchain/installed/dsh'))
-  const plugin = join(f.candidate, 'dsh/managed/package.json')
+  unlinkSync(join(offline, 'dsh'))
+  assert.throws(packagedDependencies, /未找到与.*一致的 DSH 声明/)
   write(plugin, JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4', react: '^19.3.1' } }))
   assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [])
   write(plugin, JSON.stringify({ peerDependencies: { react: '^18.0.0' } }))

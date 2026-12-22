@@ -119,7 +119,8 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
   // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
   const specifiers = (path: string) => fileImportSpecifiers(buildSync, path)
     .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
-  const problems = lockedNode ? runtimePeerDependencyFindings(programRoot, candidates, lockedNode).map(finding => `${finding.path}: ${finding.message}`) : []
+  const problems = lockedNode ? runtimePeerDependencyFindings(programRoot, candidates, lockedNode, options.packagedSources?.root)
+    .map(finding => `${finding.path}: ${finding.message}`) : []
   const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
   const imports = new Set<string>()
   const python = new Set<string>()

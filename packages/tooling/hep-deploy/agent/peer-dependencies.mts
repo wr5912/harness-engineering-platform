@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { basename, join, sep } from 'node:path'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 import { declarationsRoot } from '../dsh/declarations.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 import { candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
 import { installationClosure } from '../../../runtime/hep-business-runtime/adapter/runtime-packages.mjs'
 
@@ -11,8 +12,9 @@ type Package = { version?: string; peerDependencies?: Record<string, string>; pe
 const json = <T,>(path: string): T => JSON.parse(readFileSync(path, 'utf8'))
 
 /** 对等包版本取自标准依赖锁和锁定版 DSH 公开安装闭包。 */
-export function runtimePeerDependencyFindings(programRoot: string, candidates: Candidate[], lockedNode: Record<string, string>) {
+export function runtimePeerDependencyFindings(programRoot: string, candidates: Candidate[], lockedNode: Record<string, string>, mediaRoot?: string) {
   const { satisfies } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver')
+  const packagedDsh = mediaRoot && join(mediaRoot, bundlePaths.offline, 'dsh')
   let dsh: string | undefined
   let closure: Map<string, string> | undefined
   const versions = new Map<string, string | undefined>()
@@ -20,7 +22,7 @@ export function runtimePeerDependencyFindings(programRoot: string, candidates: C
     if (Object.hasOwn(lockedNode, name)) return lockedNode[name]
     if (versions.has(name)) return versions.get(name)
     if (!name.startsWith('@deepseek-ai/') && name !== 'react' && name !== 'react-dom') return undefined
-    dsh ??= realpathSync(declarationsRoot(programRoot, readDshSourceLock(programRoot, { requireIdentity: true })))
+    dsh ??= realpathSync(declarationsRoot(programRoot, readDshSourceLock(programRoot, { requireIdentity: true }), packagedDsh))
     if (name === 'react' || name === 'react-dom') {
       // 浏览器插件使用原生 Web 的 React，安装树还可能有其他依赖使用较旧的 React。
       const manifest = join(dsh, 'apps/web/node_modules', name, 'package.json')
