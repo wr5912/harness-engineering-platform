@@ -2,7 +2,7 @@ import { createRequire, isBuiltin } from 'node:module'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { standardNodeModulesRoot } from '@harness-engineering-platform/hep-deploy/standard-dependencies'
+import { standardNodeModulesRoot } from '@harness-engineering-platform/hep-context/paths'
 
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const inside = (root: string, file: string) => { const path = relative(root, file); return path !== '..' && !path.startsWith('../') && !isAbsolute(path) }
@@ -121,7 +121,7 @@ export async function compileManagedAsset(input: { program: string; candidate: s
     declarations.set(declaration.file, hash(readFileSync(declaration.file)))
     const existing = standardImports.get(name)
     if (existing) return ts.resolveModuleName(name, join(dirname(existing.directory), '__harness_types__.mts'), options, host).resolvedModule
-    const directory = standardNodeModulesRoot(program, process.arch === 'arm64' ? 'arm64' : 'amd64'), packageFile = join(directory, pkg, 'package.json')
+    const directory = standardNodeModulesRoot(program), packageFile = join(directory, pkg, 'package.json')
     let actual: string | undefined
     try { actual = JSON.parse(readFileSync(packageFile, 'utf8')).version } catch {   }
     if (actual !== version) throw new AssetCompileError('dependency_pending', `标准 Runtime 编译资源 ${pkg} 需要精确版本 ${version}，实际 ${actual ?? '未准备'}；请执行 ${prepareCommand}`)

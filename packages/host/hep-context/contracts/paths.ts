@@ -92,6 +92,12 @@ export function workspaceLocalPath(dataRoot: string, ...parts: string[]): string
   return join(resolve(dataRoot), workspaceLocalRelativePath(...parts))
 }
 
+/** 业务编译和部署共用标准 Runtime 的依赖目录。 */
+export function standardNodeModulesRoot(programRoot: string, arch: 'amd64' | 'arm64' = process.arch === 'arm64' ? 'arm64' : 'amd64'): string {
+  const installed = join(programRoot, '.hep/toolchain/installed/standard-node/node_modules')
+  return existsSync(installed) ? installed : workspaceLocalPath(programRoot, 'deploy-platform-assets', arch, 'standard-node/node_modules')
+}
+
 export const localBusinessPaths = {
   machineState: 'credentials/agent-access/state.json',
   machineRecords: 'business-control/agent-access/records',
