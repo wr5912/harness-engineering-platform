@@ -219,17 +219,22 @@ export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceSc
   }
 }
 
-export function managementCwdCanWrite(assetRoot: string, cwd: string | undefined): boolean {
+type ManagementRepositoryBinding = { id?: unknown; workspace?: unknown }
+
+export function managementCwdCanWrite(assetRoot: string, cwd: string | undefined, repository?: ManagementRepositoryBinding): boolean {
   if (!cwd) return false
   const root = resolve(assetRoot)
   const split = splitWorkspaceForData(root)
   const current = split ? [split.manager, split.business] : [root, managerWorkspaceRoot(root), businessAgentsRoot(root)]
-  return current.includes(cwd) && isPhysicalDirectory(cwd)
+  if (!current.includes(cwd) || !isPhysicalDirectory(cwd)) return false
+  if (!split || !repository) return true
+  const target = repository.id === 'manager-workspace' ? split.manager : repository.id === 'business-agents' ? split.business : undefined
+  return target !== undefined && repository.workspace === target && isPhysicalDirectory(target)
 }
 
-export function requireWritableManagementCwd(assetRoot: string, cwd: string | undefined) {
-  if (!managementCwdCanWrite(assetRoot, cwd)) {
-    throw Object.assign(new Error('该工作目录下的管理会话仅供读取，请在当前管理工作区创建会话'), { code: 'forbidden' })
+export function requireWritableManagementCwd(assetRoot: string, cwd: string | undefined, repository?: ManagementRepositoryBinding) {
+  if (!managementCwdCanWrite(assetRoot, cwd, repository)) {
+    throw Object.assign(new Error('该会话的工作目录或目标仓库仅供读取，请在当前管理工作区创建会话'), { code: 'forbidden' })
   }
 }
 

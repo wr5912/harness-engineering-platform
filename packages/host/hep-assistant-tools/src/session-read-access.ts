@@ -5,7 +5,7 @@ import { managementCwdCanWrite, workspaceIdentity, workspaceOwnsManagementCwd } 
 import type { Peer } from './assistant-authority.ts'
 
 type Actor = { user: string; peer: Peer }
-type SessionIdentity = { actor_id?: string; workspace_id?: string }
+type SessionIdentity = { actor_id?: string; workspace_id?: string; repository?: { id?: unknown; workspace?: unknown } }
 type ObservedSession = { session: Session; state: SessionIdentity; observedEvents?: readonly SessionEvent[] }
 type Services = {
   identify(peer: Peer | undefined): Actor
@@ -48,7 +48,7 @@ export function createSessionReadAccess(root: string, services: Services) {
   function authorize(cwd: string | undefined, state: SessionIdentity, actor: Actor): ManagementSessionAccess | undefined {
     if (!belongsToWorkspace(cwd, state)) return
     const role = authenticatedPlatformRole(actor.peer)
-    if (state.actor_id === actor.user) return role !== 'member' && managementCwdCanWrite(root, cwd) ? 'owner' : 'history'
+    if (state.actor_id === actor.user) return role !== 'member' && managementCwdCanWrite(root, cwd, state.repository) ? 'owner' : 'history'
     if (role === 'superadmin') return 'review'
     if (role !== 'member' && !state.actor_id && services.canReadExistingManagementHistory?.(actor.peer) === true) return 'history'
   }

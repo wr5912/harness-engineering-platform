@@ -276,11 +276,12 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.deepEqual(audit.at(-1).detail.sessionIds, searchPriority)
 
   const sessionStatus = (peer, id) => domains.get('assistant')('status', { session_id: id }, AbortSignal.timeout(5000), peer)
-  async function savedSession(id, cwd, savedWorkspaceId) {
+  async function savedSession(id, cwd, savedWorkspaceId, repository) {
     const session = await createLiveSession(host, id, cwd)
     appendPluginRecord(session, 'plugin:harness-platform/assistant', {
       kind: 'actor-binding', owner_session_id: id, actor_id: 'author', ...(savedWorkspaceId && { workspace_id: savedWorkspaceId }),
     })
+    if (repository) appendPluginRecord(session, 'plugin:harness-platform/assistant', { kind: 'repository', repository })
     agents.set(id, { id, session })
     return { kind: 'session', sessionId: id }
   }
@@ -326,10 +327,26 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
     assert.deepEqual((await call(author.peer, 'list', {})).items.find(item => item.sessionId === sessionId), { sessionId, ...personal })
   })
 
+  await t.test('分离布局中的会话按当前目标仓库判定续作权限', async () => {
+    const manager = join(root, 'manager-workspace')
+    const business = join(manager, 'business-agents')
+    mkdirSync(business, { recursive: true })
+    mkdirSync(join(root, '.hep'))
+    writeFileSync(join(root, '.hep/sources.json'), JSON.stringify({ directory_layout_version: 3 }))
+    const old = await savedSession('legacy-data-target', manager, workspaceId, { id: 'data', workspace: legacyRoot })
+    const active = await savedSession('current-business-target', manager, workspaceId, { id: 'business-agents', workspace: business })
+    assert.deepEqual(await call(author.peer, 'events', { address: old }), { owner: old.sessionId })
+    assert.equal((await sessionStatus(author.peer, old.sessionId)).ok, true)
+    await assert.rejects(call(author.peer, 'prompt', { ...request, sessionId: old.sessionId }), /仅供读取/)
+    const reply = await domains.get('assistant')('context', { session_id: old.sessionId }, AbortSignal.timeout(5000), author.peer)
+    assert.equal(reply.error.code, 'forbidden')
+    assert.equal((await call(author.peer, 'prompt', { ...request, sessionId: active.sessionId })).accepted, true)
+  })
+
   author.lifetime.abort()
   await assert.rejects(call(author.peer, 'prompt', { ...request, requestId: 'browser-next' }))
   assert.throws(() => managementRequest(assetRoot, author.peer, () => assert.fail('撤销身份不进入业务请求处理')))
-  assert.equal(inputs.length, 2)
+  assert.equal(inputs.length, 3)
   await adapter.dispose()
   assert.equal(Object.hasOwn(host.sessionController, 'prompt'), false)
 })

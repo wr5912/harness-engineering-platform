@@ -134,7 +134,7 @@ class Assistant {
     const authorizeRecovery = async (id: string, writable: boolean) => {
       const { session, state } = await this.inspect(id, signal, true)
       this.requireSessionOwner(state, session.header.cwd)
-      if (writable) requireWritableManagementCwd(this.root, session.header.cwd)
+      if (writable) requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
     }
     const current = this.services.computeVariants ? this.services.computeVariants(peer, signal, authorizeRecovery) : createComputeVariants(this.root, {
       signal, authorizeRecovery, readRun: async id => {
@@ -358,7 +358,7 @@ class Assistant {
   private async bindNewSessionOwner(id: string, user: string) {
     await this.locked(id, async () => {
       const { session, state } = await this.inspect(id)
-      requireWritableManagementCwd(this.root, session.header.cwd)
+      requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
       if (state.actor_id && state.actor_id !== user || !this.sessionReader.belongsToWorkspace(session.header.cwd, state)) {
         throw Object.assign(new Error('该管理会话未授权给当前用户'), { code: 'forbidden' })
       }
@@ -438,7 +438,7 @@ class Assistant {
     return this.locked(`submission:${id}`, async () => {
       const { state, session } = await this.inspect(id, signal, true)
       this.requireSessionOwner(state, session.header.cwd)
-      requireWritableManagementCwd(this.root, session.header.cwd)
+      requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
       const repository = await this.ownedTaskRepository(id, session.header.cwd, body.repository_id, state.repository)
       const previous = submittedRequest(state, requestId)
       const requested = object(body.context ?? state.task_context)
@@ -531,7 +531,7 @@ class Assistant {
       return this.sessionStatus(id, body, session, state, observedEvents)
     }
     this.requireSessionOwner(state, session.header.cwd)
-    requireWritableManagementCwd(this.root, session.header.cwd)
+    requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
     switch (endpoint) {
       case 'context': return this.freezeSessionContext(id, body, state)
       case 'cancel': return this.cancelSession(id, state, observedEvents ?? session.snapshotEvents())
@@ -793,7 +793,7 @@ class Assistant {
   async withToolAuthorization<T>(id: string, signal: AbortSignal | undefined,
     run: (peer: Peer, signal: AbortSignal, state: AssistantState) => Promise<T>) {
     const { state, session } = await this.inspect(id, signal)
-    requireWritableManagementCwd(this.root, session.header.cwd)
+    requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
     return this.authority.runTool(id, state.task_context.context_id, state.actor_id, session.snapshotEvents(), () => {
       const { peer, signal: authorized } = this.authority.current()
       const active = signal ? AbortSignal.any([signal, authorized]) : authorized
@@ -816,7 +816,7 @@ class Assistant {
       if (request.sessionId) {
         const { state, session, observedEvents } = await this.inspect(request.sessionId, operationSignal, true)
         this.requireSessionOwner(state, session.header.cwd)
-        requireWritableManagementCwd(this.root, session.header.cwd)
+        requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
         if (method === 'cancel') {
           const events = observedEvents ?? session.snapshotEvents()
           operationSignal.throwIfAborted()
@@ -830,6 +830,7 @@ class Assistant {
         return this.locked(`submission:${sessionId}`, async () => {
           const { session, state } = await this.inspect(sessionId, operationSignal)
           this.requireSessionOwner(state, session.header.cwd)
+          requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
           let context = state.task_context
           if (!context.context_id && request.content?.length) {
             context = this.freezeTaskContext(state.context, state.repository)
