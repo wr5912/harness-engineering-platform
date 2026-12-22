@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import * as plugin from '@harness-engineering-platform/hep-delivery'
 
 test('delivery 装载、权限边界及卸载', async t => {
@@ -30,7 +31,8 @@ test('delivery 装载、权限边界及卸载', async t => {
   const response = await service.request('list', {}, signal, undefined)
   assert.equal(response.ok, false)
   assert.equal(response.error.code, 'forbidden')
-  const owner = { principal: { kind: 'owner' } }
+  const owner = { principal: { kind: 'owner' }, signal }
+  registerAuthenticatedUser(owner, () => 'platform-account:delivery-fixture', { platformRole: 'admin' })
   const listed = await routes.get('delivery')('list', {}, signal, owner)
   assert.equal(listed.ok, true)
   assert.match(listed.value.workspace_id, /^workspace-/)

@@ -26,6 +26,18 @@ const selection = z.object({
   { message: '导出来源必须是所选业务智能体或其固定算力变体', path: ['experiment_id'] })
 const identity = z.object({ job_id: z.string().uuid() }).strict()
 const listing = z.object({ limit: z.number().int().min(1).max(100).default(50) }).strict()
+
+function streamDeploymentArchive(path: string, size: number, signal: AbortSignal): Response {
+  signal.throwIfAborted()
+  const body = Readable.toWeb(createReadStream(path, { signal })) as ReadableStream
+  return new Response(body, { headers: {
+    'content-type': path.endsWith('.zip') ? 'application/zip' : 'application/octet-stream',
+    'content-disposition': `attachment; filename="${basename(path).replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
+    'content-length': String(size),
+    'cache-control': 'no-store',
+  } })
+}
+
 export interface DeploymentServices {
   seed(input: { agent_id: string; experiment_id: string }, signal: AbortSignal): Promise<{ seed: Record<string, any>; notices?: string[] }>
   notify?(): void
@@ -188,7 +200,7 @@ export function createDeployments(assetRoot: string, services: DeploymentService
       if (job.state !== 'completed' || !job.archive) throw new Error('安装包尚未完整生成，请核对导出状态')
       if (!job.archive.startsWith(join(root, job_id) + '/') || !existsSync(job.archive)) throw new Error('安装包文件不可用，请重新导出')
       const info = await stat(job.archive)
-      return new Response(Readable.toWeb(createReadStream(job.archive)) as ReadableStream, { headers: { 'content-type': job.archive.endsWith('.zip') ? 'application/zip' : 'application/octet-stream', 'content-disposition': `attachment; filename="${basename(job.archive).replace(/[^a-zA-Z0-9._-]/g, '_')}"`, 'content-length': String(info.size), 'cache-control': 'no-store' } })
+      return streamDeploymentArchive(job.archive, info.size, request.signal)
     } catch (error) { return Response.json({ error: error instanceof Error ? error.message : '安装包下载失败' }, { status: 409, headers: { 'cache-control': 'no-store' } }) }
   }
   return { handler, download, async dispose() {

@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, statSync, watch } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-client-connection'
+import { managementReadResource } from '@harness-engineering-platform/hep-context/platform-web'
 import { instanceStateRoot, localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot, workspaceConfigPath, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { gatewayProjectionPath } from '@harness-engineering-platform/hep-instances/route-projection'
@@ -261,7 +261,7 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
     notify, start, dispose, fetch,
     subscribe(listener: (event: PlatformInvalidation) => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     register(ctx: Context) {
-      ctx.connection.fetch.register({ path: '/api/harness-platform/events', methods: ['GET'], requestBody: 'buffered', fetch })
+      ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/harness-platform/events', resource: managementReadResource(fetch) }))
       ctx.effect(() => { start(); return dispose })
     },
   }

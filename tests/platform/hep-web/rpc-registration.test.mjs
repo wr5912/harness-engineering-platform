@@ -160,13 +160,13 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   assert.equal(envelope.result.value.agents[0].id, 'rpc-agent')
   // 读取失败也不得发布“数据已变化”，否则页面收到通知后会无限重读。
   const abort = new AbortController()
-  // 外壳夹具未挂载 WebApp 的共享 HTTP 载体，直接经过原生 Connection 的共享 Fetch 分发。
-  const shared = root.connection.createSharedFetchHandler('/api')
+  const eventsUrl = new URL(root.webServer.publicPath('/api/harness-platform/events'), root.webServer.getOrigin())
+  const readEvents = (peer, signal = t.signal) => root.webServer.readResource(new Request(eventsUrl, { signal }), peer)
   const member = root.connection.createPeer({ principal: { kind: 'hep-platform-member', subject: 'platform-account:member-fixture' } })
+  registerAuthenticatedUser(member, () => 'platform-account:member-fixture', { platformRole: 'member' })
   t.after(() => member.dispose())
-  assert.equal((await shared.fetch(new Request('http://fixture/api/harness-platform/events'), member)).status, 403)
-  const events = await shared.fetch(new Request('http://fixture/api/harness-platform/events',
-    { signal: AbortSignal.any([abort.signal, t.signal]) }), browser)
+  assert.equal((await readEvents(member)).status, 403)
+  const events = await readEvents(browser, AbortSignal.any([abort.signal, t.signal]))
   assert.equal(events.status, 200, await (events.status === 200 ? Promise.resolve('') : events.text()))
   assert.match(events.headers.get('content-type'), /^text\/event-stream/)
   const reader = events.body.getReader()
@@ -208,4 +208,5 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   await loaded.dispose()
   const removed = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: payload })
   assert.equal(removed.status, 404)
+  assert.equal((await readEvents(browser)).status, 404)
 })

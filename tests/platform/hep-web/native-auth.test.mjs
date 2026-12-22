@@ -10,6 +10,7 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { registerWebSourceAssets } from '../../../packages/host/hep-web/tests/web-test-source.mjs'
 import { authenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
+import { issuePlatformAccountCode, redeemPlatformAccountCode } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
@@ -267,13 +268,21 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
     const account = await request('/harness-platform/auth/current', envelope('auth/current'), session)
     assert.deepEqual((await account.json()).result.value, { username, role })
   }
-  const events = await fetch(base + '/api/harness-platform/events', { headers: { cookie } })
-  assert.equal(events.status, 200)
-  assert.match(events.headers.get('content-type'), /^text\/event-stream/)
-  const reader = events.body.getReader()
-  const initial = new TextDecoder().decode((await reader.read()).value)
-  assert.deepEqual(JSON.parse(initial.match(/^data: (.*)$/m)[1]).domains, ['catalog', 'agents', 'instances', 'mcp', 'assistant'])
-  await reader.cancel()
+  const memberPassword = 'Fixture member password'
+  const invitation = issuePlatformAccountCode(assetRoot, 'admin', 'member-test', 'invite')
+  redeemPlatformAccountCode(assetRoot, 'member-test', invitation.secret, memberPassword)
+  const memberLogin = await login(new URLSearchParams({ username: 'member-test', password: memberPassword }))
+  assert.equal(memberLogin.status, 303)
+  const memberCookie = memberLogin.headers.get('set-cookie').split(';')[0]
+  const eventsPath = '/api/harness-platform/events'
+  for (const path of [eventsPath, downloadPath, '/api/harness-platform/agent-deployments/download']) {
+    const reply = await fetch(base + path, { headers: { cookie: memberCookie } })
+    assert.equal(reply.status, 403, path)
+    await reply.body?.cancel()
+  }
+  const reviewerReport = await fetch(base + downloadPath, { headers: { cookie: reviewerCookie } })
+  assert.equal(reviewerReport.status, 200)
+  await reviewerReport.body.cancel()
   const init = await request(gateway, initialize, cookie)
   assert.equal(init.status, 200, await init.clone().text())
   assert.equal((await init.json()).result.protocolVersion, '2025-06-18')
@@ -286,6 +295,14 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   const call = await request(gateway, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: publishedTool, arguments: {} } }, cookie)
   const failed = await call.json()
   assert.ok(failed.error || failed.result?.isError)
+  const streamLifetime = new AbortController()
+  t.after(() => streamLifetime.abort())
+  const events = await fetch(base + eventsPath, { headers: { cookie }, signal: streamLifetime.signal })
+  assert.equal(events.status, 200)
+  assert.match(events.headers.get('content-type'), /^text\/event-stream/)
+  const reader = events.body.getReader()
+  const initial = new TextDecoder().decode((await reader.read()).value)
+  assert.deepEqual(JSON.parse(initial.match(/^data: (.*)$/m)[1]).domains, ['catalog', 'agents', 'instances', 'mcp', 'assistant'])
   const logout = await fetch(base + '/logout', { method: 'POST', headers: { cookie, origin }, redirect: 'manual' })
   assert.equal(logout.status, 303)
   assert.equal(logout.headers.get('location'), '/hep/login')
@@ -294,6 +311,9 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   assert.equal(authenticatedUser(admission.peer), undefined)
   assert.deepEqual(root.connection.admit({ headers: { host: new URL(base).host, cookie } }), { rejection: 401 })
   assert.equal((await fetch(base + downloadPath, { headers: { cookie } })).status, 401)
+  const streamDeadline = setTimeout(() => streamLifetime.abort(new Error('退出后已打开的平台事件流须结束')), 2000)
+  try { while (!(await reader.read()).done) { /* 等待退出前已发送的事件读完。 */ } }
+  finally { clearTimeout(streamDeadline); reader.releaseLock() }
   const second = await login('username=admin&password=admin123')
   const secondCookie = second.headers.get('set-cookie').split(';')[0]
   await loaded.dispose()

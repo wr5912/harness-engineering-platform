@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { managedRpc } from '@harness-engineering-platform/hep-business-control/managed-rpc'
 import type {} from '@harness-engineering-platform/hep-context'
 import type {} from '@harness-engineering-platform/hep-assets'
+import { managementReadResource } from '@harness-engineering-platform/hep-context/platform-web'
 import { failure } from '@harness-engineering-platform/hep-context/rpc-result'
 import type {} from '@harness-engineering-platform/hep-persistence-postgres'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
@@ -70,12 +71,11 @@ export function apply(ctx: Context) {
       return failure('run_read_failed', '无法读取最近 Run，请重试或查看评测数据状态。')
     }
   })
-  const registrationContext = ctx.extend({ webServer: ctx.webServer })
   const download = createRunDownloadHandler(assetRoot)
-  registrationContext.connection.fetch.register({
-    path: '/api/harness-platform/runs/download', methods: ['GET'], requestBody: 'buffered',
-    fetch: async request => isPrivateEvaluationWorkspace(assetRoot)
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/api/harness-platform/runs/download',
+    resource: managementReadResource(async request => isPrivateEvaluationWorkspace(assetRoot)
       ? Response.json({ error: { code: 'forbidden', message: privateEvaluationMessage } }, { status: 403, headers: { 'cache-control': 'no-store' } })
-      : download(request),
-  })
+      : download(request)),
+  }))
 }

@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
+import { managementReadResource } from '@harness-engineering-platform/hep-context/platform-web'
 import { platformGroupUrl } from '@harness-engineering-platform/hep-mcp/platform-links'
 import { managementService } from '@harness-engineering-platform/hep-business-control/managed-rpc'
 import { platformModelProjection } from '@harness-engineering-platform/hep-instances/model-projection'
@@ -18,9 +19,9 @@ export function apply(ctx: Context) {
   })
   ctx.effect(() => () => jobs.dispose())
   ctx.provide('platformDelivery', managementService(ctx, 'delivery', jobs.handler))
-  ctx.inject(['connection', 'webServer'], child => {
-    child.extend({ webServer: child.webServer }).connection.fetch.register({
-      path: '/api/harness-platform/agent-deployments/download', methods: ['GET'], requestBody: 'buffered', fetch: jobs.download,
-    })
+  ctx.inject(['webServer'], child => {
+    child.effect(() => child.webServer.register({
+      kind: 'exact', path: '/api/harness-platform/agent-deployments/download', resource: managementReadResource(jobs.download),
+    }))
   })
 }

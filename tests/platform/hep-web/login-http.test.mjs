@@ -128,6 +128,7 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
     login('alice-test', firstPassword), login('alice-test', firstPassword), login('bob-test', firstPassword),
   ])
   for (const signedIn of [alice, second, bob]) assert.equal(signedIn.status, 303)
+  const [alicePeer, secondPeer, bobPeer] = [alice, second, bob].map(session => admit(cookie(session)))
   assert.equal((await post(accountUrl, { action: 'issue', username: 'bob-test', purpose: 'reset' }, cookie(alice))).status, 403)
   assert.equal((await post(accountUrl, { action: 'issue', username: 'superadmin', purpose: 'reset' }, cookie(admin))).status, 403)
   for (const [actor, target] of [['alice-test', 'bob-test'], ['admin', 'superadmin']]) {
@@ -140,13 +141,16 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   assert.equal((await openAccount(cookie(alice))).status, 401)
   assert.equal((await openAccount(cookie(second))).status, 401)
   assert.equal((await openAccount(cookie(bob))).status, 200)
+  assert.deepEqual([alicePeer.signal.aborted, secondPeer.signal.aborted, bobPeer.signal.aborted], [true, true, false])
   assert.equal((await login('alice-test', firstPassword)).status, 401)
   const refreshed = await login('alice-test', changedPassword)
   assert.equal(refreshed.status, 303)
+  const refreshedPeer = admit(cookie(refreshed))
   const reset = await issue('alice-test', 'reset')
   assert.equal((await redeem('alice-test', reset, resetPassword)).status, 303)
   assert.equal((await redeem('alice-test', reset, resetPassword)).status, 400)
   assert.equal((await openAccount(cookie(refreshed))).status, 401)
+  assert.equal(refreshedPeer.signal.aborted, true)
   assert.equal((await login('alice-test', changedPassword)).status, 401)
   assert.equal((await login('alice-test', resetPassword)).status, 303)
   const recovered = 'Fixture recovered admin 6'
