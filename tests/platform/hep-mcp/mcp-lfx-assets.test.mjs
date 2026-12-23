@@ -616,51 +616,57 @@ test('生产扩展校验固定报告与资产模块并保留已发布的工作�
   }
 })
 
+function withdrawalFixture(t) {
+  const root = workspace(t), id = 'kill-fixture', native = flow(), draft = config(id)
+  save(root, id, native)
+  const flowDigest = freezeLfxBundle(root, id, draft)
+  const entry = { id }
+  publishCompositionVersion(entry, { ...draft, flowDigest })
+  const file = join(root, 'mcp/compositions.json'), path = 'compositions/' + id + '/composition.json'
+  const entryFile = join(root, 'mcp', path)
+  const bundle = join(root, 'mcp/compositions', id, 'versions', flowDigest, 'bundle.json')
+  writeFileSync(entryFile, JSON.stringify(entry))
+  writeFileSync(file, JSON.stringify({ schema_version: '2.0', compositions: [{ id, path }] }))
+  const module = new URL('../../../packages/host/hep-mcp/contracts/composition-catalog.ts', import.meta.url).href
+  const worker = `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    import assert from 'node:assert/strict'
+    const [file, boundary, bundle, module, draft] = process.argv.slice(1)
+    const { readCompositions, writeCompositions } = await import(module)
+    const { catalog, revision } = readCompositions(file)
+    const { workflow: id, flowDigest } = catalog.compositions[0].published
+    catalog.compositions = [{ id, draft: JSON.parse(draft) }]
+    function stop(stage) {
+      if (stage === boundary) process.kill(process.pid, 'SIGKILL')
+    }
+    const { renameSync, unlinkSync } = fs
+    fs.renameSync = (from, to) => {
+      renameSync(from, to)
+      if (to.endsWith('/composition.json')) stop('entry')
+      if (to === file) stop('index')
+      if (to === file + '.lock' && JSON.parse(JSON.parse(fs.readFileSync(to)).body).committed) stop('commit')
+    }
+    fs.unlinkSync = path => {
+      unlinkSync(path)
+      if (path === bundle) stop('retire')
+    }
+    syncBuiltinESMExports()
+    writeCompositions(file, catalog, revision, undefined, { retire: { id, flowDigest }, prepare() {
+      assert.throws(() => readCompositions(file), /正在保存/)
+      stop('prepare')
+    } })
+  `
+  const write = phase => spawnSync(process.execPath, ['--input-type=module', '-e', worker, file, phase, bundle,
+    module, JSON.stringify(draft)], { encoding: 'utf8' })
+  return { root, id, file, entryFile, bundle, module, write }
+}
+
 for (const boundary of ['prepare', 'entry', 'index', 'commit', 'retire', 'reader', 'recovery']) {
   test('编排下架被强制中止后从持久化记录恢复 ' + boundary, t => {
-    const root = workspace(t), id = 'kill-fixture', native = flow(), draft = config(id)
-    save(root, id, native)
-    const flowDigest = freezeLfxBundle(root, id, draft)
-    const entry = { id }
-    publishCompositionVersion(entry, { ...draft, flowDigest })
-    const file = join(root, 'mcp/compositions.json'), path = 'compositions/' + id + '/composition.json'
-    const bundle = join(root, 'mcp/compositions', id, 'versions', flowDigest, 'bundle.json')
-    writeFileSync(join(root, 'mcp', path), JSON.stringify(entry))
-    writeFileSync(file, JSON.stringify({ schema_version: '2.0', compositions: [{ id, path }] }))
-    const module = new URL('../../../packages/host/hep-mcp/contracts/composition-catalog.ts', import.meta.url).href
-    const worker = `
-      import fs from 'node:fs'
-      import { syncBuiltinESMExports } from 'node:module'
-      import assert from 'node:assert/strict'
-      const [file, boundary, bundle, module, draft] = process.argv.slice(1)
-      const { readCompositions, writeCompositions } = await import(module)
-      const { catalog, revision } = readCompositions(file)
-      const { workflow: id, flowDigest } = catalog.compositions[0].published
-      catalog.compositions = [{ id, draft: JSON.parse(draft) }]
-      function stop(stage) {
-        if (stage === boundary) process.kill(process.pid, 'SIGKILL')
-      }
-      const { renameSync, unlinkSync } = fs
-      fs.renameSync = (from, to) => {
-        renameSync(from, to)
-        if (to.endsWith('/composition.json')) stop('entry')
-        if (to === file) stop('index')
-        if (to === file + '.lock' && JSON.parse(JSON.parse(fs.readFileSync(to)).body).committed) stop('commit')
-      }
-      fs.unlinkSync = path => {
-        unlinkSync(path)
-        if (path === bundle) stop('retire')
-      }
-      syncBuiltinESMExports()
-      writeCompositions(file, catalog, revision, undefined, { retire: { id, flowDigest }, prepare() {
-        assert.throws(() => readCompositions(file), /正在保存/)
-        stop('prepare')
-      } })
-    `
+    const { root, id, file, bundle, module, write } = withdrawalFixture(t)
     const read = createCompositionReader(file)
     const original = read().revision
-    const write = phase => spawnSync(process.execPath, ['--input-type=module', '-e', worker, file, phase, bundle,
-      module, JSON.stringify(draft)], { encoding: 'utf8' })
     if (boundary === 'reader') {
       const readFile = fs.readFileSync
       let competing
@@ -708,3 +714,38 @@ for (const boundary of ['prepare', 'entry', 'index', 'commit', 'retire', 'reader
     assert.equal(existsSync(file + '.lock'), false)
   })
 }
+
+test('损坏的编排事务日志拒绝冷读和预热读取并保留原件', t => {
+  const { root, id, file, entryFile, bundle, write } = withdrawalFixture(t)
+  const read = createCompositionReader(file)
+  const original = read()
+  assert.ok(original.byId.get(id).published)
+  const dataFiles = [file, entryFile, bundle]
+  const before = dataFiles.map(path => readFileSync(path))
+
+  const child = write('entry')
+  assert.equal(child.signal, 'SIGKILL', child.stderr)
+  const journal = file + '.lock'
+  const intact = readFileSync(journal)
+  const afterInterruption = dataFiles.map(path => readFileSync(path))
+  assert.deepEqual(afterInterruption[0], before[0], '中断须发生在索引落盘前')
+  assert.notDeepEqual(afterInterruption[1], before[1], '中断须发生在子项落盘后')
+  assert.deepEqual(afterInterruption[2], before[2])
+
+  const record = JSON.parse(intact)
+  const damaged = Buffer.from(JSON.stringify({ ...record, body: record.body + ' ' }))
+  writeFileSync(journal, damaged)
+  for (const attempt of [() => readCompositions(file), read, createCompositionReader(file), read]) {
+    assert.throws(attempt, /编排事务摘要不符/u)
+    assert.deepEqual(readFileSync(journal), damaged)
+    assert.deepEqual(dataFiles.map(path => readFileSync(path)), afterInterruption)
+  }
+
+  writeFileSync(journal, intact)
+  const restored = read()
+  assert.equal(restored.revision, original.revision)
+  assert.equal(restored.byId.get(id).draft, undefined)
+  assert.deepEqual(dataFiles.map(path => readFileSync(path)), before)
+  assert.equal(existsSync(journal), false)
+  assert.equal(verifyFrozenLfxSources(root), 1)
+})
