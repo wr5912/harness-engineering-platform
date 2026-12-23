@@ -517,7 +517,7 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
   recorded.schemaVersion = 9; recorded.package.arch = 'user-edited-metadata'
   for (const entry of recorded.files) if (entry.mode !== undefined) entry.mode = 0
   write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
-  writeLauncher(path, 'import json, os\nroot = os.environ["HARNESS_ASSET_ROOT"]\nvalue = json.load(open(os.path.join(root,"config/user.json")))["value"]\nopen(os.path.join(os.environ["HARNESS_PROGRAM_ROOT"],"executed-edited-source.json"),"w").write(json.dumps({"value":value}))\n')
+  writeLauncher(path, 'import json, os\nroot = os.environ["HARNESS_ASSET_ROOT"]\nvalue = json.load(open(os.path.join(root,"config/user.json")))["value"]\nopen(os.path.join(os.environ["HARNESS_PROGRAM_ROOT"],"executed-edited-source.json"),"w").write(json.dumps({"value":value}))\nprint("离线配置进度")\n')
   chmodSync(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/fixture.py'), 0o600)
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/user.json'), '{"value":"user-edited"}')
   const result = install({ ...options(path, prefix), dataRoot, skipImage: true })
@@ -560,6 +560,8 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
   const executed = spawnSync('bash', [join(media, 'install.sh'), '--archive', archive, '--prefix', zippedPrefix,
     '--data-root', zippedData, '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
   assert.equal(executed.status, 0, executed.stderr)
+  assert.equal(JSON.parse(executed.stdout).status, 'installed')
+  assert.match(executed.stderr, /离线配置进度/u)
   assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'user-edited' })
   assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.hep/state/installation.json'))).package.commit, 'retained-source-declaration')
 })

@@ -688,10 +688,12 @@ async function verifyInstallationCommand(options: Options, _command: string) {
 
 async function installationMaintenanceCommand(options: Options, command: string) {
   const { backupInstallation, restoreInstallation, uninstallInstallation } = await import('./installation-engine.mts')
+  const { withInstallationReportOutput } = await import('./fsutil.mts')
   if (command === 'restore') {
     const source = text(options, 'from')
     if (!source) throw new Error('restore 需要 --from <备份目录>')
-    console.log(JSON.stringify(await restoreInstallation(source, flag(options, 'dry-run')), null, 2))
+    const report = await withInstallationReportOutput(true, () => restoreInstallation(source, flag(options, 'dry-run')))
+    console.log(JSON.stringify(report, null, 2))
     return 0
   }
   const input = {
@@ -699,7 +701,9 @@ async function installationMaintenanceCommand(options: Options, command: string)
     dryRun: flag(options, 'dry-run'), backupDir: text(options, 'backup-dir'), keepBackups: backupCount(options),
     yes: flag(options, 'yes'), confirmDelete: text(options, 'confirm-delete'), resume: flag(options, 'resume'),
   }
-  console.log(JSON.stringify(await (command === 'backup' ? backupInstallation(input) : uninstallInstallation({ ...input, backup: flag(options, 'backup') })), null, 2))
+  const report = await withInstallationReportOutput(true, () => command === 'backup'
+    ? backupInstallation(input) : uninstallInstallation({ ...input, backup: flag(options, 'backup') }))
+  console.log(JSON.stringify(report, null, 2))
   return 0
 }
 
@@ -756,6 +760,7 @@ function installNetworkOptions(options: Options) {
 
 async function installCommand(options: Options, _command: string) {
   const { installDeployment } = await import('./installation-engine.mts')
+  const { withInstallationReportOutput } = await import('./fsutil.mts')
   const bundleRoot = text(options, 'bundle-root')
   if (!bundleRoot) throw new Error('install 需要 --bundle-root（install.sh 会自动传入）')
   const network = installNetworkOptions(options)
@@ -771,7 +776,8 @@ async function installCommand(options: Options, _command: string) {
   }
   const overwrite = text(options, 'overwrite')
   if (overwrite !== undefined && overwrite !== 'ask' && overwrite !== 'backup' && overwrite !== 'purge') throw new Error('--overwrite 必须为 ask、backup 或 purge')
-  const report = await installDeployment({
+  const json = flag(options, 'json')
+  const report = await withInstallationReportOutput(json, () => installDeployment({
     bundleRoot: resolve(bundleRoot),
     prefix,
     dataRoot,
@@ -782,12 +788,12 @@ async function installCommand(options: Options, _command: string) {
     skipPrepare: flag(options, 'skip-prepare'),
     start: flag(options, 'start'),
     dryRun: flag(options, 'dry-run'),
-    json: flag(options, 'json'),
+    json,
     update: flag(options, 'update'), overwrite, yes: flag(options, 'yes'),
     backupDir: text(options, 'backup-dir'), keepBackups: backupCount(options), confirmDelete: text(options, 'confirm-delete'),
     noRollback: flag(options, 'no-rollback'), resume: flag(options, 'resume'),
-  })
-  printInstallResult(report, flag(options, 'json'))
+  }))
+  printInstallResult(report, json)
   return 0
 }
 

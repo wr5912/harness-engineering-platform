@@ -21,7 +21,7 @@ import { installationReplacement, prepareInstallationReplacement } from './insta
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 import { contract, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { installationDiskBudget, verifyInstallationManagerMount } from './installation-preflight.mts'
-import { installationStdio, withInstallationChildLeases } from './fsutil.mts'
+import { installationProgressStdio, installationStdio, withInstallationChildLeases } from './fsutil.mts'
 import { sha256File } from './manifest.mts'
 import { describeBundleTransaction, readBundleTransaction, sameDirectory, saveBundleTransaction, stampDirectory, type BundleUpdateTransaction } from './bundle-update-transaction.mts'
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
@@ -168,7 +168,7 @@ type BundleUpdatePlan = Awaited<ReturnType<typeof inspectBundleUpdate>>
 
 function lifecycleCommand(where: InstallationLocation, args: string[]) {
   const result = spawnSync(join(where.prefix, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, {
-    cwd: where.prefix, stdio: installationStdio(['inherit', 'inherit', 'inherit']), env: installationEnvironment(where),
+    cwd: where.prefix, stdio: installationStdio(installationProgressStdio()), env: installationEnvironment(where),
   })
   if (result.error || result.status !== 0) throw new Error(`平台 ${args[0]} 失败（退出码 ${result.status}）`)
 }

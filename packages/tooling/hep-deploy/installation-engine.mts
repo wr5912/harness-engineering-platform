@@ -8,7 +8,7 @@ import { inspectBundle, install, type InstallOptions, type InstallReport } from 
 import { updateBundle } from './bundle-update.mts'
 import { readUpdateActivity } from './update.mts'
 import { readManifest, sha256File } from './manifest.mts'
-import { safeRelative } from './fsutil.mts'
+import { installationProgressOutput, safeRelative } from './fsutil.mts'
 import { archiveDirectory, backupCapacity, containedBy, installedLocation, repositoryState, restoreDirectories, verifiedArchive, verifiedRootArchives, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
 import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, verifyDockerEmpty, type DockerState } from './installation-docker.mts'
 import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostState } from './installation-host.mts'
@@ -118,7 +118,7 @@ function confirmNonInteractive(input: MaintenanceOptions, selected: 'ask' | 'bac
 async function chooseMode(input: MaintenanceOptions, selected: 'ask' | 'backup' | 'purge', preview: ReturnType<typeof plan>) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return confirmNonInteractive(input, selected, preview)
   if (selected === 'backup' && input.yes) return selected
-  const shell = createInterface({ input: process.stdin, output: process.stdout })
+  const shell = createInterface({ input: process.stdin, output: installationProgressOutput() })
   try {
     console.error(JSON.stringify(preview, null, 2))
     const mode = selected === 'ask' ? ({ '1': 'backup', '2': 'purge' } as const)[(await shell.question('1. 备份后清除  2. 直接清除  3. 取消\n选择 ')).trim() as '1' | '2'] : selected

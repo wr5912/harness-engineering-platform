@@ -6,7 +6,7 @@ import { ensurePublicationParent, withPublicationScratch } from '../../host/hep-
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { copyTree, installationStdio, run, safeRelative } from './fsutil.mts'
+import { copyTree, installationProgressStdio, installationStdio, run, safeRelative } from './fsutil.mts'
 import { readManifest } from './manifest.mts'
 import { rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
@@ -180,7 +180,7 @@ function ensureInstallDocker(bundleRoot: string, deployPath: string) {
   const resources = join(bundleRoot, bundlePaths.hostResources)
   if ((!dockerAvailable() || !composeAvailable) && existsSync(resources)) {
     console.error('install: 正在使用随包资源准备 Docker 与 Compose')
-    const result = spawnSync('bash', [bootstrap, resources], { stdio: installationStdio(['inherit', 'inherit', 'inherit']) })
+    const result = spawnSync('bash', [bootstrap, resources], { stdio: installationStdio(installationProgressStdio()) })
     if (result.status !== 0) throw Error(`Docker 离线准备失败（退出码 ${result.status}），请核对包内 host-resources 和目标系统`)
   }
   if (!dockerAvailable()) throw Error('Docker 不可用。请启动 Docker 后重试，或显式使用 --skip-image')
@@ -455,7 +455,7 @@ function prepareInstalledPlatform({ options, report, workspace }: InstallContext
     const prepared = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
       cwd: prefix,
       env,
-      stdio: installationStdio(['inherit', 'inherit', 'inherit']),
+      stdio: installationStdio(installationProgressStdio()),
     })
     if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
     report.prepare = 'ok'
@@ -496,9 +496,10 @@ function startInstalledPlatform({ options, report }: InstallContext, env: NodeJS
       throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
     }
   }
-  const started = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio: 'inherit' })
+  const stdio = installationProgressStdio()
+  const started = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio })
   if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform start`)
-  const autostart = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
+  const autostart = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio })
   if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform autostart enable`)
   report.autostart = 'enabled'
 }

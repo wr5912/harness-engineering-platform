@@ -6,15 +6,28 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createWorkspaceOperation, sameDirectoryMount } from '../../host/hep-context/contracts/paths.ts'
 
-const installationLeases = new AsyncLocalStorage<number[]>()
+const installationChildContext = new AsyncLocalStorage<{ leases?: number[]; jsonOutput?: boolean }>()
 
 export function withInstallationChildLeases<T>(fds: number[], work: () => T) {
-  return installationLeases.run(fds, work)
+  return installationChildContext.run({ ...installationChildContext.getStore(), leases: fds }, work)
+}
+
+export function withInstallationReportOutput<T>(jsonOutput: boolean, work: () => T) {
+  return installationChildContext.run({ ...installationChildContext.getStore(), jsonOutput }, work)
+}
+
+/** 结构化安装回执独占标准输出，交互和子进程进度走标准错误。 */
+export function installationProgressOutput() {
+  return installationChildContext.getStore()?.jsonOutput ? process.stderr : process.stdout
+}
+
+export function installationProgressStdio(): ['inherit', number, 'inherit'] {
+  return ['inherit', installationProgressOutput().fd, 'inherit']
 }
 
 /** 安装主进程退出后，正在改动现场的子命令继续持有同一把锁。 */
 export function installationStdio(stdio: ('inherit' | 'ignore' | 'pipe' | number)[] = ['pipe', 'pipe', 'pipe']) {
-  return [...stdio, ...(installationLeases.getStore() ?? [])]
+  return [...stdio, ...(installationChildContext.getStore()?.leases ?? [])]
 }
 
 export function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): string {
