@@ -88,7 +88,7 @@ const configIndex = args.indexOf('-f');
 const action = configIndex < 0 ? null : args[configIndex + 2];
 fs.appendFileSync(settings.trace, JSON.stringify(args) + '\n');
 if (args[0] === 'ps') {
-  if (fs.existsSync(settings.runningPort)) console.log('fixture-container');
+  if (fs.existsSync(settings.runningPort)) console.log(args.includes('label=com.docker.compose.service=dsh') ? 'c'.repeat(64) : 'fixture-container');
 } else if (args[0] === 'image' && args[1] === 'inspect') {
   if (args[3] === '{{json .Config.Volumes}}') {
     assert.equal(args[4], settings.image);
@@ -99,7 +99,11 @@ if (args[0] === 'ps') {
 } else if (args[0] === 'run') {
   console.log(settings.version);
 } else if (args[0] === 'inspect') {
-  console.log(args[2] === '{{.Image}}' ? settings.image : settings.owner);
+  if (args[2] === '{{json .State.Health}}') {
+    assert.equal(args[3], 'c'.repeat(64));
+    const detail = fs.existsSync(settings.failStart) ? fs.readFileSync(settings.failStart, 'utf8') : '';
+    console.log(JSON.stringify({ Log: [{ ExitCode: 1, Output: detail }] }));
+  } else console.log(args[2] === '{{.Image}}' ? settings.image : settings.owner);
 } else if (action === 'up') {
   const service = JSON.parse(fs.readFileSync(args[configIndex + 1], 'utf8')).services.dsh;
   const controlled = service.command?.[0] === '/opt/harness-sdk/options.json';
@@ -337,10 +341,11 @@ test('独立 Web 替换前拒绝无法落盘的 Harness 路径', t => {
 test('独立 Web 替换失败不发布未就绪的地址，仍可查询并重新启动', t => {
   const f = fixture(t), previousDeployment = readFileSync(f.deployment, 'utf8')
   assert.equal(ok(f.invoke('url')), 'http://localhost:18533/assistant/')
-  writeFileSync(f.failStart, '')
+  writeFileSync(f.failStart, '独立 Web 未就绪：远端未响应 WebSocket 升级\n')
   const failed = f.invoke('up', '--replace', '--port', '18534')
   assert.equal(failed.status, 37, failed.stderr)
   assert.match(failed.stderr, /模拟 Compose 启动失败/)
+  assert.match(failed.stderr, /独立 Web 未就绪：远端未响应 WebSocket 升级/)
   assert.doesNotMatch(failed.stdout, /18534/)
   assert.equal(readFileSync(f.deployment, 'utf8'), previousDeployment)
   assert.equal(readFileSync(f.runningPort, 'utf8'), '18533')

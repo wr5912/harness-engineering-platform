@@ -76,7 +76,9 @@ test('新 HOME 原生初始化一次，冻结业务配置保留，模型与 MCP 
   assert.equal(connection.name, '@deepseek-ai/dsh-client-connection')
   assert.equal(realpathSync(join(f.home, 'standalone/connection/client.browser.js')), join(dirname(f.installAnchor), 'node_modules/@deepseek-ai/dsh-client-connection/client.browser.js'))
   const schema = FAILSAFE_SCHEMA.extend([new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: expression => expression })])
-  const web = load(runtime, { schema }).flatMap(row => row.insert ?? []).find(row => row.id === 'web-runtime')
+  const runtimeRows = load(runtime, { schema })
+  assert.equal(runtimeRows.findLast(row => row.id === 'hmr').disabled, 'true')
+  const web = runtimeRows.flatMap(row => row.insert ?? []).find(row => row.id === 'web-runtime')
   assert.deepEqual(web.inject, ['webStartup'])
   assert.equal(web.config.publicUrl, 'ctx.webStartup.publicUrl')
   const changed = { ...first, mcp: { ...first.mcp, sharedToken: 'b'.repeat(64) } }
@@ -85,6 +87,7 @@ test('新 HOME 原生初始化一次，冻结业务配置保留，模型与 MCP 
   writeFileSync(join(f.root, 'assets/managed/agent.patch.yml'), '- insert:\n    - id: changed-business-ui\n      name: /opt/dsh-managed/changed-ui.mjs\n')
   assert.equal(initializeStandalone(f).initialized, false)
   const restarted = readFileSync(join(f.home, 'standalone/runtime.patch.yml'), 'utf8')
+  assert.equal(load(restarted, { schema }).findLast(row => row.id === 'hmr').disabled, 'true')
   assert.match(restarted, /changed-business-ui/)
   assert.doesNotMatch(restarted, /business-tools/)
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, 'b'.repeat(64))

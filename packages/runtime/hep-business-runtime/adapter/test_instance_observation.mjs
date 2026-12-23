@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
+import { execFile, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { promisify } from 'node:util'
 import { instanceLoadIsReady, instanceWebResponds } from './instance-healthcheck.mts'
+import { standaloneCompose } from './standalone-compose.mts'
 import { verifyActivatedEntries } from './standalone/plugin-observation.mts'
 import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '@harness-engineering-platform/hep-business-control/contract'
 
@@ -114,6 +117,44 @@ test('普通首页与受保护首页各按 HTTP 合同判断，错误地址不�
     }
   } finally { await new Promise(resolve => server.close(resolve)) }
   assert.equal(await instanceWebResponds(port, '/business', boundary), false)
+})
+
+test('独立 Web 健康检查同时核对浏览器首页和原生 WebSocket 握手', async () => {
+  const requests = []
+  let upgrade = 'closed'
+  const server = createServer((request, response) => {
+    requests.push({ path: request.url, host: request.headers.host })
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end('<html></html>')
+  })
+  server.on('upgrade', (request, socket, head) => {
+    requests.push({ path: request.url, host: request.headers.host, origin: request.headers.origin, applicationBytes: head.length })
+    if (upgrade === 'closed') return socket.destroy()
+    const accept = upgrade === 'invalid' ? 'invalid'
+      : createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  const host = 'agent.example.invalid', authority = host + ':' + port
+  const compose = standaloneCompose({ root: '/fixture', harness: '/fixture/harness', project: 'fixture', image: 'fixture',
+    uid: 1000, gid: 1000, owner: 'fixture', writable: false, profile: 'web', host, port })
+  const [command, executable, flag, probe, ...args] = compose.services.dsh.healthcheck.test
+  assert.deepEqual([command, executable, flag], ['CMD', 'node', '-e'])
+  const mockBridge = "require('node:os').networkInterfaces = () => ({ bridge: [{ family: 'IPv4', internal: false, address: '127.0.0.1' }] })\n"
+  const execute = promisify(execFile)
+  const run = () => execute(process.execPath, [flag, mockBridge + probe, ...args], { timeout: 5000 })
+  try {
+    await assert.rejects(run(), { code: 1, stderr: /\/assistant\/api\/remote\.mux.*socket hang up/u })
+    upgrade = 'invalid'
+    await assert.rejects(run(), { code: 1, stderr: /WebSocket 101 握手响应无效/u })
+    upgrade = 'valid'
+    await run()
+    assert.deepEqual(requests, Array.from({ length: 3 }, () => [
+      { path: '/assistant/', host: authority },
+      { path: '/assistant/api/remote.mux', host: authority, origin: 'http://' + authority, applicationBytes: 0 },
+    ]).flat())
+  } finally { await new Promise(resolve => server.close(resolve)) }
 })
 
 test('实例未就绪、回执属于前一次启动或进程不存在时均拒绝', () => {

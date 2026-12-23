@@ -20,7 +20,7 @@ import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
 import { initializeWorkspace } from './instance-workspace.mts'
-import { compose, execute, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
+import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
 import { taskTemporaryEnvironment } from './instance-compose.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
 import { verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
@@ -386,9 +386,28 @@ function pluginCheckArgs(launch: Launch, method: 'inspectStandalonePluginRelease
   return ['--input-type=module', '-e', script, entry, method, JSON.stringify(value)]
 }
 
+function webStartupHealthMessage(launch: Launch): string | undefined {
+  try {
+    const id = docker(launch, ['ps', '-aq', '--filter', 'label=com.docker.compose.project=' + launch.project,
+      '--filter', 'label=com.docker.compose.service=dsh', '--filter', 'label=io.hep.standalone=' + launch.owner]).stdout.trim()
+    if (!/^[a-f0-9]{12,64}$/.test(id)) return
+    const health: { Log?: { ExitCode?: number; Output?: string }[] } | null = JSON.parse(
+      docker(launch, ['inspect', '--format', '{{json .State.Health}}', id]).stdout)
+    const entry = health?.Log?.at(-1)
+    if (entry?.ExitCode && entry.Output?.startsWith('独立 Web 未就绪：')) return redactText(entry.Output.trim().slice(0, 500))
+  } catch { /* 容器尚未创建或已退出，保留 Compose 返回的错误。 */ }
+}
+
 function startWebProfile(launch: Launch, replace = false) {
   const descriptor = target(launch)
-  startWeb(descriptor, { replace, wait: true, standalone: true })
+  try { startWeb(descriptor, { replace, wait: true, standalone: true }) }
+  catch (error) {
+    if (error instanceof ExecutionError) {
+      const detail = webStartupHealthMessage(launch)
+      if (detail) error.message += '\n' + detail
+    }
+    throw error
+  }
   if (launch.pluginProfile) compose(descriptor, ['exec', '-T', 'dsh', 'node',
     ...pluginCheckArgs(launch, 'waitForStandalonePluginRelease', launch.pluginProfile)], { timeout: 40_000 })
 }

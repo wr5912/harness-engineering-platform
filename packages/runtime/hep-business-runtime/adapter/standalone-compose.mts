@@ -1,7 +1,7 @@
 import { basename, join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
-import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck, runtimeComposeService, sdkLaunch,
+import { harnessWorkspacePath, projectWorkspacePath, runtimeComposeService, sdkLaunch,
   taskTemporaryEnvironment, webLaunch } from './instance-compose.mts'
 import type { NativeStandalonePaths } from './standalone/source.mts'
 import type { projectSdkControl } from './sdk-control-profile.mts'
@@ -18,6 +18,58 @@ export function standaloneBootstrap({ runtimeAdapterPath }: StandaloneLaunch) {
 export const standaloneHome = '/var/lib/dsh'
 const homeState = standaloneHome + '/standalone'
 const environmentLoader = standaloneRuntime + '/runtime-environment.mts'
+
+const standaloneWebReadiness = `
+const { createHash, randomBytes } = require('node:crypto')
+const { get } = require('node:http')
+const { networkInterfaces } = require('node:os')
+const [port, address] = process.argv.slice(1)
+const browser = new URL(address)
+const hostname = Object.values(networkInterfaces()).flat().find(entry => entry.family === 'IPv4' && !entry.internal)?.address
+const signal = AbortSignal.timeout(2500)
+
+function readResponse(path, headers) {
+  return new Promise((resolve, reject) => {
+    const fail = error => reject(new Error(path + '：' + (signal.aborted ? '探测超时' : error.message)))
+    const request = get({ hostname, port, path, signal, agent: false, headers: { Host: browser.host, ...headers } })
+    request.once('response', response => {
+      response.once('end', () => resolve({ response, upgraded: false }))
+      response.once('error', fail)
+      response.resume()
+    })
+    request.once('upgrade', (response, socket) => {
+      resolve({ response, upgraded: true })
+      socket.destroy()
+    })
+    request.once('error', fail)
+  })
+}
+
+async function check() {
+  if (!hostname) throw new Error('Docker 网桥上未找到 IPv4 地址')
+  const { response: page } = await readResponse(browser.pathname, { Accept: 'text/html' })
+  if (page.statusCode !== 200) throw new Error(browser.pathname + ' 返回 HTTP ' + page.statusCode + '，期望 200')
+  const mediaType = String(page.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase()
+  if (mediaType !== 'text/html') throw new Error(browser.pathname + ' 未返回 HTML')
+
+  const path = new URL('api/remote.mux', browser).pathname
+  const key = randomBytes(16).toString('base64')
+  const { response, upgraded } = await readResponse(path, {
+    Origin: browser.origin, Connection: 'Upgrade', Upgrade: 'websocket',
+    'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': key,
+  })
+  if (response.statusCode !== 101) throw new Error(path + ' WebSocket 握手返回 HTTP ' + response.statusCode + '，期望 101')
+  const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+  const connection = String(response.headers.connection || '').toLowerCase().split(',').map(token => token.trim())
+  if (!upgraded || !connection.includes('upgrade') || response.headers.upgrade?.toLowerCase() !== 'websocket'
+    || response.headers['sec-websocket-accept'] !== accept) throw new Error(path + ' WebSocket 101 握手响应无效')
+}
+
+check().catch(error => {
+  console.error('独立 Web 未就绪：' + error.message)
+  process.exitCode = 1
+})
+`
 
 export interface StandaloneLaunch {
   root: string
@@ -188,8 +240,12 @@ export function standaloneCompose(options: StandaloneLaunch, controlled?: Contro
             : { HEP_RUNTIME_BIND_BRIDGE: '1' }) },
         env_file: [{ path: escape(join(root, 'config/deployment.env')), required: true }, { path: escape(join(root, '.env')), required: false }],
         depends_on: { 'home-init': { condition: 'service_completed_successfully' } },
-        ...(!sdk ? { restart: 'unless-stopped', ports: [webPortMapping(webUrl, port)],
-          healthcheck: runtimeComposeHealthcheck(port, '/assistant/', { interval: '2s', timeout: '3s', start_period: '180s', retries: 30 }, { host: 'bridge-ipv4' }) } : {}),
+        ...(webUrl ? {
+          restart: 'unless-stopped',
+          ports: [webPortMapping(webUrl, port)],
+          healthcheck: { test: ['CMD', 'node', '-e', standaloneWebReadiness, String(port), webUrl.href],
+            interval: '2s', timeout: '3s', start_period: '180s', retries: 30 },
+        } : {}),
         extra_hosts: ['host.docker.internal:host-gateway'],
       },
     },
