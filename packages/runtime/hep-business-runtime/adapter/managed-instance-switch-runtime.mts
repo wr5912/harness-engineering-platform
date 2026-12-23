@@ -168,13 +168,18 @@ function matchingAssetReceipt(receipt: Json | undefined, expected: AssetIdentity
   if (receipt.ok === true && receipt.source_id === expected.source_id && receipt.digest === expected.digest && receipt.preset_id === expected.preset_id) return receipt
 }
 
-export async function readAssetReceipt(containerId: string, expected: AssetIdentity, signal: AbortSignal) {
+export async function readAssetReceipt(container: Pick<Generation, 'id' | 'startedAt'>, expected: AssetIdentity, signal: AbortSignal) {
   for (let index = 0; index < 40; index++) {
     let receipt: Json | undefined
-    try { receipt = JSON.parse(await docker(['exec', containerId, 'cat', '/tmp/hep-asset-load.json'], signal, 2_000)) }
+    try { receipt = JSON.parse(await docker(['exec', container.id, 'cat', '/tmp/hep-asset-load.json'], signal, 2_000)) }
     catch { signal.throwIfAborted() }
     const confirmed = matchingAssetReceipt(receipt, expected)
-    if (confirmed) return confirmed
+    if (confirmed) {
+      if (typeof confirmed.loaded_at !== 'string' || !(Date.parse(confirmed.loaded_at) >= Date.parse(container.startedAt))) {
+        throw new Error('目标实例加载回执时间与当前运行代次不符')
+      }
+      return confirmed
+    }
     await delay(250, undefined, { signal })
   }
   throw new Error('目标实例尚未返回本次进程的加载回执；结果未知，请查看日志并重新预览，不自动重试')
@@ -189,7 +194,7 @@ export async function sameGeneration(target: SwitchTarget, running: Generation, 
 
 export async function verifyManagedAssetReceipt(target: SwitchTarget, registry: InstanceRegistry, contract: Json, container: Generation,
   expected: ReturnType<typeof prepareManagedAssetExpectation>, signal: AbortSignal) {
-  const receipt = await readAssetReceipt(container.id, expected, signal)
+  const receipt = await readAssetReceipt(container, expected, signal)
   const digest = 'sha256:' + createHash('sha256').update(JSON.stringify(expected.files)).digest('hex')
   if (receipt.files_digest !== digest || !receipt.loaded_at || !receipt.pid || receipt.plugin_generation !== expected.plugin_profile?.generation) {
     throw new Error('目标实例加载回执不完整，尚未核验')

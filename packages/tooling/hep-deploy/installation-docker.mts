@@ -219,6 +219,14 @@ export function recreateRegisteredDocker(location: InstallationLocation, state: 
   }
 }
 
+export function verifyReattachedDockerAssets(location: InstallationLocation, state: DockerState) {
+  const observer = join(location.prefix, 'packages/runtime/hep-business-runtime/adapter/managed-instance-load-receipt.mts')
+  for (const instance of state.instances.filter(item => item.running && item.profile === 'web')) {
+    run(process.execPath, [observer], { cwd: location.prefix, env: installationEnvironment(location), timeout: 45_000,
+      input: JSON.stringify({ action: 'reattach', name: instance.name, dataRoot: location.dataRoot }) })
+  }
+}
+
 /** 数据根回退时退役目标位置的容器，保留原登记使用的网络和卷。 */
 export async function removeReplacementContainers(location: InstallationLocation, replacementDataRoot: string, before: DockerState) {
   const replacementState = instanceStateRoot(replacementDataRoot)

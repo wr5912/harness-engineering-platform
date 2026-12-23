@@ -7,7 +7,7 @@ import { createWorkspaceOperation, workspaceLocator } from '../../host/hep-conte
 import { corePostgresImage, corePostgresPaths, detachCorePostgres, purgeCorePostgres, startCorePostgres, stopCorePostgres } from './postgres-core.mts'
 import { postgresInstallationProvider } from './postgres-installation-provider.mts'
 import { loadPostgresProjections } from './postgres-projection-entry.mts'
-import { assertRelocationMountOwnership, discoverDocker, recreateRegisteredDocker, removeReplacementContainers, restartDocker, stopDocker, verifyRelocatedDocker } from './installation-docker.mts'
+import { assertRelocationMountOwnership, discoverDocker, recreateRegisteredDocker, removeReplacementContainers, restartDocker, stopDocker, verifyReattachedDockerAssets, verifyRelocatedDocker } from './installation-docker.mts'
 import type { InstallationLocation } from './installation-files.mts'
 import { detachInstallationHostPaths, discoverHost, discoverLocator, relocatedInstallationHostPaths, restoreHost, type HostState } from './installation-host.mts'
 
@@ -131,6 +131,7 @@ async function attachReplacement(source: InstallationLocation, target: Installat
   record({ containerMoveStarted: true })
   recreateRegisteredDocker(target, docker, true)
   await verifyRelocatedDocker(source, target, docker, scope === 'data-root' ? undefined : backup, replacedRoot(source, scope))
+  if (scope === 'data-root') verifyReattachedDockerAssets(target, docker)
   if (postgres && !postgres.running && !databaseInUse) stopCorePostgres(corePostgresPaths(target.dataRoot))
   return docker.instances.filter(instance => instance.profile !== 'sdk').map(instance => instance.name)
 }
@@ -217,6 +218,7 @@ export function installationReplacement(source: InstallationLocation, target: In
         recreateRegisteredDocker(source, docker, true)
         await verifyRelocatedDocker(source, source, docker, undefined, replacedRoot(source, scope))
       } else restartDocker(docker)
+      if (scope === 'data-root') verifyReattachedDockerAssets(source, docker)
     },
     retainDatabaseBackup(backup: string) {
       const directory = databasePath()

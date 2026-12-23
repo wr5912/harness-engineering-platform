@@ -212,7 +212,7 @@ function requireOwnedAttempt(registry: InstanceRegistry, setup: Plan, attempt: J
 
 async function verifyResult(registry: InstanceRegistry, setup: Plan, prepared: Json, generation: Generation, expected: Expectation, signal: AbortSignal) {
   const { target } = setup.snapshot, retained = setup.plan.retained_managed
-  const receipt = await readAssetReceipt(generation.id, expected, signal)
+  const receipt = await readAssetReceipt(generation, expected, signal)
   if (receipt.files_digest !== digest(expected.files) || !receipt.loaded_at || !receipt.pid) throw new Error('目标实例加载回执不完整，尚未核验')
   await sameGeneration(target, generation, signal)
   const current = requireOwnedAttempt(registry, setup, prepared.asset_reload_attempt)

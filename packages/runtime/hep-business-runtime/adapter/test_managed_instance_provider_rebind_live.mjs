@@ -45,8 +45,10 @@ function stageProgram(root) {
   for (const shell of ['apps/cli/hep', 'packages/tooling/hep-deploy/platform-support/hep']) copy(root, shell, 0o755)
   for (const file of ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'packages/tooling/hep-deploy/platform-support/interpreters.sh',
     'packages/tooling/hep-deploy/platform-support/runtime-env.sh', adapter + '/business.ts', adapter + '/managed-instance-provider-rebind.mts']) copy(root, file)
-  for (const file of ['packages', 'node_modules', 'packages/tooling/hep-deploy/platform-support/profile',
-    'packages/tooling/hep-deploy/platform-support/store', 'packages/tooling/hep-deploy/platform-support/plugin/src', 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', 'packages/tooling/hep-deploy/platform-support/plugin/package.json']) link(root, file)
+  for (const file of ['packages/host', 'node_modules', 'packages/tooling/hep-deploy/workspace-layout-lock.mts',
+    'packages/tooling/hep-deploy/platform-support/profile',
+    'packages/tooling/hep-deploy/platform-support/store', 'packages/tooling/hep-deploy/platform-support/plugin/src', 'packages/tooling/hep-deploy/platform-support/plugin/node_modules', 'packages/tooling/hep-deploy/platform-support/plugin/package.json',
+    'packages/runtime/hep-business-runtime/contracts', 'packages/runtime/hep-business-runtime/package.json']) link(root, file)
   installPathsCliFixture(root)
   for (const file of readdirSync(join(repo, adapter))) {
     if (!['business.ts', 'managed-instance-provider-rebind.mts'].includes(file) && !file.startsWith('test')) link(root, adapter + '/' + file)

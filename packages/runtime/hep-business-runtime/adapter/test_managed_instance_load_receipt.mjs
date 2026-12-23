@@ -41,7 +41,7 @@ function fixture(t) {
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 const args = process.argv.slice(2), path = ${JSON.stringify(state)}, data = JSON.parse(readFileSync(path, 'utf8'))
-const id = ${JSON.stringify(container)}, started = ${JSON.stringify(startedAt)}, expected = ${JSON.stringify(expected)}
+const id = data.id || ${JSON.stringify(container)}, started = data.startedAt || ${JSON.stringify(startedAt)}, expected = ${JSON.stringify(expected)}
 appendFileSync(${JSON.stringify(log)},JSON.stringify(args)+'\\n')
 if (args[0] === 'ps') {
   const states = args.some(value => value.includes('.State'))
@@ -57,7 +57,7 @@ if (args[0] === 'ps') {
   process.exit(90)
 }
 else if (args[0] === 'inspect' && args[1] === id) {
-  console.log(JSON.stringify([{Id:id,Image:${JSON.stringify(image)},State:{Running:!data.noListener,StartedAt:data.replaced||started}}]))
+  console.log(JSON.stringify([{Id:id,Image:data.image || ${JSON.stringify(image)},State:{Running:!data.noListener,StartedAt:data.replaced||started}}]))
 } else if (args[0] === 'exec' && args[1] === id && args[2] === 'node') {
   process.exit(0)
 } else if (args[0] === 'exec' && args[1] === id && args[2] === 'cat') {
@@ -65,14 +65,15 @@ else if (args[0] === 'inspect' && args[1] === id) {
   if (data.rotate) writeFileSync(path,JSON.stringify({...data,replaced:'another-generation'}))
   if (data.required || data.localFailure) console.log(JSON.stringify({ok:false,nonce,required_plugin_failed:Boolean(data.required),
     error:data.required?'fixture required plugin':"EACCES: permission denied, open '/opt/harness-config/sites.json'"}))
-  else console.log(JSON.stringify({nonce,source_id,digest,preset_id,ok:true,pid:42,loaded_at:started,
+  else console.log(JSON.stringify({nonce,source_id,digest,preset_id,ok:true,pid:42,loaded_at:data.loadedAt || started,
     files_digest:data.invalidFiles?'invalid':'sha256:'+createHash('sha256').update(JSON.stringify(files)).digest('hex')}))
 } else process.exit(91)
 `, { mode: 0o755 })
   const env = { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock'), HEP_TEST_INSTANCE_REGISTRY: 'file' }
   const invoke = (action, expectation) => {
-    const result = spawnSync(process.execPath, [script], { input: JSON.stringify({ action, name, dataRoot, contract, expectation }), encoding: 'utf8',
-      env, timeout: 12_000 })
+    const request = action === 'reattach' ? { action, name, dataRoot } : { action, name, dataRoot, contract, expectation }
+    const result = spawnSync(process.execPath, [script], { input: JSON.stringify(request), encoding: 'utf8',
+      env, timeout: 18_000 })
     if (result.error) throw result.error
     return { ...result, value: result.stdout.trim() && JSON.parse(result.stdout) }
   }
@@ -118,6 +119,74 @@ test('启动和重载共用资产预期原子写入、代次绑定与真实来�
   assert.equal(drifted.value.status, 'pending_reload')
   assert.notEqual(drifted.value.current_digest, drifted.value.loaded.digest)
   assert.equal(readFileSync(f.home, 'utf8'), '保留既有会话\n')
+})
+
+const replacement = { id: 'd'.repeat(64), startedAt: '2026-12-09T00:02:00Z', loadedAt: '2026-12-09T00:02:03Z' }
+
+function verifiedFixture(t) {
+  const f = fixture(t)
+  const prepared = f.invoke('prepare')
+  assert.equal(prepared.status, 0, prepared.stderr)
+  const verified = f.invoke('verify', prepared.value)
+  assert.equal(verified.status, 0, verified.stderr)
+  assert.equal(verified.value.loaded.container_id, container)
+  f.setScenario(replacement)
+  return f
+}
+
+test('重挂后从原预期和新容器观测重建装载回执，保留既有会话', t => {
+  const f = verifiedFixture(t)
+  const expected = readFileSync(f.expected)
+  const before = json(f.registration).asset_load
+  const result = f.invoke('reattach')
+  assert.equal(result.status, 0, result.stderr)
+  const current = json(f.registration)
+  assert.equal(result.value.status, 'current')
+  assert.deepEqual(result.value.loaded, current.asset_load)
+  assert.deepEqual(current.asset_load, { ...before, container_id: replacement.id, started_at: replacement.startedAt,
+    loaded_at: replacement.loadedAt })
+  assert.equal(current.asset_reload_attempt.status, 'verified')
+  assert.equal(current.asset_reload_attempt.at, replacement.loadedAt)
+  assert.ok(f.calls().some(args => args[0] === 'exec' && args[1] === replacement.id && args[2] === 'cat'))
+  assert.deepEqual(readFileSync(f.expected), expected)
+  assert.equal(readFileSync(f.home, 'utf8'), '保留既有会话\n')
+})
+
+test('重挂拒绝与原装载回执不符的预期，保留原登记', t => {
+  const f = verifiedFixture(t)
+  const expected = json(f.expected), original = readFileSync(f.registration)
+  for (const key of ['nonce', 'source_id', 'preset_id', 'digest', 'configuration_digest', 'files']) {
+    const next = key === 'files' ? [] : 'changed-' + expected[key]
+    assert.notDeepEqual(next, expected[key])
+    writeFileSync(f.expected, JSON.stringify({ ...expected, [key]: next }))
+    const result = f.invoke('reattach')
+    assert.equal(result.status, 1, key)
+    assert.match(result.stderr, /DSH_ASSET_LOAD_ERROR:/)
+    assert.doesNotMatch(result.stderr, /检查参数无效/)
+    assert.deepEqual(readFileSync(f.registration), original)
+  }
+  assert.ok(!f.calls().some(args => args[0] === 'exec' && args[1] === replacement.id))
+})
+
+test('重挂拒绝旧代次的装载时间及错误镜像', t => {
+  const f = verifiedFixture(t), original = readFileSync(f.registration)
+  for (const drift of [{ loadedAt: startedAt }, { image: 'sha256:' + 'b'.repeat(64) }]) {
+    f.setScenario({ ...replacement, ...drift })
+    const result = f.invoke('reattach')
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /DSH_ASSET_LOAD_ERROR:/)
+    assert.doesNotMatch(result.stderr, /检查参数无效/)
+    assert.deepEqual(readFileSync(f.registration), original)
+  }
+})
+
+test('重挂跳过没有已核验装载回执的旧实例', t => {
+  const f = fixture(t), original = readFileSync(f.registration)
+  const result = f.invoke('reattach')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.value, { status: 'unverified' })
+  assert.deepEqual(readFileSync(f.registration), original)
+  assert.ok(!f.calls().some(args => args[0] === 'exec'))
 })
 
 test('必要插件失败、回执内容无效与代次变化不覆盖之前的装载回执', t => {

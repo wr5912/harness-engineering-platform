@@ -309,23 +309,41 @@ test('源码切换对账 PostgreSQL 审计、实例登记和命名卷，中断�
 
 function installComposeAdapter(f) {
   const adapter = new URL('../../../runtime/hep-business-runtime/adapter/managed-instance-compose.mts', import.meta.url)
+  const observer = new URL('managed-instance-load-receipt.mts', adapter)
+  const observations = join(dirname(f.root), 'reattach.jsonl')
   const runtime = join(f.prefix, 'packages/runtime/hep-business-runtime')
   write(join(runtime, 'package.json'), { name: '@harness-engineering-platform/hep-business-runtime' })
-  write(join(runtime, 'adapter/managed-instance-compose.mts'), `
+  const context = `
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { lockSourceWorkspaceLayout } from '../../../tooling/hep-deploy/workspace-layout-lock.mts'
-const args = process.argv.slice(2)
-if (args.includes('--force-recreate')) {
+const env = { ...process.env, HEP_TEST_INSTANCE_REGISTRY: 'file', HARNESS_INSTANCE_STATE_ROOT: '', HARNESS_PLATFORM_SERVICE_ROOT: '' }
+function checkLock(dataRoot) {
   assert.equal(process.cwd(), ${JSON.stringify(f.prefix)})
-  assert.equal(process.env.HEP_DATA_ROOT, args[1])
+  assert.equal(process.env.HEP_DATA_ROOT, dataRoot)
   assert.throws(() => lockSourceWorkspaceLayout(${JSON.stringify(f.root)}, 'inspect'), /正在执行其他操作或迁移/)
 }
-const result = spawnSync(process.execPath, [${JSON.stringify(adapter.pathname)}, ...args], { stdio: 'inherit',
-  env: { ...process.env, HEP_TEST_INSTANCE_REGISTRY: 'file', HARNESS_INSTANCE_STATE_ROOT: '', HARNESS_PLATFORM_SERVICE_ROOT: '' } })
+`
+  write(join(runtime, 'adapter/managed-instance-compose.mts'), context + `
+const args = process.argv.slice(2)
+if (args.includes('--force-recreate')) checkLock(args[1])
+const result = spawnSync(process.execPath, [${JSON.stringify(adapter.pathname)}, ...args], { stdio: 'inherit', env })
 if (result.error) throw result.error
 process.exit(result.status ?? 1)
 `)
+  write(join(runtime, 'adapter/managed-instance-load-receipt.mts'), context + `
+import { appendFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const input = readFileSync(0, 'utf8'), request = JSON.parse(input)
+checkLock(request.dataRoot)
+const workspace = JSON.parse(readFileSync(join(request.dataRoot, 'workspace.json'), 'utf8'))
+const id = execFileSync('docker', ['ps', '-q', '--no-trunc', '--filter', 'label=io.hep.workspace=' + workspace.id,
+  '--filter', 'label=io.hep.instance=' + request.name], { encoding: 'utf8' }).trim()
+const result = execFileSync(process.execPath, [${JSON.stringify(observer.pathname)}], { input, env, encoding: 'utf8' })
+appendFileSync(${JSON.stringify(observations)}, JSON.stringify({ request, id, result: JSON.parse(result) }) + '\\n')
+process.stdout.write(result)
+`)
+  return observations
 }
 
 test('源码切换持有独占锁时经受管 Compose 重挂，回退中断后保留 HOME、任务和命名卷', { skip: !runtimeImage, timeout: 240_000 }, async t => {
@@ -342,7 +360,7 @@ test('源码切换持有独占锁时经受管 Compose 重挂，回退中断后�
   const pathFor = (root, ...parts) => join(root, '.hep/state/instances', name, ...parts)
   const home = pathFor(f.from, 'dsh-home'), projectFiles = pathFor(f.from, 'project-workspace')
   const hep = instanceCli(f.prefix)
-  installComposeAdapter(f)
+  const observations = installComposeAdapter(f)
   write(join(home, 'session.txt'), 'retained by data relocation')
   write(join(projectFiles, 'retained.txt'), 'project work')
   write(pathFor(f.from, 'instance.json'), { name, project, workspace_id: workspaceId, asset_root: f.from, source_id: 'business:fixture',
@@ -388,5 +406,8 @@ test('源码切换持有独占锁时经受管 Compose 重挂，回退中断后�
   assert.deepEqual(result.resources.instances, [{ name, profile: 'web', running: true }])
   const current = checkReplacement(f.to)
   assert.equal(new Set([original, interim, restored, current]).size, 4)
+  const observed = (dataRoot, id) => ({ request: { action: 'reattach', name, dataRoot }, id, result: { status: 'unverified' } })
+  assert.deepEqual(read(observations).trim().split('\n').map(line => JSON.parse(line)),
+    [observed(f.to, interim), observed(f.from, restored), observed(f.to, current)])
   assert.equal(existsSync(f.from), false)
 })

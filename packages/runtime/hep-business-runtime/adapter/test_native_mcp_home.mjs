@@ -252,12 +252,13 @@ function publicFixture(t, { startFails = false } = {}) {
   symlinkSync(process.execPath, node)
   mkdirSync(service)
   const launched = join(f.root, 'docker-started'), active = 'f'.repeat(64), image = f.manifest.image_id
+  const startedAt = '2026-12-09T00:00:01.000Z'
   const runtime = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
   const script = [
     '#!' + process.execPath,
     "import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'",
     "import { createHash } from 'node:crypto'",
-    'const args=process.argv.slice(2), marker=' + JSON.stringify(launched) + ', image=' + JSON.stringify(image),
+    'const args=process.argv.slice(2), marker=' + JSON.stringify(launched) + ', image=' + JSON.stringify(image) + ', startedAt=' + JSON.stringify(startedAt),
     'const id=' + JSON.stringify(active) + ', fields=' + JSON.stringify({ ID: active, State: 'running', Status: 'running',
       Name: 'isolated', Service: 'dsh', ConfigFiles: f.compose, WorkingDir: f.directory }),
     "if (args[0] === 'ps') { if (existsSync(marker) && args.some(item => item.includes('com.docker.compose.project='))) console.log(JSON.stringify(fields)); process.exit(0) }",
@@ -268,11 +269,11 @@ function publicFixture(t, { startFails = false } = {}) {
     "else if (args[0] === 'compose' && args.includes('config')) process.exit(0)",
     "else if (args[0] === 'compose' && args.includes('down')) rmSync(marker,{force:true})",
     "else if (args[0] === 'compose' && args.includes('up')) " + (startFails ? 'process.exit(1)' : "writeFileSync(marker,'started')"),
-    "else if (args[0] === 'inspect') console.log(JSON.stringify([{Id:id,Image:image,State:{Running:true,StartedAt:'fixture-start'}}]))",
+    "else if (args[0] === 'inspect') console.log(JSON.stringify([{Id:id,Image:image,State:{Running:true,StartedAt:startedAt}}]))",
     "else if (args[0] === 'exec' && args[2] === 'node') process.exit(0)",
     "else if (args[0] === 'exec' && args[2] === 'cat') {",
     '  const { nonce, source_id, digest, preset_id, files } = JSON.parse(readFileSync(' + JSON.stringify(join(f.directory, 'asset-load/expected.json')) + ",'utf8'))",
-    "  console.log(JSON.stringify({ok:true,nonce,source_id,digest,preset_id,pid:42,loaded_at:'fixture-start',",
+    "  console.log(JSON.stringify({ok:true,nonce,source_id,digest,preset_id,pid:42,loaded_at:startedAt,",
     "    files_digest:'sha256:'+createHash('sha256').update(JSON.stringify(files)).digest('hex')}))",
     '} else process.exit(99)',
   ].join('\n')
