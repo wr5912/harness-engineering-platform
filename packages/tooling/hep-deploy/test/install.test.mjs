@@ -1504,6 +1504,60 @@ async function checkMigrationRejected(archive, signingKey, publicKey, roots, git
   assert.equal(JSON.parse(readFileSync(workspaceLocalPath(dataRoot, 'platform-service/state.json'), 'utf8')).pid, processBefore)
 }
 
+const updateFixtureLink = 'apps/web/dsh-adapter/node_modules/upgrade-fixture-link.yml'
+const updateFixtureLinkTarget = '.pnpm/lock.yaml'
+
+function rollbackCapacityProbe(programRoot, dataRoot, observation) {
+  return 'data:text/javascript,' + encodeURIComponent(`
+import fs from 'node:fs'
+import { createHash } from 'node:crypto'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename, dirname, join, relative } from 'node:path'
+const programRoot = ${JSON.stringify(programRoot)}
+const statfs = fs.statfsSync
+fs.statfsSync = (path, ...options) => {
+  const actual = statfs(path, ...options)
+  if (typeof path !== 'string') return actual
+  const installation = join(path, 'installation.json')
+  if (dirname(path) !== join(programRoot, '.tmp/work') || !/^operation-command-[0-9a-f-]{36}$/u.test(basename(path))
+    || !fs.existsSync(installation)) return actual
+  const key = createHash('sha256').update(relative(dirname(programRoot), path)).digest('hex')
+  const record = join(${JSON.stringify(workspaceLocalPath(dataRoot, 'gc-runs'))}, 'record-' + key + '.json')
+  const staged = JSON.parse(fs.readFileSync(installation, 'utf8'))
+  const link = fs.readlinkSync(join(path, 'program/checkout', ${JSON.stringify(updateFixtureLink)}))
+  fs.writeFileSync(${JSON.stringify(observation)}, JSON.stringify({ path, record, registered: fs.existsSync(record), commit: staged.package.actual_commit, link }), { flag: 'wx' })
+  return { ...actual, bavail: 0 }
+}
+syncBuiltinESMExports()
+`)
+}
+
+function checkUpgradeCapacityFailure(t, { programRoot, dataRoot }, archive, key, observation, spawnCli) {
+  const id = randomUUID()
+  const source = ['--bundle', archive, '--trusted-key', key]
+  const preparation = spawnCli(id, 'prepare-platform-update', source)
+  assert.equal(preparation.status, 0, preparation.stderr + preparation.stdout)
+  const prepared = JSON.parse(preparation.stdout)
+  assert.equal(prepared.status, 'preflight-passed')
+  const result = spawnCli(id, 'apply-platform-update', source, ['--import', rollbackCapacityProbe(programRoot, dataRoot, observation)])
+  assert.equal(result.status, 1, result.stderr + result.stdout)
+  assert.match(result.stderr, /平台升级回退备份空间不足/u)
+  const state = readPlatformUpdatePlan(id, { programRoot, dataRoot })
+  assert.equal(state.status, 'activation-failed')
+  assert.equal(state.failure, 'stage')
+  assert.equal(state.pendingStage, undefined)
+  assert.equal(state.worker, undefined)
+  const observed = JSON.parse(readFileSync(observation, 'utf8'))
+  assert.equal(observed.commit, prepared.release.components.program.commit)
+  assert.equal(observed.link, updateFixtureLinkTarget)
+  assert.equal(observed.registered, true)
+  assert.equal(existsSync(observed.path), false, '容量检查失败后遗留升级暂存')
+  assert.equal(existsSync(observed.record), false, '容量检查失败后遗留暂存登记')
+  assert.equal(existsSync(workspaceLocalPath(programRoot, 'platform-updates', id, 'backup-1')), false)
+  t.diagnostic(JSON.stringify({ id, stage: state.failure, stagedCommit: observed.commit, scratchRemoved: true, registrationRemoved: true }))
+  return id
+}
+
 async function checkPlatformActivation(t, roots, archive, key, signingKey, git) {
   const { programRoot, dataRoot } = roots
   const service = workspaceLocalPath(dataRoot, 'platform-service')
@@ -1545,10 +1599,11 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   const marker = name => join(controls.path, 'fixture-' + name)
   const id = randomUUID()
   const cli = fileURLToPath(new URL('../cli.mts', import.meta.url))
-  const flags = ['--program-root', programRoot, '--data-root', dataRoot, '--transaction-id', id]
+  const spawnCli = (transaction, action, args, nodeArgs = []) => spawnSync('/bin/sh', ['-c', 'umask 077; exec "$@"', 'platform-update-fixture',
+    process.execPath, ...nodeArgs, cli, action, '--program-root', programRoot, '--data-root', dataRoot, '--transaction-id', transaction, ...args],
+    { encoding: 'utf8', env, timeout: 60_000 })
   const runCli = (action, ...args) => {
-    const result = spawnSync('/bin/sh', ['-c', 'umask 077; exec "$@"', 'platform-update-fixture', process.execPath, cli, action, ...flags, ...args],
-      { encoding: 'utf8', env, timeout: 60_000 })
+    const result = spawnCli(id, action, args)
     assert.equal(result.status, 0, result.stderr + result.stdout)
     return JSON.parse(result.stdout)
   }
@@ -1558,17 +1613,17 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   }
   const apply = (...source) => runCli('apply-platform-update', ...source, '--trusted-key', key)
   const terminal = ['deferred', 'applied', 'rolled-back', 'recovery-required', 'activation-failed']
-  const waitFor = async (...statuses) => {
+  const waitFor = async (status, transaction = id) => {
     const end = Date.now() + 45_000
     let receipt
     do {
-      receipt = readPlatformUpdatePlan(id, roots)
-      if (statuses.includes(receipt.status)) return receipt
+      receipt = readPlatformUpdatePlan(transaction, roots)
+      if (receipt.status === status) return receipt
       if (terminal.includes(receipt.status)) break
       await delay(75)
     } while (Date.now() < end)
-    const log = workspaceLocalPath(programRoot, 'platform-updates', id, 'worker.log')
-    assert.fail(JSON.stringify({ expecting: statuses, status: receipt.status, failure: receipt.failure, recoveryError: receipt.recoveryError,
+    const log = workspaceLocalPath(programRoot, 'platform-updates', transaction, 'worker.log')
+    assert.fail(JSON.stringify({ expecting: status, status: receipt.status, failure: receipt.failure, recoveryError: receipt.recoveryError,
       cleanupError: receipt.cleanupError, workerLog: existsSync(log) ? readFileSync(log, 'utf8').slice(-2400) : undefined }))
   }
   const verify = async (newer, url) => {
@@ -1594,8 +1649,20 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   const old = JSON.parse(readFileSync(statePath, 'utf8'))
   try {
     await checkMigrationRejected(archive, signingKey, key, roots, git, old.pid)
+    const capacityId = checkUpgradeCapacityFailure(t, roots, archive, key, marker('capacity'), spawnCli)
+    assert.equal(git(programRoot, 'rev-parse', 'HEAD'), oldCommit)
+    assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).pid, old.pid)
+    assert.equal(processBirth(old.pid), old.birth)
+    await verify(false, old.url)
     assert.equal(runCli('prepare-platform-update', '--bundle', archive, '--trusted-key', key).status, 'preflight-passed')
     write(marker('busy'), '')
+    const retried = spawnCli(capacityId, 'apply-platform-update', ['--bundle', archive, '--trusted-key', key])
+    assert.equal(retried.status, 0, retried.stderr + retried.stdout)
+    assert.equal(JSON.parse(retried.stdout).status, 'queued')
+    const retryReceipt = await waitFor('deferred', capacityId)
+    assert.equal(retryReceipt.activationAttempt, 2)
+    assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).pid, old.pid)
+
     assert.equal(apply('--bundle', archive).status, 'queued')
     const delayed = await waitFor('deferred')
     assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).pid, old.pid)
@@ -1781,6 +1848,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   write(join(sourceHome, 'AGENTS.md'), '新版管理身份')
   git(program, 'add', programSource); git(program, 'commit', '-m', '发布程序夹具')
   git(sourceHome, 'add', seed, 'AGENTS.md'); git(sourceHome, 'commit', '-m', '发布预置方法夹具')
+  symlinkSync(updateFixtureLinkTarget, join(assetsDir, 'program', updateFixtureLink))
   const current = publish('locked-media')
   const targetHome = join(dirname(onSite.prefix), bundlePaths.managerHome)
   const targetProgram = join(onSite.prefix, programSource), targetSeed = join(targetHome, seed)

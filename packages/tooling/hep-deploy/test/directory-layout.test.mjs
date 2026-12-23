@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, watch, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { dirname, join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,7 +12,8 @@ import {
   initStandaloneWorkspace, inspectLayout, managerControlGitKey, requireLayoutIdentity, verifyManagerControlGit,
 } from '@harness-engineering-platform/hep-context/directory-layout'
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
-import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, inspectTemporaryRegistration, trackGcDirectory } from '../layout/temporary-gc.mts'
+import { allocateCommandScratch, allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp,
+  inspectTemporaryRegistration, releaseCommandScratchReference, trackGcDirectory } from '../layout/temporary-gc.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
 import { verifyManagerWorkspaceMount } from '../manager-workspace-mount.mts'
 import { pack } from '../pack.mts'
@@ -892,6 +893,30 @@ test('定期 GC 只清理数据仓 Runtime 暂存中合同规定的终端链接'
     assert.equal(lstatSync(join(root, path, rule.directory, rule.name)).isSymbolicLink(), true)
   }
   assert.equal(readFileSync(protectedFile, 'utf8'), '保留')
+})
+
+test('维护暂存仍被占用时保留事务引用，解除占用后仅回收原生包链接本身', t => {
+  const root = workspace(t)
+  const scratch = allocateCommandScratch(root, join(root, contract.repositories.program))
+  const reference = 'platform-update:fixture'
+  const key = relative(root, scratch.path)
+  const payload = join(scratch.path, 'payload')
+  const external = join(root, 'protected.txt')
+  scratch.setReferences([reference])
+  writeFileSync(payload, '待回收制品')
+  writeFileSync(external, '保留')
+  symlinkSync(relative(scratch.path, external), join(scratch.path, 'link'))
+  const held = openSync(payload, 'r')
+  try {
+    assert.throws(() => releaseCommandScratchReference(root, key, reference), /原暂存命令仍在运行/)
+    scratch.close()
+    assert.throws(() => releaseCommandScratchReference(root, key, reference), /暂存已解除占用/)
+    const result = cleanTmp(root, { now: Date.now() + 8 * 86_400_000, inspectOccupancy: () => () => false })
+    assert.equal(result.skipReasons[key], 'protected_reference')
+  } finally { closeSync(held) }
+  releaseCommandScratchReference(root, key, reference)
+  assert.equal(existsSync(scratch.path), false)
+  assert.equal(readFileSync(external, 'utf8'), '保留')
 })
 
 test('托管实例发布中断后，定期 GC 保留仍可恢复的上一版文件', t => {

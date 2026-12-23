@@ -55,18 +55,20 @@ export async function applyPlatformUpdate(source: PlatformUpdateSource, key: str
     if (!previous || !['preflight-passed', 'preparing-activation', 'deferred', 'rolled-back', 'activation-failed'].includes(previous.status)) {
       throw new Error('平台升级须先通过预检；已有切换事务请先查询或恢复')
     }
-    return withVerifiedPlatformUpdate(source, key, programRoot, dataRoot, (media, verified, scratch) => {
-      if (verified.manifestSha256 !== previous.release.manifestSha256) throw new Error('同一平台升级事务须使用原签名制品')
-      const activationAttempt = (previous.activationAttempt ?? 0) + 1
-      if (previous.pendingStage) {
-        finishPlatformActivation(location, stagedDirectory(location, previous.pendingStage), previous.activationAttempt)
-      }
-      const { activation, original, failure, recoveryError, worker, pendingStage, restored, checked, outcome,
-        cleanupError, ...prior } = previous
-      const input = { ...prior, activationAttempt }
-      const staging = basename(scratch.path)
-      recordActivationPhase(location, { ...input, pendingStage: staging }, 'preparing-activation')
-      try {
+    if (previous.pendingStage) {
+      finishPlatformActivation(location, stagedDirectory(location, previous.pendingStage), previous.activationAttempt)
+    }
+    const activationAttempt = (previous.activationAttempt ?? 0) + 1
+    const { activation, original, failure, recoveryError, worker, pendingStage, restored, checked, outcome,
+      cleanupError, ...prior } = previous
+    const input = { ...prior, activationAttempt }
+    let stage: { name: string; receipt: ReturnType<typeof recordActivationPhase> } | undefined
+    try {
+      return await withVerifiedPlatformUpdate(source, key, programRoot, dataRoot, (media, verified, scratch) => {
+        if (verified.manifestSha256 !== previous.release.manifestSha256) throw new Error('同一平台升级事务须使用原签名制品')
+        const staging = basename(scratch.path)
+        stage = { name: staging, receipt: recordActivationPhase(location, { ...input, pendingStage: staging }, 'preparing-activation') }
+        scratch.setReferences([updateReference(location)])
         const payload = stagePlatformUpdate(media, verified, scratch.path, programRoot, dataRoot, location.home)
         const executable = compileWorker()
         const transaction = preparePlatformSwitch(location, scratch.path, payload, verified.programCommit,
@@ -78,15 +80,21 @@ export async function applyPlatformUpdate(source: PlatformUpdateSource, key: str
           rmSync(join(scratch.path, name), { recursive: true, force: true })
         }
         const activation = { planSha256: updateDigest(plan), workerSha256: updateDigest(executable), staging }
-        scratch.setReferences([updateReference(location)])
-        return recordActivationPhase(location, { ...input, activation, preview: payload.preview }, 'queued')
-      } catch (error) {
-        scratch.setReferences([])
-        finishPlatformActivation(location, scratch.path, activationAttempt)
-        recordActivationPhase(location, input, 'activation-failed', { failure: 'stage' })
-        throw error
+        return recordActivationPhase(location, stage.receipt, 'queued', { pendingStage: undefined, activation, preview: payload.preview })
+      })
+    } catch (error) {
+      if (stage) {
+        // 制品读取结束后命令租约已关闭。由升级事务回收已展开的原生包链接。
+        const details: { failure: string; pendingStage?: string; cleanupError?: string } = { failure: 'stage', pendingStage: undefined }
+        try { finishPlatformActivation(location, stagedDirectory(location, stage.name), activationAttempt) }
+        catch (cleanupError) {
+          details.pendingStage = stage.name
+          details.cleanupError = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+        }
+        recordActivationPhase(location, stage.receipt, 'activation-failed', details)
       }
-    })
+      throw error
+    }
   })
   await launchWorker(location, 'apply')
   return receipt

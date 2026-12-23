@@ -661,7 +661,7 @@ export function allocateCommandScratch(root: string, owner: string, layout = 'wo
   }
 }
 
-/** 由接管暂存的维护事务解除自己的引用，仍核对目录身份、Git、进程和挂载。 */
+/** 维护事务只在暂存已回收或仍有其他引用时解除自己的引用。 */
 export function releaseCommandScratchReference(root: string, path: string, reference: string) {
   const layout = 'workspace'
   const base = requireLayoutIdentity(root, layout)
@@ -677,19 +677,19 @@ export function releaseCommandScratchReference(root: string, path: string, refer
     if (!record.references.includes(reference)) return
     if (record.state === 'active' && record.lease && commandRunning(record.lease)) throw new Error('原暂存命令仍在运行')
     const references = record.references.filter(value => value !== reference)
-    let observed: ObservedTarget | undefined
-    try {
-      const masked = path.startsWith('.tmp/') && managerControlGitMasked(base)
-      const available = !references.length && !masked && !gitTracked(candidate.path) && !inspectStorageOccupancy(base, layout)(candidate.path)
-      // 交接给维护事务的制品可能包含原生包链接。只删除链接本身。
-      if (available) observed = snapshot(candidate.path, true)
-    } catch { /* 身份已核对，释放事务引用并保留目录供 GC 复核。 */ }
-    if (observed && sameIdentity(record.identity, observed.observation)) {
-      removeTemporaryDirectory(candidate.path, observed.tree)
-      unlinkSync(join(context.anchor, recordName(path)))
-    } else {
+    if (references.length) {
       writeAtomic(context, recordName(path), { ...record, references, lease: undefined, state: 'terminal', changedAt: Math.max(Date.now(), record.changedAt) })
+      return
     }
+    const masked = path.startsWith('.tmp/') && managerControlGitMasked(base)
+    if (masked || gitTracked(candidate.path) || inspectStorageOccupancy(base, layout)(candidate.path)) {
+      throw new Error('无法确认维护暂存已解除占用：' + path)
+    }
+    // 签名包中的链接作为目录条目核对和删除。
+    const observed = snapshot(candidate.path, true)
+    if (!observed || !sameIdentity(record.identity, observed.observation)) throw new Error('无法安全回收维护暂存：' + path)
+    removeTemporaryDirectory(candidate.path, observed.tree)
+    unlinkSync(join(context.anchor, recordName(path)))
   }, true)
 }
 
