@@ -12,7 +12,7 @@ import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { publishStagedFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { createWorkspaceOperation, sameDirectoryMount } from '../../host/hep-context/contracts/paths.ts'
 import { parseStrictJson } from '../../host/hep-context/contracts/strict-json.ts'
-import { inspectStorageReferences } from '../../host/hep-context/contracts/temporary-gc.ts'
+import { inspectStorageReferences, relocateGcDirectoryRecords } from '../../host/hep-context/contracts/temporary-gc.ts'
 import {
   assistantWorkspaceScope, managementCwdCanWrite, managementSessionRoots, readWorkspaceDescriptor,
 } from '../../host/hep-context/contracts/workspace.ts'
@@ -302,6 +302,11 @@ function verifySplitLayout(location: Location, workspaceId: string) {
   }
 }
 
+function rebaseDataTemporaryRecords({ root, fromDataRoot, dataRoot }: Location, rollback = false) {
+  const [source, target] = rollback ? [dataRoot, fromDataRoot] : [fromDataRoot, dataRoot]
+  relocateGcDirectoryRecords(root, relative(root, source), relative(root, target))
+}
+
 function preflight(location: Location, current: string) {
   const { root, prefix, fromDataRoot, dataRoot } = location
   const configuration = loadEnvironment({ root: prefix })
@@ -388,6 +393,7 @@ async function executeTransaction(location: Location, pending: Journal, staging:
     moveData(location, pending, true)
     applyChanges(staging, location, pending, 'before')
     requireLayout(location.root)
+    rebaseDataTemporaryRecords(location, true)
     if (resources && replacement) await replacement.restoreSource(resources.attaching)
   }
   if (resume) {
@@ -403,6 +409,7 @@ async function executeTransaction(location: Location, pending: Journal, staging:
     moveData(location, pending)
     applyChanges(staging, location, pending, 'after')
     verifySplitLayout(location, pending.workspaceId)
+    rebaseDataTemporaryRecords(location)
     if (resources && replacement) {
       resources.attaching = true
       checkpoint()
@@ -431,10 +438,12 @@ export async function relocateSourceWorkspace(options: Options) {
   finally { unlock() }
 }
 
-function completedReceipt(location: Location) {
-  const workspaceId = readWorkspaceDescriptor(location.dataRoot)?.id
+function completedReceipt(location: Location, dryRun: boolean) {
+  const descriptor = readWorkspaceDescriptor(location.dataRoot)
+  const workspaceId = descriptor?.id
   if (typeof workspaceId !== 'string') throw new Error('新数据根缺少工作区身份')
   verifySplitLayout(location, workspaceId)
+  if (!dryRun && descriptor?.legacyRoots?.includes(location.fromDataRoot)) rebaseDataTemporaryRecords(location)
   return { ...location, workspaceId, status: 'already-completed' }
 }
 
@@ -462,7 +471,7 @@ async function relocateLocked(location: Location, options: Options) {
   const journalPath = join(root, workspaceLayoutJournal)
   const journal = stat(journalPath) ? readJournal(journalPath) : undefined
   if (journal && !options.resume) throw new Error('上次迁移待恢复，请用 --resume 回退后重试')
-  if (!journal && workspaceDirectoryLayout(root).version === split) return completedReceipt(location)
+  if (!journal && workspaceDirectoryLayout(root).version === split) return completedReceipt(location, options.dryRun)
   if (!journal && options.resume) throw new Error('没有待恢复的源码工作区迁移')
   if (!journal) requireLayout(root)
   const { reasons, snapshot } = await inspectRelocation(location, journal)

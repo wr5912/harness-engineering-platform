@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
@@ -9,8 +10,9 @@ import { withGcAudit } from '@harness-engineering-platform/hep-deploy/gc-audit'
 import { mentions, postgresRunReferences, releaseLocks, runReferences, runtimeSelections } from '@harness-engineering-platform/hep-deploy/gc-references'
 import { postgresRunReferences as persistedRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
 import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
-import { ensureDirectory, initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { allocateTaskTemporaryDirectory, inspectStorageReferences, inspectTemporaryRegistration } from '../../../host/hep-context/contracts/temporary-gc.ts'
+import { contract, ensureDirectory, initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, inspectStorageReferences,
+  inspectTemporaryRegistration, relocateGcDirectoryRecords, trackGcDirectory } from '../../../host/hep-context/contracts/temporary-gc.ts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-gc-contracts-'))
@@ -27,6 +29,80 @@ function write(path, value) {
 function receiptRows(path) {
   return readFileSync(path, 'utf8').trimEnd().split('\n').map(row => JSON.parse(row))
 }
+
+function relocatedTask(t) {
+  const { controlRoot: root, dataRoot } = fixture(t)
+  const { projectWorkspace } = initInstanceWorkspace(root, 'zz-test-gc-split')
+  const parent = relative(root, join(projectWorkspace, '.tmp'))
+  const from = contract.repositories.data, to = contract.splitWorkspace.data
+  const task = relative(root, allocateTaskTemporaryDirectory(root, parent).path)
+  const moved = key => to + key.slice(from.length)
+  const receipt = key => join(root, workspaceDirectoryLayout(root).gc.receiptDirectories.workspace,
+    'record-' + createHash('sha256').update(key).digest('hex') + '.json')
+  const record = key => JSON.parse(readFileSync(receipt(key), 'utf8'))
+  const switchLayout = (reverse = false) => {
+    const target = join(root, to)
+    renameSync(reverse ? target : dataRoot, reverse ? dataRoot : target)
+    write(join(root, '.hep/sources.json'), { directory_layout_version: reverse ? contract.schemaVersion : contract.splitWorkspace.version })
+  }
+  return { root, dataRoot, parent, from, to, task, moved, receipt, record, switchLayout }
+}
+
+test('GC 暂存随数据根双向切换，原状态、时间、引用和进程租约不变，控制仓登记不动', t => {
+  const { root, dataRoot, parent, from, to, task, moved, receipt, record, switchLayout } = relocatedTask(t)
+  const command = relative(root, allocateCommandTemporaryDirectory(root, dataRoot, process.pid, ['held']))
+  const unrelated = relative(root, allocateCommandTemporaryDirectory(root, root, process.pid))
+  const finished = relative(root, allocateTaskTemporaryDirectory(root, parent).path)
+  trackGcDirectory(root, finished, { state: 'terminal', references: ['retained'] })
+  const snapshot = [task, command, finished].map(record)
+  const control = record(unrelated)
+  const unknown = join(parent, randomUUID())
+  mkdirSync(join(root, unknown))
+  assert.throws(() => relocateGcDirectoryRecords(root, from, to), /切换方向/)
+  switchLayout()
+  assert.throws(() => relocateGcDirectoryRecords(root, 'manager-workspace', to), /切换方向/)
+  relocateGcDirectoryRecords(root, from, to)
+  for (const old of snapshot) {
+    assert.equal(existsSync(receipt(old.path)), false)
+    assert.deepEqual(record(moved(old.path)), { ...old, path: moved(old.path) })
+  }
+  assert.equal(inspectTemporaryRegistration(root, moved(command)).command.running, true)
+  assert.equal(inspectTemporaryRegistration(root, moved(unknown)), undefined)
+  assert.deepEqual(record(unrelated), control)
+  switchLayout(true)
+  relocateGcDirectoryRecords(root, to, from)
+  for (const old of snapshot) assert.deepEqual(record(old.path), old)
+  trackGcDirectory(root, task, { state: 'terminal', references: [], requireTracked: true })
+  assert.equal(inspectTemporaryRegistration(root, task).state, 'terminal')
+})
+
+test('GC 重键拒绝身份变化与冲突记录，保留缺失目录的旧登记，重试同值双键只回收旧键', t => {
+  const { root, from, to, task, moved, receipt, record, switchLayout } = relocatedTask(t)
+  const old = record(task), next = { ...old, path: moved(task) }
+  const file = join(root, next.path), saved = file + '.saved'
+  const migrate = () => relocateGcDirectoryRecords(root, from, to)
+  switchLayout()
+  renameSync(file, saved)
+  migrate()
+  assert.deepEqual(record(task), old)
+  mkdirSync(file)
+  assert.throws(migrate, /身份已变化/)
+  assert.equal(existsSync(receipt(next.path)), false)
+  rmSync(file, { recursive: true })
+  renameSync(saved, file)
+  const conflict = { ...next, references: ['other'] }
+  writeFileSync(receipt(next.path), JSON.stringify(conflict), { mode: 0o600 })
+  assert.throws(migrate, /归属记录冲突/)
+  assert.deepEqual(record(task), old)
+  assert.deepEqual(record(next.path), conflict)
+  write(receipt(next.path), next)
+  migrate()
+  migrate()
+  assert.equal(existsSync(receipt(task)), false)
+  assert.deepEqual(record(next.path), next)
+  trackGcDirectory(root, next.path, { state: 'terminal', references: [], requireTracked: true })
+  assert.equal(inspectTemporaryRegistration(root, next.path).state, 'terminal')
+})
 
 test('GC 短暂持锁时仍能登记托管实例的运行暂存', async t => {
   const { controlRoot } = fixture(t)

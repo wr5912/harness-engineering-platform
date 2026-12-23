@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
-import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { contract, initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { loadEnvironment, platformEnvPath, setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
+import { allocateTaskTemporaryDirectory, inspectTemporaryRegistration, trackGcDirectory } from '../../../host/hep-context/contracts/temporary-gc.ts'
 import { listWorkspaceAudit, recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { activateInstanceDatabase, importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
@@ -66,6 +67,13 @@ function fixture(t, linked = false, beforeRemove) {
   git(from, 'add', 'config/deployment.yaml')
   write(join(from, 'config/deployment.yaml'), 'staged definition plus working draft')
   return { root, prefix, sources, lock, from, to, primary, task, session, options: { prefix, dryRun: false, resume: false } }
+}
+
+function registeredInstanceTemporary(f) {
+  const { projectWorkspace } = initInstanceWorkspace(f.root, 'zz-test-relocation-gc')
+  const entry = allocateTaskTemporaryDirectory(f.root, relative(f.root, join(projectWorkspace, '.tmp')))
+  const from = relative(f.root, entry.path), to = relative(f.root, join(f.to, relative(f.from, entry.path)))
+  return { from, to, registration: inspectTemporaryRegistration(f.root, from) }
 }
 
 test('源码数据根切换保留实体 Git 工作树、索引、任务和历史会话', async t => {
@@ -214,6 +222,33 @@ test('数据仓和平台配置已切换时发生中断，可恢复原布局后�
   assert.equal(read(platformEnvPath(f.prefix)), originalEnvironment)
   assert.equal(git(f.from, 'show', ':config/deployment.yaml'), 'staged definition')
   assert.equal((await relocateSourceWorkspace(f.options)).status, 'completed')
+})
+
+test('数据根迁移和中断回退沿用同一实例暂存的活动登记', async t => {
+  const f = fixture(t), { from, to, registration } = registeredInstanceTemporary(f)
+  interruptRelocation(f, 'journal')
+  assert.deepEqual(inspectTemporaryRegistration(f.root, to), { ...registration, path: to })
+  assert.equal((await relocateSourceWorkspace({ ...f.options, resume: true })).status, 'rolled-back')
+  assert.deepEqual(inspectTemporaryRegistration(f.root, from), registration)
+  assert.equal((await relocateSourceWorkspace(f.options)).status, 'completed')
+  assert.deepEqual(inspectTemporaryRegistration(f.root, to), { ...registration, path: to })
+  trackGcDirectory(f.root, to, { state: 'terminal', references: [], requireTracked: true })
+  assert.equal(inspectTemporaryRegistration(f.root, to).state, 'terminal')
+})
+
+test('重新核对已迁移的工作区可恢复原数据根留下的同一实例暂存登记', async t => {
+  const f = fixture(t), { from, to, registration } = registeredInstanceTemporary(f)
+  await relocateSourceWorkspace(f.options)
+  const registry = join(f.root, workspaceDirectoryLayout(f.root).gc.receiptDirectories.workspace)
+  const record = path => join(registry, 'record-' + createHash('sha256').update(path).digest('hex') + '.json')
+  const original = load(record(to))
+  writeFileSync(record(from), JSON.stringify({ ...original, path: from }) + '\n', { mode: 0o600, flag: 'wx' })
+  rmSync(record(to))
+  assert.equal((await relocateSourceWorkspace({ ...f.options, dryRun: true })).status, 'already-completed')
+  assert.equal(inspectTemporaryRegistration(f.root, to), undefined)
+  assert.equal((await relocateSourceWorkspace(f.options)).status, 'already-completed')
+  assert.deepEqual(inspectTemporaryRegistration(f.root, to), { ...registration, path: to })
+  assert.equal(existsSync(record(from)), false)
 })
 
 const postgresImage = process.env.HEP_TEST_POSTGRES_IMAGE

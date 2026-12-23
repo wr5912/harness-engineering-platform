@@ -1,8 +1,9 @@
 import { spawnSync, execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { chownSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync,
-  readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
+  readlinkSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
   gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, withPhysicalDirectory,
   workspaceDirectoryLayout } from './directory-layout.ts'
@@ -443,6 +444,44 @@ function readArchiveRecord(directory: string, name: string) {
   return validateRecord(record, record.path)
 }
 
+function verifyRegisteredDirectory(anchor: string, target: string, record: RegistryRecord) {
+  if (realpathSync(anchor) !== target || !sameIdentity(record.identity, identity(statSync(anchor)))) {
+    throw new Error('暂存身份已变化：' + record.path)
+  }
+}
+
+function transferGcRecord(context: GcContext, path: string, prior: RegistryRecord) {
+  const target = gcDirectory(context.root, path).path
+  if (!target) return
+  withPhysicalDirectory(target, anchor => {
+    const next = { ...prior, path }, name = recordName(path)
+    verifyRegisteredDirectory(anchor, target, next)
+    if (!sameDirectoryMount(context.anchor, anchor)) throw new Error('迁移暂存目录不在同一挂载：' + path)
+    if (stat(join(context.anchor, name))) {
+      if (!isDeepStrictEqual(readRecord(context.anchor, path), next)) throw new Error('迁移暂存归属记录冲突：' + path)
+      fsyncSync(context.fd)
+    } else writeAtomic(context, name, next)
+    verifyRegisteredDirectory(anchor, target, next)
+    unlinkSync(join(context.anchor, recordName(prior.path)))
+    fsyncSync(context.fd)
+  })
+}
+
+/** 布局锁内，先让数据根和目录合同就位。仅迁移仍有同一实体目录的原登记，回退时交换方向。 */
+export function relocateGcDirectoryRecords(root: string, fromRelative: string, toRelative: string): void {
+  const base = requireLayoutIdentity(root)
+  const current = workspaceDirectoryLayout(base).repositories.data
+  const previous = current === contract.splitWorkspace.data ? contract.repositories.data : contract.splitWorkspace.data
+  if (toRelative !== current || fromRelative !== previous) throw new Error('暂存登记迁移必须匹配工作区数据根切换方向')
+  if (!stat(location(base, 'workspace', 'receiptDirectories'))) return
+  withState(base, 'workspace', () => { throw new Error('无法独占待迁移的 GC 状态') }, context => {
+    for (const path of candidatePaths(base, 'workspace', current)) {
+      const prior = readRecord(context.anchor, previous + path.slice(current.length))
+      if (prior) transferGcRecord(context, path, prior)
+    }
+  }, true)
+}
+
 function disposableCommand(root: string, layout: string, record: RegistryRecord, occupied: Occupancy) {
   if (!commandName.test(basename(record.path)) || record.state !== 'terminal' || record.references.length) return false
   const target = gcDirectory(root, record.path, layout)
@@ -520,12 +559,8 @@ export function inspectTemporaryRegistration(root: string, path: string, layout 
     if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(anchor) !== directory) throw new Error('GC 状态目录已变化')
     const record = readRecord(anchor, path)
     if (!record) return undefined
-    const target = openSync(candidate.path, directoryFlags)
-    try {
-      if (realpathSync(fdPath(target)) !== candidate.path || !sameIdentity(record.identity, identity(fstatSync(target)))) {
-        throw new Error('暂存身份已变化：' + path)
-      }
-    } finally { closeSync(target) }
+    const target = candidate.path
+    withPhysicalDirectory(target, dir => verifyRegisteredDirectory(dir, target, record))
     const observed = { path: record.path, state: record.state, kind: candidate.kind, identity: record.identity }
     const lease = record.lease
     if (!lease) return observed
@@ -721,8 +756,9 @@ function belongsToRepository(root: string, path: string, repository?: GcOptions[
   return path.startsWith(workspaceDirectoryLayout(root).repositories[repository] + '/')
 }
 
-function* candidatePaths(root: string, layout: string) {
+function* candidatePaths(root: string, layout: string, repository?: string) {
   for (const rule of temporaryGcRulesFor(root, layout)) {
+    if (repository && !rule.parent.startsWith(repository + '/')) continue
     for (const parent of gcCandidateParents(root, rule)) {
       const paths = readdirSync(parent).map(name => relative(root, join(parent, name)))
       yield* paths.filter(path => rule.matches(path))
