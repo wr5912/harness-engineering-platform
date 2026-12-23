@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { applyCompositionDevelopment, prepareCompositionDevelopment, verifyCompositionDevelopment } from '../../../packages/host/hep-mcp/contracts/composition-development.ts'
-import { readCompositions } from '../../../packages/host/hep-mcp/contracts/composition-catalog.ts'
+import { readCompositions, writeCompositions } from '../../../packages/host/hep-mcp/contracts/composition-catalog.ts'
 import { compositionExecutionFileName } from '../../../packages/host/hep-mcp/contracts/execution-receipts.ts'
 import { inspectLayout } from '../../../packages/host/hep-context/contracts/directory-layout.ts'
 import { createMcpHandler } from '../../../packages/host/hep-mcp/src/composition-handler.ts'
@@ -84,6 +84,8 @@ test('复用其他编排工作流的草稿无法创建源码工作区', t => {
 
 test('同一管理会话在暂存清除后能恢复未完成源码及测试，已验证候选只写回一次', async t => {
   const f = fixture(t), id = f.task.receipt.taskId, original = join(f.directory, 'src/report_tools.py')
+  const baseline = readCompositions(f.manifest)
+  const revision = writeCompositions(f.manifest, baseline.catalog, baseline.revision).revision
   let state = { session_id: 'fixture-session', task_context: { context_id: `ctx-${id}`, composition_id: 'local-report', version: 'draft' } }
   const invoke = async (action, testFiles) => {
     const { value, record } = await developComposition(f.dataRoot, state, action, f.signal, testFiles)
@@ -118,12 +120,25 @@ test('同一管理会话在暂存清除后能恢复未完成源码及测试，�
 
   const applied = applyDevelopment(f.dataRoot, state, reviewed.candidate_sha256, f.signal)
   assert.equal(applied.value.state, 'saved')
+  assert.equal(applied.value.revision, revision)
   assert.equal(readFileSync(original, 'utf8'), 'title = "saved"\n')
   const interrupted = applyDevelopment(f.dataRoot, state, reviewed.candidate_sha256, f.signal)
   assert.equal(interrupted.value.state, 'unchanged')
   assert.equal(interrupted.value.revision, applied.value.revision)
   const reloaded = JSON.parse(JSON.stringify({ ...state, composition_development: applied.record }))
   assert.deepEqual(applyDevelopment(f.dataRoot, reloaded, reviewed.candidate_sha256, f.signal).value, applied.value)
+
+  const older = JSON.parse(JSON.stringify(state))
+  delete older.composition_development.receipt.definitionId
+  assert.deepEqual(applyDevelopment(f.dataRoot, older, reviewed.candidate_sha256, f.signal).value, interrupted.value)
+
+  const edited = readCompositions(f.manifest)
+  edited.catalog.compositions[0].draft.description = '另一编辑者确认的说明'
+  const editedRevision = writeCompositions(f.manifest, edited.catalog, edited.revision).revision
+  assert.notEqual(editedRevision, revision)
+  assert.throws(() => applyDevelopment(f.dataRoot, state, reviewed.candidate_sha256, f.signal), /当前版本或源码已变化/)
+  assert.equal(readCompositions(f.manifest).catalog.compositions[0].draft.description, '另一编辑者确认的说明')
+  assert.equal(readFileSync(original, 'utf8'), 'title = "saved"\n')
 })
 
 test('拒绝跨任务链接、依赖范围变化和未通过 Python 校验的候选', async t => {

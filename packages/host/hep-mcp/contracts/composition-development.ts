@@ -7,7 +7,7 @@ import { withPhysicalDirectory } from '@harness-engineering-platform/hep-context
 import { type ManagerTaskWriter, managerTasksRoot, taskFiles, withManagerTaskLock, withManagerTaskWriter } from '@harness-engineering-platform/hep-context/manager-task-files'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { loadLfxBundle } from '../src/lfx-assets.ts'
-import { readCompositions, requireOwnedLfxDraft, selectedComposition, writeCompositions } from './composition-catalog.ts'
+import { compositionVersionId, readCompositions, requireOwnedLfxDraft, selectedComposition, writeCompositions } from './composition-catalog.ts'
 import { validateCompositionContract } from './composition-contract.ts'
 import { flowChildren, validateLfxFlow } from './lfx-bundle.ts'
 import { lfxDigest } from './lfx-bundle-digest.ts'
@@ -23,6 +23,7 @@ export type CompositionDevelopment = {
   taskId: string
   selection: Selection
   revision: string
+  definitionId?: string
   baseline: string
   flow: File
   modules: Record<string, File>
@@ -72,6 +73,7 @@ export function prepareCompositionDevelopment(assetRoot: string, taskId: string,
   const directory = taskFiles('open', { dataRoot: assetRoot, taskId })
   withManagerTaskWriter(assetRoot, taskId, write => writeSourceFiles(directory.tmp, files, write, signal))
   const receipt: CompositionDevelopment = { id, taskId, selection: root.selected, revision: root.revision,
+    definitionId: compositionVersionId(root.config),
     baseline: lfxDigest(root.bundle), flow: keepFile(flow), modules: Object.fromEntries(Object.entries(modules).map(([name, item]) => [name, keepFile(item)])) }
   return { receipt, directory: directory.tmp, writable: files.map(file => file.name), dependency_ids: flowChildren(root.bundle.flow) }
 }
@@ -240,7 +242,9 @@ export function observeCompositionDevelopment(assetRoot: string, receipt: Compos
   signal.throwIfAborted()
   if (receipt.selection.version !== 'draft') return undefined
   const live = current(assetRoot, receipt.selection)
-  if (live.revision !== receipt.revision && lfxDigest(live.bundle) === expected) {
+  if (receipt.definitionId !== undefined && compositionVersionId(live.config) !== receipt.definitionId) return undefined
+  // 仅写回 Python 或流程源码时，目录修订号可能保持不变。
+  if ((live.revision !== receipt.revision || expected !== receipt.baseline) && lfxDigest(live.bundle) === expected) {
     return { state: 'unchanged', revision: live.revision, candidate_sha256: expected, files: [] }
   }
 }
