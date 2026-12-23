@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { withGcAudit } from '@harness-engineering-platform/hep-deploy/gc-audit'
 import { mentions, postgresRunReferences, releaseLocks, runReferences, runtimeSelections } from '@harness-engineering-platform/hep-deploy/gc-references'
 import { postgresRunReferences as persistedRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
 import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
-import { inspectStorageReferences } from '../../../host/hep-context/contracts/temporary-gc.ts'
+import { ensureDirectory, initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { allocateTaskTemporaryDirectory, inspectStorageReferences, inspectTemporaryRegistration } from '../../../host/hep-context/contracts/temporary-gc.ts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-gc-contracts-'))
@@ -24,6 +27,32 @@ function write(path, value) {
 function receiptRows(path) {
   return readFileSync(path, 'utf8').trimEnd().split('\n').map(row => JSON.parse(row))
 }
+
+test('GC 短暂持锁时仍能登记托管实例的运行暂存', async t => {
+  const { controlRoot } = fixture(t)
+  const { projectWorkspace } = initInstanceWorkspace(controlRoot, 'zz-test-gc-contention')
+  const temporaryParent = relative(controlRoot, join(projectWorkspace, '.tmp'))
+  const gc = workspaceDirectoryLayout(controlRoot).gc
+  const registry = ensureDirectory(controlRoot, gc.receiptDirectories.workspace)
+  const holder = spawn('flock', ['--exclusive', registry, process.execPath, '-e',
+    "process.stdout.write('locked'); process.stdin.once('data', () => setTimeout(() => process.exit(), 600))"],
+  { stdio: ['pipe', 'pipe', 'inherit'] })
+  const closed = once(holder, 'close')
+  t.after(async () => {
+    holder.stdin.destroy()
+    await closed
+  })
+  const [notice] = await once(holder.stdout, 'data', { signal: AbortSignal.timeout(5000) })
+  assert.equal(notice.toString(), 'locked')
+  holder.stdin.end('release')
+
+  const scratch = allocateTaskTemporaryDirectory(controlRoot, temporaryParent)
+  const key = relative(controlRoot, scratch.path)
+  assert.equal(inspectTemporaryRegistration(controlRoot, key)?.state, 'active')
+  scratch.close()
+  assert.equal(inspectTemporaryRegistration(controlRoot, key)?.state, 'terminal')
+  assert.deepEqual(await closed, [0, null])
+})
 
 test('卷退出后重读完整挂载清单，保留现行卷的宿主绑定', t => {
   const { controlRoot } = fixture(t)

@@ -536,7 +536,7 @@ export function inspectTemporaryRegistration(root: string, path: string, layout 
   }
 }
 
-/** 由宿主生命周期在分配和引用变更时登记。结束态只能转换自已登记的同一目录。 */
+/** 宿主分配和引用变更共用 GC 锁，争用时限时等待。结束态只能转换自已登记的同一目录。 */
 export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now(),
   requireTracked = false, lease }: {
   layout?: string; state: State; references: string[]; now?: number; requireTracked?: boolean; lease?: CommandLease
@@ -564,7 +564,7 @@ export function trackGcDirectory(root: string, path: string, { layout = 'workspa
       changedAt: now, ...(state === 'active' && (lease ?? prior?.lease) ? { lease: lease ?? prior?.lease } : {}) }
     writeAtomic(context, recordName(path), record)
     return record
-  }, Boolean(lease) || state === 'terminal')
+  }, true)
 }
 
 function allocateTracked(root: string, relative: string, layout: string, lease?: CommandLease, references: string[] = []) {
