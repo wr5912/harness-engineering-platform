@@ -376,9 +376,12 @@ async function lockForLaunch(dataRoot: string, directory: string, recover: boole
 export function serviceOwner(dataRoot: string): boolean {
   return ownsAutostartUnit(selectedAutostartService(dataRoot), dataRoot)
 }
-function insideService(autostartService: string): boolean {
-  try { return readFileSync('/proc/self/cgroup', 'utf8').split('\n').some(line => line.endsWith('/' + autostartService)) }
+export function insideService(autostartService: string, pid: number | 'self' = 'self'): boolean {
+  try { return readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').some(line => line.endsWith('/' + autostartService)) }
   catch { return false }
+}
+export function insidePlatformAutostartService(dataRoot: string, root: string) {
+  return insideService(selectedAutostartService(dataRoot, root))
 }
 function acceptsHttpPhase(phase: Awaited<ReturnType<typeof httpPhase>>, full: boolean): phase is 'running' | 'initializing' {
   return phase === 'running' || !full && phase === 'initializing'

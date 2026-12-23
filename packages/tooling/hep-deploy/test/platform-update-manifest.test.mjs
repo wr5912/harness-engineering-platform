@@ -18,6 +18,7 @@ import { collectEntries, sha256File, writeManifest } from '../manifest.mts'
 import { platformUpdateTarget, verifyPlatformUpdate } from '../platform-update-manifest.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { snapshotRepository } from '../repository.mts'
+import { workspaceInstallDataPath } from '../workspace.mts'
 
 function fixture(t, target) {
   const root = mkdtempSync(join(tmpdir(), 'platform-update-manifest-'))
@@ -108,7 +109,7 @@ function frozenRepository(source, release, component, path) {
   return snapshotRepository(source, join(release, path), join(release, bundlePaths.repositories, component + '.bundle'))
 }
 
-function offlineRelease(root, programRoot, arch) {
+function offlineRelease(root, programRoot, { arch, layoutVersion }) {
   const release = join(root, 'release'), program = join(root, 'program-source'), home = join(root, 'manager-source')
   const directory = 'packages/host/hep-context', resource = directory + '/resources/directory-layout.json'
   const catalog = directory + '/resources/plugin-catalog.json', plugin = directory + '/lib/index.js'
@@ -134,14 +135,14 @@ function offlineRelease(root, programRoot, arch) {
   for (const path of [bundlePaths.program, bundlePaths.managerHome]) rmSync(join(release, path, '.git'), { recursive: true })
   write(release, join(bundlePaths.program, plugin), 'export const id = "H01"\n')
   for (const path of programDependencyProjects) write(release, join(bundlePaths.program, path, 'node_modules/.pnpm/lock.yaml'), lock)
-  for (const path of [bundlePaths.data + '/config/deployment.yaml', bundlePaths.business + '/private.md',
+  for (const path of [workspaceInstallDataPath(layoutVersion) + '/config/deployment.yaml', bundlePaths.business + '/private.md',
     bundlePaths.managerHome + '/sessions/session.json', bundlePaths.managerHome + '/attachments/attachment.txt']) {
     write(release, path, '现场数据')
   }
   const manifest = {
     schemaVersion: 1, package: { ...p, arch, snapshot: 'HEAD', deployLayout: deployToolLayout }, data: {},
     source: { programOrigin: p.origin, dataOrigin: 'https://example.test/data.git' },
-    workspace: { repositories: [
+    workspace: { directoryLayoutVersion: layoutVersion, repositories: [
       { name: 'control', path: '.', origin: 'https://example.test/control.git' },
       { name: 'manager-home', path: bundlePaths.managerHome, ...m },
       { name: 'business', path: bundlePaths.business, origin: 'https://example.test/business.git' },
@@ -171,7 +172,7 @@ async function serveFixture(t, root, archive) {
 test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和在线同一 ZIP', async t => {
   const { programRoot, cli, command, target } = cliWorkspace()
   const { root, keys, trustedKey } = fixture(t, target)
-  const { release, program, home, manifest, plugin } = offlineRelease(root, programRoot, target.arch)
+  const { release, program, home, manifest, plugin } = offlineRelease(root, programRoot, target)
   const signingKey = join(root, 'release.key'), out = join(root, 'update.zip'), expanded = join(root, 'expanded')
   writeFileSync(signingKey, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
   const pack = (path = out) => cli('pack-platform-update', '--release-root', release, '--signing-key', signingKey, '--out', path)

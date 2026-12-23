@@ -2,6 +2,31 @@ import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/cli
 
 export const CHANNEL = '/harness-platform'
 export const BUSINESS_REPOSITORY_RPC = 'business-repository/'
+export const PLATFORM_UPDATE_RPC = 'platform-update/'
+export const PLATFORM_UPDATE_UPLOAD = '/api/harness-platform/platform-updates/upload'
+
+export interface PlatformUpdateOptions {
+  offline: boolean
+  online: boolean
+  uploadPath: string
+}
+
+export interface PlatformUpdateStatus {
+  id: string
+  status: string
+  arch: string
+  from: string
+  to: string
+  digest: string
+  programChanges: number
+  managerChanges: number
+  managerLocalOverrides: number
+  conflicts: string[]
+  busy: number
+  canApply: boolean
+  canRecheck: boolean
+  message?: string
+}
 export const DATABASE_BROWSER_NAMESPACE = 'hep-database-browser'
 export const feedbackEvidenceActions = ['feedback/candidate-preview', 'feedback/selected-trace'] as const
 export const feedbackReadActions = ['feedback/list', ...feedbackEvidenceActions] as const

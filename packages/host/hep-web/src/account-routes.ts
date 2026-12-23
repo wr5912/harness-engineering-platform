@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { sameBrowserOrigin } from './browser-origin.ts'
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import { changePlatformPassword, issuePlatformAccountCode, PlatformAccountPermissionError, platformAccountCodePurpose,
   platformPasswordMinLength, redeemPlatformAccountCode, validatePlatformMemberUsername } from '@harness-engineering-platform/hep-context/platform-account-store'
@@ -147,7 +148,7 @@ export function registerAccountRoutes(ctx: Context, root: string, auth: Authenti
       const page = (notice?: string) => redemption ? redemptionPage(ctx, notice) : accountPage(ctx, session!.account, notice)
       if (req.method === 'GET') return show(res, 200, title, page())
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'GET, POST' }).end(); return }
-      if (req.headers.origin?.toLowerCase() !== auth.authority(req)) { res.writeHead(403).end(); return }
+      if (!sameBrowserOrigin(req, auth.authority(req))) { res.writeHead(403).end(); return }
       if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') { res.writeHead(415).end(); return }
       try {
         const form = new URLSearchParams(await readForm(req))

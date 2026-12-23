@@ -1,9 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { WebAuthRequest } from '@deepseek-ai/dsh-host-webserver'
 import { bindPlatformEntry, type PlatformStartup } from '@harness-engineering-platform/hep-context/platform-entry'
-import { CHANNEL } from '@harness-engineering-platform/hep-context/platform-rpc'
+import { CHANNEL, PLATFORM_UPDATE_RPC, PLATFORM_UPDATE_UPLOAD } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { createPlatformModules } from '@harness-engineering-platform/hep-web/host-services'
 import { createPlatformEvents } from './events.ts'
+import { createPlatformUpdateSettings } from './platform-update-settings.ts'
+import { registerPlatformUpdateUpload } from './platform-update-upload.ts'
 
 function readinessAuthentication({ headers }: WebAuthRequest) {
   const hasCredential = headers instanceof Headers
@@ -19,7 +21,12 @@ export function registerShell(ctx: Context, assetRoot: string, startup: Platform
   events.register(registrationContext)
   const modules = createPlatformModules(ctx, assetRoot, startup, events.notify)
   ctx.provide('platformWeb', modules)
-  registrationContext.connection.rpc.handle(CHANNEL, modules.dispatch)
+  const upgrades = createPlatformUpdateSettings(assetRoot, ctx.webServer.publicPath(PLATFORM_UPDATE_UPLOAD))
+  ctx.effect(() => upgrades.dispose)
+  registerPlatformUpdateUpload(registrationContext, upgrades.upload, startup.publicUrl)
+  registrationContext.connection.rpc.handle(CHANNEL, (endpoint, payload, signal, peer) => endpoint.startsWith(PLATFORM_UPDATE_RPC)
+    ? upgrades.handle(endpoint.slice(PLATFORM_UPDATE_RPC.length), payload, signal, peer)
+    : modules.dispatch(endpoint, payload, signal, peer))
   for (const path of ['/healthz', '/readyz']) {
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, auth: path === '/readyz' ? readinessAuthentication : 'anonymous', handler(req, res, peer) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {

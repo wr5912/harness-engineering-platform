@@ -7,6 +7,7 @@ import { credentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentia
 import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-api-settings-controller'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import { browserAuthority, browserRequestHeader } from './browser-origin.ts'
 import { registerAuthenticatedUser, type PlatformMemberPrincipal } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { verifyPlatformPassword } from '@harness-engineering-platform/hep-context/platform-account-store'
 import { loginDirectory, type LoginAccount } from './account.ts'
@@ -183,16 +184,13 @@ function createBrowserPeers(ctx: Context, credentials: ReturnType<typeof createC
 }
 
 /** 认证启用前读取已持久化会话，注销和卸载时撤销对应 Peer。 */
-export async function createBrowserSessions(ctx: Context, assetRoot: string) {
+export async function createBrowserSessions(ctx: Context, assetRoot: string, publicUrl?: string) {
   const connection = ctx.connection
   let active = false
   const credentials = createCredentialSessions(ctx, assetRoot)
   const peers = createBrowserPeers(ctx, credentials, () => active)
-  const header = (req: ConnectionTrustRequest, name: string) => {
-    const value = req.headers instanceof Headers ? req.headers.get(name) : req.headers[name]
-    return typeof value === 'string' ? value : undefined
-  }
-  const authority = (req: ConnectionTrustRequest) => `${ctx.webServer.protocol}//${header(req, 'host')?.toLowerCase()}`
+  const header = browserRequestHeader
+  const authority = (req: ConnectionTrustRequest) => browserAuthority(ctx.webServer.protocol, req, publicUrl)
   const cookieName = (req: ConnectionTrustRequest) => `dsh-auth-${createHash('sha256').update(new URL(authority(req)).host).digest('base64url')}`
   const sessionValue = (req: ConnectionTrustRequest) => {
     const cookies = (header(req, 'cookie') ?? '').split(';').map(value => value.trim())
@@ -214,7 +212,7 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string) {
     return 'rejection' in admission && admission.rejection === 403
   }
   const cookieHeader = (req: ConnectionTrustRequest, value: string, age: number, name = cookieName(req)) =>
-    `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${ctx.webServer.protocol === 'https:' ? '; Secure' : ''}`
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${authority(req).startsWith('https:') ? '; Secure' : ''}`
   ctx['connection.authentication'].register({
     authenticate(req) {
       const session = active && sessionOf(req)

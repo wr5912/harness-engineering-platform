@@ -1,15 +1,17 @@
-import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
+import { insidePlatformAutostartService } from './platform-lifecycle.mts'
 import { finishPlatformActivation, loadPlatformActivation, recordActivationPhase, stagedDirectory, updateDigest,
   updateReference, withPlatformActivationLock } from './platform-update-activation.mts'
 import { type PlatformUpdateSource, withVerifiedPlatformUpdate } from './platform-update-media.mts'
 import { persistUpdateRecord, readUpdateReceipt, switchInProgress, updateLocation, type UpdateRoots } from './platform-update-receipt.mts'
 import { stagePlatformUpdate } from './platform-update-stage.mts'
 import { preparePlatformSwitch } from './platform-update-switch.mts'
+import { startUpdateWorker } from './platform-update-worker-launch.mts'
 
 type Location = ReturnType<typeof updateLocation>
 type Mode = 'apply' | 'recover'
@@ -35,16 +37,13 @@ async function launchWorker(location: Location, mode: Mode) {
   try {
     const entry = fstatSync(log)
     if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.()) throw new Error('平台升级日志归属无效')
-    const child = spawn(process.execPath, [file, mode, programRoot, dataRoot, location.id], {
-      cwd: programRoot, detached: true, stdio: ['ignore', log, log],
+    const scope = insidePlatformAutostartService(dataRoot, programRoot)
+      ? `hep-platform-update-${location.id}-${randomUUID().slice(0, 8)}.scope` : undefined
+    await startUpdateWorker([file, mode, programRoot, dataRoot, location.id], {
+      cwd: programRoot, log, scope,
       env: { ...process.env, HEP_ROOT: programRoot, HARNESS_PROGRAM_ROOT: programRoot, HEP_DATA_ROOT: dataRoot,
         HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: location.home },
     })
-    await new Promise<void>((resolve, reject) => {
-      child.once('error', reject)
-      child.once('spawn', resolve)
-    })
-    child.unref()
   } finally { closeSync(log) }
 }
 

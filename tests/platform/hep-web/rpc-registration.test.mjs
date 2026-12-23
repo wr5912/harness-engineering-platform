@@ -74,15 +74,17 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
   const browser = root.connection.createPeer({ principal: root.connection.browserPeer.principal })
+  const primary = root.connection.createPeer({ principal: root.connection.browserPeer.principal })
   registerAuthenticatedUser(browser, () => 'platform-account:rpc-fixture', { platformRole: 'admin' })
-  t.after(() => browser.dispose())
+  registerAuthenticatedUser(primary, () => 'platform-account:primary-fixture', { platformRole: 'admin', primaryAdministrator: true })
+  t.after(() => Promise.all([browser.dispose(), primary.dispose()]))
   // 只隔离认证持久化；Cordis、Connection 注册、认证判定和 HTTP 桥均执行真实实现。
   await root.plugin({
     name: 'test-connection-authentication',
     inject: ['connection', 'connection.authentication'],
     apply(ctx) {
       ctx['connection.authentication'].register({
-        authenticate: request => request.headers.authorization === 'Bearer fixture' ? browser : undefined,
+        authenticate: request => ({ 'Bearer fixture': browser, 'Bearer primary-fixture': primary })[request.headers.authorization],
       })
     },
   })
@@ -158,6 +160,14 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   assert.equal(envelope.result.ok, true)
   assert.equal(envelope.result.value.root, assetRoot)
   assert.equal(envelope.result.value.agents[0].id, 'rpc-agent')
+  const updateOptions = authorization => fetch(new URL(root.webServer.publicPath('/harness-platform/platform-update/options'), url), {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'update-options', method: 'platform-update/options', payload: {} }),
+  }).then(response => response.json())
+  assert.equal((await updateOptions('Bearer fixture')).result.error.code, 'forbidden')
+  assert.deepEqual((await updateOptions('Bearer primary-fixture')).result.value,
+    { offline: false, online: false, uploadPath: root.webServer.publicPath('/api/harness-platform/platform-updates/upload') })
+  assert.equal((await dispatch('platform-update/options')).error.code, 'not_found', '管理助手的通用分派没有接入用户更新入口')
   // 读取失败也不得发布“数据已变化”，否则页面收到通知后会无限重读。
   const abort = new AbortController()
   const eventsUrl = new URL(root.webServer.publicPath('/api/harness-platform/events'), root.webServer.getOrigin())

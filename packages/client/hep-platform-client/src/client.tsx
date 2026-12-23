@@ -35,6 +35,7 @@ import { DatabasePage } from './database/client.tsx'
 import { MemberWorkspace, useWorkspaceRole } from './member-workspace.tsx'
 import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } from './database/settings.tsx'
 import { BusinessRepositorySettingsRow } from './business-repository-settings.tsx'
+import { PlatformUpdateSettingsRow } from './platform-update-settings.tsx'
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
 import { AssistantRepositoryPicker } from './assistant/repository-sync.tsx'
 import { DeploymentNotifications } from './deployment/notifications.tsx'
@@ -524,6 +525,8 @@ function registerPlatformSettings(ctx: ClientContext, databaseSettingsForm: Data
     inject: () => ({ form: databaseSettingsForm }) }, DatabaseSettingsRow))
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-business-repository', order: 22,
     inject: () => ({ rpc: ctx.connection.rpc }) }, BusinessRepositorySettingsRow))
+  ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-software-update', order: 23,
+    inject: () => ({ rpc: ctx.connection.rpc }) }, PlatformUpdateSettingsRow))
   ctx.slots.inject('settings.models.footer', () => ctx.slots.register({ name: 'settings.models.footer', id: 'harness-model-sharing', order: 20,
     inject: () => ({ rpc: ctx.connection.rpc, changes: modelChanges }) }, ModelsSettingsFooter))
 }

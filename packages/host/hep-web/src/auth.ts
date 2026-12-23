@@ -5,6 +5,7 @@ import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import { DEFAULT_BRANDING, type Branding } from '@harness-engineering-platform/hep-branding/defaults'
 import { createBrowserSessions, hash, LEGACY_COOKIE, MAX_AGE } from './browser-sessions.ts'
+import { sameBrowserOrigin } from './browser-origin.ts'
 import { registerAccountRoutes } from './account-routes.ts'
 import { bindMemberClientGraph } from './member-client-graph.ts'
 import { recordPlatformAudit } from './host-services.ts'
@@ -148,15 +149,15 @@ function registerLoginRoutes(ctx: Context, auth: Authentication, branding: () =>
         return
       }
       if (req.method !== 'POST') { res.writeHead(405, { allow: path === '/login' ? 'GET, POST' : 'POST' }); res.end(); return }
-      if (req.headers.origin?.toLowerCase() !== auth.authority(req)) { res.writeHead(403); res.end(); return }
+      if (!sameBrowserOrigin(req, auth.authority(req))) { res.writeHead(403); res.end(); return }
       return path === '/logout' ? submitLogout(ctx, auth, req, res) : submitLogin(ctx, auth, branding, req, res)
     } }))
   }
 }
 
 export async function applyAuthentication(ctx: Context, assetRoot: string, branding: () => Branding = () => DEFAULT_BRANDING,
-  audit = (event: PlatformAuditEvent) => recordPlatformAudit(assetRoot, event)) {
-  const auth = await createBrowserSessions(ctx, assetRoot)
+  audit = (event: PlatformAuditEvent) => recordPlatformAudit(assetRoot, event), publicUrl?: string) {
+  const auth = await createBrowserSessions(ctx, assetRoot, publicUrl)
   bindMemberClientGraph(ctx)
   registerEntryRoutes(ctx, auth)
   registerBranding(ctx, auth, branding)

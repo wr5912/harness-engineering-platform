@@ -31,7 +31,7 @@ export async function apply(ctx: Context, config: Config) {
     await relocateManagementSession(assetRoot, (ctx as any).workingDirectory, agent, signal)
   })
   const branding = ctx.platformBranding
-  await applyAuthentication(ctx, assetRoot, branding)
+  await applyAuthentication(ctx, assetRoot, branding, undefined, config.publicUrl)
   const icon = `<link rel="icon" type="image/svg+xml" href="${platformLogo.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}" />`
   ctx.effect(() => ctx.webServer.tapIndex(html => html
     .replace(/<link\b[^>]*\brel=["'](?:shortcut )?icon["'][^>]*>/gi, '')
