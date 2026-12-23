@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from '../../../../../../tests/support/business-workspace.mjs'
+import { createEvaluationAgentsHandler } from '../../../../../host/hep-evaluation/src/evaluation.ts'
 
 isolateBusinessEnvironment(test)
 
@@ -251,8 +252,21 @@ test('没有 Session 轨迹返回采集缺口，不生成决策或伪造训练�
   const f = fixture(t)
   const page = await api.readRunTrace(f.root, { run_id: runId })
   assert.deepEqual(page.events, []); assert.deepEqual(page.decisions, [])
+  assert.equal(page.source_bundle, undefined)
   assert.equal(page.next_cursor, null)
   assert.match(page.warnings[0], /未保存/)
+})
+
+test('旧轨迹缺少采集记录仍可分页，来源集合标明缺失文件及采集问题', async t => {
+  const f = fixture(t)
+  write(f.file, encode([row('user/message', user('历史输入')), row('turn/end')]))
+  await rm(join(f.base, 'evidence/C-1/checks.json'))
+  const page = await api.readRunTrace(f.root, { run_id: runId, limit: 1 })
+  assert.equal(page.events[0].type, 'user/message')
+  assert.equal(page.next_cursor, 1)
+  assert.equal(page.source.collection_status, 'unknown')
+  assert.equal(page.source_bundle.files.find(file => file.path.endsWith('/checks.json'))?.source_sha256, null)
+  assert.match(page.source_bundle.issues.join(' '), /没有确认可用/)
 })
 
 test('界面页预算明确省略超大决策预览，完整切片函数仍保留原始上下文', async t => {
@@ -285,8 +299,18 @@ test('来源集合固定身份、冻结Case、采集副文件以及不存在状�
   ].map(([local, present]) => ({ path: `${relativeRun}/${local}`, source_sha256: present ? hash(readFileSync(join(f.base, local))) : null }))
   assert.deepEqual(before.source_bundle.files, expectedFiles)
   assert.equal(before.source_bundle.sha256, hash(JSON.stringify(expectedFiles)))
+  const handler = createEvaluationAgentsHandler(f.root)
+  const trace = input => handler('runs/trace', input, AbortSignal.timeout(5000))
+  const { value: first } = await trace({ run_id: runId, limit: 1 })
+  assert.equal(first.next_cursor, 1)
+  assert.deepEqual(first.source_bundle, before.source_bundle)
+  const continuation = { run_id: runId, path: first.path, cursor: first.next_cursor, source_sha256: first.source_sha256 }
+  const { value: second } = await trace(continuation)
+  assert.equal(second.next_cursor, null)
+  assert.deepEqual(second.source_bundle, first.source_bundle)
+  assert.equal((await trace({ ...continuation, source_sha256: '0'.repeat(64) })).error?.code, 'conflict')
   write(join(f.base, 'evidence/C-1/judge.json'), '{}')
-  const added = await api.loadRunTrace(f.root, { run_id: runId, path: f.path })
+  const added = await api.readRunTrace(f.root, continuation)
   assert.equal(added.source_sha256, before.source_sha256)
   assert.notEqual(added.source_bundle.sha256, before.source_bundle.sha256)
   write(join(f.base, 'inputs.lock.json'), JSON.stringify({ evaluation_cases: [{ case_id: 'different' }] }))

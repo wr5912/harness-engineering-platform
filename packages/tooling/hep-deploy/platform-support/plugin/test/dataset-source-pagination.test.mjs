@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { managerHome } from '@harness-engineering-platform/hep-context/manager-home'
 import { createDecisionDatasetHandler } from '../../../../../host/hep-evaluation/src/datasets.ts'
 import { build } from 'esbuild'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../../../tests/support/business-workspace.mjs'
@@ -44,9 +45,10 @@ function fixture(t, { count = 3, largeUser } = {}) {
   const caseId = index => `U-BASIC-${String(index).padStart(3, '0')}`
   const path = index => `${base}/evidence/${caseId(index)}/trace.jsonl`
   const manifest = values => Object.entries({ ...identity, source_id: identity.experiment_id, status: 'completed', ...values }).map(([key, value]) => `${key}: ${value}`).join('\n') + '\n'
-  write(join(root, '.hep/state/platform-home', 'AGENTS.md'), '管理身份读取决策前材料。\n')
-  write(join(root, '.hep/state/platform-home', 'skills/decision-sample-extraction/SKILL.md'), '---\nname: decision-sample-extraction\n---\n\n保留来源与人工逐题复核。\n')
-  write(join(root, '.hep/state/platform-home', 'docs/harness-research/decision-samples.md'), '输入与目标分开，AI建议不等于人工真值。\n')
+  const home = managerHome(root)
+  write(join(home, 'AGENTS.md'), '管理身份读取决策前材料。\n')
+  write(join(home, 'skills/decision-sample-extraction/SKILL.md'), '---\nname: decision-sample-extraction\n---\n\n保留来源与人工逐题复核。\n')
+  write(join(home, 'docs/harness-research/decision-samples.md'), '输入与目标分开，AI建议不等于人工真值。\n')
   write(join(root, base, 'run.yaml'), manifest())
   write(join(root, base, 'inputs.lock.json'), JSON.stringify({ ...sourceVersion, evaluation_cases: Array.from({ length: count }, (_, index) => ({ case_id: caseId(index), inputs: [`查询测试资产${index}。`], expected_behavior: '只读返回实际状态。' })) }))
   for (let index = 0; index < count; index++) {
@@ -263,7 +265,8 @@ test('解码合同版本变化使完整来源身份过期，原始trace摘要保
   const output = join(buildRoot, 'datasets-next-decoder.mjs')
   await build({ entryPoints: [new URL('../../../../../host/hep-evaluation/src/datasets.ts', import.meta.url).pathname], outfile: output, bundle: true, platform: 'node', format: 'esm',
     plugins: [{ name: 'fixture-next-decoder-version', setup(builder) {
-      builder.onResolve({ filter: /(?:hep-evaluation\/runs|harness-platform\/evaluation-foundation)$/ }, args => ({
+      // 只替换解码版本，DSH 及平台依赖从原包读取自身的元数据。
+      builder.onResolve({ filter: /^@(?:deepseek-ai|harness-engineering-platform)\// }, args => ({
         path: fileURLToPath(import.meta.resolve(args.path)), external: true,
       }))
       builder.onLoad({ filter: /hep-evaluation[\\/]src[\\/]trace\.ts$/ }, args => {

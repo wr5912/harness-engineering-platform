@@ -482,6 +482,6 @@ export async function readRunTrace(root: string, input: RunTraceInput, signal?: 
     events.push(row); if (decision) decisions.push(decision); bytes += size
   }
   return { run_id: input.run_id, files: loaded.files, path: loaded.source.path, source: loaded.source, source_sha256: loaded.source_sha256,
-    events, decisions, total_lines: loaded.total_lines,
+    source_bundle: loaded.source_bundle, events, decisions, total_lines: loaded.total_lines,
     next_cursor: next < loaded.total_lines ? next : null, warnings: loaded.source.warnings }
 }
