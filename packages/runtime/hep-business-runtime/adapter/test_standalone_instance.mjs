@@ -274,18 +274,20 @@ test('独立 Web 把可写 Profile 装载到单一 HOME，随包 Profile 保持�
   const profile = join(harness, 'dsh-home/profiles/web')
   const bundle = join(profile, 'harness-bundle')
   const name = 'zz-test-harness-bundle'
+  const preset = join(bundle, 'presets/zz-test-instance')
   const manifest = JSON.stringify({ name: 'dsh-profile-web', dependencies: { [name]: 'link:./harness-bundle' },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app',
       '@deepseek-ai/dsh-experimental-schedule-bundle', name] } } }) + '\n'
   const frozenPatch = '- id: bundled-setting\n  disabled: true\n'
   rmSync(join(harness, 'dsh'), { recursive: true })
-  mkdirSync(bundle, { recursive: true })
-  writeFileSync(join(harness, 'harness.yaml'), 'schema_version: "3.0"\nloadable_assets: {home: dsh-home, profile: web}\n')
+  mkdirSync(preset, { recursive: true })
+  writeFileSync(join(harness, 'harness.yaml'), 'schema_version: "3.0"\nloadable_assets: {home: dsh-home, profile: web, preset_id: zz-test-instance}\n')
   writeFileSync(join(harness, 'dsh-home/AGENTS.md'), '随包指令\n')
   writeFileSync(join(profile, 'package.json'), manifest)
   writeFileSync(join(profile, 'cordis.patch.yml'), frozenPatch)
   writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  writeFileSync(join(bundle, 'cordis.patch.yml'), '[]\n')
+  writeFileSync(join(bundle, 'cordis.patch.yml'), '- insert:\n    - id: preset-test\n      name: "@deepseek-ai/dsh-agent-preset"\n      config: {id: zz-test-instance}\n')
+  writeFileSync(join(preset, 'agent.cordis.yml'), '[]\n')
   const recordPath = join(f.root, 'manifest.json')
   const installed = JSON.parse(readFileSync(recordPath, 'utf8'))
   installed.source.harnessSha256 = harnessDigest(harness)

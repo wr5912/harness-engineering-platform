@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { instanceLoadIsReady, instanceWebResponds } from './instance-healthcheck.mts'
+import { verifyActivatedEntries } from './standalone/plugin-observation.mts'
 import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '@harness-engineering-platform/hep-business-control/contract'
 
 function observe(t, dockerOutput) {
@@ -123,4 +124,27 @@ test('实例未就绪、回执属于前一次启动或进程不存在时均拒�
   assert.equal(instanceLoadIsReady(expected, { ...observed, ok: false }), false)
   assert.equal(instanceLoadIsReady(expected, { ...observed, nonce: 'a'.repeat(32) }), false)
   assert.equal(instanceLoadIsReady(expected, { ...observed, pid: 2147483647 }), false)
+})
+
+const publishedProfile = { generation: 'release', profile: 'web', bundles: ['dsh-web', '@hep-business/release-info'], roots: [] }
+const releaseEntry = (state, disabled = false) => ({ options: { id: 'release-info' }, disabled, fiber: { state } })
+const releaseEntries = new Set(['release-info'])
+
+function releaseLoader(entries, { tasks = [{}], bundles = publishedProfile.bundles } = {}) {
+  return { get: () => ({ startedBundles: bundles }), loader: { entries: () => entries, getTasks: () => tasks } }
+}
+
+test('发布插件已激活时允许其他 Cordis 加载任务继续', () => {
+  const loader = releaseLoader([releaseEntry(2), { options: { id: 'background' }, fiber: { state: 1 } }])
+  assert.equal(verifyActivatedEntries(loader, publishedProfile, releaseEntries), true)
+  assert.equal(verifyActivatedEntries(releaseLoader([releaseEntry(1)]), publishedProfile, releaseEntries), false)
+})
+
+test('发布插件继续拒绝错序、重复、停用和失败的条目', () => {
+  const wrongOrder = releaseLoader([releaseEntry(2)], { bundles: [...publishedProfile.bundles].reverse() })
+  assert.throws(() => verifyActivatedEntries(wrongOrder, publishedProfile, releaseEntries), /Bundle 顺序/)
+  for (const entries of [[releaseEntry(2), releaseEntry(2)], [releaseEntry(2, true)], [releaseEntry(3)]]) {
+    assert.throws(() => verifyActivatedEntries(releaseLoader(entries), publishedProfile, releaseEntries), /release-info/)
+  }
+  assert.throws(() => verifyActivatedEntries(releaseLoader([], { tasks: [] }), publishedProfile, releaseEntries), /release-info/)
 })

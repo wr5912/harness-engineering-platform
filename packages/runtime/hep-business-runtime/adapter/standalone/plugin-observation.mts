@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 
 const anchor = '/opt/dsh/apps/cli/package.json'
 const req = createRequire(anchor)
+const active = 2, failed = 3
 export const pluginReleaseEnvironment = 'HEP_STANDALONE_PLUGIN_RELEASE'
 
 export type PluginObservation = {
@@ -115,14 +116,21 @@ export function observeStandalonePluginRelease(ctx: LoaderContext, payload = pro
 }
 
 export function verifyActivatedEntries(ctx: LoaderContext, expected: PluginObservation, required: Set<string>) {
-  if (ctx.loader.getTasks().length !== 0) return false
-  assert.deepEqual(ctx.get('profileContext')?.startedBundles, expected.bundles, '运行中的 DSH 未确认预期 Bundle 顺序')
+  const started = ctx.get('profileContext')?.startedBundles
+  if (started) assert.deepEqual(started, expected.bundles, '运行中的 DSH 未确认预期 Bundle 顺序')
   const entries = [...ctx.loader.entries()]
+  let pending: string | undefined
   for (const id of required) {
     const matching = entries.filter(entry => entry.options?.id === id)
-    assert.ok(matching.length === 1 && !matching[0].disabled && matching[0].fiber?.state === 2, `必要发布插件条目未成功启动：${id}`)
+    const entry = matching[0]
+    assert.ok(matching.length <= 1 && !entry?.disabled && entry?.fiber?.state !== failed, `必要发布插件条目未成功启动：${id}`)
+    if (entry?.fiber?.state !== active) pending ??= id
   }
-  return true
+  if (started && pending === undefined) return true
+  // 等待本次选择的条目时，加载器空闲可确认它们已无启动工作。
+  if (ctx.loader.getTasks().length !== 0) return false
+  assert.ok(started, '运行中的 DSH 未确认预期 Bundle 顺序')
+  throw new Error(`必要发布插件条目未成功启动：${pending}`)
 }
 
 export async function waitForStandalonePluginRelease(generation: string) {
