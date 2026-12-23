@@ -82,6 +82,8 @@ export function managementExecutionSandbox(dataRoot: string, node: string, daemo
   function command(cwd: string, argv: readonly string[], task?: { tmp: string; out: string }, terminalType?: string) {
     if (!cwdAllowed(cwd)) throw new Error('当前目录不在管理工作区内')
     const environment = terminalType === undefined ? ['--new-session'] : ['--setenv', 'TERM', terminalType]
+    // 工作区位于 /tmp 下时保留其绝对路径，通过 TMPDIR 使用实际任务目录。
+    const temporaryAlias = task && !contains('/tmp', manager) ? ['--bind', task.tmp, '/tmp'] : ['--dir', '/tmp']
     return { executable: bubblewrap, args: [
       '--unshare-user', '--unshare-pid', '--unshare-net', '--unshare-ipc', '--unshare-uts',
       '--die-with-parent', '--cap-drop', 'ALL', '--clearenv', ...environment,
@@ -93,8 +95,7 @@ export function managementExecutionSandbox(dataRoot: string, node: string, daemo
       '--ro-bind', runtime[2], workerRipgrep, ...resources,
       '--ro-bind', marker, marker, ...repositories.flatMap(repositoryMounts),
       '--ro-bind', temporaryRoot, temporaryRoot,
-      ...(task ? ['--bind', task.tmp, task.tmp, '--bind', task.out, task.out, '--bind', task.tmp, '/tmp']
-        : ['--dir', '/tmp']),
+      ...(task ? ['--bind', task.tmp, task.tmp, '--bind', task.out, task.out] : []), ...temporaryAlias,
       '--setenv', 'PATH', '/dsh-runtime:/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
       '--setenv', 'HOME', workerHome, '--setenv', 'TMPDIR', task?.tmp ?? '/tmp',
       '--setenv', 'XDG_CACHE_HOME', task?.tmp ?? '/tmp', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1',

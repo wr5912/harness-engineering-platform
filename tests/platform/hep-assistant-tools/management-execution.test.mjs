@@ -16,14 +16,7 @@ const program = new URL('../../../', import.meta.url).pathname
 const require = createRequire(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))
 const load = name => import(pathToFileURL(require.resolve(name)).href)
 
-test('两个 DSH 执行宿主共用业务 Git 工作树和任务文件，宿主文件保持隔离', {
-  skip: process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'),
-}, async t => {
-  const root = createWorkspaceOperation(program, 'management-execution')
-  let disposeExecution = async () => {}
-  t.after(async () => {
-    try { await disposeExecution() } finally { rmSync(root, { recursive: true, force: true }) }
-  })
+function prepareWorkspace(root) {
   mkdirSync(join(root, '.hep'))
   writeFileSync(join(root, '.hep/sources.json'), '{"directory_layout_version":3}\n')
   const { repositories } = workspaceDirectoryLayout(root)
@@ -37,6 +30,63 @@ test('两个 DSH 执行宿主共用业务 Git 工作树和任务文件，宿主�
   const data = join(root, repositories.data)
   const authoredHome = join(root, repositories.managerHome)
   writeFileSync(join(manager, '.manager-workspace'), '')
+  return { worktree, manager, data, authoredHome }
+}
+
+test('管理终端保留普通工作区的 /tmp 任务别名，临时目录内的工作区仍可读写任务且顶层只读', {
+  skip: process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'),
+}, async t => {
+  const root = createWorkspaceOperation(program, 'management-terminal')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data } = prepareWorkspace(root)
+  const { resolveRgPath } = await load('@deepseek-ai/dsh-util-ripgrep')
+  const probe = `
+    test -f .manager-workspace
+    test "$XDG_CACHE_HOME" = "$TMPDIR"
+    test "$(basename "$TMPDIR")" = tmp
+    test "$(dirname "$(dirname "$TMPDIR")")" = "$PWD/.tmp"
+    printf ok > "$TMPDIR/task"
+    test "$(cat "$XDG_CACHE_HOME/task")" = ok
+    printf ready > "$TMPDIR/../out/result"
+    test "$(cat "$TMPDIR/../out/result")" = ready
+    case "$PWD" in
+      /tmp/*) test ! -w /tmp ;;
+      *) test /tmp -ef "$TMPDIR" && test "$(cat /tmp/task)" = ok ;;
+    esac`
+  const run = `
+    import { execFileSync } from 'node:child_process'
+    import { managementExecutionSandbox } from '/program/packages/host/hep-assistant-tools/src/management-execution-sandbox.ts'
+    const sandbox = managementExecutionSandbox(process.argv[1], process.execPath, '/daemon', '/rg')
+    const command = ['/bin/bash', '-ec', process.argv[2]]
+    const terminal = sandbox.terminal(sandbox.root, command, 'xterm')
+    try { execFileSync(terminal.executable, terminal.args, { stdio: 'inherit' }) }
+    finally { terminal.complete() }
+    const launch = sandbox.open(sandbox.root)
+    // 保留 open 的原始挂载、环境和工作目录，只将守护进程替换为相同的任务读写命令。
+    const options = launch.args.slice(0, launch.args.indexOf('--') + 1)
+    execFileSync(launch.executable, [...options, ...command], { stdio: 'inherit' })`
+  // 在独立挂载命名空间中模拟两种路径，实际文件均由本次工作区暂存持有。
+  for (const target of ['/work', '/tmp/work']) {
+    execFileSync('/usr/bin/bwrap', [
+      '--unshare-all', '--die-with-parent', '--clearenv', '--proc', '/proc', '--dev', '/dev', '--dir', '/tmp',
+      '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+      '--ro-bind', join(program, 'packages'), '/program/packages', '--ro-bind', join(program, 'node_modules'), '/program/node_modules',
+      '--ro-bind', process.execPath, '/node', '--ro-bind', require.resolve('@deepseek-ai/dsh-exec-host/daemon.js'), '/daemon',
+      '--ro-bind', await resolveRgPath(), '/rg', '--bind', root, target, '--setenv', 'HOME', '/home/test', '--setenv', 'PATH', '/usr/bin:/bin',
+      '--', '/node', '--experimental-transform-types', '--input-type=module', '-e', run, join(target, relative(root, data)), probe,
+    ], { timeout: 15_000 })
+  }
+})
+
+test('两个 DSH 执行宿主共用业务 Git 工作树和任务文件，宿主文件保持隔离', {
+  skip: process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'),
+}, async t => {
+  const root = createWorkspaceOperation(program, 'management-execution')
+  let disposeExecution = async () => {}
+  t.after(async () => {
+    try { await disposeExecution() } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+  const { worktree, manager, data, authoredHome } = prepareWorkspace(root)
   const allowed = join(worktree, 'AGENTS.md')
   const protectedFile = join(data, 'workspace.json')
   const homePrivate = join(authoredHome, '.credentials.yaml')
